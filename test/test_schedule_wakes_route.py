@@ -362,32 +362,45 @@ async def test_a_closed_chat_is_told_once_and_a_gone_chat_drops_it(
     # store answered with its inbox and delivery id.
     setattr(wakes, "_port", _Port("addr", "d1"))
     monkeypatch.setattr(wakes.reader, "watch", lambda *_a: None)
-    waiter = wakes._waiter("sch_j_60")
-    await wakes.send(CHAT, event)
+    reported: list[tuple[str, dict[str, Any]]] = []
+
+    async def report(row_id: str, outcome: dict[str, Any]) -> None:
+        reported.append((row_id, outcome))
+
+    monkeypatch.setattr(wakes.reader._owed, "_report", report)
+    assert await wakes.send(CHAT, event) == "d1"
     message = Message("d1", "crew", event)
     first = await wakes.reader._receive(CHAT, message, audited={}, address="addr")
     again = await wakes.reader._receive(CHAT, message, audited={}, address="addr")
     assert isinstance(first, NotNow) and isinstance(again, NotNow) and len(notes) == 1
     gone["value"] = True
     assert await wakes.reader._receive(CHAT, message, audited={}, address="addr") is None
-    assert "sch_j_60" in wakes._done
-    assert waiter.result() == {"error": "the chat is gone"}
+    # Unsigned: settled by the delivery id the store answered its send with.
+    await async_wait_until(lambda: reported == [("d1", {"error": "the chat is gone"})])
 
 
 @pytest.mark.asyncio
-async def test_a_fire_waits_for_the_turn_the_chat_started() -> None:
+async def test_a_fire_waits_for_the_turn_the_chat_started(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("kiro_crew.config.paths.data_home", lambda: tmp_path)
     loop = asyncio.get_running_loop()
     turn = loop.create_future()
     slot = SimpleNamespace(task=turn, turn_running=True)
     state = SimpleNamespace(get_slot=lambda key: slot)
     wakes = build(_orch(state), {"path": "w.db", "account": "a"})
-    waiter = wakes._waiter("sch_j_60")
-    wakes._taken(CHAT, "sch_j_60")
+    reported: list[str] = []
+
+    async def report(row_id: str, _outcome: dict[str, Any]) -> None:
+        reported.append(row_id)
+
+    monkeypatch.setattr(wakes.reader._owed, "_report", report)
+    event = {"id": "sch_j_60", "type": "kiro.schedule.due", "data": {}}
+    await wakes.reader._settle(CHAT, "sch_j_60", event, signed=True, turn=True)
     await asyncio.sleep(0)
-    assert not waiter.done()
+    assert reported == []  # its turn still runs
     turn.set_result(None)
-    await async_wait_until(waiter.done)
-    assert waiter.result() == {}
+    await async_wait_until(lambda: reported == ["sch_j_60"])
     await wakes.stop()
 
 

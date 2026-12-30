@@ -6,11 +6,12 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from chat_test_helpers import _make_state
 
-from kiro_crew.channel_host import inbox_worker, wake_receiver, wake_rights
+from kiro_crew.channel_host import bot_inbox, inbox_worker, wake_receiver, wake_rights
 from kiro_crew.channel_host.wake_receiver import build, wake_line
 from kiro_crew.dashboard.chat_handlers import RESERVED_ROW_META_KEYS
 from kiro_crew.notifications.bus import NotificationPayload
@@ -250,6 +251,98 @@ async def test_only_the_chats_own_text_reaches_the_note(
     event = {"id": "sch_a_1", "type": "kiro.schedule.due", "data": {"text": "secret", "due": DUE}}
     await wakes.reader._receive(CHAT, Message("d1", "crew", event), audited={})
     assert ("secret" in bell.notes[0]["body"]) is own
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_bots_reminder_reaches_the_person_and_nothing_waits(
+    bell: _Bell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its chat is kept but can neither run a turn nor be opened, in an open tab either."""
+    chat = Conversation("member-momo", "dashboard_member-momo", CHAT.born)
+    bell.conversation_log.found[chat.history] = {"created_at": chat.born, "title": "momo"}
+    monkeypatch.setattr(bot_inbox, "bot_is_gone", lambda slug: slug == "momo")
+    delivered = AsyncMock(return_value=None)
+    monkeypatch.setattr(inbox_worker, "_receive", delivered)
+    monkeypatch.setattr(wake_rights, "event_follows", lambda inbox, event: True)
+    monkeypatch.setattr(wake_rights, "runs_in_chat_mode", lambda inbox, event: True)
+    wakes = build(SimpleNamespace(dashboard_state=bell), {"path": "w.db", "account": "a"})
+    forgotten = AsyncMock()
+    monkeypatch.setattr(wakes, "_forget", forgotten)
+    ended: list[str] = []
+
+    async def settle(_chat: Any, row_id: str, _event: Any, **_kw: Any) -> None:
+        ended.append(row_id)  # the end the Receiver owes Scheduling
+
+    monkeypatch.setattr(wakes.reader, "_settle", settle)
+    event = {"id": "sch_a_1", "type": "kiro.schedule.due", "data": {"text": "Pay", "due": DUE}}
+    message = Message("d1", "crew", event)
+
+    bell.stores = False
+    assert await wakes.reader._receive(chat, message, audited={}) is not None, "tried again"
+    assert not ended
+    bell.stores = True
+    bell.notes.clear()
+    assert await wakes.reader._receive(chat, message, audited={}) is None
+    (note,) = bell.notes
+    assert note["title"] == "Wake-up of a deleted Bot"
+    assert note["body"] == (
+        "“Pay” was due 2026-12-28 12:00 PST. Its Bot is deleted, so it cannot come."
+    )
+    assert note["meta"] == {} and note["i18n"]["id"] == "wake_bot_deleted"
+    assert ended == ["sch_a_1"] and forgotten.await_count == 1
+    delivered.assert_not_awaited()
+
+    # Its transcript in Trash keeps no schedule: nothing comes back to a deleted Bot.
+    monkeypatch.setattr(chat_wakes, "_is_trashed", lambda _chat: True)
+    job = SimpleNamespace(id="j", schedule=SimpleNamespace(kind="cron"))
+    removed = AsyncMock(return_value=False)
+    wakes.cron = SimpleNamespace(remove_job_async=removed)
+    monkeypatch.setattr(wakes, "_jobs_of", lambda _chat: [job])
+    monkeypatch.setattr(wakes.loops, "jobs_of", lambda _chat: [])
+    await type(wakes)._forget(wakes, chat, bell, 0)
+    assert removed.await_count == 1
+
+    # Another Bot's chat, and an ordinary one, take their turns as before.
+    for other in (chat._replace(tab="member-ada"), CHAT):
+        assert not wakes.reader.bot_is_deleted(other)
+        await wakes.reader._receive(other, message, audited={})
+    assert delivered.await_count == 2 and len(bell.notes) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_bot_deleted_after_the_note_that_it_waits_gets_the_other_note(
+    bell: _Bell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also when it is deleted while its closed tab is looked for."""
+    chat = Conversation("member-momo", "dashboard_member-momo", CHAT.born)
+    bell.conversation_log.found[chat.history] = {"created_at": chat.born, "title": "momo"}
+    gone = [False]
+    monkeypatch.setattr(bot_inbox, "bot_is_gone", lambda _slug: gone[0])
+    monkeypatch.setattr(wake_rights, "event_follows", lambda inbox, event: True)
+    monkeypatch.setattr(wake_rights, "runs_in_chat_mode", lambda inbox, event: True)
+    deletes = False
+
+    async def not_open(*_args: Any, **_kwargs: Any) -> NotNow:
+        gone[0] = deletes
+        return NotNow(inbox_worker.NOT_OPEN)
+
+    monkeypatch.setattr(inbox_worker, "_receive", not_open)
+    wakes = build(SimpleNamespace(dashboard_state=bell), {"path": "w.db", "account": "a"})
+    event = {"id": "sch_a_1", "type": "kiro.schedule.due", "data": {"text": "Pay", "due": DUE}}
+    message = Message("d1", "crew", event)
+
+    assert await wakes.reader._receive(chat, message, audited={}) is not None
+    deletes = True
+    assert await wakes.reader._receive(chat, message, audited={}) is None
+    waits, deleted = bell.notes
+    assert waits["i18n"]["id"] == "wake_waits_named"
+    assert deleted["i18n"]["id"] == "wake_bot_deleted"
+    assert waits["key"] == deleted["key"], "the bell shows the second in place of the first"
+
+
+@pytest.mark.parametrize("due", [DUE * 1000, 202612282000, -1, float("nan"), True, "soon"])
+def test_a_due_time_no_clock_shows_is_now(due: Any) -> None:
+    assert chat_wakes.due_of({"data": {"due": due}}, 5.0) == 5.0
 
 
 # ── The row ──

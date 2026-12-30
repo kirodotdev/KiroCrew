@@ -1,6 +1,6 @@
-"""Who hears that Kiro Crew stopped a background job or its turn, and in which chat.
+"""Who hears that a background job or its turn was stopped, and in which chat.
 
-Two readers, both told by ``dashboard.background_tasks.crew_stop``:
+A stop of Kiro Crew's own has two readers, both told by ``dashboard.background_tasks.crew_stop``:
 
 * **The person**, with a notice in the job's chat (:func:`stop_place`). A job of a cron run
   or a sub-agent has no chat of its own: its notice goes to the chat that shows the run, for
@@ -8,6 +8,11 @@ Two readers, both told by ``dashboard.background_tasks.crew_stop``:
 * **The model**, with a note on the job's own session (:func:`tell_model`). KAS names every
   stop a client asks for ``stopReason="user"`` in the job's end notice, so without the note
   the model tells the person that they cancelled the job.
+
+A person's own Stop (the dashboard's Stop and Stop all, a run's Stop, a Slack thread's
+``!jobs stop``) reads the same in that notice, so the model is told of it too
+(:func:`tell_model_person_stop`): otherwise it cannot tell who stopped the job, and starts it
+again.
 
 The hourly limit of job turns has the same two readers: ``background_tasks.wake_allowed``
 writes the person's notice, and :func:`tell_model_turns_paused` tells the model, whose
@@ -21,6 +26,7 @@ import logging
 import math
 import time
 import uuid
+from collections.abc import Sequence
 from typing import Any, Callable
 
 from kiro_crew.agent_sdk import background_tasks as bt
@@ -35,11 +41,16 @@ STOP_NOTICE_KIND = "background_job_stop"
 #: How long the note may hold up the stop itself, the time to send it included.
 _NOTE_TIMEOUT_SECS = 5.0
 
+#: How long a person's Stop waits for the engine, as the chat's own Stop does. KAS waits up
+#: to 31 seconds for the job's end before it says that it cannot confirm one.
+_PERSON_STOP_SECS = 60.0
+
 #: Most time a stop waits for the lines native Slack threads get, out of the whole
 #: shutdown's budget (``gateway_shutdown_budget``).
 _POSTS_SECS = 2.0
 
 #: Most characters of the person's notice in the note: a whole notice, job name included.
+#: Also what the job descriptions of one note share.
 _NOTICE_MAX = 600
 
 _STOP_NOTE = (
@@ -47,9 +58,14 @@ _STOP_NOTE = (
     '`stopReason="user"`, name Kiro Crew as the one that stopped the job when you report it, '
     "and say why."
 )
-_STOP_FAILED_NOTE = (
-    'Kiro Crew could not stop the background job "{description}" ({job}): it still runs. Do '
-    "not report it as stopped."
+_STOP_FAILED_NOTE = "Kiro Crew could not stop {jobs}: {still_runs}. Do not report {it} as stopped."
+_STOP_UNCONFIRMED_NOTE = (
+    "The engine accepted the stop of {jobs}, but has not confirmed it yet: {still_runs}. Report "
+    "{it} as asked to stop, not as stopped, until an end notice says otherwise."
+)
+_PERSON_STOP_NOTE = (
+    "A person stopped {jobs} on purpose. Do not start {it} again, nor the same command another "
+    "way, unless they ask. If you mention the stop, say that they stopped {it}."
 )
 _TURNS_PAUSED_NOTE = (
     "Kiro Crew stopped the turn that a background job started: background jobs started as "
@@ -211,11 +227,99 @@ async def tell_model(provider: Any, session_id: str, task: bt.BackgroundTask, no
     await _tell(provider, session_id, task.id, _STOP_NOTE.format(notice=said, job=task.id))
 
 
-async def tell_model_failed(provider: Any, session_id: str, task: bt.BackgroundTask) -> None:
-    """Tell the model that the stop it was told of did not happen."""
-    said = bt.one_line(task.description or task.id, bt.DESCRIPTION_MAX)
-    text = _STOP_FAILED_NOTE.format(description=said, job=task.id)
-    await _tell(provider, session_id, task.id, text)
+def _named(tasks: Sequence[bt.BackgroundTask]) -> str:
+    """*tasks* as a note names them: what each one is, with its id.
+
+    Many jobs share the length by shorter descriptions. No id is ever cut: a job the note
+    leaves out is one the model does not know of.
+    """
+    share = min(bt.DESCRIPTION_MAX, max(20, _NOTICE_MAX // max(1, len(tasks))))
+    names = ", ".join(f'"{bt.one_line(t.description or t.id, share)}" ({t.id})' for t in tasks)
+    return f"the background {'job' if len(tasks) == 1 else 'jobs'} {names}"
+
+
+async def tell_model_failed(
+    provider: Any, session_id: str, *tasks: bt.BackgroundTask, accepted: bool = False
+) -> None:
+    """Tell the model that the stop of *tasks* it was told of did not happen, or, when the
+    engine *accepted* it, that it is not confirmed yet.
+
+    One note for all of them: each note can wait its whole limit on an engine that does not
+    answer, and the person waits for their reply meanwhile.
+    """
+    one = len(tasks) == 1
+    if accepted:
+        still_runs = "it may still run" if one else "they may still run"
+    else:
+        still_runs = "it still runs" if one else "they still run"
+    text = (_STOP_UNCONFIRMED_NOTE if accepted else _STOP_FAILED_NOTE).format(
+        jobs=_named(tasks),
+        still_runs=still_runs,
+        it="it" if one else "them",
+    )
+    await _tell(provider, session_id, tasks[0].id, text)
+
+
+def asked_by_person(request: Any) -> bool:
+    """Whether a person at the dashboard sent *request*: no app, and no agent, whose calls
+    carry the internal secret."""
+    return (
+        not request.get("app", "")
+        and request.get("is_dashboard_user") is True
+        and request.get("internal_auth") is not True
+    )
+
+
+async def tell_model_person_stop(provider: Any, tasks: Sequence[bt.BackgroundTask]) -> None:
+    """Tell the model that a person stops *tasks*, before the engine is asked to.
+
+    A job Kiro Crew is stopping already is left out: its note names Kiro Crew.
+    """
+    stopped = [t for t in tasks if t.status == bt.STATUS_RUNNING and t.stop_reason is None]
+    session_id = bt.provider_session(provider)[0]
+    if not stopped or not session_id:
+        return
+    it = "it" if len(stopped) == 1 else "them"
+    text = _PERSON_STOP_NOTE.format(jobs=_named(stopped), it=it)
+    await _tell(provider, session_id, stopped[0].id, text)
+
+
+async def tell_model_still_runs(
+    provider: Any, job_ids: Sequence[str], *, accepted: bool = False
+) -> None:
+    """Tell the model which of *job_ids* a person's stop did not reach and that still run, or
+    which still run although the engine *accepted* it."""
+    session_id = bt.provider_session(provider)[0]
+    known = [bt.STORE.get(session_id, job_id) for job_id in job_ids] if session_id else []
+    if still := [t for t in known if t and t.status == bt.STATUS_RUNNING and t.stop_reason is None]:
+        await tell_model_failed(provider, session_id, *still, accepted=accepted)
+
+
+async def stop_for_person(
+    provider: Any, *, only: str | None = None, person: bool = True
+) -> dict[str, str]:
+    """Stop a run's or a thread's running jobs (*only* one of them) as KAS's own stop: how
+    each ended (``background_settle.stop_running``'s ``results``).
+
+    The model is told that a person did it, unless *person* is False: an app or an agent
+    pressed it.
+    """
+    from kiro_crew.agent_sdk import background_settle
+
+    running = bt.STORE.running(bt.provider_session(provider)[0]) if person else []
+    tasks = [t for t in running if only is None or t.id == only]
+    results: dict[str, str] = {}
+    await tell_model_person_stop(provider, tasks)
+    await background_settle.stop_running(
+        provider, "", reason=None, timeout=_PERSON_STOP_SECS, only=only, results=results
+    )
+    if person:
+        # From the answer, not *tasks*: a job may have started since those were read.
+        failed = [i for i, end in results.items() if end in ("refused", "unanswered")]
+        await tell_model_still_runs(provider, failed)
+        unconfirmed = [i for i, end in results.items() if end == "unconfirmed"]
+        await tell_model_still_runs(provider, unconfirmed, accepted=True)
+    return results
 
 
 async def tell_model_turns_paused(
@@ -268,9 +372,13 @@ __all__ = [
     "STOP_NOTICE_KIND",
     "minutes_left",
     "post_to_channel",
+    "asked_by_person",
+    "stop_for_person",
     "stop_place",
     "tell_model",
     "tell_model_failed",
+    "tell_model_person_stop",
+    "tell_model_still_runs",
     "tell_model_turns_paused",
     "tell_slack_thread",
     "threads_told",

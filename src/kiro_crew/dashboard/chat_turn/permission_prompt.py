@@ -305,6 +305,11 @@ async def _on_permission_prompt(
     # Flag read-only bash commands for context-aware buttons
     cmd = _extract_bash_command(event.tool_input) if event.is_shell and event.tool_input else ""
     _reads_only = bool(cmd) and is_read_only_bash(cmd)
+    # Imported here: this body runs on the chat runner module's globals.
+    from kiro_crew.name_grant import environment_refuses, grants_never_hold
+
+    # The gate refuses every grant that names a program here, reads included.
+    _no_name_grant = bool(event.is_shell) and await asyncio.to_thread(environment_refuses, event)
     if cmd:
         # Same rule as _on_permission_request's trust-reads branch, so the
         # card never offers a trust-reads grant that would not cover git or a
@@ -312,6 +317,7 @@ async def _on_permission_prompt(
         perm_meta["is_read_only"] = (
             "1"
             if _reads_only
+            and not _no_name_grant
             and not command_invokes_git(cmd)
             and not await asyncio.to_thread(
                 reads_unfamiliar_share, cmd, project_dir=getattr(event, "session_cwd", "") or ""
@@ -403,13 +409,10 @@ async def _on_permission_prompt(
         and not refuses(_full, _shown)
     )
     # A shell grant the name check refuses every time is not offered: the click would be
-    # recorded and the same command would ask again. Imported here: this body runs on the
-    # chat runner module's globals.
-    from kiro_crew.name_grant import grants_never_hold
-
+    # recorded and the same command would ask again.
     _base = _extract_base_command(_trust_key) if event.is_shell else ""
-    _exact_never_holds = _base_never_holds = False
-    if event.is_shell:
+    _exact_never_holds = _base_never_holds = _no_name_grant
+    if event.is_shell and not _no_name_grant:
         _exact_never_holds, _base_never_holds = await asyncio.to_thread(
             grants_never_hold, _trust_key, _base
         )
@@ -532,6 +535,9 @@ async def _on_permission_prompt(
         # The turn takes no auto-approval, and a later switch of the chat to Trust
         # or YOLO does not answer its waiting card either (``slot_approval``'s sweep).
         perm_meta[grant_answers.CARD_TURN_META_KEY] = "1"
+    if _set_aside := getattr(turn, "_mode_set_aside", ""):
+        # The chat's Trust or YOLO is on and a job wake's hold kept it off this call.
+        perm_meta["mode_set_aside"] = _set_aside
     if (turn._no_auto_approve or _override_offer is not None) and (
         grant_answers.yolo_would_answer(slot, turn, override_card=_override_offer is not None)
     ):
@@ -1008,6 +1014,19 @@ async def _on_permission_prompt(
             # A turn a Slack channel message started tells its thread (one plain call).
             from kiro_crew.channel_host import card_notice
 
+            # Notify-only ``ApprovalRequested``: its own task, never awaited here, so a
+            # hook cannot hold up or answer the card. The card's close fires
+            # ``ApprovalDecided`` after it, on whichever path decides the card. A
+            # turn a messaging channel started fires neither.
+            if not (turn._directive_channel_origin or card_notice.started_turn(slot.key)):
+                from kiro_crew.hook_approval_events import schedule_approval_requested
+
+                _open_card.hook_requested = schedule_approval_requested(
+                    state, event, session_key=session_key
+                )
+                _open_card.hook_event = event
+                _open_card.hook_session_key = session_key
+
             # The tool's name, or the harness's own tool id (``claude#Edit``): never
             # the title or input, which carry the call's arguments.
             from kiro_crew.dashboard.state import row_mid
@@ -1121,6 +1140,10 @@ async def _on_permission_prompt(
                 _autonudge.notify_approval_stalled(slot.key)
         except Exception:
             logger.debug("autonudge.notify_approval_stalled failed", exc_info=True)
+        # A pull request watch on MCP events has no loop here; its wake turn is told.
+        from kiro_crew.dashboard.mcp_watch_turns import approval_stalled
+
+        approval_stalled(slot.key)
         # The card above reaches only someone looking at this session.
         # The bell note reaches the rest of the dashboard. It carries no
         # publisher session, so muting this session does not hide it:
@@ -1324,6 +1347,7 @@ async def _on_permission_prompt(
                 refusal_notices=_refusal_notices,
                 metadata={"reason": "interactive"},
                 refusal_causes=turn._refusal_causes,
+                turn=turn,
             )
         else:
             # BEFORE approve_tool, not after: the approval response

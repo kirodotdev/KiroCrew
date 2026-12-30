@@ -614,7 +614,7 @@ export type ShareManyOutcome = {
 
 /**
  * Share each planned server, pinned to the launch read for it, then apply them
- * all at once. Each write is recorded with `defer_apply`, so the broker restarts
+ * all at once. Each write is recorded with `defer_apply`, so the broker changes
  * and open chats reset once for the whole gesture, not once per server. A failed
  * apply counts every server it would have applied as failed, as a failed write does.
  */

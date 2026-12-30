@@ -106,7 +106,7 @@ A command may report `bwrap: Failed to make / …: Operation not permitted` on
 Linux, or `sandbox-exec: sandbox_apply: Operation not permitted` on macOS. Codex
 may then ask to run the command outside its own sandbox; Crew asks you first,
 and the command still runs inside Crew's sandbox. A command you approve can read
-every file Codex reads, including `~/.codex/auth.json`, so avoid Trust mode in
+every file Codex reads, including `~/.codex/auth.json`. Avoid Trust mode in
 Codex chats.
 
 `agent.codex_external_sandbox` fixes it on macOS and Linux. It is off by default. In
@@ -586,6 +586,25 @@ shows:
 
 A server that is genuinely broken reads **Can't connect** or **Can't start** with
 the reason under it, not **Not checked**.
+
+### A remote MCP server cannot be reached on a network with a proxy
+
+Where the only way out is an HTTP proxy, Kiro Crew uses it for remote MCP servers: for
+the **Check** on the MCP Servers page and for the tools in a chat with the Kiro Agent.
+It reads `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` from the environment the gateway
+starts with. If none is set, it uses the proxy in the Windows or macOS settings.
+
+- A server on your computer or in your private network is reached directly.
+- A host in `NO_PROXY` is reached directly.
+- **"The HTTP proxy ... answered HTTP 407"** means that the proxy asks for a user name and
+  a password. Put them in the variable: `HTTPS_PROXY=http://user:password@proxy.example.com:8080`.
+- **"answered HTTP 403" or "502"** comes from the proxy: ask who runs it to allow the host.
+  If your computer can look the host up itself, the proxy is asked for the host's address,
+  not its name. A proxy that allows by name only can refuse that.
+- Only an `https://` address goes through the proxy. An `http://` address is reached directly.
+- A setup (PAC) script or a SOCKS proxy alone is not used. Set `HTTPS_PROXY` instead.
+
+Restart the gateway after a change to a variable, then start a new chat.
 
 ### Atlassian says "Access denied: Your organization admin"
 

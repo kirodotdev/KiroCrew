@@ -185,9 +185,12 @@ A failed run is a hand-off source too, not only a failed request. An
 expanded `failure` or `timeout` row in a scheduled job's history (`LogEntry`)
 renders `AskAgentButton` with a report built by `utils/cronRunReport.prompt.ts`:
 job name and id, run id, trigger, start time, the row's summary, and the TAIL of
-the run's trace (scrubbed by `redactSecrets` before the cut, capped at
-`MAX_TRACE_TAIL`), so the agent receives the reason a run failed, which a run
-reports at the end. The job and run ids let the agent read more history itself.
+the run's trace, or of its error when the trace is empty (scrubbed by
+`redactSecrets` before the cut, capped at `MAX_TRACE_TAIL`), so the agent
+receives the reason a run failed, which a run reports at the end. The job and
+run ids let the agent read more history itself. When such a run left an error
+and no output, the row shows the error in an `ErrorNotice` that carries this
+report, and so does the Executions view (`ExecutionsView`).
 `cancelled` and `success` rows offer nothing. The hand-off goes to the ordinary
 chat with no per-job "debug agent" setting: the agent that opens is the one the
 user would otherwise paste the log into, and a history row holds no draft.
@@ -279,6 +282,27 @@ Notable terminal (non-retryable) classes:
   `_terminal_error_meta` gives that row the `context_overflow` kind, so the chat
   card offers the same "Start a fresh session" press (`reset-conversation` with
   a text replay of the transcript) and the chat keeps its context.
+- **A Stop during the old session's teardown**: the retry of a turn whose engine
+  died, stalled or is being replaced (a busy session, a failed compaction, a
+  rejected conversation) waits in the queue until that teardown ends, which can
+  take seconds when a dead engine's commands are slow to end. `_queue_recovery`
+  arms each as `ReplayFamily.ENGINE_RETRY` with the Stop counts at that moment,
+  and the drain and consume seams drop it when a Stop moved one. Only a Stop
+  does: a message typed meanwhile runs after the retry. Each waiting retry keeps
+  its own record, since a second one can be queued before the first runs. A
+  linked channel's Stop counts although the session is gone
+  (`SessionManager.keep_stops_recordable`). The chat says "Auto-continue
+  cancelled", unless the entry carries another family's notice, and the person's
+  message stays in it to be sent again. The one attempt the retry was charged
+  (`_queue_recovery`'s `charged`, a shared runtime's death included) is handed
+  back whichever drain step cancels it, and no other counter moves. A sub-agent
+  completion the model has not read is not armed. A backend's own notice
+  ("Compacting...") does not count as reading it, so its retry sends the
+  completion again and not a continuation (`turn_ledgers._work_landed`). A conductor's Pause all
+  is such a Stop, so Resume all continues the stopped turn in place of its
+  revoked retry (`handlers/crew_pause.py::continues_first`). Pinned by
+  `test_chat_requeue_resolved_stop.py`, `test_recovery_replays.py` and
+  `test_crew_pause_resume_first.py`.
 - **Lost backend session**: when `acp_error_is_session_not_found` matches, the
   turn resets the session binding and queues ONE `SYNTHETIC_RECOVERY_KIND` retry
   with a reconnect notice, armed as `ReplayFamily.SESSION_NOT_FOUND`. A Stop that
@@ -776,6 +800,18 @@ The selected model and effort are untouched, and no recovery is added: whether
 the failed turn is retried is decided downstream from the raised error, exactly
 as for any other harness.
 
+Google Antigravity (1.4.4 and 1.5.2) loads a session's MCP servers when the first
+prompt builds its executor, and one that does not load ends that turn and every later
+one: the prompt gets one `agent_message_chunk`, "The MCP server '<name>' failed to
+initialize: <reason>. Fix the MCP server, or remove it from your configuration and
+start a new session, to continue.", then `end_turn`, and no JSON-RPC error (#59282).
+`AcpClient._prompt_loop` reads one frame past such a chunk
+(`acp/antigravity_mcp_failure.raise_if_turn_ends_on_it`). When it is that prompt's
+`end_turn`, the turn fails, non-transient, with "Google Antigravity ended the turn
+because the MCP server <name> did not start (<reason>). Fix it or turn it off on the
+MCP Servers page, then start a new chat." Any other next frame goes back to the
+buffer and the chunk is a reply.
+
 ## Usage limit mid-turn
 
 One rule for a usage limit that runs out while work is under way, owned by
@@ -826,6 +862,17 @@ each surface does what it did before.
    idle time afresh from the wake. A woken run with no output resends its prompt;
    one with output sends the transient continuation. Each new piece of work makes at
    most one refused call before it joins the wait.
+   A wait whose reset came from the usage (a Kiro 402) ends early when the account can run
+   again: a reading with windows shows none spent (`note_usage_windows`, as after an
+   upgrade), or usage is read for the next sign-in, the same account back included
+   (`note_account`). Either one calls `DependencyCoordinator.recovered` on the scope once, so
+   the staged wake above starts at the pump's next pass, within about a minute. A sign-out
+   (`forget_account`) ends the hold and wakes nothing, since a run with no credentials fails
+   for good; nor does a failed read, a window still spent, a reading with no windows, or a
+   hold past its reset. A run that read the old reset and parks after that end does not
+   bring it back: the hold and the scope both drop it. The scope is one for all harnesses,
+   so a run that waits on another harness's limit can be the probe; it meets its limit
+   again and waits on.
 3. **Scheduled agent jobs hold.** The agent run's failure path
    (`cron_failure._cron_single_failure`, both the single-agent and the sequence
    arm) asks `usage_limit_cron_hold.hold_for_usage_limit` first. The run is not
@@ -860,7 +907,9 @@ each surface does what it did before.
    reset (`note_hold`); while it is ahead, memory consolidation does not dispatch
    (it backs off without charging, as for a throttle), and the chat title, title
    refresh, tips and welcome suggestions send nothing
-   (`agent_sdk/user_rate_limit_pause.user_rate_limit_pauses_background`).
+   (`agent_sdk/user_rate_limit_pause.user_rate_limit_pauses_background`). A hold whose
+   reset came from the usage is kept apart (`note_hold(from_usage=True)`) and ends early
+   with the waits of rule 2; a hold from an error's own reset clause does not end on a reading.
 5. **Failover wins over the wait.** When the operator's `agent.acp_failover`
    chain would move a sub-agent to another backend (`runtime_hop_verdict`), the run
    hops there instead of waiting: the next backend has its own allowance. Crons,

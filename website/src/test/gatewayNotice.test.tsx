@@ -324,6 +324,8 @@ describe('a red row whose turn already recovered', () => {
     ['turn_stalled_give_up', GN.turn_stalled_recovered],
     ['tool_stalled_give_up', GN.tool_stalled_recovered],
     ['tools_not_ready', GN.tools_not_ready_recovered],
+    ['sign_in_not_renewed', GN.sign_in_not_renewed_recovered],
+    ['organization_blocked', GN.organization_blocked_recovered],
   ])('settles %s to a muted past-tense line once a later turn answers', (notice, text) => {
     const row = errorRow(notice)
     expect(resolveGatewayNotice(row, [row, resumed, answer], 0)).toEqual({ card: 'notice', text, tone: 'info' })
@@ -413,6 +415,11 @@ describe('the other gateway status-row families', () => {
       card: 'error',
       text: GN.session_busy_give_up,
       resumeText: en.pages.chat.errorCard.retry_session_busy,
+    })
+    expect(resolveGatewayNotice(errorRow('signed_in_refused'), [], 0)).toEqual({
+      card: 'error',
+      text: GN.signed_in_refused,
+      resumeText: en.pages.chat.errorCard.retry_signed_in_refused,
     })
     expect(resolveGatewayNotice(errorRow('session_stuck'), [], 0)).toEqual({ card: 'error', text: GN.session_stuck.replace('{{detail}}', '') })
   })
@@ -517,6 +524,15 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       text: 'The model sent nothing back for 60 s after the message was sent.',
       tone: 'info',
     })
+    // Kiro's engine waiting to send a limited request again, worded by what is limiting it.
+    for (const [token, args, text] of [
+      ['engine_wait_user_limit', { seconds: 8 }, "You reached Kiro's rate limit. Trying again in 8 s."],
+      ['engine_wait_model_load', { model: 'm' }, 'm is busy. Trying again.'],
+      ['engine_wait_model_load_unnamed', undefined, 'The selected model is busy. Trying again.'],
+      ['engine_wait_gateway', undefined, "Your organization's gateway is limiting requests. Trying again."],
+    ] as const) {
+      expect(resolveGatewayNotice(row('notice', token, args), [], 0)).toEqual({ card: 'notice', text, tone: 'warn' })
+    }
     // The background task the memory guard stopped, its size in the reader's own digits.
     expect(
       resolveGatewayNotice(row('notice', 'background_job_memory_stopped', { description: 'build', mb: 1024 }), [], 0),
@@ -1022,6 +1038,49 @@ describe('the row for an agent whose built-in tools were not ready', () => {
     expect(screen.getByTestId('error-card')).toHaveTextContent(GN.tools_not_ready)
     expect(screen.queryByTestId('error-card-continue')).toBeNull()
     cleanup()
+  })
+})
+
+describe('the row for a sign-in that could not be renewed', () => {
+  const row = msg('error', {
+    content: "Couldn't renew your Kiro sign-in.",
+    meta: { notice: 'sign_in_not_renewed' },
+  } as Partial<ChatMessage>)
+
+  it('says so with Resume, and offers no sign-in', () => {
+    renderWith(mainRegistry, row)
+    const card = screen.getByTestId('error-card')
+    expect(card).toHaveTextContent(GN.sign_in_not_renewed)
+    expect(card).not.toHaveTextContent(/not signed in/i)
+    expect(screen.getByTestId('error-card-continue')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^sign in/i })).toBeNull()
+    cleanup()
+  })
+})
+
+describe('the row of a Kiro the organization blocks', () => {
+  afterEach(async () => { await i18next.changeLanguage('en') })
+
+  it.each([
+    ['by its token', msg('error', { content: 'x', meta: { notice: 'organization_blocked' } } as Partial<ChatMessage>)],
+    ['by the fixed sentence of a send refused before its turn', msg('error', { content: GN.organization_blocked })],
+  ])('names the admin, %s', async (_name, row) => {
+    await i18next.changeLanguage('ja')
+    expect(resolveGatewayNotice(row, [row], 0)).toEqual({
+      card: 'error',
+      text: i18next.t('pages.chat.gatewayNotice.organization_blocked'),
+    })
+  })
+})
+
+describe('a blocked row after a new message, not a Resume', () => {
+  const row = msg('error', { content: 'x', meta: { notice: 'organization_blocked' } } as Partial<ChatMessage>)
+  const user = msg('user', { content: 'again' })
+  it.each([
+    ['settles once it is answered', msg('assistant', { content: 'done', meta: { turn_stats: { duration: 1 } } } as Partial<ChatMessage>), GN.organization_blocked_recovered],
+    ['stays while it is refused', row, GN.organization_blocked],
+  ])('%s', (_name, next, text) => {
+    expect(resolveGatewayNotice(row, [row, user, next], 0)?.text).toBe(text)
   })
 })
 

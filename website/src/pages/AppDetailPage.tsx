@@ -1161,6 +1161,14 @@ export default function AppDetailPage() {
                   {hasOneSegmentWildcard(stagedApi) && (
                     <div className="text-[13px] mt-1">{i18nT('components.appstore.trustAppModal.host_api_one_segment')}</div>
                   )}
+                  {/* An added path is held here and asks no consent dialog again, so this box
+                      is where the owner reads what the grant reaches through it. */}
+                  {app.manifest?.permissions?.sessionApproval === true && callsChannelApprove(stagedApi) && (
+                    <>
+                      <div className="text-[13px] mt-1">{i18nT('components.appstore.trustAppModal.session_approval_channels')}</div>
+                      <div className="text-[13px] mt-1">{i18nT('components.appstore.trustAppModal.session_approval_channels_lasting')}</div>
+                    </>
+                  )}
                 </div>
               )}
               {stagedEvents.length > 0 && (

@@ -532,6 +532,7 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_CHAT_RUNTIME_SHARING": "Crew-side: which chats Crew places on one AcpRuntime process",
     "ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS": "routing-only: AcpRuntime only for a shared dashboard chat",
     "ACP_BACKENDS_HARNESS_OWNED_SESSIONS": "standard ACP: a restore by id",
+    "ACP_BACKENDS_SUBAGENT_CONTINUATION": "standard ACP: a restore of a finished run",
     "ACP_BACKENDS_RESUME_WITHOUT_LOAD": "standard ACP: session/resume capability",
     "ACP_BACKENDS_LOAD_WITHOUT_MODES": "standard ACP: session/load result shape",
     "ACP_BACKENDS_CREW_NAMES_SESSION": (
@@ -547,6 +548,9 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_MCP_SSE_RELAY": "Crew-side: an SSE server is carried by Crew's own stdio relay",
     "ACP_BACKENDS_MCP_FAILURE_ENDS_START": (
         "standard ACP: a session/new error when one mcpServers element does not connect"
+    ),
+    "ACP_BACKENDS_MCP_FAILURE_ENDS_TURN": (
+        "standard ACP: an end_turn naming one mcpServers element that did not load"
     ),
     "ACP_BACKENDS_MCP_SILENCE_HOLDS_START": (
         "standard ACP: session/new is not answered while one mcpServers element is silent"

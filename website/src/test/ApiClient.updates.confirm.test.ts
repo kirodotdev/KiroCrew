@@ -202,3 +202,53 @@ describe('applyUpdate', () => {
     expect(posted()).toEqual([{ url: '/api/update', body: { when: 'cancel' } }])
   })
 })
+
+describe('confirmRestartIfWorkRunning with a time limit', () => {
+  const untilAborted = <T>(init?: RequestInit) => new Promise<T>((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+  })
+  const hangs = (_url: string, init?: RequestInit) => untilAborted<Response>(init)
+  const breaks = async () => { throw new TypeError('Failed to fetch') }
+  const breaksInBody = async () => ({ ...res(200, {}), json: breaks })
+
+  it.each([
+    ['never answers', hangs, 15_000],
+    ['breaks the connection', breaks, 0],
+    ['breaks the connection inside its answer', breaksInBody, 0],
+  ])('asks about a gateway that %s, and restarts only on a yes', async (_name, gateway, after) => {
+    vi.useFakeTimers()
+    fetchMock.mockImplementation(gateway)
+    const ask = stubAppConfirm(false)
+    const declined = expect(api.confirmRestartIfWorkRunning(15_000)).rejects.toBeInstanceOf(WorkConfirmDeclined)
+    await vi.advanceTimersByTimeAsync(Math.max(0, after - 1))
+    expect(ask).toHaveBeenCalledTimes(after ? 0 : 1)
+    await vi.advanceTimersByTimeAsync(1)
+    await declined
+    expect(confirmText(ask.mock.calls[0][0])).toContain(i18nT('components.updateFoundModal.work_kind_unreadable'))
+
+    ask.mockResolvedValue(true)
+    const going = expect(api.confirmRestartIfWorkRunning(15_000)).resolves.toBeUndefined()
+    await vi.advanceTimersByTimeAsync(30_000)
+    await going
+  })
+
+  it('a refusal that comes after no answer stops the restart, also after a yes', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockImplementationOnce(hangs)
+      .mockResolvedValue(res(409, { ok: false, code: 'restart_policy_unusable', error: 'the policy file is unreadable' }))
+    stubAppConfirm(true)
+    const refused = expect(api.confirmRestartIfWorkRunning(15_000)).rejects.toThrow('the policy file is unreadable')
+    await vi.advanceTimersByTimeAsync(15_000)
+    await refused
+  })
+
+  it('a refusal whose body never ends is still the refusal, and asks nothing', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => ({ ...res(409, {}), statusText: 'Conflict', text: () => untilAborted<string>(init) }))
+    const ask = stubAppConfirm(true)
+    const refused = expect(api.confirmRestartIfWorkRunning(15_000)).rejects.toMatchObject({ status: 409 })
+    await vi.advanceTimersByTimeAsync(15_000)
+    await refused
+    expect(ask).not.toHaveBeenCalled()
+  })
+})

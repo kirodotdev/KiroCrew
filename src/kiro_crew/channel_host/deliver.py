@@ -167,7 +167,13 @@ def owner_message(event: dict[str, Any], is_owner: Callable[[str], bool]) -> boo
 
 
 def _role_block(
-    d: dict[str, Any], owner: bool, trusted: bool, member: str, entry_owner: str = ""
+    d: dict[str, Any],
+    owner: bool,
+    trusted: bool,
+    member: str,
+    entry_owner: str = "",
+    *,
+    proven: bool,
 ) -> str:
     """``[role <word>] `` for a Slack sender, with the name the owner gave them, or "".
 
@@ -182,16 +188,20 @@ def _role_block(
     While the built-in Slack is not connected, an entry whose own owner id
     (*entry_owner*) is set reads the record against the workspace its server proved
     (:func:`~kiro_crew.slack.sender_label.role_and_name`).
+    A message the host did not prove (*proven* is false: read back after a restart, or
+    from a server that does not vouch for it), a reaction and a button press read
+    ``not checked``: it may be the owner's own, so no role is claimed for it.
     Every other sender is a guest with no name and the record is not read: a bot or
     an app's post under any id, one ``*`` gives no grant (outside the Bot's listed
-    conversations), a reaction or a button press, a message from another
-    workspace, and every sender while neither workspace is known. So is one the
-    record does not name.
+    conversations), a message from another workspace, and every sender while neither
+    workspace is known. So is one the record does not name.
     """
     if member != "slack":
         return ""
     if owner:
         return "[role owner] "
+    if not proven:
+        return "[role not checked] "
     from kiro_crew.slack.sender_label import role_and_name
 
     person = trusted and d.get("sender_is_bot") == "false"
@@ -403,11 +413,14 @@ def event_text(
         label = "allowed sender"
     else:
         label = "untrusted"
+    # A label only: whoever sent it, was the message itself proven live?
+    proven = trusted or listed_message(event, lambda _id: True)
+    role = _role_block(d, owner, trusted, member, entry_owner, proven=proven)
     return (
         f"[Channel message, {label}] "
         f"[{where}] "
         f"[msg {_token(d['message_id'])}] "
-        f"{_role_block(d, owner, trusted, member, entry_owner)}{who}: {_framed(d['text'])}"
+        f"{role}{who}: {_framed(d['text'])}"
     )
 
 
@@ -492,6 +505,26 @@ def _waiting_work(slot: Any) -> bool:
     return holds_sendable_entry(slot._queue)
 
 
+def _restart_holds(state: Any, slot: Any) -> bool:
+    """Whether a stop or restart of the gateway keeps a message for *slot* in its source.
+
+    A stop ends the running turn, which would free the chat for this message: its row
+    would then be the newest, so the next start would not go on with the turn that was cut.
+    For the same reason it waits, after the start, until that turn has been resumed.
+    An in-app restart is under way (``_gateway_restart_in_progress``) before it refuses new
+    turns (``SessionManager._closing``), and both come before the stop itself: a turn that
+    started then would be refused halfway, on no list to resume, and never be answered.
+    """
+    from kiro_crew.dashboard.restart_resume import resume_comes_first
+    from kiro_crew.session import process_shutdown_requested
+
+    sessions = getattr(state, "sessions", None)
+    restarting = getattr(state, "_gateway_restart_in_progress", False) is True
+    if restarting or getattr(sessions, "_closing", False) is True:
+        return True
+    return process_shutdown_requested(sessions) or resume_comes_first(state, slot.key)
+
+
 def _yolo_holds(slot: Any) -> bool:
     """Whether the live YOLO holds a message for *slot*: the gateway grant, or its own chat's.
 
@@ -574,6 +607,8 @@ async def deliver_to_session(
     joins the chat's queue does not call it.
     *replies_to* is the ``(server, bot, conversation)`` the message came from: the
     turn it starts may reply there in text without asking (``reply_grant``).
+    While the gateway restarts or stops, and after a start until the turn a restart cut in
+    this chat has been resumed, every message is held (:func:`_restart_holds`).
     *nudge* (with *admit*) is a loop job's wake (``scheduling.loops``): ``cycle``,
     ``loop_id`` and ``shown``, the row's text. Its turn starts as that loop's own cycle
     (:func:`_start_loop_turn`), never queued.
@@ -639,6 +674,8 @@ async def deliver_to_session(
     # shortcut: no mid-turn steer for an untrusted message; add one once a steer can
     # carry the untrusted mark.
     if crew_pause.holds_send(slot, person=owner):
+        return False
+    if _restart_holds(state, slot):
         return False
     if slot.running:
         if not (steer and not untrusted):
@@ -879,6 +916,7 @@ async def stop_session(
         return
     if not slot.running:
         crew_pause.note_idle_stop(slot)
+        await crew_pause.save_stops(slot)
         return
     # Not escalated: a repeated press is one decision, never a hard kill.
     # A person's Stop: Resume all does not continue this turn.

@@ -1520,11 +1520,10 @@ def _publish_empty_ceiling(
 ) -> bool:
     """Write *content* (default: the empty document) to a temp, then move it into place.
 
-    Two steps rather than ``open(target, O_CREAT | O_EXCL)`` followed by a write,
-    because the one-step form publishes the NAME before the BYTES: a crash, a full
-    disk, or a signal in between leaves a zero-length file at the ceiling path, and
-    zero length is not valid JSON — the reader would see corrupt where this function
-    means absent. Here the target only ever appears once its content is complete.
+    Two steps rather than ``open(target, O_CREAT | O_EXCL)`` and a write: that form
+    publishes the NAME before the BYTES, so a crash, a full disk or a signal in between
+    leaves a zero-length file, which a reader refuses as corrupt. The temp is synced
+    first, so a power cut cannot do the same. The directory is not: a lost name is absent.
 
     :func:`_move_into_place` is the publish because it is the no-clobber one: unlike
     ``os.replace`` it fails with ``EEXIST`` instead of overwriting, so a racing spawn — or
@@ -1556,6 +1555,7 @@ def _publish_empty_ceiling(
             if written <= 0:
                 raise OSError(errno.EIO, "short write to a ceiling temp file", tmp)
             view = view[written:]
+        os.fsync(fd)
         os.close(fd)
         fd = -1
         _move_into_place(tmp, target)

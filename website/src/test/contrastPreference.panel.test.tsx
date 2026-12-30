@@ -82,7 +82,7 @@ import { settingsRoute } from '../components/commandPalette/settingsRoute'
 const THEME_ROUTE = '/settings?tab=display&sub=appearance'
 const NOTICE = 'High Contrast is on'
 const ALWAYS_HIGH_BODY = 'Contrast: Always high.'
-const FOLLOW_SYSTEM_BODY = 'Contrast: Follow system.'
+const FOLLOW_SYSTEM_BODY = 'Your operating system is asking for more contrast.'
 const MODE_NOTE = 'Mode still picks the light or dark version of High Contrast.'
 
 function Location() {

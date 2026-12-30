@@ -50,7 +50,7 @@ fixture is refused for.
 | Harness | Install | What it needs to reach a model | Overrides |
 |---|---|---|---|
 | goose | `curl -fsSL https://raw.githubusercontent.com/block/goose/main/download_cli.sh \| GOOSE_VERSION=1.64.0 bash` | A provider. `goose configure` in a terminal names one and stores its key; the key lands in the OS keyring, or in `~/.config/goose/secrets.yaml` when `GOOSE_DISABLE_KEYRING` selects file storage. A locally served model is named as the provider instead and needs no key. `GOOSE_PROVIDER` / `GOOSE_MODEL` in the environment select one without touching the config. | `GOOSE_BIN` points at the binary. `XDG_CONFIG_HOME` relocates the whole config tree, secrets included — useful for a scratch capture. |
-| pi | `npm i -g pi-acp@0.0.35 @earendil-works/pi-coding-agent` (both halves: the adapter Crew spawns and the agent it spawns) | A sign-in or a local model. `pi` in a terminal, then its `/login`, writes `~/.pi/agent/auth.json`; or name a locally served model in `~/.pi/agent/models.json` and skip sign-in entirely. | `PI_ACP_BIN` points at the adapter's entry script, `PI_ACP_PI_COMMAND` at the agent. `PI_CODING_AGENT_DIR` relocates pi's whole agent directory. |
+| pi | `npm i -g pi-acp@0.0.36 @earendil-works/pi-coding-agent` (both halves: the adapter Crew spawns and the agent it spawns) | A sign-in or a local model. `pi` in a terminal, then its `/login`, writes `~/.pi/agent/auth.json`; or name a locally served model in `~/.pi/agent/models.json` and skip sign-in entirely. | `PI_ACP_BIN` points at the adapter's entry script, `PI_ACP_PI_COMMAND` at the agent. `PI_CODING_AGENT_DIR` relocates pi's whole agent directory. |
 | opencode | `npm i -g opencode-ai@1` | `opencode auth login`, or a local model in the project's `opencode.json`. | `OPENCODE_BIN` points at the binary. The launch refuses a binary outside the tested major 1. |
 
 opencode is in that table on purpose: it is already a member, so driving it is the
@@ -194,7 +194,8 @@ the frame classes, the section names what the `used` series shows.
 **4. The backend card's unmeasured cell.** The Settings > Agent Harness card renders
 three marks per line — available, not available, and NOT MEASURED — and the third one
 comes from the only per-harness table in `src/kiro_crew/agent_sdk/backend_cards.py`:
-`DECLARED_UNMEASURED`. It is empty on main, so every card is measured today. If your
+`DECLARED_UNMEASURED`. Its only entries are the subagent pick-up line on deepseek and
+goose; every compaction cell is measured today. If your
 harness had an entry there, delete it: a capture is what that cell was waiting for. If
 it had none, there is nothing to do here.
 
@@ -207,9 +208,9 @@ different half-done move:
   must be backed by the deciding set's comment, which names the harness;
 - `test_every_declared_unmeasured_entry_names_a_real_cell` — an entry must name a line
   the card really renders;
-- `test_every_cell_on_every_card_is_measured` — asserts the unmeasured cells are the
-  empty set, so it is the one to edit if an entry ever has to be added rather than
-  removed.
+- `test_only_the_declared_continuation_cells_are_unmeasured` — asserts the unmeasured
+  cells are exactly the declared ones (today the subagent pick-up line on deepseek and
+  goose), so it is the one to edit when an entry is added or removed.
 
 `website/scripts/capture-agent-backend-unmeasured.mjs` captures the screenshots that
 show the three marks side by side. Its header says `DECLARED_UNMEASURED` is empty and

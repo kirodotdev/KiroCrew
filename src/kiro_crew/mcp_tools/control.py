@@ -343,6 +343,18 @@ class _WaitStep(DeferredTool):
                 "ended, and you read its result next. Wait again only for something "
                 f"other than that job. Was waiting for: {self.reason_safe}"
             )
+        if ended_early and end_reason == "job_running":
+            return (
+                f"Wait ended at once, after {elapsed}: a background job of this session still "
+                "runs, and its end reaches you by itself, in this turn or as a new one. Do not "
+                "wait for it, and do not end the turn yet. Few later steps of the request need "
+                "all of its result: a build, a test or a check also runs now, on what is there "
+                "already or on a candidate or a copy; a report or a note needs the result in a "
+                "line or two, so write the rest now. Do these first. With none left, end your "
+                "turn and say what still runs. Call `wait` again only for a time the user set, or "
+                "for something no job of yours watches and no command can check. "
+                f"Was waiting for: {self.reason_safe}"
+            )
         if ended_early:
             return f"Wait ended early by the user after {elapsed}. Resuming: {self.reason_safe}"
         if process_exited:
@@ -396,6 +408,13 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
         return "Error: the hook's execution identity is unavailable; Global was not used"
     if execution.memory_mode != "persistent":
         return "Error: hook registration is disabled for Incognito and Temporary sessions"
+    from kiro_crew.dashboard.crew_api_app_turn import is_grants
+
+    if is_grants(execution.app):
+        mcp_core.sel().log_tool_invocation(
+            session_key=caller, source="mcp", tool_name="register_hook", outcome="denied"
+        )
+        return "Error: a turn started by an app cannot register a hook"
     if execution.member_id is not None:
         hook_id = f"{execution.store.store_id}:{hook_id}"
     # After the member prefix: a member's id always holds a ":", so only a Global

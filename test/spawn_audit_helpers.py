@@ -1058,6 +1058,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # through ``acp/harness/codex.py``). Not sandboxed for the same reason: the
         # relay already runs where the harness runs the server.
         "mcp_gateway/stub_fallback.py::_start_filtered_child",
+        # The stub's reader of a file a tool call sends. ONE fixed argv, this core's own
+        # interpreter and module (``isolated_python_argv``), no shell, a 20s limit. The
+        # stub already runs inside the chat's sandbox and the child inherits it, which
+        # is the point: the path from the call goes in as JSON on stdin, never as argv,
+        # and the child can open only what the chat can.
+        "mcp_sent_file.py::copy_for_call",
         # The KAS MCP launcher's Windows branch, the same shape as the entry above:
         # the KAS engine (already inside Crew's sandbox) starts the launcher, which
         # runs the command and env the gateway recorded in an owner-only snapshot

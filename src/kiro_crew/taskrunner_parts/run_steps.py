@@ -11,7 +11,9 @@ Instance fields written: ``_stall_cancelled_ids``.
 
 Instance fields read: ``_auto_test``, ``_ctx``, ``_global_timeout``, ``_max_parallel_steps``,
 ``_on_approval``, ``_on_tool_approval``, ``_require_verification``, ``_sessions``,
-``_task_admission``, ``_test_cmd``, ``_token_budget``, ``_work_dir``, ``_workflow_service``.
+``_task_admission``, ``_test_cmd``, ``_work_dir``, ``_workflow_service``.
+
+The helper ``_past_limit`` also reads ``_token_budget``.
 """
 
 from __future__ import annotations
@@ -38,8 +40,8 @@ from kiro_crew.task_models import (
 from kiro_crew.task_planner import group_parallel_tasks
 from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_reporting import decompose_recording_refusal
-from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
-from kiro_crew.workflow_memory import inherited_step_agent
+from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX, is_saved_run
+from kiro_crew.workflow_memory import TaskSnapshotError, inherited_step_agent
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -109,6 +111,50 @@ class _MonotonicAge:
 _MonotonicAge.__module__ = "kiro_crew.taskrunner"
 
 
+async def _past_limit(runner: TaskRunner, run: Project) -> bool:
+    """True, with *run* failed and the user told, when no further step may start: the run's
+    time or tokens are used up. Asked right before each step, so a queued one stops too."""
+    # The run's age as the watchdog reads it (``_watchdog_loop``), taken where
+    # ``started_at`` was stamped, so the two global-timeout checks cannot disagree.
+    age = _MonotonicAge.of_run_start(run).age(run.started_at)
+    if runner._global_timeout > 0 and age >= runner._global_timeout:
+        run.status = "failed"
+        run.error = f"Global timeout ({int(runner._global_timeout)}s) exceeded"
+        await runner._notify("Error: Task timed out", run.error, run=run)
+        return True
+    if runner._token_budget > 0 and run.tokens_used >= runner._token_budget:
+        run.status = "failed"
+        run.error = f"Token budget exhausted ({run.tokens_used}/{runner._token_budget})"
+        await runner._notify("Error: Token budget exceeded", run.error, run=run)
+        return True
+    return False
+
+
+async def _save_passed_step(runner: TaskRunner, run: Project, task: Task) -> bool:
+    """Save that *task* passed, before anyone is told; False, with *run* paused, when that fails.
+
+    A restart would bring the step back as pending and carry it out twice, so nothing may be
+    built on it. Paused, not failed: Resume goes on after this step, while the Restart that
+    the Projects page offers for a failed run carries out every step again. While the gateway
+    stops, the run is left as it is (``begin_shutdown``).
+    """
+    if not is_saved_run(run):
+        return True
+    try:
+        await runner._apersist_runs()
+        return True
+    except TaskSnapshotError:
+        logger.warning("Could not save that task %d passed", task.index, exc_info=True)
+    if run.status == "running" and not runner._stopping():
+        run.status = "paused"
+        run.error = (
+            f"Task {task.index} is done, but that could not be saved, so the run is paused. "
+            "Check the free disk space, then press Resume."
+        )
+        await runner._notify("Error: Task not saved", run.error, run=run)
+    return False
+
+
 async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> None:
     if self._require_verification and not (self._auto_test and self._test_cmd):
         # No step could ever verify: stop before any agent turn edits the tree.
@@ -118,10 +164,10 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
         return
     # Bound once per execution: a config reload adopted at a LATER run's
     # entry (``_refresh_from_config``) must not resize this run's groups.
-    max_parallel_steps = self._max_parallel_steps
-    # The run's age as the watchdog reads it (``_watchdog_loop``), taken where
-    # ``started_at`` was stamped, so the two global-timeout checks cannot disagree.
-    run_age = _MonotonicAge.of_run_start(run)
+    # A git run's steps share one worktree and one branch: a commit takes every change
+    # in it and a rejected step's reset deletes them, so each step runs, commits and is
+    # reviewed before the next one starts, whatever the knob says.
+    max_parallel_steps = 1 if run.branch_name else self._max_parallel_steps
     pending = [t for t in run.tasks if t.status == TaskStatus.PENDING]
     already_done = {
         t.index for t in run.tasks if t.status in (TaskStatus.PASSED, TaskStatus.SKIPPED)
@@ -135,15 +181,7 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
             # A run still ``running`` is left so: the process is stopping, and
             # the restart resumes it from its checkpoint (``begin_shutdown``).
             break
-        if self._global_timeout > 0 and run_age.age(run.started_at) >= self._global_timeout:
-            run.status = "failed"
-            run.error = f"Global timeout ({int(self._global_timeout)}s) exceeded"
-            await self._notify("Error: Task timed out", run.error, run=run)
-            break
-        if self._token_budget > 0 and run.tokens_used >= self._token_budget:
-            run.status = "failed"
-            run.error = f"Token budget exhausted ({run.tokens_used}/{self._token_budget})"
-            await self._notify("Error: Token budget exceeded", run.error, run=run)
+        if await _past_limit(self, run):
             break
         resolved = [next((t for t in run.tasks if t.index == ref.index), ref) for ref in group]
         if len(resolved) == 1:
@@ -159,8 +197,9 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
             failed_task = None if success else task
         else:
             titles = ", ".join(t.title for t in resolved)
+            how = " one at a time" if max_parallel_steps == 1 else ""
             await self._notify(
-                "Parallel group", f"Running {len(resolved)} tasks: {titles}", run=run
+                "Parallel group", f"Running {len(resolved)} tasks{how}: {titles}", run=run
             )
             # Bound concurrency with a semaphore sized by the configurable
             # `taskrunner.max_parallel_steps` knob (bound per run above),
@@ -173,9 +212,11 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
 
             async def _run_bounded(t: Task) -> bool:
                 async with sem:
-                    if run.status != "running":
-                        # A sibling paused or failed the run while this step queued:
-                        # it stays PENDING and a Resume runs it.
+                    if run.status != "running" or self._stopping():
+                        # A sibling paused or failed the run, or the gateway began to stop,
+                        # while this step queued: it stays PENDING and a Resume runs it.
+                        return False
+                    if await _past_limit(self, run):
                         return False
                     return await self._execute_single_task(
                         run,
@@ -223,7 +264,7 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
         for t in resolved:
             if t.result and len(t.result) > _RESULT_MEM_CAP:
                 t.result = t.result[:_RESULT_MEM_CAP]
-        await self._apersist_runs()  # persist after each group so crash recovery preserves progress
+        await self._apersist_runs()  # the group-end save: trimmed results, and a lasting fault is raised
 
 
 async def _build_task_prompt(self: TaskRunner, run: Project, task: Task, attempt: int = 1) -> str:
@@ -267,6 +308,8 @@ async def _execute_single_task(
     history_key: str = "",
     session_key: str = "",
 ) -> bool:
+    if run.branch_name and not await git_coord.mark_step_start(run, task, self._stopping):
+        return False
     service = self._workflow_service
     # Admission FIRST: the step holds no session and no slot until the
     # lane grants one, so a queued step costs a row and a future, nothing
@@ -303,14 +346,15 @@ async def _execute_single_task(
             task.error = f"the durable queue refused the step: {exc}"
             task.finished_at = time.time()
             return False
-    if handle is not None and run.status != "running":
-        # A sibling paused or failed the run while this step waited for its lane
-        # slot: the admitted row ends and the step stays PENDING for a Resume.
-        await handle.cancel_async(f"run {run.status}")
-        return False
     marked = True
     if handle is not None:
         try:
+            if run.status != "running" or await _past_limit(self, run):
+                # A sibling paused or failed the run, or its time or tokens ran out, while
+                # this step waited for its lane slot: the admitted row ends and the step
+                # stays PENDING for a Resume.
+                await handle.cancel_async(f"run {run.status}")
+                return False
             marked = await handle.running_async({"index": task.index, "title": task.title[:120]})
         except asyncio.CancelledError:
             # Synchronous, like the body's cancel arm below, which is not
@@ -366,6 +410,7 @@ async def _execute_single_task(
             session_key=session_key,
             require_verification=self._require_verification,
             stopping=self._stopping,
+            save_passed=lambda: _save_passed_step(self, run, task),
             **({"taskq": handle} if handle is not None else {}),
         )
     except asyncio.CancelledError:
@@ -385,7 +430,7 @@ async def _execute_single_task(
             if success:
                 await handle.done_async()
             elif run.status == "paused":
-                await handle.cancel_async(task.error or "run paused")
+                await handle.cancel_async(task.error or run.error or "run paused")
             else:
                 await handle.fail_async(task.error or "step failed")
     # A step back at PENDING did not finish: it paused the run (an [OPTIONS:] ask,
@@ -393,9 +438,11 @@ async def _execute_single_task(
     # gets no ``agent_finished``, like a step a pause or a restart cut. So does a
     # step that failed once the gateway began to stop: the run stays ``running``
     # and the restart runs every step that did not pass again under the same agent
-    # id (``begin_shutdown``), so that run, not this one, decides its outcome.
+    # id (``begin_shutdown``), so that run, not this one, decides its outcome. A step that
+    # passed but could not be saved did not fail either.
     cut = not success and (
-        task.status == TaskStatus.PENDING or (run.status == "running" and self._stopping())
+        task.status in (TaskStatus.PENDING, TaskStatus.PASSED)
+        or (run.status == "running" and self._stopping())
     )
     if service is not None and run.workflow_run_id and not cut:
         try:
@@ -413,10 +460,11 @@ async def _execute_single_task(
 
 
 async def _try_replan(self: TaskRunner, run: Project, failed_task: Task) -> bool:
-    if run.status in ("failed", "paused"):
-        # The step failed the run itself (a force_approval gate with no handler,
-        # a declared status file that says failed), or paused it for the user (a
-        # denied approval, an [OPTIONS:] ask): nothing is planned around it.
+    if run.status in ("failed", "paused") or failed_task.status is TaskStatus.PASSED:
+        # The step passed and only its save failed (``_save_passed_step``), or it failed the
+        # run itself (a force_approval gate with no handler, a declared status file that
+        # says failed), or paused it for the user (a denied approval, an [OPTIONS:] ask):
+        # nothing is planned around it.
         return False
     if run.replan_count >= _MAX_REPLAN:
         run.status = "failed"
@@ -499,9 +547,7 @@ async def _try_replan(self: TaskRunner, run: Project, failed_task: Task) -> bool
     for task in new_tasks:
         if run.status != "running" or self._stopping():
             break
-        if self._token_budget > 0 and run.tokens_used >= self._token_budget:
-            run.status = "failed"
-            run.error = f"Token budget exhausted ({run.tokens_used}/{self._token_budget})"
+        if await _past_limit(self, run):
             return False
         sk = f"{_SESSION_PREFIX}:{run.task_id}:task{task.index}"
         try:

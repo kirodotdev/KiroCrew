@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 from kiro_crew import history_line_writes, history_turn_state
 from kiro_crew.chat_attachments import same_text_modulo_images
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.dashboard import display_verdicts
+from kiro_crew.dashboard import display_verdicts, late_results
 from kiro_crew.dashboard.row_digests import is_written, of_written_row, row_digests
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES, row_mid
 from kiro_crew.history import (
@@ -262,32 +262,17 @@ def _diff_dropped_message_lines(old_lines: list[str], new_lines: list[str]) -> l
     Both inputs are full file-line lists (metadata line at index 0, which is
     skipped on both sides). Compares by normalized JSON (``sort_keys``, so a
     key-order change is not a spurious drop). Corrupted/unparseable old lines
-    are treated as dropped (archived). This is the same drop-detection rule
-    ``ConversationLog.rewrite_session`` applies; it is factored out here so the
-    dashboard rewrite path and ``rewrite_session`` share one definition.
+    are treated as dropped (archived). This is the drop-detection rule
+    ``ConversationLog.rewrite_session`` applies, except that a tool result which
+    only moves from a later row to its own drops neither row.
     """
+    # Function scope: an owner imports only what the facade imports.
+    from kiro_crew.history_late_results import comparable
+
     if old_lines and _is_header(old_lines[0]):
         old_lines = old_lines[1:]
-    kept_serialized: set[str] = set()
-    for ln in new_lines[1:]:
-        if not ln.strip():
-            continue
-        try:
-            kept_serialized.add(json.dumps(json.loads(ln), sort_keys=True))
-        except ValueError:
-            continue
-    dropped: list[str] = []
-    for ln in old_lines:
-        if not ln.strip():
-            continue
-        try:
-            normalized = json.dumps(json.loads(ln), sort_keys=True)
-        except ValueError:
-            dropped.append(ln)  # corrupted line → archive it
-            continue
-        if normalized not in kept_serialized:
-            dropped.append(ln)
-    return dropped
+    kept = {text for _line, text in comparable(new_lines[1:])}
+    return [line for line, text in comparable(old_lines) if text is None or text not in kept]
 
 
 def _archive_dropped_lines(
@@ -1336,7 +1321,7 @@ def _scan_foreign(
             len(foreign),
         )
     slot._foreign_reported = seen
-    return (prefix, foreign, dedup_dropped)
+    return (prefix, list(foreign), dedup_dropped)  # the cache keeps the file's own lines
 
 
 def first_file_change_row(window: list[dict]) -> int:
@@ -1367,10 +1352,11 @@ def appendable_tail(
     identity, ``disk_older``, the metadata line and the window's digests. When the file is
     still exactly that file (nobody else wrote it, nothing tore it), the metadata line is
     unchanged (``same_line``), and every window row that save wrote is still here unchanged
-    -- a trim at the window cap only moves rows without file changes into the prefix -- the
-    file already holds this save's full payload minus the new rows. Only those are built and
-    serialized, and the file is not read. Rows no save writes are left out: a trim counts
-    file lines. Any other case takes the full rewrite, which also repairs a torn tail.
+    -- a trim at the window cap only moves rows without file changes into the prefix -- only
+    the new rows are written, and the file is not read. A tool row that only gained its result
+    is unchanged too: ``late_results.ride`` puts the result on a new row, or sets *digests*
+    back for a later save. Rows no save writes are left out: a trim counts file lines. Any
+    other case takes the full rewrite, which also repairs a torn tail.
     """
     basis = slot._append_basis
     if basis is None or rewrite or retired_rows is not None:
@@ -1381,18 +1367,22 @@ def appendable_tail(
     trimmed = disk_older - older
     # By the digest, not the row again: the event loop may change a row meanwhile.
     held = [d for d in saved if of_written_row(d)]
-    now = [(m, d) for m, d in zip(window, digests, strict=True) if of_written_row(d)]
+    now = [i for i, d in enumerate(digests) if of_written_row(d)]
     kept = len(held) - trimmed
-    same = [d for _m, d in now[: max(kept, 0)]]
     if (
         where != str(path)
         or not history_turn_state.same_line(meta, meta_str)
         or not 0 <= trimmed <= first_file_change
-        or kept < 0
-        or same != held[trimmed:]
-        or b"" in same
+        or not 0 <= kept <= len(now)
+        or b"" in (digests[i] for i in now[:kept])
         or file_identity(path) != identity
     ):
+        return None
+    changed = {i: h for i, h in zip(now, held[trimmed:]) if digests[i] != h}
+    ride = late_results.ride(
+        slot, path, identity[3], window, digests, changed, has_new_row=kept < len(now)
+    )
+    if ride is None:
         return None
     if (identity, meta) != (basis[1], basis[3]):
         # The new line's length may have moved the older rows the cache places.
@@ -1401,11 +1391,10 @@ def appendable_tail(
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
 
     attachments = (path.parent, path.stem)
-    entries = [
-        e
-        for m, _digest in now[kept:]
-        if (e := cp._build_message_entry(m, attachments=attachments)) is not None
-    ]
+    new = (cp._build_message_entry(window[i], attachments=attachments) for i in now[kept:])
+    entries = late_results.settle(slot, ride, [e for e in new if e is not None], digests)
+    if entries is None:
+        return None
     lines = [json.dumps(e) + "\n" for e in entries]
     display_verdicts.note_written_lines(history_key, lines)
     if entries:
@@ -1562,6 +1551,9 @@ def compose_payload(
     # case (indistinguishable from a distinct same-content message without
     # a stable per-message id), so ``archive_dedup`` archives it before the
     # atomic replace, and keeps it in ``foreign_lines`` when that fails.
+    frozen_prefix = late_results.carry_over(
+        slot, path, frozen_prefix, window_entries, window_lines, foreign_lines
+    )
     tail = "".join(_interleave_foreign_lines(window_entries, window_lines, foreign_lines))
     payload: str | StreamedPayload = (
         StreamedPayload(meta_str, frozen_prefix, tail)

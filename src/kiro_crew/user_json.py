@@ -14,7 +14,7 @@ drops the mark.
 Only reading changes. Writers keep emitting ``json.dumps`` text, so a file read
 here and written back comes out as plain BOM-free UTF-8.
 
-The module imports nothing from the package, so any layer can use it.
+Importing the parser loads only the standard library.
 """
 
 from __future__ import annotations
@@ -37,8 +37,7 @@ _BOM_CHAR = "\ufeff"
 #: UTF-32LE mark (FF FE 00 00) begins with the UTF-16LE one, so the UTF-16 check
 #: must come after it. This is the one table both the default-backend readers and
 #: the kiro-cli settings read (``acp.session_mcp``) consult, so the cause they name
-#: the user cannot drift apart. ``user_json`` imports nothing from the package, so
-#: ``acp`` can import this.
+#: the user cannot drift apart.
 _WIDE_BOMS = (
     (codecs.BOM_UTF32_LE, "UTF-32"),
     (codecs.BOM_UTF32_BE, "UTF-32"),
@@ -277,13 +276,14 @@ def loads_mcp_config(text: str, *, jsonc: bool = False, blank_ok: bool = False) 
     return data
 
 
-def load_mcp_servers(path: Path) -> dict[str, Any]:
+def load_mcp_servers(path: Path, *, settled: bool = False) -> dict[str, Any]:
     """The ``mcpServers`` map of a hand-edited MCP config, or ``{}``.
 
     A missing, unreadable or malformed file, a non-object root, and an
     ``mcpServers`` that is not an object all contribute no servers.
     """
-    servers = load_user_json_object(path).get("mcpServers", {})
+    document, _ = read_user_json_object(path, settled=settled)
+    servers = document.get("mcpServers", {})
     if not isinstance(servers, dict):
         logger.warning("Ignoring %s: mcpServers is not an object", path)
         return {}
@@ -299,7 +299,7 @@ def load_user_json_object(path: Path) -> dict[str, Any]:
     return read_user_json_object(path)[0]
 
 
-def read_user_json_object(path: Path) -> tuple[dict[str, Any], bool]:
+def read_user_json_object(path: Path, *, settled: bool = False) -> tuple[dict[str, Any], bool]:
     """:func:`load_user_json_object`'s object, and whether *path* was absent or read.
 
     The flag is False only for something at *path* that was ignored (unreadable, a
@@ -308,29 +308,30 @@ def read_user_json_object(path: Path) -> tuple[dict[str, Any], bool]:
     that could not say.
     """
     try:
-        mode = path.stat().st_mode
-    except (FileNotFoundError, NotADirectoryError):
-        return {}, not os.path.lexists(path)
-    except (OSError, ValueError) as exc:
-        logger.warning("Ignoring invalid %s: %s", path, exc)
-        return {}, False
-    if not stat.S_ISREG(mode):
-        return {}, False
-    try:
-        raw = path.read_bytes()
-    except OSError as exc:
-        logger.warning("Ignoring invalid %s: %s", path, exc)
-        return {}, False
-    # A UTF-16/UTF-32 file (a Windows redirect's default) cannot be decoded as
-    # UTF-8, so it is skipped either way. Name the cause first, in the words the
-    # kiro-cli path uses, instead of the opaque ``'utf-8' codec can't decode``.
-    reason = wide_bom_reason(raw)
-    if reason is not None:
-        logger.warning("Ignoring %s: %s", path, reason)
-        return {}, False
-    try:
+        try:
+            mode = path.stat().st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            return {}, not os.path.lexists(path)
+        if not stat.S_ISREG(mode):
+            return {}, False
+        if path.name == "mcp.json":  # the helpers start without that module
+            from kiro_crew.mcp_file_save import read_settled
+
+            raw = read_settled(path, path.read_bytes)
+        else:
+            raw = path.read_bytes()
+        # Give a wide-encoded file the same actionable diagnosis as kiro-cli.
+        reason = wide_bom_reason(raw)
+        if reason is not None:
+            logger.warning("Ignoring %s: %s", path, reason)
+            return {}, False
         data = loads_user_jsonc(raw.decode("utf-8"))
-    except (ValueError, OSError) as exc:
+    except (OSError, ValueError) as exc:
+        if settled:
+            from kiro_crew.mcp_file_save import HalfSaved
+
+            if isinstance(exc, (HalfSaved, BlockingIOError)):
+                raise
         logger.warning("Ignoring invalid %s: %s", path, exc)
         return {}, False
     if not isinstance(data, dict):

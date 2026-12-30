@@ -375,8 +375,10 @@ def _read_global_mcp_text() -> str:
     ``PermissionError`` that outlasts the retry propagates to the caller.
     """
     from kiro_crew.atomic_write import read_bytes_with_retry
+    from kiro_crew.mcp_file_save import read_settled
 
-    return read_bytes_with_retry(_global_mcp_json()).decode("utf-8")
+    path = _global_mcp_json()
+    return read_settled(path, lambda: read_bytes_with_retry(path)).decode("utf-8")
 
 
 def _load_config_or_refusal(
@@ -408,8 +410,10 @@ def _load_config_or_reason(path: Path) -> dict[str, Any] | str:
     read) or ``"corrupt"`` (it does not decode, parse, or hold an object), so a
     caller can still name which refusal applies.
     """
+    from kiro_crew.mcp_file_save import read_mcp_text
+
     try:
-        data = loads_user_jsonc(path.read_text(encoding="utf-8"), blank_ok=True)
+        data = loads_user_jsonc(read_mcp_text(path), blank_ok=True)
     except FileNotFoundError:
         return {"mcpServers": {}}
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -543,8 +547,10 @@ def _has_json_comments_on_disk(path: Path) -> bool:
     emits plain JSON, so writing it back would drop the user's comments and
     commented-out servers. Writers refuse instead of rewriting it.
     """
+    from kiro_crew.mcp_file_save import read_mcp_text
+
     try:
-        text = path.read_text(encoding="utf-8")
+        text = read_mcp_text(path)
     except OSError:
         return False
     return has_json_comments(text)
@@ -610,8 +616,10 @@ def _load_json_or_empty(path: Path) -> dict[str, Any]:
     partially-applied changes without a rebuild. ``UnicodeDecodeError`` covers a
     hand-edited file saved in a legacy code page, which is not valid UTF-8.
     """
+    from kiro_crew.mcp_file_save import read_mcp_text
+
     try:
-        data = loads_user_jsonc(path.read_text(encoding="utf-8"))
+        data = loads_user_jsonc(read_mcp_text(path))
         return data if isinstance(data, dict) else {}
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return {}
@@ -737,14 +745,22 @@ def _publish(path: Path, data: dict) -> None:
         # Imported here so the facade serves no extra module names.
         import os
 
+        from kiro_crew.atomic_write import on_event_loop, refuse_linked_parent
         from kiro_crew.config import write_provenance
+        from kiro_crew.mcp_file_save import save_in_place
 
-        # The store is sealed read-only in every sandbox, and a save is a new inode, so
-        # the save is recorded for the launcher's pin (``config.write_provenance``).
+        content = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+        refuse_linked_parent(path)
+        if save_in_place(path, content):
+            return
+        # The store is sealed read-only in every sandbox, and this save is a new inode, so
+        # it is recorded for the launcher's pin (``config.write_provenance``).
         atomic_write(
             path,
-            (json.dumps(data, indent=2) + "\n").encode("utf-8"),
+            content,
             restrict_to_owner=True,
+            # A power cut must not leave the server list empty.
+            fsync=not on_event_loop(),
             on_staged=write_provenance.staging_hook(path) if os.name == "posix" else None,
         )
     else:

@@ -1,11 +1,13 @@
 import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { hashKey, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw, ShieldCheck, Receipt } from 'lucide-react'
 import { api, type AwsConsentStatus } from '../api/client'
-import ErrorNotice from './ErrorNotice'
+import ErrorNotice, { HiddenWhileWaiting } from './ErrorNotice'
 import { Btn, Badge, Card, CardTitle } from './ui'
 import { i18nT } from '../i18n/t'
 import { fmtDate } from '../i18n/format'
+
+const targetOf = (status: AwsConsentStatus) => JSON.stringify([status.profile, status.region])
 
 /**
  * Confirmation gate for a paid AWS service (Amazon Polly, Amazon Transcribe).
@@ -33,6 +35,10 @@ import { fmtDate } from '../i18n/format'
 export default function AwsConsentGate({
   service,
   onConsentChange,
+  onConfirm,
+  onConfirmed,
+  withdrawable = true,
+  withdrawEffect,
   compact = false,
   askAgent = false,
   target,
@@ -41,6 +47,17 @@ export default function AwsConsentGate({
   service: string
   /** Invalidate caller-owned queries whose content depends on this grant. */
   onConsentChange?: () => void
+  /** The confirmation was recorded: a host whose confirm button also turns its service on does so here,
+   *  unless the person chose something else after that press. It gets what *onConfirm* returned at
+   *  that press: two confirmations can be on their way at once. */
+  onConfirmed?: (press?: number) => void
+  /** The confirm button was pressed; its answer can take seconds. */
+  onConfirm?: () => number
+  /** Off while the host shows another way to stop the service: the receipt then only informs. */
+  withdrawable?: boolean
+  /** What withdrawing does here, where the shared sentence does not say it: for a service the host
+   *  turned off, so its receipt has no green. */
+  withdrawEffect?: string
   /**
    * Render as ONE ROW instead of the full card, for a host that already owns a
    * "Paid services" card and stacks several gates in a `divide-y` list. Every
@@ -63,8 +80,9 @@ export default function AwsConsentGate({
    */
   askAgent?: boolean
   /**
-   * Explicit (profile, region) to confirm — bedrock-kb only, where the target
-   * lives in the add-source form until the source is saved. The backend probes
+   * Explicit (profile, region) to confirm: for bedrock-kb, where the target
+   * lives in the add-source form until the source is saved, and bedrock-voice,
+   * where the grant itself keeps it. The backend probes
    * this target fresh and 409s on any echo mismatch, and a grant only ever
    * authorizes calls whose (profile, region) match it exactly.
    */
@@ -78,13 +96,14 @@ export default function AwsConsentGate({
 }) {
   const qc = useQueryClient()
   const held = useOwnerOnlyAction('owner_credentials.consent')
+  const queryKey = target
+    ? ['awsConsent', service, target.profile, target.region]
+    : ['awsConsent', service]
   const consentQ = useQuery<AwsConsentStatus>({
     // The plain key stays exactly ['awsConsent', service] — hosts seed and
     // invalidate it by that shape. Only a targeted (bedrock-kb) mount keys
     // the target in, so per-target probes do not share cache entries.
-    queryKey: target
-      ? ['awsConsent', service, target.profile, target.region]
-      : ['awsConsent', service],
+    queryKey,
     // Two-arg call only when a target exists: every non-bedrock mount keeps
     // the plain single-arg shape (pinned by the gate's own tests).
     queryFn: () => (target ? api.awsConsent(service, target) : api.awsConsent(service)),
@@ -110,10 +129,55 @@ export default function AwsConsentGate({
         ? api.grantAwsConsent(service, shown, target)
         : api.grantAwsConsent(service, shown)
     },
+    onMutate: () => onConfirm?.(),
+    onSuccess: (_data, _asked, press) => onConfirmed?.(press),
     onSettled: invalidate,
   })
+  // A sign-in that ran out is renewed outside this page, so nothing here would ask again by itself.
+  // It carries the target it asked for, which may not be the one shown when the answer comes.
+  const recheckMut = useMutation({
+    mutationFn: (asked: { target: typeof target; queryKey: string[]; of: string }) => api.awsConsent(service, asked.target, true),
+    onSuccess: (data, asked) => {
+      // The settings may name another profile by now, and its own answer be here already.
+      const shown = qc.getQueryData<AwsConsentStatus>(asked.queryKey)
+      if (shown && targetOf(shown) !== asked.of) return
+      // This very answer shows: only the first one after another sign-in says that the account changed.
+      qc.setQueryData(asked.queryKey, data)
+      void qc.invalidateQueries({ queryKey: ['awsConsent', service], predicate: q => q.queryHash !== hashKey(asked.queryKey) })
+      onConsentChange?.()
+    },
+  })
+  // Why the account can not be named, or why asking again failed, with the way to ask.
+  const unresolved = (status: AwsConsentStatus, className: string) => {
+    const failed = recheckMut.variables?.of === targetOf(status) ? recheckMut.error : null
+    const message = failed
+      ? (failed instanceof Error ? failed.message : String(failed))
+      // The AWS CLI's own words for a sign-in that ran out name nothing a reader can do.
+      : status.signIn
+        ? i18nT('components.awsConsentGate.sign_in_again', { retry: i18nT('components.awsConsentGate.retry') })
+        : status.identityDetail
+    return (
+      <div className={'flex flex-wrap items-center gap-2 ' + className}>
+        <ErrorNotice
+          variant="inline"
+          className="min-w-0"
+          askAgent={askAgent}
+          testId="aws-consent-identity-error"
+          message={message}
+        />
+        <HiddenWhileWaiting message={message}>
+          <Btn onClick={() => recheckMut.mutate({ target, queryKey, of: targetOf(status) })} disabled={recheckMut.isPending} busy={recheckMut.isPending} data-testid={'aws-consent-' + service + '-recheck'}>
+            <RefreshCw size={13} />
+            {i18nT('components.awsConsentGate.retry')}
+          </Btn>
+        </HiddenWhileWaiting>
+      </div>
+    )
+  }
   const revokeMut = useMutation({
     mutationFn: () => api.revokeAwsConsent(service),
+    // At once, before the reads that follow: each asks AWS, which takes seconds.
+    onSuccess: () => qc.setQueriesData<AwsConsentStatus>({ queryKey: ['awsConsent', service] }, old => old && { ...old, granted: false, grant: null }),
     onSettled: invalidate,
   })
 
@@ -240,9 +304,10 @@ export default function AwsConsentGate({
   // confirmation") even here: a bare "Withdraw" beside a cloud-drive row read
   // as withdrawing the drive itself.
   if (compact && c.granted && !c.revokedOnAccountChange) {
+    const off = withdrawable && !!withdrawEffect
     return (
       <div className={rowClass} data-testid={'aws-consent-' + service}>
-        <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-ok" aria-hidden="true" />
+        <ShieldCheck className={'h-3.5 w-3.5 shrink-0 ' + (off ? 'text-muted' : 'text-ok')} aria-hidden="true" />
         <div className={rowTextClass}>
           <div className="truncate font-medium text-text-strong">{c.serviceLabel}</div>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[12px] text-muted">
@@ -251,6 +316,7 @@ export default function AwsConsentGate({
               <span className="font-mono" data-testid="aws-consent-account">{accountText}</span>
             </span>
             {sep}
+            {target && <><span data-testid="aws-consent-region">{region}</span>{sep}</>}
             <span className="min-w-0 truncate font-mono" data-testid="aws-consent-source">{c.credentialSource}</span>
             {c.grant?.granted_at && (
               <>
@@ -264,21 +330,27 @@ export default function AwsConsentGate({
           {/* What the withdraw DOES, said before it is clicked: a reader who
               could not tell whether the drive would keep working did not dare
               click it, and the row is its only surface on the landing pane. */}
-          <div className="mt-0.5 text-[12px] text-muted" data-testid="aws-consent-withdraw-effect">
-            {i18nT('components.awsConsentGate.withdraw_effect')}
-          </div>
+          {withdrawable && (
+            <div className="mt-0.5 text-[12px] text-muted" data-testid="aws-consent-withdraw-effect">
+              {withdrawEffect ?? i18nT('components.awsConsentGate.withdraw_effect')}
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-2">
-          <Badge variant="ok">{i18nT('components.awsConsentGate.badge_confirmed')}</Badge>
-          <Btn
-            danger
-            disabled={busy || held}
-            onClick={() => revokeMut.mutate()}
-            data-testid={'aws-consent-' + service + '-withdraw'}
-          >
-            {i18nT('components.awsConsentGate.withdraw')}
-          </Btn>
+          <Badge variant={off ? 'muted' : 'ok'}>{i18nT('components.awsConsentGate.badge_confirmed')}</Badge>
+          {withdrawable && (
+            <Btn
+              danger
+              disabled={busy || held}
+              onClick={() => revokeMut.mutate()}
+              data-testid={'aws-consent-' + service + '-withdraw'}
+            >
+              {i18nT('components.awsConsentGate.withdraw')}
+            </Btn>
+          )}
         </div>
+        {/* The confirmation stands, and nothing runs in the account until AWS names it again. */}
+        {target && !c.identityResolved && c.identityDetail ? unresolved(c, 'basis-full') : null}
         {/* A full-width child of the row, so a refused withdraw is said under the
             receipt it failed to remove rather than breaking the row's layout. */}
         {ownerNote}
@@ -350,15 +422,7 @@ export default function AwsConsentGate({
         {/* Why the confirm is inert. `identityDetail` is only set when the
             identity probe FAILED, so it is an error surface and the hand-off is
             the host's call, exactly as in the full card. */}
-        {!c.identityResolved && c.identityDetail ? (
-          <ErrorNotice
-            variant="inline"
-            className="basis-full"
-            askAgent={askAgent}
-            testId="aws-consent-identity-error"
-            message={c.identityDetail}
-          />
-        ) : null}
+        {!c.identityResolved && c.identityDetail ? unresolved(c, 'basis-full') : null}
         {ownerNote}
         {writeNotice('basis-full')}
       </div>
@@ -411,13 +475,7 @@ export default function AwsConsentGate({
         // backend's last_error for the credential check), so it is an error
         // surface. The hand-off decision is the host's, via the same delegated
         // `askAgent` prop the read/write notices use (see the prop doc above).
-        <ErrorNotice
-          variant="inline"
-          className="mb-2"
-          askAgent={askAgent}
-          testId="aws-consent-identity-error"
-          message={c.identityDetail}
-        />
+        unresolved(c, 'mb-2')
       ) : null}
 
       {c.granted ? (

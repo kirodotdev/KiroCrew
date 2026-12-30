@@ -200,6 +200,13 @@ GATEWAY_NOTICE_KAS_SIGNED_OUT = "kas_signed_out"
 # Fixed text; no args.
 GATEWAY_NOTICE_SIGN_IN_RENEWED_RETRYING = "sign_in_renewed_retrying"
 GATEWAY_NOTICE_SIGNED_IN_REFUSED = "signed_in_refused"
+# The same end when the chosen Kiro profile was deleted: the dashboard opens the profile
+# chooser of Settings > Kiro account over the row. Fixed text; no args.
+GATEWAY_NOTICE_KIRO_PROFILE_GONE = "kiro_profile_gone"
+
+# A Kiro sign-in that could not be renewed now and was not refused. Its English is
+# ``host_auth.KAS_SIGN_IN_NOT_RENEWED``. Fixed text; no args.
+GATEWAY_NOTICE_SIGN_IN_NOT_RENEWED = "sign_in_not_renewed"
 
 # The Windows spawn a host policy refused (``AcpSpawnBlocked``). Its English is
 # ``spawn_blocked.spawn_blocked_message``; the file it names rides in
@@ -212,6 +219,10 @@ GATEWAY_NOTICE_WINDOWS_SPAWN_BLOCKED = "windows_spawn_blocked"
 # when a restart from this process can run (the card then offers its restart
 # button), 0 when only quitting and opening Kiro Crew again is left.
 GATEWAY_NOTICE_INSTALL_REMOVED = "install_removed"
+
+# The organization's own network or key rule blocks Kiro (``AcpError.organization_blocked``).
+# Its English is ``auth.organization_block.ORGANIZATION_BLOCKED_TEXT``. Fixed text; no args.
+GATEWAY_NOTICE_ORGANIZATION_BLOCKED = "organization_blocked"
 
 # A session start whose managed MCP servers missed the KAS readiness deadline
 # (``mcp_readiness_timeout``). Fixed text; no args. The row's English stays the
@@ -244,6 +255,15 @@ GATEWAY_NOTICE_HARNESS_TASK_STOPPED = "harness_task_stopped"
 # category Claude Code named (``rate_limit``), empty when it named none, and
 # ``status``, the HTTP status (int), absent for a request that got no response.
 GATEWAY_NOTICE_HARNESS_API_RETRY = "harness_api_retry"
+
+# Kiro's engine waiting to send a limited request again, once per turn and token
+# (``harness_notice_rows``). The per-user limit's ``notice_args`` holds ``seconds`` (int),
+# the wait the engine announced. A busy model's holds ``model``, its name as the engine
+# words it; the row that names none is its own token. The gateway's has no args.
+GATEWAY_NOTICE_ENGINE_WAIT_USER_LIMIT = "engine_wait_user_limit"
+GATEWAY_NOTICE_ENGINE_WAIT_MODEL_LOAD = "engine_wait_model_load"
+GATEWAY_NOTICE_ENGINE_WAIT_MODEL_LOAD_UNNAMED = "engine_wait_model_load_unnamed"
+GATEWAY_NOTICE_ENGINE_WAIT_GATEWAY = "engine_wait_gateway"
 
 # A harness behind the Windows harness mask asks to run something that can write, once
 # per chat (``harness_notice_rows.note_write_limit``). ``notice_args["harness"]`` is

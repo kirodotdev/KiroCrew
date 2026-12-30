@@ -420,6 +420,9 @@ class DefaultMcpToolingProvider:
     ) -> Dict[str, Optional[str]]:
         return {}
 
+    def mcp_share_now(self, server: str) -> str:
+        return "share"
+
     def folder_free_mcp_servers(self) -> FrozenSet[str]:
         return frozenset()
 

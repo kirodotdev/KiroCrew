@@ -21,13 +21,17 @@ from crew_pause_store import forget_and_reload, isolate_pause_store
 
 from kiro_crew import crew_mode, crew_pause
 from kiro_crew.dashboard import chat_handlers, chat_runner
+from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_utils import (
     CRON_NOTIFICATION_KIND,
     SUBAGENT_COMPLETION_KIND,
+    SYNTHETIC_RECOVERY_KIND,
     TEXT_INJECTED_META_KEY,
+    effective_session_key,
 )
 from kiro_crew.dashboard.handlers import crew_pause as handler
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.dashboard.recovery_replays import ReplayFamily, replays_of
+from kiro_crew.testing.wait import async_wait_until, wait_until
 
 ROOT, KEY = "chat-root", "chat-w1"
 
@@ -109,6 +113,14 @@ async def _resume(desk: Any) -> dict[str, Any]:
     return json.loads((await handler.api_crew_resume(req)).text)
 
 
+async def _press_continue(desk: Any) -> int:
+    """The member's own Continue; the status it answered."""
+    app = web.Application()
+    app["state"] = desk.state
+    req = make_mocked_request("POST", "/x", app=app, match_info={"slot": KEY})
+    return (await chat_handlers.api_chat_slot_continue(req)).status
+
+
 async def _resuming(desk: Any) -> asyncio.Task[dict[str, Any]]:
     """Resume all, stopped at the point where the record is gone and the turn still ends."""
     task = asyncio.ensure_future(_resume(desk))
@@ -170,6 +182,122 @@ async def test_the_ending_turns_own_tail_does_not_start_it_first(desk, queue):
     desk.ending.set()
     await resume
     assert await _settle(desk) == ["continued", "auto"]
+
+
+def _queue_revoked_retry(desk: Any) -> None:
+    """The stopped turn's own retry, queued before the pause's Stop moved the Stop count."""
+    qid = desk.slot.queue_insert(0, "retry", kind=SYNTHETIC_RECOVERY_KIND)
+    replays_of(desk.slot).arm(
+        ReplayFamily.ENGINE_RETRY,
+        entry_id=qid,
+        session_key=effective_session_key(desk.slot),
+        stop_gen=desk.slot._stop_generation,
+        session_stop_gen=0,
+    )
+    desk.slot._stopping = True
+    desk.slot._stopping = False
+
+
+@pytest.mark.parametrize("ending", [False, True], ids=["ended", "ending"])
+@pytest.mark.parametrize("queue", [None, *_QUEUED])
+@pytest.mark.asyncio
+async def test_the_stopped_turn_goes_on_when_the_pause_revoked_its_retry(desk, queue, ending):
+    _pause(desk, ending=ending)
+    if queue:
+        queue(desk)
+    _queue_revoked_retry(desk)
+    if ending:
+        resume = await _resuming(desk)
+        desk.ending.set()
+        await resume
+    else:
+        await _resume(desk)
+    assert await _settle(desk) == ["continued", *(["auto"] if queue else [])]
+    assert crew_pause.record(ROOT) is None and not desk.slot._queue
+
+
+@pytest.mark.parametrize("queue", [None, *_QUEUED])
+@pytest.mark.asyncio
+async def test_a_pause_in_a_jobs_turn_goes_on_with_the_failed_message(desk, monkeypatch, queue):
+    """A job's turn ran before the retry of a failed message. The pause stops both, and
+    Resume all goes on once: the chat's own message, never the retry beside it."""
+    desk.slot.append("user", "add the summary", "msg msg-u")
+    if queue:
+        queue(desk)
+    meta = {TURN_ACTOR_META_KEY: "user", chat_runner._RECOVERY_TURN_META_KEY: "t1"}
+    desk.slot.queue_insert(0, "retry", kind=SYNTHETIC_RECOVERY_KIND, meta=meta)
+    monkeypatch.setattr(chat_runner, "_waiting_job_wake", lambda *_a: wake)
+    wake = object()
+    job = asyncio.Event()
+
+    async def _job_turn() -> None:
+        await job.wait()
+        await chat_runner._start_next_queued_turn(desk.state, desk.slot)
+
+    def _spawn(_state: Any, slot: Any) -> None:
+        slot.task = asyncio.ensure_future(_job_turn())
+
+    monkeypatch.setattr(chat_runner, "_spawn_agent_turn", _spawn)
+    assert await chat_runner._start_next_queued_turn(
+        desk.state, desk.slot, predecessor_actor="user", predecessor_turn_id="t1"
+    )
+    crew_pause.pause(ROOT, [KEY], [desk.slot.key])
+    desk.slot._stopping = True
+    desk.slot._stopping = False
+    resume = await _resuming(desk)
+    job.set()
+    await resume
+
+    assert await _settle(desk) == ["continued", *(["auto"] if queue else [])]
+    assert crew_pause.record(ROOT) is None and not desk.slot._queue
+
+
+@pytest.mark.parametrize("queue", _QUEUED)
+@pytest.mark.asyncio
+async def test_a_members_own_continue_stands_in_for_the_retry_the_pause_revoked(
+    tmp_path, monkeypatch, queue
+):
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    _pause(desk)
+    queue(desk)
+    _queue_revoked_retry(desk)
+    assert await _press_continue(desk) == 200
+    assert await _settle(desk) == ["continued", "auto"]
+
+
+@pytest.mark.parametrize("retry", [True, False], ids=["revoked-retry", "no-retry"])
+@pytest.mark.parametrize("queue", _QUEUED)
+@pytest.mark.asyncio
+async def test_a_members_own_continue_after_a_refused_one_still_runs_first(
+    tmp_path, monkeypatch, queue, retry
+):
+    """The refused press already dropped the retry, so only what queued itself is left."""
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    _pause(desk)
+    queue(desk)
+    if retry:
+        _queue_revoked_retry(desk)
+    real = chat_handlers.continue_slot_turn
+    refusal = chat_handlers.SlotContinueRefusal("children run", "slot_subagents_running")
+    monkeypatch.setattr(chat_handlers, "continue_slot_turn", AsyncMock(side_effect=refusal))
+    assert await _press_continue(desk) == 409
+    assert await _settle(desk) == [] and KEY in crew_pause.record(ROOT)["stopped"]
+
+    monkeypatch.setattr(chat_handlers, "continue_slot_turn", real)
+    assert await _press_continue(desk) == 200
+    assert await _settle(desk) == ["continued", "auto"]
+
+
+@pytest.mark.asyncio
+async def test_a_persons_words_replace_the_retry_the_pause_revoked(desk):
+    _pause(desk)
+    desk.slot.queue_append("typed", directive_user_origin=True)
+    _queue_revoked_retry(desk)
+    await _resume(desk)
+    assert await _settle(desk) == ["typed"]
+    assert [m["content"] for m in desk.slot.messages if m.get("role") == "notice"] == [
+        "ℹ️ Auto-continue cancelled — the turn was stopped, nothing was run."
+    ]
 
 
 @pytest.mark.asyncio
@@ -519,6 +647,7 @@ async def test_a_stop_names_a_turn_about_to_begin_only_if_pressed_on_it(
     await desk.slot.task
     if pressed == "while idle":
         crew_pause.note_idle_stop(desk.slot)
+        await crew_pause.save_stops(desk.slot)
     desk.slot._stop_state = "idle"
     desk.slot._turn_admission_reserved = True
     if pressed == "on this one":
@@ -618,3 +747,438 @@ async def test_resume_writes_the_pause_file_no_more_often_with_a_queue(desk, mon
     await _settle(desk)
     # The pause, the record dropped, the hand-back stored: as with an empty queue.
     assert len(writes) == 3
+
+
+def _restart(desk: Any) -> None:
+    """A gateway restart: the pause file is read back, and a slot's Stop mark is gone."""
+    forget_and_reload()
+    crew_pause.forget_stop(desk.slot)
+
+
+def _owed_on_disk() -> set[str]:
+    """Every session the pause file says Resume all continues."""
+    doc = json.loads(crew_pause._path().read_text(encoding="utf-8"))
+    owed = [set(rec["stopped"]) - set(rec.get("ended", [])) for rec in doc["paused"].values()]
+    return {key for keys in [*owed, *doc.get("resuming", {}).values()] for key in keys}
+
+
+@pytest.mark.parametrize("pressed", ["stop", "idle"])
+@pytest.mark.parametrize("gate", [False, True], ids=["pause-stopped", "gate-ended"])
+@pytest.mark.asyncio
+async def test_a_stop_while_paused_outlives_a_restart(desk, pressed, gate):
+    _pause(desk)
+    if gate:
+        crew_pause.owe_turn(desk.slot.key)
+    if pressed == "stop":
+        await _stop(desk)
+    else:
+        crew_pause.note_idle_stop(desk.slot)
+        await crew_pause.save_stops(desk.slot)
+    _restart(desk)
+    # Still paused, and still listed as stopped, so its own Continue stays on offer.
+    assert crew_pause.holds_slot(desk.slot)
+    assert crew_pause.record(ROOT)["stopped"] == [desk.slot.key]
+    if desk.slot.key == KEY:
+        assert handler.pause_view(ROOT)["stopped"] == [KEY]
+    await _resume(desk)
+    assert await _settle(desk) == [] and crew_pause.record(ROOT) is None
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.asyncio
+async def test_only_an_owed_turn_makes_resume_wait_for_memory(desk, monkeypatch, stopped):
+    _pause(desk)
+    if stopped:
+        await _stop(desk)
+    _restart(desk)
+    monkeypatch.setattr(handler, "memory_ready_for_drain", AsyncMock(return_value=False))
+    assert (await _resume(desk)).get("code") == (None if stopped else "memory_preparing")
+    assert (crew_pause.record(ROOT) is None) is stopped
+    assert await _settle(desk) == []
+
+
+@pytest.mark.asyncio
+async def test_a_declined_stop_while_paused_leaves_the_turn_owed(desk):
+    _pause(desk)
+    declined = AsyncMock(return_value={"ok": True, "compacting": True})
+    await crew_pause.stop_for_person(desk.slot, declined())
+    _restart(desk)
+    await _resume(desk)
+    assert await _settle(desk) == ["continued"]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_resume_is_stored_before_the_resume_ends(desk):
+    _pause(desk, ending=True)
+    desk.looks.again.clear()
+    resume = await _resuming(desk)
+    assert _owed_on_disk() == {desk.slot.key}
+    await _stop(desk)
+    assert _owed_on_disk() == set()
+    desk.ending.set()
+    desk.looks.again.set()
+    await resume
+    assert await _settle(desk) == [] and _owed_on_disk() == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then", ["another press", "another write"])
+async def test_a_stop_the_disk_refused_is_said_and_stored_later(desk, monkeypatch, then):
+    _pause(desk)
+    with monkeypatch.context() as mp:
+        mp.setattr(crew_pause, "atomic_write", MagicMock(side_effect=OSError("disk full")))
+        await _stop(desk)
+    assert _owed_on_disk() == {desk.slot.key} and crew_pause.stop_pressed(desk.slot)
+    notices = [m["content"] for m in desk.slot.messages if m.get("role") == "notice"]
+    assert len(notices) == 1 and "could not be saved" in notices[0]
+    if then == "another press":
+        await _stop(desk)
+    else:
+        crew_pause.pause("chat-other", [], [])
+    assert _owed_on_disk() == set()
+
+
+@pytest.mark.parametrize("at", ["before the write", "in the write"])
+@pytest.mark.asyncio
+async def test_a_stop_pressed_while_pause_all_writes_is_stored(root_desk, monkeypatch, at):
+    """On disk before Pause all stops anything: a restart in between keeps the Stop."""
+    desk = root_desk
+    ending = asyncio.Event()
+    desk.slot.task = asyncio.ensure_future(ending.wait())
+    target = "pause" if at == "before the write" else "atomic_write"
+    real, loop, presses, owed = getattr(crew_pause, target), asyncio.get_running_loop(), [], []
+
+    def _slow(*args: Any, **kwargs: Any) -> Any:
+        if not presses:
+            presses.append(asyncio.run_coroutine_threadsafe(_stop(desk), loop))
+            if target == "pause":
+                presses[0].result(timeout=30)
+            else:
+                # Accepted, and waiting for this write to end.
+                wait_until(lambda: desk.slot.key in crew_pause._stops)
+        return real(*args, **kwargs)
+
+    async def _stops(*_a: Any, source: str = "", **_kw: Any) -> dict[str, Any]:
+        if source == "dashboard":
+            return {"ok": True}  # the person's own press
+        await asyncio.wrap_future(presses[0])
+        owed.append(_owed_on_disk())
+        return {"ok": True}
+
+    monkeypatch.setattr(crew_pause, target, _slow)
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", _stops)
+    await _press_pause(desk, monkeypatch)
+    assert owed == [set()] and _owed_on_disk() == set()
+    ending.set()
+    await desk.slot.task
+
+
+@pytest.mark.asyncio
+async def test_a_stop_pressed_while_its_continue_is_refused_is_stored(tmp_path, monkeypatch):
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    _pause(desk)
+
+    async def _refused(*_a: Any, **_kw: Any) -> None:
+        await _stop(desk)
+        raise chat_handlers.SlotContinueRefusal("children run", "slot_subagents_running")
+
+    monkeypatch.setattr(chat_handlers, "continue_slot_turn", _refused)
+    assert await _press_continue(desk) == 409
+    assert crew_pause.record(ROOT)["held"] == [KEY] and _owed_on_disk() == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restart", [False, True])
+async def test_a_members_own_continue_after_its_stop_runs_the_turn_first(
+    tmp_path, monkeypatch, restart
+):
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    _pause(desk)
+    _queue_peer(desk)
+    await _stop(desk)
+    desk.slot._stop_state = "idle"
+    if restart:
+        _restart(desk)
+    assert await _press_continue(desk) == 200
+    assert await _settle(desk) == ["continued", "auto"]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_from_before_a_restart_outlives_a_refused_continue(tmp_path, monkeypatch):
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    _pause(desk)
+    await _stop(desk)
+    _restart(desk)
+    refusal = chat_handlers.SlotContinueRefusal("children run", "slot_subagents_running")
+    monkeypatch.setattr(chat_handlers, "continue_slot_turn", AsyncMock(side_effect=refusal))
+    assert await _press_continue(desk) == 409
+    assert crew_pause.record(ROOT)["stopped"] == [KEY] and _owed_on_disk() == set()
+
+
+def test_a_later_turn_the_gate_ended_is_owed_again(desk):
+    _pause(desk)
+    desk.slot._stopped_generation = desk.slot._turn_generation
+    asyncio.run(crew_pause.save_stops(desk.slot))
+    assert _owed_on_disk() == set()
+    crew_pause.forget_stop(desk.slot)
+    assert crew_pause.owe_turn(desk.slot.key) and _owed_on_disk() == {desk.slot.key}
+
+
+@pytest.mark.asyncio
+async def test_a_pause_file_without_ended_names_no_stop(desk):
+    """The file an older version wrote."""
+    _pause(desk)
+    assert "ended" not in crew_pause._path().read_text(encoding="utf-8")
+    _restart(desk)
+    assert "ended" not in crew_pause.record(ROOT)
+    await _resume(desk)
+    assert await _settle(desk) == ["continued"]
+
+
+@pytest.mark.asyncio
+async def test_a_stored_stop_changes_nothing_an_older_version_reads(desk):
+    """It reads the fields it knows, and those are as before the Stop."""
+    _pause(desk)
+    before = json.loads(crew_pause._path().read_text(encoding="utf-8"))
+    await _stop(desk)
+    after = json.loads(crew_pause._path().read_text(encoding="utf-8"))
+    assert after["paused"][ROOT].pop("ended") == [desk.slot.key]
+    assert after == before
+
+
+@pytest.mark.asyncio
+async def test_a_channels_stop_cancels_before_it_stores(tmp_path, monkeypatch):
+    from kiro_crew.slack.code_channels import stop_helpers
+
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    _pause(desk)
+    calls: list[str] = []
+    store = crew_pause._store_stops
+
+    async def _cancel(_state: Any, slot: Any) -> int:
+        calls.append(slot.key)
+        return 0
+
+    monkeypatch.setattr(stop_helpers, "_helper_keys", lambda _key: [KEY])
+    monkeypatch.setattr(stop_helpers, "_cancel_subagents", _cancel)
+    monkeypatch.setattr(crew_pause, "_store_stops", lambda k: calls.append("store") or store(k))
+    root = desk.state.get_slot(ROOT)
+    await stop_helpers.stop_helpers(desk.state, root, ROOT)
+    assert calls == [ROOT, KEY, ROOT, KEY, "store"] and _owed_on_disk() == set()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_the_size_cap_leaves_out_refuses_no_other_write(desk, monkeypatch):
+    _pause(desk)
+    monkeypatch.setattr(crew_pause, "MAX_FILE_BYTES", crew_pause._path().stat().st_size)
+    await _stop(desk)
+    assert _owed_on_disk() == {desk.slot.key}
+    assert any("could not be saved" in m["content"] for m in desk.slot.messages)
+    await _resume(desk)
+    assert await _settle(desk) == [] and crew_pause.record(ROOT) is None
+
+
+@pytest.mark.asyncio
+async def test_a_closed_sessions_stop_does_not_reach_the_one_reopened_under_its_key(desk):
+    await _stop(desk)
+    desk.slot.begin_close()
+    _pause(desk)
+    assert _owed_on_disk() == {desk.slot.key}
+
+
+@pytest.mark.asyncio
+async def test_a_later_turn_is_continued_when_the_disk_refused_to_record_it(desk, monkeypatch):
+    _pause(desk)
+    crew_pause.owe_turn(desk.slot.key)
+    await _stop(desk)
+    crew_pause.forget_stop(desk.slot)  # the slot took a later turn, which the gate ends
+    with monkeypatch.context() as mp:
+        mp.setattr(crew_pause, "atomic_write", MagicMock(side_effect=OSError("disk full")))
+        assert crew_pause.owe_turn(desk.slot.key)
+    assert _owed_on_disk() == set() and "ended" not in crew_pause.record(ROOT)
+    # The gate's next refusal stores it.
+    assert crew_pause.owe_turn(desk.slot.key) and _owed_on_disk() == {desk.slot.key}
+    await _resume(desk)
+    assert await _settle(desk) == ["continued"]
+
+
+def _slack_stop(desk: Any, monkeypatch: Any, which: str) -> Any:
+    """One Slack Stop of two running sessions the pause stopped, or of the one helper."""
+    from kiro_crew.slack.code_channels import resume, routing, stop_helpers
+
+    monkeypatch.setattr(stop_helpers, "_helper_keys", lambda _key: [KEY])
+    root = desk.state.get_slot(ROOT)
+    if which == "one helper":
+        return stop_helpers.stop_one_helper(desk.state, desk.slot)
+    if which == "the channel":
+        monkeypatch.setattr(routing, "_audit", lambda *_a, **_kw: None)
+        return stop_helpers.stop_helpers(
+            desk.state,
+            root,
+            ROOT,
+            own=lambda: stop_helpers._stop_channel_session(
+                desk.state, root, "U1", "C1", "slack", True
+            ),
+        )
+    monkeypatch.setattr(resume.thread_runtime, "room_id", lambda _b: "C1")
+    monkeypatch.setattr(resume, "_resumed_turns", lambda _r: [(KEY, "t"), (ROOT, "t")])
+    monkeypatch.setattr(resume, "_is_the_channels_session", lambda *_a: True)
+    monkeypatch.setattr(resume, "_is_own_worker", lambda *_a: True)
+    monkeypatch.setattr(resume, "_dispatch_token", lambda *_a, **_kw: "t")
+    return resume._stop_resumed(desk.state, SimpleNamespace(session_key=ROOT), root, {}, "U1")
+
+
+_CUT_SHORT = [
+    (which, step, how)
+    for which, steps in {
+        # A stop is cut short after it took; the sweep and the audit row come after it.
+        "one helper": ["stop", "sweep"],
+        "the channel": ["stop", "sweep"],
+        "resumed sessions": ["stop", "audit", "second stop"],
+    }.items()
+    for step in steps
+    for how in ("cancel", "error")
+    if (step, how) != ("audit", "cancel")  # not awaited
+]
+
+
+@pytest.mark.parametrize(
+    "which, step, how",
+    [(w, "", "") for w in ("one helper", "the channel", "resumed sessions")] + _CUT_SHORT,
+)
+@pytest.mark.asyncio
+async def test_a_slack_stop_is_stored_once_however_it_ends(tmp_path, monkeypatch, which, step, how):
+    """After its last stop, and also when a gateway shutdown or an error cuts it short."""
+    from kiro_crew.slack.code_channels import resume, stop_helpers
+
+    desk = _desk(tmp_path, monkeypatch, KEY)
+    crew_pause.pause(ROOT, [KEY], [ROOT, KEY])
+    slots = [desk.state.get_slot(ROOT), desk.slot]
+    for slot in slots:
+        slot.task = asyncio.ensure_future(asyncio.Event().wait())
+    calls: list[str] = []
+    store, reached = crew_pause._store_stops, asyncio.Event()
+
+    async def _cut() -> None:
+        if how == "error":
+            raise RuntimeError(step)
+        reached.set()
+        await asyncio.Event().wait()
+
+    async def _turn(_state: Any, slot: Any, **_kw: Any) -> dict[str, Any]:
+        if step == "second stop" and "stop" in calls:
+            await _cut()  # before it stopped anything
+        calls.append("stop")
+        slot._stop_generation += 1
+        slot.task.cancel()
+        await asyncio.gather(slot.task, return_exceptions=True)
+        if step == "stop":
+            await _cut()
+        return {"ok": True}
+
+    async def _sweep(_state: Any, _slots: Any, _tally: Any) -> None:
+        if step == "sweep" and "stop" in calls:
+            await _cut()
+        calls.append("sweep")
+
+    def _audit(*_a: Any, **_kw: Any) -> None:
+        if step == "audit":
+            raise RuntimeError(step)
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", _turn)
+    monkeypatch.setattr(stop_helpers, "_cancel_all", _sweep)
+    monkeypatch.setattr(resume.surface, "audit", _audit)
+    monkeypatch.setattr(crew_pause, "_store_stops", lambda k: calls.append("store") or store(k))
+    stop = asyncio.ensure_future(_slack_stop(desk, monkeypatch, which))
+    if how == "cancel":
+        await reached.wait()
+        stop.cancel()
+    [ended] = await asyncio.gather(stop, return_exceptions=True)
+    # An error in one stop is logged and the rest go on; everything else propagates.
+    told = asyncio.CancelledError if how == "cancel" else RuntimeError
+    cut = how == "cancel" or step in ("sweep", "audit")
+    assert isinstance(ended, told) if cut else not isinstance(ended, BaseException), ended
+    assert calls.count("store") == 1 and calls[-1] == "store"
+    # Resume all still owes only what no Stop reached.
+    unstopped = which == "one helper" or step in ("audit", "second stop")
+    unstopped = unstopped or (which == "resumed sessions" and how == "cancel")
+    assert _owed_on_disk() == ({ROOT} if unstopped else set())
+    for slot in slots:
+        slot.task.cancel()
+
+
+@pytest.mark.parametrize("ended_by", [None, asyncio.CancelledError, RuntimeError])
+@pytest.mark.asyncio
+async def test_a_failed_save_never_hides_what_ended_the_stop(desk, monkeypatch, ended_by):
+    monkeypatch.setattr(crew_pause, "save_stops", AsyncMock(side_effect=ValueError("save")))
+    with pytest.raises(ended_by or ValueError):
+        async with crew_pause.saving_stops([desk.slot]):
+            if ended_by:
+                raise ended_by
+
+
+def _unsaved_notices(desk: Any) -> int:
+    return sum("could not be saved" in str(m.get("content")) for m in desk.slot.messages)
+
+
+@pytest.mark.parametrize("disk", ["works", "refuses"])
+@pytest.mark.asyncio
+async def test_a_stop_is_stored_after_the_hand_backs_writes_failed(desk, monkeypatch, disk):
+    """Memory owes the turn nothing any more, and the file still names it."""
+    _pause(desk)
+    crew_pause.resume(ROOT)
+    with monkeypatch.context() as mp:
+        mp.setattr(crew_pause, "atomic_write", MagicMock(side_effect=OSError("disk full")))
+        assert not crew_pause.forget_resuming([desk.slot.key], root=ROOT)
+        assert not crew_pause.forget_resuming([desk.slot.key], root=ROOT)
+        if disk == "refuses":
+            await _stop(desk)
+    assert _owed_on_disk() == {desk.slot.key}
+    assert _unsaved_notices(desk) == (1 if disk == "refuses" else 0)
+    await _stop(desk)
+    assert _owed_on_disk() == set() and _unsaved_notices(desk) == (disk == "refuses")
+    _restart(desk)
+    assert crew_pause.record(ROOT) is None
+
+
+@pytest.mark.asyncio
+async def test_a_stop_with_an_unreadable_file_says_it_is_not_saved(desk, monkeypatch):
+    _pause(desk)
+    before = crew_pause._path().read_bytes()
+    monkeypatch.setattr(crew_pause, "_loaded_from", None)
+    with monkeypatch.context() as mp:
+        unreadable = MagicMock(side_effect=OSError("I/O error"))
+        mp.setattr(crew_pause, "read_bytes_with_retry", unreadable)
+        await _stop(desk)
+    assert _unsaved_notices(desk) == 1 and crew_pause._path().read_bytes() == before
+    await _stop(desk)
+    assert _unsaved_notices(desk) == 1 and _owed_on_disk() == set()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_with_nothing_paused_writes_nothing(desk, monkeypatch):
+    crew_pause.load()
+    write, store = MagicMock(), MagicMock()
+    monkeypatch.setattr(crew_pause, "atomic_write", write)
+    monkeypatch.setattr(crew_pause, "_store_stops", store)
+    await _stop(desk)
+    assert not write.called and not store.called and _unsaved_notices(desk) == 0
+
+
+@pytest.mark.asyncio
+async def test_the_stop_route_stores_a_stop_before_the_file_was_ever_read(desk, monkeypatch):
+    """As in a new gateway: a Stop from the request's own task answers, and is stored."""
+    _pause(desk)
+    monkeypatch.setattr(crew_pause, "_records", {})
+    monkeypatch.setattr(crew_pause, "_stored", {})
+    monkeypatch.setattr(crew_pause, "_loaded_from", None)
+    desk.state.sessions.stop_turn = AsyncMock(return_value="idle")
+    desk.state.sessions.is_compacting = MagicMock(return_value=False)
+    turn = desk.slot.task = asyncio.ensure_future(asyncio.Event().wait())
+    app = web.Application()
+    app["state"] = desk.state
+    req = make_mocked_request("POST", "/x", app=app, match_info={"slot": desk.slot.key})
+    req["app"] = ""
+    assert (await asyncio.ensure_future(chat_handlers.api_chat_slot_stop(req))).status == 200
+    assert _owed_on_disk() == set() and _unsaved_notices(desk) == 0
+    turn.cancel()

@@ -226,7 +226,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.webexPanel.allowed_emails",
     "labelSuffix": "Webex",
     "description": "Empty lets nobody message it.",
-    "hint": "Webex account emails permitted to DM the bot. Empty = nobody (fail closed) — anyone in an org can message a Webex bot, so add only your own.",
+    "hint": "Webex account emails permitted to DM the bot. Empty = nobody (fail closed). Anyone in an org can message a Webex bot. Add only your own.",
     "tab": "channels",
     "type": "input",
     "occurrence": 1,
@@ -240,7 +240,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.slackPanel.allowed_enterprise_orgs",
     "labelSuffix": "Slack",
     "description": "On Enterprise Grid, list each workspace's T… ID too. Empty allows all orgs.",
-    "hint": "Enterprise Grid org or workspace IDs to allow (starts with E or T). On Enterprise Grid, list the org's E… ID and each workspace's T… ID: messages are checked by workspace, so a list with only the E… ID denies every message. Leave empty to allow all orgs.",
+    "hint": "Enterprise Grid org or workspace IDs to allow (starts with E or T). On Enterprise Grid, list the org's E… ID and each workspace's T… ID. Messages are checked by workspace, and a list with only the E… ID denies every message. Leave empty to allow all orgs.",
     "tab": "channels",
     "type": "input",
     "occurrence": 1,
@@ -254,7 +254,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.iMessagePanel.allowed_handles",
     "labelSuffix": "iMessage",
     "description": "Empty lets nobody message it.",
-    "hint": "Phone numbers or Apple Account emails allowed to message the agent. Empty denies everyone — anyone who knows this Mac's handle can send to it, so there is no safe default. Formatting is ignored.",
+    "hint": "Phone numbers or Apple Account emails allowed to message the agent. Empty denies everyone, because anyone who knows this Mac's handle can send to it. Formatting is ignored.",
     "tab": "channels",
     "type": "input",
     "occurrence": 1,
@@ -281,7 +281,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.webexPanel.allowed_room_ids",
     "labelSuffix": "Webex",
     "description": "Empty means no space is answered.",
-    "hint": "Empty means no space is answered, so turning the switch on alone grants nothing. The sender must also be on the allowed-emails list. A space ID is an opaque string — list yours with:\ncurl -H \"Authorization: Bearer $WEBEX_BOT_TOKEN\" https://webexapis.com/v1/rooms",
+    "hint": "Empty means no space is answered. Turning the switch on alone grants nothing, and the sender must also be on the allowed-emails list. A space ID is an opaque string. List yours with:\ncurl -H \"Authorization: Bearer $WEBEX_BOT_TOKEN\" https://webexapis.com/v1/rooms",
     "tab": "channels",
     "type": "input",
     "occurrence": 1,
@@ -356,7 +356,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "labelKey": "pages.settings.teamsPanel.allowed_users_email_or_aad_object_id",
     "labelSuffix": "Teams",
     "description": "Empty lets nobody message it.",
-    "hint": "Azure AD UPNs/emails OR object ids permitted to DM the bot. Teams activities reliably carry the object id (email is often absent), so object ids work out of the box. Empty = nobody (fail closed).",
+    "hint": "Azure AD UPNs/emails OR object ids permitted to DM the bot. Teams activities reliably carry the object id and often lack the email. Object ids match without extra setup. Empty = nobody (fail closed).",
     "tab": "channels",
     "type": "input",
     "occurrence": 1,
@@ -802,7 +802,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Hard context threshold % (Teams)",
     "labelKey": "pages.settings.channels.hard_threshold_label",
     "labelSuffix": "Teams",
-    "hint": "Compact automatically at this percentage, even without a reply, so the context window never overflows.",
+    "hint": "Compact automatically at this percentage, even without a reply. This keeps the context window from overflowing.",
     "tab": "channels",
     "type": "input",
     "occurrence": 1,
@@ -816,7 +816,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Hard context threshold % (Webex)",
     "labelKey": "pages.settings.webexPanel.hard_context_threshold",
     "labelSuffix": "Webex",
-    "hint": "Compact automatically at this point, even without a decision, so the context window never overflows.",
+    "hint": "Compact automatically at this point, even without a decision. This keeps the context window from overflowing.",
     "tab": "channels",
     "type": "input",
     "occurrence": 1,
@@ -946,7 +946,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Show Slack conversations in the session list (Slack)",
     "labelKey": "pages.settings.slackPanel.show_in_session_list",
     "labelSuffix": "Slack",
-    "hint": "Off by default, so conversations that start in Slack stay out of the session list; they keep working in Slack and stay in History and search. Turn this on to list them: new ones go into a “Slack” folder unless you pick a different folder below. Slack code channels and sessions you start in the dashboard are always listed.",
+    "hint": "Off by default. Conversations that start in Slack then stay out of the session list, but stay in Slack, History and search. Turn this on to list them: new ones go into a “Slack” folder unless you pick a different folder below. Slack code channels and sessions you start in the dashboard are always listed.",
     "tab": "channels",
     "type": "toggle",
     "occurrence": 1,
@@ -1718,7 +1718,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.include-subfolder-contents-in-folder-counts",
     "label": "Include Subfolder Contents in Folder Counts",
     "labelKey": "pages.settings.chatPanel.folder_count_includes_subfolders",
-    "hint": "A folder's count adds up everything inside its subfolders too, so a collapsed folder shows how much it holds",
+    "hint": "A folder's count includes everything in its subfolders. A collapsed folder shows how much it holds.",
     "tab": "chat",
     "type": "toggle",
     "occurrence": 1,
@@ -1780,7 +1780,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Link Previews",
     "labelKey": "pages.settings.chatPanel.link_previews",
     "description": "Each linked site sees a request from your IP address.",
-    "hint": "Show a favicon and page title instead of the raw URL. This machine then fetches every link the model outputs, so each linked site sees a request from your IP address.",
+    "hint": "Show a favicon and page title instead of the raw URL. This machine then fetches every link the model outputs, and each linked site sees a request from this machine's IP address.",
     "tab": "chat",
     "type": "toggle",
     "occurrence": 1,
@@ -1950,7 +1950,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.pin-forks-of-pinned-sessions",
     "label": "Pin forks of pinned sessions",
     "labelKey": "pages.settings.chatPanel.pin_forks_of_pinned_sessions",
-    "hint": "A fork of a pinned session is pinned too, so it stays beside the original.",
+    "hint": "A fork of a pinned session is pinned too and stays beside the original.",
     "tab": "chat",
     "type": "toggle",
     "occurrence": 1,
@@ -2023,7 +2023,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.prevent-sleep-while-running",
     "label": "Prevent sleep while running",
     "labelKey": "pages.settings.chatPanel.prevent_sleep_while_running",
-    "hint": "Keep your computer awake while a task is running. On some Windows laptops (Modern Standby), locking the screen can still let it sleep, so keep the screen on for long tasks.",
+    "hint": "Keep your computer awake while a task is running. On some Windows laptops (Modern Standby), locking the screen can still let it sleep. Keep the screen on for long tasks.",
     "tab": "chat",
     "type": "toggle",
     "occurrence": 1,
@@ -3056,7 +3056,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "developer.decisions",
     "label": "Decisions",
     "labelKey": "pages.developer.featurePreviewsTab.decisions",
-    "hint": "A small, fast model makes quick calls for Kiro Crew, such as which of your skills fits your message. Pick the model below. If it is slow or does not answer, the built-in rule decides instead, so your reply is never held up.",
+    "hint": "A small, fast model makes quick calls for Kiro Crew, such as which of your skills fits your message. Pick the model below. If it is slow or does not answer, the built-in rule decides instead, and your reply is never held up.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3088,6 +3088,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     }
+  },
+  {
+    "id": "developer.file-and-page-updates-wait-safely-for-a-busy-chat",
+    "label": "File and page updates wait safely for a busy chat",
+    "labelKey": "pages.settings.devSwitchesSection.event_service",
+    "hint": "A file or page update for a busy chat waits until the chat can take it, whether this is on or off.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "mcp_gateway.resource_subscriptions.event_service"
   },
   {
     "id": "developer.folder-conductor",
@@ -3202,6 +3215,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.let-tools-on-this-computer-message-a-chat-on-their-own",
+    "label": "Let tools on this computer message a chat on their own",
+    "labelKey": "pages.settings.devSwitchesSection.event_subscriptions",
+    "hint": "The message comes from a tool on this computer that the chat's agent asked to report back to it. Turned off, what chats asked for is kept for when you turn this back on.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "mcp_gateway.event_subscriptions.enabled"
+  },
+  {
     "id": "developer.link-peeks",
     "label": "Link peeks",
     "labelKey": "pages.developer.featurePreviewsTab.link_peeks",
@@ -3238,6 +3264,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     }
+  },
+  {
+    "id": "developer.messages-from-other-programs-wait-safely-for-a-busy-chat",
+    "label": "Messages from other programs wait safely for a busy chat",
+    "labelKey": "pages.settings.devSwitchesSection.webhook_inbox",
+    "hint": "A webhook message is a message another program sends to Kiro Crew. One for a busy chat or Bot waits until it can be answered, whether this is on or off.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.webhook_inbox"
   },
   {
     "id": "developer.model-for-the-small-model-judge",
@@ -3338,6 +3377,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     }
+  },
+  {
+    "id": "developer.tell-a-chat-when-a-file-or-page-it-follows-changes",
+    "label": "Tell a chat when a file or page it follows changes",
+    "labelKey": "pages.settings.devSwitchesSection.resource_subscriptions",
+    "description": "On, a chat finds out as soon as a file or page it follows changes, without you checking. It then acts on it with no one watching. Off, nothing new is followed, and current follows stop at the next restart.",
+    "hint": "A chat's agent can follow a file or a page and hear when it changes. What chats follow is kept, and it starts again when you turn this back on.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "mcp_gateway.resource_subscriptions.enabled"
   },
   {
     "id": "developer.three-starter-cards-on-a-new-chat",
@@ -3646,7 +3699,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "display.reuse-the-current-terminal",
     "label": "Reuse the current terminal",
     "labelKey": "pages.settings.displayPanel.terminal_reuse_current",
-    "hint": "Run in terminal copies the command and focuses your selected terminal tab, so you paste it there with its directory and sign-ins. It is never run for you.",
+    "hint": "Run in terminal copies the command and focuses your selected terminal tab. Paste it there to run it with that tab's directory and sign-ins. It is never run for you.",
     "tab": "display",
     "type": "toggle",
     "occurrence": 1,
@@ -3841,7 +3894,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "general.reverse-trackpad-swipe",
     "label": "Reverse trackpad swipe",
     "labelKey": "pages.settings.displayPanel.reverse_trackpad_swipe",
-    "hint": "Turn this on if a two-finger swipe moves the side panel the opposite way to your fingers. This happens in Chrome and Firefox when macOS Natural scrolling is off, because those browsers do not tell the page how it is set. Safari and the desktop app detect it on their own, so there this switch changes nothing.",
+    "hint": "Turn this on if a two-finger swipe moves the side panel the opposite way to your fingers. This happens in Chrome and Firefox when macOS Natural scrolling is off, because those browsers do not tell the page how it is set. Safari and the desktop app detect it on their own. There, this switch changes nothing.",
     "tab": "general",
     "type": "toggle",
     "occurrence": 1
@@ -3850,7 +3903,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "general.show-search-in-the-top-bar",
     "label": "Show search in the top bar",
     "labelKey": "pages.settings.displayPanel.show_topbar_search",
-    "hint": "Show the search box in the middle of the top bar. Off, the controls on either side get its space, so the CPU, MEM and DSK readings stay visible in narrower windows. The search shortcut still opens search. While keyboard shortcuts are off, the box stays shown.",
+    "hint": "Show the search box in the middle of the top bar. When off, the controls on either side get its space and the CPU, MEM and DSK readings stay visible in narrower windows. The search shortcut still opens search. While keyboard shortcuts are off, the box stays shown.",
     "tab": "general",
     "type": "toggle",
     "occurrence": 1
@@ -3859,7 +3912,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "general.show-tray-icon",
     "label": "Show tray icon",
     "labelKey": "pages.settings.displayPanel.show_tray_icon",
-    "hint": "Shows Kiro Crew in the system tray, or the menu bar on macOS, so you can open its window or quit from there.",
+    "hint": "Shows Kiro Crew in the system tray, or the menu bar on macOS. You can open its window or quit from there.",
     "tab": "general",
     "type": "toggle",
     "occurrence": 1,
@@ -4151,7 +4204,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "notifications.only-notify-for-longer-turns",
     "label": "Only notify for longer turns",
     "labelKey": "pages.settings.notificationsPanel.notify_min_turn",
-    "hint": "Skips the notification for a turn that finishes faster than this, so quick replies do not ping you. A turn that stops to ask you something or fails still notifies.",
+    "hint": "Skips the notification for a turn that finishes faster than this. A turn that stops to ask you something or fails still notifies.",
     "tab": "notifications",
     "type": "select",
     "occurrence": 1,
@@ -4521,7 +4574,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Machine size",
     "labelKey": "sessionEnvironments.boxdSize",
     "description": "Larger sizes bill more while the machine runs.",
-    "hint": "A snapshot keeps the size it was saved with, so this applies only to profiles without one. Larger sizes bill more while the machine runs.",
+    "hint": "This applies only to profiles without a snapshot. A snapshot keeps the size it was saved with, and larger sizes bill more while the machine runs.",
     "tab": "session-environments",
     "type": "select",
     "occurrence": 1
@@ -4549,7 +4602,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "session-environments.stop-workspaces-when-kiro-crew-shuts-down",
     "label": "Stop workspaces when Kiro Crew shuts down",
     "labelKey": "sessionEnvironments.stopOnShutdown",
-    "hint": "On: Kiro Crew stops your workspaces when it shuts down. Off: they keep running, so chats reconnect faster after a restart. Coder's own auto-stop still applies.",
+    "hint": "On: Kiro Crew stops your workspaces when it shuts down. Off: they keep running, and chats reconnect faster after a restart. Coder's own auto-stop still applies.",
     "tab": "session-environments",
     "type": "toggle",
     "occurrence": 1,

@@ -37,6 +37,7 @@ from kiro_crew.acp import kas_agents as kas_agents_mod
 from kiro_crew.acp import (
     kas_approve_for_me,
     kas_client_secret,
+    kas_engine_proxy,
     kas_grant_batch,
 )
 from kiro_crew.acp import kas_route as kas_route_mod
@@ -388,6 +389,7 @@ class KasHarness(MembershipHarness):
                     f"{route.describe()}. Cannot write the engine's key preload: {exc}"
                 ) from exc
             argv = kas_key_preload.with_preload(argv, preload)
+        argv, proxy_env = await asyncio.to_thread(kas_engine_proxy.apply, argv, ctx, machine)
         return SpawnPlan(
             argv=argv,
             spawn_label=KAS_BUNDLE_SPAWN_LABEL,
@@ -397,6 +399,7 @@ class KasHarness(MembershipHarness):
             host_auth=machine is None and not key_signs_in,
             engine_bundle=True,
             machine_auth=machine,
+            child_env=proxy_env,
         )
 
     def apply_spawn_env(
@@ -1077,6 +1080,7 @@ class KasHarness(MembershipHarness):
             # that enables that server keeps its own declaration of it.
             gated: set[str] = set()
             refused: set[str] = set()
+            refused_why: dict[str, str] = {}
             project_targets = partial(
                 project_subagent_targets,
                 agent,
@@ -1092,13 +1096,14 @@ class KasHarness(MembershipHarness):
                 scope_muted=scope_muted,
                 folder_gated_out=gated,
                 refused_out=refused,
+                refused_why=refused_why,
             )
             targets, targets_notice = project_targets()
             # A refused target the engine could still load from disk is denied, so
             # the refusal the notice names holds.
             listed = frozenset(refused)
             custom_agents = native_batch(
-                deny_refused_targets(custom_agents, agent, listed),
+                deny_refused_targets(custom_agents, agent, listed, refused_why),
                 targets,
                 agent=agent,
                 session_key=session_key,
@@ -1140,7 +1145,7 @@ class KasHarness(MembershipHarness):
             )
             # The own agents the mount left out, denied by name before its deny on
             # every name: the engine's refusal quotes the first deny that matches.
-            custom_agents = name_left_out(custom_agents, agent, refused - listed)
+            custom_agents = name_left_out(custom_agents, agent, refused - listed, refused_why)
             custom_agents = with_managed_stub(custom_agents, agent, spec, prompt_unread)
             custom_agents = with_rendered_prompt(
                 custom_agents, agent, session_key, PROVIDER_LABEL_KAS
@@ -1168,7 +1173,9 @@ class KasHarness(MembershipHarness):
                 if n
             )
             names_refusal = (
-                any(shell_refused)
+                # A listed sub-agent the tool is denied, which the notice names, stays in view.
+                bool(listed and targets_notice)
+                or any(shell_refused)
                 or "mcpServers" in keys_dropped
                 or names_withheld_server(
                     withheld, own_registry=not marks_pointers, from_file=registry_files

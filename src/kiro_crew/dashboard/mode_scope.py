@@ -533,6 +533,19 @@ async def approve_for_me_eligible(state: DashboardState, slot: Any) -> bool:
     Asked before a press saves Approve for me for a chat (:func:`save_widening`), so
     the record never keeps it for a chat that would refuse it.
     """
+    from kiro_crew.dashboard.chat_handlers import _switch_target_busy
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    if not await approve_for_me_applies(state, slot):
+        return False
+    session_key = effective_session_key(slot)
+    provider = state.sessions.get_provider(session_key)
+    return not _switch_target_busy(state, slot, session_key, provider)
+
+
+async def approve_for_me_applies(state: DashboardState, slot: Any) -> bool:
+    """Whether Approve for me, picked on *slot*, is in force there: its chat, the policy, the
+    profiles and the engine it runs on all allow it. A turn that runs does not count."""
     from kiro_crew.agent_sdk.kas_approve_for_me import engine_supported
     from kiro_crew.dashboard.approve_for_me import (
         approve_for_me_permitted,
@@ -545,7 +558,6 @@ async def approve_for_me_eligible(state: DashboardState, slot: Any) -> bool:
         ACP_BACKENDS_APPROVE_FOR_ME,
         AcpProvider,
         _configured_backend_for_slot,
-        _switch_target_busy,
     )
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
@@ -559,9 +571,7 @@ async def approve_for_me_eligible(state: DashboardState, slot: Any) -> bool:
         backend = provider.capabilities.backend
     else:
         backend = await _configured_backend_for_slot(slot)
-    if backend not in ACP_BACKENDS_APPROVE_FOR_ME:
-        return False
-    return not _switch_target_busy(state, slot, session_key, provider)
+    return backend in ACP_BACKENDS_APPROVE_FOR_ME
 
 
 async def approve_for_me_on(

@@ -29,7 +29,9 @@ What these routes serve:
   writing no memory regardless of the grant's memory setting. It is not kept on disk, so a
   gateway restart ends the run and its id then answers 404.
 * ``GET`` lists and reads, and ``POST .../cancel`` cancels, only the runs of the
-  caller's own grant; the owner, every run. Any other run is ``404 not_found``.
+  caller's own grant; the owner, every run. Any other run is ``404 not_found``. A cancel
+  always takes effect; an app that may not read the run as the answer leaves gets
+  its id and status, without its result and error text.
 * A run is the contract's ``WorkflowRun``: the id is ``wfr_`` and the run's number
   (``wf_<n>`` in the workflow service), the status is the service's, with a paused
   run reading ``running``; ``result`` is sent once it finished, ``error`` once it
@@ -555,7 +557,13 @@ async def _cancel(request: web.Request) -> web.Response:
     # A run that ended already answers as it is, so a second call answers as the first.
     await _cancel_and_settle(svc, handle)
     await _audit(request, op, f"workflow_run={handle.run_id}")
-    return await _answer(served(handle))
+    answer = await _answer(served(handle))
+    if grant_id is None or await route_refusal_now(request, READ_KEY, expired_ok=True) is None:
+        return answer
+    # The cancel is made, so it is answered; the run's own text the app may not read now.
+    run = served(handle, with_result=False)
+    run["error"] = None
+    return await _answer(run)
 
 
 #: How long a cancel waits for the run to reach its end before it answers.

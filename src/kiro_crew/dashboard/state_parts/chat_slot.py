@@ -10,6 +10,7 @@ from kiro_crew._facade_bindings import own_methods
 from kiro_crew.approval_mode_policy import session_mode_permitted
 from kiro_crew.dashboard import deferred_steer
 from kiro_crew.dashboard import run_clock as _run_clock
+from kiro_crew.dashboard.bot_worker_jobs import note_trust_lost
 from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
 from kiro_crew.dashboard.recovery_replays import RecoveryReplays
 from kiro_crew.dashboard.side_state import SideState
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
     from kiro_crew.agent_sdk.drivers.acp_turn_vocab import TurnUsage
     from kiro_crew.dashboard.deferred_approvals import DeferredApproval, LateAnswer
     from kiro_crew.dashboard.git_repo_touches import TouchCandidates
+    from kiro_crew.dashboard.late_results import SlotResults
     from kiro_crew.dashboard.live_thinking import LiveThinking
     from kiro_crew.dashboard.steer_retract import SteerClear, SteerRetract
     from kiro_crew.dashboard.transcript_binding import TranscriptBinding
@@ -115,6 +117,7 @@ class _ChatSlot:
         "_stopped_generation",
         "_stopped_turn_ended",
         "_stopped_on",
+        "_stop_check",
         "_background_waits",
         "_handoff_generation",
         "_handoff_mark",
@@ -148,6 +151,7 @@ class _ChatSlot:
         "_trust_reads_held",
         "_posture_inherited",
         "_member_approval_seeded",
+        "_member_approval_from",
         "_trusted_patterns",
         "_trusted_pattern_deadlines",
         "_deny_waivers",
@@ -273,6 +277,7 @@ class _ChatSlot:
         "_subagent_deliveries_inflight",
         "_reports_held",
         "_held_reports",
+        "_person_stops",
         "_subagents_inline_collected",
         "_subagent_delivery_pending",
         "_prompt_busy_retries",
@@ -284,6 +289,7 @@ class _ChatSlot:
         "_transient_5xx_retries",
         "_owed_cut_turn",
         "_transient_ladder_started",
+        "_transient_ladder_paced",
         "_retry_wait_until",
         "_turn_retries",
         "_infra_retries",
@@ -378,6 +384,7 @@ class _ChatSlot:
         "_disk_tail_ts",
         "_frozen_prefix_cache",
         "_append_basis",
+        "_late_results",
         "_foreign_reported",
         "_pending_rewrite",
         "_file_changes",
@@ -432,6 +439,9 @@ class _ChatSlot:
         "_turn_out_of_memory",
         "_turn_foreign_steered",
         "_turn_steered",
+        "_turn_takes_completion_steer",
+        "_completion_steers",
+        "_turn_took_final_completion_steer",
         "_turn_mode_opener",
         "_running_turn",
         "_others_wrote",
@@ -456,6 +466,7 @@ class _ChatSlot:
         "_turn_goal_checkin",
         "_turn_agent_started",
         "_turn_kas_wake_sid",
+        "_job_wake_read",
         "_kas_typed_mark",
         "_turn_wrote_text",
         "_turn_row",
@@ -709,6 +720,7 @@ class _ChatSlot:
     _stopped_generation: int
     _stopped_turn_ended: bool
     _stopped_on: Callable[[], object | None] | None
+    _stop_check: Callable[[], bool] | None
     _background_waits: int
     _handoff_generation: int
     _handoff_mark: asyncio.Future[None] | None
@@ -742,6 +754,7 @@ class _ChatSlot:
     _trust_reads_held: bool
     _posture_inherited: bool
     _member_approval_seeded: bool
+    _member_approval_from: str | None
     _trusted_patterns: set[str]
     _trusted_pattern_deadlines: dict[str, GrantDeadline]
     _deny_waivers: set[str]
@@ -831,6 +844,7 @@ class _ChatSlot:
     _subagent_deliveries_inflight: int
     _reports_held: bool
     _held_reports: list[dict[str, Any]]
+    _person_stops: int
     _subagents_inline_collected: set[str]
     _prompt_busy_retries: int
     _acp_pipe_death_retries: int
@@ -841,6 +855,7 @@ class _ChatSlot:
     _transient_5xx_retries: int
     _owed_cut_turn: tuple[str, str]
     _transient_ladder_started: float
+    _transient_ladder_paced: bool
     _retry_wait_until: float
     _turn_retries: dict[str, int]
     _infra_retries: int
@@ -905,6 +920,9 @@ class _ChatSlot:
     _turn_out_of_memory: bool
     _turn_foreign_steered: bool
     _turn_steered: bool
+    _turn_takes_completion_steer: bool
+    _completion_steers: list[Any]
+    _turn_took_final_completion_steer: bool
     _turn_mode_opener: bool
     _running_turn: Any
     _others_wrote: bool
@@ -947,6 +965,8 @@ class _ChatSlot:
     _turn_kas_wake_sid: str
     # A Bot's last typed turn's wake mark (``background_tasks.note_typed_turn``).
     _kas_typed_mark: "tuple[str, tuple[int, int]] | None"
+    #: The job's wake the queue last let go first (``chat_turn.agent_started``).
+    _job_wake_read: "object | None"
     #: The turn running now has streamed reply text (``chat_turn.stream_chunks``);
     #: ``POST /api/session-directive`` reports it to the directive tool.
     _turn_wrote_text: bool
@@ -1019,6 +1039,7 @@ class _ChatSlot:
     # The prefix entry is its text, or ``(offset, size[, crc, msgs])`` in the file.
     _frozen_prefix_cache: tuple[float, int, int, str | tuple[int | None, ...], list[str]] | None
     _append_basis: tuple[str, tuple[int, int, int, int], int, str, list[bytes], int] | None
+    _late_results: SlotResults
     _foreign_reported: frozenset[int]
     _pending_rewrite: bool
 
@@ -1380,6 +1401,8 @@ class _ChatSlot:
         self._trust_held = bool(value) and session_mode_permitted("trust")
         if self._trust_held != was:
             note_trust_changed()
+            if was:
+                note_trust_lost(self)
 
     @property
     def _trust_reads(self) -> bool:
@@ -1650,13 +1673,10 @@ class _ChatSlot:
     def messages(self) -> list[dict[str, Any]]:
         """The in-memory transcript window, loaded on first read for a lazy row.
 
-        A sidebar row restored at startup carries only its metadata until
-        something needs its rows. Every reader goes through here, so the first
-        one -- opening the tab, a turn, an injected row, a fork -- loads the
-        window before it sees a single row, and no reader can act on the empty
-        list a stub holds. Readers that only need the sidebar summary use
-        :meth:`sidebar_messages`, and the save path uses :meth:`loaded_messages`,
-        so neither forces a load.
+        Every reader goes through here, so the first one of a sidebar row
+        restored at startup loads the window before it sees a single row. The
+        sidebar summary uses :meth:`sidebar_messages` and the save path
+        :meth:`loaded_messages`, so neither forces a load.
         """
         if getattr(self, "_lazy_window", None) is not None:
             self.load_window()

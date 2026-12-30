@@ -25,16 +25,18 @@ itself, and a field whose own ``input`` event never fires is
 ``folder_field_unsupported``, nothing reported sent. A glob gives its matching files,
 as if each were listed.
 
-The gateway and the browser run outside the agent's sandbox, so a file the browser
-reads is one the agent itself might not be allowed to read. The op therefore never
-hands the browser the agent's path. Each file is copied with
-``hooks.safe_copy_file_nolink`` (one descriptor, refused unless it is a regular file
-with one link whose OPENED real path is outside every sensitive location) into a
-staging leaf the agent cannot read or write (``OpContext.upload_dir``, under the
-hidden IPC leaf), and the browser gets the COPY: what was checked is what the page
-gets. Before the copy, :func:`_check_path` names the refusal: absolute, the shared
-path screen, one regular file by ``lstat`` (not a link, a folder or a device), at
-most :data:`UPLOAD_MAX_BYTES`.
+The gateway and the browser run outside the agent's sandbox, so the chat's own side
+expands the entries and reads the files (:func:`pack`), and what it cannot open is not
+sent. Each file is read with ``hooks.open_file_nolink`` (one descriptor, refused unless
+it is a regular file with one link whose OPENED real path is outside every sensitive
+location) into a sealed copy (``upload_copy``). The gateway puts that copy in a staging
+leaf the agent cannot read or write (``OpContext.upload_dir``, under the hidden IPC
+leaf), and the browser gets the staged files. Before the read, :func:`_check_path` names
+the refusal: absolute, the shared path screen, one regular file by ``lstat`` (not a
+link, a folder or a device), at most :data:`UPLOAD_MAX_BYTES`.
+
+The one file the gateway reads itself is in a folder the strict sandbox hides, once the
+person allowed it on a card that says so (:func:`_files`).
 
 Inside a folder or a glob's matches, dot entries, links and anything not a
 regular file are skipped (counted in ``skipped``), never followed; a protected file
@@ -67,15 +69,16 @@ import stat
 import time
 import unicodedata
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from kiro_crew import browser_host_trust
 from kiro_crew.browser_harness import frame_check
 from kiro_crew.browser_harness import ops as _ops
-from kiro_crew.browser_harness import pointer_ops
+from kiro_crew.browser_harness import pointer_ops, upload_copy
 from kiro_crew.browser_harness.frames import split_frame_ref
+from kiro_crew.mcp_sent_file import NOT_OPENED_HINT, not_copied_hint
 from kiro_crew.platform_compat import lstat_is_name_surrogate
 
 logger = logging.getLogger(__name__)
@@ -119,6 +122,8 @@ class _Group:
     name: str
     folder: bool
     files: list[tuple[str, str]] = field(default_factory=list)
+    #: Each file's size in the chat's copy; empty when the gateway reads the files.
+    sizes: list[int] = field(default_factory=list)
 
 
 def _audit(path: str, size: int | None, outcome: str) -> None:
@@ -138,6 +143,27 @@ def _audit(path: str, size: int | None, outcome: str) -> None:
         logger.debug("browser upload audit failed", exc_info=True)
 
 
+_REFUSED_TEXT = (
+    "{} is a protected location, has another hard link or changed while it was checked; "
+    "it is not uploaded"
+)
+_ALONE_HINT = "Upload files from a folder the sandbox hides in a call of their own."
+_ENTRIES_TEXT = f"`path` is one absolute path or a list of 1 to {UPLOAD_MAX_FILES}"
+
+
+def _too_large() -> _PathRefused:
+    return _PathRefused(
+        "file_too_large", f"the files come to more than {UPLOAD_MAX_BYTES // 2**20} MiB"
+    )
+
+
+def _not_copied(token: str) -> _PathRefused:
+    """The gateway has no copy it can use for *token*, which says nothing about the files."""
+    return _PathRefused(
+        "not_copied", f"the files could not be copied for the upload. {not_copied_hint(token)}"
+    )
+
+
 #: The refusal an upload with no card answers for a strict-hidden path: the op
 #: route turns it into the person's card (``browser_ops.run_browser_op``).
 NEEDS_CARD = "needs_card"
@@ -155,7 +181,22 @@ _PSEUDO_FS: tuple[str, ...] = () if os.name == "nt" else ("/proc", "/sys", "/dev
 _APPDATA_HIDDEN: tuple[str, ...] = ("GitHub CLI", "gcloud")
 
 
-def _strict_hidden(path: str) -> bool:
+def _real_text(path: str) -> str | None:
+    """*path*, which an open descriptor named, in the one spelling the folder check
+    compares; ``None`` when its text alone cannot place it. Never touches the disk."""
+    from kiro_crew import hooks
+
+    if os.sep == "\\":
+        path = path.replace("/", "\\")
+        if path[:8].upper() == "\\\\?\\UNC\\":
+            path = "\\\\" + path[8:]
+        path = hooks._fold_extended_length_local(path)
+        if path[:4] in ("\\\\?\\", "\\\\.\\") or not os.path.splitdrive(path)[0]:
+            return None
+    return path if os.path.isabs(path) and ".." not in path.split(os.sep) else None
+
+
+def _strict_hidden(path: str, *, real: bool = False) -> bool:
     """Whether *path* is in a folder the strict sandbox hides (``strict_dirs()``), in
     gh's or gcloud's Windows folder (:data:`_APPDATA_HIDDEN`), or in a kernel pseudo
     file system (:data:`_PSEUDO_FS`).
@@ -166,11 +207,21 @@ def _strict_hidden(path: str) -> bool:
     Both sides are taken as spelled and as resolved (a home that is itself a link,
     a link on the way), and compared without case, as the floor compares. The
     strict list is the platform seam's, so an edition that hides more refuses more.
+    *real* is a path an open descriptor already named: it is compared as text and never
+    resolved, since on Windows resolving a share's path opens a connection to that host.
+    One its text cannot place (:func:`_real_text`) counts as hidden.
     """
     from kiro_crew.sandbox_tiers import _sandbox_policy
 
     home = os.path.expanduser("~")
-    seen = {_folded(os.path.abspath(path)), _folded(os.path.realpath(path))}
+    if real:
+        text = _real_text(path)
+        if text is None:
+            return True
+        # Not ``abspath``: Windows' own rewrites a name such as ``NUL`` to the device.
+        seen = {_folded(os.path.normpath(text))}
+    else:
+        seen = {_folded(os.path.abspath(path)), _folded(os.path.realpath(path))}
     roots = [os.path.join(home, rel) for rel in _sandbox_policy().strict_dirs()]
     appdata = os.environ.get("APPDATA", "")
     if os.path.isabs(appdata):
@@ -293,9 +344,7 @@ class _Walk:
             # Gone or swapped since the check above.
             raise _PathRefused("path_missing", f"no file at {path}") from None
         if self.bytes > UPLOAD_MAX_BYTES:
-            raise _PathRefused(
-                "file_too_large", f"the files come to more than {UPLOAD_MAX_BYTES // 2**20} MiB"
-            )
+            raise _too_large()
         return path
 
     def _listing(self, folder: str) -> list[str]:
@@ -530,17 +579,157 @@ class Staged:
     has_folder: bool
 
 
+def _pour(path: str, write: Callable[[bytes], object], room: int) -> tuple[int, str]:
+    """Write the file at *path* in pieces, at most *room* bytes: its size, and the real
+    path of the file that was opened."""
+    from kiro_crew import hooks
+
+    opened = hooks.open_file_nolink(path, links_only=True)
+    if opened is None:
+        raise _PathRefused("path_refused", _REFUSED_TEXT.format(path))
+    size = 0
+    try:
+        while chunk := os.read(opened[0], 1 << 20):
+            size += len(chunk)
+            if size > room:
+                raise _too_large()
+            write(chunk)
+    finally:
+        os.close(opened[0])
+    return size, opened[1]
+
+
+def pack(token: str, args: dict[str, Any]) -> None:
+    """In the chat: seal a copy of the files *args* names, or the refusal, under *token*."""
+    asked: list[str] = []
+    opened: list[str] = []
+
+    def note(path: str) -> bool:
+        asked.append(path)
+        return True
+
+    def pour(write: Callable[[bytes], object]) -> dict[str, Any]:
+        try:
+            entries = _entries(args)
+            if entries is None:
+                raise _PathRefused("bad_path", _ENTRIES_TEXT)
+            # The policy is the gateway's to ask, of every path the walk looked at.
+            groups, skipped = expand(entries, read_allowed=note)
+            room = UPLOAD_MAX_BYTES
+            for group in groups:
+                for source, _rel in group.files:
+                    size, real = _pour(source, write, room)
+                    group.sizes.append(size)
+                    opened.append(real)
+                    room -= size
+        except _PathRefused as exc:
+            return {"code": exc.code, "error": exc.error, "asked": asked}
+        listed = {"groups": [asdict(g) for g in groups], "skipped": skipped}
+        return {**listed, "asked": asked, "opened": opened}
+
+    upload_copy.write(token, pour)
+
+
+def _groups(listed: dict[str, Any]) -> list[_Group]:
+    """The groups in a chat's list. ``ValueError`` unless each name stays in its folder."""
+    groups = [_Group(**group) for group in listed["groups"]]
+    sizes = [size for group in groups for size in group.sizes]
+    if not groups or len(sizes) > UPLOAD_MAX_TREE_FILES or sum(sizes) > UPLOAD_MAX_BYTES:
+        raise ValueError("no files, or too many")
+    for group in groups:
+        for (source, rel), size in zip(group.files, group.sizes, strict=True):
+            parts = Path(rel if group.folder else group.name).parts
+            if (
+                parts[:1] != (group.name,)
+                or ".." in parts
+                or Path(group.name).anchor
+                or not (group.folder or rel == "")
+                or len(parts) > UPLOAD_MAX_DEPTH + 1
+                or "\0" in source + rel + group.name
+                or type(size) is not int
+                or size < 0
+            ):
+                raise ValueError("a file has no usable name")
+        if not group.files or not (group.folder or len(group.files) == 1):
+            raise ValueError("a group has the wrong files")
+    return groups
+
+
+def _from_chat(ctx: _ops.OpContext, strict: bool) -> tuple[list[_Group], int]:
+    """What the chat's copy holds, as :func:`expand` answers it, or the chat's refusal."""
+    from cryptography.exceptions import InvalidTag
+
+    walk = _Walk(False, ctx.read_allowed)
+    try:
+        listed = upload_copy.read_list(ctx.upload_copy)
+        for path in listed["asked"]:
+            walk._allowed(str(path))
+        if "code" in listed:
+            code, error = str(listed["code"]), str(listed["error"])
+            if code in ("path_missing", "path_unreadable"):
+                error += f". {NOT_OPENED_HINT}"
+            raise _PathRefused(code, error)
+        groups, skipped = _groups(listed), int(listed["skipped"])
+        opened = [str(path) for path in listed["opened"]]
+    except (OSError, ValueError, TypeError, KeyError, InvalidTag) as exc:
+        logger.warning("a chat's copy of an upload was refused (%s)", type(exc).__name__)
+        raise _not_copied(ctx.upload_copy) from exc
+    for group in groups:
+        for source, _rel in group.files:
+            walk._allowed(source)
+            _screen(source, strict=strict)
+    # Asked of the files the chat opened too: a parent folder swapped for a link and back
+    # leaves the name as it was, and the card is still owed.
+    for path in opened if strict else ():
+        if _strict_hidden(path, real=True):
+            raise _needs_card(path)
+    return groups, skipped
+
+
+def _hidden(entry: Any) -> bool:
+    """Whether *entry* is in a folder the strict sandbox hides."""
+    try:
+        _screen(_entry_path(entry), strict=True)
+    except _PathRefused as exc:
+        return exc.code == NEEDS_CARD
+    return False
+
+
+def _files(ctx: _ops.OpContext, entries: list[Any], *, strict: bool) -> tuple[list[_Group], int]:
+    """The files *entries* name, as the chat read them.
+
+    A file the chat cannot open is refused, unless it is in a folder the strict sandbox
+    hides: that one goes on the person's card, and the gateway reads it once allowed.
+    """
+    try:
+        return _from_chat(ctx, strict)
+    except _PathRefused as refused:
+        hidden = [_hidden(entry) for entry in entries]
+        if refused.code == NEEDS_CARD or not any(hidden):
+            raise
+        if not all(hidden):
+            raise _PathRefused(refused.code, f"{refused.error} {_ALONE_HINT}") from None
+        groups, skipped = expand(entries, strict=strict, read_allowed=ctx.read_allowed)
+        if not all(_strict_hidden(source) for group in groups for source, _rel in group.files):
+            raise
+        return groups, skipped
+
+
 def stage(
-    groups: list[_Group], upload_dir: Path, *, now: float | None = None, strict: bool = False
+    groups: list[_Group], upload_dir: Path, *, now: float | None = None, token: str = ""
 ) -> Staged:
-    """Copy every file of *groups* into ONE fresh owner-only folder under *upload_dir*.
+    """Put every file of *groups* in ONE fresh owner-only folder under *upload_dir*.
 
     Each group gets a folder of its own, so two names the disk treats as one (case,
     Unicode normalization, a trailing dot) never replace each other; a folder group
-    keeps its layout under its own name. Every copy is ``hooks.safe_copy_file_nolink``'s,
-    read through one descriptor it judged. Together the files are at most
-    :data:`UPLOAD_MAX_BYTES`. Raises :class:`_PathRefused` and leaves nothing staged.
+    keeps its layout under its own name. The files come from the chat's copy (*token*).
+    A group with no sizes is a hidden one the person allowed: the gateway copies it with
+    ``hooks.safe_copy_file_nolink``, read through one descriptor it judged. Together the
+    files are at most :data:`UPLOAD_MAX_BYTES`. Raises :class:`_PathRefused` and leaves
+    nothing staged.
     """
+    from cryptography.exceptions import InvalidTag
+
     from kiro_crew import hooks
 
     _owner_only_dir(upload_dir)
@@ -554,38 +743,43 @@ def stage(
         for index, group in enumerate(groups):
             own = folder / str(index)
             _owner_only_dir(own)
-            for source, rel in group.files:
+            for position, (source, rel) in enumerate(group.files):
                 target = own / (rel or group.name)
                 _owner_only_dir(target.parent)
+                if group.sizes:
+                    files.append((source, target, group.sizes[position]))
+                    continue
                 copy = hooks.safe_copy_file_nolink(
                     source,
                     str(target.parent),
                     links_only=True,
                     # Judged again on the descriptor it opened: a parent folder
-                    # swapped for a link after the walk cannot reach one.
-                    refuse=_strict_hidden if strict else None,
+                    # swapped for a link after the walk cannot lead out of the
+                    # hidden folders the person allowed.
+                    refuse=lambda opened: not _strict_hidden(opened),
                 )
-                if copy is None and strict and _strict_hidden(source):
-                    raise _needs_card(source)
                 if copy is None:
-                    raise _PathRefused(
-                        "path_refused",
-                        f"{source} is a protected location, has another hard link or changed "
-                        "while it was checked; it is not uploaded",
-                    )
+                    raise _PathRefused("path_refused", _REFUSED_TEXT.format(source))
                 size = os.stat(copy).st_size
                 total += size
                 # shortcut: the helper copies the whole file, so one that grows past the
                 # cap after the lstat is refused only once copied; add a byte limit to
                 # the helper if that disk use matters.
                 if total > UPLOAD_MAX_BYTES:
-                    raise _PathRefused(
-                        "file_too_large",
-                        f"the files come to more than {UPLOAD_MAX_BYTES // 2**20} MiB",
-                    )
+                    raise _too_large()
                 os.replace(copy, target)
                 files.append((source, target, size))
             deliver.append(own / group.name)
+        if any(group.sizes for group in groups):
+            try:
+                # An Allow is for the sizes its card listed. Another call's copy may hold
+                # the same names at other sizes, and would be cut in the wrong places.
+                if _groups(upload_copy.read_list(token)) != groups:
+                    raise ValueError("the copy holds other files than the ones allowed")
+                upload_copy.read_files(token, [(target, size) for _src, target, size in files])
+            except (OSError, ValueError, TypeError, KeyError, InvalidTag) as exc:
+                logger.warning("a chat's copy of an upload was refused (%s)", type(exc).__name__)
+                raise _not_copied(token) from exc
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -599,9 +793,9 @@ _CARD_NAME_MAX = 60
 
 
 def card_preview(
-    args: dict[str, Any], read_allowed: Callable[[str], bool]
+    args: dict[str, Any], ctx: _ops.OpContext
 ) -> tuple[list[_Group], int] | dict[str, Any]:
-    """The files the card shows for *args*, expanded as the op would; or the refusal.
+    """The files the card shows for *args*, as the op would send them; or the refusal.
 
     The person allows exactly this list, and the op sends it as it is
     (``OpContext.upload_groups``), so a file added to a folder after the card is
@@ -609,11 +803,9 @@ def card_preview(
     """
     entries = _entries(args)
     if entries is None:
-        return _ops.refusal(
-            "bad_path", f"`path` is one absolute path or a list of 1 to {UPLOAD_MAX_FILES}"
-        )
+        return _ops.refusal("bad_path", _ENTRIES_TEXT)
     try:
-        return expand(entries, read_allowed=read_allowed)
+        return _files(ctx, entries, strict=False)
     except _PathRefused as exc:
         for entry in entries:
             _audit(entry if isinstance(entry, str) else "", None, exc.code)
@@ -633,8 +825,11 @@ def card_summary(groups: list[_Group]) -> str:
     names: list[str] = []
     total = 0
     for group in groups:
+        total += sum(group.sizes)
         for src, rel in group.files:
             names.append(rel or group.name)
+            if group.sizes:
+                continue
             try:
                 total += os.lstat(src).st_size
             except OSError:
@@ -805,9 +1000,7 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             return _ops.refusal("bad_ref", "upload into a cross-origin frame is not supported")
     entries = _entries(args)
     if entries is None:
-        return _ops.refusal(
-            "bad_path", f"`path` is one absolute path or a list of 1 to {UPLOAD_MAX_FILES}"
-        )
+        return _ops.refusal("bad_path", _ENTRIES_TEXT)
     if ctx.upload_dir is None:
         return _ops.refusal("not_available", "upload is not available on this gateway")
     found = await _target(ctx, via, ref, args)
@@ -821,7 +1014,7 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     upload_dir = ctx.upload_dir
     try:
         # The list the person allowed on the card, as it was then; with no card
-        # (an act grant), the entries are expanded here.
+        # (an act grant), the chat's own list.
         if ctx.upload_groups is not None:
             groups, skipped = ctx.upload_groups
             # The same files, asked of the policy again: it may have changed while the
@@ -829,10 +1022,7 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             await asyncio.to_thread(_still_allowed, groups, ctx.read_allowed)
         else:
             groups, skipped = await asyncio.to_thread(
-                expand,
-                entries,
-                strict=ctx.upload_strict,
-                read_allowed=ctx.read_allowed,
+                _files, ctx, entries, strict=ctx.upload_strict
             )
     except _PathRefused as exc:
         for path in shown:
@@ -844,7 +1034,7 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
             _audit(path, None, str(unfit.get("code")))
         return unfit
     try:
-        staged = await asyncio.to_thread(stage, groups, upload_dir, strict=ctx.upload_strict)
+        staged = await asyncio.to_thread(stage, groups, upload_dir, token=ctx.upload_copy)
     except _PathRefused as exc:
         for path in shown:
             _audit(path, None, exc.code)

@@ -17,6 +17,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CustomRequest, CustomResult,
@@ -40,6 +41,9 @@ use crate::util::{log, py_str, repr};
 
 const SESSION_STATUSES: [&str; 3] = ["active", "processing", "suspended"];
 const TITLE_MAX: usize = 200;
+/// How long an upload waits for the edit that formats its comment. Short, since a call
+/// that outlives the bot's own timeout reads as a failed upload and is sent again.
+const COMMENT_EDIT: Duration = Duration::from_secs(10);
 /// Why a further write in one call is refused: the grant or the conversation is gone.
 const REVOKED: &str = "Kiro Crew's policy does not let this bot use this channel now";
 pub const INSTRUCTIONS: &str = "Slack. A conversation is a Slack channel or DM id, as the message you got names it. \
@@ -314,6 +318,34 @@ impl App {
         Ok(ids)
     }
 
+    /// Edit an upload's comment, posted as text, into its `markdown` block.
+    ///
+    /// `files.completeUploadExternal` takes `blocks` but fails on a `markdown` one
+    /// (slackapi/python-slack-sdk#1756) with `internal_error`, after which the file may
+    /// or may not be up, so the block is never sent there. The upload has already succeeded.
+    async fn format_comment(&self, bot: &str, conv: &str, ts: &str, mut body: Map<String, Value>) {
+        body.insert("channel".into(), json!(conv));
+        body.insert("ts".into(), json!(ts));
+        let may = || -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+            Box::pin(self.may_write(bot, conv))
+        };
+        let edit = async {
+            if !self.may_write(bot, conv).await {
+                return Err(slack::ApiError(slack::REVOKED_ERROR.into()));
+            }
+            self.slack.call_may("chat.update", body, &may).await
+        };
+        let error = match tokio::time::timeout(COMMENT_EDIT, edit).await {
+            Ok(Ok(_)) => return,
+            Ok(Err(e)) => e.0,
+            Err(_) => "timeout".into(),
+        };
+        log(
+            "file_comment_edit_unconfirmed",
+            json!({"conversation": conv, "error": error}),
+        );
+    }
+
     fn folder_of(&self, bot: &str) -> Result<PathBuf, String> {
         let folder = self
             .work_dirs
@@ -439,6 +471,12 @@ impl App {
                 } else {
                     self.check(bot, "reply", conv, thread)?;
                 }
+                let comment = arg(a, "comment");
+                let body = if comment.is_empty() {
+                    Map::new()
+                } else {
+                    markdown::update_body(comment, "markdown")?
+                };
                 let r = files::upload(
                     &self.slack,
                     gate,
@@ -449,7 +487,7 @@ impl App {
                     arg(a, "path"),
                     thread,
                     arg(a, "title"),
-                    arg(a, "comment"),
+                    arg(&body, "text"),
                 )
                 .await
                 .map_err(|e| match e {
@@ -462,6 +500,10 @@ impl App {
                 );
                 if let Some(ts) = r["message_id"].as_str() {
                     self.grants.own(bot, conv, ts);
+                    let blocks = body.get("blocks").and_then(Value::as_array);
+                    if blocks.is_some_and(|b| !b.is_empty()) {
+                        self.format_comment(bot, conv, ts, body).await;
+                    }
                 }
                 Ok(r)
             }
@@ -825,6 +867,31 @@ mod tests {
         let err = app.post("momo", "C1", &a, None).await.unwrap_err();
         assert_eq!(posts.load(Ordering::SeqCst), 1, "never resent");
         assert_eq!(err, REVOKED);
+    }
+
+    /// A refused comment edit is asked once and is no error, and none is sent once
+    /// Kiro Crew turned posting off.
+    #[tokio::test]
+    async fn a_comment_edit_that_fails_or_is_revoked_leaves_the_upload_alone() {
+        let api = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", api.local_addr().unwrap());
+        let edits = Arc::new(AtomicUsize::new(0));
+        let count = edits.clone();
+        let router = axum::Router::new().route(
+            "/api/chat.update",
+            axum::routing::post(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                async { r#"{"ok":false,"error":"invalid_blocks"}"# }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(api, router).await.unwrap() });
+        let app = app_at(&base);
+        let body = markdown::update_body("**x**", "markdown").unwrap();
+        app.format_comment("momo", "C1", "1.0", body.clone()).await;
+        assert_eq!(edits.load(Ordering::SeqCst), 1);
+        app.posting.lock().unwrap().remove("momo");
+        app.format_comment("momo", "C1", "1.0", body).await;
+        assert_eq!(edits.load(Ordering::SeqCst), 1, "no edit once revoked");
     }
 
     /// The connection to Slack drops while Kiro Crew turns posting off: the post is

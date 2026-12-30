@@ -195,10 +195,11 @@ def _fold_runs(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
     credential, and folding here keeps a many-job payload well under the ceiling.
 
     ``records`` are history rows as the store serializes them, so each carries at
-    least ``status`` and ``summary``. A row whose status is present and not
+    least ``status`` and ``summary``. Any other row whose status is present and not
     ``success`` counts as a failure and contributes to no other tally: a run that
     crashed says nothing about whether the job had work to do. A ``held`` row, a run
-    that waits for the usage limit, is neither a failure nor a run and counts nowhere.
+    that waits for the usage limit, is neither a failure nor a run and counts nowhere. A
+    ``skipped`` or ``stopped`` row is a run and no failure.
 
     ``same_every_run`` needs more than one run to mean anything, so a single
     recorded run reports False rather than trivially True.
@@ -211,7 +212,7 @@ def _fold_runs(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
         status = str(rec.get("status") or "")
         if status == "held":
             continue
-        if status and status != "success":
+        if status and status not in ("success", "skipped", "stopped"):
             failures += 1
             continue
         runs += 1

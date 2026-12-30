@@ -71,6 +71,7 @@ from kiro_crew.autonudge_service import judge_tick as _judge_tick
 from kiro_crew.autonudge_service import maintenance as _maintenance
 from kiro_crew.autonudge_service import monitor_records as _monitor_records
 from kiro_crew.autonudge_service import mutations as _mutations
+from kiro_crew.autonudge_service import schedule_bridge as _schedule_bridge
 from kiro_crew.autonudge_service import store_loader as _store_loader
 from kiro_crew.autonudge_service import timers as _timers
 from kiro_crew.autonudge_service.boot_pacer import BootPacer
@@ -136,6 +137,9 @@ from kiro_crew.autonudge_service.model import (  # noqa: F401 -- re-exported
     stored_bound,
     terminal_notification_delivery_matches,
     terminal_wake_line,
+)
+from kiro_crew.autonudge_service.schedule_bridge import (  # noqa: F401 -- re-exported
+    join_loop_jobs,
 )
 from kiro_crew.autonudge_service.store import (  # noqa: F401 -- re-exported
     _NUDGES_FILE,
@@ -514,6 +518,9 @@ class AutoNudgeService:
         #: keeps such a patrol's ticks running while its slot runs a turn.
         self._remote_patrols: set[str] = set()
         self._loops: dict[str, NudgeLoop] = {}
+        #: Other stores of loops this service answers for (``schedule_bridge.Bridge``): read
+        #: after its own loops, and their writes routed to them.
+        self._bridges: list[_schedule_bridge.Bridge] = []
         self._timers: dict[str, asyncio.Task] = {}
         # Loop ids whose re-arm was requested while their fire window was open.
         # Applied when the window closes (see _timer): a dashboard turn can
@@ -1211,15 +1218,26 @@ class AutoNudgeService:
         and to read the CURRENT message when deciding whether a submitted one is
         merely the scrubbed projection it served. An accessor rather than reaching
         into ``_loops`` from another module, matching ``get_by_slot``/``list_all``.
-        Returns the LIVE object, not a copy; callers here only read from it.
+        Returns the LIVE object, not a copy; callers here only read from it. A
+        bridge's loop (``schedule_bridge``) is a view built for this read.
         """
-        return self._loops.get(loop_id)
+        found = self._loops.get(loop_id)
+        for bridge in self._bridges if found is None else ():
+            found = bridge.by_id(loop_id)
+            if found is not None:
+                break
+        return found
 
     def get_by_slot(self, slot_key: str) -> NudgeLoop | None:
-        return self._find_by_slot(slot_key)
+        found = self._find_by_slot(slot_key)
+        for bridge in self._bridges if found is None else ():
+            found = bridge.by_slot(slot_key)
+            if found is not None:
+                break
+        return found
 
     def list_all(self) -> list[NudgeLoop]:
-        return list(self._loops.values())
+        return [*self._loops.values(), *(v for bridge in self._bridges for v in bridge.views())]
 
     def pending_wake_briefs(self, loop_id: str) -> str:
         """The wake text owed to *loop_id*'s next delivered cycle, or ``""``.
