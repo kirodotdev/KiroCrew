@@ -468,6 +468,9 @@ class TestRunChatTransientRetryStreamFailure:
             (("wake",), {1}, ["continue", "wake"]),
             # The first wake's own turn is cut too, while the second waits in the queue.
             (("wake", "wake 2"), {1, 3}, ["continue", "wake", "continue", "wake 2"]),
+            # A script cron's unread steer is automation too: arrival order, behind it.
+            (("wake", "cron"), {1}, ["continue", "wake", "cron"]),
+            (("cron", "wake"), {1}, ["continue", "cron", "wake"]),
             (("stop",), {1}, ["stop"]),
         ],
     )
@@ -481,6 +484,7 @@ class TestRunChatTransientRetryStreamFailure:
         from kiro_crew.acp.client import AcpError
         from kiro_crew.dashboard import chat_runner
         from kiro_crew.dashboard.chat import _run_chat
+        from kiro_crew.dashboard.chat_utils_injected_rows import WIRE_AUTOMATION_META_KEY
         from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 
         captured: list = []
@@ -494,6 +498,7 @@ class TestRunChatTransientRetryStreamFailure:
                 slot._steer_automation.update(
                     {w: {"cycle": 1, "loop_id": "l1"} for w in unread if w.startswith("wake")}
                 )
+                slot._steer_attachment_meta["cron"] = {WIRE_AUTOMATION_META_KEY: True}
             if len(captured) in cuts:
                 raise AcpError(self._TRANSIENT)
             yield LLMEvent(kind=EVENT_COMPLETE)

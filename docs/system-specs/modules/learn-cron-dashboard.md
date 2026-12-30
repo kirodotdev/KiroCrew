@@ -10512,7 +10512,8 @@ the text as from the host application, and every other steer transport ignores
 it. When a request limit or a server error cuts the turn after output, a wake it
 never read does not take over from the turn's continue
 (`steer_wire_origin.person_took_over_cut_turn`): the continue runs, then the
-requeued wake. A running turn whose
+requeued wake. A script cron's and a resource wake's unread steer go behind that
+continue too, in the order they came. A running turn whose
 `steering_consumed` echo settles that steer adopts the wake as its `_wake_cycle`
 (the newest, last-sent one when one echo settles several), replacing a cycle it
 already carries (the steer names the slot's live loop at its current

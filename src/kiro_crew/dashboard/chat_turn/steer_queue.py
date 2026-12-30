@@ -418,8 +418,8 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
     turn's natural end); without this it would vanish silently.
 
     Requeues at the HEAD of the slot queue — steers were meant to be injected
-    before any queued item ran — preserving their relative order (a work-ledger
-    wake goes behind the continue of a turn that was cut before it read the wake), and
+    before any queued item ran — preserving their relative order (automation's
+    steer goes behind the continue of a turn that was cut before it read the steer), and
     broadcasts a ``queue_push`` per message so open clients render the card.
     The card is visible and individually cancellable: a user whose STOP meant
     "discard" dismisses it with one click; nothing is ever silently lost.
@@ -633,16 +633,17 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         _channels: dict[str, Any] = (
             {"source_channels": _source_channels} if _source_channels else {}
         )
-        # A wake runs behind the continue of the turn that was cut before it read the
-        # wake (``person_took_over_cut_turn``). In front, the wake's turn would finish
-        # the cut work and leave the continue nothing to do.
-        _behind_continue = (
-            _nudge is not None
-            and bool(slot._queue)
-            and has_recovery_provenance(slot._queue[0], RecoveryProvenance.TRANSIENT_RETRY)
-        )
+        # Automation's steer (a wake, or a cron's or a resource's, which carry a kind)
+        # runs behind the continue of the turn that was cut before it read the steer.
+        # In front, its turn would finish the cut work and leave the continue nothing.
+        _index = 0
+        if _kind or _nudge is not None:
+            for _at, _item in enumerate(slot._queue):
+                if has_recovery_provenance(_item, RecoveryProvenance.TRANSIENT_RETRY):
+                    _index = _at + 1
+                    break
         qid = slot.queue_insert(
-            1 if _behind_continue else 0,
+            _index,
             steer_msg,
             kind=_kind,
             meta=_meta,
