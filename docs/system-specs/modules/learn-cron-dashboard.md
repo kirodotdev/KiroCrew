@@ -6732,17 +6732,28 @@ importing at load time only those listed before it and never the facade:
 | Owner | Holds |
 |---|---|
 | `autonudge_service/model.py` | `NudgeLoop`; the stop-reason vocabulary and `_TERMINAL_BOUND_REASONS` / `_REPLACEABLE_LOOP_STOP_REASONS`; `_stopped_row_is_replaceable`, `is_structured_monitor_loop`, `terminal_notification_delivery_matches`, `runtime_budget_exceeded`, `nudge_cycle_header`, `is_channel_key`; the service's error types |
-| `autonudge_service/subject.py` | `infer_subject`, `loop_subject`, `infer_monitor` and the pull-request reading digest (monitor inference) |
+| `autonudge_service/subject.py` | `infer_subject`, `loop_subject`, `infer_monitor` (monitor inference); it re-exports the reading digest from `monitoring/gated_rules.py` |
 | `autonudge_service/schedule_bridge.py` | the **bridges**: other stores of loops the service answers for, held in `AutoNudgeService._bridges`. `get_by_id`, `get_by_slot` and `list_all` add each bridge's `NudgeLoop` views (built per read, never stored) after the service's own loops, and `update`, `remove`, `remove_by_slot`, `fire_now`, `release_approval_hold` and the four `notify_*` failure and hold producers send an id or slot that is a bridge's (`by_id`, `by_slot`) to that bridge, and run unchanged for every other. Every such entry point asks the bridge behind the same guards it keeps for its own loops: a write after shutdown closed admission is refused (`admit`; a producer drops it), `add` treats a bridge loop on the slot as the slot's one loop (a create-only arm is refused, a directive re-arm keeps a stop a person made as evidence by the same rule as its own rows, `_refuse_retained_stop`, and a replacing arm removes it), an approval answer or a person's message releases a held bridge loop (`_schedule_release`), and the active-loop gauge and the Automations page count bridge loops whether or not `autonudge.json` loaded. `ScheduleBridge` is the bridge of the plain loops on the quiet-time schedule (`scheduling/loops.py`): its view keeps the loop id, the tab, the text, caps, count and stop reason, with no gate and no monitor, and its changes reach the service's observers (`updated`, `held`, `fired`, `removed`, and `expired` after a cap, budget or stand-down stop). The Automations page lists its loops with the AutoNudge store's rows. Tests: `test/test_autonudge_schedule_bridge.py`, `test/test_autonudge_routes_schedule_loop.py` |
 | `autonudge_service/store.py` | `LoopStore`, a composed object owning the durable store's state (the two paths, the load refusal, held and unparsed rows, the cycle-claim markers, the stop-record baseline, pending removals) and its protocol (atomic write, sidecar first, rename as commit point, stop record, compaction, row serialization); the service keeps `_write_state`, `_save`, `_serialize_state` and `_serialized_loops` as its entry points and binds `_serialize_loop` to `LoopStore.serialize_loop` |
 | `autonudge_service/maintenance.py` | `_maintenance_lock` and the mutation-lock claims, `_acquire_mutation_lock`, the quiesce, `maintenance_service()`, `deactivate_and_wait()`, the maintenance view |
 | `autonudge_service/timers.py` | `_cancel_timer`, `_arm_timer`, `_arm_from_deadline`, the `notify_*` turn hooks, the reconciler |
-| `autonudge_service/gate.py` | `_monitor_tick_is_quiet`, `_publish_pr_observation`, `_settle_delivered_terminal`, `_terminal_still_holds` |
-| `autonudge_service/judge_tick.py` | `_judge_tick_is_quiet` and the verdict stamp, labels and calibration rows |
+| `autonudge_service/gate.py` | `_monitor_tick_is_quiet`, `_publish_pr_observation`, `_settle_delivered_terminal`, `_terminal_still_holds`; `_GateHost`, the service as the quiet branch's host |
+| `autonudge_service/judge_tick.py` | `_judge_tick_is_quiet` (a wrapper with the service as host) and the verdict stamp, labels and calibration rows |
 | `autonudge_service/firing.py` | `_timer`, `_run_timer_callback`, `_run_fire_cycle`, `_settle_fire_cycle`, `_finish_fire_cycle`, `fire_now` |
 | `autonudge_service/mutations.py` | `add()`, `update()`, `remove()` and their unserialized bodies, `remove_sync`, `remove_by_slot`, `clear_terminal_monitor` |
 | `autonudge_service/monitor_records.py` | `add_monitor`, `apply_monitor_probe`, `update_monitor`, `record_monitor_turn_completion` and every other structured-monitor transition |
 | `autonudge_service/store_loader.py` | the loader `_load`, which vets and scrubs every stored row at the trust boundary; the stored judge-field bounds, `ADDRESSING_FIELDS` and its guard, `_repair_number` and `_is_torn_deactivation`; and the scrub helpers every other entrance shares, `scrub_loop_text`, `scrubbed_judge_spec` and `redact_store_value` |
+
+The gated rules both engines run live outside the package, in `monitoring/`, and import
+nothing from it (`test/test_gated_rules_imports.py`): `monitoring/gated_rules.py` holds the
+rules that read only a loop's and its monitor's fields (the reading digest and its
+comparison, the quiet floors, `_newly_blocked`, the short-reading hold, the delivered basis),
+and `monitoring/gated_tick.py` holds the quiet branch (`quiet_tick`) and the judge's tick
+(`judge_tick_is_quiet`, the streak floor and the verdict history), which make every save,
+notice and read through a host named by the `GatedHost` and `JudgeHost` Protocols. `gate.py`
+and `judge_tick.py` re-export the names they had, and the service's host reads this
+module's functions at call time, so a patch on `gate` or on the instance reaches the moved
+code.
 
 Each owner function that takes the service as `self` is a service method, bound on
 `AutoNudgeService` by name in one table, so a patch on the instance reaches every internal
