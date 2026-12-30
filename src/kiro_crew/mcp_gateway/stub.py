@@ -169,6 +169,13 @@ def _flag_parser(
              "--env-json so secrets never appear on argv "
              "(/proc/<pid>/cmdline).",
     )
+    p.add_argument(
+        "--later-env-file",
+        default="",
+        dest="later_env_file",
+        help="Where --env-file will be if the server, which declares no env now, "
+             "gets one. Read on a reconnect only.",
+    )
     p.add_argument("--auto-approve", default="", dest="auto_approve")
     p.add_argument(
         "--granted-tools",
