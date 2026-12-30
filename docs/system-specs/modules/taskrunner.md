@@ -969,7 +969,7 @@ The `/api/projects` alias (list, get, rename, delete) answers only the owner and
 | Method | Path | Purpose |
 |--------|------|---------|
 | GET | `/api/taskrunner` | Status with all runs, each with its `task_details` |
-| POST | `/api/taskrunner` | Start from file path or inline (`__inline__:` prefix) |
+| POST | `/api/taskrunner` | Start from file path or inline (`__inline__:` prefix). With `content`, a file path's text as the calling chat read it (`task_run` sends it), the run uses that text and the path only names the run |
 | POST | `/api/taskrunner/cancel` | Cancel specific (`{task_id}` in body) or all |
 | POST | `/api/taskrunner/plan` | Decompose input into a planned project. `"include_memory": false` plans and later runs every step without the memory group |
 | POST | `/api/taskrunner/plan/cancel` | Cancel planning |

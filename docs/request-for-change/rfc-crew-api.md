@@ -761,6 +761,7 @@ concurrency or wake limit was hit).
 | 409 | `conflict_error` | `artifact_conflict` | Proposed, 2026-12-23: on `PATCH /v1/crew/artifacts/{artifact_id}` with `expected_token`, the content changed since the read that gave the token. Nothing was written; read the artifact again |
 | 409 | `conflict_error` | `name_taken` | Proposed, 2026-12-16: on `POST /v1/crew/bot-messaging/channels`, a Kiro bot messaging channel of that name exists |
 | 409 | `conflict_error` | `bot_file_required`, `invalid_spec` | Owner tier only, amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684, and by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8197126058: on `/v1/crew/owner/bots/{slug}/mcp-servers`, the Bot has no agent file of its own to hold a server, or that file is not a valid agent (a server's `autoApprove` that is not a list of tool names counts) |
+| 409 | `conflict_error` | `name_taken`, `stale_revision` | Owner tier only, amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918: on a write under `/v1/crew/owner/bots/{slug}/mcp-servers`, the server name is used, or the Bot's file changed since the read. Nothing was written |
 | 410 | `resync_required_error` | `resync_required` | The event cursor is stale or untrustworthy; the body carries `oldest_seq` and `latest_seq` |
 | 413 | `invalid_request_error` | `payload_too_large` | Input too large |
 | 415 | `invalid_request_error` | `unsupported_media_type`, `unsupported_content_encoding` | Proposed, 2026-12-23: on `POST /v1/crew/chats`, `POST /v1/crew/chats/{chat_id}/messages` and `POST /v1/crew/chats/{chat_id}/cancel`, a body whose `Content-Type` is not JSON, or a compressed body; on `PATCH /v1/crew/chats/{chat_id}` (proposed, 2026-12-25: and on the `POST`s under `/v1/crew/inbound-webhooks`), the first only; on `POST /v1/crew/owner/bots/{slug}/wake` (Owner tier; amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713), a body not declared `application/json`. (`/cancel` here: amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831). On `POST /v1/crew/owner/questions/{question_id}/answer` too, where the answer to a compressed body is not this error object |
@@ -1551,9 +1552,66 @@ dashboard can read the tools a Bot has:
 5. A status is `disabled` or `not_checked`. Values will be added, so a client treats one it does not know
    as not known. `not_checked` does not mean the server works: no route here tries a server.
 
-Adding, changing and removing a server are not served yet.
+Adding, changing and removing a server are in the next amendment.
 
 The feature `owner_bot_mcp_servers` of `GET /v1/crew/capabilities` says the routes are served; an app
+reads it as `false`.
+
+**Changing a Bot's MCP servers** (amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918). The same owner can give a Bot a
+tool, change it and take it away. The numbers go on from the list above:
+
+| Method | Path | Phase | Purpose |
+|---|---|---|---|
+| POST | `/v1/crew/owner/bots/{slug}/mcp-servers` | 1b | Add one |
+| PATCH | `/v1/crew/owner/bots/{slug}/mcp-servers/{server}` | 1b | Change one |
+| DELETE | `/v1/crew/owner/bots/{slug}/mcp-servers/{server}` | 1b | Remove one |
+
+6. Adding a server lets this machine run a command. The three writes are for the machine owner alone,
+   as the reads are. No scope of a remote owner credential opens them. An add or a change is recorded in
+   the audit log first, and is not made when it cannot be recorded (503 `audit_unavailable`). A removal is
+   made even when it cannot be recorded, and the two reads answer then too, so a broken log never keeps a
+   program running.
+7. A write goes through the save behind the Bot's Capabilities page: the same checks and the same file,
+   the Bot's own agent file. It does not write `mcp.json`.
+8. `PATCH` leaves an absent field as it is and removes a field sent as `null`. `env` and `headers` merge by
+   name, and `null` removes that name. A server has a command or a URL, not both, and cannot be renamed. An
+   enabled app says how its own server starts, so only `disabled`, `disabledTools` and `autoApprove` of that
+   one can be sent.
+9. `DELETE` answers 200 with `stopped` true only when every worker of the Bot that ran at the removal is
+   known to have ended and the MCP gateway does not share the server. Otherwise it answers 202 with
+   `stopped` false: the server has left the file and may still run. A busy worker keeps it until its turn
+   ends. The MCP gateway that sessions share keeps it until nothing has used it for
+   `mcp_gateway.idle_timeout_secs`. A session that was already closing before the removal is not counted.
+   Both answers give the new `revision`.
+10. `autoApprove` is the list of the server's tools that run without asking. A `PATCH` that sends it
+    replaces every approval of that server in the file. A pattern that can cover other servers too stays. A
+    write lists in `newly_auto_approved` each approval the file gives the server now and did not give it
+    before, so none widens unseen. Calling the route is the owner's confirmation. The policy can refuse an
+    approval, and always does for a server that an app starts. The write is then made without it and lists
+    it in `withheld_approvals`.
+11. A write reloads the Bot's running workers onto the new file: a busy one after its turn ends, an idle
+    one at once. The answer waits up to 20 seconds for the idle ones. `pending_workers` counts those that
+    still have their old session when the answer leaves, not one whose session is gone and whose process is
+    still ending. A worker with no chat that is starting at that moment is counted and can keep the old
+    file until its session ends. `gateway_restart_required` is true when a shared server needs a restart to
+    change.
+12. The values of `env` and `headers` are write only. No answer, error, log or audit line carries them. A
+    credential in an argument or a URL cannot always be recognized, as sentence 2 says. The audit line
+    holds the Bot, the server name and the action. The values stay in the Bot's file, which only the
+    machine owner's account can read. While the MCP gateway shares the server it keeps a copy that only that
+    account can read, and a copy can stay after a removal until the gateway next starts. A `secret://`
+    reference to the vault is stored as the reference.
+13. A write sends the `revision` of the last read, `DELETE` in the query. Of two changes on one revision, one
+    is made and the other is 409 `stale_revision`. `POST` accepts `Idempotency-Key`, so a resent add is not
+    made twice. If the gateway stops before it answers, the key is not kept: the resent add then runs as a
+    new one, and its `revision` is checked again.
+14. A name already used, by the Bot, by the workers' own agent or by an enabled app, is 409 `name_taken`. A
+    body or a file that would be too large is 413 `payload_too_large`. A body not sent as
+    `application/json` is 415 `unsupported_media_type`.
+15. A file that is not a valid agent is 409 `invalid_spec` on a write too, `DELETE` included. The message
+    names the field at fault, when one field is, and never its value. Nothing is written.
+
+The feature `owner_bot_mcp_servers_change` of `GET /v1/crew/capabilities` says the writes are served; an app
 reads it as `false`.
 
 #### Remote owner credential

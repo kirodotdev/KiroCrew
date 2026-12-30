@@ -20,15 +20,17 @@ every existing patch site.
 from __future__ import annotations
 
 import importlib as _importlib
+import json
 import logging
 import sys as _sys
 import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import _facade_mirror, mcp_core, platform_compat
+from kiro_crew import _facade_mirror, mcp_core, mcp_sent_file, platform_compat
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
 from kiro_crew.edition_locks import runtime_fabric_on
+from kiro_crew.hooks import FileTooLargeError
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.mcp_tools.control_parts.directive import (
@@ -85,6 +87,41 @@ def task_run(name: str, args: dict[str, Any]) -> str:
     body: dict[str, Any] = {"spec": spec, "name": task_name, "source": _src}
     if runtime_fabric_on() and args.get("mcp_servers") is not None:
         body["mcp_servers"] = args["mcp_servers"]
+    if not spec.startswith(mcp_sent_file.INLINE_SPEC):
+        # Read as this chat, not by the gateway, which is outside the chat's sandbox.
+        real, data, failure = "", b"", ""
+        try:
+            real, data = mcp_sent_file.read_chat_spec(spec)
+        except (FileTooLargeError, mcp_sent_file.NotCopiedError) as exc:
+            failure = str(exc)
+        mcp_core.sel().log_tool_invocation(
+            session_key="taskrunner",
+            source="taskrunner",
+            tool_name="spec_read_validate",
+            outcome="allowed" if real else "denied",
+            error=failure or ("" if real else data.decode()),
+            metadata={"raw": spec, "resolved": real, "reader": "chat"},
+        )
+        if failure:
+            return f"Error: {failure}"
+        if not real:
+            return "Error: invalid spec path. Give the full path of a file that this chat can open."
+        # The path that was read: the gateway has a folder and a home of its own.
+        body["spec"] = real
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return "Error: the spec file is not UTF-8 text"
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        # As ``_post`` writes it, where a letter outside ASCII takes 6 bytes or more.
+        size = len(json.dumps(text)) / 1024**2
+        if size > mcp_sent_file.SPEC_SEND_MAX_MB:
+            return (
+                f"Error: the spec file is too large. Its text takes {size:.1f} MB to send, and "
+                f"the limit is {mcp_sent_file.SPEC_SEND_MAX_MB} MB. A letter outside plain "
+                "English takes 6 bytes or more. Split the spec into smaller files."
+            )
+        body["content"] = text
     if isinstance(args.get("include_memory"), bool):
         body["include_memory"] = args["include_memory"]
     else:

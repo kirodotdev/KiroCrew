@@ -172,6 +172,17 @@ describe('stateless card staleness on turn-consuming frames', () => {
     expect(state.pendingQuestions['chat-1']).toBeDefined()
   })
 
+  it('a decision card\'s answer row KEEPS the stateless card, on both paths', () => {
+    // The answer answers its own card, never the open question; the server keeps it too
+    // (`answers_decision_card` in slot_transcript.py).
+    const meta = { decisionCardId: 'a'.repeat(32), cardOrigin: true }
+    for (const activeSlot of ['chat-1', 'other-slot']) {
+      let state = { ...legacy('chat-1'), activeSlot }
+      state = reducer(state, sseChatMessage({ slot: 'chat-1', role: 'user', content: '[Decision card: Which page?] Go with B', meta }))
+      expect(state.pendingQuestions['chat-1']).toBeDefined()
+    }
+  })
+
   it('a server-owned (ask_id) card survives user and nudge frames', () => {
     // Its lifecycle is question_card_resolved; a steer frame mid-block must
     // not strand the waiting tool call by deleting its card.

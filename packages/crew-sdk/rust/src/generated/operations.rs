@@ -103,7 +103,10 @@ pub const OPERATIONS: &[Operation] = &[
     Operation { name: "update_owner_bot_goal", id: "updateOwnerBotGoal", spec_id: "put_v1_crew_owner_bots_slug_goals_long_term", method: "PUT", path: "/v1/crew/owner/bots/{slug}/goals/long-term", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "get_owner_bot_health", id: "getOwnerBotHealth", spec_id: "get_v1_crew_owner_bots_slug_health", method: "GET", path: "/v1/crew/owner/bots/{slug}/health", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_owner_bot_mcp_servers", id: "listOwnerBotMcpServers", spec_id: "get_v1_crew_owner_bots_slug_mcp_servers", method: "GET", path: "/v1/crew/owner/bots/{slug}/mcp-servers", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "create_owner_bot_mcp_server", id: "createOwnerBotMcpServer", spec_id: "post_v1_crew_owner_bots_slug_mcp_servers", method: "POST", path: "/v1/crew/owner/bots/{slug}/mcp-servers", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "get_owner_bot_mcp_server", id: "getOwnerBotMcpServer", spec_id: "get_v1_crew_owner_bots_slug_mcp_servers_server", method: "GET", path: "/v1/crew/owner/bots/{slug}/mcp-servers/{server}", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "update_owner_bot_mcp_server", id: "updateOwnerBotMcpServer", spec_id: "patch_v1_crew_owner_bots_slug_mcp_servers_server", method: "PATCH", path: "/v1/crew/owner/bots/{slug}/mcp-servers/{server}", tier: "owner", phase: "1b", status: "available", stream_event: None },
+    Operation { name: "delete_owner_bot_mcp_server", id: "deleteOwnerBotMcpServer", spec_id: "delete_v1_crew_owner_bots_slug_mcp_servers_server", method: "DELETE", path: "/v1/crew/owner/bots/{slug}/mcp-servers/{server}", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_owner_bot_restart", id: "createOwnerBotRestart", spec_id: "post_v1_crew_owner_bots_slug_restart", method: "POST", path: "/v1/crew/owner/bots/{slug}/restart", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "create_owner_bot_wake", id: "createOwnerBotWake", spec_id: "post_v1_crew_owner_bots_slug_wake", method: "POST", path: "/v1/crew/owner/bots/{slug}/wake", tier: "owner", phase: "1b", status: "available", stream_event: None },
     Operation { name: "list_owner_cards", id: "listOwnerCards", spec_id: "get_v1_crew_owner_cards", method: "GET", path: "/v1/crew/owner/cards", tier: "owner", phase: "1b", status: "available", stream_event: None },
@@ -1827,6 +1830,32 @@ pub async fn list_owner_bot_mcp_servers(crew: &Crew, slug: &str, params: &ListOw
     crew.send(call, expect).await?.json().await
 }
 
+/// The optional parameters of [`create_owner_bot_mcp_server`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CreateOwnerBotMcpServerParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
+    pub idempotency_key: Option<String>,
+    /// The Bot's exact name. Needed only when several Bots share the slug.
+    pub member: Option<String>,
+}
+
+/// Add an MCP server to a Bot (Owner view)
+///
+/// `POST /v1/crew/owner/bots/{slug}/mcp-servers`.
+///
+/// Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. Adds a server to the Bot's own agent file and selects it, through the save behind the Capabilities page. The server is a command this machine then runs, or a URL. The Bot's idle workers are reloaded before the answer, and pending_workers counts the busy ones. 409 name_taken when the Bot, the workers' own agent or an enabled app has a server of that name. 409 stale_revision when the file changed since the read. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+pub async fn create_owner_bot_mcp_server(crew: &Crew, slug: &str, body: &types::OwnerBotMcpServerCreate, params: &CreateOwnerBotMcpServerParams) -> Result<types::OwnerBotMcpServerWritten, Error> {
+    let mut call = Call::new("POST", "/v1/crew/owner/bots/{slug}/mcp-servers", vec![("slug", slug.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.idempotency_key { call.headers.push(("Idempotency-Key", one.to_string())); }
+    if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[201]);
+    crew.send(call, expect).await?.json().await
+}
+
 /// The optional parameters of [`get_owner_bot_mcp_server`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GetOwnerBotMcpServerParams {
@@ -1846,6 +1875,52 @@ pub async fn get_owner_bot_mcp_server(crew: &Crew, slug: &str, server: &str, par
     if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
     if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
     let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`update_owner_bot_mcp_server`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UpdateOwnerBotMcpServerParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The Bot's exact name. Needed only when several Bots share the slug.
+    pub member: Option<String>,
+}
+
+/// Change one of a Bot's MCP servers (Owner view)
+///
+/// `PATCH /v1/crew/owner/bots/{slug}/mcp-servers/{server}`.
+///
+/// Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. An absent field stays and null removes it; env and headers merge by name, and null removes that name. autoApprove replaces every approval of this server; a pattern that can cover other servers too stays. A server cannot be renamed. Of a server an enabled app starts, only disabled, disabledTools and autoApprove can be changed. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+pub async fn update_owner_bot_mcp_server(crew: &Crew, slug: &str, server: &str, body: &types::OwnerBotMcpServerUpdate, params: &UpdateOwnerBotMcpServerParams) -> Result<types::OwnerBotMcpServerWritten, Error> {
+    let mut call = Call::new("PATCH", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}", vec![("slug", slug.to_string()), ("server", server.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
+    call.body = Body::Json(serde_json::to_value(body).map_err(Error::Encode)?);
+    let expect = Expect::Json(&[200]);
+    crew.send(call, expect).await?.json().await
+}
+
+/// The optional parameters of [`delete_owner_bot_mcp_server`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DeleteOwnerBotMcpServerParams {
+    /// A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+    pub x_request_id: Option<String>,
+    /// The Bot's exact name. Needed only when several Bots share the slug.
+    pub member: Option<String>,
+}
+
+/// Remove one of a Bot's MCP servers (Owner view)
+///
+/// `DELETE /v1/crew/owner/bots/{slug}/mcp-servers/{server}`.
+///
+/// Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. Removes the server and what selects or approves its tools. 200 when every worker that ran at the removal is known to have ended. 202 when it has left the file and may still be running: in a busy worker, until its turn ends, in a worker that is starting or closing, or in the shared MCP gateway, until it has been unused for mcp_gateway.idle_timeout_secs. The answer can take 20 seconds or more while idle workers close. A removal is made also while the audit log cannot be written. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+pub async fn delete_owner_bot_mcp_server(crew: &Crew, slug: &str, server: &str, revision: &str, params: &DeleteOwnerBotMcpServerParams) -> Result<types::OwnerBotMcpServerDeleted, Error> {
+    let mut call = Call::new("DELETE", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}", vec![("slug", slug.to_string()), ("server", server.to_string())], &[Auth::Bearer]);
+    if let Some(one) = &params.x_request_id { call.headers.push(("X-Request-Id", one.to_string())); }
+    if let Some(one) = &params.member { call.query.push(("member", one.to_string())); }
+    call.query.push(("revision", revision.to_string()));
+    let expect = Expect::Json(&[200, 202]);
     crew.send(call, expect).await?.json().await
 }
 

@@ -34,9 +34,14 @@ from kiro_crew.install_liveness import is_pooled_backend
 
 logger = logging.getLogger(__name__)
 
+#: What a ``task_run`` spec starts with when it is the text itself, not a path.
+INLINE_SPEC = "__inline__:"
+#: The most a ``task_run`` spec may take in the request, below the gateway's 60 MB.
+SPEC_SEND_MAX_MB = 59
 #: The ``kirocrew-core`` tools whose files the stub reads, to the paths in the arguments.
 SENT_FILES: dict[str, Callable[[dict[str, Any]], list[str]]] = {
     "file_send": lambda args: [args["path"]],
+    "task_run": lambda args: [] if args["spec"].startswith(INLINE_SPEC) else [args["spec"]],
 }
 #: The ``params._meta`` key a stub writes its token under. It names a copy, not a caller.
 SENT_FILE_META_KEY = "kirocrew.sent-file"
@@ -57,6 +62,8 @@ TOO_SLOW_HINT = (
 _READ, _TOO_LARGE, _REFUSED = b"r", b"l", b"n"
 #: What the seal adds to a file: AES-GCM's nonce and tag, and the state byte.
 _SEAL_NONCE, _SEAL_ADDS = 12, 12 + 16 + 1
+#: Room for the path in front of a ``task_run`` spec.
+_PATH_ADDS = 128 * 1024
 
 
 class NotCopiedError(Exception):
@@ -84,6 +91,28 @@ def _name(token: str, path: str) -> str:
     return f".sent-copy-{hashlib.sha256(named).hexdigest()}"
 
 
+def _read(tool: str, path: str) -> bytes | None:
+    """The file as *tool* reads it. ``None`` is a file that was refused.
+
+    For ``task_run`` its real path and a NUL come first; a refusal has no path, and its
+    reason follows. A path with ``..`` is not opened, nor a file with another hard link.
+    """
+    from kiro_crew import hooks
+
+    if tool != "task_run":
+        return hooks.safe_read_file_bytes(path)
+    if ".." in Path(path).parts:
+        return b"\0path_traversal"
+    try:
+        real = hooks.validate_file_path(os.path.abspath(os.path.expanduser(path)))
+    except (OSError, ValueError, RuntimeError):
+        real = None
+    if real is None:
+        return b"\0name_validation_rejected"
+    data = hooks.safe_read_file_bytes_nolink(real, os.path.dirname(real))
+    return b"\0descriptor_gate_rejected" if data is None else os.fsencode(real) + b"\0" + data
+
+
 async def copy_for_call(server: str, key: str, msg: dict[str, Any]) -> bytes | None:
     """In the stub: copy what *msg* sends. The line that names the copy, or ``None``."""
     params = msg.get("params")
@@ -93,6 +122,8 @@ async def copy_for_call(server: str, key: str, msg: dict[str, Any]) -> bytes | N
     if server != "kirocrew-core" or not isinstance(args, dict):
         return None
     if tool not in SENT_FILES and not (tool == "browser" and args.get("op") == "upload"):
+        return None
+    if tool == "task_run" and str(args.get("spec")).startswith(INLINE_SPEC):
         return None
     token, proc, slow = secrets.token_hex(16), None, False
     try:
@@ -133,7 +164,7 @@ def _copy(key: str, token: str, tool: str, args: dict[str, Any]) -> None:
         return
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-    from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes
+    from kiro_crew.hooks import FileTooLargeError
     from kiro_crew.mcp_gateway import temp_result_copy
     from kiro_crew.validation_parts import field_engine, server_registries
 
@@ -148,7 +179,7 @@ def _copy(key: str, token: str, tool: str, args: dict[str, Any]) -> None:
         with platform_compat.pinned_directory(root.path, links_only=True) as held:
             for path in paths:
                 try:
-                    data = safe_read_file_bytes(path)
+                    data = _read(tool, path)
                     plain = _REFUSED if data is None else _READ + data
                 except FileTooLargeError:
                     plain = _TOO_LARGE
@@ -180,12 +211,12 @@ def copy_timed_out() -> bool:
     return isinstance(meta, dict) and meta.get(SENT_FILE_SLOW_META_KEY) is True
 
 
-def read_chat_file(path: str) -> bytes | None:
-    """``safe_read_file_bytes`` as the calling chat, by the stub's copy on a shared server."""
-    from kiro_crew.hooks import MAX_FILE_BYTES, FileTooLargeError, safe_read_file_bytes
+def read_chat_file(path: str, tool: str = "file_send") -> bytes | None:
+    """*tool*'s file as the calling chat reads it, by the stub's copy on a shared server."""
+    from kiro_crew.hooks import MAX_FILE_BYTES, FileTooLargeError
 
     if not is_pooled_backend():
-        return safe_read_file_bytes(path)
+        return _read(tool, path)
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -197,9 +228,10 @@ def read_chat_file(path: str) -> bytes | None:
         if not nonce or not token:
             raise ValueError("the call names no copy")
         name = _name(token, path)
+        adds = _SEAL_ADDS + (_PATH_ADDS if tool == "task_run" else 0)
         with platform_compat.pinned_directory(spill._spill_dir(), links_only=True) as held:
             try:
-                blob = held._read_bytes(name, MAX_FILE_BYTES + _SEAL_ADDS)
+                blob = held._read_bytes(name, MAX_FILE_BYTES + adds)
             finally:
                 with contextlib.suppress(OSError):
                     held.unlink(name)
@@ -208,10 +240,19 @@ def read_chat_file(path: str) -> bytes | None:
     except (OSError, ValueError, InvalidTag) as exc:
         logger.warning("a chat's copy of a file was refused (%s)", type(exc).__name__)
         hint = TOO_SLOW_HINT if copy_timed_out() else not_copied_hint(token)
-        raise NotCopiedError(f"the file could not be copied for sending. {hint}") from exc
+        raise NotCopiedError(f"the file could not be copied. {hint}") from exc
     if plain[:1] == _TOO_LARGE:
         raise FileTooLargeError(f"File exceeds {MAX_FILE_BYTES // (1024 * 1024)} MB safety cap")
     return plain[1:] if plain[:1] == _READ else None
+
+
+def read_chat_spec(spec: str) -> tuple[str, bytes]:
+    """A ``task_run`` spec's real path and bytes, as the calling chat read them.
+
+    A refused one is ``""`` and the reason.
+    """
+    real, _, data = (read_chat_file(spec, "task_run") or b"").partition(b"\0")
+    return os.fsdecode(real), data
 
 
 if __name__ == "__main__":

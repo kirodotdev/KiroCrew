@@ -9,7 +9,7 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_active_session_keys``, ``_app_starter``, ``_changed_script_alert``,
+Instance fields written: ``_active_session_keys``, ``_app_hook_runner``, ``_app_starter``, ``_changed_script_alert``,
 ``_finished_session_keys``, ``_interrupt_alert``, ``_push_refresh``, ``_run_ending_alert``,
 ``_timeout_alert``.
 
@@ -272,6 +272,16 @@ def set_app_starter(self: CronService, cb: Any) -> None:
     needed, and a job is one who needs it.
     """
     self._app_starter = cb
+
+
+def set_app_hook_runner(self: CronService, cb: Any) -> None:
+    """Set ``cb(job, event)``, what a hook job's run awaits to call its app's hook.
+
+    Only the gateway sets it: it is the one process that starts apps, so a hook job run
+    by any other cron service fails, saying it runs in the gateway (``run_execution``).
+    The runner records the run's failure itself, and returns normally on success.
+    """
+    self._app_hook_runner = cb
 
 
 def set_changed_script_alert(self: CronService, cb: Any) -> None:

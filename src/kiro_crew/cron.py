@@ -711,6 +711,8 @@ class CronService:
         self.folder_creator: Callable[[str], Awaitable[tuple[str, str | None]]] | None = None
         # What starts the app that owns a job, before its run begins (set_app_starter).
         self._app_starter: Callable[[str], Awaitable[bool] | None] | None = None
+        # What runs a hook job's app hook (set_app_hook_runner): the gateway's alone.
+        self._app_hook_runner: Callable[[CronJob, dict[str, str]], Awaitable[None]] | None = None
         # The gateway's failure alert for a run its deadline ended (set_timeout_alert),
         # and the alerts in flight: the loop keeps only weak references to tasks.
         self._timeout_alert: Callable[[CronJob, str], Coroutine[Any, Any, None]] | None = None
@@ -854,6 +856,7 @@ class CronService:
     run_teardown = _run_registry.run_teardown
     set_refresh_callback = _run_registry.set_refresh_callback
     set_app_starter = _run_registry.set_app_starter
+    set_app_hook_runner = _run_registry.set_app_hook_runner
     set_timeout_alert = _run_registry.set_timeout_alert
     set_changed_script_alert = _run_registry.set_changed_script_alert
     set_run_ending_alert = _run_registry.set_run_ending_alert

@@ -905,6 +905,7 @@
           "values": [
             "agent",
             "command",
+            "hook",
             "script"
           ]
         },

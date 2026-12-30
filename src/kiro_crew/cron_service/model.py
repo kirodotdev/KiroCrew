@@ -24,6 +24,12 @@ from kiro_crew.cron_service.schedule import _ahead_of_clock, _cron_occurrence_ts
 logger = logging.getLogger("kiro_crew.cron")
 
 _JOB_TIMEOUT_SECS = 1800  # 30 min per job
+#: The one app backend hook a scheduled hook job calls (``CronJob.hook``), and the
+#: ``timeout_secs`` such a job gets: 60 by default, at most 600. Other app events
+#: keep the 30 seconds every app event gets (``apps.lifecycle._HOOK_TIMEOUT_SEC``).
+APP_SCHEDULE_HOOK = "on_schedule"
+HOOK_JOB_DEFAULT_TIMEOUT_SECS = 60
+HOOK_JOB_MAX_TIMEOUT_SECS = 600
 _AUTO_PAUSE_THRESHOLD = 5  # default consecutive failures before a cron auto-pauses
 # Upper bound on a per-job ``auto_pause_after_failures``. 0 (never pause) is the
 # way to ask for "unlimited"; the cap only keeps a typo from reading as intent.
@@ -597,6 +603,10 @@ class CronJob:
     wait_for_host_sign_in: bool = True
     script: str = ""  # Script file "<config_dir>/crons/x.py:func"; bypasses LLM dispatch
     command: str = ""  # Shell command for direct execution; bypasses LLM dispatch
+    # ``APP_SCHEDULE_HOOK`` for a job that calls its app's own backend hook in the
+    # gateway, with no agent, command or script; "" for every other job. Only an app
+    # makes one, for itself (``fields.check_hook_job``).
+    hook: str = ""
     timeout: int = (
         0  # script/command timeout in seconds (0 = use default: 30s script, 300s command)
     )

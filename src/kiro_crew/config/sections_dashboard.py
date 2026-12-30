@@ -180,6 +180,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "crew_client",
     "crew_oauth",
     "crew_reply_status",
+    # Has server behavior: kiro_crew.dashboard.decision_cards.enabled gates the
+    # decision-card routes, the decision_card answer origin, the settle task and
+    # every read and write of decision_cards.json.
+    "decision_cards",
     "explore",
     # Has server behavior: kiro_crew.suggestions answers GET /api/suggestions with an
     # empty list, and asks no model, while it is on and no message was sent yet.

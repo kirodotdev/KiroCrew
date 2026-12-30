@@ -12086,7 +12086,7 @@ split word makes it another text, and an unexpected error is no match. Before th
 `readable` keeps a sentence from the provider when it has more than words, whole numbers
 and sentence punctuation in it (a decimal, a time, a currency, a path, an operator, a
 bracket of any width, a prime, a sign drawn around a letter, a lookalike digit): its
-`fallback` comes at once. Of 420 measured turns, on a set that leans to numbers and
+`fallback` comes at once. Quotes around words may stand against Chinese or Japanese text, which puts no space there. A typographic closing quote alone, which the page's split at a full stop leaves, is `done` at once. Of 420 measured turns, on a set that leans to numbers and
 paths, 123 (29%) go to text-to-speech.
 
 **An end.** A provider that ends, refuses audio, stalls inside a sentence for 5 s, or
@@ -12198,6 +12198,15 @@ recognizer with its default model on the same files. Wrong characters in 20 Chin
 12.4% against 18.2%; in 10 of them with a noisy room added at 10 dB, 13.1% against 30.3%. Wrong
 words in 20 English ones: 5.0% against 7.3%, and with noise 5.5% against 14.1%. It wrote 25 of 25
 Chinese sentences as given. Amazon does not list Chinese, and the row says so.
+
+It speaks Chinese well too, so no sentence is kept from it for its language. Measured on 2026-12-30,
+each sentence read twice, saved, and transcribed by the local recognizer with its default model.
+Wrong characters: 2.0% in 10 Chinese sentences (the Chinese system voice: 3.9%), 22.7% in 5 with
+English names and digits (23.3%), 0% in 5 English ones; most of the mixed errors are the
+recognizer's spelling of an app's name. Japanese and Korean, one sentence each, were understood; a
+Russian one got no sound, so it is read by text-to-speech after 1.5 s. A reply keeps its voice where
+it can: only a sentence `readable` refuses changes it, and the next one comes back, since both
+voices are understood and this one makes fewer errors.
 
 Known limit: a person who changes language with no reply in between. English right after Chinese was
 not heard in 8 of 20 pairs, and in none of 20 with a reply between them, nor from English to Chinese.
