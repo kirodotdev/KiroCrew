@@ -1287,7 +1287,7 @@
         "watch_idle": "Nada novo ainda",
         "needs_approval": "Precisa de aprovação",
         "group_summary_completed": "concluído",
-        "stop_body_warn": "A execução termina agora e não pode ser retomada. Uma etapa que está no meio de um turno é interrompida e pode deixar alterações parciais. As etapas já concluídas mantêm seus resultados.",
+        "stop_body_warn": "A execução termina agora. Uma etapa que está no meio de um turno é interrompida e pode deixar alterações parciais. As etapas já concluídas mantêm seus resultados, e você pode tentar novamente as etapas paradas mais tarde.",
         "input_required": "obrigatório",
         "inputs_required": "Preencha todos os campos para executar.",
         "not_launchable": "Este fluxo de trabalho não pode ser executado aqui: não tem nenhum arquivo a partir do qual iniciar.",

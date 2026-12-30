@@ -498,7 +498,7 @@
         "watch_idle": "Nothing new yet",
         "needs_approval": "Needs approval",
         "group_summary_completed": "completed",
-        "stop_body_warn": "The run ends now and cannot be resumed. A step that is mid-turn is interrupted and may leave partial changes behind. Steps that already finished keep their results.",
+        "stop_body_warn": "The run ends now. A step that is mid-turn is interrupted and may leave partial changes behind. Steps that already finished keep their results, and you can retry the stopped steps later.",
         "input_required": "required",
         "inputs_required": "Fill every input to launch.",
         "not_launchable": "This workflow can't be run from here: it has no file to launch from.",

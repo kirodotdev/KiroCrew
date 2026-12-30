@@ -1338,7 +1338,7 @@
         "watch_idle": "Noch nichts Neues",
         "needs_approval": "Freigabe nötig",
         "group_summary_completed": "abgeschlossen",
-        "stop_body_warn": "Der Lauf endet sofort und kann nicht fortgesetzt werden. Ein Schritt, der mitten in einer Runde ist, wird unterbrochen und kann unvollständige Änderungen hinterlassen. Bereits fertige Schritte behalten ihre Ergebnisse.",
+        "stop_body_warn": "Der Lauf endet sofort. Ein Schritt, der mitten in einer Runde ist, wird unterbrochen und kann unvollständige Änderungen hinterlassen. Bereits fertige Schritte behalten ihre Ergebnisse, und du kannst die gestoppten Schritte später wiederholen.",
         "input_required": "erforderlich",
         "inputs_required": "Fülle alle Eingaben aus, um zu starten.",
         "not_launchable": "Dieser Workflow kann hier nicht ausgeführt werden: Es gibt keine Datei, von der aus er gestartet werden kann.",

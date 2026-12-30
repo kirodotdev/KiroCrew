@@ -1011,7 +1011,7 @@
         "panel_description": "Her çalıştırma Workflows klasöründe bir sohbet açar ve çalıştırma bittiğinde Kiro Agent oraya bir özet yazar.",
         "pause": "Duraklat",
         "group_summary_completed": "tamamlandı",
-        "stop_body_warn": "Çalıştırma hemen biter ve sürdürülemez. Turunun ortasındaki bir adım kesilir ve yarım kalmış değişiklikler bırakabilir. Önceden tamamlanan adımlar sonuçlarını korur.",
+        "stop_body_warn": "Çalıştırma hemen biter. Turunun ortasındaki bir adım kesilir ve yarım kalmış değişiklikler bırakabilir. Önceden tamamlanan adımlar sonuçlarını korur ve durdurulan adımları daha sonra yeniden deneyebilirsiniz.",
         "input_required": "zorunlu",
         "inputs_required": "Başlatmak için tüm girdileri doldurun.",
         "group_summary_failed_one": "{{count}} adım başarısız oldu",

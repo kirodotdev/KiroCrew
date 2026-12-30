@@ -1223,7 +1223,7 @@
         "watch_idle": "暂无新内容",
         "needs_approval": "需要批准",
         "group_summary_completed": "已完成",
-        "stop_body_warn": "运行会立即结束，且无法继续。正处于轮次中途的步骤会被中断，可能留下部分更改。已经完成的步骤会保留结果。",
+        "stop_body_warn": "运行会立即结束。正处于轮次中途的步骤会被中断，可能留下部分更改。已经完成的步骤会保留结果，你之后可以重试已停止的步骤。",
         "input_required": "必填",
         "inputs_required": "填写所有输入项以运行。",
         "not_launchable": "此工作流无法从这里运行：它没有可用于启动的文件。",

@@ -1287,7 +1287,7 @@
         "watch_idle": "Ancora niente di nuovo",
         "needs_approval": "Richiede approvazione",
         "group_summary_completed": "completati",
-        "stop_body_warn": "L'esecuzione termina subito e non può essere ripresa. Un passaggio a metà turno viene interrotto e può lasciare modifiche parziali. I passaggi già completati conservano i loro risultati.",
+        "stop_body_warn": "L'esecuzione termina subito. Un passaggio a metà turno viene interrotto e può lasciare modifiche parziali. I passaggi già completati conservano i loro risultati, e puoi riprovare i passaggi interrotti più tardi.",
         "input_required": "obbligatorio",
         "inputs_required": "Compila tutti i campi per avviare.",
         "not_launchable": "Questo workflow non può essere eseguito da qui: non ha alcun file da cui avviarsi.",

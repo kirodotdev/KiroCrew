@@ -1371,7 +1371,7 @@
         "watch_idle": "Rien de nouveau pour l'instant",
         "needs_approval": "Approbation requise",
         "group_summary_completed": "terminé",
-        "stop_body_warn": "L'exécution s'arrête maintenant et ne pourra pas reprendre. Une étape en plein tour est interrompue et peut laisser des modifications partielles. Les étapes déjà terminées gardent leurs résultats.",
+        "stop_body_warn": "L'exécution s'arrête maintenant. Une étape en plein tour est interrompue et peut laisser des modifications partielles. Les étapes déjà terminées gardent leurs résultats, et tu peux réessayer les étapes arrêtées plus tard.",
         "input_required": "requis",
         "inputs_required": "Remplis chaque champ pour lancer.",
         "not_launchable": "Ce workflow ne peut pas être exécuté ici, car il n'a aucun fichier à partir duquel le lancer.",

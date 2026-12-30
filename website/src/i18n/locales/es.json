@@ -1287,7 +1287,7 @@
         "watch_idle": "Nada nuevo todavía",
         "needs_approval": "Necesita aprobación",
         "group_summary_completed": "completado",
-        "stop_body_warn": "La ejecución termina ahora y no se puede reanudar. Un paso que está a mitad de turno se interrumpe y puede dejar cambios parciales. Los pasos ya terminados conservan sus resultados.",
+        "stop_body_warn": "La ejecución termina ahora. Un paso que está a mitad de turno se interrumpe y puede dejar cambios parciales. Los pasos ya terminados conservan sus resultados, y puedes reintentar los pasos detenidos más tarde.",
         "input_required": "obligatorio",
         "inputs_required": "Completa todas las entradas para ejecutar.",
         "not_launchable": "Este flujo de trabajo no se puede ejecutar desde aquí: no tiene ningún archivo desde el que iniciarse.",
