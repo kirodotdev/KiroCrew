@@ -411,6 +411,15 @@ def note_own_pick(state: DashboardState, slot: Any, own: bool) -> None:
         chat_yolo.unlinked(_session_of(slot))
 
 
+def note_own_mode(state: Any, slot: Any, mode: str) -> None:
+    """The owner picks *mode* in *slot*'s session. Compared with what the chat holds when that
+    is recorded (``chat_trust_restart``), so a mode set by anything else later is no pick."""
+    key = _session_of(slot)
+    for sharing in list(state._slots.values()):
+        if _session_of(sharing) == key:
+            sharing._own_mode = mode
+
+
 def _set_own_pick(state: Any, slot: Any, own: bool) -> None:
     from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key

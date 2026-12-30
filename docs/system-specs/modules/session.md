@@ -923,9 +923,14 @@ card's Reads takes effect and is written when the chat's turn takes the card's a
 after the press is answered. A refused write raises the not-saved notice and refuses
 nothing (refusing would also refuse the card's pending call), so a crash before that
 write starts the chat with less than the owner chose, never more. Each entry holds its session key and whether it is kept: an owner's
-own mode is, a worker's inherited posture (`_posture_inherited`), a Profile-seeded
-crewmate chat (`_member_approval_seeded`) and a card-scoped crew-member trust
-(`_trust_card_scoped`) are not. Nothing is written before this process's boot has
+own mode is, a worker's inherited posture (`_posture_inherited`), a
+crewmate chat on the mode its Profile seeded (`_member_approval_seeded`) and a card-scoped crew-member trust
+(`_trust_card_scoped`) are not. A crewmate chat is kept while it holds the mode the owner picked in
+that chat (`_own_mode`: Normal, Reads, Approve for me, or a Trust with its owner marker). Its entry
+names the mode the Profile had then (`over`). The restore gives the pick back while the Profile
+still has that mode, and marks the chat seeded, so its next turn does not seed over it. A Profile that
+changed while the gateway was down ends the pick, and the chat takes the Profile's mode at its next
+turn; one that cannot be read ends nothing. Nothing is written before this process's boot has
 taken the previous record. `_restore_dashboard_sessions` takes it before the open-tab
 restore and, after it, gives each kept chat its mode back with the picker's own
 writes (every slot sharing the session, the stored `approval_policy`, the

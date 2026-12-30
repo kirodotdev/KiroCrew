@@ -206,25 +206,28 @@ def value_at_seed(state: Any, slot: Any, name: str, mode: str) -> str:
     return _file_mode(seen, name) if name else mode
 
 
-async def note_file_mode(slot: Any) -> None:
-    """Note the mode the settings watcher read last for a *slot* that no seed gave one (a
-    channel session after a restart), so an edit made since is new. Changes no mode."""
-    import asyncio
-
+def file_mode_of(slot: Any) -> str | None:
+    """The mode the settings watcher read last for *slot*'s Bot (``""``: the file names none);
+    ``None`` when it runs for no Bot, or that or the file cannot be read. File IO."""
     from kiro_crew.config import live
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.dashboard.chat_utils import slot_history_key
     from kiro_crew.execution_context import read_session_execution
 
-    def _now() -> str | None:
-        config = live.snapshot() or KiroCrewConfig.load()
-        try:
-            name = _bot_name(config, slot, read_session_execution(slot_history_key(slot)))
-        except Exception:  # noqa: BLE001 - an unreadable record names no Bot
-            return None
-        return _file_mode(config, name) if name and not _not_read_whole(config) else None
+    config = live.snapshot() or KiroCrewConfig.load()
+    try:
+        name = _bot_name(config, slot, read_session_execution(slot_history_key(slot)))
+    except Exception:  # noqa: BLE001 - an unreadable record names no Bot
+        return None
+    return _file_mode(config, name) if name and not _not_read_whole(config) else None
 
-    value = await asyncio.to_thread(_now)
+
+async def note_file_mode(slot: Any) -> None:
+    """Note :func:`file_mode_of` for a *slot* that no seed gave a mode (a channel session
+    after a restart), so an edit made since is new. Changes no mode."""
+    import asyncio
+
+    value = await asyncio.to_thread(file_mode_of, slot)
     if value is not None and slot._member_approval_from is None:
         note_taken(slot, value)
 

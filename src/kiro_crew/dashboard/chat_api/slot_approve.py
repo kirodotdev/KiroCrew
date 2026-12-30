@@ -577,6 +577,7 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
             chat_trust_restart.note_mode_pick(state, owner, "trust")
             if card_owner_set:
                 mode_scope.note_own_pick(state, owner, True)
+                mode_scope.note_own_mode(state, owner, "trust")
             owner._trust = True
             owner._trust_owner_set = card_owner_set
             # A person chose this slot's mode: its creator's changes stop reaching it.
@@ -852,6 +853,7 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
         chat_trust_restart.note_mode_pick(state, owner, "trust_reads")
         if card_owner_set:
             mode_scope.note_own_pick(state, owner, True)
+            mode_scope.note_own_mode(state, owner, "trust_reads")
     # Persist resolved state into the permission message so it survives tab
     # switches — on the owner slot, whose messages hold the permission card.
     # Flagging the slot dirty is required for it to survive a RESTART too: the

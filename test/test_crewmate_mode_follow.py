@@ -50,7 +50,7 @@ async def _seen(state, *changed: str) -> None:
     await crewmate_approval.follow_changed_profiles(state, change)
 
 
-async def _pick(state, slot, mode: str) -> None:
+async def _pick(state, slot, mode: str, owner_set: bool = True) -> None:
     """The owner's own pick in the chat (``POST /api/chat/mode``'s mutation)."""
     response = await apply_approval_mode(
         state,
@@ -60,7 +60,7 @@ async def _pick(state, slot, mode: str) -> None:
         request_app="",
         cron_creator="",
         audit_caller=lambda label: label,
-        owner_set=True,
+        owner_set=owner_set,
     )
     assert response.status == 200
 

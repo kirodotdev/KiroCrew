@@ -807,10 +807,12 @@ def _seed_member_approval(state: DashboardState, slot: Any, mode: str, name: str
 
     ``mode`` is the crew record's ``approval_mode``; ``""`` means the user never
     chose one, and the thread opens in ``trust``. A slot that already holds a
-    grant keeps it, and the seed runs once per in-memory slot, so a later change
-    on this slot (the profile's own write, an approval card's "trust this
-    session") stands. Slot trust is not persisted: a restart seeds again from
-    the record, which is where the profile writes the user's choice.
+    grant, or that the owner put on Normal or Approve for me, keeps that, and the
+    seed runs once per in-memory slot, so a later change on this slot (the
+    profile's own write, an approval card's "trust this
+    session") stands. A restart seeds again from the record, which is where the
+    profile writes the user's choice, unless the owner picked a mode in the chat
+    itself (``chat_trust_restart`` gives that back).
     """
     if slot._member_approval_seeded:
         return
@@ -824,4 +826,6 @@ def _seed_member_approval(state: DashboardState, slot: Any, mode: str, name: str
     slot._member_approval_seeded = True
     slot._member_approval_from = value_at_seed(state, slot, name, mode)
     effective = mode or MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
+    if slot._own_mode in ("normal", "approve_for_me"):
+        effective = "normal"
     seed_slot_approval(state, slot, effective, caller="dashboard:member_profile", sel=_sel)

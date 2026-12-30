@@ -656,6 +656,11 @@ async def apply_approval_mode(
             status=409,
         )
 
+    if owner_set and slot is not None and mode != "yolo":
+        from kiro_crew.dashboard.mode_scope import note_own_mode
+
+        note_own_mode(state, slot, mode)
+
     _stop_of: Callable[..., str] | None = None
     _deny_enabled: bool | None = None
     if mode == "yolo":

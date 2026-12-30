@@ -1194,6 +1194,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
     from kiro_crew.dashboard import mode_scope
 
     # A pick in this chat: its own, recorded for a restart, and it ends its own YOLO.
+    mode_scope.note_own_mode(state, slot, "approve_for_me" if enabled else "normal")
     await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
     state.push_slots_update()
     logger.info("Slot %s approve_for_me switched to %s", name, enabled)
