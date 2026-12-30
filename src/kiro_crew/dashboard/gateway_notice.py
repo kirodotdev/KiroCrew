@@ -200,6 +200,9 @@ GATEWAY_NOTICE_KAS_SIGNED_OUT = "kas_signed_out"
 # Fixed text; no args.
 GATEWAY_NOTICE_SIGN_IN_RENEWED_RETRYING = "sign_in_renewed_retrying"
 GATEWAY_NOTICE_SIGNED_IN_REFUSED = "signed_in_refused"
+# The same end when the chosen Kiro profile was deleted: the dashboard opens the profile
+# chooser of Settings > Kiro account over the row. Fixed text; no args.
+GATEWAY_NOTICE_KIRO_PROFILE_GONE = "kiro_profile_gone"
 
 # A Kiro sign-in that could not be renewed now and was not refused. Its English is
 # ``host_auth.KAS_SIGN_IN_NOT_RENEWED``. Fixed text; no args.
@@ -216,6 +219,10 @@ GATEWAY_NOTICE_WINDOWS_SPAWN_BLOCKED = "windows_spawn_blocked"
 # when a restart from this process can run (the card then offers its restart
 # button), 0 when only quitting and opening Kiro Crew again is left.
 GATEWAY_NOTICE_INSTALL_REMOVED = "install_removed"
+
+# The organization's own network or key rule blocks Kiro (``AcpError.organization_blocked``).
+# Its English is ``auth.organization_block.ORGANIZATION_BLOCKED_TEXT``. Fixed text; no args.
+GATEWAY_NOTICE_ORGANIZATION_BLOCKED = "organization_blocked"
 
 # A session start whose managed MCP servers missed the KAS readiness deadline
 # (``mcp_readiness_timeout``). Fixed text; no args. The row's English stays the

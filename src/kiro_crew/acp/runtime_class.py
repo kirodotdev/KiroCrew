@@ -457,6 +457,8 @@ class AcpRuntime:
         # renewed now, not because it ended. The engine words both as signed out, so
         # its error for the turn is read with this (``kas_machine.raise_turn_error``).
         self._kas_sign_in_not_renewed = False
+        # Whether the organization's own rule was why.
+        self._kas_organization_blocked = False
         # The one MCP sign-in in flight on this process, as (session_id,
         # server_name). The engine's consent-URL request names neither, so at
         # most one sign-in runs at a time and its URL goes to the session that

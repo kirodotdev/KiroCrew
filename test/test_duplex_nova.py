@@ -737,6 +737,7 @@ class TestTheSignedStream:
         assert headers["content-type"].endswith("amazon.eventstream")
         assert headers["x-amz-content-sha256"] == "STREAMING-AWS4-HMAC-SHA256-EVENTS"
         assert "/us-east-1/bedrock/aws4_request" in headers["authorization"]
+        assert wire.request["body"]._more.is_set()  # `transcribe.waiting_body`
         sent = wire.request["body"].read()
         assert b":chunk-signature" in sent and b"not-a-real-key" not in sent
         await stream.close()

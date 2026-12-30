@@ -11,7 +11,9 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import KiroPrerequisiteGate from '../components/KiroPrerequisiteGate'
 import { ThemeProvider } from '../hooks/useTheme'
 import { recallActivePane, rememberActivePane } from '../lib/activePaneMemory'
+import { applyShortList } from '../store/dashboard/shortList'
 import { setActiveId } from '../store/instancesSlice'
+import type { ChatSlot } from '../types'
 import { createTestStore, renderWithProviders } from './helpers'
 
 vi.mock('../api/client', async () => ({
@@ -29,21 +31,23 @@ vi.mock('../api/client', async () => ({
 vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api } from '../api/client'
-import { FirstRunChapters, useFirstRunChapters } from '../shell/boot/firstRun'
+import { FirstRunChapters, requestOnboardingReplay, useFirstRunChapters } from '../shell/boot/firstRun'
 import { status } from './KiroPrerequisiteGateTestUtils'
 
 // Waits cover the chain: prerequisite status -> config and backends reads -> setup screen.
 const WAIT = { timeout: 5_000 }
 const noop = () => {}
 
-/** The app behind the gate: where it opened, and the real first-run chapters, both still owed. */
-function App() {
-  const flags = { onboarded: false, importOnboarded: false, markOnboarded: noop }
+/** The app behind the gate: where it opened, and the real first-run chapters, both still owed unless the import is done. */
+function App({ seen = noop, importOnboarded = false }: { seen?: (open: boolean) => void; importOnboarded?: boolean }) {
+  const flags = { onboarded: false, importOnboarded, markOnboarded: noop }
   const firstRun = useFirstRunChapters({ ...flags, themeBootReady: true })
+  const open = firstRun.showAgentImport || firstRun.showOnboarding
+  useEffect(() => { seen(open) }, [open, seen])
   return (
     <>
       <div data-testid="app-at">{useLocation().pathname}</div>
-      <div data-testid="chapter">{String(firstRun.showAgentImport || firstRun.showOnboarding)}</div>
+      <div data-testid="chapter">{String(open)}</div>
       <FirstRunChapters firstRun={firstRun} {...flags} markImportOnboarded={noop} />
     </>
   )
@@ -81,6 +85,90 @@ describe('KiroPrerequisiteGate way to Settings', () => {
     expect(screen.getByTestId('app-at')).toBeVisible()
     expect(screen.getByTestId('chapter')).toHaveTextContent('false')
     expect(screen.queryByTestId('setup-settings-exit')).toBeNull()
+  })
+
+  describe('before setup is decided', () => {
+    let answer!: (value: ReturnType<typeof status>) => void
+    const homeInUse = () => {
+      const store = createTestStore()
+      store.dispatch(applyShortList({ rows: [{ key: 'old', messages: 2, running: false } as ChatSlot], partial: false }))
+      return store
+    }
+    beforeEach(() => {
+      vi.mocked(api.kiroPrerequisite).mockReturnValue(new Promise(resolve => { answer = resolve }))
+    })
+
+    it('a home in use keeps its chat on screen with no chapter over it, and opens the one it owes after', async () => {
+      render(homeInUse())
+      await waitFor(() => expect(api.kasBundleStatus).toHaveBeenCalled(), WAIT)
+      await act(async () => { await vi.mocked(api.kasBundleStatus).mock.results[0].value })
+      expect(screen.getByTestId('app-at')).toBeVisible()
+      expect(screen.getByTestId('chapter')).toHaveTextContent('false')
+
+      await act(async () => { answer(status({ installed: true, authenticated: true, ready: true, initial_setup_complete: true })) })
+      await waitFor(() => expect(screen.getByTestId('chapter')).toHaveTextContent('true'), WAIT)
+      expect(screen.getByTestId('app-at')).toBeVisible()
+    })
+
+    it.each([
+      { name: 'a home in use', store: homeInUse },
+      { name: 'a new home', store: () => createTestStore() },
+    ])('$name opens it without an answer once the gate stops waiting', async ({ store }) => {
+      vi.useFakeTimers()
+      onTestFinished(() => { vi.useRealTimers() })
+      render(store())
+      await act(() => vi.advanceTimersByTimeAsync(3_900))
+      expect(screen.getByTestId('chapter')).toHaveTextContent('false')
+      await act(() => vi.advanceTimersByTimeAsync(200))
+      expect(screen.getByTestId('chapter')).toHaveTextContent('true')
+    })
+
+    it('a new home opens no chapter before the setup screen, and then keeps it behind that screen', async () => {
+      const chapters: string[] = []
+      vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ installed: true, ready: true }))
+      vi.mocked(api.kasBundleStatus).mockResolvedValue({ engine_choice: 'engine', chat_needs_sign_in: true } as never)
+      renderWithProviders(<KiroPrerequisiteGate><App seen={open => { chapters.push(`${open}, setup ${!!screen.queryByTestId('harness-setup-later')}`) }} /></KiroPrerequisiteGate>)
+      expect(await screen.findByTestId('harness-setup-later', undefined, WAIT)).toBeVisible()
+      await waitFor(() => expect(screen.getByTestId('chapter')).toHaveTextContent('true'), WAIT)
+      expect(screen.getByTestId('app-at')).not.toBeVisible()
+      expect(chapters).not.toContain('true, setup false')
+    })
+
+    it('a replay that was asked for on /onboarding waits for the decision too', async () => {
+      const chapters: string[] = []
+      vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ installed: true, ready: true }))
+      vi.mocked(api.kasBundleStatus).mockResolvedValue({ engine_choice: 'engine', chat_needs_sign_in: true } as never)
+      requestOnboardingReplay()
+      renderWithProviders(<KiroPrerequisiteGate><App seen={open => { chapters.push(`${open}, setup ${!!screen.queryByTestId('harness-setup-later')}`) }} /></KiroPrerequisiteGate>)
+      expect(await screen.findByTestId('harness-setup-later', undefined, WAIT)).toBeVisible()
+      await waitFor(() => expect(screen.getByTestId('chapter')).toHaveTextContent('true'), WAIT)
+      expect(chapters).not.toContain('true, setup false')
+    })
+
+    it('the tour of someone who finished the import waits for the decision after Try again', async () => {
+      localStorage.setItem('mc-import-onboarded', '1')
+      const chapters: boolean[] = []
+      vi.mocked(api.kiroPrerequisite).mockRejectedValue(new Error('no answer'))
+      renderWithProviders(<KiroPrerequisiteGate><App importOnboarded seen={open => { chapters.push(open) }} /></KiroPrerequisiteGate>, { store: homeInUse() })
+      const again = await screen.findByRole('button', { name: 'Try again' }, WAIT)
+      chapters.length = 0
+      vi.mocked(api.kiroPrerequisite).mockReturnValue(new Promise(resolve => { answer = resolve }))
+      fireEvent.click(again)
+      expect(await screen.findByTestId('app-at', undefined, WAIT)).toBeVisible()
+      expect(chapters).toEqual([false])
+
+      await act(async () => { answer(status({ installed: true, authenticated: true, ready: true, initial_setup_complete: true })) })
+      await waitFor(() => expect(screen.getByTestId('chapter')).toHaveTextContent('true'), WAIT)
+    })
+
+    it('a home that was set up and never answered the import still gets it', async () => {
+      render()
+      await waitFor(() => expect(api.kasBundleStatus).toHaveBeenCalled(), WAIT)
+      expect(screen.getByTestId('chapter')).toHaveTextContent('false')
+      await act(async () => { answer(status({ installed: true, authenticated: true, ready: true, initial_setup_complete: true })) })
+      await waitFor(() => expect(screen.getByTestId('chapter')).toHaveTextContent('true'), WAIT)
+      expect(screen.getByTestId('app-at')).toBeVisible()
+    })
   })
 
   it('mounts the app at Settings only, though the router applies a navigation in a transition', async () => {

@@ -726,10 +726,11 @@ async def api_skill_tree(request: web.Request) -> web.Response:
     # Sanitize the absolute path — never expose the server's real home to the
     # client.  ``root`` is already resolved (symlinks followed), so compare
     # against the *resolved* home too; otherwise a symlinked home (e.g. macOS
-    # ``/var`` → ``/private/var``) would mismatch and leak the real path.
-    display_root = str(root)
-    for home in {str(Path.home()), str(await asyncio.to_thread(Path.home().resolve))}:
-        display_root = display_root.replace(home, "~")
+    # ``/var`` → ``/private/var``) would mismatch and leak the real path. The
+    # Steering tab's helper does both, and its resolve stays off the loop.
+    from kiro_crew.dashboard.handlers.steering import _display_path
+
+    display_root = await asyncio.to_thread(_display_path, root)
     _sel().log_tool_invocation(
         session_key="",
         agent="api",
