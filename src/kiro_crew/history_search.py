@@ -41,6 +41,7 @@ from kiro_crew.history_index import (
     SessionSearchIndex,
     fold_texts,
 )
+from kiro_crew.history_late_results import oldest_first
 from kiro_crew.history_patience import FolderNotAnswering, read_each
 from kiro_crew.history_search_listing import (  # noqa: F401 - facade re-exports
     _CREW_CATALOG_FIELDS,
@@ -1715,7 +1716,8 @@ class SessionCatalogProjection:
         refusal row and a live row whose ``row_identity`` the archive yielded, so
         a row an interrupted rotation left in both is counted once. With *roles*,
         a row whose ``role`` is not in it is skipped too: the meaning leg reads
-        only what ``search_chat_history`` may show.
+        only what ``search_chat_history`` may show. What a later row carries of a
+        text is part of that text (``history_late_results.oldest_first``).
 
         A generator rather than a list so a caller can stop early — closing it
         closes the file — which is what lets :meth:`_content_snippet` read only as
@@ -1735,21 +1737,27 @@ class SessionCatalogProjection:
             yield text if raw else shown_text(text)
         path = self._log._path(key)
         with open(path, "rb") as handle:
-            for line in bounded_records(handle, path, label="history_search"):
-                line = line.strip()
-                if not line:
+            line, data = "", {}
+
+            def rows() -> Iterator[dict]:
+                nonlocal line, data
+                for line in bounded_records(handle, path, label="history_search"):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        data = json.loads(line)
+                    except (ValueError, RecursionError):  # past the nesting limit
+                        continue
+                    if isinstance(data, dict) and data.get("_type") != "metadata":
+                        yield data
+
+            for row in oldest_first(rows(), handle, path):
+                if is_refusal_row(row):
                     continue
-                try:
-                    data = json.loads(line)
-                except (ValueError, RecursionError):  # past the nesting limit
+                if roles is not None and str(row.get("role", "")).lower() not in roles:
                     continue
-                if not isinstance(data, dict) or data.get("_type") == "metadata":
-                    continue
-                if is_refusal_row(data):
-                    continue
-                if roles is not None and str(data.get("role", "")).lower() not in roles:
-                    continue
-                content = data.get("content")
+                content = row.get("content")
                 if isinstance(content, str) and content:
                     if archived and row_identity(data, line) in archived:
                         # A rotation that stopped before its live rewrite left
