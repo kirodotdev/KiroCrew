@@ -1993,6 +1993,15 @@ the agent's spec is written (`_apply_agent_mcp_policy`'s `applied`), so a declin
 failed write records no change, and neither does a start that derives the spec and the
 template record the files already hold: it writes and audits nothing.
 
+The spec can hold what the global config holds for a server it switches off, `env` values
+included, and it lies outside the data home. So each write of the spec, of its template
+record and of a copy of the spec (`<app>--<agent>.edits`, `apps/agent_copies.py`) passes the
+mode a write with no mode would give, less the group and other bits
+(`agent_copies.owner_mode`, 0600 under umask 022). A file that is left in place is not touched, so one written wider before keeps its
+mode until it is next written: changing a mode moves the file's change time, which the
+hook gates read (`hook_event_governance._supplier_holds`). On Windows a mode carries no
+access control and the files keep the folder's access list.
+
 A policy that cannot be read never reads as "grant nothing, deny nothing". An absent
 file declares nothing, as before. A file that is there but is not a JSON object (not
 UTF-8, not JSON, another type, a read that fails) is read as
