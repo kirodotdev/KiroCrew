@@ -362,8 +362,8 @@ export const PREVIEW_AUTOMATIONS = `${PREVIEW_FLAG_PREFIX}automations`
  * guides of Schedule, Artifacts and Discover (`usePageIntro`), and the last page of an
  * import from another agent says in plain words what came over (`AgentImportFlow`).
  * Has SERVER behavior: on, the gateway answers `GET /api/suggestions` with an empty
- * list until a first message is sent. Default OFF, and OFF is these pages as they are
- * on `main`.
+ * list until a first message is sent, and first run ends without its screens
+ * (`shell/boot/firstRun.tsx`). Default OFF, and OFF is these pages as they are on `main`.
  */
 export const PREVIEW_FIRST_RUN_CARDS = `${PREVIEW_FLAG_PREFIX}first-run-cards`
 

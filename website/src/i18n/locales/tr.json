@@ -5759,6 +5759,7 @@
       }
     },
     "onboardingChapterShell": {
+      "end_not_saved": "Kurulumda yaptığınız seçimler kaydedildi, ancak kurulum tamamlandı olarak işaretlenemedi. Yeniden denemek için sayfayı yeniden yükleyin.",
       "kiro_crew": "{{productName}}",
       "owner_check_failed": "Bunun sizin Crew'unuz olduğu doğrulanamadı. Yeniden dene'ye basın.",
       "skip_all": "Tümünü atla",

@@ -4452,6 +4452,7 @@
       }
     },
     "onboardingChapterShell": {
+      "end_not_saved": "你的安装设置选择已保存，但无法将安装设置标为已完成。请重新加载页面后重试。",
       "kiro_crew": "{{productName}}",
       "skip_all": "全部跳过",
       "skip_all_setup_and_onboarding": "跳过所有设置与引导",
