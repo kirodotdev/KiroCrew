@@ -614,8 +614,7 @@ async def load_session(
             registry_pointers=kas_extras.hoist_registry_pointers,
         )
         if self.acp_backend in ACP_BACKENDS_SCOPED_LAZY_MCP and runtime_fabric_on():
-            # create_session's scope for this session, with each server's lists now.
-            from kiro_crew.acp.kas_mcp_list_ask import scoped_current  # noqa: PLC0415
+            from kiro_crew.acp.kas_mcp_list_ask import scoped_current  # noqa: PLC0415 -- as create
 
             kas_agents, mcp_servers = await scoped_current(kas_agents, mcp_servers, session_key)
         # REBIND, not just re-assign the param: the hoist changes the array, and
@@ -1021,7 +1020,8 @@ async def load_session(
         self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, wire_servers, mcp_json)
     else:
         refs = (handle, ref_spec, active_agent, wire_servers, mcp_json)
-        self._guard_unresolved_mcp_refs(*refs, getattr(mirrored, "ref_scope", (None, False)))
+        scope = getattr(mirrored, "ref_scope", (None, False))
+        self._guard_unresolved_mcp_refs(*refs, ref_scope=scope)
     # Mirrors create_session: load re-declares the servers, so re-record them.
     handle.record_mcp_launches(ref_spec, wire_servers)
     await self._harness.note_mcp_servers(handle, active_agent, ref_spec, wire_servers, kas_agents)

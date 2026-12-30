@@ -537,17 +537,17 @@ class ChatSharePlacement:
         """Close the engines whose skill folders were replaced since they read them, and
         return the folders this chat sees. Empty off KAS: no other engine keeps one skill
         list for all its sessions."""
-        if self._provider._client.backend != ACP_BACKEND_KAS:
-            return {}
-        now = await asyncio.to_thread(
-            engine_skill_folders_fabric.read_skill_folders, self._work_dir
-        )
-        turn_timing.lap("place", "read_skill_folders")
-        if closed := table.close_where_skills_were_replaced(now):
-            logger.info(
-                "chat-runtime-sharing skill folder replaced: %d engines take no more chats",
-                closed,
+        now: dict[str, engine_skill_folders_fabric.FolderId | None] = {}
+        if self._provider._client.backend == ACP_BACKEND_KAS:
+            now = await asyncio.to_thread(
+                engine_skill_folders_fabric.read_skill_folders, self._work_dir
             )
+            turn_timing.lap("place", "read_skill_folders")
+            if closed := table.close_where_skills_were_replaced(now):
+                logger.info(
+                    "chat-runtime-sharing skill folder replaced: %d engines take no more chats",
+                    closed,
+                )
         return now
 
     def _resumes(self) -> str:

@@ -51,7 +51,7 @@ def _replace(folder: Path) -> None:
     fresh = folder.with_name("fresh")
     fresh.mkdir()
     shutil.rmtree(folder)
-    fresh.rename(folder)
+    fresh.rename(folder)  # rename-ok: a new folder in this test's own tree
 
 
 async def _chat(work_dir: Path):
@@ -84,7 +84,7 @@ def test_a_folder_missing_for_a_while_is_compared_with_the_one_read(places, tmp_
     async def scenario():
         _, old = await _chat(tmp_path / "work")
         aside = folder.with_name("aside")
-        folder.rename(aside)
+        folder.rename(aside)  # rename-ok: a folder in this test's own tree
         _, without = await _chat(tmp_path / "work")
         assert without is old, "the engine sees its folder go"
         folder.mkdir()
