@@ -1090,8 +1090,9 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   message), it is a plain message, and the running Slack server read it from Slack
   itself: off its socket, or from Slack's history when it reads what was said
   while no socket was open (a backfill). The
-  gateway runs on Linux and the Slack server is the Python one: elsewhere, and
-  with the Rust build, no message is proven live. Anything else, a message the
+  Slack server is the Python one: with the Rust build no message is proven live, on
+  any system. The proof works on Linux, macOS and Windows and covers less on the last
+  two (What the proof covers on each system, below). Anything else, a message the
   server journaled before a restart included, still arrives, as an untrusted
   turn (Delivery, below).
   The chat's Trust counts however it was set: a Bot that has no mode set opens
@@ -1121,20 +1122,23 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   (`EventsShim._take`) writes `live`, `workspace` and `vouched` itself, over
   whatever the event holds, from what the server answers beside the events, and
   only for an answer the server it started vouched for:
-  - **Secret.** Linux only. Each start, the host makes a socket pair and passes
-    one end to the server (`CHANNEL_PROOF_FD`, `pass_fds`). The Python Slack
-    server's first act (`kirocrew_channel_kit.owner.host_secret`) is to make itself non-dumpable and
-    read that back from the kernel; only then does it make a 32-byte secret,
-    write it once to that end and close it. The host reads exactly 32 bytes and
-    then the end of the stream (`ServerProcess._take_secret`), within the start
-    wait, and keeps the secret for that start only. A sandboxed chat shares the
-    process table and the data home: it can read a dumpable same-user process's
-    `/proc/<pid>/environ` and open its pipes and files, but not its sockets, and
-    nothing of a non-dumpable one. So the secret is never in an environment, a
-    file, a pipe or an answer, and it does not exist before the server is closed
-    to such a reader. A server that fails either `prctl`, a short or long write,
-    an end left open, another platform, and the Rust build (the descriptor is
-    closed before the `exec`) leave the start without a secret.
+  - **Secret.** Each start, the host makes a private channel and passes one end to the
+    server (`proof_channel.open_channel`, `CHANNEL_PROOF_FD`): a socket pair on Linux
+    and macOS, a pipe with one client, taken before the start, on Windows, whose handle is the
+    only one the server inherits besides its standard ones (`handle_list`). The Python
+    servers' first act (`kirocrew_channel_kit.owner.host_secret`) is to make a 32-byte
+    secret, write it once to that end and close it. On Linux the server first makes
+    itself non-dumpable and reads that back from the kernel, and makes no secret when it
+    cannot. The host reads exactly 32 bytes (`ServerProcess._take_secret`), within the
+    start wait, and keeps the secret for that start only. On Linux and macOS the end of
+    the stream must follow them. On Windows it is not waited for: a virtual
+    environment's `python.exe` starts the real one and keeps a copy of the handle for as
+    long as that runs. The secret is never in an environment, a file or an answer. A
+    sandboxed chat on Linux shares the process table and could open another process's
+    pipe through `/proc`, but not its sockets, so the channel there stays a socket pair.
+    A failed `prctl`, a short or long write, an end left open (Linux and macOS), any
+    other system, and the Rust build (the descriptor is closed before the `exec`) leave
+    the start without a secret.
   - **MAC.** A stream opened to a server that handed over a secret carries a
     fresh 32-hex nonce in the request's `params._meta["io.kirocrew/nonce"]` and every notification carries
     `_meta["io.kirocrew/mac"]` = `shim.frame_mac(secret, nonce, n, method, params)`:
@@ -1186,12 +1190,30 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
 
   So a message read back from the journal or `inbox.json` after a server
   restart, and every event of a server that
-  hands over no secret (the Rust build, any server off Linux) starts an
+  hands over no secret (the Rust build) starts an
   untrusted turn. So does an entry that does not talk to the chat app itself
   (no `CHANNEL_REAL=1`): one pointed at a loopback stand-in hears whatever
   answers on that port. A post an app made under a person's own id is a bot's
   post (`socket_feed.message_update` reads the event's `bot_id`, `app_id` and
   `bot_profile`).
+
+  **What the proof covers on each system.** Only a message from the very process the
+  host started counts, on every system. Another process that takes the server's port,
+  holds a bot's key, or sends an old frame again is not believed. What differs is the
+  server's own memory, which only Linux lets a process close to its user's others:
+  - **Linux:** no other process of the user can forge a message from inside the sandbox,
+    a debugger included.
+  - **macOS:** the same, except by attacking the memory of the server or the gateway.
+  - **Windows:** no program can forge a message by using the network, the files or the
+    keys. A program that attacks the server's memory or handles can.
+
+  An ordinary chat on Windows runs with no sandbox, so there the last sentence is about
+  chats too. Such a chat can already get the owner's own dashboard credential
+  ([windows-install](../../guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)),
+  so the proof is not the weakest point. The masked harnesses run at Low integrity, which
+  Windows gives no right over the server (`test_channel_host_proof_real_sandbox.py`).
+  Root, an administrator, and a program outside the sandbox that edits `config.json` are
+  out of scope everywhere.
 
   The owner's id only picks the label on the line the model reads
   (`deliver.owner_message`, `event_text(owner=...)`): it never decides what a
