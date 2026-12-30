@@ -33,7 +33,7 @@ this spec states the target and that one states the present.
 | Observation | `partial` | the `MonitorCondition` type and the `MonitorSeverity` / `MonitorResetsOn` vocabulary live in `monitoring/models.py`, all four pull-request kinds derive their named conditions in `monitoring/pull_request.py`, and `monitoring/decision.py` masks, ages and resets per condition; `irq.py` keeps its own copy of the vocabulary, and a subject's fingerprint is still derived from the canonical facts rather than from the conditions |
 | Decision | `partial` | `decide_monitor` is IO-free but state-mutating: it coalesces successive changes to one subject over time through a window on `MonitorState` (a floor and a head-change reset) and derives its dedup comparison so an unresolved change re-asserts on a re-alert interval. It writes the window fields on the staged state and READS the alert map; the caller stamps the alert map on a wake and persists the same staged state, so decide-and-persist is a required pairing. `irq.py` keeps its own multi-signal coalescing for the kernel path |
 | Persistence | `partial` | versioned in `monitoring/`; unversioned in `irq.py`, which also holds decision logic |
-| Driver | `implemented` | in-session timer of `AutoNudgeService` (`autonudge_service/firing.py`; probe gate `gate.py`, judge `judge_tick.py`), which reads the subject each tick and screens it with the wake judge |
+| Driver | `implemented` | in-session timer of `AutoNudgeService` (`autonudge_service/firing.py`; probe gate `gate.py`, judge `judge_tick.py`), which reads the subject each tick and screens it with the wake judge; the quiet branch, the judge's tick and the rules they read live in `monitoring/gated_tick.py` and `monitoring/gated_rules.py`, behind a host Protocol |
 | Delivery | `implemented` | session directive keyed by the call's input digest, shared by both arming paths |
 
 [Event watches](event-watch.md) are a second driver, for a subject that belongs to no
@@ -863,6 +863,12 @@ Two bounds make this safe rather than merely more available:
 A subject the fallback cannot read either KEEPS the rate limit it was already
 charged, so the second diagnosis can never substitute a terminal kind for a
 retryable one. That is what makes the fallback never worse than no fallback.
+
+Without a sign-in GitHub answers 60 REST requests an hour and no GraphQL one, and its
+refusal is a rate limit that says "Authenticated requests get a higher rate limit". Both
+GitHub monitors keep it as a retryable rate limit, so a public pull request is still read
+on REST, and give it the reason `provider_authentication`
+(`github_provider_errors.cli_failure`), which names what to repair when the watch stops.
 
 Rules:
 

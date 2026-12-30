@@ -1193,7 +1193,9 @@ async def test_a_resume_whose_count_was_not_written_can_be_done_again(
             raise OSError(28, "No space left on device")
 
         monkeypatch.setattr(loops, "_write_counts", full)
-        assert await wakes.loops.resume(job_id) is False
+        # A resume that may run and is not saved says so, so its caller can tell it.
+        with pytest.raises(OSError):
+            await wakes.loops.resume(job_id)
         row = wakes.loops.row(job_id)
         assert row.stopped_reason == "" and row.resuming and not _job(wakes, job_id).enabled
         monkeypatch.setattr(loops, "_write_counts", real)

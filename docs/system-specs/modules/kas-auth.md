@@ -448,9 +448,9 @@ and port the sign-in returns to (`localhost` and `127.0.0.1` can lead to differe
 the `Origin` the begin request came from (`auth/login/reach.py`); any other caller gets
 "Not found.". The value is no credential, and shares nothing with the sign-in's `state`,
 PKCE pair or code. On a wrong or missing answer no tab opens and the listener is
-released: Google, GitHub and AWS Builder ID take the device code, with no "couldn't come
-back" line, and the organization sign-in says to sign in another way, and names a Kiro
-API key only while "Use a Kiro API key" shows under the choices (`ApiKeyOfferedContext`).
+released: the sign-in takes the device code, with no "couldn't come back" line. Only the
+organization sign-in has none: it says to sign in another way, and names a Kiro API key
+only while "Use a Kiro API key" shows under the choices (`ApiKeyOfferedContext`).
 A begin with neither field (an older gateway) asks nothing, and the tab opens unchecked.
 
 Fallback rule: if the loopback bind fails or the shape is remote/headless, use device
@@ -541,7 +541,7 @@ Endpoints (host: `https://prod.us-east-1.auth.desktop.kiro.dev`, portal:
   (`_PORTAL_ERROR_REASONS`); nothing the request carries, `error_description`
   included, reaches the page. Every page the tab can land on (signed in, failed,
   already finished, replaced, wrong address) is one titled HTML page, "Kiro Crew
-  sign-in", whose line sends the user back to the Kiro Crew dashboard (`_page`); a
+  sign-in", whose line sends the user back to Kiro Crew (`_page`); a
   stray hit without this sign-in's `state` gets a plain-text "Not found.". A callback with no
   `state`, or another's, never ends or changes a sign-in: any page in the browser can send one.
 - **Device code:** `POST {host}/oauth/device/authorization`
@@ -570,8 +570,9 @@ port (or device code via `StartDeviceAuthorization`); `CreateToken`. Endpoints:
 `codewhisperer:completions|analysis|conversations`. Start URLs: Builder ID
 `https://view.awsapps.com/start`; internal `https://amzn.awsapps.com/start`.
 
-On a local install the dashboard signs in to **AWS Builder ID in the browser**
-(`auth/login/oidc_browser.py`, `POST /api/kas-login/loopback {provider: "builder_id"}`):
+On a local install the dashboard signs in to **AWS Builder ID and Company SSO in the
+browser** (`auth/login/oidc_browser.py`, `POST /api/kas-login/loopback` with `provider`
+`builder_id`, or `idc` with `start_url` and an optional `region`):
 
 ```
 RegisterClient: grantTypes authorization_code, refresh_token, device_code;
@@ -591,6 +592,31 @@ state rules as Google and GitHub. Each browser sign-in registers its own client,
 port is held; AWS not doing so answers 409 `loopback_unavailable`, and the device code
 takes over, as for any other failure. The stored token is the device flow's, so it renews
 the same way. No sign-in with a real account has been completed this way.
+
+Company SSO adds:
+
+- **A device code is asked for first, and thrown away.** AWS registers a client for some
+  portals that do not exist, and then says so only on its own page. A refused start URL or
+  Region, malformed ones included, answers the same 409; the device sign-in the page then
+  begins, with the same start URL and Region, says what is wrong in the form. Any other
+  failure of that question (a 429, a 5xx, a timeout, a dropped line) says nothing about
+  the start URL: its status and error name are logged, and the page opens.
+- **The Region is the device flow's**, for every AWS host of the sign-in, and the profiles
+  are read from that Region's partition only.
+- **Profiles are read in the listener task** (`auth/login/profile_listing.py`), so the tab
+  says when one must be chosen, or when there is none. The poll then answers
+  `choose_profile`, `no_kiro_profile`, `profile_lookup_failed` or
+  `profile_lookup_throttled` as on the device flow. A lookup
+  whose host never answers is `profile_lookup_failed` too. After a failed lookup the
+  device code takes over, because Kiro may take the token a code gives; with no profile,
+  none does. The organization's own rule (`organization_blocked`) is named too, whichever
+  step meets it, and no code takes over: the registration and the device code answer a
+  coded 400, the token and the profiles the poll.
+- **With one profile the tab says the company account is confirmed**, not "Login
+  complete", for Work account too: the poll saves it afterwards, unless a newer sign-in or
+  a sign-out came first.
+- **A start URL with a registered profile** (`idc_profile`) always takes a code. Its 409
+  has `reason` `code_only`, so the code screen explains no switch.
 
 A device sign-in reuses the registration its own slot's stored token carries, as kiro-cli
 does, instead of calling `RegisterClient` again (`builder_id.stored_client`): only
@@ -798,7 +824,9 @@ sign-out generation; a moved one stores and removes nothing and answers
 `PROFILE_CHOICE_WAIT` (10 minutes) from approval, never past the held token's
 `expires_at`, and replaces the device code's deadline for that login, so the poll's
 expiry check and the stale-login sweep in `_register_pending` read it: a login nobody
-picks for is forgotten on its next poll or the next begin, with no timer. The dashboard
+picks for is forgotten on its next poll or the next begin, with no timer. That poll
+answers `expired` with `code` `profile_choice_expired`: the approval was in time, so the
+dashboard offers to start over and no code takes over a browser sign-in. The dashboard
 shows the profiles as a step of the sign-in (`components/KasProfileChoice.tsx`);
 `kirocrew kas login` never prompts and polls once more with `selected`, then names the
 profile it used. On an LTS build, picking a profile other than the one a running
@@ -1215,6 +1243,7 @@ auth/
     device.py        # social device-code flow (no callback)
     builder_id.py    # AWS SSO-OIDC RegisterClient + device-code
     oidc_browser.py  # AWS SSO-OIDC in the browser (authorization code + PKCE)
+    profile_listing.py # the profiles an approved company or organization sign-in offers
     external_idp.py  # customer IdP authorization-code
     control_plane.py # ListAvailableProfiles: resolves the profile ARN for IdC sign-in
 ```
@@ -1484,7 +1513,7 @@ started in a new process, runs on whatever account the vault holds then.
   portal URL plus the polling handle. A coded 409 `loopback_unavailable` (the install
   shape does not support loopback, or every allowlisted port is busy) sends the client
   to the device flow, and so does a timeout or a failure poll answer other than
-  `token_store_failed`. The code screen then says why in one line chosen by the
+  `token_store_failed` and Company SSO's profile answers. The code screen then says why in one line chosen by the
   poll's code: `loopback_wrong_address` (the browser came back with this sign-in's
   state to a path the listener does not serve), `loopback_exchange_failed` (the code
   exchange failed, an unreachable auth service included), `account_refused` (a 401 on
@@ -1911,10 +1940,15 @@ started in a new process, runs on whatever account the vault holds then.
   gateway still asks for replaces the app as before (the chat was written on a host
   whose setup never finished, and the gateway has not started again since).
   In every home first run's own chapters wait from the page's first render until the
-  hold has decided, for at most the same 4 s (`SetupUndecidedContext`, read by
-  `shell/boot/firstRun.tsx`). Their flags come with `/api/theme/boot`, which the page
-  asks for before its code loads, so they are there before any of the hold's reads: the
-  settings import opened on them would paint and then vanish under the step.
+  hold has decided, for at most 30 s (`SetupUndecidedContext`, read by
+  `shell/boot/firstRun.tsx`): longer than the app stays hidden, because a slow
+  computer answers only after 5 to 9 s on its first start. Their flags come with
+  `/api/theme/boot`, which the page asks for before its code loads, so they are there
+  before any of the hold's reads: the settings import opened on them would paint and
+  then vanish under the step. In a browser that never finished setup the reads the gate
+  decides on (status, config, harness probe, both engine reads) and the sign-in status
+  its setup screen shows go out with the first screen's reads and ahead of the others
+  (`setupRead` in `api/setupRead.ts`).
   Decisions:
   [2026-11-24](../../decisions/2026-11-24-first-run-asks-for-a-harness-when-the-built-in-engine-is-on.md),
   [2026-11-25](../../decisions/2026-11-25-first-run-offers-the-kiro-sign-in-or-bring-your-harness-when-the-built-in-engine-is-on.md),

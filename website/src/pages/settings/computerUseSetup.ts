@@ -526,6 +526,8 @@ export const ASK_LABEL: Record<AskableGrant, string> = {
  *  - `title`: the heading's catalog key and its variables;
  *  - `line`: the one line under it: the desktop app's answer to the ask, on a
  *    grant's step once there is one, or what a restart does to open chats;
+ *  - `instead`: the catalog key of a visible line for an app that started the desktop
+ *    app (`other_app`): the other thing to do, open Kiro Crew directly;
  *  - `hint`: the catalog key of the InfoTip beside the title: why macOS wants the
  *    grant on that app;
  *  - `primary`, `secondary`: the buttons, at most two. */
@@ -533,6 +535,7 @@ export interface PermissionStep {
   need: PermissionNeed
   title: { key: string; vars?: Record<string, string> }
   line: 'grant_answer' | 'restart_cost' | null
+  instead: string | null
   hint: string | null
   primary: PermissionAction
   secondary: PermissionAction | null
@@ -555,32 +558,37 @@ const REOPEN_TITLE_NAMED = 'pages.settings.computerUseSetup.permission_title_res
 const START_AGAIN_TITLE = 'pages.settings.computerUseSetup.permission_title_self'
 const HOLDER_HINT = 'pages.settings.computerUseSetup.holder_hint'
 const HOLDER_HINT_UNKNOWN = 'pages.settings.computerUseSetup.holder_hint_unknown'
+const OPEN_DIRECTLY = 'pages.settings.computerUseSetup.open_directly'
 
 /** The one table for a permission step's title, line, hint and buttons, so a
  *  heading never asks for one thing while a button does another. `askOffered` is
  *  `useGrantAsk`'s `offered` for the step's grant; the ask opens the pane too, so with
- *  `noticeAsksForCheck` (a shown notice says to run the check, `checkFailedKey`) Run
- *  check stands beside it. A step that asks for a restart offers Close
+ *  `checkFailed` (the last check did not pass, `checkFailedKey`) Run check stands
+ *  beside it. A step that asks for a restart offers Close
  *  alone: only the person can quit the app, and the status push ends the step once
  *  Kiro Crew started again (`watchScreenRecording`). The desktop app needs no hint,
- *  being Kiro Crew's own. */
-export function permissionStep(step: GrantStep, responsible: ComputerUseResponsibleApp | undefined, askOffered: boolean, noticeAsksForCheck = false): PermissionStep {
+ *  being Kiro Crew's own. Only an `other_app` answer gets `instead`, and only with
+ *  its `app_started_gateway` and `ownsGateway` (this desktop app started the gateway
+ *  the window shows, `useGrantAsk`): any other gateway stays when the app here quits,
+ *  so opening it directly would not change the holder. Not known is no. */
+export function permissionStep(step: GrantStep, responsible: ComputerUseResponsibleApp | undefined, askOffered: boolean, { checkFailed = false, ownsGateway = false }: { checkFailed?: boolean; ownsGateway?: boolean } = {}): PermissionStep {
   if (responsible?.kind === 'self') {
-    return { need: 'start_again', title: { key: START_AGAIN_TITLE }, line: 'restart_cost', hint: null, primary: 'close', secondary: null }
+    return { need: 'start_again', title: { key: START_AGAIN_TITLE }, line: 'restart_cost', instead: null, hint: null, primary: 'close', secondary: null }
   }
   const holder = holderName(responsible)
   if (step === 'restart') {
     return holder
-      ? { need: 'reopen', title: { key: REOPEN_TITLE_NAMED, vars: { name: holder } }, line: 'restart_cost', hint: null, primary: 'close', secondary: null }
-      : { need: 'reopen', title: { key: REOPEN_TITLE }, line: 'restart_cost', hint: HOLDER_HINT, primary: 'close', secondary: null }
+      ? { need: 'reopen', title: { key: REOPEN_TITLE_NAMED, vars: { name: holder } }, line: 'restart_cost', instead: null, hint: null, primary: 'close', secondary: null }
+      : { need: 'reopen', title: { key: REOPEN_TITLE }, line: 'restart_cost', instead: null, hint: HOLDER_HINT, primary: 'close', secondary: null }
   }
   if (!holder) {
-    return { need: 'grant', title: { key: GRANT_TITLE[step].plain }, line: 'grant_answer', hint: HOLDER_HINT_UNKNOWN, primary: 'open_settings', secondary: 'run_check' }
+    return { need: 'grant', title: { key: GRANT_TITLE[step].plain }, line: 'grant_answer', instead: null, hint: HOLDER_HINT_UNKNOWN, primary: 'open_settings', secondary: 'run_check' }
   }
   const title = { key: GRANT_TITLE[step].named, vars: { name: holder } }
+  const instead = ownsGateway && responsible?.kind === 'other_app' && responsible.app_started_gateway ? OPEN_DIRECTLY : null
   const hint = responsible?.kind === 'this_app' ? null : HOLDER_HINT
-  if (askOffered) return { need: 'grant', title, line: 'grant_answer', hint, primary: 'ask', secondary: noticeAsksForCheck ? 'run_check' : 'open_settings' }
-  return { need: 'grant', title, line: 'grant_answer', hint, primary: 'open_settings', secondary: 'run_check' }
+  if (askOffered) return { need: 'grant', title, line: 'grant_answer', instead, hint, primary: 'ask', secondary: checkFailed ? 'run_check' : 'open_settings' }
+  return { need: 'grant', title, line: 'grant_answer', instead, hint, primary: 'open_settings', secondary: 'run_check' }
 }
 
 /** Whether the document's problem is a desktop check that did not pass: one that
@@ -620,10 +628,14 @@ export function checkFailedKey(doc: ComputerUseSetupDoc): string | null {
  *  (`checkFailedMessage`, from `checkFailedKey`); otherwise the problem's own
  *  message. The backend's next step (`user_action`) is never added: it is English
  *  for the CLI and the agent, and the view's heading and buttons already say what
- *  to do. */
-export function problemText(doc: ComputerUseSetupDoc, checkFailedMessage: string | null = null): string | null {
+ *  to do. On a permission step (`step`, from `grantStep`) `verify_failed` gives
+ *  null: while that grant reads missing the step's heading is the fix, and an open
+ *  window would not make the check pass. Any other problem there still shows, a check
+ *  that found no window (`no_window`) included: the reading can be wrong, and
+ *  the check needs a window either way. */
+export function problemText(doc: ComputerUseSetupDoc, step: GrantStep | null, checkFailedMessage: string | null = null): string | null {
   const problem = doc.problem
-  if (!problem) return null
+  if (!problem || (step !== null && problem.code === 'verify_failed' && !problem.no_window)) return null
   if (checkFailedMessage && checkFailedKey(doc)) return checkFailedMessage
   return problem.message || null
 }

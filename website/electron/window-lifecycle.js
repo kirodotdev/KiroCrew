@@ -40,7 +40,7 @@ const {
 } = require("./external-scheme");
 const { sanitizeWindowState, trackFrameDrift, captureWindowState } = require("./window-state");
 const { stepZoomFactor } = require("./zoom");
-const { registerCaptureSurface } = require("./capture-trust");
+const { isPopoutUrl, registerCaptureSurface } = require("./capture-trust");
 const { isLoopbackUrl } = require("./browser-view");
 const { shownRelayPane } = require("./relay-crew-window");
 const { runAnnotateOp } = require("./browser-annotate");
@@ -419,6 +419,7 @@ function createWindowLifecycle(options) {
       get IS_MAC() { return IS_MAC; },
       get IS_WIN() { return IS_WIN; },
       get isGatewayLocalForWindow() { return isGatewayLocalForWindow; },
+      get isPopoutUrl() { return isPopoutUrl; },
       get LINUX_FRAMELESS() { return LINUX_FRAMELESS; },
       get Menu() { return Menu; },
       get menuBarCanOverlap() { return menuBarCanOverlap; },
@@ -964,6 +965,7 @@ function createWindowLifecycle(options) {
       get retireLegacyEmptyPortHost() { return retireLegacyEmptyPortHost; },
       get saveRemoteCrewConfig() { return saveRemoteCrewConfig; },
       get setRemoteHostConfig() { return setRemoteHostConfig; },
+      get stopsGatewayOnQuit() { return stopsGatewayOnQuit; },
       get store() { return store; },
       get syncTunnel() { return syncTunnel; },
       get onConnectionEdited() { return onConnectionEdited; },
@@ -1531,6 +1533,7 @@ function createWindowLifecycle(options) {
     createConnectionWindow,
     connectionWindows: {
       rememberOnQuit: relaunchWindows.rememberOnQuit,
+      keepForSuccessor: relaunchWindows.keepForSuccessor,
       restore: restoreConnectionWindows,
     },
     openNewSessionWindow,

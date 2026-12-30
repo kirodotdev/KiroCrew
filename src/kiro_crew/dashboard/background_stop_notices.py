@@ -41,6 +41,10 @@ STOP_NOTICE_KIND = "background_job_stop"
 #: How long the note may hold up the stop itself, the time to send it included.
 _NOTE_TIMEOUT_SECS = 5.0
 
+#: How long a person's Stop waits for the engine, as the chat's own Stop does. KAS waits up
+#: to 31 seconds for the job's end before it says that it cannot confirm one.
+_PERSON_STOP_SECS = 60.0
+
 #: Most time a stop waits for the lines native Slack threads get, out of the whole
 #: shutdown's budget (``gateway_shutdown_budget``).
 _POSTS_SECS = 2.0
@@ -55,6 +59,10 @@ _STOP_NOTE = (
     "and say why."
 )
 _STOP_FAILED_NOTE = "Kiro Crew could not stop {jobs}: {still_runs}. Do not report {it} as stopped."
+_STOP_UNCONFIRMED_NOTE = (
+    "The engine accepted the stop of {jobs}, but has not confirmed it yet: {still_runs}. Report "
+    "{it} as asked to stop, not as stopped, until an end notice says otherwise."
+)
 _PERSON_STOP_NOTE = (
     "A person stopped {jobs} on purpose. Do not start {it} again, nor the same command another "
     "way, unless they ask. If you mention the stop, say that they stopped {it}."
@@ -230,16 +238,23 @@ def _named(tasks: Sequence[bt.BackgroundTask]) -> str:
     return f"the background {'job' if len(tasks) == 1 else 'jobs'} {names}"
 
 
-async def tell_model_failed(provider: Any, session_id: str, *tasks: bt.BackgroundTask) -> None:
-    """Tell the model that the stop of *tasks* it was told of did not happen.
+async def tell_model_failed(
+    provider: Any, session_id: str, *tasks: bt.BackgroundTask, accepted: bool = False
+) -> None:
+    """Tell the model that the stop of *tasks* it was told of did not happen, or, when the
+    engine *accepted* it, that it is not confirmed yet.
 
     One note for all of them: each note can wait its whole limit on an engine that does not
     answer, and the person waits for their reply meanwhile.
     """
     one = len(tasks) == 1
-    text = _STOP_FAILED_NOTE.format(
+    if accepted:
+        still_runs = "it may still run" if one else "they may still run"
+    else:
+        still_runs = "it still runs" if one else "they still run"
+    text = (_STOP_UNCONFIRMED_NOTE if accepted else _STOP_FAILED_NOTE).format(
         jobs=_named(tasks),
-        still_runs="it still runs" if one else "they still run",
+        still_runs=still_runs,
         it="it" if one else "them",
     )
     await _tell(provider, session_id, tasks[0].id, text)
@@ -269,16 +284,19 @@ async def tell_model_person_stop(provider: Any, tasks: Sequence[bt.BackgroundTas
     await _tell(provider, session_id, stopped[0].id, text)
 
 
-async def tell_model_still_runs(provider: Any, tasks: Sequence[bt.BackgroundTask]) -> None:
-    """Tell the model which of *tasks* a person's stop did not reach and that still run."""
+async def tell_model_still_runs(
+    provider: Any, job_ids: Sequence[str], *, accepted: bool = False
+) -> None:
+    """Tell the model which of *job_ids* a person's stop did not reach and that still run, or
+    which still run although the engine *accepted* it."""
     session_id = bt.provider_session(provider)[0]
-    known = [bt.STORE.get(session_id, task.id) for task in tasks] if session_id else []
+    known = [bt.STORE.get(session_id, job_id) for job_id in job_ids] if session_id else []
     if still := [t for t in known if t and t.status == bt.STATUS_RUNNING and t.stop_reason is None]:
-        await tell_model_failed(provider, session_id, *still)
+        await tell_model_failed(provider, session_id, *still, accepted=accepted)
 
 
 async def stop_for_person(
-    provider: Any, *, only: str | None = None, timeout: float | None = None, person: bool = True
+    provider: Any, *, only: str | None = None, person: bool = True
 ) -> dict[str, str]:
     """Stop a run's or a thread's running jobs (*only* one of them) as KAS's own stop: how
     each ended (``background_settle.stop_running``'s ``results``).
@@ -290,14 +308,17 @@ async def stop_for_person(
 
     running = bt.STORE.running(bt.provider_session(provider)[0]) if person else []
     tasks = [t for t in running if only is None or t.id == only]
-    limit = background_settle._CANCEL_TIMEOUT_SECS if timeout is None else timeout
     results: dict[str, str] = {}
     await tell_model_person_stop(provider, tasks)
     await background_settle.stop_running(
-        provider, "", reason=None, timeout=limit, only=only, results=results
+        provider, "", reason=None, timeout=_PERSON_STOP_SECS, only=only, results=results
     )
-    failed = [t for t in tasks if results.get(t.id) in ("refused", "unanswered")]
-    await tell_model_still_runs(provider, failed)
+    if person:
+        # From the answer, not *tasks*: a job may have started since those were read.
+        failed = [i for i, end in results.items() if end in ("refused", "unanswered")]
+        await tell_model_still_runs(provider, failed)
+        unconfirmed = [i for i, end in results.items() if end == "unconfirmed"]
+        await tell_model_still_runs(provider, unconfirmed, accepted=True)
     return results
 
 

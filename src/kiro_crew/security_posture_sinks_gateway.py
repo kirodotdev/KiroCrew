@@ -1496,4 +1496,36 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "it is printed, as the installer's error paths already do, because a "
         "private mirror can carry a token in its userinfo, path or query.",
     ),
+    (
+        "A Bot's decision cards",
+        "dashboard/decision_card_open.py",
+        "The title, subtitle, answer labels and replies, and the page, backdrop and answer "
+        "pictures a Bot puts on a decision card, on their way to the owner's dashboard and, "
+        "for a reply, into the Bot's own thread. Each string passes the exfiltration-URL and "
+        "credential redactors before the card is stored, and an SVG that holds a hit refuses "
+        "the open. The bytes of a raster image are checked as an image, not read for text.",
+    ),
+    (
+        "The page and pictures a Bot draws on a decision card",
+        "dashboard/decision_card_page.py",
+        "The HTML, inline SVG and pictures of a decision card as it opens. The source passes "
+        "the redactors, and so does the page as a browser decodes it: a hit that shows only "
+        "there, in its CSS or in an SVG picture refuses the open.",
+    ),
+    (
+        "An answered decision card in its chat",
+        "dashboard/decision_card_face.py",
+        "The card an answer's row keeps, in the frame that draws the row and in the reply that "
+        "reads a long page back. It runs only the credential scan a chat read uses, inside a "
+        "link and out of one: the card's own words passed both scanners as it opened.",
+    ),
+    (
+        "A decision card's words and its answer's tag",
+        "decision_cards_tag.py",
+        "The title, subtitle, answer labels and replies of a Bot's decision card, before "
+        "the card is stored and shown on the owner's dashboard, and the title inside the "
+        "`[Decision card: ...]` tag that the answer opens with in the Bot's own thread. "
+        "`bot_text` passes each string through the exfiltration-URL and credential "
+        "redactors.",
+    ),
 )

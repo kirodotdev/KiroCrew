@@ -731,7 +731,7 @@ Linux, `.\make.ps1 <target>` on Windows.
 | `make wheel` | Self-contained pip wheel with the dashboard bundled, into `dist/` |
 | `make backend-bin` | Frozen standalone backend binary (host arch only) |
 | `make desktop` | Full desktop app: DMG on macOS, AppImage plus `.deb` and `.rpm` on Linux, NSIS installer on Windows |
-| `make test` | Build, then run the `pytest` suite |
+| `make test` | Build, then run the whole `pytest` suite, which is CI's job: before a push run the [gate](../../AGENTS.md#the-gate-before-you-commit) instead |
 | `make clean` | Remove build artifacts, dists, and caches |
 
 Override the Python interpreter with `make PY=python3.12 build`, or

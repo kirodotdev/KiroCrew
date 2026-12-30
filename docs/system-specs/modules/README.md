@@ -72,6 +72,7 @@ agent loads only the one it needs.
 | [persistent-agent-channels.md](persistent-agent-channels.md) | Long-lived channels for multi-agent collaboration. |
 | [channel-history.md](channel-history.md) | The channel history buffer. |
 | [channel-host.md](channel-host.md) | Chat apps served as channel MCP servers, off by default: the bot's stdio facade and per-key tool list, the events shim that steers new messages into a session, credentials and lifecycle. |
+| [bot-subscription-parity.md](bot-subscription-parity.md) | What must hold before a Bot owns what it listens to: who controls an MCP event subscription, every reader and when it acknowledges, Slack routing and trust per case with the test pinning each, and what is not measured. |
 
 ## Memory and knowledge
 

@@ -38,7 +38,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional, Protocol
+from typing import Any, Collection, Optional, Protocol
 
 from kiro_crew.channel_host.auto_detect import advertises_events
 from kiro_crew.channel_host.mcp_stdio import EVENTS_EXTENSION
@@ -915,6 +915,12 @@ class EventHolders:
 
     async def _current(self, spec: HolderSpec) -> HolderSpec:
         return await asyncio.to_thread(self._current_launch, spec)
+
+    def kick(self, servers: Collection[str]) -> None:
+        """Try the waiting holders of *servers* again now: the gateway fronts them again."""
+        for (_session_key, server), holder in list(self._holders.items()):
+            if server in servers:
+                holder.kick()
 
     def holder(self, session_key: str, server: str) -> Optional[EventHolder]:
         return self._holders.get((session_key, server))

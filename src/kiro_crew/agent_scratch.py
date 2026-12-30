@@ -1232,19 +1232,17 @@ def _repositories(tree: Path, loose: list[Path] | None = None) -> list[tuple[Pat
             ):
                 stack.append(path)
     if loose is not None:
-        checkouts = [path for path, bare in found if not bare]
         # Tool spools at the top and kiro-cli's logs are not work. A repository under
         # such a name was still found above, so its work is saved.
-        spools = [tree / KIRO_CLI_LOG_SUBDIR]
-        spools += [tree / n for n in os.listdir(tree) if _TOOL_TEMP.fullmatch(n)]
+        spools = {tree / KIRO_CLI_LOG_SUBDIR}
+        spools.update(tree / n for n in os.listdir(tree) if _TOOL_TEMP.fullmatch(n))
+        covered = spools.union(path for path, bare in found if not bare)
+        # Set lookups, once per folder: a tree can hold a million files and hundreds of spools.
+        folders = {f.parent for f in files}
+        inside = {d for d in folders if not covered.isdisjoint((d, *d.parents))}
         loose.extend(unsaved)
-        loose.extend(
-            f
-            for f in files
-            if f not in spools
-            and not any(s in f.parents for s in spools)
-            and not any(c in f.parents for c in checkouts)
-        )
+        # No file is compared with a checkout: Windows paths `project` and `Project` are equal.
+        loose.extend(f for f in files if f not in spools and f.parent not in inside)
     return found
 
 
