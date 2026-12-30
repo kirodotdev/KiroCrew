@@ -68,6 +68,7 @@ from kiro_crew.member_essential_roots import (  # noqa: F401 - re-exported
     _MANAGED_EXACT_NAMES,
     _MANAGED_NAME_STEMS,
     _admitted_root,
+    _admitted_workspaces,
     _comparable_root,
     _is_consolidation_run_dir,
     _is_prefix_collision,
@@ -651,6 +652,7 @@ def _managed_template_target_refused(agents_dir: Path) -> Callable[[Path], bool]
         table: _RootTable | None = _managed_root_table(refuse_unverifiable=True)
     except _ManagedEssentialSourceError:
         table = None
+    workspaces = [] if table is None else _admitted_workspaces(table)
 
     def refused(path: Path) -> bool:
         if agents_root is not None and Path(os.path.abspath(path)).is_relative_to(agents_root):
@@ -658,7 +660,7 @@ def _managed_template_target_refused(agents_dir: Path) -> Callable[[Path], bool]
         if table is None:
             return True
         try:
-            _refuse_managed_candidate(path, table)
+            _refuse_managed_candidate(path, table, workspaces)
         except _ManagedEssentialSourceError:
             return True
         return False

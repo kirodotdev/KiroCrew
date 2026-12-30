@@ -52,9 +52,9 @@ def _is_consolidation_run_dir(name: str) -> bool:
 
 _RootTable = tuple[list[Path], list[Path], dict[Path, Path]]
 #: The root table of the one :func:`documents_for_member` read running on this
-#: context, or ``None`` outside one.
-_managed_roots: contextvars.ContextVar[_RootTable | None] = contextvars.ContextVar(
-    "kirocrew_member_managed_roots", default=None
+#: context, with its :func:`_admitted_workspaces`, or ``None`` outside one.
+_managed_roots: contextvars.ContextVar[tuple[_RootTable, list[Path]] | None] = (
+    contextvars.ContextVar("kirocrew_member_managed_roots", default=None)
 )
 
 
@@ -90,7 +90,8 @@ def _managed_roots_scope() -> Iterator[None]:
     if _managed_roots.get() is not None:
         yield
         return
-    token = _managed_roots.set(_managed_root_table())
+    table = _managed_root_table()
+    token = _managed_roots.set((table, _admitted_workspaces(table)))
     try:
         yield
     finally:
@@ -126,16 +127,26 @@ def _refuse_managed_source(path: Path, *, discovery: bool = False) -> None:
     into them would spend the walk's entry cap on residue. Everywhere else the path
     was named, so it is the exact run-directory name that is allowed, not the prefix.
     """
-    _refuse_managed_candidate(
-        path, _managed_roots.get() or _managed_root_table(), discovery=discovery
-    )
+    scoped = _managed_roots.get()
+    if scoped is None:
+        table = _managed_root_table()
+        scoped = (table, _admitted_workspaces(table))
+    table, admitted = scoped
+    _refuse_managed_candidate(path, table, admitted, discovery=discovery)
 
 
-def _refuse_managed_candidate(path: Path, table: _RootTable, *, discovery: bool = False) -> None:
-    """:func:`_refuse_managed_source` against one already-read root *table*."""
+def _admitted_workspaces(table: _RootTable) -> list[Path]:
+    """The resolved workspace roots of *table* that a candidate is compared against.
+
+    A workspace that is an admin root, holds one, or sits under one at a managed
+    top-level entry is admin state itself, so it is left out and the admin-root check
+    judges a candidate inside it. That overlap reads the table alone, never a candidate,
+    so it is judged once per table instead of once per screened path. The list keeps
+    the table's ``workspaces`` order and any repeat, so a candidate meets the same
+    workspace first that it always did.
+    """
     roots, workspaces, resolved_roots = table
-    candidate = Path(os.path.abspath(path))
-    in_workspace = False
+    admitted = []
     for workspace in workspaces:
         workspace = resolved_roots[workspace]
         admin_overlap = False
@@ -153,8 +164,22 @@ def _refuse_managed_candidate(path: Path, table: _RootTable, *, discovery: bool 
                     "trust",
                 } or top.startswith(("memory", "lessons")):
                     admin_overlap = True
-        if admin_overlap:
-            continue
+        if not admin_overlap:
+            admitted.append(workspace)
+    return admitted
+
+
+def _refuse_managed_candidate(
+    path: Path, table: _RootTable, admitted: list[Path], *, discovery: bool = False
+) -> None:
+    """:func:`_refuse_managed_source` against one already-read root *table*.
+
+    *admitted* is :func:`_admitted_workspaces` of that same *table*.
+    """
+    roots, _workspaces, resolved_roots = table
+    candidate = Path(os.path.abspath(path))
+    in_workspace = False
+    for workspace in admitted:
         if candidate.is_relative_to(workspace):
             parts = candidate.relative_to(workspace).parts
             if (
