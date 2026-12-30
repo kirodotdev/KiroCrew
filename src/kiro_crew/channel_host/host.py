@@ -158,6 +158,11 @@ PROOF_FD_ENV = "CHANNEL_PROOF_FD"
 _HANDS_SECRET = sys.platform == "linux"
 
 
+def proves_live() -> bool:
+    """Whether this host can ask a channel server to prove a message live."""
+    return _HANDS_SECRET
+
+
 async def _wait_listening(port: int, proc: asyncio.subprocess.Process, budget: float) -> bool:
     """Whether *proc*'s server listens on *port*, as this OS user, within *budget* seconds.
 

@@ -389,6 +389,7 @@ export default function BotChannelsSection({ slug, member, name, onChooseHarness
           member={member}
           name={name}
           live={live}
+          provesLive={read.data?.proves_live === true}
           kind={editing.kind}
           connection={editing.connection}
           savedOwnerId={read.data?.saved_owner_id ?? ''}
@@ -550,12 +551,13 @@ function SavedSenders({ senders }: { senders: BotChannelSender[] }) {
   )
 }
 
-function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwnerId, relay, onClose }: {
+function BotChannelDialog({ slug, member, name, live, provesLive, kind, connection, savedOwnerId, relay, onClose }: {
   slug: string
   member: string
   name: string
   /** A channel host runs: a save or a remove applies at once. */
   live: boolean
+  provesLive: boolean
   kind: string
   connection: BotChannelConnection | null
   /** The built-in Slack's saved owner id, offered for the owner field. It is a
@@ -570,6 +572,7 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
   const queryClient = useQueryClient()
   const form = CHANNEL_FORMS[kind]
   const creating = connection === null
+  const showTrustHint = kind !== 'wecom' || (provesLive && !connection?.held)
   const [tokens, setTokens] = useState<Record<string, string>>({})
   // Empty on a new connection: the saved owner id is the built-in Slack's, which may
   // not be this app's workspace.
@@ -723,12 +726,12 @@ function BotChannelDialog({ slug, member, name, live, kind, connection, savedOwn
                 value={senders}
                 spellCheck={false}
                 placeholder={form.idExample ?? ID_EXAMPLE}
-                aria-describedby={`bot-channel-senders-hint bot-channel-senders-trust-hint${form.slackRules ? ' bot-channel-senders-bot-limit-hint' : ''}`}
+                aria-describedby={`bot-channel-senders-hint${showTrustHint ? ' bot-channel-senders-trust-hint' : ''}${form.slackRules ? ' bot-channel-senders-bot-limit-hint' : ''}`}
                 onChange={(e) => { save.reset(); setSenders(e.target.value) }}
                 data-testid="bot-channel-allow_senders"
               />
               <span id="bot-channel-senders-hint" className="text-[12px] text-muted">{form.sendersHint ? form.sendersHint(t) : t('pages.membersPage.bot_channels_senders_hint')}</span>
-              <span id="bot-channel-senders-trust-hint" className="text-[12px] text-muted">{form.trustHint(t)}</span>
+              {showTrustHint && <span id="bot-channel-senders-trust-hint" className="text-[12px] text-muted">{form.trustHint(t)}</span>}
               {/* Slack only: no other bot posts in another chat app's conversations. */}
               {form.slackRules && (
                 <span id="bot-channel-senders-bot-limit-hint" className="text-[12px] text-muted">{t('pages.membersPage.bot_channels_senders_bot_limit_hint')}</span>

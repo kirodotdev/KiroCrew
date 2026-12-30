@@ -79,8 +79,10 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
     calls that WeCom's AI assistant makes for a person and the posts of its channels
     (频道), because WeCom sends both as `chattype: group`.
   - *Live.* `PushQueue.add` marks what this process took off the socket, and
-    `Inbox._live` keeps the mark in memory only. A message read back from
-    `inbox-<hash>.json` after a restart is not live, so its turn asks.
+    `Inbox._live` keeps the mark in memory only, across a socket reconnect. A message
+    read back from `inbox-<hash>.json` after the server or Kiro Crew restarts is not
+    live, so its turn asks. While Kiro Workflows can run, it waits without starting
+    a turn until the chat is off Trust and YOLO (`deliver_to_session`, `hold_under_grants`).
   - *Sent again.* WeCom may send a callback twice and names `msgid` to tell. The client
     drops a repeat for 10 minutes (512 ids) and the host's shim one of the last 2,000
     events. Both are in memory. shortcut: a callback WeCom sends again after the gateway
@@ -1104,9 +1106,10 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   the turn's `_outside_text`, which a queued delivery and a retry keep:
   `deny_override.note_turn_opener` records such a turn as one that does not follow
   the chat's mode). The owner is told
-  where the mode is set: for a Bot with a channel connection, the Permissions
-  page of its Settings says that the listed senders get the Bot's permission too
-  (`pages/members/CrewProfileSettings.tsx`).
+  where the mode is set: for a Bot with a channel connection that is not held, the
+  Permissions page of its Settings says that the listed senders get the Bot's
+  permission too (`pages/members/CrewProfileSettings.tsx`); the WeCom note also
+  requires the channels read's `proves_live` to be true.
   While Kiro Workflows can run (off by default, its switch hidden), an untrusted
   message waits under Trust or YOLO, as it did before; a listed sender's live
   message does not (Delivery, below; #55103, #53194).
@@ -2197,7 +2200,7 @@ one connection per chat app per Bot, through the one writer for those entries:
 
 | Route | Who | Does |
 |---|---|---|
-| `GET /api/members/{slug}/channels?member=<name>` | owner | the Bot's connections, and whether the preview is on |
+| `GET /api/members/{slug}/channels?member=<name>` | owner | the Bot's connections, whether the preview is on, and `proves_live` (whether the host can prove a message live) |
 | `PUT /api/members/{slug}/channels/{kind}` | owner, from the gateway's own machine | add (`create: true`) or edit one |
 | `DELETE /api/members/{slug}/channels/{kind}?member=<name>` | owner, from the gateway's own machine | remove one (its tokens stay in the vault) |
 
@@ -2279,7 +2282,12 @@ gateway restart, as before. A Bot chat is reloaded once its servers listen,
 when its grants changed or a server of its was given another command or
 environment (a new token can change its tools); one owed a reload for a server
 still down gets it when that server comes back by itself, once no turn, sub-agent
-or background job holds the chat, or at the next apply. The read's `live` says a host runs. Each
+or background job holds the chat, or at the next apply. The read's `live` says a
+host runs. Its `proves_live` comes from
+`host.proves_live()` (the same `_HANDS_SECRET` used to start a server). The WeCom
+Trust notes in the dialog and Permissions page appear only when it is true and
+the connection is not held; a new connection counts as not held. A missing field
+hides the notes. The Permissions page skips held Slack connections too. Each
 non-refused connection then has its own Restart button, `POST
 /api/members/{slug}/channels/restart` with `{member, server}`, gated as a save is.
 The route identifies the row by `server`, then follows its stable `entry` name

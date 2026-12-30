@@ -56,7 +56,7 @@ describe('BotChannelsSection', () => {
 
     it('shows under WeCom v2 alone and asks for the Bot ID and Secret', async () => {
       setPreviewFlag(PREVIEW_WECOM_V2, true)
-      vi.mocked(api.botChannels).mockResolvedValue({ preview: true, channel_types: ['wecom'], connections: [] })
+      vi.mocked(api.botChannels).mockResolvedValue({ preview: true, proves_live: true, channel_types: ['wecom'], connections: [] })
       renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
       fireEvent.click(await screen.findByTestId('bot-channel-connect-wecom'))
       const dialog = await screen.findByTestId('bot-channel-dialog')
@@ -70,6 +70,28 @@ describe('BotChannelsSection', () => {
       expect(dialog.textContent).not.toContain(i18nT('pages.membersPage.bot_channels_senders_trust_hint', { trust: i18nT('components.approvalModePicker.trust_label') }))
       // The built-in Slack's owner id is no WeCom id: not offered here.
       expect(within(dialog).queryByTestId('bot-channel-owner-use-saved')).toBeNull()
+    })
+
+    it.each([
+      { proves_live: true, held: '' as const, creating: false, shown: true },
+      { proves_live: false, held: '' as const, creating: false, shown: false },
+      { proves_live: undefined, held: '' as const, creating: false, shown: false },
+      { proves_live: false, held: '' as const, creating: true, shown: false },
+      { proves_live: undefined, held: '' as const, creating: true, shown: false },
+      { proves_live: true, held: 'preview_off' as const, creating: false, shown: false },
+    ])('gates the WeCom Trust hint and its description: %o', async ({ proves_live, held, creating, shown }) => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      vi.mocked(api.botChannels).mockResolvedValue({
+        preview: true, channel_types: ['wecom'],
+        ...(proves_live === undefined ? {} : { proves_live }),
+        connections: creating ? [] : [{ ...WECOM, held }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      fireEvent.click(await screen.findByTestId(creating ? 'bot-channel-connect-wecom' : 'bot-channel-wecom'))
+      const dialog = await screen.findByTestId('bot-channel-dialog')
+      expect(!!within(dialog).queryByText('On Trust, anyone you list here can run tools without asking you.')).toBe(shown)
+      expect(within(dialog).getByTestId('bot-channel-allow_senders').getAttribute('aria-describedby'))
+        .toBe(`bot-channel-senders-hint${shown ? ' bot-channel-senders-trust-hint' : ''}`)
     })
 
     it.each([
@@ -603,9 +625,9 @@ describe('BotChannelsSection', () => {
     expect(vi.mocked(api.saveBotChannel).mock.calls[0][2]).not.toHaveProperty('allow_senders')
   })
 
-  it('says who follows the Trust, and why a * with no channel is refused', async () => {
+  it.each([true, false, undefined])('keeps the Slack Trust hint with proves_live=%s, and refuses * with no channel', async (proves_live) => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
-    vi.mocked(api.botChannels).mockResolvedValue(SAVED)
+    vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, ...(proves_live === undefined ? {} : { proves_live }) })
     vi.mocked(api.saveBotChannel).mockRejectedValue(
       new ApiError(400, 'raw text', JSON.stringify({ error: 'raw text', code: 'everyone_needs_channel' })),
     )
