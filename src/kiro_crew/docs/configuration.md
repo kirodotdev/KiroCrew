@@ -393,9 +393,12 @@ saved by hand to a harness not on that list still shows, marked unavailable.
 **Settings → Agent Harness** sets the same pin: below the default harness menu
 it lists your Bots, each with a harness menu that saves at once (**Use default**
 clears the pin). The list is not shown while you have no Bot or the gateway
-has not said which harness Bots get. A pick of a harness that can run some
-tools without asking, such as Claude Code, asks you to confirm first, there
-and on every other screen that picks a harness.
+has not said which harness Bots get. When the gateway refuses the Bot's own
+`model` or `worker_model` on the new harness, the save clears that model pin
+too, and picking the old harness again does not bring it back. Picking a
+harness that can run some tools without asking, such as Claude Code, by name
+asks you to confirm first, there and on every other screen that picks a
+harness; **Use default** never asks, even when the default is such a harness.
 
 ### Gemini with a Google AI Pro or Ultra subscription
 
