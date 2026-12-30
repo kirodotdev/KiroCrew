@@ -24,6 +24,7 @@ from kiro_crew.monitoring.github_provider_errors import (
     REASON_SHARED_COOLDOWN,
     SharedCooldown,
     classify_cli_error,
+    cli_failure,
     provider_exception_kind,
     shared_cooldown,
     shared_cooldown_summary,
@@ -1001,14 +1002,14 @@ class GitHubPullRequestProvider:
             payload = _json_object(proc.stdout)
         except ValueError:
             if proc.returncode != 0:
-                return None, _classified_failure(_classify_cli_error(stderr))
+                return None, cli_failure(stderr)
             return None, (ProviderErrorKind.TRANSIENT, "provider_malformed_response")
         if not isinstance(payload.get("data"), Mapping):
             reported = _reported_error_kinds(payload.get("errors"))
             if reported:
                 return None, _classified_failure(_reduce_provider_errors(reported))
             if proc.returncode != 0:
-                return None, _classified_failure(_classify_cli_error(stderr))
+                return None, cli_failure(stderr)
             # Parseable JSON carrying no ``data`` and reporting no error is a
             # response this adapter cannot read, which is malformed rather than a
             # transport failure.
