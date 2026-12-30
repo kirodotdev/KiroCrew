@@ -132,6 +132,10 @@ const NOTICE_FAMILIES = {
   harness_api_retry: { role: 'notice', card: 'notice', tone: 'warn' },
   harness_write_limit: { role: 'notice', card: 'notice', tone: 'warn' },
   first_event_wait: { role: 'notice', card: 'notice', tone: 'info' },
+  engine_wait_user_limit: { role: 'notice', card: 'notice', tone: 'warn' },
+  engine_wait_model_load: { role: 'notice', card: 'notice', tone: 'warn' },
+  engine_wait_model_load_unnamed: { role: 'notice', card: 'notice', tone: 'warn' },
+  engine_wait_gateway: { role: 'notice', card: 'notice', tone: 'warn' },
   workflow_no_reply: { role: 'notice', card: 'notice', tone: 'info' },
   crew_name_undispatchable: { role: 'error', card: 'error' },
   code_channel_worktree_not_ready: { role: 'error', card: 'error' },
@@ -173,6 +177,7 @@ const NOTICE_FAMILIES = {
   webhook_message_waiting: { role: 'notice', card: 'notice', tone: 'warn' },
   queue_removal_unsaved: { role: 'notice', card: 'notice', tone: 'warn' },
   program_wake_failed: { role: 'error', card: 'error' },
+  decision_card_save_failed: { role: 'error', card: 'error' },
   background_job_memory_stopped: { role: 'notice', card: 'notice', tone: 'warn' },
   chat_not_saved: { role: 'notice', card: 'notice', tone: 'warn' },
   bot_chat_not_saved: { role: 'notice', card: 'notice', tone: 'warn' },
@@ -267,6 +272,10 @@ const COPY_KEY = {
   harness_api_retry: 'pages.chat.gatewayNotice.harness_api_retry',
   harness_write_limit: 'pages.chat.gatewayNotice.harness_write_limit',
   first_event_wait: 'pages.chat.gatewayNotice.first_event_wait',
+  engine_wait_user_limit: 'pages.chat.gatewayNotice.engine_wait_user_limit',
+  engine_wait_model_load: 'pages.chat.gatewayNotice.engine_wait_model_load',
+  engine_wait_model_load_unnamed: 'pages.chat.gatewayNotice.engine_wait_model_load_unnamed',
+  engine_wait_gateway: 'pages.chat.gatewayNotice.engine_wait_gateway',
   workflow_no_reply: 'pages.chat.gatewayNotice.workflow_no_reply',
   crew_name_undispatchable: 'pages.chat.gatewayNotice.crew_name_undispatchable',
   code_channel_worktree_not_ready: 'pages.chat.gatewayNotice.code_channel_worktree_not_ready',
@@ -308,6 +317,7 @@ const COPY_KEY = {
   webhook_message_waiting: 'pages.chat.gatewayNotice.webhook_message_waiting',
   queue_removal_unsaved: 'pages.chat.gatewayNotice.queue_removal_unsaved',
   program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
+  decision_card_save_failed: 'pages.chat.gatewayNotice.decision_card_save_failed',
   background_job_memory_stopped: 'pages.chat.gatewayNotice.background_job_memory_stopped',
   chat_not_saved: 'pages.chat.gatewayNotice.chat_not_saved',
   bot_chat_not_saved: 'pages.chat.gatewayNotice.bot_chat_not_saved',
@@ -799,6 +809,10 @@ const LEGACY: readonly Legacy[] = [
   {
     re: /^This bot failed your program's request \(ref: (?<ref>[^)]*)\) and won't retry\. Check what it already did, then have your program send it again\.$/u,
     token: 'program_wake_failed',
+  },
+  {
+    re: /^Your answer to “(?<title>.+)” did not reach this bot, and this chat could not be saved\. Check free disk space in Settings > Developer > System, then answer again when the card is back\.$/u,
+    token: 'decision_card_save_failed',
   },
 ]
 

@@ -180,3 +180,4 @@ def test_a_shared_server_sends_only_what_its_chat_handed_over(tmp_path, monkeypa
     with patch.object(mcp_core, "_post", return_value={"ok": True}):
         answer = messaging.file_send("file_send", {"path": str(f)})
     assert answer.startswith("Error: the file could not be copied")
+    assert "Start a new chat" in answer and "disk" not in answer

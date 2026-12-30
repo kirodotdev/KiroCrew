@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const {
   registerCaptureSurface,
   registeredOrigin,
+  isPopoutUrl,
   createCaptureTrust,
 } = require("../capture-trust");
 
@@ -49,6 +50,57 @@ describe("registerCaptureSurface", () => {
     assert.equal(registerCaptureSurface(wc, undefined), false);
     assert.equal(registerCaptureSurface(null, DASH), false);
     assert.equal(registeredOrigin(wc), undefined);
+  });
+});
+
+describe("isPopoutUrl", () => {
+  it("accepts the dashboard's own /popout/ pages", () => {
+    for (const path of ["/popout/chat/x", "/popout/artifact/a", "/popout/app/n/chat", "/popout/terminal?t=1"]) {
+      assert.equal(isPopoutUrl(`${DASH}${path}`, DASH), true, path);
+    }
+  });
+
+  it("refuses every other same-origin path, with no copy of the server's routes (#62427)", () => {
+    for (const path of [
+      "/", "/chat/x", "/apps/detail/x", "/artifact-app/slug/token/", "/sandbox-doc/id/token",
+      "/popout", "/popoutx/chat", "/x/popout/chat", "/popout/../artifact-app/s/t/",
+      "/popout/x%2f..%2fartifact-app/s/t/", "/popout/%2e%2e/artifact-app/s/t/", "/popout/x%5c..",
+    ]) {
+      assert.equal(isPopoutUrl(`${DASH}${path}`, DASH), false, path);
+    }
+  });
+
+  it("refuses another origin, a non-web scheme and a missing url", () => {
+    for (const url of [`${PANE}/popout/chat`, `blob:${DASH}/0b1c`, "about:blank", "not a url", undefined]) {
+      assert.equal(isPopoutUrl(url, DASH), false, String(url));
+    }
+  });
+
+  it("reads /popout/ after a mounted dashboard's path", () => {
+    assert.equal(isPopoutUrl(`${DASH}/hub/popout/chat/x`, `${DASH}/hub/`), true);
+    assert.equal(isPopoutUrl(`${DASH}/popout/chat/x`, `${DASH}/hub`), false);
+  });
+});
+
+describe("a pop-out capture surface", () => {
+  it("is granted only while its document is still a /popout/ page", () => {
+    const pop = surface(`${DASH}/popout/chat/x`);
+    assert.equal(registerCaptureSurface(pop.wc, DASH, { popout: true }), true);
+    const trusted = trustOver(pop);
+    assert.equal(trusted({ frame: pop.main }), true);
+    // A same-origin navigation the window allows, onto an agent-written document.
+    pop.main.url = `${DASH}/artifact-app/slug/token/`;
+    assert.equal(trusted({ frame: pop.main }), false);
+    pop.main.url = `${DASH}/chat/x`;
+    assert.equal(trusted({ frame: pop.main }), false);
+    pop.main.url = `${DASH}/popout/chat/y`;
+    assert.equal(trusted({ frame: pop.main }), true);
+  });
+
+  it("leaves the dashboard view, registered without popout, judged by origin as before", () => {
+    const dash = surface(`${DASH}/artifact-app/slug/token/`);
+    registerCaptureSurface(dash.wc, DASH);
+    assert.equal(trustOver(dash)({ frame: dash.main }), true);
   });
 });
 

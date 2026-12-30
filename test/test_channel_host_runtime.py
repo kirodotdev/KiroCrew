@@ -1484,10 +1484,10 @@ class TestDeliverLookups:
             stopped.append((slot, kw))
 
         slots = {
-            "busy": SimpleNamespace(running=True, _turn_generation=3),
-            "idle": SimpleNamespace(running=False, _turn_generation=3),
+            "busy": SimpleNamespace(key="busy", running=True, _turn_generation=3),
+            "idle": SimpleNamespace(key="idle", running=False, _turn_generation=3),
             "elsewhere": SimpleNamespace(
-                running=False, linked_turn_running=True, _turn_generation=3
+                key="elsewhere", running=False, linked_turn_running=True, _turn_generation=3
             ),
         }
 

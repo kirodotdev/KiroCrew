@@ -1213,6 +1213,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.mcp_entry import (  # noqa: F401
         lists_before_handlers,
     )
+    from kiro_crew.mcp_file_save import HalfSaved, read_settled  # noqa: F401
     from kiro_crew.mcp_gateway.apps import (  # noqa: F401
         strip_model_hidden_tools,
     )

@@ -1167,13 +1167,20 @@ text back toward the session, but it **cannot inject a turn**. The path is:
 1. Inside the sandboxed iframe, a click on a `[data-action]` element collects
    `data-action`, `data-payload`, and any form-field values, then
    `parent.postMessage({type: 'mc-widget-action', action, payload}, '*')`.
-2. The parent (`WidgetFrame.tsx`) validates the shape: the action must be a string
+2. The parent (`WidgetFrame.tsx` for a chat reply, `ArtifactBody.tsx` for the
+   artifact page and the side panel, where the message also needs a press in that
+   frame (`hasGesture`), both through `website/src/lib/widgetAction.ts`)
+   validates the shape: the action must be a string
    (truncated to 64 chars), the payload must be a plain object, and the composed
    text is capped. It formats `[UI] <action>: <JSON payload>` (or `[UI] <action>`
    with no payload) and dispatches an internal `mc-widget-send` event.
 3. `ChatPage.tsx` **pre-fills the composer** with that text and records it
    (the `mc-widget-send` listener in `useAutoSendIntake`,
-   `website/src/pages/chat/page/launchIntake.ts`). It never auto-submits.
+   `website/src/pages/chat/page/launchIntake.ts`). It never auto-submits. The
+   listener cancels the event to say it took the text, and declines it while the
+   page shows no composer of its own (Split View, a crew window) or the draft is
+   a terminal command (`! …`). When no chat
+   takes it, the frame's own notice says so instead of leaving the button dead.
 
 The iframe's own `isTrusted` click check is NOT the trust boundary and must not be
 treated as authoritative: LLM-emitted `<script>` in the same document can

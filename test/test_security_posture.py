@@ -296,7 +296,7 @@ _BASELINE_LOG_SITE_CENSUS: dict[str, int] = {
     # declared-temp warnings therefore use the baseline pass deliberately.
     "mcp_gateway/backend.py": 3,
     "mcp_gateway/gatewayd.py": 1,
-    "mcp_tools/knowledge.py": 5,
+    "mcp_tools/knowledge.py": 2,
     "mcp_tools/messaging.py": 1,
     "mcp_tools/skills.py": 2,
     "messaging/sessions_view.py": 1,

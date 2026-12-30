@@ -824,6 +824,10 @@ async def test_live_get_routes_never_return_a_headless_dashboard(
                         # Vendor OAuth completion page, not dashboard sign-in or its shell.
                         assert response.status == 400
                         assert "This sign-in link is not the current one." in await response.text()
+                    elif canonical == "/sandbox-doc/{doc_id}/{token}":
+                        # A refused address answers a page with nothing on it.
+                        assert response.status == 404
+                        assert await response.text() == "<!doctype html><title></title>"
                     else:
                         assert response.content_type != "text/html", (
                             canonical,

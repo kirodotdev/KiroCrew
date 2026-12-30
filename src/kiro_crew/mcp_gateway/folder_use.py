@@ -370,6 +370,7 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
     from kiro_crew.agent_spec_format import iter_agent_spec_files_strict
     from kiro_crew.change_card_mcp_server import detects_chat_folder
     from kiro_crew.gate_walk import one_walk
+    from kiro_crew.mcp_file_save import HalfSaved, read_mcp_text
     from kiro_crew.mcp_gateway.hashing import hash_command
     from kiro_crew.mcp_gateway.mate_overlays import list_mate_sources, with_conductor_source
     from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
@@ -474,12 +475,14 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
             settings = source_dir.parent / "settings" / "mcp.json"
             try:
                 collect(
-                    loads_user_json(settings.read_text(encoding="utf-8")),
+                    loads_user_json(read_mcp_text(settings)),
                     source=str(settings),
                     injected=True,
                 )
             except FileNotFoundError:
                 pass
+            except HalfSaved:
+                facts.complete = False
             except ValueError:
                 # Invalid settings inject no servers, as in the rewriter.
                 facts.some_unparsed = True

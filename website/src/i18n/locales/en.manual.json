@@ -1189,7 +1189,9 @@
     "artifactBody": {
       "artifact": "Artifact: {{slug}}",
       "no_longer_showing": "This artifact is no longer showing",
-      "show_artifact": "Show artifact"
+      "show_artifact": "Show artifact",
+      "widget_action_chat_closed": "This button fills the message box of Agent chat. Open Agent chat at the top of this page, then press the button again.",
+      "widget_action_no_composer": "This button can't fill the message box here. Write to the agent in a chat instead."
     },
     "artifactChatPanel": {
       "agent_chat": "Agent chat",
@@ -2642,6 +2644,9 @@
       "notificationCard": {
         "from_app": "From {{name}}"
       }
+    },
+    "onboardingChapterShell": {
+      "end_not_saved": "Your setup choices are saved, but setup couldn't be marked as done. Reload the page to try again."
     },
     "onboardingFlow": {
       "change_anything_later_in_settings": "Change anything later in Settings.",
@@ -5280,7 +5285,7 @@
       "staged_one": "{{count}} change not applied yet",
       "staged_other": "{{count}} changes not applied yet",
       "saved_not_in_chats": "Saved. New chats have it. An open chat may need a restart to get it.",
-      "change_restarts_chats": "Adding or removing a server, or turning one on or off, can restart your open chats. A busy chat restarts when its reply ends, but its running calls to shared servers can fail.",
+      "change_restarts_chats": "Adding or removing a server, or turning one on or off, can restart your open chats. A busy chat restarts when its reply ends.",
       "later": "Later",
       "restart_hint": "Changed a config file yourself? Restart open chats to use it.",
       "remove_title": "Remove {{name}}?",
@@ -8298,7 +8303,7 @@
       "share_all_list_aria": "Servers to share",
       "share_all_confirm": "Enable these {{count}}",
       "share_all_cancel": "Cancel",
-      "share_restarts_chats": "Turning Share on or off can restart your open chats. A busy chat restarts when its reply ends, but its running calls to shared servers can fail.",
+      "share_restarts_chats": "Turning Share on or off can restart your open chats. A busy chat restarts when its reply ends.",
       "enable_all_review_skipped_names": "Skipped: {{names}}.",
       "approval_not_approvable_here": "This server's command cannot be approved for sharing. It keeps running inside each session.",
       "approval_over_launch_cap": "Too many agents start this server with different settings (the limit is {{cap}}). Take it out of some agents, then press Remove: the server stays, only sharing stops, and its switch comes back so you can share it again.",
@@ -9596,6 +9601,39 @@
         "failed_add": "Couldn't add them. {{reason}}",
         "failed_remove": "Couldn't remove them. {{reason}}",
         "failed_request": "Couldn't reach the gateway. Try again."
+      },
+      "devSwitchesSection": {
+        "title": "Chats that act on their own",
+        "restart_note": "A tag on a switch says how it changes at the next restart. Restart in <0>Settings › About</0>.",
+        "turns_on_at_restart": "turns on at restart",
+        "turns_off_at_restart": "turns off at restart",
+        "event_subscriptions": "Let tools on this computer message a chat on their own",
+        "event_subscriptions_hint": "The message comes from a tool on this computer that the chat's agent asked to report back to it. Turned off, what chats asked for is kept for when you turn this back on.",
+        "event_subscriptions_effect": "On, a chat finds out as soon as a tool reports back, without you checking. It then acts on it with no one watching. Off, no tool can message a chat after the next restart.",
+        "resource_subscriptions": "Tell a chat when a file or page it follows changes",
+        "resource_subscriptions_hint": "A chat's agent can follow a file or a page and hear when it changes. What chats follow is kept, and it starts again when you turn this back on.",
+        "resource_subscriptions_effect": "On, a chat finds out as soon as a file or page it follows changes, without you checking. It then acts on it with no one watching. Off, nothing new is followed, and current follows stop at the next restart.",
+        "event_service": "File and page updates wait safely for a busy chat",
+        "event_service_effect": "On, a restart does not lose a file or page update waiting for a busy chat. The chat then acts on it with no one watching. Off, a restart loses those waiting updates.",
+        "event_service_hint": "A file or page update for a busy chat waits until the chat can take it, whether this is on or off.",
+        "needs_resource_subscriptions": "Needs the switch above: it works only while that switch is on.",
+        "needs_resource_subscriptions_saved_on": "Off for now: saved on, but it works only while the switch above is on.",
+        "needs_resource_subscriptions_saved_on_running": "Saved on: it works only while the switch above is on.",
+        "needs_setup": "Setup needed: it cannot work until a one-time setup is done. <docs>Show me how</docs>",
+        "webhook_inbox": "Messages from other programs wait safely for a busy chat",
+        "webhook_inbox_effect": "On, a restart does not lose a message from a build server or another program waiting for a busy chat. The chat then acts on it with no one watching. Off, a restart loses those waiting messages.",
+        "webhook_inbox_hint": "A webhook message is a message another program sends to {{productName}}. One for a busy chat or Bot waits until it can be answered, whether this is on or off.",
+        "failed_to_confirm": "Couldn't confirm that “{{name}}” was saved.",
+        "lts_unavailable": "Not in this edition: this edition does not run it.",
+        "lts_saved_on": "Not in this edition: this edition does not run it. It is still saved on; Turn off clears that saved value.",
+        "lts_turn_off": "Turn off",
+        "lts_turn_off_named": "Turn off “{{name}}”",
+        "failed_to_read_start": "Couldn't check which changes still need a restart.",
+        "failed_to_save_on": "Couldn't save “{{name}}”. It is still on. {{reason}}",
+        "failed_to_save_off": "Couldn't save “{{name}}”. It is still off. {{reason}}",
+        "try_again": "Flip the switch again to retry.",
+        "failed_to_load": "Couldn't load these settings.",
+        "retry": "Retry"
       },
       "sessionControlSection": {
         "title": "Session control",
