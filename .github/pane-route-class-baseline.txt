@@ -317,6 +317,7 @@ PATCH /v1/crew/artifacts/{artifact_id}
 PATCH /v1/crew/chats/{chat_id}
 PATCH /v1/crew/owner/bots/{slug}
 PATCH /v1/crew/owner/grants/{grant_id}
+PATCH /v1/crew/owner/settings
 PATCH /v1/crew/schedules/{schedule_id}
 POST /api/agent-ask/open
 POST /api/agent-ask/{ask_id}/wait

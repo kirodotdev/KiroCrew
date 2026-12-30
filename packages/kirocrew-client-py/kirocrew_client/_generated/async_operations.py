@@ -3197,7 +3197,7 @@ async def get_owner_settings(
 ) -> m.OwnerSettings:
     """Read the gateway-wide settings on a fixed list
 
-    Proposed amendment, 2026-12-23. An owner whose gateway has no dashboard reads these settings and no others: agent.model, agent.fallback_model, agent.acp_backend, agent.max_subagents, cron.max_workers, agent.log_level and timezone. Each has the value the gateway loads (value), what config.json stores (saved), which file sets it (source) and whether a restart is needed before the value is in use (restart_pending). While a save is on its way an answer may show a value that is not saved yet; read again. No other setting is named or returned. An unreadable config.json is 500 config_unreadable. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    Proposed amendment, 2026-12-23. An owner whose gateway has no dashboard reads these settings and no others: agent.model, agent.fallback_model, agent.acp_backend, agent.max_subagents, cron.max_workers, agent.log_level and timezone. Each has the value the gateway loads (value), what config.json stores (saved), which file sets it (source) and whether a restart is needed before the value is in use (restart_pending). While a save is on its way an answer may show a value that is not saved yet; read again. It also says what a change needs (accepted amendment, 2026-12-29): the version to send, whether the setting can be changed (writable), when a change takes effect (takes_effect) and, for the harness, the choices. No other setting is named or returned. An unreadable config.json is 500 config_unreadable. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
     """
     result: m.OwnerSettings = await t.call(
         "GET",
@@ -3210,6 +3210,32 @@ async def get_owner_settings(
         auth=["bearer"],
         ok={200: m.OwnerSettings},
         errors={401: m.Error, 403: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+async def update_owner_settings(
+    t: AsyncTransport,
+    body: m.OwnerSettingsUpdate | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> m.OwnerSettings:
+    """Change one or more of those settings in one write
+
+    Accepted amendment, 2026-12-29. Send the version of the last read and the settings to change. All of them are saved in one write, or none is. A setting that is not on the list is 400 setting_not_available and its value is never returned; param names it. Each value passes the checks the dashboard makes for the same setting, else 400 invalid_request. A harness this machine's policy does not allow, or a setting this build fixes, is 403 locked_by_policy. An empty agent.acp_backend is judged as the harness new sessions would then use. An unreadable file is 500 config_unreadable and a failed save 500 config_write_failed. After any of these, and after a 409, nothing is saved, unless the message says the settings were saved. Three errors can say so: 503 setup_marker_write_failed, when the record that first setup is complete was not written, 500 config_unreadable, when another program broke the file before it was read back, and 500 internal_error, when a step after the save failed. A new chat uses a new harness or model, and so does the next turn of a POST /v1/responses conversation, unless a more specific setting decides it. An open chat that picked its own keeps it. Another open chat can move to the new one, at its next turn or when its engine session next starts. A Bot that cannot use the new harness runs on KAS. A setting that needs a restart is saved and answered with restart_pending true; the gateway does not restart by itself. Each changed setting is recorded in the SEL before the save and again after it, with the caller, the version sent and the value before and after. The settings sent that change nothing are recorded together in one row, and a change that is not made writes one row with the reason and the names of the settings on the list that were sent, with no value; when the log cannot be written, the answer is 503 audit_unavailable and nothing is saved. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before the body is read. From another machine, the owner's dashboard sign-in on the gateway's own port can make this change, and an owner_remote credential cannot: it gets 403 owner_only.
+    """
+    result: m.OwnerSettings = await t.call(
+        "PATCH",
+        "/v1/crew/owner/settings",
+        path_params={},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.OwnerSettings},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 409: m.Error, 500: m.Error, 503: m.Error},
     )
     return result
 

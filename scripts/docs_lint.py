@@ -315,6 +315,8 @@ _INLINE_CODE_RE = re.compile(r"`+[^`\n]*`+")
 _CONFLICT_MARKER_RE = re.compile(r"^(?:[<>|]{7}(?:\s|$)|={7}$)")
 # A documentation path cited from source code, e.g. ``docs/system-specs/x.md``.
 _CODE_DOC_REF_RE = re.compile(r"(?:website/)?docs/[A-Za-z0-9][A-Za-z0-9/_.-]*\.md")
+# What every match of the pattern above contains, so a line without it is not searched.
+_CODE_DOC_REF_MARK = "docs/"
 
 # A SOURCE path cited from documentation -- the opposite direction from
 # ``_CODE_DOC_REF_RE`` -- optionally with a line or line range:
@@ -982,11 +984,15 @@ def check_code_citations(root: Path, findings: Findings) -> None:
                     text = _read(path)
                 except OSError:
                     continue
+                if _CODE_DOC_REF_MARK not in text:
+                    continue
                 if path.suffix == ".md":
                     # In a markdown file a fenced block is sample output, not a
                     # citation (e.g. a doc showing what a source listing looks like).
                     text = _strip_fences(text)
                 for lineno, line in enumerate(text.splitlines(), start=1):
+                    if _CODE_DOC_REF_MARK not in line:
+                        continue
                     # A line naming another repository is citing that repo's layout.
                     if any(m in line for m in _EXTERNAL_REPO_MARKERS):
                         continue

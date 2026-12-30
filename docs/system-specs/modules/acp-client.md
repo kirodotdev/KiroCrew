@@ -2213,6 +2213,8 @@ prefix and carries no id; the classifiers leave it to `skip`.
 
 **KAS code intelligence** is turned on in the handshake unless kiro-cli's `chat.enableCodeIntelligence` is `false`, read from the global `<kiro home>/settings/cli.json` then the workspace's `.kiro/settings/cli.json`, the workspace file winning when it holds the key (`kas_cli_settings.kiro_cli_code_intelligence_enabled`; a value that is not a boolean, or a file that cannot be read, says nothing). `KAS_CLIENT_CAPABILITIES` declares `_meta.kiro.settings.codeIntelligence = {"enabled": true}`, and `runtime_spawn_launch._handshake_client_capabilities` sends the setting's value in its place through `with_client_meta_settings`, beside `toolSearch` and `telemetryEnabled`. It is read when the KAS process starts, so a changed setting applies to the next process. KAS creates a session's `code` tool, and answers `_kiro/codeIntelligence` (`/code status|init`), only when the client enables it; without it a KAS session has no `code` tool and `/code` answers "not enabled". Turning it on starts no process by itself, but no `/code init` is needed for one to start: the first LSP-backed `code` call (`goto_definition`, `hover`, `diagnostics`, ...) starts the language server for the file's language, read from the workspace's `.kiro/settings/lsp.json` (any command it names) or, without that file, from the engine's built-in defaults. Which agent sees `code` is its spec's `tools` list, which the engine applies to the injected agent: it is offered when `tools` names `code`, `*` or `@builtin`, and also when it names kiro-cli's short `read` or `write`, which reach KAS unchanged and which KAS reads as tags its `code` tool carries (`fs_read` alone is not offered it). Crew does not answer a KAS `code` call itself even when the spec grants `code` in `allowedTools` (`kas_permissions.crew_answered_builtins` never returns it): each call reaches the same tiers as on kiro-cli, so a proven tree-sitter lookup can pass and anything that may start a language server or edit a file asks. One residual: KAS asks a `code` call as `fs_read` on the file it names (`fs_write` for an edit), and Crew's projection gives those two capabilities no rule of its own (`kas_permissions.WITHHELD_CAPABILITIES`). So an `allow` in KAS's own permission files (the user scope's `~/.kiro/settings/permissions.yaml` or `.json`, under `KIRO_HOME` when that is set, and the workspace's file under `~/.kiro/workspace-roots/`) decides a matching `code` call with no request, as it does `read_file`, `grep` and `glob`, and an LSP-backed call can then start the language server. Crew's own approvals save no such rule: each picks KAS's once option (`accept`), never "Always allow". A PreToolUse hook that covers reads makes the projection add an explicit `ask` on `fs_read` (`kas_hook_coverage.withhold_hook_gated_auto_approval`), which KAS ranks above an `allow`.
 
+**KAS knowledge** is turned on in the handshake unless kiro-cli's `chat.enableKnowledge` is `false`, read exactly as `chat.enableCodeIntelligence` is above (`kas_cli_settings.kiro_cli_knowledge_enabled`: global then workspace `cli.json`, the workspace file winning when it holds a boolean; a value that is not a boolean, or a file that cannot be read, says nothing, and with no boolean in either file it is on). `KAS_CLIENT_CAPABILITIES` declares `_meta.kiro.settings.knowledge = {"enabled": true}`, and `_handshake_client_capabilities` sends the setting's value in its place. KAS creates a session's `knowledge` tool only when `initialize` carries that setting, and reads it once per process, so a changed `chat.enableKnowledge` applies to the next process. The value is judged on no agent's spec: a sub-agent that lists `knowledge` gets the tool on a process its parent started, and which agent is offered it is still its spec's `tools` list, which the engine applies. This is not `_meta.kiro.knowledge`, which stays undeclared (`test_callback_capabilities_stay_undeclared`).
+
 `acp/elicitation.py` owns the shape on both wires. `parse_elicitation_request`
 reads either into one `ElicitationRequest` **fail-closed**: a shape this client
 cannot render (a non-primitive property, an enum of non-strings, more than
@@ -5177,13 +5179,18 @@ with background jobs on read such a turn. Design record:
   with work that does not need their results; and that each result arrives by itself,
   between two tool calls or as a new turn. A chat also reads that a turn ending with the request still open leaves
   something to wake it with each result it still needs (`sections._CHAT_WAKES`: a job's
-  end, a sub-agent's result, a watch); a run does
-  not, since nothing resumes a sub-agent for its child's result and no run hosts a
-  watch. An outside
+  end, a sub-agent's result, a watch, or its own `schedule` for a check at a time the user
+  set, a longer pause, or what no command can check), and that a pause of up to about five
+  minutes is a job as well. A conductor's rule has neither the pause nor
+  `schedule` (`sections.JOBS_CONDUCTOR_PROCESS_RULE`): its spec approves `wait` and
+  `monitor_start` in advance, and neither that tool nor its shell, so each call would show an
+  approval card. A run reads none of this, since nothing resumes a sub-agent for its child's result and no run hosts a
+  watch or can use `schedule`. An outside
   system a command can check is watched by one such job that
   loops the check, prints a line each round (KAS starts a check-in turn for a job
   silent for minutes) and is bounded; `wait` is kept for a state no command can
-  check. On native Windows the loop is put in words (`sections.windows_cron_section`).
+  check: in a chat only when `schedule` is missing or refuses, in a run always, since the
+  gateway refuses a run's `schedule`. On native Windows the loop is put in words (`sections.windows_cron_section`).
   KAS reports a job's end and no line it prints, so to act on such a line (a server is
   ready, an error) the model starts a second job that searches the first one's log file
   and ends on that line; its end is the wake.
@@ -5514,7 +5521,14 @@ with background jobs on read such a turn. Design record:
   `KasJobsFrameQueue`, `bt.session_jobs_record`), so these moves follow the same switches
   as KAS's own. `steer()` never waits for a move: an outcome other than `moved`, an error
   or no answer is one log line, and the message then waits for the command as it does with
-  no move. While a command is on its way out, or was moved less than a tick ago, the
+  no move. KAS answers `not_movable` for a command whose first word is `sleep`
+  (`Start-Sleep` too on PowerShell) and makes no job of one that asks for it either, so
+  `sections._CHAT_WAKES` has a chat write a short pause as `date; sleep 180; <command>` with
+  the flag. A longer one goes to `schedule`: a job silent for five minutes gets check-in
+  turns. `sleep` is on the read-only list (`security/readonly_bash.py`), so the pause adds no
+  approval card before a read. A run is not told this: no person writes to it, and before a
+  command that a remembered grant covers the joined line can ask for an approval the command
+  alone does not need. While a command is on its way out, or was moved less than a tick ago, the
   client's `steer_moving_command` is true, and a Bot's chat holds its cancel back
   ([session](session.md)); a command whose move failed does not count.
 - **How long a job runs, and how many.** A job runs for at most `MAX_RUN_SECS`, 2 hours

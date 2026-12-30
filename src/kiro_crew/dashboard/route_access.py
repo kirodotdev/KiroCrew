@@ -64,6 +64,9 @@ class RouteAccess:
 #   Shared Crew teammate is refused.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
+    # Owner dashboard only (handlers/mcp_apps.py): the render payload of a tool row
+    # whose MCP App was claimed, after the claim names that row.
+    ("POST", "/api/mcp-apps/rebuild"): RouteAccess("mcp_apps.rebuild", UNSTABLE),
     # A script cron bound to a Bot, checked by the handler itself
     # (handlers/agent_panel_read_door.py): reads that Bot's applied Dashboard page.
     ("GET", "/api/agent-panel/dashboard/read"): RouteAccess("agent_panel.dashboard.read", UNSTABLE),
@@ -508,9 +511,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
         "crew_api.questions.answer", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_settings): a closed list of
-    # gateway-wide settings, read only.
+    # gateway-wide settings, checked and saved as PATCH /api/config/kirocrew does.
     # Contract test: test_crew_api_owner_settings.py.
     ("GET", "/v1/crew/owner/settings"): RouteAccess("crew_api.owner_settings.read", PREVIEW),
+    ("PATCH", "/v1/crew/owner/settings"): RouteAccess("crew_api.owner_settings.update", PREVIEW),
     # Owner gate, then the machine owner alone (crew_api_owner_bot_config): the twins of
     # the Bot profile's /api/members and /api/agents routes, same handlers. The Crew API
     # RFC marks the Owner tier experimental.

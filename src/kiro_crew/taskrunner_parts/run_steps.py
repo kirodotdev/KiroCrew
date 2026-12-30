@@ -543,7 +543,7 @@ async def _try_replan(self: TaskRunner, run: Project, failed_task: Task) -> bool
     await self._workflow_set_plan(run, modified=True)
     task_list = "\n".join(f"  {t.index}. {t.title}" for t in new_tasks)
     await self._notify("Revised plan", f"{len(new_tasks)} new task(s):\n{task_list}", run=run)
-    history_key = await self._bound_history_key(run, f"taskrunner:run:{Path(run.spec_path).stem}")
+    history_key = await self._bound_history_key(run)
     for task in new_tasks:
         if run.status != "running" or self._stopping():
             break

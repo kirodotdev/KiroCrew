@@ -1940,10 +1940,15 @@ started in a new process, runs on whatever account the vault holds then.
   gateway still asks for replaces the app as before (the chat was written on a host
   whose setup never finished, and the gateway has not started again since).
   In every home first run's own chapters wait from the page's first render until the
-  hold has decided, for at most the same 4 s (`SetupUndecidedContext`, read by
-  `shell/boot/firstRun.tsx`). Their flags come with `/api/theme/boot`, which the page
-  asks for before its code loads, so they are there before any of the hold's reads: the
-  settings import opened on them would paint and then vanish under the step.
+  hold has decided, for at most 30 s (`SetupUndecidedContext`, read by
+  `shell/boot/firstRun.tsx`): longer than the app stays hidden, because a slow
+  computer answers only after 5 to 9 s on its first start. Their flags come with
+  `/api/theme/boot`, which the page asks for before its code loads, so they are there
+  before any of the hold's reads: the settings import opened on them would paint and
+  then vanish under the step. In a browser that never finished setup the reads the gate
+  decides on (status, config, harness probe, both engine reads) and the sign-in status
+  its setup screen shows go out with the first screen's reads and ahead of the others
+  (`setupRead` in `api/setupRead.ts`).
   Decisions:
   [2026-11-24](../../decisions/2026-11-24-first-run-asks-for-a-harness-when-the-built-in-engine-is-on.md),
   [2026-11-25](../../decisions/2026-11-25-first-run-offers-the-kiro-sign-in-or-bring-your-harness-when-the-built-in-engine-is-on.md),

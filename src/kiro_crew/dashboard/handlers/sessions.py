@@ -224,6 +224,7 @@ if TYPE_CHECKING:
         _HEARTBEAT_SUBAGENTS_MAX,
         _MODEL_THINK_WINDOW_DEFAULT_SECS,
         _end_on_own_job,
+        _end_reason_fields,
         _keepalive_body,
         _model_think_window,
         _note_tool_heartbeat,
