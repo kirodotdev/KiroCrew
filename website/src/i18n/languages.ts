@@ -67,6 +67,7 @@ export const SUPPORTED_LANGUAGES: readonly LanguageEntry[] = [
   { code: 'tr', label: 'Türkçe' },
   { code: 'ko', label: '한국어' },
   { code: 'it', label: 'Italiano' },
+  { code: 'uk', label: 'Українська' },
   /**
    * Pseudolocale, not a language. Every string is accented, padded to the IBM/W3C
    * expansion budget and bracketed, so in an `en-XA` build any plain-Latin text on

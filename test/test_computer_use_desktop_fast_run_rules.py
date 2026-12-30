@@ -175,6 +175,9 @@ def test_terminals_have_one_list() -> None:
         "Clear History",
         "Approve and Merge",
         "Не сохранять",
+        "Надіслати",
+        "Видалити з’єднувач",
+        "Продовжити",
         "로그인",
         "हटाएँ",
         " Yes. ",
@@ -184,7 +187,9 @@ def test_a_control_with_such_a_name_is_refused(label: str) -> None:
     assert never.control_refused(label) is True
 
 
-@pytest.mark.parametrize("label", ["7", "Add", "Equals", "All Clear", "New Note", "Bold", "Sender"])
+@pytest.mark.parametrize(
+    "label", ["7", "Add", "Equals", "All Clear", "New Note", "Bold", "Sender", "Скасувати"]
+)
 def test_an_ordinary_control_is_not(label: str) -> None:
     assert never.control_refused(label) is False
 

@@ -22,7 +22,7 @@ const SEVERAL = 'components.questionCard.dismiss_hint_short_all'
 /** The agent, as each shipped catalog's `dismiss_hint` names it. */
 const AGENT: Record<string, string> = {
   en: 'agent', de: 'Agent', es: 'agente', fr: 'agent', it: 'agente', pt: 'agente', ru: 'агент', tr: 'ajan',
-  bn: 'এজেন্ট', hi: 'एजेंट', ja: 'エージェント', ko: '에이전트', 'zh-CN': '智能体',
+  bn: 'এজেন্ট', hi: 'एजेंट', ja: 'エージェント', ko: '에이전트', 'zh-CN': '智能体', uk: 'агент',
 }
 
 type Translation = { components: { questionCard: Record<string, string> } }
