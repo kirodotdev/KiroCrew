@@ -994,6 +994,49 @@ describe('WorkspacePicker', () => {
       expect(screen.getByText('alpha')).toBeInTheDocument()
       expect(screen.getByText('beta')).toBeInTheDocument()
     })
+
+    it('matches NFC and NFD names without stripping diacritics or altering the selected path', async () => {
+      const nfdUmlaut = 'U\u0308bersicht'
+      const nfcUmlaut = '\u00dcber'
+      const nfdHangul = '\u1112\u1161\u11ab\u1100\u1173\u11af'
+      const nfdKana = '\u304b\u3099\u3075\u309a'
+      vi.mocked(api.browseDirs).mockResolvedValue(browseResult('/home/u', '/home', [
+        { name: nfdUmlaut, path: `/home/u/${nfdUmlaut}` },
+        { name: nfcUmlaut, path: `/home/u/${nfcUmlaut}` },
+        { name: nfdHangul, path: `/home/u/${nfdHangul}` },
+        { name: nfdKana, path: `/home/u/${nfdKana}` },
+        { name: 'beta', path: '/home/u/beta' },
+      ]))
+      renderPicker()
+      await screen.findByText(nfdUmlaut)
+      const input = screen.getByLabelText('Project directory path')
+
+      // NFC query matches NFD name; NFD query matches NFC name.
+      fireEvent.change(input, { target: { value: '/home/u/\u00fcbersicht' } })
+      expect(screen.getByText(nfdUmlaut)).toBeInTheDocument()
+      expect(screen.queryByText('beta')).not.toBeInTheDocument()
+
+      fireEvent.change(input, { target: { value: '/home/u/u\u0308ber' } })
+      expect(screen.getByText(nfdUmlaut)).toBeInTheDocument()
+      expect(screen.getByText(nfcUmlaut)).toBeInTheDocument()
+
+      // Korean Hangul and Japanese dakuten.
+      fireEvent.change(input, { target: { value: '/home/u/\ud55c\uae00' } })
+      expect(screen.getByText(nfdHangul)).toBeInTheDocument()
+      fireEvent.change(input, { target: { value: '/home/u/\u304c' } })
+      expect(screen.getByText(nfdKana)).toBeInTheDocument()
+
+      // Diacritics and voicing marks are NOT stripped.
+      fireEvent.change(input, { target: { value: '/home/u/ubersicht' } })
+      expect(screen.getByText('No subdirectories')).toBeInTheDocument()
+      fireEvent.change(input, { target: { value: '/home/u/\u304b' } })
+      expect(screen.getByText('No subdirectories')).toBeInTheDocument()
+
+      // Clicking a matched NFD row preserves its exact on-disk path.
+      fireEvent.change(input, { target: { value: '/home/u/\u00fcbersicht' } })
+      fireEvent.click(screen.getByText(nfdUmlaut).closest('button') as HTMLElement)
+      expect(api.browseDirs).toHaveBeenLastCalledWith(`/home/u/${nfdUmlaut}`)
+    })
   })
 
   describe('positioning', () => {

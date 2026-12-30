@@ -42,7 +42,7 @@ import { treeEntryFromComposedPath, writeTreeEntry } from '../lib/treeEntryDrag'
 import { errMessage } from '../utils/thunkError'
 import { PIERRE_TREE_STATE_ROW_CSS } from './config'
 import { recallExpandedPaths, rememberExpandedPaths } from './treeExpansionMemory'
-import { planTreeStateRows, stateRowsMatchingFilter, STATE_ROW_ACTION_DECORATION, STATE_ROW_DECORATION, type TreeStateRowLabels } from './treeStateRows'
+import { filterTreePathsNfc, planTreeStateRows, stateRowsMatchingFilter, STATE_ROW_ACTION_DECORATION, STATE_ROW_DECORATION, type TreeStateRowLabels } from './treeStateRows'
 import { recallDismissedUnreadable, rememberDismissedUnreadable } from './treeUnreadableDismissals'
 import { TreeSkeleton, type TreeReveal } from './tree'
 import { foldersOverRowBudget, mergeFolderListings, treeIsPartial, withFolder, type FolderListing } from './treeFolderListings'
@@ -765,7 +765,7 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
   )
   stateRowsRef.current = fedStateRows?.paths ?? NO_STATE_ROWS
   stateRowFoldersRef.current = fedStateRows?.folders ?? NO_STATE_ROWS
-  const paths = useMemo<string[]>(() => {
+  const listedPaths = useMemo<string[]>(() => {
     if (mode === 'changed') return dedupeTreePaths(statusEntries.map(e => e.path))
     // The full-workspace list can still carry a duplicate — e.g. two
     // genuinely different paths that collapse to the same string once
@@ -778,12 +778,24 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
     // `dedupeTreePaths` for the file-vs-directory collision it also drops. Explicit
     // trailing-slash paths keep directory rows even when every direct
     // file in that directory fell beyond the row budget.
-    const listed = dedupeTreePaths([
+    return dedupeTreePaths([
       ...(tree?.paths ?? []),
       ...(tree?.directories ?? []).map(path => `${path.replace(/\/$/, '')}/`),
     ])
+  }, [mode, statusEntries, tree])
+  // `@pierre/trees`' built-in search compares lower-cased strings without NFC
+  // normalization, so an NFC query misses macOS NFD filenames (and vice versa).
+  // Filter locally only when NFC matching disagrees, keeping exact on-disk paths.
+  const nfcFilter = useMemo(
+    () => (searchQuery ? filterTreePathsNfc(listedPaths, searchQuery) : { active: false, paths: [] }),
+    [listedPaths, searchQuery],
+  )
+  const nfcFilterActive = nfcFilter.active
+  const paths = useMemo<string[]>(() => {
+    if (mode === 'changed') return nfcFilterActive ? nfcFilter.paths : listedPaths
+    const listed = nfcFilterActive ? nfcFilter.paths : listedPaths
     return fedStateRows ? [...listed, ...fedStateRows.paths] : listed
-  }, [mode, statusEntries, tree, fedStateRows])
+  }, [mode, listedPaths, nfcFilter, nfcFilterActive, fedStateRows])
   const ready = mode === 'changed' ? status != null : tree != null
   // Separate notices, because the cases have different remedies: a failed
   // read can answer differently on a retry, a gone (404) or refused (403)
@@ -830,6 +842,25 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
     lastPathsKey.current = pathsKey
     const searchToggled = lastSearching.current !== searching
     lastSearching.current = searching
+    if (nfcFilterActive) {
+      // Bypassing Pierre's search means expanding the matched paths' ancestors
+      // (and any matched childless directory holding a state row) here.
+      const matchedDirs = new Set<string>()
+      for (const p of paths) {
+        if (stateRowsRef.current.has(p)) continue
+        const segments = p.replace(/\/$/, '').split('/')
+        const depth = p.endsWith('/') && stateRowFoldersRef.current.has(p.slice(0, -1))
+          ? segments.length
+          : segments.length - 1
+        for (let i = 1; i <= depth; i++) matchedDirs.add(segments.slice(0, i).join('/'))
+      }
+      if (matchedDirs.size > 0) {
+        model.resetPaths(paths, { initialExpandedPaths: [...matchedDirs] })
+      } else {
+        model.resetPaths(paths)
+      }
+      return
+    }
     if (!remembersExpansion) {
       // The filter toggling on or off re-feeds the model without or with the
       // state rows (see `paths`), and a plain reset would collapse everything
@@ -866,7 +897,7 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
     } else {
       model.resetPaths(paths)
     }
-  }, [ready, paths, pathsKey, model, remembersExpansion, projectDir, searching])
+  }, [ready, paths, pathsKey, model, remembersExpansion, projectDir, searching, nfcFilterActive])
   // A host that keeps the tree mounted while hidden skips the restore above on
   // return, since the payload is unchanged, while another tree of the same
   // project may have opened or closed folders in the shared memory meanwhile.
@@ -970,13 +1001,13 @@ export function PierreWorkspaceTreeImpl({ projectDir, onFileOpen, onAddToContext
   // Hand that focus to the folder the row qualifies. `focusPath` moves the
   // focus without a store event, so Pierre does not re-derive it here.
   useLayoutEffect(() => {
-    model.setSearch(searchQuery || null)
-    if (!searchQuery) return
+    model.setSearch(nfcFilterActive ? null : (searchQuery || null))
+    if (!searchQuery || nfcFilterActive) return
     const focused = model.getFocusedItem()
     if (!focused) return
     const path = focused.getPath()
     if (stateRowsRef.current.has(path)) model.focusPath(`${path.slice(0, path.lastIndexOf('/'))}/`)
-  }, [searchQuery, model])
+  }, [searchQuery, nfcFilterActive, model])
 
   // Echo the host's open file as the tree selection. The ref lets the
   // open-on-selection subscription below tell this programmatic selection

@@ -207,6 +207,96 @@ class TestListCompletions:
             entries, _ = terminal._list_completions(str(tmp_path), "", False, 100)
         assert [e["name"] for e in entries] == ["safe.txt"]
 
+    def test_matches_nfc_and_nfd_names_preserving_spelling_and_offset(self, tmp_path):
+        # Synthetic directory read so both NFD and NFC spellings are exercised
+        # identically on macOS (APFS normalizes) and Linux (ext4 preserves bytes).
+        nfd_umlaut = "U\u0308bersicht.md"
+        nfd_prefixed = "notes_U\u0308bersicht.md"
+        nfc_umlaut = "\u00dcber.md"
+        nfd_hangul = "a_\u1112\u1161\u11ab\u1100\u1173\u11af.txt"
+        nfc_hangul = "\ud55c\uae00.txt"
+        nfd_kana = "x_\u304b\u3099\u3075\u309a.md"
+        nfc_kana = "\u304c.txt"
+        nfd_hidden = ".U\u0308bersicht"
+        turkish = "\u0130_foo.txt"
+        names = [
+            nfd_umlaut,
+            nfd_prefixed,
+            nfc_umlaut,
+            nfd_hangul,
+            nfc_hangul,
+            nfd_kana,
+            nfc_kana,
+            nfd_hidden,
+            turkish,
+        ]
+
+        class _Entry:
+            def __init__(self, name):
+                self.name = name
+
+            def is_dir(self):
+                return False
+
+        class _Scandir:
+            def __enter__(self):
+                return iter([_Entry(n) for n in names])
+
+            def __exit__(self, *exc):
+                return False
+
+        real_scandir = os.scandir
+
+        def _scandir(target=".", *args, **kwargs):
+            if isinstance(target, int):
+                return _Scandir()
+            return real_scandir(target, *args, **kwargs)
+
+        with patch.object(terminal.os, "scandir", _scandir):
+            # NFD on disk matched by NFC query; exact NFD name preserved.
+            entries, _ = terminal._list_completions(str(tmp_path), "\u00fcbersicht", False, 100)
+            assert [(e["name"], e["at"]) for e in entries] == [(nfd_umlaut, 0), (nfd_prefixed, 6)]
+
+            # Offset indexes into the ORIGINAL NFD string (not the shorter NFC copy).
+            entries, _ = terminal._list_completions(str(tmp_path), "sicht", False, 100)
+            assert [(e["name"], e["at"]) for e in entries] == [(nfd_umlaut, 5), (nfd_prefixed, 11)]
+
+            # NFC on disk matched by NFD query; exact NFC name preserved.
+            entries, _ = terminal._list_completions(str(tmp_path), "u\u0308ber", False, 100)
+            assert {e["name"] for e in entries} == {nfd_umlaut, nfd_prefixed, nfc_umlaut}
+
+            # Korean Hangul (both directions + original offsets past NFD jamo).
+            entries, _ = terminal._list_completions(str(tmp_path), "\ud55c\uae00", False, 100)
+            assert [(e["name"], e["at"]) for e in entries] == [(nfc_hangul, 0), (nfd_hangul, 2)]
+            entries, _ = terminal._list_completions(str(tmp_path), "\uae00", False, 100)
+            assert [(e["name"], e["at"]) for e in entries] == [(nfc_hangul, 1), (nfd_hangul, 5)]
+            entries, _ = terminal._list_completions(str(tmp_path), "\u1112\u1161\u11ab", False, 100)
+            assert [(e["name"], e["at"]) for e in entries] == [(nfc_hangul, 0), (nfd_hangul, 2)]
+            entries, _ = terminal._list_completions(str(tmp_path), "txt", False, 100)
+            by_name = {e["name"]: e["at"] for e in entries}
+            assert by_name[nfd_hangul] == 9
+            assert by_name[nfc_hangul] == 3
+
+            # Japanese dakuten / handakuten (both directions + exact offsets).
+            entries, _ = terminal._list_completions(str(tmp_path), "\u304c", False, 100)
+            assert [(e["name"], e["at"]) for e in entries] == [(nfc_kana, 0), (nfd_kana, 2)]
+            entries, _ = terminal._list_completions(str(tmp_path), "\u3077", False, 100)
+            assert [(e["name"], e["at"]) for e in entries] == [(nfd_kana, 4)]
+            entries, _ = terminal._list_completions(str(tmp_path), "\u304b\u3099", False, 100)
+            assert [(e["name"], e["at"]) for e in entries] == [(nfc_kana, 0), (nfd_kana, 2)]
+
+            # Leading dot prefix mode also compares in NFC.
+            entries, _ = terminal._list_completions(str(tmp_path), ".\u00fcbersicht", False, 100)
+            assert [(e["name"], e["at"]) for e in entries] == [(nfd_hidden, 0)]
+
+            # Length-changing lowercase (İ -> i + U+0307) still maps offset cleanly.
+            entries, _ = terminal._list_completions(str(tmp_path), "foo", False, 100)
+            assert [(e["name"], e["at"]) for e in entries] == [(turkish, 2)]
+
+            # Diacritics and voicing marks are NOT stripped.
+            assert terminal._list_completions(str(tmp_path), "ubersicht", False, 100) == ([], False)
+            assert terminal._list_completions(str(tmp_path), "\u304b", False, 100) == ([], False)
+
     def test_missing_directory_yields_nothing(self, tmp_path):
         assert terminal._list_completions(str(tmp_path / "nope"), "", False, 100) == ([], False)
 

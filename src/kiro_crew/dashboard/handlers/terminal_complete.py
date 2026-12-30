@@ -12,6 +12,7 @@ from __future__ import annotations
 import heapq
 import os
 import re
+import unicodedata
 
 from kiro_crew.dashboard.handlers.terminal_session import _sel
 from kiro_crew.hooks import validate_file_path
@@ -204,6 +205,39 @@ def _list_completions(
     return _list_vetted_completions(vetted, prefix, folders_only, limit)
 
 
+def _match_offset(name: str, lowered_needle: str, *, prefix_only: bool) -> int:
+    """Return the offset in *name* where *lowered_needle* matches under NFC
+    case-insensitive comparison, or ``-1`` when it does not match.
+
+    *lowered_needle* must already be NFC-normalized and lowercased. *name* itself
+    is never modified so callers return the exact on-disk spelling and ``at``
+    indexes into *name* directly even when earlier characters differ in length
+    between NFC and NFD.
+    """
+    if not lowered_needle:
+        return 0
+    folded = unicodedata.normalize("NFC", name).lower()
+    if prefix_only:
+        return 0 if folded.startswith(lowered_needle) else -1
+    idx = folded.find(lowered_needle)
+    if idx < 0:
+        return -1
+    if (
+        idx < len(name)
+        and unicodedata.normalize("NFC", name[:idx]).lower() == folded[:idx]
+        and unicodedata.normalize("NFC", name[idx:]).lower().startswith(lowered_needle)
+    ):
+        return idx
+    pos = 0
+    for i in range(1, len(name) + 1):
+        if i < len(name) and unicodedata.combining(name[i]):
+            continue
+        if len(unicodedata.normalize("NFC", name[:i]).lower()) > idx:
+            return pos
+        pos = i
+    return pos
+
+
 def _list_vetted_completions(
     vetted: str, prefix: str, folders_only: bool, limit: int
 ) -> tuple[list[dict], bool]:
@@ -229,7 +263,7 @@ def _list_vetted_completions(
     neither a huge directory nor a hostile one can grow the response or hold the
     worker thread. ``truncated`` reports either cap being hit."""
     want_hidden = prefix.startswith(".")
-    lowered = prefix.lower()
+    lowered = unicodedata.normalize("NFC", prefix).lower()
     matched = 0
     scan_capped = False
 
@@ -258,9 +292,9 @@ def _list_vetted_completions(
                 if not lowered:
                     at = 0
                 elif want_hidden:
-                    at = 0 if name.lower().startswith(lowered) else -1
+                    at = _match_offset(name, lowered, prefix_only=True)
                 else:
-                    at = name.lower().find(lowered)
+                    at = _match_offset(name, lowered, prefix_only=False)
                 if at < 0:
                     continue
                 # Ordered AFTER the cheap name filters and BEFORE the stat

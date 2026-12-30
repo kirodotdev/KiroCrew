@@ -283,4 +283,36 @@ describe('PierreWorkspaceTreeImpl — search forwarding', () => {
     await waitFor(() => expect(model.calls.resetPaths.length).toBe(before + 1))
     expect(model.calls.resetPathsOptions.at(-1)).toBeUndefined()
   })
+
+  it('filters NFC queries against NFD paths locally while preserving exact on-disk paths', async () => {
+    const nfdFile = 'notes/U\u0308bersicht.md'
+    const nfdHangul = 'ko/\u1112\u1161\u11ab\u1100\u1173\u11af.md'
+    const onFileOpen = vi.fn()
+    vi.mocked(api.projectTree).mockResolvedValue(mkTree({
+      paths: ['README.md', nfdFile, nfdHangul],
+      directories: ['notes', 'ko'],
+    }))
+    const { update } = renderTree({ onFileOpen })
+    await waitForTree()
+    const model = treeMock.last()
+
+    update({ searchQuery: '\u00fcbersicht' })
+    expect(model.calls.resetPaths.at(-1)).toEqual([nfdFile])
+    expect(model.calls.resetPathsOptions.at(-1)).toEqual({ initialExpandedPaths: ['notes'] })
+    expect(model.calls.search.at(-1)).toBeNull()
+
+    // Selecting the matched row reports the exact NFD on-disk path.
+    act(() => { model.simulateSelection(nfdFile) })
+    expect(onFileOpen).toHaveBeenCalledWith(`${ROOT}/${nfdFile}`)
+
+    update({ searchQuery: '\ud55c\uae00' })
+    expect(model.calls.resetPaths.at(-1)).toEqual([nfdHangul])
+    expect(model.calls.resetPathsOptions.at(-1)).toEqual({ initialExpandedPaths: ['ko'] })
+    expect(model.calls.search.at(-1)).toBeNull()
+
+    // Without diacritics, nothing matches.
+    update({ searchQuery: 'ubersicht' })
+    expect(model.calls.resetPaths.at(-1)).toEqual(['README.md', nfdFile, nfdHangul, 'notes/', 'ko/'])
+    expect(model.calls.search.at(-1)).toBe('ubersicht')
+  })
 })
