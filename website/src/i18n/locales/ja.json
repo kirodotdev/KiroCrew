@@ -1197,6 +1197,44 @@
         "cancel_run": "{{name}} をキャンセル",
         "cancelling_run": "{{name}} をキャンセル中"
       }
+    },
+    "autoImprovement": {
+      "findingDetail": {},
+      "manifest": {},
+      "setupPanel": {}
+    },
+    "crewCompanion": {
+      "accessory": {},
+      "break": {
+        "breathe": {},
+        "distance": {},
+        "stretch": {},
+        "water": {}
+      },
+      "breathe": {},
+      "color": {},
+      "editor": {},
+      "gallery": {},
+      "menu": {},
+      "notif": {},
+      "panel": {
+        "add": {},
+        "ask": {},
+        "breathe": {},
+        "confirm": {},
+        "empty": {}
+      },
+      "sprite": {},
+      "state": {},
+      "time": {},
+      "view": {}
+    },
+    "awsControl": {
+      "manifest": {},
+      "console": {},
+      "page": {},
+      "rail": {},
+      "overview": {}
     }
   },
   "components": {
@@ -8090,7 +8128,10 @@
     },
     "frontmatterCard": {
       "heading_other": "Frontmatter · {{count}} 個のフィールド"
-    }
+    },
+    "mcpBrowserModal": {},
+    "mcpCustomServerModal": {},
+    "featurePreviewIntro": {}
   },
   "hooks": {
     "mic": {
@@ -10383,10 +10424,10 @@
         "mcp_client_secret_needed_single": "{{names}}は接続されていません。認可サーバーがこの OAuth クライアントを拒否しました。機密クライアントの場合は、MCP サーバーページのこのサーバーの行でクライアントシークレットを追加してから、新しいチャットを開始してください。そうでない場合は、このクライアントがこのサインインフローを許可されているか確認してください。",
         "mcp_client_credentials_secret_needed_several": "追加した次の MCP サーバーは接続されていません: {{names}}。これらの OAuth クライアントにはクライアントシークレットが必要ですが、{{productName}} には送信できるシークレットがありません。MCP サーバーページの各サーバーの行でそれぞれ追加してから、新しいチャットを開始してください。",
         "mcp_client_secret_needed_several": "追加した次の MCP サーバーは接続されていません: {{names}}。認可サーバーがこれらの OAuth クライアントを拒否しました。機密クライアントの場合は、MCP サーバーページの各サーバーの行でクライアントシークレットを追加してから、新しいチャットを開始してください。そうでない場合は、クライアントがこのサインインフローを許可されているか確認してください。",
-        "mcp_organization_sign_in_needed_single": "{{names}}（追加した MCP サーバー）は接続されていません。このサーバーは組織のサインインを使いますが、{{productName}} のチャットからはそのサインインを開始できません。ここで使うには、MCP 設定のこのサーバーのエントリーから oauth.mode を削除し、代わりにサーバーへ直接サインインしてください。",
-        "mcp_organization_sign_in_needed_single_idp": "{{names}}（追加した MCP サーバー）は接続されていません。このサーバーは組織のサインイン（{{idp}}）を使いますが、{{productName}} のチャットからはそのサインインを開始できません。ここで使うには、MCP 設定のこのサーバーのエントリーから oauth.mode を削除し、代わりにサーバーへ直接サインインしてください。",
-        "mcp_organization_sign_in_needed_several": "追加した次の MCP サーバーは接続されていません: {{names}}。これらは組織のサインインを使いますが、{{productName}} のチャットからはそのサインインを開始できません。ここで使うには、MCP 設定の各サーバーのエントリーから oauth.mode を削除し、代わりに各サーバーへ直接サインインしてください。",
-        "mcp_organization_sign_in_needed_several_idp": "追加した次の MCP サーバーは接続されていません: {{names}}。これらは組織のサインイン（{{idp}}）を使いますが、{{productName}} のチャットからはそのサインインを開始できません。ここで使うには、MCP 設定の各サーバーのエントリーから oauth.mode を削除し、代わりに各サーバーへ直接サインインしてください。",
+        "mcp_organization_sign_in_needed_single": "{{names}}（追加した MCP サーバー）は接続されていません。このサーバーは組織のサインインを使いますが、サインインしていません。サインインしてから、新しいチャットを始めてください。",
+        "mcp_organization_sign_in_needed_single_idp": "{{names}}（追加した MCP サーバー）は接続されていません。このサーバーは組織のサインイン（{{idp}}）を使いますが、サインインしていません。サインインしてから、新しいチャットを始めてください。",
+        "mcp_organization_sign_in_needed_several": "追加した次の MCP サーバーは接続されていません: {{names}}。これらは組織のサインインを使いますが、サインインしていません。サインインしてから、新しいチャットを始めてください。",
+        "mcp_organization_sign_in_needed_several_idp": "追加した次の MCP サーバーは接続されていません: {{names}}。これらは組織のサインイン（{{idp}}）を使いますが、サインインしていません。サインインしてから、新しいチャットを始めてください。",
         "mcp_client_secret_open": "クライアントシークレットを追加",
         "harness_mode_changed": "このセッションは {{mode}} モードに切り替わりました。",
         "harness_task_completed": "バックグラウンドタスクが完了しました：{{task}}{{detail}}",
@@ -10438,7 +10479,8 @@
         "background_job_memory_stopped": "メモリが極端に不足しているため、{{productName}} はこのチャットのバックグラウンドタスク「{{description}}」を停止しています。このタスクは、メモリ使用量が最も多いバックグラウンドタスクの1つでした（{{mb}} MB）。",
         "worker_stop_unsaved": "メンバーを停止しましたが、この停止はまだ保存されていません。再起動後に作業が再び始まった場合は、停止してください。",
         "queue_removal_unsaved": "キュー内のメッセージを削除しましたが、この削除はまだ保存されていません。再起動後に実行された場合は、停止してください。",
-        "webhook_message_waiting": "Webhook の設定を読み取れないため、Webhook メッセージが待機しています。再び読み取れるようになると実行されます。"
+        "webhook_message_waiting": "Webhook の設定を読み取れないため、Webhook メッセージが待機しています。再び読み取れるようになると実行されます。",
+        "mcp_organization_sign_in_open": "組織にサインイン"
       },
       "turnBlock": {
         "earlier_step_other": "以前の {{count}} ステップ",
@@ -11287,7 +11329,8 @@
       "cronForkHint": {
         "fork": "新しいチャットで続ける",
         "hint": "このスケジュール済みジョブのチャットは権限が制限されています。新しいチャットでは通常の権限を使います。"
-      }
+      },
+      "toolRiskBadge": {}
     },
     "chatPage": {
       "turn_minimap": "会話のターンを移動",
@@ -12970,7 +13013,8 @@
         "ask_kiro_crew_mac_app_on": "Mac デスクトップアプリでオン",
         "ask_kiro_crew_setup": "コンピューター使用を開く",
         "wecom_v2": "各 Bot に専用の WeCom Bot ID とすべての WeCom ツールを与える",
-        "wecom_v2_desc": "メッセージングチャネルの WeCom はすべての Bot が共有する 1 つの接続です。ここでは各 Bot に専用の Bot ID を与えます。"
+        "wecom_v2_desc": "メッセージングチャネルの WeCom はすべての Bot が共有する 1 つの接続です。ここでは各 Bot に専用の Bot ID を与えます。",
+        "intro": {}
       },
       "kasBundleCard": {
         "installed": "内蔵エンジン {{version}}",
@@ -14460,7 +14504,35 @@
         "temp_refusal_sealed": "宣言された {{key}}={{path}} は無視されました。理由: 読み取り専用のランタイムフォルダー内にあります。プローブは代わりに管理された一時フォルダーを使用しました。",
         "temp_refusal_unclassifiable": "宣言された {{key}}={{path}} は無視されました。理由: 実際の場所を確認できませんでした。プローブは代わりに管理された一時フォルダーを使用しました。",
         "temp_refusal_check_failed": "宣言された {{key}}={{path}} は無視されました。理由: 場所の確認に失敗しました。プローブは代わりに管理された一時フォルダーを使用しました。",
-        "mcp_deny_spared": "これは {{productName}} 独自のサーバーの 1 つです。{{name}} では、ここで 1 つのツールをオフにしてもそのツールだけが停止します。"
+        "mcp_deny_spared": "これは {{productName}} 独自のサーバーの 1 つです。{{name}} では、ここで 1 つのツールをオフにしてもそのツールだけが停止します。",
+        "org_title": "組織のサインイン",
+        "org_set_up": "設定",
+        "org_edit": "編集",
+        "org_issuer": "発行者 URL",
+        "org_client_id": "クライアント ID",
+        "org_name": "名前 (任意)",
+        "org_save": "保存",
+        "org_cancel": "キャンセル",
+        "org_signed_out": "サインアウト済み",
+        "org_signing_in": "サインインを待っています",
+        "org_signed_in": "サインイン済み",
+        "org_sign_in": "{{host}} にサインイン",
+        "org_open_sign_in": "{{host}} のサインインを開く",
+        "org_sign_out": "サインアウト",
+        "org_sign_out_confirm": "「{{host}}」 からサインアウトしますか？",
+        "org_sign_out_body": "このサインインを使うサーバーには、もう一度サインインが必要になります。実行中のチャットは再起動するまでそれを使い続けます。",
+        "org_browser_hint": "{{productName}} を実行しているコンピューターのブラウザーでサインインを完了してください。",
+        "org_invalid": "発行者 URL とクライアント ID を追加してください。",
+        "org_unavailable": "MCP サインインの保存がオフの間は使用されません",
+        "sign_in_saving_turn_on": "保存をオンにする",
+        "org_needs_kas": "チャットが Kiro Agent で動作している間のみ使用されます",
+        "org_needs_kas_open": "チャット設定を開く",
+        "org_ended": "前回のサインインは完了しませんでした。もう一度サインインしてください。",
+        "org_setup_invalid": "https の発行者 URL とクライアント ID を入力してください。",
+        "org_error": "うまくいきませんでした。もう一度お試しください。",
+        "org_load_failed": "組織のサインインを読み取れませんでした。",
+        "org_retry": "再試行",
+        "org_previous_sign_in_kept": "以前の組織のサインインを削除できませんでした。何も変更されていません。"
       },
       "memoryGraphTab": {
         "updated_ago": "{{ago}}に更新",
@@ -23471,5 +23543,6 @@
       "turn_on_or_drag_screen_recording": "上のスイッチをオン。一覧にない場合はこれをドラッグ。",
       "tile_failed": "ドラッグするアイコンを読み込めませんでした"
     }
-  }
+  },
+  "autoImprovement": {}
 }

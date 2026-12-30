@@ -1263,6 +1263,44 @@
       "mate_also_called": "chiamato anche {{identity}}",
       "no_mates_yet_open": "Ancora nessun Bot — apri la pagina dei Bot",
       "action_open_crewmates": "Apri Bot"
+    },
+    "autoImprovement": {
+      "findingDetail": {},
+      "manifest": {},
+      "setupPanel": {}
+    },
+    "crewCompanion": {
+      "accessory": {},
+      "break": {
+        "breathe": {},
+        "distance": {},
+        "stretch": {},
+        "water": {}
+      },
+      "breathe": {},
+      "color": {},
+      "editor": {},
+      "gallery": {},
+      "menu": {},
+      "notif": {},
+      "panel": {
+        "add": {},
+        "ask": {},
+        "breathe": {},
+        "confirm": {},
+        "empty": {}
+      },
+      "sprite": {},
+      "state": {},
+      "time": {},
+      "view": {}
+    },
+    "awsControl": {
+      "manifest": {},
+      "console": {},
+      "page": {},
+      "rail": {},
+      "overview": {}
     }
   },
   "components": {
@@ -8402,7 +8440,10 @@
       "heading_one": "Frontmatter · {{count}} campo",
       "heading_many": "Frontmatter · {{count}} campi",
       "heading_other": "Frontmatter · {{count}} campi"
-    }
+    },
+    "mcpBrowserModal": {},
+    "mcpCustomServerModal": {},
+    "featurePreviewIntro": {}
   },
   "hooks": {
     "mic": {
@@ -10867,10 +10908,10 @@
         "mcp_client_secret_needed_single": "{{names}} non è connesso: il server di autorizzazione ha rifiutato il suo client OAuth. Se è un client confidenziale, aggiungi il suo client secret nella riga del server in Server MCP, poi avvia una nuova chat. Altrimenti, verifica che il client sia autorizzato a usare questo flusso di accesso.",
         "mcp_client_credentials_secret_needed_several": "Questi server MCP che hai aggiunto non sono connessi: {{names}}. I loro client OAuth richiedono client secret e {{productName}} non ne ha nessuno da inviare. Aggiungi ognuno nella riga del suo server in Server MCP, poi avvia una nuova chat.",
         "mcp_client_secret_needed_several": "Questi server MCP che hai aggiunto non sono connessi: {{names}}. I loro server di autorizzazione hanno rifiutato i loro client OAuth. Per un client confidenziale, aggiungi il suo client secret nella riga del suo server in Server MCP, poi avvia una nuova chat. Altrimenti, verifica che il client sia autorizzato a usare questo flusso di accesso.",
-        "mcp_organization_sign_in_needed_single": "{{names}} (un server MCP che hai aggiunto) non è connesso. Usa l'accesso della tua organizzazione, che una chat di {{productName}} non può avviare. Per usarlo qui, rimuovi oauth.mode dalla voce del server nella tua configurazione MCP e accedi invece direttamente al server.",
-        "mcp_organization_sign_in_needed_single_idp": "{{names}} (un server MCP che hai aggiunto) non è connesso. Usa l'accesso della tua organizzazione ({{idp}}), che una chat di {{productName}} non può avviare. Per usarlo qui, rimuovi oauth.mode dalla voce del server nella tua configurazione MCP e accedi invece direttamente al server.",
-        "mcp_organization_sign_in_needed_several": "Questi server MCP che hai aggiunto non sono connessi: {{names}}. Usano l'accesso della tua organizzazione, che una chat di {{productName}} non può avviare. Per usarli qui, rimuovi oauth.mode dalla voce di ogni server nella tua configurazione MCP e accedi invece direttamente a ogni server.",
-        "mcp_organization_sign_in_needed_several_idp": "Questi server MCP che hai aggiunto non sono connessi: {{names}}. Usano l'accesso della tua organizzazione ({{idp}}), che una chat di {{productName}} non può avviare. Per usarli qui, rimuovi oauth.mode dalla voce di ogni server nella tua configurazione MCP e accedi invece direttamente a ogni server.",
+        "mcp_organization_sign_in_needed_single": "{{names}} (un server MCP che hai aggiunto) non è connesso. Usa l'accesso della tua organizzazione e non hai effettuato l'accesso. Accedi, poi avvia una nuova chat.",
+        "mcp_organization_sign_in_needed_single_idp": "{{names}} (un server MCP che hai aggiunto) non è connesso. Usa l'accesso della tua organizzazione ({{idp}}) e non hai effettuato l'accesso. Accedi, poi avvia una nuova chat.",
+        "mcp_organization_sign_in_needed_several": "Questi server MCP che hai aggiunto non sono connessi: {{names}}. Usano l'accesso della tua organizzazione e non hai effettuato l'accesso. Accedi, poi avvia una nuova chat.",
+        "mcp_organization_sign_in_needed_several_idp": "Questi server MCP che hai aggiunto non sono connessi: {{names}}. Usano l'accesso della tua organizzazione ({{idp}}) e non hai effettuato l'accesso. Accedi, poi avvia una nuova chat.",
         "mcp_client_secret_open": "Aggiungi il client secret",
         "harness_mode_changed": "Questa sessione è passata alla modalità {{mode}}.",
         "harness_task_completed": "Attività in background completata: {{task}}{{detail}}",
@@ -10922,7 +10963,8 @@
         "background_job_memory_stopped": "La memoria è quasi esaurita, quindi {{productName}} sta interrompendo l'attività in background \"{{description}}\" in questa chat. Era una delle attività in background che usavano più memoria ({{mb}} MB).",
         "worker_stop_unsaved": "Un worker è stato fermato, ma questo non è ancora salvato. Se il suo lavoro riparte dopo un riavvio, fermalo.",
         "queue_removal_unsaved": "Un messaggio in coda è stato rimosso, ma la rimozione non è ancora salvata. Se viene eseguito dopo un riavvio, fermalo.",
-        "webhook_message_waiting": "Un messaggio webhook è in attesa perché non è possibile leggere le impostazioni dei webhook. Verrà eseguito quando saranno di nuovo leggibili."
+        "webhook_message_waiting": "Un messaggio webhook è in attesa perché non è possibile leggere le impostazioni dei webhook. Verrà eseguito quando saranno di nuovo leggibili.",
+        "mcp_organization_sign_in_open": "Accedi alla tua organizzazione"
       },
       "turnBlock": {
         "earlier_step_many": "{{count}} passaggi precedenti",
@@ -11807,7 +11849,8 @@
       "cronForkHint": {
         "fork": "Continua in una nuova chat",
         "hint": "La chat di questo job pianificato ha permessi limitati. Una nuova chat usa i tuoi permessi abituali."
-      }
+      },
+      "toolRiskBadge": {}
     },
     "chatPage": {
       "turn_minimap": "Naviga tra i turni della conversazione",
@@ -13644,7 +13687,8 @@
         "ask_kiro_crew_mac_app_on": "Attivo nell’app desktop per Mac",
         "ask_kiro_crew_setup": "Apri Computer Use",
         "wecom_v2": "Dai a ogni Bot il proprio Bot ID WeCom e tutti gli strumenti WeCom",
-        "wecom_v2_desc": "WeCom in Canali di messaggistica è una sola connessione che tutti i Bot condividono; questo dà a ogni Bot il proprio Bot ID."
+        "wecom_v2_desc": "WeCom in Canali di messaggistica è una sola connessione che tutti i Bot condividono; questo dà a ogni Bot il proprio Bot ID.",
+        "intro": {}
       },
       "kasBundleCard": {
         "installed": "Motore integrato {{version}}",
@@ -15200,7 +15244,35 @@
         "temp_refusal_sealed": "Il {{key}}={{path}} dichiarato è stato ignorato perché si trova nella cartella di runtime di sola lettura. La verifica ha usato invece la cartella temporanea gestita.",
         "temp_refusal_unclassifiable": "Il {{key}}={{path}} dichiarato è stato ignorato perché non è stato possibile confermarne la posizione reale. La verifica ha usato invece la cartella temporanea gestita.",
         "temp_refusal_check_failed": "Il {{key}}={{path}} dichiarato è stato ignorato perché il controllo della posizione non è riuscito. La verifica ha usato invece la cartella temporanea gestita.",
-        "mcp_deny_spared": "Questo è uno dei server di {{productName}}. Su {{name}}, disattivare qui uno strumento ferma solo quello strumento."
+        "mcp_deny_spared": "Questo è uno dei server di {{productName}}. Su {{name}}, disattivare qui uno strumento ferma solo quello strumento.",
+        "org_title": "Accesso dell'organizzazione",
+        "org_set_up": "Configura",
+        "org_edit": "Modifica",
+        "org_issuer": "URL dell'emittente",
+        "org_client_id": "ID client",
+        "org_name": "Nome (facoltativo)",
+        "org_save": "Salva",
+        "org_cancel": "Annulla",
+        "org_signed_out": "disconnesso",
+        "org_signing_in": "in attesa del tuo accesso",
+        "org_signed_in": "connesso",
+        "org_sign_in": "Accedi a {{host}}",
+        "org_open_sign_in": "Apri l'accesso a {{host}}",
+        "org_sign_out": "Esci",
+        "org_sign_out_confirm": "Uscire da «{{host}}»?",
+        "org_sign_out_body": "I server che usano questo accesso richiederanno un nuovo accesso. Le chat già in esecuzione continuano a usarlo finché non si riavviano.",
+        "org_browser_hint": "Completa l'accesso in un browser sul computer su cui è in esecuzione {{productName}}.",
+        "org_invalid": "Aggiungi un URL dell'emittente e un ID client.",
+        "org_unavailable": "non usato finché il salvataggio degli accessi MCP è disattivato",
+        "sign_in_saving_turn_on": "Attiva il salvataggio",
+        "org_needs_kas": "usato solo mentre le chat girano su Kiro Agent",
+        "org_needs_kas_open": "Apri le impostazioni della chat",
+        "org_ended": "L'ultimo accesso non è stato completato. Accedi di nuovo.",
+        "org_setup_invalid": "Inserisci un URL emittente https e un ID client.",
+        "org_error": "Non ha funzionato. Riprova.",
+        "org_load_failed": "Impossibile leggere l'accesso dell'organizzazione.",
+        "org_retry": "Riprova",
+        "org_previous_sign_in_kept": "Non è stato possibile rimuovere l'accesso dell'organizzazione precedente. Non è stato modificato nulla."
       },
       "memoryGraphTab": {
         "updated_ago": "Aggiornato {{ago}}",
@@ -24543,5 +24615,6 @@
       "turn_on_or_drag_screen_recording": "Attiva il suo interruttore qui sopra. Non c’è? Trascinalo.",
       "tile_failed": "Impossibile caricare l’icona da trascinare"
     }
-  }
+  },
+  "autoImprovement": {}
 }

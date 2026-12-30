@@ -1197,6 +1197,44 @@
       "mate_also_called": "也叫 {{identity}}",
       "no_mates_yet_open": "还没有 Bot——打开 Bot 页面",
       "action_open_crewmates": "打开 Bot"
+    },
+    "autoImprovement": {
+      "findingDetail": {},
+      "manifest": {},
+      "setupPanel": {}
+    },
+    "crewCompanion": {
+      "accessory": {},
+      "break": {
+        "breathe": {},
+        "distance": {},
+        "stretch": {},
+        "water": {}
+      },
+      "breathe": {},
+      "color": {},
+      "editor": {},
+      "gallery": {},
+      "menu": {},
+      "notif": {},
+      "panel": {
+        "add": {},
+        "ask": {},
+        "breathe": {},
+        "confirm": {},
+        "empty": {}
+      },
+      "sprite": {},
+      "state": {},
+      "time": {},
+      "view": {}
+    },
+    "awsControl": {
+      "manifest": {},
+      "console": {},
+      "page": {},
+      "rail": {},
+      "overview": {}
     }
   },
   "components": {
@@ -8090,7 +8128,10 @@
     },
     "frontmatterCard": {
       "heading_other": "Frontmatter · {{count}} 个字段"
-    }
+    },
+    "mcpBrowserModal": {},
+    "mcpCustomServerModal": {},
+    "featurePreviewIntro": {}
   },
   "hooks": {
     "mic": {
@@ -10383,10 +10424,10 @@
         "mcp_client_secret_needed_single": "{{names}}未连接：授权服务器拒绝了它的 OAuth 客户端。如果它是机密客户端，请在 MCP 服务器页面该服务器的行中添加它的客户端密钥，然后开始一个新聊天。否则，请检查该客户端是否被允许使用此登录流程。",
         "mcp_client_credentials_secret_needed_several": "你添加的这些 MCP 服务器未连接：{{names}}。它们的 OAuth 客户端需要客户端密钥，而 {{productName}} 没有可发送的密钥。请在 MCP 服务器页面各服务器的行中分别添加，然后开始一个新聊天。",
         "mcp_client_secret_needed_several": "你添加的这些 MCP 服务器未连接：{{names}}。它们的授权服务器拒绝了它们的 OAuth 客户端。对于机密客户端，请在 MCP 服务器页面各服务器的行中添加它的客户端密钥，然后开始一个新聊天。否则，请检查该客户端是否被允许使用此登录流程。",
-        "mcp_organization_sign_in_needed_single": "{{names}}（你添加的 MCP 服务器）未连接。它使用你所在组织的登录，而 {{productName}} 聊天无法发起这种登录。要在这里使用它，请从 MCP 配置中该服务器的条目里删除 oauth.mode，改为直接登录该服务器。",
-        "mcp_organization_sign_in_needed_single_idp": "{{names}}（你添加的 MCP 服务器）未连接。它使用你所在组织的登录（{{idp}}），而 {{productName}} 聊天无法发起这种登录。要在这里使用它，请从 MCP 配置中该服务器的条目里删除 oauth.mode，改为直接登录该服务器。",
-        "mcp_organization_sign_in_needed_several": "你添加的这些 MCP 服务器未连接：{{names}}。它们使用你所在组织的登录，而 {{productName}} 聊天无法发起这种登录。要在这里使用它们，请从 MCP 配置中各服务器的条目里删除 oauth.mode，改为直接登录各服务器。",
-        "mcp_organization_sign_in_needed_several_idp": "你添加的这些 MCP 服务器未连接：{{names}}。它们使用你所在组织的登录（{{idp}}），而 {{productName}} 聊天无法发起这种登录。要在这里使用它们，请从 MCP 配置中各服务器的条目里删除 oauth.mode，改为直接登录各服务器。",
+        "mcp_organization_sign_in_needed_single": "{{names}}（你添加的 MCP 服务器）未连接。它使用你所在组织的登录，而你尚未登录。请先登录，然后开始新的聊天。",
+        "mcp_organization_sign_in_needed_single_idp": "{{names}}（你添加的 MCP 服务器）未连接。它使用你所在组织的登录（{{idp}}），而你尚未登录。请先登录，然后开始新的聊天。",
+        "mcp_organization_sign_in_needed_several": "你添加的这些 MCP 服务器未连接：{{names}}。它们使用你所在组织的登录，而你尚未登录。请先登录，然后开始新的聊天。",
+        "mcp_organization_sign_in_needed_several_idp": "你添加的这些 MCP 服务器未连接：{{names}}。它们使用你所在组织的登录（{{idp}}），而你尚未登录。请先登录，然后开始新的聊天。",
         "mcp_client_secret_open": "添加客户端密钥",
         "harness_mode_changed": "此会话已切换到 {{mode}} 模式。",
         "harness_task_completed": "后台任务已完成：{{task}}{{detail}}",
@@ -10438,7 +10479,8 @@
         "background_job_memory_stopped": "内存严重不足，{{productName}} 正在停止这个对话中的后台任务\"{{description}}\"。这个任务是占用内存最多的后台任务之一（{{mb}} MB）。",
         "worker_stop_unsaved": "一个成员已停止，但此停止尚未保存。如果它的工作在重启后再次开始，请停止它。",
         "queue_removal_unsaved": "一条排队消息已移除，但此移除尚未保存。如果它在重启后运行，请停止它。",
-        "webhook_message_waiting": "Webhook 设置无法读取，一条 webhook 消息正在等待。设置恢复可读后会运行。"
+        "webhook_message_waiting": "Webhook 设置无法读取，一条 webhook 消息正在等待。设置恢复可读后会运行。",
+        "mcp_organization_sign_in_open": "登录你的组织"
       },
       "turnBlock": {
         "earlier_step_other": "之前的 {{count}} 个步骤",
@@ -11287,7 +11329,8 @@
       "cronForkHint": {
         "fork": "在新聊天中继续",
         "hint": "此定时任务的聊天权限受限。新聊天会使用你的常规权限。"
-      }
+      },
+      "toolRiskBadge": {}
     },
     "chatPage": {
       "turn_minimap": "在对话轮次间导航",
@@ -12970,7 +13013,8 @@
         "ask_kiro_crew_mac_app_on": "已在 Mac 桌面应用中开启",
         "ask_kiro_crew_setup": "打开 Computer Use",
         "wecom_v2": "给每个 Bot 独立的企业微信 Bot ID 和完整的企业微信工具",
-        "wecom_v2_desc": "聊天平台中的企业微信是所有 Bot 共用的一个连接；这里给每个 Bot 各自的 Bot ID。"
+        "wecom_v2_desc": "聊天平台中的企业微信是所有 Bot 共用的一个连接；这里给每个 Bot 各自的 Bot ID。",
+        "intro": {}
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",
@@ -14460,7 +14504,35 @@
         "temp_refusal_sealed": "已忽略声明的 {{key}}={{path}}，原因：它位于只读的运行时文件夹内。探测改用了托管的临时文件夹。",
         "temp_refusal_unclassifiable": "已忽略声明的 {{key}}={{path}}，原因：无法确认它的实际位置。探测改用了托管的临时文件夹。",
         "temp_refusal_check_failed": "已忽略声明的 {{key}}={{path}}，原因：位置检查失败。探测改用了托管的临时文件夹。",
-        "mcp_deny_spared": "这是 {{productName}} 自己的服务器之一。在 {{name}} 上，在这里关闭一个工具只会停用该工具。"
+        "mcp_deny_spared": "这是 {{productName}} 自己的服务器之一。在 {{name}} 上，在这里关闭一个工具只会停用该工具。",
+        "org_title": "组织登录",
+        "org_set_up": "设置",
+        "org_edit": "编辑",
+        "org_issuer": "颁发者 URL",
+        "org_client_id": "客户端 ID",
+        "org_name": "名称(可选)",
+        "org_save": "保存",
+        "org_cancel": "取消",
+        "org_signed_out": "已退出",
+        "org_signing_in": "正在等待你登录",
+        "org_signed_in": "已登录",
+        "org_sign_in": "登录 {{host}}",
+        "org_open_sign_in": "打开 {{host}} 登录页",
+        "org_sign_out": "退出",
+        "org_sign_out_confirm": "要退出 “{{host}}” 吗？",
+        "org_sign_out_body": "使用此登录的服务器需要你重新登录。正在运行的聊天会继续使用它，直到重新启动。",
+        "org_browser_hint": "请在运行 {{productName}} 的计算机上的浏览器中完成登录。",
+        "org_invalid": "请添加颁发者 URL 和客户端 ID。",
+        "org_unavailable": "在 MCP 登录保存关闭期间不使用",
+        "sign_in_saving_turn_on": "开启保存",
+        "org_needs_kas": "仅在聊天运行于 Kiro Agent 时使用",
+        "org_needs_kas_open": "打开聊天设置",
+        "org_ended": "上次登录未完成。请重新登录。",
+        "org_setup_invalid": "请输入 https 颁发者 URL 和客户端 ID。",
+        "org_error": "操作未成功。请重试。",
+        "org_load_failed": "无法读取组织登录。",
+        "org_retry": "重试",
+        "org_previous_sign_in_kept": "无法移除之前组织的登录。未做任何更改。"
       },
       "memoryGraphTab": {
         "updated_ago": "更新于{{ago}}",
@@ -23471,5 +23543,6 @@
       "turn_on_or_drag_screen_recording": "开启上方它的开关。不在列表中？把它拖进去。",
       "tile_failed": "无法加载要拖动的图标"
     }
-  }
+  },
+  "autoImprovement": {}
 }

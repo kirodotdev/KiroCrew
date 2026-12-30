@@ -11,12 +11,13 @@ of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_answer_tasks``, ``_audit_tasks``, ``_kas_host_auth_logged``,
 ``_kas_host_auth_failure_logged``, ``_kas_served_token_digest``, ``_kas_sign_in_not_renewed``,
 ``_kas_organization_blocked``,
-``_mcp_consent_hooks``, ``_mcp_reattempts``, ``_mcp_sign_in``, ``_mcp_sign_in_apart``,
-``_mcp_sign_in_ended_hooks``, ``_mcp_sign_in_offers``.
+``_mcp_consent_hooks``, ``_mcp_reattempts``, ``_mcp_secret_server``, ``_mcp_sign_in``,
+``_mcp_sign_in_apart``, ``_mcp_sign_in_ended_hooks``, ``_mcp_sign_in_offers``.
 
-Instance fields read: ``_agent``, ``_answer_cap_wait_secs``, ``_dead``, ``_fold_mcp_frame``,
-``_max_answer_tasks``, ``_mcp_secret_server``, ``_pid``, ``_session_queues``,
-``_subagent_owner``.
+Instance fields read: ``_agent``, ``_answer_cap_wait_secs``, ``_dead``,
+``_deliver_identity_provider_link``, ``_fold_mcp_frame``,
+``_max_answer_tasks``, ``_mcp_idp_sign_in``, ``_pid``, ``_secret_answer_tasks``,
+``_session_queues``, ``_subagent_owner``.
 """
 
 from __future__ import annotations
@@ -61,6 +62,10 @@ logger = logging.getLogger("kiro_crew.acp.runtime")
 # server→client request with this itself (see _answer_ownerless_request);
 # mirrors the private constant AcpClient keeps for its own dispatch sites.
 _JSONRPC_METHOD_NOT_FOUND = -32601
+
+#: Set on a ``_kiro/openExternalUrl`` request that opens the organization (IdP) sign-in
+#: page (``runtime_identity_provider``).
+KAS_IDP_SIGN_IN_FLAG = "identityProviderSignIn"
 
 
 # How long an MCP sign-in may hold its slot. The engine answers the reset when
@@ -479,7 +484,8 @@ def begin_mcp_sign_in(self: AcpRuntime, session_id: str, server_name: str) -> bo
     *session_id*.
 
     Returns False, starting nothing, when the host sends no consent URL, the
-    session is not registered, or another sign-in is in flight: the URL
+    session is not registered, or another sign-in (a server's or the
+    organization's) is in flight: the URL
     request names neither session nor server, so a second concurrent sign-in
     would make its link unattributable. The caller offers again later.
 
@@ -491,6 +497,9 @@ def begin_mcp_sign_in(self: AcpRuntime, session_id: str, server_name: str) -> bo
     if not self._harness.opens_external_urls or self._dead:
         return False
     if self._mcp_sign_in is not None or session_id not in self._session_queues:
+        return False
+    if self._mcp_idp_sign_in:
+        # The organization sign-in holds the one link slot (runtime_identity_provider).
         return False
     if self._mcp_reattempts:
         # A consent URL the engine sent for a re-attempt would be handed
@@ -681,15 +690,23 @@ async def _answer_open_external_url(self: AcpRuntime, request_id: int | str, par
     to the session, which draws the rejected banner and its remedy, and is
     answered with the same error, so a retry after the remedy can sign in.
     A mid-session sign-in's link goes by its server name instead
-    (``kas_mcp_lazy_sign_in.deliver_mid_session_consent``).
+    (``kas_mcp_lazy_sign_in.deliver_mid_session_consent``), and an organization
+    sign-in's link (``identityProviderSignIn``) is held on the runtime for the
+    caller that started it (``runtime_identity_provider._deliver_identity_provider_link``).
     """
     url = params.get("url") if isinstance(params, dict) else None
+    # An organization sign-in's link names no server; see runtime_identity_provider.
+    idp = isinstance(params, dict) and params.get(KAS_IDP_SIGN_IN_FLAG) is True
     # A mid-session sign-in's link names its server; see kas_mcp_lazy_sign_in.
-    lazy = _lazy_sign_in.is_mid_session_consent(params)
-    entry = None if lazy else self._mcp_sign_in
+    lazy = not idp and _lazy_sign_in.is_mid_session_consent(params)
+    entry = None if lazy or idp else self._mcp_sign_in
     queue = self._session_queues.get(entry[0]) if entry is not None else None
     refusal = ""
-    if lazy and isinstance(url, str) and _is_safe_oauth_url(url):
+    if idp and isinstance(url, str) and _is_safe_oauth_url(url):
+        refusal = self._deliver_identity_provider_link(url)
+    elif idp:
+        refusal = "the sign-in URL is not an http(s) URL"
+    elif lazy and isinstance(url, str) and _is_safe_oauth_url(url):
         refusal = await _lazy_sign_in.deliver_mid_session_consent(self, params, url)
     elif lazy:
         refusal = "the consent URL is not an http(s) URL"
@@ -748,6 +765,25 @@ async def _answer_secret_request(
         await self.send_response(request_id, result)
     except AcpRuntimeDead:
         return
+
+
+async def drain_secret_requests(self: AcpRuntime, timeout: float) -> set[asyncio.Task]:
+    """Stop answering ``_kiro/secret/*`` and wait for the answers already running.
+
+    Later requests get -32601, as on a process that declared no secret storage.
+    A store already dispatched (its vault write runs on an executor thread) is
+    awaited, not cancelled, so a caller that next removes what the engine saved
+    runs after the write and not before it. Only the secret answers are awaited:
+    the organization sign-in's own request is an answer task too, and it waits on
+    the person. Returns the answers still running after *timeout* seconds (empty
+    when all finished), so the caller can wait on them again.
+    """
+    self._mcp_secret_server = None
+    pending = [task for task in self._secret_answer_tasks if not task.done()]
+    if not pending:
+        return set()
+    _done, still = await asyncio.wait(pending, timeout=timeout)
+    return set(still)
 
 
 async def _answer_ownerless_request(self: AcpRuntime, request_id: int | str, method: str) -> None:

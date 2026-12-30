@@ -183,6 +183,7 @@ _BASELINE: dict[str, tuple[int, int]] = {
     "acp/tool_commands.py": (0, 1),
     "connections/mint.py": (2, 1),
     "connections/mint_kas.py": (0, 4),
+    "connections/mint_kas_idp.py": (0, 2),
     "dashboard/chat_turn/mcp_session.py": (2, 0),
     "dashboard/chat_utils_display.py": (2, 0),
     "kiro_prerequisite_spawn_identity.py": (1, 0),

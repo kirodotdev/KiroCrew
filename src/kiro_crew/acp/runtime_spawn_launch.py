@@ -1655,7 +1655,9 @@ async def _switch_off_mcp_for_toolless_spawn(runtime: AcpRuntime) -> None:
 
     Only when the spec this process will put on the wire mounts nothing
     (:func:`~kiro_crew.acp.client_mcp_array.spec_is_toolless`); such an agent can
-    call no MCP tool, so nothing it could use is switched off. Any other agent, any
+    call no MCP tool, so nothing it could use is switched off. A runtime kept on
+    for the organization sign-in (``keep_mcp_on_for_identity_provider``) is
+    skipped: the engine reads the ``identityProvider`` block only with MCP on. Any other agent, any
     other backend, or a spec that cannot be read keeps today's behaviour. A failed
     send is logged and left alone, as without this step.
     """
@@ -1686,7 +1688,7 @@ async def _send_mcp_off_if_toolless(runtime: AcpRuntime) -> None:
         verdict_log.end(logger, verdict)
         logger.debug("AcpRuntime: spawn spec unreadable; MCP left on", exc_info=True)
         return
-    if not spec_is_toolless(spec):
+    if not spec_is_toolless(spec) or getattr(runtime, "_mcp_kept_on", False):
         verdict_log.end(logger, verdict)
         return
     try:
@@ -1721,7 +1723,11 @@ async def _with_mcp_sign_in_storage(runtime: AcpRuntime, base: dict[str, Any]) -
         return base
     if not await asyncio.to_thread(kas_secret_storage.persistence_enabled):
         return base
-    runtime._mcp_secret_server = kas_secret_storage.SecretStorageServer()
+    runtime._mcp_secret_server = kas_secret_storage.SecretStorageServer(
+        # Only the organization sign-in's own engine (MCP kept on for it) may save
+        # a sign-in past the owner's sign-out, and lift it once that is saved.
+        signs_in_organization=bool(getattr(runtime, "_mcp_kept_on", False))
+    )
     # DEBUG: on by default, so this is the same answer on every start. A read
     # that could not trust the config warns once (``persistence_enabled``).
     logger.debug("AcpRuntime handshake: remote MCP sign-ins are kept in Crew's grant vault")
