@@ -357,7 +357,7 @@ def test_the_key_holds_the_credential_folders_the_spawn_hides(linux_home, monkey
     assert _hidden("strict") == set()  # Seatbelt denies a path before it exists
 
 
-def test_the_key_holds_the_stores_the_environment_moves(linux_home, monkeypatch, tmp_path):
+def test_the_key_holds_the_stores_the_environment_moves(linux_home, monkeypatch):
     moved = linux_home / "stores"
     (moved / "gh").mkdir(parents=True)
     (moved / "docker").mkdir()
@@ -369,10 +369,14 @@ def test_the_key_holds_the_stores_the_environment_moves(linux_home, monkeypatch,
     monkeypatch.setenv("KUBECONFIG", os.pathsep.join(map(str, kube)))
     assert _hidden("auto") == {str(moved / "docker")}
     assert _hidden("strict") == {str(p) for p in (moved / "docker", moved / "gh", *kube)}
-    # docker drops a ``..`` as text, whatever the name before it links to.
-    (linux_home / "link").symlink_to(tmp_path, target_is_directory=True)
-    monkeypatch.setenv("DOCKER_CONFIG", str(linux_home / "link" / ".." / "stores" / "docker"))
+    # Each value is read as its tool reads it: docker drops a ``..`` as text, whatever the
+    # name before it is, and botocore expands a variable.
+    monkeypatch.setenv("DOCKER_CONFIG", str(linux_home / "gone" / ".." / "stores" / "docker"))
+    monkeypatch.setenv("STORES", str(moved))
+    monkeypatch.setenv("AWS_CONFIG_FILE", os.path.join("$STORES", "a.yaml"))
+    monkeypatch.delenv("KUBECONFIG")
     assert _hidden("auto") == {str(moved / "docker")}
+    assert _hidden("strict") == {str(p) for p in (moved / "docker", moved / "gh", kube[0])}
 
 
 def test_an_engine_that_leaves_a_store_open_to_its_folder_serves_no_other(linux_home, monkeypatch):
@@ -388,6 +392,12 @@ def test_an_engine_that_leaves_a_store_open_to_its_folder_serves_no_other(linux_
     other = key(linux_home / "other")
     assert key(project) == key(project) != other
     assert key(linux_home) == other, "the home as a folder opens no store"
+    # The project by another name, as through a bind mount: the launcher goes by identity.
+    monkeypatch.setattr(
+        "kiro_crew.sandbox_moved_stores._identities",
+        lambda path: tuple(path.replace("bound", "project").split(os.sep)),
+    )
+    assert key(linux_home / "bound") == key(project) != key(linux_home / "other")
 
 
 @pytest.mark.parametrize("how", ["renamed over", "deleted and made again"])

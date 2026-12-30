@@ -786,6 +786,7 @@ def hidden_credential_paths(sandbox_mode: str, work_dir: str | Path) -> tuple[st
     if not sys.platform.startswith("linux"):
         return ()
     from kiro_crew import sandbox_tiers as tiers
+    from kiro_crew.sandbox_moved_stores import _inside
 
     mode = tiers.effective_sandbox_mode(sandbox_mode)
     if mode == "off":
@@ -802,30 +803,31 @@ def hidden_credential_paths(sandbox_mode: str, work_dir: str | Path) -> tuple[st
     paths = [os.path.join(Path.home(), n) for n in names if not n.startswith(crew)]
     folder, home = os.path.realpath(work_dir), os.path.realpath(Path.home())
     stores = _covered(_moved_stores(names))
-    if not _within(home, folder):  # a folder that holds the home opens no store
+    # The launcher's own comparison: another spelling of the folder, such as a bind mount,
+    # is that folder. One that holds the home opens no store.
+    if stores and not _inside(home, folder):
         stores = tuple(
-            f"{s}\0open" if _within(os.path.realpath(s.partition("\0")[0]), folder) else s
+            f"{s}\0open" if _inside(os.path.realpath(s.partition("\0")[0]), folder) else s
             for s in stores
         )
     return (*_covered(paths), *stores)
 
 
-def _within(path: str, folder: str) -> bool:
-    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
-
-
 def _moved_stores(names: Container[str]) -> Iterator[str]:
     """Where the gateway's environment says the stores *names* hides at home are.
 
-    ``gh`` and ``docker`` clean theirs as text first, so a ``..`` drops the name before it."""
+    As the launcher reads each value: ``gh`` and ``docker`` clean theirs as text, so a
+    ``..`` drops the name before it, and an AWS file's variables and ``~`` are expanded."""
     from kiro_crew.sandbox_moved_stores import _MOVED_STORE_VARS
 
     for entry, variable, leaf, _is_file in _MOVED_STORE_VARS:
         value = os.environ.get(variable, "") if entry in names else ""
         for path in value.split(os.pathsep) if variable == "KUBECONFIG" else (value,):
-            if path and entry in (".config/gh", ".docker"):
-                yield os.path.normpath(os.path.join(path, leaf))
-            elif path:
+            if entry in (".config/gh", ".docker") and path:
+                path = os.path.normpath(os.path.join(path, leaf))
+            elif entry == ".aws":
+                path = os.path.expanduser(os.path.expandvars(path))
+            if os.path.isabs(path):
                 yield path
 
 

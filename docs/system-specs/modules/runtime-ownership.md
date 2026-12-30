@@ -403,7 +403,8 @@ credential folders and files the session's tier hides that exist now, each with 
 device, file number and creation time (`hidden_credential_paths`, in `sealed_paths` on
 every shared harness; `~/.ssh` at the strict tier and the stores the gateway's environment
 moves out of the home are among them, one inside the session's own folder named as open,
-since the spawn leaves it to the agent there: that engine serves that folder only). After a first `docker login` makes `~/.docker`, or
+by the launcher's own test, since the spawn leaves it to the agent there: that engine
+serves that folder only). After a first `docker login` makes `~/.docker`, or
 `git credential-store` puts a new file in the place of the hidden one, a new chat starts an
 engine that hides it, and the chats already open keep theirs, as each keeps its own
 process with sharing off. The one per-folder OS rule, the
