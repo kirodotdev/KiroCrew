@@ -436,10 +436,15 @@ def resolvable_target_stems(env: Optional[dict[str, str]] = None) -> list[str]:
     that collision). Both sides comparing stems needs no such guess.
     """
     source = os.environ if env is None else env
+    # An emptied entry is a dropped server's (``control._apply_replace_targets``).
     # ``target_env_stem`` strips the prefix (canonical or the legacy
     # ``MC_MCP_TARGET_``) and the args-disambiguated suffix, so a hashed-only
     # entry still reports the server it serves.
-    stems = {stem for key in source if (stem := launch_approval.target_env_stem(key))}
+    stems = {
+        stem
+        for key, spec in source.items()
+        if spec and (stem := launch_approval.target_env_stem(key))
+    }
     return sorted(stems)
 
 

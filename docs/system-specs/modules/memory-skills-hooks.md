@@ -8564,7 +8564,17 @@ multiple choice), PrecisionMemBench (must-include and must-exclude assertions, n
 Crew's forget suite (built at run time; removed, leaked and collateral rates) and
 isolation probe (two stores held at once; a hit with the other store's origin or its
 marker text is a leak, and the count must be 0), and HaluMem (off by
-default; CC BY-NC-ND, converted in memory only). Data is fetched on demand from pinned
+default; CC BY-NC-ND, converted in memory only). A suite's `dims` are the dimensions it
+measures; `variant_dims` names them for a variant that measures others, and the plan's n/a
+reasons and the `dims` the run plan and saved report list follow the variant that runs: MemoryAgentBench's EventQA is single-fact recall
+(`M1`), while the suite's `dims` stay FactConsolidation's multi-hop and knowledge update
+(`M2`, `M4`). HaluMem's question types map to report categories
+(`halumem.QUESTION_CATEGORIES`); a type with no dimension (`Generalization & Application`,
+and `Memory Boundary` with evidence, whose verdict is judged on its answer and so is no
+abstention) keeps its verdict in its row under no dimension, so no cell or paired delta
+counts it, and the corpus notes, which the run's plan carries, name it with its question
+count; a question with no evidence feeds `M5` whatever its type. Data
+is fetched on demand from pinned
 revisions (`datasets.SUITE_SPECS`, `beam_spec`, `personamem_history_spec`); nothing is
 vendored, and suites whose license is not stated upstream are left out. Each unit is
 one store: prepare (reset), write in time order or replay sessions, settle (polled up
@@ -8576,7 +8586,7 @@ and scores only, and are read once per provider, unit and query, so a unit a res
 ran again is counted once; an append a full disk cuts is taken back whole. The provider's `usage` blocks are drained after each unit into
 that unit's row (a unit the call budget cut under a key of its own, so it never replaces the row an earlier, uncut run of that unit wrote), and what no unit drained (a unit that raised otherwise, a pause, the isolation probe) into a row of its own as the run stops; the report's `provider_usage`
 adds them up. A unit still indexing when the 600 s settle wait ends is
-not scored and the run says so in its warnings. A cleanup reads a store as empty only at the end of its listing (an empty page with a cursor is not empty). A resume refuses (409 `provider_changed`) when a provider's version, app version or capability fingerprint differs from the run's plan, so a report never pools two configurations. One runner per run and per move job: a second resume or rollback of the same id while one runs or is being prepared is refused with 409 (`run_busy`, `job_busy`). A restart resumes at the next unit; `max_llm_calls` stops a run, for good (it does not resume),
+not scored and the run says so in its warnings. A cleanup reads a store as empty only at the end of its listing (an empty page with a cursor is not empty). A resume refuses (409 `provider_changed`) when a provider's version, app version or capability fingerprint differs from the run's plan, so a report never pools two configurations. A resume replaces the run's plan with the one it checked, and the report files each saved query row under the category and dimensions the corpus gives now (extraction and forget rows excepted), so a run resumed after an upgrade reports one mapping. One runner per run and per move job: a second resume or rollback of the same id while one runs or is being prepared is refused with 409 (`run_busy`, `job_busy`). A restart resumes at the next unit; `max_llm_calls` stops a run, for good (it does not resume),
 `budget_exhausted`; the queries the unit in hand already scored are written to the results before its store is reset (a pause or shutdown that lands meanwhile lets that write finish, then stops the run), and the run's warnings name that unit as cut by the call budget; a unit whose results already hold an earlier attempt's rows (a resume redoing it) keeps that attempt whole, so its cut redo writes no rows and no second warning. The report (`kirocrew-bench-report/1`) gives each provider M1 to
 M12 with a bootstrap 95% interval, `n/a` with a reason where a dimension cannot be
 measured (never zero), a text-overlap proxy labelled `proxy` for a provider that keeps

@@ -581,7 +581,8 @@ async def api_chat_slot_fork(
             },
             status=400,
         )
-    dash_cfg = (await asyncio.to_thread(KiroCrewConfig.load)).dashboard
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    dash_cfg = cfg.dashboard
     if direction == _FORK_DIRECTION_TAIL and not dash_cfg.tail_fork_enabled:
         # Server-side gate: tail-fork requested but disabled in config —
         # fall back to a normal head-fork rather than reject the request outright.
@@ -628,6 +629,43 @@ async def api_chat_slot_fork(
     source_creator = str(getattr(source.slot, "_created_by", "") or "")
     cron_creator = source_creator if is_cron_creator(source_creator, state, cron_creator) else ""
     to_template = await conductor_root_fork_template(source.slot, source.execution)
+    seed: "Callable[[_ChatSlot], Awaitable[None]] | None" = None
+    refused: list[str] = []
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
+    if not (
+        request_app
+        or cron_creator
+        or request.get(_sandboxed.OWN_SESSION_KEY)
+        # A pane may give no standing grant, Trust reads included (instance_pane_marker).
+        or relayed_by_pane(request)
+        or source.execution is None
+        # The skips New chat makes for the child this fork is: an app agent's chat
+        # (unless a conductor fork drops it) or one on a surface mode.
+        or (slot.app_agent_owner and not to_template)
+        or (mode_override is None and slot.mode not in ("", "member"))
+    ):
+        # A person's fork is a new chat they open: it starts on their Default Approval
+        # Mode, as New chat does, never on the source chat's own pick. A bot's chat
+        # keeps its Profile's mode (``seed_new_chat`` skips a crewmate's execution).
+        from kiro_crew.approval_mode_policy import ensure_resolved, verdict_pending
+        from kiro_crew.dashboard.chat_default_mode import seed_new_chat
+
+        child_execution = (
+            source.execution.with_template(to_template, to_template)
+            if to_template
+            else source.execution
+        )
+        if verdict_pending():
+            # Waited out here, not inside the fork's held sidebar push.
+            await asyncio.to_thread(ensure_resolved)
+
+        async def _seed(child: "_ChatSlot") -> None:
+            if await seed_new_chat(state, request, child, cfg, child_execution):
+                refused.append("policy")
+
+        seed = _seed
+
     try:
         result = await fork_slot(
             state,
@@ -667,6 +705,7 @@ async def api_chat_slot_fork(
                 if body.get("worktree") is True
                 else None
             ),
+            seed=seed,
             _promote_from_ephemeral=_promote_from_ephemeral,
         )
     except _sandboxed.SessionRebound:
@@ -688,6 +727,8 @@ async def api_chat_slot_fork(
             # The mode the child was born with (the parent's or a stricter one), so
             # the tab can render the incognito/temporary badge before the slots refresh.
             "memory_mode": result.slot.memory_mode,
+            # As New chat answers: the policy kept the fork below the default mode.
+            **({"default_mode_refused": "policy"} if refused else {}),
         }
     )
 
@@ -836,6 +877,7 @@ async def fork_slot(
     to_template: str = "",
     memory_mode: object = None,
     make_project: "Callable[[], Awaitable[str | web.Response]] | None" = None,
+    seed: "Callable[[_ChatSlot], Awaitable[None]] | None" = None,
     _promote_from_ephemeral: bool = False,
 ) -> "ForkResult | web.Response":
     """Copy *source*'s transcript up to (or after) the fork point into a new slot.
@@ -894,6 +936,11 @@ async def fork_slot(
     ``memory_mode`` is the caller's requested mode, unchecked: ``None`` keeps the
     parent's, and ``chat_fork_memory_mode`` refuses a looser one before any read.
 
+    ``seed``, when given, puts the shaped child on its start approval mode before
+    its first ``slots`` frame (the person's route: ``chat_default_mode``). It must
+    not raise. It is never given with ``recheck``: its awaits would sit between
+    the recheck and the copy.
+
     ``make_project``, when given, makes the child's own project folder
     (``chat_fork_worktree``) after the transcript checks and before the mint; the
     refusal it answers is the fork's.
@@ -904,6 +951,8 @@ async def fork_slot(
     that is not a refusal raises. On success the child is already saved,
     ``_sync_dashboard_slots`` has run and the slots update is pushed.
     """
+    if seed is not None and recheck is not None:
+        raise ValueError("fork_slot takes a seed or a recheck, not both")
     slot = source.slot
     inherited_execution = source.execution
     source_memory_identity = source.identity
@@ -1460,7 +1509,8 @@ async def fork_slot(
     # trailing flush afterwards. Deferring the push to the block's exit makes the
     # child's first frame carry its folder, tags, title, pin and whatever
     # ``stamp`` sets, and a child withdrawn inside the block is never announced.
-    # The block's only await is the memory bind; the transcript copy and its
+    # The block's awaits are the memory bind and ``seed`` (the start mode, so the
+    # first frame shows it; Approve for me there saves a record); the transcript copy and its
     # save stay outside it, so other slots' frames wait at most that long.
     with state.suspend_slots_push():
         new_slot = state.get_or_create_slot(
@@ -1543,7 +1593,9 @@ async def fork_slot(
             if stamp is not None:
                 stamp(new_slot)
             approval_news.tell_fork(slot, new_slot)
-        except Exception:
+            if seed is not None:
+                await seed(new_slot)
+        except BaseException:  # a cancel during the seed's awaits, too
             await _withdraw_fork_child(state, new_slot, announced=False)
             sel().log_api_access(
                 caller=audit_caller,
@@ -1554,6 +1606,13 @@ async def fork_slot(
                 error="fork finalisation failed",
             )
             raise
+        if seed is not None and not _source_identity_unchanged():
+            # The seed suspended: a source that moved meanwhile is refused, as after the bind.
+            await _withdraw_fork_child(state, new_slot, announced=False)
+            return _store_unavailable_response(
+                inherited_store,
+                UnknownMemoryStore("The fork source changed before its history was copied"),
+            )
 
     try:
         for m in copied:

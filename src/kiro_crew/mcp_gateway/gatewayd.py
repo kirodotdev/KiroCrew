@@ -193,6 +193,7 @@ from kiro_crew.mcp_gateway.daemon.connection import (  # noqa: F401
     _confined,
     _declaring_agent,
     _drop_if_confined,
+    _dropped_refusal,
     _frame_lines,
     _handle_connection,
     _holds_answer_off_the_table,
@@ -217,14 +218,16 @@ from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _apply_set_spawn_capacity,
     _apply_stand_down,
     _audit_http_grant,
+    _checked_target_swap,
     _claimed_for,
     _control_sender_refusal,
     _granted_for,
     _owner_sender_refusal,
     _pong_payload,
-    _replace_targets_refusal,
     _serve_control_frame,
+    _server_names,
     _session_mounts_reply,
+    _TargetSwap,
 )
 from kiro_crew.mcp_gateway.daemon.control_plane import (  # noqa: F401
     CONTROL_PLANE_BACKENDS,
@@ -354,6 +357,8 @@ from kiro_crew.mcp_gateway.daemon.session_describe import (  # noqa: F401
     _describes,
     _oversized,
     _owned_reply,
+    _served,
+    close_holders,
     describe_session_reply,
     forget_live_conn,
     track_initialize,
@@ -887,6 +892,7 @@ async def run_gatewayd(
     # spawns so the stub falls back to per-session exec instead of churning.
     breaker = CircuitBreaker()
     pool = BackendPool(max_backends=max_backends, breaker=breaker)
+    pool.keep_alive_servers = frozenset(keep_alive_servers)
     # The pool gauges (backends.live / sessions.attached / backends.rss_bytes /
     # process.rss_bytes) read this pool at metric collection; unbound below once
     # the pool is torn down.
@@ -1108,7 +1114,6 @@ async def run_gatewayd(
                 idle_timeout_secs,
                 sweep_interval,
                 stop_event,
-                keep_alive_servers=frozenset(keep_alive_servers),
             ),
             name="mcp-gateway-idle-sweeper",
         )

@@ -461,6 +461,7 @@ POST /api/instances/{id}/crew-turn
 POST /api/kas-bundle/kiro-cli-notice/dismiss
 POST /api/knowledge/agent-document
 POST /api/knowledge/agent-remove-source
+POST /api/knowledge/agent-search
 POST /api/knowledge/import
 POST /api/knowledge/ingest
 POST /api/knowledge/pick-folder

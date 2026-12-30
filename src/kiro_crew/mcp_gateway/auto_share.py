@@ -292,7 +292,7 @@ def app_servers_kept_alive(stubs: Collection[str]) -> frozenset[str]:
     ``mcp_gateway.keep_alive_servers``. Ownership is the app-source stamp
     (``agent._app_owned_mcp_server_apps``), so a user's own server keeps the idle
     drain whatever it is called. A switched-off or removed app leaves the shared
-    set, and the broker restart that follows drops its backend. An unreadable
+    set, and the broker change that follows drops its backend. An unreadable
     spec keeps nothing alive.
     """
     from kiro_crew.agent import AGENT_FILENAME, _app_owned_mcp_server_apps, kiro_agents_dir_path
@@ -307,6 +307,17 @@ def app_servers_kept_alive(stubs: Collection[str]) -> frozenset[str]:
     if not isinstance(servers, dict):
         return frozenset()
     return frozenset(_app_owned_mcp_server_apps(servers)) & frozenset(stubs)
+
+
+def servers_kept_alive(cfg_gw: Any, stubs: Collection[str]) -> tuple[str, ...]:
+    """The servers whose idle backend the daemon keeps: the operator's list
+    (``keep_alive_servers``), then those an enabled app mounts in every chat. BLOCKING."""
+    try:
+        app_kept = app_servers_kept_alive(stubs)
+    except Exception:  # noqa: BLE001 -- an app's server then idles out as any other
+        logger.warning("mcp gateway: could not read which servers apps mount", exc_info=True)
+        app_kept = frozenset()
+    return (*cfg_gw.keep_alive_servers, *sorted(app_kept - set(cfg_gw.keep_alive_servers)))
 
 
 def _overlay_section() -> dict:

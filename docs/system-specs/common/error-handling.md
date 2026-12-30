@@ -185,9 +185,12 @@ A failed run is a hand-off source too, not only a failed request. An
 expanded `failure` or `timeout` row in a scheduled job's history (`LogEntry`)
 renders `AskAgentButton` with a report built by `utils/cronRunReport.prompt.ts`:
 job name and id, run id, trigger, start time, the row's summary, and the TAIL of
-the run's trace (scrubbed by `redactSecrets` before the cut, capped at
-`MAX_TRACE_TAIL`), so the agent receives the reason a run failed, which a run
-reports at the end. The job and run ids let the agent read more history itself.
+the run's trace, or of its error when the trace is empty (scrubbed by
+`redactSecrets` before the cut, capped at `MAX_TRACE_TAIL`), so the agent
+receives the reason a run failed, which a run reports at the end. The job and
+run ids let the agent read more history itself. When such a run left an error
+and no output, the row shows the error in an `ErrorNotice` that carries this
+report, and so does the Executions view (`ExecutionsView`).
 `cancelled` and `success` rows offer nothing. The hand-off goes to the ordinary
 chat with no per-job "debug agent" setting: the agent that opens is the one the
 user would otherwise paste the log into, and a history row holds no draft.

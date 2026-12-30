@@ -461,7 +461,6 @@ lesson_events.py::_HOOK
 llm_helpers_parts/background_turns.py::_lite_resets_failed
 lts_boot.py::_kas_refusal
 mcp_caller.py::_FROM_ENV_CACHE
-mcp_core.py::_KNOWLEDGE_CACHE
 mcp_core_parts/gateway.py::_API_PORT
 mcp_discovery_managed.py::_resolved_managed_invocation
 mcp_discovery_probe_state.py::_probe_cache

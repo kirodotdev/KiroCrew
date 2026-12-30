@@ -151,9 +151,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/automation"): RouteAccess("chat.automation", UNSTABLE),
     # Strict internal paths: the knowledge tools' gateway legs, called with the
     # internal secret (handlers/knowledge_agent_context.py). ``agent-scope`` names
-    # the calling bot from its attested session; ``agent-remove-source`` removes a
-    # source that is that bot's alone.
+    # the calling bot from its attested session; ``agent-search`` searches as that
+    # reader; ``agent-remove-source`` removes a source that is that bot's alone.
     ("GET", "/api/knowledge/agent-scope"): RouteAccess("knowledge.agent_scope.read", UNSTABLE),
+    ("POST", "/api/knowledge/agent-search"): RouteAccess("knowledge.agent_search.read", UNSTABLE),
     ("POST", "/api/knowledge/agent-remove-source"): RouteAccess(
         "knowledge.agent_source.remove", UNSTABLE
     ),

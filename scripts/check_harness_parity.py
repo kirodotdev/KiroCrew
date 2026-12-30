@@ -547,6 +547,7 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_WARM_SPARE": "Crew-side: whether Crew keeps an emptied process",
     "ACP_BACKENDS_BOT_SHARED_RUNTIME": "Crew-side: which sessions Crew places on one process",
     "ACP_BACKENDS_HARNESS_OWNED_SESSIONS": "standard ACP: a restore by id",
+    "ACP_BACKENDS_SUBAGENT_CONTINUATION": "standard ACP: a restore of a finished run",
     "ACP_BACKENDS_RESUME_WITHOUT_LOAD": "standard ACP: session/resume capability",
     "ACP_BACKENDS_LOAD_WITHOUT_MODES": "standard ACP: session/load result shape",
     "ACP_BACKENDS_CREW_NAMES_SESSION": (

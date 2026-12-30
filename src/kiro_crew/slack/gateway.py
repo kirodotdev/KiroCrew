@@ -786,11 +786,11 @@ class GatewayOrchestrator:
     :mod:`interactions` respectively.
     """
 
-    #: The stub set the broker's last start ATTEMPT was made with, which is not
-    #: the configured one: a stub change is recorded for the next gateway start
-    #: and deliberately not applied in place. Anything that restarts the broker
-    #: for an unrelated reason re-emits THIS set, or it silently applies a change
-    #: the operator was told is pending.
+    #: The stub set the broker serves, which is not always the configured one: that
+    #: of its last start ATTEMPT, or the set a change applied in the running broker
+    #: (``_replace_mcp_targets``) left. Anything that restarts the broker for an
+    #: unrelated reason re-emits THIS set, or it silently applies a change nothing
+    #: has applied yet.
     #:
     #: Written on the attempt rather than on success, because a start that fails
     #: leaves the broker down and something still has to know which set to bring
@@ -1268,6 +1268,7 @@ class GatewayOrchestrator:
     _apply_mcp_stub = _mcp_broker._apply_mcp_stub
     _refresh_mcp_overlays = _mcp_broker._refresh_mcp_overlays
     _replace_mcp_targets = _mcp_broker._replace_mcp_targets
+    _lift_withheld_mcp_servers = _mcp_broker._lift_withheld_mcp_servers
     _wire_mcp_gateway_dashboard = _mcp_broker._wire_mcp_gateway_dashboard
 
     # ------------------------------------------------------------------

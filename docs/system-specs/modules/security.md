@@ -731,8 +731,9 @@ included, each by the usual path rule. Text that does not parse as JSON, or is
 longer, keeps the usual rule. The one command line read word by
 word is `sh` or `dash` running `-c 'exec <fixed path> ...'`, in the exact shape
 `mcp-shareability.md` states.
-A per-server share that restarts the broker resets open chats even with
-**Restart open chats to use it** unchecked: subscribed stubs cannot reconnect.
+A per-server share resets the open chats that need it even with
+**Restart open chats to use it** unchecked: a chat that reads its servers once gets a
+new one no other way, and one that used a server keeps its old launch.
 The reset defers busy chats until their turn ends and reports `sessions_reset`.
 
 kiro-cli's permission rule files are read-only on both of Kiro Crew's launchers while
