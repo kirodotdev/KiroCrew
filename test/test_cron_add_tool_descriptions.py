@@ -104,9 +104,8 @@ def test_a_wake_up_of_this_chat_goes_to_the_schedule_tool_only_while_it_is_liste
         "in any language",
         # A Bot's chat-app message is one more place to come back to.
         "or when a [Channel message] asks for it",
-        "have the text name the conversation to send the reminder to",
-        "and the thread to reply in if the message has one",
-        "A notify_only reminder set from it only rings the dashboard's bell",
+        "the schedule's text names the conversation, and the thread if any, to send the reminder to",
+        "a notify_only job only rings the dashboard's bell",
     ):
         assert (request in text) is listed
     assert "'schedule'. " in text and "Requires name + message" in text
