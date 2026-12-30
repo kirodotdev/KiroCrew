@@ -110,6 +110,12 @@ _WAIT_AGAIN = (
     "refuses. Otherwise call `wait` again only for something no job of yours watches and no "
     "command can check. "
 )
+#: The same for a conductor, whose spec approves ``wait`` in advance and not ``schedule``
+#: (``agent_parts.spec_grants``): the call would put an approval card in a patrol nobody watches.
+_CONDUCTOR_WAIT_AGAIN = (
+    "Call `wait` again only for what is left of a time the user set, or for something no job "
+    "of yours watches and no command can check. "
+)
 
 
 def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
@@ -276,6 +282,7 @@ class _WaitStep(DeferredTool):
                 ended_early=True,
                 ended_by=str(reply.get("end_wait_by") or "")[:128],
                 end_reason=str(reply.get("end_wait_reason") or ""),
+                conductor=reply.get("end_wait_conductor") is True,
             )
         self.next_ping = now + self.ping_secs
         return None
@@ -323,6 +330,7 @@ class _WaitStep(DeferredTool):
         ended_by: str,
         process_exited: bool = False,
         end_reason: str = "",
+        conductor: bool = False,
     ) -> str:
         # Measured on the same monotonic clock as the deadline, so the reply
         # states the time that really passed, even when a step ran late.
@@ -339,17 +347,23 @@ class _WaitStep(DeferredTool):
                 f"{elapsed}. Resuming: {self.reason_safe}"
             )
         if ended_early and end_reason == "queued":
+            left = f"{max(15, round(self.seconds - waited))}s"
+            set_time = (
+                f" and you have `schedule`, first schedule it in the {left} left: else it is lost"
+            )
+            if conductor:
+                set_time = f", `wait` for the {left} left in the turn that message starts"
             return (
                 f"Wait ended early after {elapsed}: a message is queued for this session. "
                 "It reaches you only after this turn ends, so end the turn instead of "
-                "waiting again. If the user asked for this at a set time and you have "
-                f"`schedule`, first schedule it in the {max(15, round(self.seconds - waited))}s "
-                f"left: else it is lost. Was waiting for: {self.reason_safe}"
+                f"waiting again. If the user asked for this at a set time{set_time}. "
+                f"Was waiting for: {self.reason_safe}"
             )
+        wait_again = _CONDUCTOR_WAIT_AGAIN if conductor else _WAIT_AGAIN
         if ended_early and end_reason == "job_end":
             return (
                 f"Wait ended early after {elapsed}: a background job of this session "
-                f"ended, and you read its result next. {_WAIT_AGAIN}"
+                f"ended, and you read its result next. {wait_again}"
                 f"Was waiting for: {self.reason_safe}"
             )
         if ended_early and end_reason == "job_running":
@@ -360,7 +374,7 @@ class _WaitStep(DeferredTool):
                 "all of its result: a build, a test or a check also runs now, on what is there "
                 "already or on a candidate or a copy; a report or a note needs the result in a "
                 "line or two, so write the rest now. Do these first. With none left, end your "
-                f"turn and say what still runs. {_WAIT_AGAIN}"
+                f"turn and say what still runs. {wait_again}"
                 f"Was waiting for: {self.reason_safe}"
             )
         if ended_early:

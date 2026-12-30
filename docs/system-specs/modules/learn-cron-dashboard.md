@@ -5795,6 +5795,9 @@ Contract:
   Both send a time the user set to `schedule`, as the tool's own description does, since a
   message of the user ends a sleep and not a schedule, and keep a second `wait` for a session
   whose `schedule` is missing or refused, and for a state nothing checks (`_WAIT_AGAIN`).
+  A conductor's spec approves `wait` in advance and not `schedule`, so these three ends
+  carry `{"end_wait_conductor": true}` for it (`live_turn._end_reason_fields`) and their text
+  sends it back to `wait` alone: a card in a patrol nobody watches is answered by nobody.
   A cancelled sleep returns no text.
 - **`until_pid`** (optional int) ends the sleep when that process exits. A
   negative pid is refused; 0 and 1, which agents send when they have no process to

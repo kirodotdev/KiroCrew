@@ -547,3 +547,62 @@ def test_the_tool_says_to_go_on_while_the_job_runs():
     assert "Do not wait for it, and do not end the turn yet" in text
     assert "With none left, end your turn and say what still runs" in text
     assert text.endswith(f"{_AGAIN}Was waiting for: CI run")
+
+
+# ── a conductor, whose spec approves ``wait`` in advance and not ``schedule`` ──
+
+
+@pytest.fixture
+def agent_of(session, monkeypatch):
+    """Set the agent :data:`SID`'s provider runs, beside one conductor."""
+    from kiro_crew import crew_mode
+
+    monkeypatch.setattr(crew_mode, "conductor_agents", lambda: frozenset({"kirocrew-conductor"}))
+    return lambda agent: setattr(session, "kas_projected_agent", agent)
+
+
+@pytest.mark.parametrize("tab", [SLOT, ""])
+@pytest.mark.parametrize(
+    "agent, told",
+    [("kirocrew-conductor", True), ("kirocrew-worker", False), ("kirocrew", False), ("", False)],
+)
+def test_the_reply_says_the_sleep_is_a_conductors(session, running, agent_of, tab, agent, told):
+    agent_of(agent)
+    state = _state(_ChatSlot(SLOT) if tab else None)
+    key = "dashboard:chat-7"
+    first = _ping(state, {"wait_id": "w1", "remaining": 600}, session, tab=tab, key=key)
+    jobs.observe_frame(SID, _notice_row())
+    then = _ping(state, {"wait_id": "w2", "remaining": 600}, session, tab=tab, key=key)
+    assert [r["end_wait_reason"] for r in (first, then)] == ["job_running", "job_end"]
+    assert [r.get("end_wait_conductor") for r in (first, then)] == [told or None] * 2
+
+
+def test_a_queued_message_ends_a_conductors_sleep_as_a_conductors(session, agent_of):
+    agent_of("kirocrew-conductor")
+    state = _state(_ChatSlot(SLOT))
+    with patch("kiro_crew.dashboard.chat_runner.turn_end_starts", return_value=frozenset({"m"})):
+        reply = _ping(state, {"wait_id": "w1", "remaining": 600}, session, key="dashboard:chat-7")
+    assert reply["end_wait_reason"] == "queued"
+    assert reply["end_wait_conductor"] is True
+
+
+@pytest.mark.parametrize("reason", ["queued", "job_end", "job_running"])
+def test_a_conductor_is_sent_back_to_wait_and_to_no_card(monkeypatch, reason):
+    """``schedule`` would show an approval card in a patrol nobody watches, and a card
+    nobody answers is no "missing or refuses"."""
+    from kiro_crew.mcp_tools import control
+
+    def _reply(_path, body, **_kw):
+        if body.get("wait_done"):
+            return {"ok": True}
+        end = {"end_wait": body["wait_id"], "end_wait_reason": reason}
+        return {"ok": True, **end, "end_wait_conductor": True}
+
+    monkeypatch.setattr(control.mcp_core, "_post", _reply)
+    text = _WaitStep(seconds=600, reason_safe="CI run", identified=True).step()
+    assert text is not None and "schedule" not in text
+    assert text.endswith("Was waiting for: CI run")
+    if reason == "queued":
+        assert "at a set time, `wait` for the 600s left in the turn that message" in text
+    else:
+        assert "Call `wait` again only for what is left of a time the user set, or for" in text
