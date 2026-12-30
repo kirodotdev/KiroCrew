@@ -541,7 +541,7 @@ Endpoints (host: `https://prod.us-east-1.auth.desktop.kiro.dev`, portal:
   (`_PORTAL_ERROR_REASONS`); nothing the request carries, `error_description`
   included, reaches the page. Every page the tab can land on (signed in, failed,
   already finished, replaced, wrong address) is one titled HTML page, "Kiro Crew
-  sign-in", whose line sends the user back to the Kiro Crew dashboard (`_page`); a
+  sign-in", whose line sends the user back to Kiro Crew (`_page`); a
   stray hit without this sign-in's `state` gets a plain-text "Not found.". A callback with no
   `state`, or another's, never ends or changes a sign-in: any page in the browser can send one.
 - **Device code:** `POST {host}/oauth/device/authorization`
@@ -611,9 +611,9 @@ Company SSO adds:
   those: it would end the same way. The organization's own rule (`organization_blocked`)
   is named too, whichever step meets it, and no code takes over: the registration and the
   device code answer a coded 400, the token and the profiles the poll.
-- **With one profile the tab says "Sign-in approved"**, not "Login complete", for Work
-  account too: the poll saves it afterwards, unless a newer sign-in or a sign-out came
-  first.
+- **With one profile the tab says the company account is confirmed**, not "Login
+  complete", for Work account too: the poll saves it afterwards, unless a newer sign-in or
+  a sign-out came first.
 - **A start URL with a registered profile** (`idc_profile`) always takes a code. Its 409
   has `reason` `code_only`, so the code screen explains no switch.
 

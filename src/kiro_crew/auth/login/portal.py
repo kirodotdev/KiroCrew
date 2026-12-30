@@ -74,47 +74,41 @@ REVOKE_TIMEOUT = aiohttp.ClientTimeout(total=5)
 
 # The tab's answer once the code exchange has run. Fixed words: the exchange error
 # can carry the auth service's response body, which never reaches the page.
-_SIGNED_IN_PAGE = (
-    "Login complete. You can close this window and go back to the Kiro Crew dashboard."
-)
+_SIGNED_IN_PAGE = "Login complete. You can close this window and go back to Kiro Crew."
 # A company or organization sign-in that lists one Kiro profile. The dashboard saves it
 # after this page, unless a newer sign-in or a sign-out came first.
 APPROVED_PAGE = (
-    "Sign-in approved. You can close this window and go back to the Kiro Crew dashboard."
+    "Your company account is confirmed. You can close this window and go back to Kiro Crew "
+    "to finish signing in."
 )
 # A company or organization sign-in that lists several Kiro profiles: approved, not stored yet.
 CHOOSE_PROFILE_PAGE = (
-    "Almost done. Go back to the Kiro Crew dashboard and choose a Kiro profile to "
-    "finish signing in."
+    "Almost done. Go back to Kiro Crew and choose a Kiro profile to finish signing in."
 )
 # A company or organization sign-in that lists no Kiro profile: nothing is stored.
 NO_PROFILE_PAGE = (
     "Sign-in not finished. Ask your administrator to give this sign-in a Kiro profile, "
-    "then sign in again from the Kiro Crew dashboard."
+    "then sign in again from Kiro Crew."
 )
 # A company sign-in whose profiles Kiro did not list, or that the organization's own rule
 # refused: nothing is stored, and no code follows.
-SEE_WHY_PAGE = "Sign-in didn't finish. Go back to the Kiro Crew dashboard to see why."
+NOT_SIGNED_IN_PAGE = "Kiro Crew couldn't sign you in. Go back to Kiro Crew to try again."
 _EXCHANGE_FAILED = "Sign-in could not finish: the sign-in service did not complete it."
 # What to do after a failure: Google and GitHub fall back to a code, the organization
 # sign-in has none.
-_USE_THE_CODE = (
-    "Go back to the Kiro Crew dashboard and finish signing in with the code shown there."
-)
-_RETRY = "You can close this window and retry from the Kiro Crew dashboard."
+_USE_THE_CODE = "Go back to Kiro Crew and finish signing in with the code shown there."
+_RETRY = "You can close this window and retry from Kiro Crew."
 #: Where Kiro sends a person whose account it refused.
 SUPPORT_URL = "https://support.aws.amazon.com/#/contacts/kiro"
 _REFUSED_PAGE = (
-    "Kiro couldn't sign in with this account. You can try the code in the Kiro Crew "
-    f"dashboard. Contact Support for help: {SUPPORT_URL}"
+    "Kiro couldn't sign in with this account. You can try the code in Kiro Crew. "
+    f"Contact Support for help: {SUPPORT_URL}"
 )
 # A hit after the first outcome, and a tab of a sign-in a newer one replaced.
-_FINISHED_PAGE = (
-    "This sign-in has already finished. Go back to the Kiro Crew dashboard to see the result."
-)
+_FINISHED_PAGE = "This sign-in has already finished. Go back to Kiro Crew to see the result."
 _REPLACED_PAGE = (
     "This sign-in was replaced by a newer one. You can close this window and finish "
-    "signing in from the Kiro Crew dashboard."
+    "signing in from Kiro Crew."
 )
 # Every page the tab lands on is titled, so the tab does not read as an untitled page.
 _PAGE_HEAD = (
@@ -533,7 +527,7 @@ async def wait_for_callback(
         except AccountRefusedError:
             text = _REFUSED_PAGE
         except OrganizationBlockedError:
-            text = SEE_WHY_PAGE
+            text = NOT_SIGNED_IN_PAGE
         except Exception:  # noqa: BLE001 - the caller reports the error itself
             text = f"{_EXCHANGE_FAILED} {after_failure}"
         else:

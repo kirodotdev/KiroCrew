@@ -108,7 +108,7 @@ async def test_it_signs_in_at_the_company_region_and_stays_in_its_partition(
     service, begin, host, query = await _begin(tmp_path, aws, start_url, typed)
     assert host == f"oidc.{sso_region}.amazonaws.com"
     page, result = await _approve(service, begin, query)
-    assert "Sign-in approved" in page
+    assert "company account is confirmed" in page
     assert result == {"status": "authorized", "provider": "Enterprise"}
     assert set(aws.hosts) == {host} | {f"management.{r}.kiro.dev" for r in asks}
 
@@ -143,7 +143,7 @@ async def test_several_profiles_ask_which_one(tmp_path, loopback_shape):  # noqa
         (None, "Ask your administrator", {"code": "no_kiro_profile"}),
         (
             (403, {"__type": "AccessDeniedException"}),
-            "to see why",
+            "sign you in",
             {
                 "code": "profile_lookup_failed",
                 "refusal": {"status": 403, "type": "AccessDeniedException"},
@@ -151,16 +151,20 @@ async def test_several_profiles_ask_which_one(tmp_path, loopback_shape):  # noqa
         ),
         (
             (400, {"__type": "AccessDeniedException", "reason": "KMS_AccessDeniedException"}),
-            "to see why",
+            "sign you in",
             {"code": "organization_blocked"},
         ),
         (
             (429, {}),
-            "to see why",
+            "sign you in",
             {"code": "profile_lookup_throttled", "refusal": {"status": 429}},
         ),
-        (aiohttp.ClientConnectionError("down"), "to see why", {"code": "profile_lookup_failed"}),
-        (asyncio.TimeoutError(), "to see why", {"code": "profile_lookup_failed"}),
+        (
+            aiohttp.ClientConnectionError("down"),
+            "sign you in",
+            {"code": "profile_lookup_failed"},
+        ),
+        (asyncio.TimeoutError(), "sign you in", {"code": "profile_lookup_failed"}),
     ],
 )
 @pytest.mark.asyncio
@@ -271,7 +275,7 @@ async def test_a_newer_sign_in_during_the_lookup_is_kept(tmp_path, loopback_shap
 
     service, begin, _, query = await _begin(tmp_path, _Slow({"us-east-1": ["Dev"]}))
     tab, result = await _approve(service, begin, query)
-    assert "Sign-in approved" in tab and "Login complete" not in tab
+    assert "company account is confirmed" in tab and "Login complete" not in tab
     assert result == {"status": "error", "code": "signed_in_during_login"}
     assert TokenStore(tmp_path).load("identity_center") is None
 
@@ -322,7 +326,7 @@ async def test_a_rule_of_the_organization_met_at_the_swap_is_named(
     page, result = await _approve(service, begin, query)
     if rule:
         # No code follows, so the tab names none.
-        assert "to see why" in page and "code shown there" not in page
+        assert "sign you in" in page and "code shown there" not in page
         assert result == {"status": "error", "code": "organization_blocked"}
     else:
         assert "code shown there" in page

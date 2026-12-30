@@ -115,6 +115,6 @@ class ProfileListed:
         if token.profile_arn:
             return portal.APPROVED_PAGE
         if self.failure is not None:
-            return portal.SEE_WHY_PAGE
+            return portal.NOT_SIGNED_IN_PAGE
         # Several profiles: the dashboard still asks which one.
         return portal.NO_PROFILE_PAGE if self.no_profile else portal.CHOOSE_PROFILE_PAGE

@@ -487,7 +487,7 @@ async def test_every_page_the_tab_lands_on_is_titled_and_names_the_dashboard(
         await service.cancel(begin["login_id"])
     assert says in page
     assert "<title>Kiro Crew sign-in</title>" in page
-    assert "the Kiro Crew dashboard" in page
+    assert "Kiro Crew" in page.split("<p>")[1]
 
 
 @pytest.mark.asyncio
