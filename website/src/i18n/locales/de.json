@@ -10671,6 +10671,7 @@
         "program_wake_failed": "Dieser Bot ist an der Anfrage deines Programms (ref: {{ref}}) gescheitert und versucht es nicht erneut. Prüfe, was er bereits getan hat, und lass dein Programm die Anfrage dann erneut senden.",
         "decision_card_save_failed": "Deine Antwort auf „{{title}}“ hat diesen Bot nicht erreicht, und dieser Chat konnte nicht gespeichert werden. Prüfe unter Einstellungen > Entwickler > System, ob noch Speicherplatz frei ist, und antworte noch einmal, sobald die Karte zurück ist.",
         "background_job_memory_stopped": "Der Arbeitsspeicher ist fast voll, daher stoppt {{productName}} die Hintergrundaufgabe „{{description}}“ in diesem Chat. Sie gehörte zu den Hintergrundaufgaben, die den meisten Speicher belegten ({{mb}} MB).",
+        "worker_stop_unsaved": "Ein Worker wurde gestoppt, aber das ist noch nicht gespeichert. Wenn seine Arbeit nach einem Neustart wieder anläuft, stoppe sie.",
         "queue_removal_unsaved": "Eine wartende Nachricht wurde entfernt, aber das ist noch nicht gespeichert. Wenn sie nach einem Neustart ausgeführt wird, stoppe sie.",
         "webhook_message_waiting": "Eine Webhook-Nachricht wartet, weil die Webhook-Einstellungen nicht gelesen werden können. Sie wird ausgeführt, sobald das wieder geht."
       },

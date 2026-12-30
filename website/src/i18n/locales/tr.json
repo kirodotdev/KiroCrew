@@ -11393,6 +11393,7 @@
         "program_wake_failed": "Bu bot, programınızın isteğinde (ref: {{ref}}) başarısız oldu ve yeniden denemeyecek. Botun şimdiye kadar ne yaptığını kontrol edin, ardından programınızın isteği yeniden göndermesini sağlayın.",
         "decision_card_save_failed": "“{{title}}” kartına verdiğiniz cevap bu bota ulaşmadı ve bu sohbet kaydedilemedi. Ayarlar > Geliştirici > Sistem bölümünde diskte boş alan olup olmadığını kontrol edin ve kart geri gelince yeniden cevaplayın.",
         "background_job_memory_stopped": "Bellek kritik düzeyde az olduğu için {{productName}} bu sohbetteki “{{description}}” arka plan görevini durduruyor. Bu, en çok belleği kullanan arka plan görevlerinden biriydi ({{mb}} MB).",
+        "worker_stop_unsaved": "Bir çalışan durduruldu, ancak bu henüz kaydedilmedi. İşi yeniden başlatmadan sonra tekrar başlarsa durdurun.",
         "queue_removal_unsaved": "Kuyruktaki bir mesaj kaldırıldı, ancak bu henüz kaydedilmedi. Yeniden başlatmadan sonra çalışırsa durdurun.",
         "webhook_message_waiting": "Webhook ayarları okunamadığı için bir webhook mesajı bekliyor. Ayarlar yeniden okunabildiğinde çalışır."
       },
