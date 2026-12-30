@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from browser_upload_helpers import sent
 from test_browser_ops_route import _install, _no_stream, _Supervisor
 from test_browser_upload_site_grant import _labels, _no_sites, _on_page, _person, _ran_ok
 
@@ -259,7 +260,7 @@ async def test_a_page_that_moved_before_the_card_opened_is_the_card_s_site(
     if args is None:
         monkeypatch.setenv("HOME", str(tmp_path))
         (tmp_path / "a.pdf").write_bytes(b"pdf")
-        args = {"ref": "e4", "path": str(tmp_path / "a.pdf")}
+        args = sent({"ref": "e4", "path": str(tmp_path / "a.pdf")})
     state = _person()
     first, _ = await mod.run_browser_op(_SESSION, op, args, state=state)
     sup.relay.send.assert_awaited_once_with("Target.getTargetInfo", {"targetId": "T1"})
