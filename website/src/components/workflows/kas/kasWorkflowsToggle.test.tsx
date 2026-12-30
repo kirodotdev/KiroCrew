@@ -91,7 +91,7 @@ describe('Kiro Workflows on Kiro Agent — the single Feature Previews toggle', 
     renderSection()
     const off = await openSwitch()
     // When: the save goes through and the read after it does not
-    vi.mocked(api.workflowEngine).mockRejectedValue(new Error('engine probe unavailable'))
+    vi.spyOn(api, 'workflowEngine').mockRejectedValue(new Error('engine probe unavailable'))
     fireEvent.click(off)
     // Then: the row says so
     expect(await screen.findByText('engine probe unavailable')).toBeInTheDocument()

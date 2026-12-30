@@ -270,7 +270,7 @@ describe('a name typed under New workflow', () => {
   it('opens the workflow it created with no question about the name', async () => {
     const created = recipe('my-flow')
     vi.spyOn(api, 'kasCreateRecipe').mockImplementation(async () => {
-      vi.mocked(api.kasRecipes).mockResolvedValue({ recipes: [REVIEW, DEPLOY, created] })
+      vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes: [REVIEW, DEPLOY, created] })
       return { source: created.source as string } as never
     })
     await typeName('my-flow')
@@ -282,7 +282,7 @@ describe('a name typed under New workflow', () => {
 
 describe('the launch form while the list under it is read again', () => {
   const readAgain = async (recipes: KasRecipe[]) => {
-    vi.mocked(api.kasRecipes).mockResolvedValue({ recipes })
+    vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes })
     await act(async () => { fireEvent.click(screen.getByTestId('kas-recipe-refresh')) })
   }
 
@@ -329,7 +329,7 @@ describe('the launch form while the list under it is read again', () => {
 
   it('stays on a workflow launched with nothing typed when another one comes first', async () => {
     const plain = { ...REVIEW, inputs: [] }
-    vi.mocked(api.kasRecipes).mockResolvedValue({ recipes: [plain, DEPLOY] })
+    vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes: [plain, DEPLOY] })
     await openCustomize()
     fireEvent.click(launchButton())
     await screen.findByRole('button', { name: i18nT('apps.workflows.kas.open_chat') })
@@ -340,7 +340,7 @@ describe('the launch form while the list under it is read again', () => {
 
   it('does not ask about launched text when the file lists its inputs in another order', async () => {
     const branch = { name: 'branch', type: 'string' }
-    vi.mocked(api.kasRecipes).mockResolvedValue({ recipes: [{ ...REVIEW, inputs: [...REVIEW.inputs, branch] }] })
+    vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes: [{ ...REVIEW, inputs: [...REVIEW.inputs, branch] }] })
     await openCustomize()
     fill('fix the login page')
     fireEvent.change(within(form()).getByRole('textbox', { name: /branch/i }), { target: { value: 'main' } })
@@ -355,7 +355,7 @@ describe('the launch form while the list under it is read again', () => {
 
   it('sends only the inputs the workflow has now', async () => {
     const branch = { name: 'branch', type: 'string' }
-    vi.mocked(api.kasRecipes).mockResolvedValue({ recipes: [{ ...REVIEW, inputs: [...REVIEW.inputs, branch] }] })
+    vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes: [{ ...REVIEW, inputs: [...REVIEW.inputs, branch] }] })
     await openCustomize()
     fill('fix the login page')
     fireEvent.change(within(form()).getByRole('textbox', { name: /branch/i }), { target: { value: 'old-branch' } })
@@ -376,7 +376,7 @@ describe('the launch form while the list under it is read again', () => {
     await waitFor(noDialog)
     pickRecipe('Deploy')
     fill('deploy it')
-    vi.mocked(api.kasRecipes).mockResolvedValue({ recipes: [recipe('Audit'), DEPLOY] })
+    vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes: [recipe('Audit'), DEPLOY] })
     await act(async () => { finish() })
     expect(await screen.findByRole('button', { name: /^Audit/ })).toBeInTheDocument()
     expect(task()).toHaveValue('deploy it')
