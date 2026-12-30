@@ -680,7 +680,16 @@ async def api_chat_slot_fork(
     cron_creator = source_creator if is_cron_creator(source_creator, state, cron_creator) else ""
     to_template = await conductor_root_fork_template(source.slot, source.execution)
     seed = None
-    if not (request_app or cron_creator or request.get(_sandboxed.OWN_SESSION_KEY)):
+    if not (
+        request_app
+        or cron_creator
+        or request.get(_sandboxed.OWN_SESSION_KEY)
+        or source.execution is None
+        # The skips New chat makes for the child this fork is: an app agent's chat
+        # (unless a conductor fork drops it) or one on a surface mode.
+        or (slot.app_agent_owner and not to_template)
+        or slot.mode not in ("", "member")
+    ):
         # A person's fork is a new chat they open: it starts on their Default Approval
         # Mode, as New chat does, never on the source chat's own pick. A bot's chat
         # keeps its Profile's mode (``seed_new_chat`` skips a crewmate's execution).
@@ -688,7 +697,7 @@ async def api_chat_slot_fork(
 
         child_execution = (
             source.execution.with_template(to_template, to_template)
-            if to_template and source.execution is not None
+            if to_template
             else source.execution
         )
 
@@ -972,6 +981,8 @@ async def fork_slot(
     that is not a refusal raises. On success the child is already saved,
     ``_sync_dashboard_slots`` has run and the slots update is pushed.
     """
+    if seed is not None and recheck is not None:
+        raise ValueError("fork_slot takes a seed or a recheck, not both")
     slot = source.slot
     inherited_execution = source.execution
     source_memory_identity = source.identity
@@ -1524,7 +1535,8 @@ async def fork_slot(
     # trailing flush afterwards. Deferring the push to the block's exit makes the
     # child's first frame carry its folder, tags, title, pin and whatever
     # ``stamp`` sets, and a child withdrawn inside the block is never announced.
-    # The block's only await is the memory bind; the transcript copy and its
+    # The block's awaits are the memory bind and ``seed`` (the start mode, so the
+    # first frame shows it; Approve for me there saves a record); the transcript copy and its
     # save stay outside it, so other slots' frames wait at most that long.
     with state.suspend_slots_push():
         new_slot = state.get_or_create_slot(
@@ -1609,7 +1621,7 @@ async def fork_slot(
             approval_news.tell_fork(slot, new_slot)
             if seed is not None:
                 await seed(new_slot)
-        except Exception:
+        except BaseException:  # a cancel during the seed's awaits, too
             await _withdraw_fork_child(state, new_slot, announced=False)
             sel().log_api_access(
                 caller=audit_caller,

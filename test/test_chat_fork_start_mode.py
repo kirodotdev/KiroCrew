@@ -128,11 +128,14 @@ async def test_a_yolo_chats_fork_takes_the_default_not_yolo(
     cfg.dashboard.default_approval_mode = "trust_reads"
     parent = _parent(state)
     _floor_monkeypatch.setattr(chat_yolo, "live", lambda s: s == effective_session_key(parent))
+    armed: list[Any] = []
+    _floor_monkeypatch.setattr(chat_yolo, "arm", lambda *a, **k: armed.append((a, k)))
 
     child = await _fork(state)
 
+    # The default, not Trust; and no YOLO grant is armed for the child.
     assert _mode(child) == "trust_reads"
-    assert chat_yolo.live(effective_session_key(child)) is False
+    assert armed == []
 
 
 @pytest.mark.asyncio
@@ -180,11 +183,40 @@ async def test_the_governance_ceiling_holds_the_fork_down(state, _floor_monkeypa
 async def test_a_bots_chat_keeps_its_profile_seed(state, _floor_monkeypatch) -> None:
     from kiro_crew.dashboard import crewmate_approval
 
-    _floor_monkeypatch.setattr(crewmate_approval, "crewmate_name_for", lambda c, e: "bot")
+    seen: list[Any] = []
+
+    def name_for(_cfg: Any, execution: Any) -> str:
+        seen.append(execution)
+        return "bot"
+
+    _floor_monkeypatch.setattr(crewmate_approval, "crewmate_name_for", name_for)
     _parent(state)
 
     child = await _fork(state)
 
+    assert _mode(child) == "normal"
+    assert seen and all(e is not None for e in seen)  # asked about the fork's own record
+
+
+@pytest.mark.asyncio
+async def test_a_fork_of_an_app_agents_chat_is_not_seeded(state) -> None:
+    """New chat skips an app agent's chat; so does its fork, which keeps that agent."""
+    _parent(state).app_agent_owner = "some-app"
+
+    child = await _fork(state)
+
+    assert child.app_agent_owner == "some-app"
+    assert _mode(child) == "normal"
+
+
+@pytest.mark.asyncio
+async def test_a_fork_of_a_surface_mode_chat_is_not_seeded(state) -> None:
+    """New chat skips a create on a surface mode; the fork keeps the parent's."""
+    _parent(state, mode="side")
+
+    child = await _fork(state)
+
+    assert child.mode == "side"
     assert _mode(child) == "normal"
 
 
