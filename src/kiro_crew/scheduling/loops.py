@@ -147,6 +147,9 @@ class LoopRow:
     origin: str = "monitor_start"
     #: The old engine's loop id it was carried from, else "".
     legacy_id: str = ""
+    #: Another loop of its chat replaced it, and its removal has not landed yet
+    #: (:meth:`Loops.retire`).
+    replaced: bool = False
 
 
 #: Each field's type, read from :class:`LoopRow` itself (its annotations are names).
@@ -249,6 +252,11 @@ class Loops:
         self._memory_waits: dict[str, asyncio.Event] = {}
         #: The start-failure streak each job was deferred for already.
         self._deferred: dict[str, int] = {}
+        #: Jobs another loop of their chat replaced whose removal has not landed yet.
+        self._replaced: set[str] = set()
+        #: Events dropped at delivery for a text edited since they were sent, until their
+        #: end is told (:meth:`superseded`).
+        self._stale: set[str] = set()
         #: The waiting wakes whose refusal by a crew or member tab is audited already.
         self._audited: set[str] = set()
         #: Per job, the stops of it run one at a time (:meth:`stop`), and so do its edits.
@@ -466,6 +474,15 @@ class Loops:
         """Whether *event_id* was sent by a Run now: it skips the quiet release."""
         return isinstance(event_id, str) and event_id in self._released
 
+    def superseded(self, job_id: str, event_id: str) -> bool:
+        """Whether *event_id*, which ended, was dropped at delivery for a text edited since it
+        was sent. It counts no wake, and a wake with the new text is sent now."""
+        if event_id not in self._stale:
+            return False
+        self._stale.discard(event_id)
+        self._wakes._keep(asyncio.ensure_future(self._wake_owed(job_id)))
+        return True
+
     def settled(self, event_id: str) -> None:
         """The event *event_id* ran or was dropped: its marks go with it."""
         self._released.discard(event_id)
@@ -639,6 +656,8 @@ class Loops:
             self._edits.pop(job, None)
             self._delivered_gen.pop(job, None)
             self._taking.pop(job, None)
+            self._replaced.discard(job)
+        self._stale = {event for event in self._stale if idle.job_of(event) not in job_ids}
         if self.store is None or self._wakes.idle is None:
             return
         try:
@@ -748,6 +767,31 @@ class Loops:
             logger.warning("loop jobs: %s resumed, its resume mark is not cleared", job_id)
         self._tell(self.job(job_id), "updated")
         return True
+
+    def retiring(self, job_id: str) -> bool:
+        """Whether another loop of *job_id*'s chat replaced it: it wakes nothing, no reader
+        shows it, and it waits only for its removal (:meth:`retire`)."""
+        return job_id in self._replaced or (
+            self.job(job_id) is not None and self.row(job_id).replaced
+        )
+
+    async def retire(self, job_id: str) -> bool:
+        """Remove *job_id*, which another loop of its chat replaced, with a ``replaced`` stop
+        record. A removal that fails (a busy store) leaves it marked, here and in its row
+        when that write lands: it wakes nothing, even after a restart, and each of its fires
+        tries the removal again. Whether it went."""
+        if self.job(job_id) is None:
+            return False
+        self._replaced.add(job_id)
+        try:
+            await self._update(job_id, lambda now: None if now.replaced else {"replaced": True})
+        except OSError:
+            logger.warning("loop jobs: %s is replaced only until a restart", job_id)
+        try:
+            return await self.cancel(job_id, reason="replaced")
+        except Exception:  # noqa: BLE001 - it stays marked; its next fire tries again
+            logger.warning("loop jobs: replaced %s stays until its removal lands", job_id)
+            return False
 
     async def cancel(self, job_id: str, *, reason: str = "", detail: str = "") -> bool:
         """Remove the loop job *job_id* and its rows, as ``monitor_stop`` removes a loop. A
@@ -1020,8 +1064,10 @@ class Loops:
 
     def sent(self, job_id: str, event_id: str) -> None:
         """The fire of *job_id* sends *event_id*: a Run now's skips the quiet release, and the
-        text generation it carries is kept for :meth:`at_delivery`."""
-        self._sent_gen[event_id] = self.row(job_id).generation
+        text generation it carries is kept for :meth:`at_delivery`. A fire that sends a
+        pending event again keeps its first generation: the inbox keeps the first text an id
+        was sent with."""
+        self._sent_gen.setdefault(event_id, self.row(job_id).generation)
         if job_id in self._run_now:
             self._run_now.discard(job_id)
             self._released.add(event_id)
@@ -1030,6 +1076,9 @@ class Loops:
         from kiro_crew.autonudge import enabled
         from kiro_crew.scheduling.chat_wakes import wake_rights
 
+        if self.retiring(job.id):
+            await self.retire(job.id)
+            return False
         if not enabled():
             return False  # ``KIROCREW_AUTONUDGE=0`` holds every loop.
         if not await asyncio.to_thread(wake_rights.key_readable):
@@ -1088,9 +1137,9 @@ class Loops:
                 await asyncio.wait_for(pacer.wait_turn(job.id), max(stop_at - time.monotonic(), 0))
             except asyncio.TimeoutError:
                 return False
-        # Stopped or removed while it waited.
+        # Stopped, removed or replaced while it waited.
         live = self.job(job.id)
-        return live is not None and live.enabled
+        return live is not None and live.enabled and not self.retiring(job.id)
 
     async def _end_reason(self, job: CronJob, chat: Conversation, row: LoopRow) -> str:
         """Why the loop ends now: its stop file, its own structural error, its caps."""
@@ -1113,7 +1162,7 @@ class Loops:
         :meth:`_end_reason` are read again, as the chat may have been busy since the fire.
         One that ended the loop stops it. A hold keeps the wake waiting (:meth:`waits`)."""
         job = self.job(job_id)
-        if job is None or not job.enabled:
+        if job is None or not job.enabled or self.retiring(job_id):
             return False
         row = self.row(job_id)
         reason = await self._end_reason(job, chat, row)
@@ -1121,10 +1170,13 @@ class Loops:
             await self.stop(job_id, reason)
             return False
         event = self._taking.pop(job_id, None)
-        sent = self._sent_gen.pop(event, None) if event is not None else None
-        if sent is not None and sent != row.generation:
-            # Sent with a text since edited: dropped, and a wake with the new text is sent.
-            self._wakes._keep(asyncio.ensure_future(self._wake_owed(job_id)))
+        # Kept until the event is settled (:meth:`settled`): a chat that does not take it
+        # now (busy, closed) is offered it again, and that try reads the same generation.
+        sent = self._sent_gen.get(event) if event is not None else None
+        if event is not None and sent is not None and sent != row.generation:
+            # Sent with a text since edited: dropped, counting no wake; a wake with the new
+            # text is sent once its end clears the job's pending event (:meth:`superseded`).
+            self._stale.add(event)
             return False
         self._delivered_gen[job_id] = row.generation
         try:

@@ -16,13 +16,15 @@ from typing import Any
 
 import pytest
 import test_quiet_loops as quiet
-from test_quiet_loops import CHAT, HOUR, Chat, Host, _job, _started, _stops, _wake
+from test_quiet_loops import CHAT, HOUR, Chat, Host, _job, _next_occurrence, _started, _stops, _wake
 
 from kiro_crew import autonudge
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop, join_loop_jobs
 from kiro_crew.autonudge_service.model import AutoNudgeStaleBaseline
+from kiro_crew.channel_host.inbox_worker import NOT_OPEN
 from kiro_crew.cron_service.store import CronStoreBusy
-from kiro_crew.scheduling import loops
+from kiro_crew.portable_events.worker import NotNow
+from kiro_crew.scheduling import chat_wakes, loops
 from kiro_crew.scheduling.chat_wakes import ChatWakes
 from kiro_crew.testing.wait import async_wait_until, default_timeout
 
@@ -149,6 +151,152 @@ async def test_a_replacing_arm_that_lands_answers_success_and_its_leftover_goes_
         await wakes.stop()
 
 
+async def _busy(*_a: Any, **_k: Any) -> bool:
+    raise CronStoreBusy("busy")
+
+
+async def _skipped(wakes: ChatWakes, job_id: str) -> None:
+    """One fire of *job_id* that sends nothing."""
+    job = _next_occurrence(wakes, job_id)
+    await wakes._fire(job)
+    assert job.run_skipped is True
+
+
+def _replaced(home: Path, loop_id: str) -> list[str]:
+    return [stop["reason"] for stop in _stops(home) if stop["loop_id"] == loop_id]
+
+
+@pytest.mark.asyncio
+async def test_a_leftover_whose_removal_stays_busy_wakes_nothing_and_goes_at_a_later_fire(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The arm landed and the schedule's store stays busy: the loop job it replaced never
+    wakes the chat in this process, no reader shows it, and the first fire whose removal
+    lands removes it with one ``replaced`` stop record."""
+    wakes = await _started()
+    try:
+        svc, _seen = _service(home, wakes)
+        job_id, loop_id = await _loop_id(wakes)
+        assert wakes.cron is not None
+        real = wakes.cron.remove_job_async
+        monkeypatch.setattr(wakes.cron, "remove_job_async", _busy)
+        own = await svc.add(slot_key=CHAT.tab, message="new", idle_secs=300)
+        assert svc.get_by_slot(CHAT.tab) is own
+        for _ in range(2):
+            await _skipped(wakes, job_id)
+            assert chat.taken == [] and _job(wakes, job_id) is not None
+        assert [v.id for v in svc.list_all()] == [own.id] and svc.get_by_id(loop_id) is None
+        assert _replaced(home, loop_id) == []
+        monkeypatch.setattr(wakes.cron, "remove_job_async", real)
+        await wakes._fire(_next_occurrence(wakes, job_id))
+        assert wakes.loops.jobs_of(CHAT) == [] and chat.taken == []
+        assert _replaced(home, loop_id) == ["replaced"]
+    finally:
+        svc.stop()
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_leftover_does_not_come_back_when_the_new_loop_goes(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person removes the loop that replaced a leftover whose removal failed: the chat
+    has no loop, in this process and after a restart, and the leftover wakes nothing."""
+    wakes = await _started()
+    try:
+        svc, _seen = _service(home, wakes)
+        job_id, loop_id = await _loop_id(wakes)
+        assert wakes.cron is not None
+        monkeypatch.setattr(wakes.cron, "remove_job_async", _busy)
+        own = await svc.add(slot_key=CHAT.tab, message="new", idle_secs=300)
+        assert await svc.remove(own.id)
+        assert svc.get_by_slot(CHAT.tab) is None and svc.list_all() == []
+        await _skipped(wakes, job_id)
+        assert chat.taken == []
+    finally:
+        svc.stop()
+        await wakes.stop()
+    again = await _started()
+    try:
+        svc, _seen = _service(home, again)
+        assert again.cron is not None
+        monkeypatch.setattr(again.cron, "remove_job_async", _busy)
+        join_loop_jobs(svc, lambda: again, started=True)
+        await async_wait_until(lambda: not svc._inflight_adds)
+        assert svc.get_by_slot(CHAT.tab) is None and svc.list_all() == []
+        await _skipped(again, job_id)
+        assert chat.taken == [] and _replaced(home, loop_id) == []
+    finally:
+        svc.stop()
+        await again.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_settle_at_start_that_fails_leaves_a_leftover_that_wakes_nothing(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The settle at start runs once in a process: a leftover whose removal fails there
+    still wakes nothing, and a later fire removes it."""
+    wakes = await _started()
+    try:
+        svc, _seen = _service(home, wakes)
+        job_id, loop_id = await _loop_id(wakes)
+        assert wakes.cron is not None
+        real = wakes.cron.remove_job_async
+        monkeypatch.setattr(wakes.cron, "remove_job_async", _busy)
+        # A store written before the settle existed: the leftover is not marked.
+        monkeypatch.setattr(svc._bridges[0], "retire", _no_retire)
+        own = await svc.add(slot_key=CHAT.tab, message="new", idle_secs=300)
+        monkeypatch.delattr(svc._bridges[0], "retire")
+        assert wakes.loops.row(job_id).replaced is False
+        join_loop_jobs(svc, lambda: wakes, started=True)
+        await async_wait_until(lambda: not svc._inflight_adds)
+        assert _job(wakes, job_id) is not None and _replaced(home, loop_id) == []
+        await _skipped(wakes, job_id)
+        assert chat.taken == [] and [v.id for v in svc.list_all()] == [own.id]
+        monkeypatch.setattr(wakes.cron, "remove_job_async", real)
+        await wakes._fire(_next_occurrence(wakes, job_id))
+        assert wakes.loops.jobs_of(CHAT) == [] and _replaced(home, loop_id) == ["replaced"]
+    finally:
+        svc.stop()
+        await wakes.stop()
+
+
+async def _no_retire(_loop_id: str) -> bool:
+    return False
+
+
+@pytest.mark.asyncio
+async def test_the_settle_tries_again_to_remove_an_older_loop_of_the_services_own(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wakes = await _started()
+    try:
+        svc, _seen = _service(home, wakes)
+        own = await svc.add(slot_key=CHAT.tab, message="old", idle_secs=300)
+        job_id, loop_id = await _loop_id(wakes)
+        # Armed after it, set, not left to the clock: two arms can share a tick.
+        _job(wakes, job_id).created_ts = own.created_ts + 1.0
+        real, tries = svc.remove, []
+
+        async def once_busy(*a: Any, **k: Any) -> bool:
+            tries.append(a)
+            if len(tries) == 1:
+                raise OSError(16, "busy")
+            return await real(*a, **k)
+
+        monkeypatch.setattr(svc, "remove", once_busy)
+        monkeypatch.setattr("kiro_crew.autonudge_service.schedule_bridge.SETTLE_RETRY_SECS", (0.0,))
+        join_loop_jobs(svc, lambda: wakes, started=True)
+        await async_wait_until(lambda: not svc._inflight_adds)
+        assert len(tries) == 2 and svc.get_by_id(own.id) is None
+        view = svc.get_by_slot(CHAT.tab)
+        assert view is not None and view.id == loop_id and _job(wakes, job_id).enabled
+    finally:
+        svc.stop()
+        await wakes.stop()
+
+
 @pytest.mark.asyncio
 async def test_a_landed_replacing_arm_removes_the_loop_job_before_it_is_announced(
     key: None, home: Path, host: Host, chat: Chat
@@ -240,8 +388,10 @@ async def test_a_cancelled_pause_or_clear_still_writes_its_stop_record(
         await async_wait_until(lambda: len(_stops(home)) == 1)
         assert _stops(home)[0]["reason"] == ("manual" if act == "pause" else "dashboard_delete")
         if act == "clear":
-            await async_wait_until(lambda: not wakes.loops.jobs_of(CHAT))
-            assert wakes.loops.store is not None and wakes.loops.store.rows == {}
+            store = wakes.loops.store
+            assert store is not None
+            # The job goes first, then its row (``Loops._cancel``), both to their end.
+            await async_wait_until(lambda: not wakes.loops.jobs_of(CHAT) and store.rows == {})
     finally:
         await wakes.stop()
 
@@ -397,29 +547,72 @@ async def test_a_failed_turn_is_charged_to_the_text_it_ran_and_a_spent_limit_to_
         await wakes.stop()
 
 
+@pytest.mark.parametrize("refused", [NOT_OPEN, "the session runs a turn"])
 @pytest.mark.asyncio
-async def test_a_waiting_wake_sent_before_an_edit_is_replaced_by_one_with_the_new_text(
-    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+async def test_a_wake_retried_after_an_edit_runs_the_new_text_and_spends_no_cycle(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch, refused: str
 ) -> None:
+    """A loop's wake the chat did not take (closed, busy) is offered again after a person
+    edits the text: that try is dropped and counts no wake, so even the loop's last cycle
+    is left, and a wake with the new text runs it."""
+    told: list[str] = []
+
+    async def tell(_state: Any, _at: Any, wake_id: str, **_kw: Any) -> None:
+        told.append(wake_id)
+
+    monkeypatch.setattr(chat_wakes, "_is_gone", lambda _state, _chat, _late: False)
+    monkeypatch.setattr(chat_wakes, "_WAIT_FLOOR_SECS", 0.2)  # flake-ok: the test's own bound
+    monkeypatch.setattr(loops, "CAP_GRACE_SECS", 0.0)
     wakes = await _started()
     try:
+        monkeypatch.setattr(wakes.reader._notes, "tell", tell)
         svc, _seen = _service(home, wakes)
-        job_id, loop_id = await _loop_id(wakes)
-        owed: list[str] = []
+        job_id, loop_id = await _loop_id(wakes, max_cycles=1)
+        tried: list[bool] = []
+        real = wakes.loops.at_delivery
 
-        async def wake_owed(_self: Any, job: str) -> None:
-            owed.append(job)
+        async def at_delivery(at: Any, job: str) -> bool:
+            go = await real(at, job)
+            tried.append(go)
+            return go
 
-        monkeypatch.setattr(loops.Loops, "_wake_owed", wake_owed)
-        event = f"schq_{job_id}_1"
-        wakes.loops.sent(job_id, event)
+        monkeypatch.setattr(wakes.loops, "at_delivery", at_delivery)
+        chat.answer = NotNow(refused)
+        job = _next_occurrence(wakes, job_id)
+        _job(wakes, job_id).timeout_secs = 1
+        await wakes._fire(job)
+        await async_wait_until(lambda: bool(tried))
+        assert all(tried)
         await svc.update(loop_id, message="a new goal")
-        assert wakes.loops.wake(CHAT, event) is not None
-        assert await wakes.loops.at_delivery(CHAT, job_id) is False
-        await async_wait_until(lambda: owed == [job_id])
-        fresh = f"schq_{job_id}_2"
-        wakes.loops.sent(job_id, fresh)
-        assert wakes.loops.wake(CHAT, fresh) is not None
-        assert await wakes.loops.at_delivery(CHAT, job_id) is True
+        chat.answer = None
+        wakes.reader.watch(CHAT, wakes.reader._boxes[CHAT])
+        await async_wait_until(lambda: len(chat.taken) == 1 and not wakes._ends)
+        assert False in tried  # the old text's try
+        text = chat.taken[0]["own_text"]
+        assert text.startswith("[auto-nudge cycle 1]") and "a new goal" in text
+        assert "check the build" not in text
+        # That turn was its one cycle.
+        await async_wait_until(lambda: not _job(wakes, job_id).enabled)
+        assert wakes.loops.row(job_id).stopped_reason == autonudge.CYCLE_CAP_REASON
+    finally:
+        svc.stop()
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_loops_queued_wake_is_gone_to_the_final_check(
+    key: None, home: Path, host: Host, chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The chat's last check before a turn (``quiet_state``) reads the replaced mark: a wake
+    that passed its delivery check before the mark starts no turn."""
+    wakes = await _started()
+    try:
+        job_id, _loop = await _loop_id(wakes)
+        event = f"schq_{job_id}_1"
+        assert wakes.quiet_state(CHAT, event) == "live"
+        assert wakes.cron is not None
+        monkeypatch.setattr(wakes.cron, "remove_job_async", _busy)
+        assert await wakes.loops.retire(job_id) is False
+        assert wakes.quiet_state(CHAT, event) == "gone"
     finally:
         await wakes.stop()

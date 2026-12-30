@@ -56,6 +56,10 @@ _EXPIRED_REASONS = frozenset(
         CONSECUTIVE_FAILURE_REASON,
     }
 )
+#: The waits between the settle's tries to remove a loop of the service's own that a newer
+#: loop job replaced. shortcut: bounded, so a store that stays busy past them keeps both
+#: loops until the next start; no caller arms such a loop job yet.
+SETTLE_RETRY_SECS = (1.0, 5.0, 30.0)
 
 
 class Bridge(Protocol):
@@ -71,6 +75,8 @@ class Bridge(Protocol):
     async def update(self, loop_id: str, patch: dict[str, Any]) -> NudgeLoop | None: ...
 
     async def remove(self, loop_id: str, reason: str, detail: str = "") -> NudgeLoop | None: ...
+
+    async def retire(self, loop_id: str) -> bool: ...
 
     async def fire_now(self, loop_id: str) -> tuple[NudgeLoop | None, str, int]: ...
 
@@ -226,7 +232,9 @@ class ScheduleBridge:
     async def settle(self) -> int:
         """At start, a chat holding a loop of the service's own and a loop job keeps the one
         armed last, and the other is removed with a ``replaced`` stop record: what an arm
-        that replaced it and stopped before its removal left. How many went."""
+        that replaced it and stopped before its removal left. A loop job whose removal
+        fails wakes nothing and goes at a later fire (``Loops.retire``); a loop of the
+        service's own is tried again :data:`SETTLE_RETRY_SECS` apart. How many went."""
         wakes, svc = self._find(), self._svc
         if wakes is None:
             return 0
@@ -234,18 +242,22 @@ class ScheduleBridge:
         for job in list(wakes.loops.jobs_of(None)):
             view = _view(wakes, job)
             own = svc._find_by_slot(view.slot_key)
-            if own is None:
-                continue
-            try:
-                if own.created_ts >= job.created_ts:
-                    await self.remove(view.id, "replaced")
-                else:
-                    await svc.remove(own.id, stop_reason="replaced")
-            except Exception:  # noqa: BLE001 - one chat's leftover must not stop the rest
-                logger.warning("AutoNudge: chat %s keeps two loops for now", view.slot_key)
-                continue
-            gone += 1
+            if wakes.loops.retiring(job.id) or (
+                own is not None and own.created_ts >= job.created_ts
+            ):
+                gone += await wakes.loops.retire(job.id)
+            elif own is not None:
+                gone += await self._remove_own(own.id, view.slot_key)
         return gone
+
+    async def _remove_own(self, loop_id: str, slot_key: str) -> bool:
+        for wait in (0.0, *SETTLE_RETRY_SECS):
+            await asyncio.sleep(wait)
+            try:
+                return await self._svc.remove(loop_id, stop_reason="replaced")
+            except Exception:  # noqa: BLE001 - one chat's leftover must not stop the rest
+                logger.warning("AutoNudge: chat %s keeps two loops for now", slot_key)
+        return False
 
     def attach(self, wakes: ChatWakes) -> None:
         """Tell the service each change of *wakes*' loops, as its own loops' changes are
@@ -273,7 +285,7 @@ class ScheduleBridge:
         wakes = self._wakes()
         if wakes is None:
             return None
-        for job in wakes.loops.jobs_of(None):
+        for job in _shown(wakes):
             if wakes.loops.row(job.id).loop_id == loop_id:
                 return wakes, job
         return None
@@ -289,7 +301,7 @@ class ScheduleBridge:
 
     def views(self) -> list[NudgeLoop]:
         wakes = self._wakes()
-        return [_view(wakes, job) for job in wakes.loops.jobs_of(None)] if wakes else []
+        return [_view(wakes, job) for job in _shown(wakes)] if wakes else []
 
     async def update(self, loop_id: str, patch: dict[str, Any]) -> NudgeLoop | None:
         found = self._job(loop_id)
@@ -322,6 +334,12 @@ class ScheduleBridge:
         view = _view(wakes, job)
         gone = await wakes.loops.cancel(job.id, reason=reason, detail=detail)
         return view if gone else None
+
+    async def retire(self, loop_id: str) -> bool:
+        """Remove the loop *loop_id*, which a loop of the service's own replaced: one whose
+        removal fails wakes nothing and is shown nowhere until a later fire removes it."""
+        found = self._job(loop_id)
+        return found is not None and await found[0].loops.retire(found[1].id)
 
     async def fire_now(self, loop_id: str) -> tuple[NudgeLoop | None, str, int]:
         found = self._job(loop_id)
@@ -374,6 +392,11 @@ class ScheduleBridge:
 
     def landed(self, slot_key: str) -> None:
         self._later(slot_key, lambda loops, job: loops.turn_landed(job))
+
+
+def _shown(wakes: ChatWakes) -> list[CronJob]:
+    """The loop jobs a reader sees: every one but those a loop of their chat replaced."""
+    return [job for job in wakes.loops.jobs_of(None) if not wakes.loops.retiring(job.id)]
 
 
 def _view(wakes: ChatWakes, job: CronJob) -> NudgeLoop:

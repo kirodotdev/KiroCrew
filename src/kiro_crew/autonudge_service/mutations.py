@@ -609,10 +609,11 @@ async def _add_unserialized(
             self._arm_from_deadline(loop)
         if replaced_bridge is not None:
             try:
-                await replaced_bridge[0].remove(replaced_bridge[1].id, "replaced")
-            except Exception:  # noqa: BLE001 - the arm is stored; its leftover goes at start
+                # One whose removal fails wakes nothing and goes at a later fire.
+                await replaced_bridge[0].retire(replaced_bridge[1].id)
+            except Exception:  # noqa: BLE001 - the arm is stored; its leftover goes later
                 logger.warning(
-                    "AutoNudge: loop job %s stays until the next start (its removal failed)",
+                    "AutoNudge: loop job %s is not marked replaced (its removal failed)",
                     replaced_bridge[1].id,
                     exc_info=True,
                 )
