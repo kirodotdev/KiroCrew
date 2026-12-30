@@ -255,19 +255,30 @@ def test_a_finish_refuses_an_edit_git_is_told_to_skip(crew, capsys, bit, gone):
     assert marker.is_file()
 
 
+def _answer_check_rules(monkeypatch, old_git: bool) -> None:
+    """Answer ``sparse-checkout check-rules`` for the rule ``/website/``, whatever git this host has.
+
+    git before 2.41 does not know the question, so the probe gets no answer.
+    """
+    probe = update_governance._git_probe
+
+    def _probe(proj, *args, **kw):
+        if "check-rules" not in args:
+            return probe(proj, *args, **kw)
+        assert args == ("sparse-checkout", "check-rules", "-z")
+        asked = kw["stdin"].decode("utf-8").split("\0")
+        kept = "".join(f"{path}\0" for path in asked if path.startswith("website/"))
+        return None if old_git else kept
+
+    monkeypatch.setattr(update_governance, "_git_probe", _probe)
+
+
 @pytest.mark.parametrize("old_git", [False, True])
 def test_a_finish_runs_in_a_sparse_checkout(crew, monkeypatch, old_git):
     marker = _pending_checkout(crew)
     _git(crew.proj, "sparse-checkout", "set", "--no-cone", "/website/")
     assert not (crew.proj / "a.txt").exists()
-    if old_git:
-        # git before 2.41 cannot say what the sparse rules keep.
-        probe = update_governance._git_probe
-        monkeypatch.setattr(
-            update_governance,
-            "_git_probe",
-            lambda proj, *args, **kw: None if "check-rules" in args else probe(proj, *args, **kw),
-        )
+    _answer_check_rules(monkeypatch, old_git)
 
     cli_server._update()
 
@@ -275,13 +286,23 @@ def test_a_finish_runs_in_a_sparse_checkout(crew, monkeypatch, old_git):
     assert not marker.exists()
 
 
-def test_a_finish_in_a_sparse_checkout_refuses_a_deletion_inside_its_rules(crew, capsys):
+@pytest.mark.parametrize("old_git", [False, True])
+def test_a_finish_in_a_sparse_checkout_and_a_deletion_inside_its_rules(
+    crew, monkeypatch, capsys, old_git
+):
+    """Refused where git can say what the rules keep; before 2.41 the finish runs."""
     marker = _pending_checkout(crew)
     _git(crew.proj, "sparse-checkout", "set", "--no-cone", "/website/")
     _git(crew.proj, "update-index", "--skip-worktree", "website/app.txt")
     (crew.proj / "website" / "app.txt").unlink()
     assert _git(crew.proj, "status", "--porcelain") == ""
+    _answer_check_rules(monkeypatch, old_git)
 
+    if old_git:
+        cli_server._update()
+        assert _counts(crew) == (1, 1, 1)
+        assert not marker.exists()
+        return
     with pytest.raises(SystemExit) as stop:
         cli_server._update()
 
@@ -500,14 +521,16 @@ def test_the_origin_proof_waits_as_long_as_the_listing(monkeypatch, tmp_path: Pa
     assert seen == [60, 60]
 
 
-def test_release_finish_refuses_a_tag_origin_does_not_confirm(crew, monkeypatch):
-    marker = _marker(crew.proj)
-    update_pending.write(marker, crew.target)
-    monkeypatch.setattr("kiro_crew.cli_server_update._origin_tag_commits", lambda *a, **k: set())
+@pytest.mark.parametrize("on_origin", [False, True])
+def test_release_finish_asks_origin_for_the_tag_and_not_this_checkout(crew, monkeypatch, on_origin):
+    marker = _pending_checkout(crew)
+    _git(crew.proj, "tag", "v9.9.9")
+    if on_origin:
+        _git(crew.proj, "push", "-q", "origin", "v9.9.9")
     calls: list[str] = []
     monkeypatch.setattr(cli_server, "_build_and_install", lambda proj: calls.append(proj))
 
-    with pytest.raises(SystemExit) as stop:
+    def _finish() -> None:
         cli_server._finish_pending(
             str(crew.proj),
             os.environ.copy(),
@@ -516,6 +539,13 @@ def test_release_finish_refuses_a_tag_origin_does_not_confirm(crew, monkeypatch)
             fetch_env=os.environ.copy(),
         )
 
+    if on_origin:
+        _finish()
+        assert calls == [str(crew.proj)]
+        assert not marker.exists()
+        return
+    with pytest.raises(SystemExit) as stop:
+        _finish()
     assert stop.value.code == 1
     assert calls == []
     assert marker.is_file()
