@@ -5,7 +5,7 @@ import { showInvisible } from '../../utils/invisibleText'
 import { Btn } from '../ui'
 import { CodeLines } from './CodeLines'
 import type { ReadingBlock, ReadingStep } from './types'
-import { say } from './words'
+import { say } from './say'
 
 const tone = (bad?: boolean, warn?: boolean) => (bad ? 'text-danger' : warn ? 'text-warn-text' : 'text-text')
 

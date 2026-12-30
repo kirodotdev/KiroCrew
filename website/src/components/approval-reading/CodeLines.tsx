@@ -6,7 +6,7 @@ import { PreviewHostCtx, previewQuery } from './preview'
 import { PreviewBody } from './PreviewBody'
 import { showInvisible } from '../../utils/invisibleText'
 import type { ReadingLine, ReadingSegment } from './types'
-import { say } from './words'
+import { say } from './say'
 import { i18nT } from '../../i18n/t'
 
 const SEGMENT_CLASS: Record<string, string> = {
@@ -112,7 +112,7 @@ function CodeLine({ line }: { line: ReadingLine }) {
               data-seg={i}
               data-path={path}
               aria-describedby={open === i ? id : undefined}
-              className={`box-decoration-clone -mx-[2px] rounded-sm px-[2px] outline outline-1 outline-border-strong hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-accent ${path ? 'cursor-pointer text-accent underline-offset-2 hover:underline' : `cursor-help ${SEGMENT_CLASS[seg.c ?? ''] ?? ''}`}`}
+              className={`box-decoration-clone -mx-0.5 rounded-sm px-0.5 outline outline-1 outline-border-strong hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-accent ${path ? 'cursor-pointer text-accent underline-offset-2 hover:underline' : `cursor-help ${SEGMENT_CLASS[seg.c ?? ''] ?? ''}`}`}
               onMouseEnter={() => {
                 settle()
                 if (path) rest.current = setTimeout(() => setHover(i), PREVIEW_DELAY_MS)
@@ -185,7 +185,7 @@ export function CodeLines({ lines }: { lines: ReadingLine[] }) {
   const touch = useIsTouchDevice()
   return (
     // Each part is a button of its own for keyboard and screen readers.
-    <div role="presentation" onClick={touch ? e => tapNearest(e.currentTarget, e.target as Element, e.clientX, e.clientY) : undefined} className="font-mono text-[13px] leading-5 text-text [font-variant-ligatures:none]">
+    <div role="presentation" onClick={touch ? e => tapNearest(e.currentTarget, e.target as Element, e.clientX, e.clientY) : undefined} className="font-mono text-[13px] leading-5 text-text" style={{ fontVariantLigatures: 'none' }}>
       {lines.map(line => <CodeLine key={line.n} line={line} />)}
     </div>
   )

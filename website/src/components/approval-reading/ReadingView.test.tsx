@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ReadingBody from './ReadingBody'
 import { ReadingView } from './ReadingView'
 import { whyText } from './words'
 import type { ApprovalReading } from './types'
@@ -9,10 +10,17 @@ vi.mock('./useReading', () => ({ useReading: () => reading }))
 
 const ok = (extra: object = {}) => ({ ok: true, raw: 'cat notes.txt', steps: [{ title: { k: 's.show', a: { path: 'notes.txt' } }, lines: [] }], losses: [], unchecked: false, ...extra }) as unknown as ApprovalReading
 const args = JSON.stringify({ command: 'cat notes.txt', description: 'Read the notes', working_dir: '/tmp' })
-const draw = (props: object = {}) => render(<ReadingView id="r1" args={args} title="Read the notes" fallback={<p>as sent</p>} {...props} />)
+const draw = (props: object = {}) => render(<ReadingBody id="r1" args={args} title="Read the notes" fallback={<p>as sent</p>} {...props} />)
 
 describe('the reading on the card', () => {
   beforeEach(() => { reading = ok() })
+
+  it('shows the command as sent until the view has loaded, then the view', async () => {
+    render(<ReadingView id="r1" args={args} fallback={<p>as sent</p>} />)
+    expect(screen.queryByText('as sent')).not.toBeNull()
+    expect(await screen.findByTestId('approval-reading')).toBeTruthy()
+    expect(screen.queryByText('as sent')).toBeNull()
+  })
 
   it('lists only the arguments the heading and code do not show', () => {
     draw()
