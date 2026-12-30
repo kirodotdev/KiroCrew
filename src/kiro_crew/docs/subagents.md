@@ -368,13 +368,24 @@ than run it without them, Kiro Crew leaves it out.
   used from the chat. Both files must be in your own agents folder,
   `~/.kiro/agents/`. An agent from a project's `.kiro/agents/` folder can't be
   used this way: Kiro Crew checks a project file's hooks as project hooks, so
-  they don't count as the same entry as a hook in your own folder. This works
-  only when the other agent has
-  no hook on another event (`postToolUse`, `stop`, `agentSpawn`,
-  `userPromptSubmit`): those run only
-  in a chat of its own. Where a security policy lists the hooks that may run, it
-  must allow the other agent's hooks under that agent's own name too. Start a new
-  chat session after the change.
+  they don't count as the same entry as a hook in your own folder. Where a
+  security policy lists the hooks that may run, it must allow the other agent's
+  hooks under that agent's own name too. Start a new chat session after the change.
+
+**Hooks on other events.** A hook on `agentSpawn`, `userPromptSubmit`,
+`postToolUse` or `stop` never keeps an agent out: none of them can refuse a call.
+The agent is used from the chat without those hooks, and the chat says so once
+when it starts, for example "helper-a starts here without its agentSpawn hooks.
+To run those hooks, open a chat with helper-a." The second sentence is left out
+when a security policy would not let those hooks run there either. The
+shell-audit hook that Kiro Crew puts in the agent files it makes is not named.
+Agents the default agent reaches through its own sub-agent tool, which you did
+not list, get no such line.
+
+When a listed agent is left out for what its file holds (its hooks, limits or
+servers), `gateway.log` gets one warning line with the reason and its cause, and
+the security log's `kas_subagent_target_denied` event names each denied agent,
+with each reason in the event's metadata.
 
 Hooks from the Hooks page and from `~/.kiro/hooks` run for every agent in every
 chat, so they never keep an agent out.

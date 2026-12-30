@@ -551,6 +551,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     # that enables that server keeps its own declaration of it.
     gated: set[str] = set()
     refused: set[str] = set()
+    refused_why: dict[str, str] = {}
     project_targets = partial(
         project_subagent_targets,
         agent,
@@ -566,13 +567,14 @@ def project(req: ProjectionRequest) -> ProjectionResult:
         scope_muted=scope_muted,
         folder_gated_out=gated,
         refused_out=refused,
+        refused_why=refused_why,
     )
     targets, targets_notice = project_targets()
     # A refused target the engine could still load from disk is denied, so
     # the refusal the notice names holds.
     listed = frozenset(refused)
     custom_agents = native_batch(
-        deny_refused_targets(custom_agents, agent, listed),
+        deny_refused_targets(custom_agents, agent, listed, refused_why),
         targets,
         agent=agent,
         session_key=session_key,
@@ -614,7 +616,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     )
     # The own agents the mount left out, denied by name before its deny on
     # every name: the engine's refusal quotes the first deny that matches.
-    custom_agents = name_left_out(custom_agents, agent, refused - listed)
+    custom_agents = name_left_out(custom_agents, agent, refused - listed, refused_why)
     if runtime_fabric_on():
         if req.engine_native_deferred:
             from kiro_crew.acp.kas_engine_native import without_engine_servers  # noqa: PLC0415
@@ -660,7 +662,9 @@ def project(req: ProjectionRequest) -> ProjectionResult:
         if n
     )
     names_refusal = (
-        any(shell_refused)
+        # A listed sub-agent the tool is denied, which the notice names, stays in view.
+        bool(listed and targets_notice)
+        or any(shell_refused)
         or "mcpServers" in keys_dropped
         or names_withheld_server(
             withheld, own_registry=not req.marks_pointers, from_file=registry_files

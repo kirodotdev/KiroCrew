@@ -9,13 +9,22 @@ shortcut: each paragraph is embedded once and every row made from it reuses that
 vector (the row adds a short suffix to the text). One embed per row would take over
 an hour on a 4-core runner. Recall scores the same number of vectors either way.
 
+It also writes a Knowledge Library, ``knowledge.db``: one source and the first 2,000
+docs paragraphs as its chunks, so ``local_knowledge_search`` searches real rows. The
+bench copies it into the gateway's ``workspace/knowledge/``.
+
+shortcut: a chunk reuses its paragraph's vector instead of a second embed of title
+plus text, as an ingest would do. Embedding is about 94% of the build time; a second
+embed per chunk would nearly double it. The search scores the same number of vectors.
+
 Usage (``HOME``, ``KIROCREW_HOME`` and ``KIRO_HOME`` in a temp or scratch folder):
 
     .venv/bin/python test/perf/tool_concurrency/make_store.py <out dir> \\
         [--member slack-bench] [--store member-slack-bench] \\
-        [--episodes 18000] [--facts 3000] [--lessons 1200]
+        [--episodes 18000] [--facts 3000] [--lessons 1200] [--chunks 2000]
 
-It writes ``<out dir>/memory.db`` (refused if it exists) and prints the row counts.
+It writes ``<out dir>/memory.db`` and ``<out dir>/knowledge.db`` (refused if either
+exists) and prints the row counts.
 """
 
 from __future__ import annotations
@@ -33,14 +42,54 @@ HERE = Path(__file__).resolve().parent
 DOCS = HERE.parents[2] / "src" / "kiro_crew" / "docs"
 
 
-def _paragraphs() -> list[str]:
-    found: list[str] = []
+def _paragraphs() -> list[tuple[str, str]]:
+    """Each docs paragraph with the name of the page it comes from."""
+    found: list[tuple[str, str]] = []
     for path in sorted(DOCS.rglob("*.md")):
         for para in re.split(r"\n\s*\n", path.read_text(encoding="utf-8", errors="ignore")):
             para = " ".join(para.split())
             if 60 <= len(para) <= 700 and not para.startswith(("|", "```", "#")):
-                found.append(para)
+                found.append((path.stem.replace("-", " "), para))
     return found
+
+
+def _library(path: Path, chunks: list[tuple[str, str, list[float]]]) -> int:
+    """Write the Knowledge Library: one source, *chunks* (title, text, vector) as its items."""
+    from datetime import datetime, timezone
+
+    from kiro_crew.knowledge.embedder import (
+        InProcessEmbedder,
+        embedder_signature,
+        floats_to_bytes,
+    )
+    from kiro_crew.knowledge.store import KnowledgeStore
+
+    signature = embedder_signature(InProcessEmbedder())
+    library = KnowledgeStore(str(path))
+    try:
+        source = library.add_source("Kiro Crew docs (bench)", "manual", "bench://docs")
+        for number, (title, text, vector) in enumerate(chunks):
+            library.add_item(
+                title,
+                text,
+                "document",
+                source_id=source,
+                chunk_index=number,
+                embedding=floats_to_bytes(vector),
+            )
+        # The search keeps only vectors stamped with the query's own embedding space.
+        library.db.execute(
+            "UPDATE items SET embedding_sig = ?, embedded_at = ?",
+            (signature, datetime.now(timezone.utc).isoformat()),
+        )
+        library.db.commit()
+        library.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return library.db.execute(
+            "SELECT count(*) FROM items WHERE embedding IS NOT NULL AND embedding_sig = ?",
+            (signature,),
+        ).fetchone()[0]
+    finally:
+        library.close()
 
 
 def main() -> int:
@@ -51,6 +100,7 @@ def main() -> int:
     parser.add_argument("--episodes", type=int, default=18000)
     parser.add_argument("--facts", type=int, default=3000)
     parser.add_argument("--lessons", type=int, default=1200)
+    parser.add_argument("--chunks", type=int, default=2000)
     parser.add_argument("--model-only", action="store_true", help="fetch the model, build nothing")
     args = parser.parse_args()
 
@@ -58,10 +108,12 @@ def main() -> int:
     from real_data_home import refuse_real_home
 
     db_path = args.out / "memory.db"
+    library_path = args.out / "knowledge.db"
     refuse_real_home()
     refuse_real_home(args.out)
-    if db_path.exists() and not args.model_only:
-        raise SystemExit(f"{db_path} exists")
+    for path in (db_path, library_path):
+        if path.exists() and not args.model_only:
+            raise SystemExit(f"{path} exists")
 
     from kiro_crew import embeddings
     from kiro_crew.config.loader import KiroCrewConfig
@@ -87,7 +139,8 @@ def main() -> int:
     if not ready:
         raise SystemExit("embedding model did not load")
 
-    paras = _paragraphs()
+    titled = _paragraphs()
+    paras = [text for _, text in titled]
     vectors: list[list[float]] = []
     for start in range(0, len(paras), 32):
         batch = paras[start : start + 32]
@@ -151,6 +204,10 @@ def main() -> int:
         print(f"{kind}: {rows} rows, {missing} without a vector", flush=True)
     if any(missing for _, _, missing in counts):
         raise SystemExit("some rows have no vector")
+    chunks = [(title, text, vectors[n]) for n, (title, text) in enumerate(titled[: args.chunks])]
+    if len(chunks) < args.chunks:
+        raise SystemExit(f"only {len(chunks)} docs paragraphs for {args.chunks} chunks")
+    print(f"knowledge: {_library(library_path, chunks)} chunks with a vector", flush=True)
     print(f"store built in {time.monotonic() - started:.0f} s", flush=True)
     return 0
 
