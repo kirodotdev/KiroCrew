@@ -255,7 +255,7 @@ def _volume(monkeypatch, volume):
     on_windows = volume == "no_links_windows"
     monkeypatch.setattr(desktop, "_on_windows", lambda: on_windows)
     if on_windows:
-        rename = os.rename
+        rename = os.rename  # rename-ok: the real rename under a fake of Windows refusal
 
         def windows_rename(src, dst):
             if os.path.lexists(dst):

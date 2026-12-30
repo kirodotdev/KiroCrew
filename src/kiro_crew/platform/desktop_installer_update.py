@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import rename_with_retry, replace_with_retry
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
 
@@ -1332,7 +1332,7 @@ def _record_started(version: str, pid: int) -> None:
             # No hard links on this volume. A Windows rename refuses a taken name too.
             if _on_windows():
                 try:
-                    os.rename(staging, target)
+                    rename_with_retry(staging, target)
                 except FileExistsError:
                     pass
             # shortcut: elsewhere the check and the write can race the helper by a
