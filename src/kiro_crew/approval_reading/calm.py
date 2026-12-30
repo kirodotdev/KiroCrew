@@ -47,6 +47,45 @@ def safe_variable(name: str) -> bool:
     return bool(_SAFE_NAME.fullmatch(name))
 
 
+#: A word before the program that changes neither the program nor its words.
+_PLAIN_BEFORE = _BEFORE | {"sudo", "time", "command", "nice", "builtin"}
+#: An earlier part of the line that leaves a later program doing something else.
+_REWIRES = re.compile(
+    r"\bgit\b[^;&|\n]*\bconfig\b(?![^;&|\n]*--(?:get|list)\b)|\bgh\s+(?:config\s+set|alias|extension)\b"
+    r"|\baws\s+configure\b|\b(?:cp|mv|ln|install|tee|rsync|curl|wget)\b[^;&|\n]*"
+    r"(?:/s?bin/|/hooks/|\.gitconfig|\.git/|\.aws/|\.kube/|\.config/gh)"
+    r"|>\s*\S*(?:/s?bin/|/hooks/|\.gitconfig|\.git/|\.aws/|\.kube/|\.config/gh)"
+)
+#: Ways other than ``name=value`` to put words with spaces or options into a variable.
+_BINDS = re.compile(
+    r"\bread\b|\bprintf\s+-v\b|\$\{\w+:?=|\bIFS=|\b(?:declare|typeset|local|readonly)\b"
+    r"|\bfor\s+\w+\s+in\b[^;\n]*[\"']"
+)
+
+
+def rewired(before: str) -> bool:
+    """Whether *before*, the line so far, changes what a later program does."""
+    return bool(_REWIRES.search(before))
+
+
+def binds_words(source: str) -> bool:
+    return bool(_BINDS.search(source))
+
+
+def runs_directly(before: Sequence[str]) -> bool:
+    """Whether the words before a program are all known to hand it on unchanged."""
+    timed = False
+    for raw in before:
+        name, eq, _ = raw.partition("=")
+        if raw == "timeout":
+            timed = True
+        elif timed and re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", raw):
+            timed = False
+        elif not (raw in _PLAIN_BEFORE or (eq and name.isidentifier() and safe_variable(name))):
+            return False
+    return True
+
+
 def _argv(command: ShellCommand) -> list[str]:
     words = [w.raw for w in command.argv]
     while words and words[0] in _BEFORE:
@@ -106,9 +145,11 @@ def calm_commands(top: Sequence[ShellCommand]) -> frozenset[tuple[int, int]]:
             return frozenset()
         if words[:1] == ["exec"] and command.redirects:
             return frozenset()
-        if command.separator == "(" and words and command.argv[-1].raw.isidentifier():
-            # A function's body may be called from a pipe.
-            return frozenset()
+        # Words run into "(": a function's body, or a zsh qualifier that runs code.
+        # Only "$(" and "<(" are read as what they are.
+        if command.separator == "(" and words:
+            if not (words[-1].endswith("$") or any(t is None for _, t in command.redirects)):
+                return frozenset()
         if any(depth):
             inside.add(place_of(command))
         if command.separator == "(":
@@ -151,6 +192,8 @@ def signal_zero(program: str, values: Sequence[str], assigned: bool, raws: Seque
     if program != "kill":
         return all(v in ("-f", "-x") or not v.startswith("-") and "$" not in v for v in targets)
     for value, raw in zip(targets, raws[skip:]):
+        # A quoted variable reaches here with its quotes.
+        value = re.sub(r'^"(\$.*)"$', r"\1", value)
         # Unquoted, a variable set here can hold ``-s 9``, which undoes the 0.
         quoted = raw.startswith('"') or raw == "$!" or not assigned
         if not re.fullmatch(r"\d+|%\d+|\$!|\$\{?\w+\}?", value) or ("$" in value and not quoted):
@@ -210,16 +253,29 @@ def _gh_api(values: Sequence[str]) -> bool:
     return method == "GET" or (not method and not fields)
 
 
+#: gh's own command groups; any other first word is an extension or an alias.
+_GH_GROUPS = frozenset(
+    {"pr", "issue", "repo", "run", "release", "workflow", "gist", "label", "ruleset", "cache",
+     "secret", "variable", "auth", "search", "org", "project"}
+)  # fmt: skip
+
+
 def _gh(values: Sequence[str]) -> bool:
     if values[:1] == ["api"]:
         return _gh_api(values[1:])
+    first = 2 if values[:1] in (["-R"], ["--repo"]) else 0
+    group = next((v for v in values[first:] if not v.startswith("-")), None)
+    if group is not None and group not in _GH_GROUPS and "--help" not in values:
+        return False
     return all(v.partition("=")[0] in _GH_LOOK for v in values if v.startswith("-"))
 
 
 #: Reads whose last word names a file that the answer is written into.
 _WRITES_OUTFILE = re.compile(
     r"get-(?:object|object-torrent|export|sdk|thing-shadow|latest-configuration|configuration"
-    r"|media.*|clip|snapshot-block)"
+    r"|media.*|clip|snapshot-block|query-result-stream|package-version-asset|job-output"
+    r"|work-unit-results|image-frame|image-set-metadata|read-set|reference|tile"
+    r"|raw-message-content)|describe-input-device-thumbnail"
 )
 
 

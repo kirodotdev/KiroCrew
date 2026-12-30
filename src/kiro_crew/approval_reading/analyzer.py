@@ -17,7 +17,15 @@ from kiro_crew.security import soft_confirm
 from kiro_crew.security.shell_commands import SUBST, HereDoc, ShellCommand, ShellWord, read_commands
 
 from .also import RUNS_PROGRAM, also, wget_as_curl
-from .calm import calm_commands, place_of, proven, safe_variable
+from .calm import (
+    binds_words,
+    calm_commands,
+    place_of,
+    proven,
+    rewired,
+    runs_directly,
+    safe_variable,
+)
 from .chips import chips, has_row, merged, option
 from .destroys import _Destroys
 from .functions import PassThrough, pass_throughs
@@ -89,6 +97,8 @@ _LOOKS = frozenset(
 )  # fmt: skip
 #: Programs with a line that says they only look, proven word by word.
 _SAYS_ONLY = frozenset({"kill", "pkill", "killall", "gh", "aws", "git"})
+#: Builtins that set a variable, for the shell or for what it starts.
+_SETTERS = frozenset({"export", "declare", "typeset", "local", "readonly"})
 #: Programs whose own work is project code this reading never opens.
 _OPAQUE = frozenset(
     {
@@ -924,9 +934,11 @@ class _Shell(_Destroys):
             reading.unread(
                 step, "u.eval" if base == "eval" else "u.source", name=_names(values[:1])
             )
-        elif base == "export":
+        elif base in _SETTERS:
             for value in values:
                 variable = value.partition("=")[0].rstrip("+")
+                if variable.startswith("-") and base != "export":
+                    continue
                 reading.odd = reading.odd or not safe_variable(variable)
                 if RUNS_PROGRAM.fullmatch(variable):
                     reading.configured = True
@@ -934,7 +946,10 @@ class _Shell(_Destroys):
                 if variable in ("PATH", "BASH_ENV", "LD_PRELOAD"):
                     reading.path_changed = True
                     step.say("s.path_changed", _PROGRAM, "warn", name=variable)
-            step.say("p.export", 10)
+            if base == "export":
+                step.say("p.export", 10)
+            else:
+                reading.unread(step, "u.unknown", name=base)
         elif base in ("pushd", "popd"):
             reading.folder = None
             # Bare, it goes back to a folder this reader does not keep.
@@ -964,6 +979,7 @@ class _Shell(_Destroys):
             and self.command_calm
             # A word the shell rewrites, a variable or ``xargs`` may undo the dry run.
             and not reading.odd
+            and not rewired(self.source[: command.words[0].start])
             and all(map(_as_written_word, args))
             and "xargs" not in [w.raw for w in command.words]
             and (look := looks_only(base, values))
@@ -1129,12 +1145,16 @@ class _Shell(_Destroys):
         reading = self.reading
         if not self.command_calm or reading.odd or reading.path_changed:
             return False
+        if rewired(self.source[: command.words[0].start]):
+            return False
         argv = list(command.argv)
         at = next(
             (i for i, w in enumerate(argv) if posixpath.basename(_shown(w)) in _SAYS_ONLY), None
         )
         if at is None:
             return True
+        if not runs_directly([w.raw for w in argv[:at]]):
+            return False
         base, words = posixpath.basename(_shown(argv[at])), argv[at + 1 :]
         values = [_value(w) for w in words]
         # ``{owner}`` is gh's own placeholder; a brace the shell expands has a comma or "..".
@@ -1144,7 +1164,8 @@ class _Shell(_Destroys):
         ):
             return False
         known = [v if v is not None else w.raw for v, w in zip(values, words)]
-        return proven(base, known, reading.configured, [w.raw for w in words])
+        assigned = reading.configured or binds_words(self.source)
+        return proven(base, known, assigned, [w.raw for w in words])
 
     def _remote(self, values: list[str], step: _Step) -> None:
         index = 0
