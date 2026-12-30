@@ -39,6 +39,7 @@ from kiro_crew.env import (
     describe_search_path,
     emit_env,
     expand_spec_args,
+    spec_launch_command,
 )
 from kiro_crew.mcp_cleanup import (
     adopt_copied_launch,
@@ -1296,8 +1297,7 @@ def _resolve_spec_command(
     server: str | None = None,
 ) -> tuple[str | None, str]:
     # Resolve the home/login-expanded values the spec emits, on the app's current runtime.
-    if isinstance(cmd, str):
-        cmd = platform_compat.current_bundle_command(expand_spec_args([cmd], server=server)[0])
+    cmd = spec_launch_command(cmd, server=server)
     return resolve_command(
         cmd, _expand_env_values(env, server=server) if isinstance(env, dict) else env
     )

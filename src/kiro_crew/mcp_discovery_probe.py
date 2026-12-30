@@ -31,6 +31,7 @@ from kiro_crew.env import (
     resolved_command_casing,
     sanitize_spec_env,
     saved_command_casing,
+    spec_launch_command,
     spec_path_key,
 )
 from kiro_crew.executors import mcp_probe_executor, subprocess_executor
@@ -706,10 +707,7 @@ async def probe_server(
         _declared_env = dict(
             zip(_env_keys, expand_spec_args([_spec_env[k] for k in _env_keys], server=server.name))
         )
-        _command = await asyncio.to_thread(
-            platform_compat.current_bundle_command,
-            expand_spec_args([server.command], server=server.name)[0],
-        )
+        _command = await asyncio.to_thread(spec_launch_command, server.command, server=server.name)
         _path_key = spec_path_key(_declared_env)
         _declared_path = _declared_env.get(_path_key, "") if _path_key else ""
         env["PATH"] = mcp_search_path(_declared_path if isinstance(_declared_path, str) else "")

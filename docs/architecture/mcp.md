@@ -2032,7 +2032,9 @@ answers the same file in the running runtime, only when the saved path is missin
 sits in a runtime directory of this app's `backend-dist` (the names in `served_dist`,
 the directory compared by file identity), and the running runtime holds an executable
 at the same relative path; every other command comes back unchanged. The saved line
-(`mcp.json`, `additions.json`) is not rewritten, so each reader of it applies the rule:
+(`mcp.json`, `additions.json`) is not rewritten, so each reader of it applies the rule,
+after expanding the home and login names a saved command may use (`${HOME}/...`;
+`env.spec_launch_command` does both):
 
 - the command step the spec rebuild and the change-card checks share
   (`mcp_sources._resolve_spec_command`), so a card that kept the saved line still
