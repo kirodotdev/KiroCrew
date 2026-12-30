@@ -413,7 +413,8 @@ Notable terminal (non-retryable) classes:
   overage; "overage" alone is not a limit), Codex's `hit your usage limit` (its
   `usageLimitExceeded` refusal, which names the allowance itself rather than a
   window; `reached your usage limit` reads the same, "approaching your usage
-  limit" does not), and the named exceptions (`MonthlyLimitError`,
+  limit" does not), z.ai's `Usage limit reached for 5 hour` (covered by
+  `usage limit (has been)? reached`), and the named exceptions (`MonthlyLimitError`,
   `FreeTierLimitExceeded`). The window must be one of those NAMED spellings, not
   any word before "limit", so a genuine "hit your rate limit" stays a retryable
   throttle. The formatter quotes the provider's own sentence

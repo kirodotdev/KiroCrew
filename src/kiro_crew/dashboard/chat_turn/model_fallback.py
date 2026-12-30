@@ -282,7 +282,10 @@ async def _fallback_swap_for_turn(slot: Any, client: Any) -> str | None:
     """Move the slot's live session onto the next usable fallback candidate.
 
     Called from the interactive error ladder once the same-model transient
-    budget is exhausted. Thin slot-state adapter over the SHARED walk step
+    budget is exhausted, or immediately on a spent usage limit for a
+    ``<provider>/<model>`` id (``slot._fallback_walk_excluded_providers`` names
+    the spent providers so only a model of another provider qualifies). Thin
+    slot-state adapter over the SHARED walk step
     (:func:`llm_helpers.advance_fallback_candidate` — the same body the
     unattended surfaces use, so skip rules and marker semantics cannot
     diverge): reconstructs a :class:`FallbackState` from the slot's per-cycle
@@ -294,6 +297,7 @@ async def _fallback_swap_for_turn(slot: Any, client: Any) -> str | None:
     chain = _agent_fallback_chain()
     if not chain:
         return None
+    excluded = frozenset(getattr(slot, "_fallback_walk_excluded_providers", frozenset()))
     # Same transaction lock as explicit picks: the
     # swap awaits set_model inside advance_fallback_candidate, and a pick
     # landing during that await could be overwritten by the swap — worse, the
@@ -325,6 +329,7 @@ async def _fallback_swap_for_turn(slot: Any, client: Any) -> str | None:
                 if slot._fallback_primary_model
                 else getattr(slot, "_refusal_fallback_primary", "")
             ),
+            excluded_providers=excluded,
         )
         try:
             candidate = await advance_fallback_candidate(
@@ -336,12 +341,16 @@ async def _fallback_swap_for_turn(slot: Any, client: Any) -> str | None:
             if fb_state.active:
                 _record_sticky_fallback(slot, client, fb_state.primary, fb_state.active)
                 slot._fallback_walked.append(fb_state.active)
+                if excluded and hasattr(slot, "_fallback_walk_excluded_providers"):
+                    slot._fallback_walk_excluded_providers = excluded
             raise
         slot._fallback_candidate_idx = fb_state.pos
         if candidate is None:
             return None
         _record_sticky_fallback(slot, client, fb_state.primary, candidate)
         slot._fallback_walked.append(candidate)
+        if excluded and hasattr(slot, "_fallback_walk_excluded_providers"):
+            slot._fallback_walk_excluded_providers = excluded
         return candidate
 
 
