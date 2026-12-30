@@ -15,7 +15,8 @@ reload or a gateway restart still reads it. One record per paused root (``paused
 * ``root_released``: the root itself starts turns again while the members the
   record still names stay held (a Resume that left a turn tearing down).
 * ``ended``, when present: the ``stopped`` members a person stopped since
-  (:func:`save_stops`). Resume all does not continue them; their own Continue does.
+  (:func:`save_stops`), and the members whose turn a person's Stop was ending when the
+  pause came. Resume all does not continue them; their own Continue does.
 * ``owed``: the members whose turn the dispatch gate ended because of the pause
   (:func:`owe_turn`). They stay in ``stopped`` whatever their Stop answered.
 
@@ -319,7 +320,7 @@ def _with_stops(
     out = {}
     for root, rec in records.items():
         named = {*rec["stopped"], *memory_only.get(root, {}).get("stopped", [])}
-        ended = sorted(k for k in named if k in rec.get("ended", []) or pressed(k))
+        ended = sorted({*rec.get("ended", []), *(k for k in named if pressed(k))})
         out[root] = {k: v for k, v in rec.items() if k != "ended"}
         if ended:
             out[root]["ended"] = ended
@@ -410,10 +411,14 @@ def record(root: str) -> dict[str, Any] | None:
     return {k: list(v) if isinstance(v, list) else v for k, v in rec.items()} if rec else None
 
 
-def pause(root: str, tree: list[str], stopped: list[str]) -> dict[str, Any]:
+def pause(
+    root: str, tree: list[str], stopped: list[str], ended: Iterable[str] = ()
+) -> dict[str, Any]:
     """Record *root* as paused, holding its whole crew. BLOCKING (one small file write).
 
     A second pause keeps what the first one stopped: Resume all continues both.
+    *ended* names the sessions whose turn a person's own Stop is ending: the turn the
+    agent starts for a job's end is then owed nothing (:func:`owe_turn`).
     """
     with _lock:
         _ensure_loaded()
@@ -427,7 +432,7 @@ def pause(root: str, tree: list[str], stopped: list[str]) -> dict[str, Any]:
             "paused_at": old.get("paused_at") or datetime.now(timezone.utc).isoformat(),
             "root_released": False,
             # A turn this pause stops is a later one than the Stop named.
-            "ended": sorted(set(old.get("ended") or []) - set(stopped)),
+            "ended": sorted((set(old.get("ended") or []) - set(stopped)) | set(ended)),
         }
         _commit(records)
         return dict(_records[root])
@@ -454,7 +459,7 @@ def settle_stopped(
         _commit(records)
 
 
-def owe_turn(slot_key: str) -> bool:
+def owe_turn(slot_key: str, *, asked: bool = True) -> bool:
     """Record that a turn the pause's dispatch gate ended is owed to Resume all. BLOCKING.
 
     The turn's prompt was already in the transcript (a send waiting on a
@@ -463,6 +468,10 @@ def owe_turn(slot_key: str) -> bool:
     that owes it, or a Resume all that already dropped the record and has not
     finished handing its stopped members back. ``False`` means the hold was lifted
     with nothing owed, so the gate lets the turn run.
+
+    *asked* False: the agent started the turn itself, for the end of a background job
+    say. Where a person's Stop ended the session's last turn, such a turn is owed
+    nothing: nobody asked the session to go on since.
     """
     global _unsaved
     with _lock:
@@ -471,7 +480,7 @@ def owe_turn(slot_key: str) -> bool:
         added: dict[str, list[str]] = {}
         for root, rec in _records.items():
             owes = slot_key in rec["held"] or _is_root_of(slot_key, root, rec)
-            if not owes:
+            if not owes or (not asked and slot_key in rec.get("ended", [])):
                 continue
             if slot_key in rec.get("ended", []):
                 # A later turn than the one the person stopped.
