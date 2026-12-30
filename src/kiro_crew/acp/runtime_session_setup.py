@@ -674,6 +674,13 @@ async def _kas_custom_agents(
     remote: dict[str, Any] = (
         {} if getattr(self, "_remote_workspace", None) is None else {"remote_workspace": True}
     )
+    # The tier the running process was wrapped at, for the share scope of a harness that
+    # takes it (``takes_sandbox_tier``); every other host's call is unchanged.
+    tier: dict[str, Any] = (
+        {"sandbox_tier": confinement_mode(self)}
+        if getattr(self._harness, "takes_sandbox_tier", False)
+        else {}
+    )
     from kiro_crew.acp.session_mcp_env_refs import session_env
 
     # A ${VAR} only this process's own extra env holds is relayed by name, for the
@@ -694,6 +701,7 @@ async def _kas_custom_agents(
             governance_app=governance_app,
             **worker,
             **remote,
+            **tier,
         )
     # Judged HERE, on the payload, so every path that builds one -- session/new
     # and session/load alike -- is covered, and a host that builds none (kiro:
