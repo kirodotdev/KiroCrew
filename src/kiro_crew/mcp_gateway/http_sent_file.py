@@ -119,8 +119,7 @@ async def _copy_in_sandbox(launch: Any, order: bytes) -> None:
             logger.warning("the copy of a file to send ended with status %d", proc.returncode)
     finally:
         if proc is not None and proc.returncode is None:
-            with contextlib.suppress(OSError):
-                platform_compat.kill_process_tree(proc.pid, platform_compat.SIGKILL)
+            await platform_compat.kill_and_reap(proc)
         _remove(cleanup)
 
 
