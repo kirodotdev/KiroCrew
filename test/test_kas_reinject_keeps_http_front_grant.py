@@ -551,6 +551,22 @@ async def test_an_agent_file_written_meanwhile_ends_no_job(
     assert world.sent == ([] if waits else [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD])
 
 
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_a_deny_added_to_a_sub_agents_file_waits_for_no_job(world, monkeypatch) -> None:
+    """Its author wrote that one, and only the sub-agent's own entry shows it."""
+    helper = {"id": "helper", "description": "helps", "prompt": "help"}
+    world.batch.append(helper)
+    await world.start()
+    _hold_a_job(monkeypatch, world.provider.session_id)
+    helper["permissions"] = {"rules": [_rule(match=["deployer"])]}
+    _server_added(world)
+
+    await world.reinject()
+
+    assert world.sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+
+
 @pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.parametrize("name", ["kirocrew-core", "docs"])
 def test_a_stub_and_its_front_element_compare_equal_as_kas_gets_them(monkeypatch, name) -> None:

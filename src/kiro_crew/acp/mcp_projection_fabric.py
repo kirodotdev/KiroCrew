@@ -142,25 +142,24 @@ def _compared(carried: dict[str, Any], served: dict[str, Any]) -> Any:
 
 
 def _without_listed_denies(agents: Any) -> Any:
-    """*agents* without the rules that deny the sub-agent tool agents by name.
+    """*agents* without the rules that deny the session's own agent other agents by name.
 
     Crew writes those from the agent files on disk (``kas_subagent_targets``), so a file
     added since the session started adds a name. The session ran without that rule till
-    now, and the file alone would not reload it.
+    now, and the file alone would not reload it. They are on the batch's first entry, the
+    session's own agent, whose author's denies the session's spec shows. A sub-agent's
+    author has no other place here, so every other entry is compared as it is.
     """
-    if not isinstance(agents, list):
+    own = agents[0] if isinstance(agents, list) and agents else None
+    block = own.get("permissions") if isinstance(own, dict) else None
+    rules = block.get("rules") if isinstance(block, dict) else None
+    if not isinstance(own, dict) or not isinstance(block, dict) or not isinstance(rules, list):
         return agents
-    out: list[Any] = []
-    for entry in agents:
-        block = entry.get("permissions") if isinstance(entry, dict) else None
-        rules = block.get("rules") if isinstance(block, dict) else None
-        if isinstance(block, dict) and isinstance(rules, list):
-            entry = {k: v for k, v in entry.items() if k != "permissions"}
-            kept = {**block, "rules": [r for r in rules if not _denies_by_name(r)]}
-            if kept != {"rules": []}:
-                entry["permissions"] = kept
-        out.append(entry)
-    return out
+    entry = {k: v for k, v in own.items() if k != "permissions"}
+    kept = {**block, "rules": [r for r in rules if not _denies_by_name(r)]}
+    if kept != {"rules": []}:
+        entry["permissions"] = kept
+    return [entry, *agents[1:]]
 
 
 def _denies_by_name(rule: Any) -> bool:
