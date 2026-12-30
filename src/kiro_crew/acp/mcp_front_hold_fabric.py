@@ -1,12 +1,13 @@
 """A turn waits briefly for the servers a gatewayd restart cut from its session (fabric-only).
 
-With the fabric on the engine connects to gatewayd itself, so a daemon restart (a server was
-added or removed) closes the connects a starting session has under way, and Crew asks for
-them again at once (``mcp_reattempt.reattempt_front_now``). A session that starts while the
-daemon is away has its first connects still waiting for the next one. A chat that is opened
-again in those seconds would send its turn first. Its model still holds the tools it loaded
-earlier, calls one, and is told the tool is not connected. On main the server is a stub that
-outlives the daemon and keeps the call until the next one answers.
+With the fabric on the engine connects to gatewayd itself, so a daemon restart (it died, or a
+change of its servers could not be made in place) closes the connects a starting session has
+under way, and Crew asks for them again at once (``mcp_reattempt.reattempt_front_now``). A
+session that starts while the daemon is away has its first connects still waiting for the
+next one. A chat that is opened again in those seconds would send its turn first. Its model
+still holds the tools it loaded earlier, calls one, and is told the tool is not connected. On
+main the server is a stub that outlives the daemon and keeps the call until the next one
+answers.
 """
 
 from __future__ import annotations
