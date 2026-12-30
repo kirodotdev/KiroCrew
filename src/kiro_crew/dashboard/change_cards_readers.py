@@ -206,10 +206,11 @@ def one_shot_context(at: str, timezone: str) -> dict[str, Any]:
 
 def _mcp_global_entry(name: str) -> tuple[bool, dict[str, Any] | None]:
     from kiro_crew.dashboard.handlers import mcp as mcp_handlers
+    from kiro_crew.mcp_file_save import read_mcp_text
     from kiro_crew.user_json import loads_user_json
 
     try:
-        data = loads_user_json(mcp_handlers._global_mcp_json().read_text(encoding="utf-8"))
+        data = loads_user_json(read_mcp_text(mcp_handlers._global_mcp_json()))
     except FileNotFoundError:
         data = {}
     except (OSError, ValueError):

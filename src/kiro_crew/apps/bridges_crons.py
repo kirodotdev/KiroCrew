@@ -1202,7 +1202,7 @@ async def disarm_app_crons_for_execution(
     """Atomically remove app-owned jobs with best-effort audit logging."""
     if cron_service is None:
         return 0
-    removed = await cron_service.remove_jobs_by_owner(f"app:{app_name}")
+    removed = await cron_service.remove_jobs_by_owner(f"app:{app_name}", delete_history=True)
     await end_removed_runs(cron_service, removed)
     try:
         sel().log_api_access(

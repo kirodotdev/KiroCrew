@@ -526,7 +526,8 @@ below).
    **Keep an SSH tunnel to this crew open** for the app's launch port (in the
    Add/Edit Remote Crew form the "no gateway is answering" dialog opens, or in
    Set Remote Host… on that window, below), and the app opens and maintains it;
-   saving either form applies the choice at once. Or run your own:
+   saving either form applies the choice at once, except while a gateway this
+   app started holds that port: then quit the app and open it again. Or run your own:
    ```bash
    ssh -L 5476:localhost:5476 YOUR_HOST.example.com
    ```
