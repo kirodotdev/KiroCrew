@@ -5,7 +5,8 @@ on the parent's session. Its card is a native card (``chat_turn/native_cards``);
 turn whose session runs the engine's own sub-agents the card also shows what the
 engine reported (the task, each tool call, why a child did not complete) and is
 marked ``engine`` so the page can say what the engine does not report. Every other
-native card keeps the path it had.
+native card keeps the path it had, with one addition: the card of a child a KAS
+session's own agent dispatched lists the child's tool calls too.
 
 The frames below are the shapes kiro-cli 3.5.0 (KAS 0.66.119) sent in a real run,
 cut to the fields read.
@@ -381,7 +382,17 @@ def _turn(state: Any, slot: Any) -> Any:
         _native_child_tc=set(),
         _native_card_output=slot._native_subagent_output,
         _native_card_output_len={},
+        # What the roster handler reads besides: a turn that is not an engine turn. It
+        # has no provider, so it is not a KAS turn either (``_output_turn`` gives it one).
+        _turn_native_activity=False,
+        _engine_dispatch_tasks={},
+        _engine_children=False,
     )
+
+
+async def _list(turn: Any, rows: list[dict[str, Any]]) -> None:
+    """Hand *rows* to *turn* as its roster event does."""
+    await cr._on_subagent_list(turn, AcpEvent(kind=EVENT_SUBAGENT_LIST, subagents=rows))
 
 
 def _tool_event(call: str, title: str) -> AcpEvent:
@@ -434,11 +445,80 @@ async def test_a_tool_title_holding_a_credential_is_redacted_before_the_cut() ->
 
 
 @pytest.mark.asyncio
-async def test_a_native_card_outside_an_engine_turn_gets_no_tool_frame() -> None:
+async def test_a_dispatched_childs_card_outside_an_engine_turn_lists_its_call_once() -> None:
+    """A child the session's own agent dispatched: in a KAS turn the roster row of its
+    dispatch frame makes its card list the call, as an engine card does, and the card
+    is not marked."""
     state, slot = _state(), _slot()
-    _sync(state, slot, _roster(_dispatch("in_progress")), engine=False)
+    turn = _output_turn(state, slot)
+    await _list(turn, _roster(_dispatch("in_progress")))
+    [(kind, spawn)] = _frames(state)
+    assert kind == "subagent_spawn" and "engine" not in spawn
     state.broadcast_ws.reset_mock()
-    turn = _turn(state, slot)
+
+    await cr._on_subagent_activity(turn, _tool_event("c1", "Wait 20 seconds then print one"))
+    await cr._on_subagent_activity(turn, _tool_event("c1", "Wait 20 seconds then print one"))
+    assert _frames(state) == [
+        (
+            "subagent_tool",
+            {
+                "id": f"native:{SUBTASK}",
+                "slot": "slot-1",
+                "tool": "Wait 20 seconds then print one",
+                "tool_call_id": "c1",
+                "tool_count": 1,
+            },
+        )
+    ]
+    assert turn._native_tc_card == {"c1": f"native:{SUBTASK}"}
+
+
+@pytest.mark.asyncio
+async def test_a_dispatched_childs_card_outside_an_engine_turn_takes_no_call_output() -> None:
+    """Only an engine card takes a finished call's output."""
+    state, slot = _state(), _slot()
+    turn = _output_turn(state, slot)
+    await _list(turn, _roster(_dispatch("in_progress")))
+    state.broadcast_ws.reset_mock()
+
+    await cr._on_subagent_activity(turn, _finished("c1", "hi there"))
+    assert [kind for kind, _frame in _frames(state)] == ["subagent_tool"]
+    assert slot._native_subagent_output == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("through", ["roster-handler", "sync-alone"])
+async def test_a_card_whose_row_names_no_dispatch_gets_no_tool_frame(through: str) -> None:
+    """A pipeline stage's row names no dispatch: outside an engine turn such a card
+    lists no call, in a KAS turn too and however its roster reached the sync."""
+    state, slot = _state(), _slot()
+    turn = _output_turn(state, slot)
+    [row] = _roster(_dispatch("in_progress"))
+    row = {key: value for key, value in row.items() if key != "dispatch_call"}
+    if through == "roster-handler":
+        await _list(turn, [row])
+    else:
+        _sync(state, slot, [row], engine=False)
+    state.broadcast_ws.reset_mock()
+
+    await cr._on_subagent_activity(turn, _tool_event("c1", "Wait 20 seconds then print one"))
+    assert _frames(state) == []
+    assert turn._native_tc_card == {"c1": f"native:{SUBTASK}"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", [ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, None])
+async def test_a_row_naming_a_dispatch_in_a_turn_that_is_not_kas_stays_as_it_was(
+    backend: str | None,
+) -> None:
+    """The key is read off the row, and a harness's own roster is not filtered for it:
+    only a KAS turn types the row, so any other turn's card lists no call. ``None`` is
+    a turn whose provider cannot be read."""
+    state, slot = _state(), _slot()
+    turn = _turn(state, slot) if backend is None else _output_turn(state, slot, backend)
+    await _list(turn, _roster(_dispatch("in_progress")))
+    assert "dispatch" not in slot._native_subagent_tracker[SUBTASK]
+    state.broadcast_ws.reset_mock()
 
     await cr._on_subagent_activity(turn, _tool_event("c1", "Wait 20 seconds then print one"))
     assert _frames(state) == []
@@ -676,3 +756,25 @@ def test_a_replayed_card_outside_an_engine_turn_carries_no_mark() -> None:
     _sync(state, slot, _roster(_dispatch("in_progress")), engine=False)
     [running] = DashboardState.native_subagent_snapshots(state)
     assert "frame_extras" not in running
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_dispatched_card_keeps_its_count_and_newest_call_and_no_mark() -> None:
+    """A reconnect mid-run sends a dispatched child's card what an engine card's
+    snapshot sends of its calls, and none of the engine card's own fields."""
+    state, slot = _state(), _slot()
+    state._slots = {slot.key: slot}
+    turn = _output_turn(state, slot)
+    await _list(turn, _roster(_dispatch("in_progress")))
+    await cr._on_subagent_activity(turn, _tool_event("c1", "ls"))
+    await cr._on_subagent_activity(turn, _tool_event("c2", "echo ok"))
+
+    [running] = DashboardState.native_subagent_snapshots(state)
+    assert running["last_tool"] == "echo ok"
+    assert running.get("frame_extras") == {"tool_count": 2, "last_tool_call_id": "c2"}
+
+    # A finished card's replay is a done frame, which carries neither.
+    await _list(turn, _roster(_dispatch("in_progress"), _dispatch("completed", rawOutput="one")))
+    [done] = DashboardState.native_subagent_snapshots(state)
+    assert done["done"] is True
+    assert "frame_extras" not in done

@@ -5,9 +5,12 @@ agent runs its in-turn sub-agents inside the KAS engine (``acp/kas_engine_subage
 Such a child is a native card (``chat_turn/native_cards``), and the engine reports more about
 it than the card's roster row carries, and less than a ``spawn_run`` child's card
 shows. This module holds that difference, and only a card of such a turn takes it
-(:func:`turn_runs_engine_children`); every other native card is drawn as it was. The
-one exception is an approval card's two display fields (:func:`approval_card_fields`),
-which every KAS turn shows.
+(:func:`turn_runs_engine_children`); every other native card is drawn as it was. Two
+things reach further. An approval card's two display fields
+(:func:`approval_card_fields`) are shown on every KAS turn. And the list of a child's
+tool calls is kept on the card of every child a KAS session's agent dispatched
+(:func:`dispatch_rows`, in a turn :func:`turn_runs_on_kas` names): outside an engine
+turn that card takes the list and nothing else an engine card carries.
 
 What the engine reports and the card shows: the task the child was given, each
 tool call the child makes, and why a child that did not complete ended. What it does
@@ -29,6 +32,8 @@ from __future__ import annotations
 import secrets
 from typing import Any
 
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.kas_subagent_runs import NATIVE_CHILD_ROSTER_CAP, liveness_key
 from kiro_crew.security import redact
 from kiro_crew.security.redaction_switch import always_scan, credential_pass_bypassed
@@ -155,7 +160,9 @@ def turn_runs_engine_children(turn: Any) -> bool:
     """Whether this turn's native sub-agents are the engine's own under the ``kas_subagents`` preview.
 
     What the turn's session registered (:func:`session_runs_engine_children`), read
-    once per turn. Any failure to read it is False, which draws the cards as they were.
+    once per turn. Any failure to read it is False: the turn's cards are then not
+    engine cards. In a KAS turn the card of a dispatched child still lists the child's
+    tool calls (:func:`dispatch_rows`).
     """
     known = turn._engine_children
     if known is None:
@@ -259,6 +266,60 @@ def engine_rows(
     return shown
 
 
+class DispatchRow(dict[str, Any]):
+    """A roster row of a sub-agent a KAS session's agent dispatched, outside an engine turn.
+
+    A type, not a key, as :class:`EngineRow` is: only :func:`dispatch_rows` builds one,
+    and the turn hands it only a KAS turn's roster (:func:`turn_runs_on_kas`).
+    """
+
+
+def turn_runs_on_kas(turn: Any) -> bool:
+    """Whether *turn*'s session runs on KAS: the backend its provider reports.
+
+    A turn whose provider cannot be read answers False, which leaves its roster rows
+    as they are.
+    """
+    backend = capabilities_of(getattr(turn, "client", None)).backend
+    return backend == ACP_BACKEND_KAS  # harness-ok: only KAS reports a dispatch row
+
+
+def dispatch_rows(rows: object) -> object:
+    """The roster *rows* of a KAS turn that is not an engine turn, each dispatched
+    child's row as a :class:`DispatchRow`.
+
+    A chat whose own agent mounts the engine's sub-agent tool itself (a person's own
+    agent, one a tool installed, any agent Kiro Crew mounted no helper for) starts
+    its children in the engine too. Such a child's tool call reaches the turn only
+    as its activity event, as an engine child's does, so its card lists the call
+    from that event (:func:`child_tool_frame`). The card takes nothing else an
+    engine card carries: no mark, no task or agent off the dispatch, and no call's
+    output.
+
+    The row of such a child is the one the session handle wrote from a dispatch
+    frame: it carries ``dispatch_call``, which only Kiro Crew's KAS session handle
+    writes (``acp.session_handle_native_children``). Every other row comes back as it
+    is: a pipeline stage's, which names no dispatch, and a row that carries no such
+    key.
+
+    The key is read off the row, and a roster a harness sends whole is not filtered
+    for it. So the turn calls this only for a KAS session's roster
+    (:func:`turn_runs_on_kas`): a row of any other harness is never typed, whatever
+    it carries. A KAS roster that carried the key off the wire would have that
+    child's card list the calls the engine reports for it; nothing but that list
+    reads the mark.
+    """
+    if not isinstance(rows, list):
+        return rows
+    return [DispatchRow(row) if _is_dispatch(row) else row for row in rows]
+
+
+def _is_dispatch(row: object) -> bool:
+    """Whether roster *row* was written from a KAS dispatch frame."""
+    call = row.get("dispatch_call") if isinstance(row, dict) else None
+    return isinstance(call, str) and bool(call)
+
+
 def remember_dispatch_tasks(tasks: dict[str, str], rows: object) -> None:
     """Keep, in *tasks*, the task each roster row's dispatch named, by its call id.
 
@@ -357,11 +418,13 @@ __all__ = [
     "ENGINE_TOOL_CALLS_KEPT",
     "ENGINE_TOOL_TITLE_MAX",
     "ENGINE_TURN_FIELD",
+    "DispatchRow",
     "EngineRow",
     "SHOWN_LOOKAHEAD",
     "approval_card_fields",
     "child_tool_frame",
     "cut_unsplit",
+    "dispatch_rows",
     "engine_rows",
     "engine_turn_key",
     "remember_dispatch_tasks",
@@ -369,4 +432,5 @@ __all__ = [
     "shown_cut",
     "shown_reason",
     "turn_runs_engine_children",
+    "turn_runs_on_kas",
 ]

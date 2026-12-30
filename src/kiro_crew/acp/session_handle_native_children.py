@@ -205,7 +205,12 @@ def _dispatch_details(update: dict, status: str) -> dict[str, str]:
     (``rawInput.name`` / ``rawInput.prompt``); ``failure`` is the engine's reason on
     a ``failed`` frame (``rawOutput``, a string there). Each is kept only when the
     frame holds it as a string, and bounded for storage like every other row field.
-    Nothing but a KAS engine turn's card reads them (``dashboard.engine_subagent_cards``).
+    ``dashboard.engine_subagent_cards`` reads them: a KAS engine turn's card
+    (``target``, ``prompt``, ``failure``), a dispatch's approval card on every KAS turn
+    (``dispatch_call``, ``prompt``), and, in a KAS turn that is not an engine turn, the
+    card of a dispatched child, which ``dispatch_call`` marks so that it lists the
+    child's tool calls. Besides it, only ``subagent_parts.monitor_surface`` reads one,
+    ``dispatch_call``, to end a managed run's call when the roster reports it finished.
 
     ``target``, ``prompt`` and ``failure`` are shown, each cut to its display bound by
     the card, never here: a cut made here would split a credential before anything
