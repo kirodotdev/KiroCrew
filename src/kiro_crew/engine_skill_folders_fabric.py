@@ -7,8 +7,8 @@ another folder, so the engine keeps the old list for every later chat it takes. 
 process of its own reads the folder as it starts, and a shared engine has to give the same.
 
 So the lease table remembers which folder stood at each path when a chat was placed
-(:class:`SkillFolders`), and a placement that finds another one there closes that engine to
-joins. The chats on it keep running, as they do beside a process each. A folder that did not
+(:class:`SkillFolders`), and a placement that finds another one there, or none, closes that
+engine to joins. The chats on it keep running, as they do beside a process each. A folder that did not
 exist when the engine started and is made later is seen by the engine, so that is no change
 here. Fabric-only: main's path never imports this module.
 """
@@ -62,8 +62,8 @@ class SkillFolders:
                 self.read.setdefault(path, folder)
 
     def replaced(self, now: dict[str, FolderId | None]) -> bool:
-        """Whether another folder than the one read here stands at one of *now*'s paths."""
-        return any(
-            folder is not None and self.read.get(path, folder) != folder
-            for path, folder in now.items()
-        )
+        """Whether a folder read here is gone from one of *now*'s paths, or another one is there.
+
+        A gone folder counts: the chat placed while it is away stays on its engine, and an
+        engine whose watched folder went does not see the one put back."""
+        return any(self.read.get(path, folder) != folder for path, folder in now.items())

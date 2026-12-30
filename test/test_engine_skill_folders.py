@@ -77,7 +77,9 @@ def test_a_replaced_folder_sends_the_next_chat_to_a_new_engine(places, tmp_path,
     asyncio.run(scenario())
 
 
-def test_a_folder_missing_for_a_while_is_compared_with_the_one_read(places, tmp_path):
+def test_a_chat_opened_while_the_folder_is_away_does_not_join_the_engine_that_read_it(
+    places, tmp_path
+):
     folder = places["kiro home"]
     folder.mkdir(parents=True)
 
@@ -86,10 +88,10 @@ def test_a_folder_missing_for_a_while_is_compared_with_the_one_read(places, tmp_
         aside = folder.with_name("aside")
         folder.rename(aside)  # rename-ok: a folder in this test's own tree
         _, without = await _chat(tmp_path / "work")
-        assert without is old, "the engine sees its folder go"
+        assert without is not old, "the old engine does not see the folder that is put back"
         folder.mkdir()
-        _, new = await _chat(tmp_path / "work")
-        assert new is not old
+        back, same = await _chat(tmp_path / "work")
+        assert same is without and back.joined, "an engine sees a folder that appears"
 
     asyncio.run(scenario())
 

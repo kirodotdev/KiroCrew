@@ -667,8 +667,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         return closed
 
     def close_where_skills_were_replaced(self, now: dict[str, FolderId | None]) -> int:
-        """Close to joins each engine that read another skill folder at one of *now*'s paths;
-        how many closed."""
+        """Close to joins each engine that read a skill folder which is gone from one of
+        *now*'s paths, or replaced; how many closed."""
         stale = {id(e.runtime) for e in self._entries if e.skills.replaced(now)}
         return self.close_runtimes_to_joins(lambda runtime: id(runtime) in stale) if stale else 0
 

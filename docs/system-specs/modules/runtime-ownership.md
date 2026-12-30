@@ -113,13 +113,14 @@ still be resident and its returned lease frees no real room; or a mid-session MC
 sign-in whose link a live session was shown ended without success
 (`kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in`, see acp-client.md), because
 that engine keeps the client the authorization server may have forgotten and only a
-new engine registers again; or a skill folder it has read was replaced
+new engine registers again; or a skill folder it has read was replaced or is gone
 (`engine_skill_folders_fabric`, checked at each KAS placement for `~/.kiro/skills`,
 `~/.agents/skills` and the chat folder's `.kiro/skills` and `.agents/skills`): KAS scans those
 folders once for all its sessions and its watcher loses a folder that is deleted and made
 again, so every later chat would keep the old list. A folder counts as replaced when its
-device, file number or creation time differs from the one the first chat found there; one
-that is missing, or appears later, does not. Each case but the last counts once in `kirocrew.chat_runtime_share.reclaimed`
+device, file number or creation time differs from the one the first chat found there. A
+folder that is gone counts too, because a chat placed while it is away would not see it
+come back; one that appears later does not. Each case but the last counts once in `kirocrew.chat_runtime_share.reclaimed`
 under its own `reason` ([metrics](metrics.md)); with the switch off only `rss` does. The subagent arm reads
 the same fact with the fabric on only: a host with a close that ENDED unanswered takes no new shared
 subagent (`_should_use_session_sharing_impl` reads
