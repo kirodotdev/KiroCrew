@@ -51,6 +51,8 @@ import socket
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 
+from kiro_crew import platform_compat
+
 #: Longest summary line the board shows.
 SUMMARY_CHARS = 140
 #: Longest title shown on a row.
@@ -370,9 +372,18 @@ def _scope(project: str) -> _Scope:
             out.add(os.path.realpath(path))
         return out
 
+    def home_spellings(home: str) -> set[str]:
+        # Windows also names the home by its 8.3 short spelling (``ALEXAN~1``),
+        # which a ``%TEMP%`` path can carry; "" off Windows.
+        out = spellings(home)
+        short = platform_compat.short_path_name(home) if home else ""
+        if short:
+            out.add(short)
+        return out
+
     homes = tuple(
         p
-        for p in (_absolute(h) for h in spellings(os.path.expanduser("~")))
+        for p in (_absolute(h) for h in home_spellings(os.path.expanduser("~")))
         if p is not None and p.segments
     )
     # A project at or above home (``/home``) is never cut: the account under it
