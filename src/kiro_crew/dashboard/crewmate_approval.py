@@ -214,10 +214,10 @@ def file_mode_of(slot: Any) -> str | None:
     from kiro_crew.dashboard.chat_utils import slot_history_key
     from kiro_crew.execution_context import read_session_execution
 
-    config = live.snapshot() or KiroCrewConfig.load()
     try:
+        config = live.snapshot() or KiroCrewConfig.load()
         name = _bot_name(config, slot, read_session_execution(slot_history_key(slot)))
-    except Exception:  # noqa: BLE001 - an unreadable record names no Bot
+    except Exception:  # noqa: BLE001 - an unreadable file or record names no Bot
         return None
     return _file_mode(config, name) if name and not _not_read_whole(config) else None
 

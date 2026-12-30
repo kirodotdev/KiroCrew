@@ -3002,8 +3002,8 @@ by the dotted key or inside an `agents.<name>` object, refuses a value outside
 stored value outside them (a hand edit, `config set --file`) still loads as `""`,
 so the thread opens in `trust` as before, and the loader logs one warning naming
 the Bot and the value on each disk read (#53340). A stored choice is applied as stored, a grant already on the slot is
-kept, and so is a Normal or Approve for me the owner picked in the chat (`_own_mode`), and the seed
-runs once per in-memory slot (`_member_approval_seeded`).
+kept, and the seed runs once per in-memory slot (`_member_approval_seeded`), and not after a mode the
+owner picked in the chat.
 YOLO is never a Bot setting: it is process-global.
 The **Summarize old messages at** row is the Bot's `autocompact_pct`
 (`agents.<name>.autocompact_pct`, #37072): how full each of its chats may get,
@@ -3068,7 +3068,8 @@ A mode cleared or misspelt changes no open chat, nor does a file that cannot be
 read; a chat opened again, or restored after a restart with no mode the owner picked in it, starts
 from the record as before. A mode the owner picked in a chat that a restart gives back
 (`chat_trust_restart.py`) is compared with an edit made while the gateway was down: one that changed the
-value ends the pick. A pick made before the chat's first turn is not compared (#61951).
+value ends the pick. A pick made before the chat's first turn is compared from the Profile mode read as
+it took effect (`mode_scope.after_pick`).
 A YOLO turned on in one chat stays on whatever the mode becomes. A hand edit does not end YOLO for
 the whole gateway, which a Profile save of Normal does, and sessions a chat created are lowered with it, never
 raised. Where hand edits wait for the owner's Apply, all this starts once it is applied. The

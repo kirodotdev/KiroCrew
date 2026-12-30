@@ -236,6 +236,7 @@ async def save_widening(
     owner_set: bool,
     pick: Pick | None = None,
     own_pick: bool | None = None,
+    in_chat: bool = True,
 ) -> bool:
     """Put a widening pick of *mode* for *slots* in the chats record before it takes effect.
 
@@ -262,6 +263,7 @@ async def save_widening(
         mode,
         owner_set=owner_set,
         own_pick=own_pick,
+        in_chat=in_chat,
         still=None if pick is None else pick.is_newest,
     )
     if release is None:
@@ -298,7 +300,7 @@ def begin_pick(state: Any, slot: Any, *, own: bool = False, order: int | None = 
     key = _session_of(slot)
     mine = gens[key] = gens.get(key, 0) + 1
     claimed = claims.get(key, 0)
-    from kiro_crew.dashboard.chat_trust_restart import drop_proposals
+    from kiro_crew.dashboard.chat_trust_restart import _recorded_mode, drop_proposals
 
     # An older pick's saved Trust for this chat is overtaken now, before this pick
     # writes: this pick's record never keeps it (the older one is refused at apply).
@@ -309,6 +311,7 @@ def begin_pick(state: Any, slot: Any, *, own: bool = False, order: int | None = 
     for stale in [k for k in holders if k not in open_keys and k != key]:
         del holders[stale]
     held: set[int] | None = None
+    own_mode = getattr(slot, "_own_mode", None)
     if own:
         marked = getattr(slot, "_mode_own_pick", False) is True
         held = holders.get(key)
@@ -328,6 +331,9 @@ def begin_pick(state: Any, slot: Any, *, own: bool = False, order: int | None = 
     def _undo() -> None:
         # The provisional mark goes once no pick that set or shared it is left,
         # unless a pick took effect since (:func:`note_own_pick` drops the holders).
+        if own_mode and _newest() and _recorded_mode(state, slot) == own_mode[0]:
+            # What this pick wrote before it was refused is gone: the one before it stands.
+            _set_own_mode(state, slot, own_mode)
         if held is None or holders.get(key) is not held or mine not in held:
             return
         held.discard(mine)
@@ -411,13 +417,21 @@ def note_own_pick(state: DashboardState, slot: Any, own: bool) -> None:
         chat_yolo.unlinked(_session_of(slot))
 
 
-def note_own_mode(state: Any, slot: Any, mode: str) -> None:
-    """The owner picks *mode* in *slot*'s session. Compared with what the chat holds when that
-    is recorded (``chat_trust_restart``), so a mode set by anything else later is no pick."""
+def keep_own_mode(state: Any, slot: Any, mode: str) -> None:
+    """The owner's pick of *mode* in *slot*'s own chat is finished: a Bot's chat keeps it, with
+    the Profile mode it was picked over (``_ChatSlot._own_mode``). Any other write of the
+    chat's mode clears it (``chat_trust_restart.clear_own_mode``)."""
+    from kiro_crew.dashboard.chat_trust_restart import NO_PROFILE_MODE
+
+    if getattr(slot, "_member_approval_seeded", False):  # else no Bot's: its mode is its own
+        _set_own_mode(state, slot, (mode, slot._member_approval_from or NO_PROFILE_MODE))
+
+
+def _set_own_mode(state: Any, slot: Any, own: tuple[str, str]) -> None:
     key = _session_of(slot)
     for sharing in list(state._slots.values()):
         if _session_of(sharing) == key:
-            sharing._own_mode = mode
+            sharing._own_mode = own
 
 
 def _set_own_pick(state: Any, slot: Any, own: bool) -> None:
@@ -1658,7 +1672,9 @@ async def before_pick(
             # finishes first, so this newer pick lands over it.
             await cancel_old_yolo_move(state)
         slots = [slot] if slot is not None else list(getattr(state, "_slots", {}).values())
-        if not await save_widening(state, slots, mode, owner_set=owner_set, pick=pick):
+        if not await save_widening(
+            state, slots, mode, owner_set=owner_set, pick=pick, in_chat=slot is not None
+        ):
             return not_saved_response() if pick.is_newest() else superseded_response()
         return None
     # On the loop, as every scope read is: a lapsed timed grant's expiry
@@ -1699,7 +1715,7 @@ async def before_pick(
 
 
 async def after_pick(
-    state: DashboardState, slot: Any, *, owner_set: bool, pick: Pick = _NO_PICK
+    state: DashboardState, slot: Any, *, owner_set: bool, pick: Pick = _NO_PICK, mode: str = ""
 ) -> None:
     """After a mode was picked in one chat: end its own YOLO, and mark the pick as its own.
 
@@ -1707,8 +1723,16 @@ async def after_pick(
     A pick for every chat (no *slot*) ends every chat's own YOLO, as it ends the
     gateway grant; its policies are re-derived by the change callback. *pick* is
     this pick's :func:`begin_pick`: a grant a newer pick in the chat armed meanwhile
-    is left alone, checked under the grant store's lock.
+    is left alone, checked under the grant store's lock. *mode* is the mode picked.
     """
+    if owner_set and slot is not None and mode not in ("", "yolo"):
+        if getattr(slot, "_member_approval_seeded", True) is False:
+            # A Bot's chat before its first turn: that turn seeds nothing over the pick.
+            from kiro_crew.dashboard.crewmate_approval import note_file_mode
+
+            await note_file_mode(slot)
+        if pick.is_newest():
+            keep_own_mode(state, slot, mode)
     # The pick is in force: its saved record entries follow the live state now.
     pick.release()
     yolo_saved = chat_yolo.Saved()

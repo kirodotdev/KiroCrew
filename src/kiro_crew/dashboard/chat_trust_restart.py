@@ -215,21 +215,33 @@ def _recorded_mode(state: Any, slot: Any) -> str:
     return "normal" if getattr(slot, "_mode_own_pick", False) is True else ""
 
 
-#: :attr:`HeldMode.over` for a Profile that names no mode, and for a chat none seeded yet.
-_NO_MODE, _NOT_SEEDED = "unset", "not_seeded"
+#: :attr:`HeldMode.over` for a Profile that names no mode.
+NO_PROFILE_MODE = "unset"
 
 
-def _picked_over(slot: Any, mode: str, picked: bool | None = None) -> str:
-    """What the owner picked *mode*, which *slot* holds, over; ``""`` when they did not.
-    *picked*, while a pick is only saved yet, says whether it is the owner's."""
-    if picked is None:
-        picked = getattr(slot, "_own_mode", "") == mode
-        picked = picked and (mode != "trust" or getattr(slot, "_trust_owner_set", False))
-    if not picked:
-        return ""
-    if not getattr(slot, "_member_approval_seeded", False):
-        return _NOT_SEEDED
-    return slot._member_approval_from or _NO_MODE
+def _picked_over(slot: Any, mode: str) -> str:
+    """The Profile mode the owner picked *mode*, which *slot* holds, over; ``""``: no such pick."""
+    picked, over = getattr(slot, "_own_mode", None) or ("", "")
+    owners = mode != "trust" or getattr(slot, "_trust_owner_set", False) is True
+    return over if picked == mode and owners else ""
+
+
+def clear_own_mode(slot: Any, mode: str) -> None:
+    """Called by a slot's mode setters on every write, *mode* ``""`` for one that turns a mode
+    off: it ends the owner's kept pick, unless it writes the mode of that pick."""
+    own = getattr(slot, "_own_mode", None)
+    if own is None or own[0] != mode:
+        slot._own_mode = None
+
+
+def _over_to_be(slot: Any) -> str:
+    """:func:`_picked_over` for a pick of the owner's that is about to take effect. File IO."""
+    from kiro_crew.dashboard.crewmate_approval import file_mode_of
+
+    if getattr(slot, "_member_approval_seeded", False):
+        return slot._member_approval_from or NO_PROFILE_MODE
+    now = file_mode_of(slot)
+    return "" if now is None else now or NO_PROFILE_MODE
 
 
 def _keepable(slot: Any, own_mode: bool = False) -> bool:
@@ -237,7 +249,7 @@ def _keepable(slot: Any, own_mode: bool = False) -> bool:
     return not (
         getattr(slot, "_posture_inherited", False)
         or (getattr(slot, "_member_approval_seeded", False) and not own_mode)
-        or getattr(slot, "_trust_card_scoped", False)
+        or (getattr(slot, "_trust_card_scoped", False) and slot._trust)
     )
 
 
@@ -490,11 +502,13 @@ def _chats_body(held: frozenset[HeldMode]) -> dict[str, Any] | None:
                 "key": h.key,
                 "mode": h.mode,
                 "session": h.session,
-                "keep": h.keep,
+                # A pick over a Profile is kept by *over*: a release from before that field
+                # cannot compare the Profile, so it must not keep the mode.
+                "keep": h.keep and not h.over,
                 "owner_set": h.owner_set,
                 "own_pick": h.own_pick,
                 "wake_clean": h.wake_clean,
-                "over": h.over,
+                "over": h.over if h.keep else "",
             }
             for h in sorted(held)
         ]
@@ -565,13 +579,15 @@ def propose(
     *,
     owner_set: bool,
     own_pick: bool | None = None,
+    in_chat: bool = True,
     still: Callable[[], bool] | None = None,
 ) -> Callable[[], None] | None:
     """Save a pick that widens a chat's mode before it takes effect.
 
     *slots* are about to take *mode* (Trust, Trust reads or Approve for me), with
     *own_pick* the own-pick bit each will hold (``None``: the owner's pick is the
-    chat's own, any other keeps the chat's bit; All chats passes False). *still*,
+    chat's own, any other keeps the chat's bit; All chats passes False). *in_chat* False: the
+    pick names no chat, so it is no pick in any. *still*,
     asked under the writer's lock before the entries go in and after the write,
     says no newer pick began in those chats since the caller read them
     (``mode_scope.begin_pick`` moves the count before it drops older entries). Their
@@ -586,20 +602,22 @@ def propose(
     """
     writer = getattr(state, _WRITER_ATTR, None)
     building = getattr(state, "_slots_under_construction", ())
+    own = owner_set and in_chat and own_pick is not False
+    over = {slot.key: _over_to_be(slot) if own else "" for slot in slots}
     entries = {
         slot.key: HeldMode(
             slot.key,
             mode,
             _session_of(slot),
-            _keepable(slot, owner_set),
+            _keepable(slot, own),
             owner_set=mode == "trust" and owner_set,
             own_pick=(
                 (owner_set or getattr(slot, "_mode_own_pick", False) is True)
                 if own_pick is None
                 else own_pick
             ),
-            wake_clean=_wake_clean(slot, owner_set),
-            over=_picked_over(slot, mode, owner_set),
+            wake_clean=_wake_clean(slot, own),
+            over=over[slot.key],
         )
         for slot in slots
         if getattr(slot, "memory_mode", "persistent") == "persistent"
@@ -706,7 +724,8 @@ def _parse_chats(chats: Any, *, signed: bool) -> tuple[HeldMode, ...]:
             continue
         raw_session = chat.get("session") if signed else ""
         session = raw_session if isinstance(raw_session, str) else ""
-        keep = signed and chat.get("keep") is True and bool(session)
+        over = str(chat.get("over") or "")
+        keep = signed and (chat.get("keep") is True or bool(over)) and bool(session)
         held[
             HeldMode(
                 key,
@@ -716,7 +735,7 @@ def _parse_chats(chats: Any, *, signed: bool) -> tuple[HeldMode, ...]:
                 owner_set=keep and mode == "trust" and chat.get("owner_set") is True,
                 own_pick=keep and chat.get("own_pick") is True,
                 wake_clean=keep and _recorded_wake_clean(chat, session),
-                over=str(chat.get("over") or "") if keep else "",
+                over=over if keep else "",
             )
         ] = None
     return tuple(held)
@@ -1132,10 +1151,22 @@ def _undo_restore(
     A ceiling that changed under the restore refused the mode. The policy is cleared
     unless a live YOLO grant reaches the chat, which keeps it as the deny hook does.
     """
+    if entry.over:
+        for other in sharing:
+            # Its next turn seeds the Profile's mode, which the ceiling may permit.
+            other._member_approval_seeded, other._member_approval_from = False, None
+    _clear_grants(state, slot, sharing, entry, policy=policy_written)
+    _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:refused")
+
+
+def _clear_grants(
+    state: Any, slot: Any, sharing: list[Any], entry: HeldMode, *, policy: bool
+) -> None:
+    """End Trust and Reads in *entry*'s chat, and with *policy* what the session stored of it."""
     for other in sharing:
         other._trust = False
         other._trust_reads = False
-    if policy_written:
+    if policy:
         try:
             from kiro_crew.safety_override import safety_override
 
@@ -1144,7 +1175,6 @@ def _undo_restore(
             keep = False
         if not keep:
             state.sessions.set_approval_policy(entry.session, "")
-    _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:refused")
 
 
 def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
@@ -1159,6 +1189,7 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     """
     from kiro_crew.approval_mode_policy import session_mode_permitted
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.dashboard.mode_scope import keep_own_mode
 
     if getattr(slot, "_app", "") or effective_session_key(slot) != entry.session:
         _audit(f"mode_change:{entry.mode}", "denied", f"{entry.key}, reason:session_changed")
@@ -1174,7 +1205,10 @@ def _restore_kept(state: Any, slot: Any, entry: HeldMode) -> bool:
     # One chat on its session takes what the record says of it, so nothing narrows.
     _giving_back.on = len(sharing) == 1
     try:
-        return _give_back(state, slot, entry, sharing)
+        kept = _give_back(state, slot, entry, sharing)
+        if kept and entry.over:
+            keep_own_mode(state, slot, entry.mode)
+        return kept
     finally:
         _giving_back.on = False
 
@@ -1188,12 +1222,13 @@ def _give_back(state: Any, slot: Any, entry: HeldMode, sharing: list[Any]) -> bo
         # recorded so, and stops following its creator as it did when it was picked.
         other._posture_inherited = False
         if entry.over:
-            other._own_mode = entry.mode
-        if entry.over not in ("", _NOT_SEEDED):
             # So its next turn does not seed the Profile's mode over it.
-            note_taken(other, "" if entry.over == _NO_MODE else entry.over)
+            note_taken(other, "" if entry.over == NO_PROFILE_MODE else entry.over)
     _restore_wake_mark(slot, entry)
     if entry.mode in _QUIET_MODES:
+        if entry.over and _held_mode(slot):
+            # The Profile's mode, seeded as the chat was opened during this restore.
+            _clear_grants(state, slot, sharing, entry, policy=True)
         # A Normal holds nothing; Approve for me lives in the keys, which a slot's
         # creation cleared (``slot_directory``), so it goes back after the restore.
         if entry.mode == "approve_for_me":
@@ -1483,7 +1518,7 @@ async def _pick_stands(state: Any, slot: Any, entry: HeldMode) -> bool:
     A changed one seeds the chat at its next turn. One that cannot be read ends nothing: a
     stricter one lowers the chat once it can (``crewmate_approval.settle_for_turn``).
     """
-    if entry.over in ("", _NOT_SEEDED):
+    if not entry.over:
         return True
     from kiro_crew.dashboard.crewmate_approval import file_mode_of
 
@@ -1491,7 +1526,7 @@ async def _pick_stands(state: Any, slot: Any, entry: HeldMode) -> bool:
     writer = getattr(state, _WRITER_ATTR, None)
     # Gone from there: a pick or a Profile save ended it during the read.
     still = not isinstance(writer, _Writer) or entry in writer.pending
-    return still and (now is None or (now or _NO_MODE) == entry.over)
+    return still and (now is None or (now or NO_PROFILE_MODE) == entry.over)
 
 
 async def _keep(state: Any, slot: Any, entry: HeldMode) -> bool:

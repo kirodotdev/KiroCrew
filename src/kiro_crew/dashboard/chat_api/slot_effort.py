@@ -1115,7 +1115,7 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
             # Already so: nothing changes, so a running turn is no reason to refuse.
             # A pick of it is still this chat's own (All chats then leaves it alone).
             if enabled:
-                await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
+                await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick, mode=mode)
                 state.push_slots_update()
             else:
                 # The one it kept over a restart can still be on its way back to it.
@@ -1194,8 +1194,9 @@ async def api_chat_slot_approve_for_me(request: web.Request) -> web.Response:
     from kiro_crew.dashboard import mode_scope
 
     # A pick in this chat: its own, recorded for a restart, and it ends its own YOLO.
-    mode_scope.note_own_mode(state, slot, "approve_for_me" if enabled else "normal")
-    await mode_scope.after_pick(state, slot, owner_set=True, pick=undo_pick)
+    await mode_scope.after_pick(
+        state, slot, owner_set=True, pick=undo_pick, mode=mode if enabled else "normal"
+    )
     state.push_slots_update()
     logger.info("Slot %s approve_for_me switched to %s", name, enabled)
     return web.json_response({"ok": True, "approve_for_me": enabled})

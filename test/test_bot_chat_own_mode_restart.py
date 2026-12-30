@@ -10,10 +10,12 @@ another, saves one on the Profile, or stops Kiro Crew.
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
-from chat_test_helpers import _make_state
+from aiohttp.test_utils import TestClient, TestServer
+from chat_test_helpers import _make_app, _make_state
 from test_chat_trust_restart_notice import _new_process
 from test_crewmate_mode_follow import _mode
 from test_crewmate_mode_follow import _pick as _apply
@@ -23,6 +25,7 @@ from test_mate_worker_dispatch import _create, _fresh_create_budget, crewmate  #
 
 from kiro_crew import kept_grants
 from kiro_crew.dashboard import (
+    chat_handlers,
     chat_trust_restart,
     crewmate_approval,
     mode_scope,
@@ -30,6 +33,7 @@ from kiro_crew.dashboard import (
     token_secret,
 )
 from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+from kiro_crew.dashboard.chat_turn import approval_defer
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.testing.wait import LoopHop
 
@@ -37,9 +41,9 @@ BOTH = pytest.mark.parametrize("kind", ["chat", "worker"])
 
 
 @pytest.fixture(autouse=True)
-def _own_signing_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(token_secret, "_SECRET", None)
-    monkeypatch.setattr(token_secret, "_EPHEMERAL_SECRET", None)
+def _own_signing_key(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor_monkeypatch.setattr(token_secret, "_SECRET", None)
+    _floor_monkeypatch.setattr(token_secret, "_EPHEMERAL_SECRET", None)
     _new_process()
 
 
@@ -58,7 +62,7 @@ async def _open(home, profile: str, kind: str = "chat"):
 async def _pick(state, slot, mode: str, owner_set: bool = True) -> None:
     """``POST /api/chat/mode`` in the chat, by its owner or by an app or a job."""
     await _apply(state, slot, mode, owner_set)
-    await mode_scope.after_pick(state, slot, owner_set=owner_set)
+    await mode_scope.after_pick(state, slot, owner_set=owner_set, mode=mode)
 
 
 async def _restart(state, slot, tmp_path):
@@ -125,7 +129,7 @@ async def test_the_owners_pick_stands_over_two_restarts(home, kind, profile, pic
 async def test_a_chat_with_no_pick_takes_the_profiles_mode(home, kind):
     state, slot, tmp_path = await _open(home, "", kind)
     state, slot = await _restart(state, slot, tmp_path)
-    assert _mode(slot) == "normal" and slot._own_mode == ""
+    assert _mode(slot) == "normal" and slot._own_mode is None
     assert await _runs_on(state, slot) == "trust"
     assert slot._trust_owner_set is False
 
@@ -137,9 +141,9 @@ async def test_approve_for_me_picked_in_the_chat_stands(home, monkeypatch):
 
     monkeypatch.setattr(chat_trust_restart, "_restart_for_approve_for_me", _started_again)
     state, slot, tmp_path = await _open(home, "")
-    await _pick(state, slot, "normal")
+    await _apply(state, slot, "normal", owner_set=False)
     approve_for_me_keys(state).add(effective_session_key(slot))
-    mode_scope.note_own_mode(state, slot, "approve_for_me")
+    await mode_scope.after_pick(state, slot, owner_set=True, mode="approve_for_me")
     state, slot = await _restart(state, slot, tmp_path)
     assert effective_session_key(slot) in approve_for_me_keys(state)
     assert await _runs_on(state, slot) == "normal"
@@ -250,3 +254,142 @@ async def test_a_normal_picked_before_the_first_turn_stands(home):
     await _pick(state, slot, "normal")
     state, slot = await _restart(state, slot, tmp_path)
     assert await _runs_on(state, slot) == "normal"
+
+
+@pytest.mark.asyncio
+async def test_a_profile_changed_while_down_ends_a_pick_made_before_the_first_turn(home):
+    state, slot, tmp_path = await _open(home, "")
+    state, slot = await _restart(state, slot, tmp_path)
+    await _pick(state, slot, "trust")
+    await asyncio.to_thread(chat_trust_restart.record, state)
+    await asyncio.to_thread(_set_mode, tmp_path, "normal")
+    state, slot = await _start(slot, tmp_path)
+    assert await _runs_on(state, slot) == "normal"
+
+
+@pytest.mark.parametrize("last", ["every chat", "an app"])
+@pytest.mark.asyncio
+async def test_the_same_mode_set_again_by_something_else_is_no_pick(home, last):
+    """The owner's Reads, then the Profile's Normal, then Reads from elsewhere."""
+    state, slot, tmp_path = await _open(home, "")
+    await _pick(state, slot, "trust_reads")
+    await _save_profile(state, tmp_path, "normal")
+    if last == "every chat":
+        await _apply(state, None, "trust_reads")
+    else:
+        await _pick(state, slot, "trust_reads", owner_set=False)
+    assert _mode(slot) == "trust_reads"
+    state, slot = await _restart(state, slot, tmp_path)
+    assert await _runs_on(state, slot) == "normal"
+
+
+@pytest.mark.parametrize("in_chat, expected", [(True, "trust"), (False, "normal")])
+@pytest.mark.asyncio
+async def test_a_crash_while_a_trust_is_saved_keeps_only_a_pick_in_the_chat(
+    home, in_chat, expected
+):
+    state, slot, tmp_path = await _open(home, "normal")
+    saved = await mode_scope.save_widening(state, [slot], "trust", owner_set=True, in_chat=in_chat)
+    assert saved
+    state, slot = await _start(slot, tmp_path)
+    assert await _runs_on(state, slot) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_refused_pick_leaves_the_one_before_it(home, monkeypatch):
+    """The policy denies Reads after its flag is written: the chat is still on Normal."""
+    state, slot, tmp_path = await _open(home, "")
+    await _pick(state, slot, "normal")
+    undo = mode_scope.begin_pick(state, slot, own=True)
+    answers = iter([True, False])
+    with monkeypatch.context() as patched:
+        patched.setattr(chat_handlers, "session_mode_permitted", lambda _mode: next(answers))
+        with pytest.raises(AssertionError):
+            await _apply(state, slot, "trust_reads")
+    undo()
+    assert _mode(slot) == "normal"
+    state, slot = await _restart(state, slot, tmp_path)
+    assert await _runs_on(state, slot) == "normal"
+
+
+@pytest.mark.asyncio
+async def test_an_overtaken_pick_does_not_name_the_mode(home):
+    state, slot, _tmp_path = await _open(home, "")
+    older = mode_scope.begin_pick(state, slot, own=True)
+    mode_scope.begin_pick(state, slot, own=True)
+    await _pick(state, slot, "trust_reads")
+    await mode_scope.after_pick(state, slot, owner_set=True, pick=older, mode="normal")
+    assert slot._own_mode == ("trust_reads", "unset")
+
+
+@pytest.mark.parametrize("picked, profile", [("normal", ""), ("trust_reads", "trust")])
+@pytest.mark.asyncio
+async def test_a_chat_opened_while_its_pick_comes_back_takes_the_pick(
+    home, monkeypatch, picked, profile
+):
+    """Opening the Bot's chat seeds the Profile's Trust while the restore reads that Profile."""
+    state, slot, tmp_path = await _open(home, profile)
+    await _pick(state, slot, picked)
+    await asyncio.to_thread(chat_trust_restart.record, state)
+    stands = chat_trust_restart._pick_stands
+
+    async def _opened_meanwhile(new_state, chat, entry):
+        answer = await stands(new_state, chat, entry)
+        await _turn(new_state, chat)
+        assert _mode(chat) == "trust"
+        return answer
+
+    monkeypatch.setattr(chat_trust_restart, "_pick_stands", _opened_meanwhile)
+    state, slot = await _start(slot, tmp_path)
+    assert _mode(slot) == picked
+    assert await _runs_on(state, slot) == picked
+
+
+@pytest.mark.asyncio
+async def test_a_pick_the_policy_refuses_at_the_restore_leaves_the_profiles_mode(home):
+    state, slot, tmp_path = await _open(home, "trust_reads")
+    await _pick(state, slot, "trust")
+    held = next(h for h in chat_trust_restart._held_now(state) if h.key == slot.key)
+    assert held.over == "trust_reads"
+    chat_trust_restart._undo_restore(state, slot, [slot], held, policy_written=True)
+    assert slot._own_mode is None
+    assert await _runs_on(state, slot) == "trust_reads"
+
+
+@pytest.mark.asyncio
+async def test_a_mode_picked_after_a_crew_cards_trust_stands(home):
+    state, slot, tmp_path = await _open(home, "", "worker")
+    slot._trust_card_scoped = True
+    await _pick(state, slot, "normal")
+    state, slot = await _restart(state, slot, tmp_path)
+    assert await _runs_on(state, slot) == "normal"
+
+
+@pytest.mark.asyncio
+async def test_a_release_that_cannot_compare_the_profile_keeps_no_pick_over_it(home):
+    """It reads only ``keep``."""
+    state, slot, _tmp_path = await _open(home, "normal")
+    await _pick(state, slot, "trust")
+    body = chat_trust_restart._chats_body(chat_trust_restart._held_now(state))
+    (entry,) = [c for c in body["chats"] if c["key"] == slot.key]
+    assert entry["keep"] is False and entry["over"] == "normal"
+    (read,) = [h for h in chat_trust_restart._parse_chats([entry], signed=True)]
+    assert read.keep and read.owner_set
+
+
+@pytest.mark.parametrize("action", ["trust", "trust_reads"])
+@pytest.mark.asyncio
+async def test_a_mode_picked_on_a_card_stands(home, action):
+    """Reads is on once the turn takes the card's answer."""
+    state, slot, tmp_path = await _open(home, "normal")
+    asked = asyncio.get_running_loop().create_future()
+    card = json.dumps({"request_id": "req-1", "trust_grantable": "1"})
+    slot.register_approval("req-1", asked, slot.append("permission", "Tool", card))
+    async with TestClient(TestServer(_make_app(state))) as client:
+        path = f"/api/chat/slots/{slot.key}/approve"
+        pressed = await client.post(path, json={"action": action, "request_id": "req-1"})
+        assert pressed.status == 200, await pressed.text()
+    if action == "trust_reads":
+        await approval_defer._trust_reads(state, slot)
+    state, slot = await _restart(state, slot, tmp_path)
+    assert await _runs_on(state, slot) == action

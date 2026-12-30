@@ -56,7 +56,7 @@ async def _pick(state, slot, mode: str, owner_set: bool = True) -> None:
         state,
         mode=mode,
         slot=slot,
-        slot_key=slot.key,
+        slot_key=None if slot is None else slot.key,
         request_app="",
         cron_creator="",
         audit_caller=lambda label: label,

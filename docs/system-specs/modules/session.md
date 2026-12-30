@@ -926,8 +926,12 @@ write starts the chat with less than the owner chose, never more. Each entry hol
 own mode is, a worker's inherited posture (`_posture_inherited`), a
 crewmate chat on the mode its Profile seeded (`_member_approval_seeded`) and a card-scoped crew-member trust
 (`_trust_card_scoped`) are not. A crewmate chat is kept while it holds the mode the owner picked in
-that chat (`_own_mode`: Normal, Reads, Approve for me, or a Trust with its owner marker). Its entry
-names the mode the Profile had then (`over`). The restore gives the pick back while the Profile
+that chat (`_own_mode`: Normal, Reads, Approve for me, or a Trust with its owner marker). One
+function stores it, for a finished pick in that chat that is still the newest one
+(`mode_scope.keep_own_mode`), and every other write of the chat's mode clears it
+(`chat_trust_restart.clear_own_mode`). Its entry
+names the mode the Profile had then (`over`), and says `keep: false`, so a release that does not read
+`over` keeps no mode it cannot compare with the Profile. The restore gives the pick back while the Profile
 still has that mode, and marks the chat seeded, so its next turn does not seed over it. A Profile that
 changed while the gateway was down ends the pick, and the chat takes the Profile's mode at its next
 turn; one that cannot be read ends nothing. Nothing is written before this process's boot has
