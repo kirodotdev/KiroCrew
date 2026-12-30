@@ -539,7 +539,12 @@ def _read_pooled(store: "VectorMemoryStore", sql: str, params: Sequence[object],
     held = getattr(lock, "held_by_current_thread", None)
     if held is None or held() or not store._readers.enabled:
         return _ON_SHARED_CONNECTION
-    if db.in_transaction and lock.acquire(blocking=False):
+    # Read ``in_transaction`` only under the lock. Since SQLite 3.54 it takes the
+    # connection's mutex while this thread holds the GIL, and a statement that calls
+    # a Python function (``memory_lower``) holds that mutex while it waits for the
+    # GIL. When another thread holds the lock, a locked section is running, so the
+    # read goes to the pool.
+    if lock.acquire(blocking=False):
         try:
             if db.in_transaction:
                 return _ON_SHARED_CONNECTION
