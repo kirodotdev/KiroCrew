@@ -767,7 +767,7 @@ export function createTranscriptRenderers(
       render: (m, ctx) => {
         const file = parseFileRecord(m.content)
         if (!file) return o.renderUnparsedFile ? o.renderUnparsedFile(m, ctx) : null
-        return ctx.row(<FileCard file={file} />)
+        return ctx.row(<FileCard file={file} onFileOpen={o.onFileOpen} />)
       },
     },
     {

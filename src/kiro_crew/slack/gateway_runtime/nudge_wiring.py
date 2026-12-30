@@ -740,6 +740,8 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
     # terminal replay.
     self.autonudge_svc.subscribe(_observer)
     await self.autonudge_svc.start()
+    # Its store is loaded: once the schedule runs too, a chat with a loop in each is settled.
+    join_loop_jobs(self.autonudge_svc, lambda: getattr(self, "_wakes", None), started=True)
     # The patrol shadow: off unless KIROCREW_PATROL_SHADOW=1. It records the wakes the
     # Event side would give beside the patrol's own, and never raises.
     from kiro_crew.dashboard import patrol_shadow

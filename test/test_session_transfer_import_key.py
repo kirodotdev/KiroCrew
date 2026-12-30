@@ -383,6 +383,11 @@ async def test_an_unreadable_record_refuses_and_keeps_the_record(state):
     assert path.read_text() == "{not json"
 
 
+#: Where the tests' clocks start: a moment in 2023. Files are stamped from the clock here,
+#: and a volume that stores no date before 1980 cannot hold a stamp from a clock in 1970.
+_START = 1_700_000_000.0
+
+
 class _Clock:
     def __init__(self, now: float) -> None:
         self.now = now
@@ -393,7 +398,7 @@ class _Clock:
 
 @pytest.mark.asyncio
 async def test_a_key_past_its_ttl_imports_as_new(state):
-    clock = _Clock(1_000_000.0)
+    clock = _Clock(_START + 1_000_000.0)
     store = session_import_keys.store_for(state)
     store.clock = clock
     # No sweep: this pins the lookup's own expiry, which a sweep would mask.
@@ -410,7 +415,7 @@ async def test_a_key_past_its_ttl_imports_as_new(state):
 
 @pytest.mark.asyncio
 async def test_the_sweep_removes_expired_records_and_keeps_fresh_ones(tmp_path):
-    clock = _Clock(5_000_000.0)
+    clock = _Clock(_START + 5_000_000.0)
     store = session_import_keys.ImportKeyStore(directory=tmp_path, clock=clock)
     record = {
         "session_key": "chat-1",
@@ -437,7 +442,7 @@ async def test_the_sweep_removes_expired_records_and_keeps_fresh_ones(tmp_path):
 async def test_the_sweep_leaves_a_record_replaced_after_it_looked(tmp_path, monkeypatch):
     """The sweep saw key A expired; an import of A then wrote a fresh record. The
     removal re-reads under A's lock and keeps the fresh one."""
-    clock = _Clock(5_000_000.0)
+    clock = _Clock(_START + 5_000_000.0)
     store = session_import_keys.ImportKeyStore(directory=tmp_path, clock=clock)
     record = {
         "session_key": "chat-1",
@@ -465,7 +470,7 @@ async def test_the_sweep_leaves_a_record_replaced_after_it_looked(tmp_path, monk
 @pytest.mark.asyncio
 async def test_a_sweep_runs_after_a_keyed_import_releases_its_key(state):
     store = session_import_keys.store_for(state)
-    clock = _Clock(9_000_000.0)
+    clock = _Clock(_START + 9_000_000.0)
     store.clock = clock
     store.directory.mkdir(parents=True)
     stale = store.directory / ("d" * 64 + ".json")
@@ -480,7 +485,7 @@ async def test_a_sweep_runs_after_a_keyed_import_releases_its_key(state):
 
 def test_an_expired_lookup_leaves_the_file_for_the_sweep(tmp_path):
     """A lookup may be cancelled with its worker still running; it must not unlink."""
-    clock = _Clock(5_000_000.0)
+    clock = _Clock(_START + 5_000_000.0)
     store = session_import_keys.ImportKeyStore(directory=tmp_path, clock=clock)
     store.save(
         "e" * 64,

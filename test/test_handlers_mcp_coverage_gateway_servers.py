@@ -1099,7 +1099,7 @@ class TestGatewaySetStub:
         )
         assert resp.status == 200
         assert _payload(resp)["sessions_reset"] == 2
-        apply_cb.assert_awaited_once_with(launch_approved=stub)
+        apply_cb.assert_awaited_once_with(launch_approved=stub, servers=["ok-mcp"] if stub else ())
 
     @pytest.mark.asyncio
     async def test_apply_failure_is_500_and_audited(self, monkeypatch: pytest.MonkeyPatch) -> None:

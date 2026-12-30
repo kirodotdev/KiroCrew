@@ -537,6 +537,9 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
 - `{"type":"partial","text":"..."}`: an in-progress hypothesis that replaces the
   previous one.
 - `{"type":"final","text":"..."}`: the committed transcript for the utterance. An empty final explicitly retracts the previous partial, including a hypothesis removed by hallucination filtering or redaction. It contributes no text to semantic endpointing. The client clears that live hypothesis so disconnect recovery cannot restore it.
+- `{"type":"stop","code":...}`: `local` only. The recogniser is slower than the
+  speaker and the server is about to run out of room for audio. The client ends its
+  capture, says why from `code` (`_CODE_MAX_DURATION`), and sends its own `stop`.
 - `{"type":"endpoint","complete":true}`: the utterance ended. On a stream opened
   with `?endpoint=vad`, silence alone ended it, whatever `stt.endpointing` says;
   on any other stream the semantic endpointer judged it a finished request, so the
@@ -731,9 +734,19 @@ Transcribe bills per second of audio, so the socket is refused before the client
 is constructed and before any audio is read, and the refusal is reported over the
 same `error` frame as every other setup failure so the audit pair stays balanced.
 The grant is recorded per profile, per region and per resolved account in
-`aws_service_consent.json` under the data home, which sits on the read and write
-keystone floor, so the agent can neither read the record nor grant itself
-permission to spend. The authenticated dashboard is the only writer: there is
+`aws_service_consent.json` under the data home. The leaf is on the file tools'
+read and write floor (`security._CREW_SECRET_LEAVES`) and is a `READONLY` leaf of
+the OS sandbox (`sandbox._CREW_READONLY_LEAVES`), not a hidden one: a first-class
+harness's sandboxed shell can read the record and cannot write it through that
+mount, and the credential mask keeps it from an enforced harness's child
+(`sandbox._CREW_CHILD_WITHHELD_LEAVES`). The store has no endorsed copy
+(`loosening_provenance.PROTECTED_LEAVES` does not list it), and a shell command
+is not path-matched, so where no Kiro Crew sandbox wraps the shell (native
+Windows for a harness that runs unconfined there, KAS, the default, among them,
+and `agent.sandbox` `off`) the shell can write the file, and `is_granted` and
+`authorize` accept a row that names the profile, the region and the account the
+profile resolves to. There the tool approval of the writing command is what
+stands before the grant. The authenticated dashboard is the only writer: there is
 deliberately no CLI verb, because a terminal command that records a grant on
 request is a grant an automated caller can take.
 
@@ -902,8 +915,10 @@ phrase-commit decodes. This prevents a slow model from repeatedly transcribing
 stale frames while the speaker's latest audio waits unread. A stop preserves
 the entire queued tail for final recognition and signals the session's abort
 predicate to stop an in-flight cosmetic decode. Phrase commits are cosmetic too;
-the final never honors that predicate. Overflow reports a coded error;
-audio is never silently dropped to meet the memory budget. The receiver and
+the final never honors that predicate. A backlog over `_STOP_LOCAL_BUFFER_BYTES`
+asks the client once to stop (`{"type":"stop"}`), and the queued speech is then
+drained as after its own `stop`. Overflow, from a client that goes on, reports a
+coded error; audio is never silently dropped to meet the memory budget. The receiver and
 deadline tasks are joined on teardown.
 
 When an endpointer runs (semantic endpointing enabled, or a stream opened with
@@ -1893,6 +1908,7 @@ restated here, because a copied constant goes stale silently.
 | `_MAX_WS_MSG_SIZE` | `dashboard/stt_stream_wire.py` | One inbound audio frame |
 | `_MAX_TEXT_FRAME_BYTES` | `dashboard/stt_stream_wire.py` | One inbound control frame |
 | `_MAX_LOCAL_BUFFER_BYTES`, `_MAX_LOCAL_BUFFER_FRAMES` | `dashboard/stt_stream_local.py` | PCM awaiting local inference, by bytes and frame count |
+| `_STOP_LOCAL_BUFFER_BYTES` | `dashboard/stt_stream_local.py` | PCM awaiting local inference before the client is asked to stop |
 | `_MAX_MODEL_PREPARE_SECS` | `dashboard/stt_stream_local.py` | The one-time model fetch a first-ever `local` session waits on |
 | `_CAP_READER_GRACE_SECS` | `dashboard/stt_stream_wire.py` | After the cap, how long an `apple` or `transcribe` reader may stay inside the frame it is forwarding before it is cancelled |
 | `heartbeat` on `WebSocketResponse` | `dashboard/stt_stream.py` | Idle liveness ping interval |

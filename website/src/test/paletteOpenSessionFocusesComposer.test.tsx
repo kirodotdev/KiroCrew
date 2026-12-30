@@ -247,6 +247,14 @@ describe('opening a session from the Command Bar focuses the composer (#15732)',
     await expectClosedAndComposerFocused(composer, FIELD)
   })
 
+  it('when Ask the agent hands the typed words to a new one', async () => {
+    const { store, composer, input } = await open()
+    fireEvent.change(input, { target: { value: 'plan the picnic' } })
+    chooseRow(input, 'Ask the agent')
+    await waitFor(() => expect(store.getState().chat.pendingInput).toBe('plan the picnic'))
+    await expectClosedAndComposerFocused(composer, FIELD)
+  })
+
   it('focuses only once the switch has landed, never during the gateway round trip', async () => {
     const { store, composer, input, drafts } = await open()
     const reads = holdSlotDetail(OTHER)

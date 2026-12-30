@@ -77,6 +77,7 @@ from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.mcp_gateway.prewarm import HotKeyStore
 from kiro_crew.mcp_gateway.resource_holder import RESOURCE_HOLDER_FIELD
 from kiro_crew.mcp_sent_file import key_for
+from kiro_crew.mcp_utils import mcp_server_alias
 from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
 from kiro_crew.start_priority import priority_from_wire
 
@@ -132,6 +133,28 @@ _JSONRPC_METHOD_NOT_FOUND = -32601
 def _is_era_probe(msg: dict[str, Any]) -> bool:
     """Whether *msg* is a ``server/discover`` request (it has an id to answer)."""
     return msg.get("method") == _ERA_PROBE_METHOD and msg.get("id") is not None
+
+
+def _dropped_refusal(pool: BackendPool, server_name: str, msg: dict[str, Any]) -> str:
+    """Why *msg* is not sent to a server taken off this daemon, or ``""`` to send it.
+
+    Only a request that starts something is refused. A call already running gets its
+    answer, so what follows or ends one (a notification, a reply to the server's own
+    request, ``tasks/*``) still passes, as do the handshake and ``ping``.
+    """
+    method = msg.get("method")
+    if (
+        msg.get("id") is None
+        or not isinstance(method, str)
+        or method in ("initialize", "ping")
+        or method.startswith("tasks/")
+        or mcp_server_alias(server_name) not in pool.dropped_servers
+    ):
+        return ""
+    return (
+        f"MCP server {server_name!r} was switched off, removed or is no longer shared since "
+        "this turn began, so it takes no new calls in this turn"
+    )
 
 
 def _method_not_found(msg: dict[str, Any]) -> dict[str, Any]:
@@ -758,6 +781,7 @@ async def _handle_connection(
             register,
             private_backend=bool(exclusive_stub_uuid),
             agent_name=stub_agent,
+            writer=writer,
         )
         # The backend whose gone wake this connection already took.
         woken: Optional[Backend] = None
@@ -1044,6 +1068,11 @@ async def _handle_connection(
                     emit_counter(MCP_RECONNECTS, {"pool": not exclusive_stub_uuid})
                 captured_init = dict(msg)
                 session_describe.track_initialize(conn, captured_init)
+
+            # Before the forward, so a dropped server's backend is not replaced either.
+            if dropped := _dropped_refusal(pool, pool_key.server_name, msg):
+                await _write_json_line(writer, _jsonrpc_error(msg, dropped))
+                continue
 
             # Whether the frame forcing this iteration's replacement is the
             # session's own ``initialize`` (a late agent binding replacing an

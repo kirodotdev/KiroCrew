@@ -98,8 +98,10 @@ function renderPage(
 }
 
 /** The bar lives in the comments sidebar, which auto-reveals once the artifact
- *  has comments. */
-const bar = () => screen.findByText(/to send to this chat/)
+ *  has comments. The sidebar stays mounted while closed, so the bar's text is in
+ *  the DOM before the reveal; this waits for the revealed bar, whose buttons a
+ *  role query can reach. */
+const bar = () => waitFor(() => expect(screen.getByText(/to send to this chat/)).toBeVisible())
 const submit = () => screen.getByRole('button', { name: /^Submit$/ })
 
 describe('ArtifactDetailPage comment submit bar', () => {
@@ -173,7 +175,8 @@ describe('ArtifactDetailPage comment submit bar', () => {
     await refetchAs('resolved')
     await waitFor(() => expect(screen.queryByText(/to send to this chat/)).toBeNull())
     await refetchAs('open')
-    await bar()
+    // The panel is closed here, so the bar is back but not shown.
+    await screen.findByText(/to send to this chat/)
     fireEvent.click(screen.getByRole('button', { name: 'Show comments' }))
     expect(screen.getByRole('textbox', { name: 'Overall instruction' })).toHaveValue('keep it short')
   })

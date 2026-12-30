@@ -171,7 +171,7 @@ function OptionBox({ id, label, checked, disabled, testId, onChange, after }: {
  *   card says **Restart open chats to stop using it**.
  *
  * Under them, a cost line when Apply restarts open chats whatever that box says:
- * the plan shares the server (its stub step restarts the MCP broker) or stops
+ * the plan shares the server (its stub step resets the chats that need it) or stops
  * sharing it (the plan then restarts chats with the box unticked).
  */
 export function McpServerOptions({ card, disabled, preview }: KindBodyProps) {

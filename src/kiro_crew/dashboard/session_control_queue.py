@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard import decision_cards_kept
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_delivery import queue_entry_is_user_origin, sanitize_outbound
 from kiro_crew.dashboard.chat_utils import _redact_for_display, _reorder_queued_rows
@@ -45,6 +46,7 @@ def announce_queue_order(state: "DashboardState", slot: Any) -> None:
     order = [item["id"] for item in slot._queue]
     _reorder_queued_rows(slot.messages, order)
     slot.invalidate_source_links()
+    decision_cards_kept.queue_changed(state, slot)
     state.broadcast_ws("queue_reorder", {"slot": slot.key, "order": order})
     try:
         state.push_slots_update()
@@ -258,6 +260,7 @@ async def queue_target(
                 order = [item["id"] for item in queue]
                 _reorder_queued_rows(slot.messages, order)
                 slot.invalidate_source_links()
+                decision_cards_kept.queue_changed(state, slot)
                 frame = ("queue_reorder", {"slot": slot.key, "order": order})
         detail["from"] = index
         detail["to"] = new_index
