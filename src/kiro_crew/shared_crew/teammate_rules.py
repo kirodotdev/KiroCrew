@@ -234,6 +234,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "browser.credentials",
             "browser.live.mask_passwords",
             "browser.local_network_access",
+            # What the owner's own Mac panel runs without asking.
+            "computer_use.desktop_agent.start_mode",
             "dashboard.browser_local_origins",
             "dashboard.feature_previews.pod_host_sign_in",
             "dashboard.sso_login_flags",

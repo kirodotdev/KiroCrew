@@ -4901,7 +4901,7 @@ class ComputerUseConfig:          # config/sections_computer_use.py
     cursor_motion: bool = False         # macOS and Windows cosmetic overlay; draws a fake cursor and grants no capability
     refresh_diff: bool = False          # an action's refresh may list only the changed rows (macOS, Windows)
     live: ComputerUseLiveConfig         # the owner's live view: enabled=False, max_fps=5
-    desktop_agent: ComputerUseDesktopAgentConfig  # the desktop agent panel: speak_replies=False
+    desktop_agent: ComputerUseDesktopAgentConfig  # the desktop agent panel: speak_replies=False, start_mode="approve_for_me"
 
 @dataclass
 class AwsConfig:
@@ -5388,9 +5388,12 @@ stream's own start conditions, not by this setting.
 #### `computer_use.desktop_agent`: the desktop agent panel's preferences
 
 `ComputerUseDesktopAgentConfig` (`config/sections_computer_use.py`) nests on
-`ComputerUseConfig` as `desktop_agent`, with one field, `speak_replies` (default
-**off**; only a real `true` turns it on). It is a preference the panel shows: it
-grants nothing and applies live, and the desktop agent's switch that does decide what
+`ComputerUseConfig` as `desktop_agent`, with two fields. `speak_replies` (default
+**off**; only a real `true` turns it on) is a preference the panel shows and grants nothing.
+`start_mode` (`normal`, `trust_reads` or `approve_for_me`, the default) is the approval mode a new
+chat of the panel starts on, where the chat can hold it, and a value nobody can
+read is `normal` (`validation.py` step 3h, before the enum check would drop it), also where
+`computer_use` or `desktop_agent` is no JSON object. Both apply live, and the desktop agent's switch that does decide what
 the agent sees, screenshots, is the keystone's `desktop_agent_screenshots`, not a
 field here ([computer-use.md](computer-use.md#the-desktop-agent-macos)).
 

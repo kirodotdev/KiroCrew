@@ -329,6 +329,17 @@ describe('DesktopAgentCard: each step', () => {
   })
 })
 
+describe('DesktopAgentCard: the approval mode of new chats', () => {
+  it('stands on the card', async () => {
+    installBridge()
+    vi.spyOn(api, 'kirocrewConfig').mockResolvedValue({ computer_use: { desktop_agent: { start_mode: 'normal' } } })
+    renderCard()
+    // Two reads in turn: the bridge's config mounts the card, then the row reads its own.
+    await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled(), { timeout: 10_000 })
+    expect(screen.getByRole('combobox', { name: 'Approval mode for new chats' })).toBeInTheDocument()
+  })
+})
+
 describe('DesktopAgentCard: a State read that fails', () => {
   it('says so where its switches are, with no hand-off, and Retry reads it again', async () => {
     installBridge()

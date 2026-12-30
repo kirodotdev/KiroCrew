@@ -24020,6 +24020,8 @@
       "screenshots": "Screenshots aus Anfragen über „{{productName}} fragen“",
       "screenshots_tip": "Ist das aus, sendet „{{productName}} fragen“ keine Screenshots, auch wenn „Screenshots anhängen“ an ist",
       "speak_replies": "Antworten vorlesen",
+      "start_mode": "Genehmigungsmodus für neue Chats",
+      "start_mode_capped": "Aus, solange „{{setting}}“ strenger ist.",
       "save_failed": "Speichern fehlgeschlagen. Versuche es erneut.",
       "live_voice": "Live-Gespräch",
       "live_voice_hears": "Hört dich ab dem Moment, in dem du ein Sprachgespräch mit „{{productName}} fragen“ beginnst, bis du auf „{{stop}}“ drückst. Das schließt andere Personen in der Nähe des Mikrofons ein. Ist „{{speak}}“ an, spricht es auch die Antworten.",

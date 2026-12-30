@@ -24558,6 +24558,8 @@
       "screenshots": "Capturas de tela das solicitações do “Pergunte ao {{productName}}”",
       "screenshots_tip": "Desativado, “Pergunte ao {{productName}}” não envia capturas de tela, mesmo com “Anexar capturas de tela” ativado",
       "speak_replies": "Ler as respostas em voz alta",
+      "start_mode": "Modo de aprovação para chats novos",
+      "start_mode_capped": "Indisponível enquanto “{{setting}}” for mais restritivo.",
       "save_failed": "Não foi possível salvar. Tente de novo.",
       "live_voice": "Conversa ao vivo",
       "live_voice_hears": "Ouve você desde o momento em que inicia uma conversa por voz com “Pergunte ao {{productName}}” até clicar em “{{stop}}”. Isso inclui outras pessoas perto do microfone. Com “{{speak}}” ativado, também fala as respostas.",

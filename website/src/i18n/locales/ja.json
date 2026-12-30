@@ -23482,6 +23482,8 @@
       "screenshots": "「{{productName}} に質問」のリクエストからのスクリーンショット",
       "screenshots_tip": "オフのときは、「スクリーンショットを添付」がオンでも「{{productName}} に質問」はスクリーンショットを送りません",
       "speak_replies": "返信を読み上げる",
+      "start_mode": "新しいチャットの承認モード",
+      "start_mode_capped": "「{{setting}}」のほうが厳しい間は使えません。",
       "save_failed": "保存できませんでした。もう一度お試しください。",
       "live_voice": "ライブ会話",
       "live_voice_hears": "「{{productName}} に質問」との音声会話を始めてから「{{stop}}」を押すまで、声を聞き取ります。マイクの近くにいるほかの人の声も含まれます。「{{speak}}」がオンのときは、返信の読み上げも行います。",

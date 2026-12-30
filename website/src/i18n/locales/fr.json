@@ -24558,6 +24558,8 @@
       "screenshots": "Captures d’écran des demandes « Demander à {{productName}} »",
       "screenshots_tip": "Désactivé, « Demander à {{productName}} » n’envoie aucune capture d’écran, même avec « Joindre des captures d’écran » activé",
       "speak_replies": "Lire les réponses à voix haute",
+      "start_mode": "Mode d’approbation des nouvelles conversations",
+      "start_mode_capped": "Indisponible tant que « {{setting}} » est plus strict.",
       "save_failed": "Enregistrement impossible. Réessaie.",
       "live_voice": "Conversation en direct",
       "live_voice_hears": "T’entend dès que tu commences une conversation vocale avec « Demander à {{productName}} », jusqu’à ce que tu appuies sur « {{stop}} ». Cela inclut les autres personnes près du micro. Si « {{speak}} » est activé, il dit aussi les réponses.",

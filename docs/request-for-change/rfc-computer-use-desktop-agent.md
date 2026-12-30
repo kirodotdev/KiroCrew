@@ -478,6 +478,7 @@ A desktop session refuses exactly what every chat refuses. This RFC adds no app 
 | Shortcut | electron-store `desktopAgent.hotkey` | empty until setup | Prefilled Command+Shift+Space. |
 | Mode | config `computer_use.desktop_agent.mode` | `auto` | `auto`, `plan` or `realtime`. A preference, not a scope; live, no restart. |
 | Speak replies | config `computer_use.desktop_agent.speak_replies` | `false` | |
+| Approval mode for new chats | config `computer_use.desktop_agent.start_mode` | `approve_for_me` | As built since: Normal, Reads or Approve for me; a stricter choice for every chat wins. |
 | Share screenshots | keystone `computer_use.json` leaf `desktop_agent_screenshots` | absent (off) | Only literal `true` counts. |
 | Desktop text to the decision model | decisions consent scope `desktop_text` | absent (no) | Strict, like `memory_text`. |
 
