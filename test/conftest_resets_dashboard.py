@@ -335,7 +335,7 @@ _REBOUND_EMPTY: dict[str, dict[str, Any]] = {
     "kiro_crew.usage_rows": {"_SCAN_CACHE": None, "_SCAN_CACHE_KEY": None},
     _DASH + "handlers.usage_sessions": {"_SESSIONS_CACHE": None},
     _DASH + "handlers.usage_spend": {"_SLOT_SPEND_CACHE": dict, "_SLOT_SPEND_CACHE_SIG": ()},
-    _DASH + "handlers.telemetry": {"_CACHE": None, "_CACHE_KEY": None},
+    _DASH + "handlers.telemetry": {"_CACHE": None, "_CACHE_KEY": None, "_CLOSED": None},
     _DASH + "handlers_system": _SYSTEM_MEMOS,
     _DASH + "handlers.updates_channel": {"_changelog_cache": None},
     _DASH + "handlers_channel": {"_presets_cache": None},
