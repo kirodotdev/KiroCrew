@@ -758,8 +758,21 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
     turn admission, after the report was published once: the hook belongs to the
     session's current report, so each turn sets it on the report it will read.
     A server Crew learns it left out after that gets its row here.
+
+    A server that leaves ``awaiting_auth`` for ``ready`` gets its Authorize card
+    completed here: most sign-ins end after the turn that offered them,
+    and the engine's ``mcp_server_initialized`` reaches a turn only with the next
+    message. A server the report never showed waiting is left alone, and so is
+    one that waits on the engine's mid-session sign-in: its consent link put it
+    in ``awaiting_auth``, but a status snapshot that still lists it connected
+    moves it back to ``ready`` while that sign-in is open, or after it failed
+    (a failed end is not folded into the report). That card is left to the
+    sign-in's own end. The slot keeps which servers those are
+    (:func:`_mid_session_waits`), since a turn's admission sets a new hook.
     """
     told = _left_out_names(provider)
+    waiting = _reported_names(provider, "awaiting_auth")
+    _note_mid_session_waits(slot, provider, waiting)
 
     def republish() -> None:
         # Only while the slot still shows THIS session's report: a reset clears
@@ -771,8 +784,45 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
             if left_out - told:
                 _notice_crew_left_out_mcp(state, slot, provider, frozenset(told))
                 told.update(left_out)
+            mid_session = _mid_session_waits(slot, provider)
+            for name in sorted((waiting - mid_session) & _reported_names(provider, "ready")):
+                if not provider.mcp_signing_in(name):
+                    _mark_mcp_oauth_completed(state, slot, name, success=True)
+            waiting.clear()
+            waiting.update(_reported_names(provider, "awaiting_auth"))
+            # Kept while the name waits: the flow ends before its success is folded.
+            mid_session.intersection_update(waiting)
+            _note_mid_session_waits(slot, provider, waiting)
 
     provider.set_mcp_report_changed_hook(republish)
+
+
+def _mid_session_waits(slot: "_ChatSlot", provider: Any) -> set[str]:
+    """The servers of *provider*'s session seen waiting on a mid-session sign-in.
+
+    Held on the slot for its current session only: another session id starts
+    an empty set.
+    """
+    session_id = str(getattr(provider, "session_id", "") or "")
+    held_for, names = slot._mcp_mid_session_waits
+    if held_for != session_id:
+        names = set()
+        slot._mcp_mid_session_waits = (session_id, names)
+    return names
+
+
+def _note_mid_session_waits(slot: "_ChatSlot", provider: Any, names: Collection[str]) -> None:
+    """Add each of *names* whose mid-session sign-in is open now."""
+    _mid_session_waits(slot, provider).update(
+        name for name in names if provider.mcp_signing_in(name)
+    )
+
+
+def _reported_names(provider: Any, bucket: str) -> set[str]:
+    """The names the session's MCP report lists under *bucket* now."""
+    report = _session_mcp_report(provider)
+    payload = report.payload() if report is not None else None
+    return {name for name in (payload or {}).get(bucket) or () if isinstance(name, str)}
 
 
 def _redact_acp_string(s: str) -> str:
@@ -1261,6 +1311,7 @@ def _mark_mcp_oauth_completed(
     if success:
         forget_mcp_banner(slot, safe_name)
     target: dict | None = None
+    newer_completed = False
     for m in reversed(slot.messages):
         if m.get("role") != "mcp_oauth":
             continue
@@ -1269,13 +1320,16 @@ def _mark_mcp_oauth_completed(
         if meta.get("server_name") != safe_name:
             continue
         # A success still lands on a timed-out attempt's row: the server is
-        # signed in, however the sign-in finished.
+        # signed in, however the sign-in finished. Not past a newer row that is
+        # already completed: one success arrives twice (the session's report,
+        # then the turn's event), and the retry's row took it the first time.
         attempt_ended = meta.get("expired_reason") == "attempt_ended"
+        newer_completed = newer_completed or bool(meta.get("completed"))
         if (
             meta.get("completed")
             or meta.get("failed")
             or meta.get("superseded")
-            or (meta.get("expired") and not (success and attempt_ended))
+            or (meta.get("expired") and not (success and attempt_ended and not newer_completed))
         ):
             continue
         target = m

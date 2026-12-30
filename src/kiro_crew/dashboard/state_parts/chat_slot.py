@@ -216,6 +216,7 @@ class _ChatSlot:
         "_mcp_banner_shown",
         "_hidden_scratch_notice_shown",
         "_mcp_sign_in_notice_shown",
+        "_mcp_mid_session_waits",
         "_telemetry_notice_shown",
         "_project_hook_files_notice_shown",
         "_session_notice_marks",
@@ -638,6 +639,10 @@ class _ChatSlot:
     # gateway run; in memory only. After a restart a row still among the chat's
     # restored rows keeps a server it names from being named again here.
     _mcp_sign_in_notice_shown: bool
+    # The session id, and its servers waiting on the engine's mid-session
+    # sign-in: the report watch leaves their cards to that sign-in's end. In
+    # memory only; see chat_turn.mcp_session._mid_session_waits.
+    _mcp_mid_session_waits: tuple[str, set[str]]
     # A mark of the last KAS telemetry notice this chat showed, "" for none; saved
     # on the metadata line, so a restart does not show the same notice again.
     _telemetry_notice_shown: str

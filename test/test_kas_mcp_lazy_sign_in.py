@@ -249,6 +249,75 @@ async def test_a_completion_closes_the_card_of_the_session_shown_it(monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("success", [True, False])
+@pytest.mark.parametrize("snapshot_while_open", [True, False])
+async def test_a_mid_session_card_is_left_to_the_turn_that_reads_the_sign_ins_end(
+    monkeypatch, success, snapshot_while_open
+):
+    """The session's report watch does not close a mid-session sign-in's card.
+
+    The engine's status snapshot still lists the server connected, so the report
+    reads ready while the sign-in is open, and again after a failed end, which is
+    not folded. The provider's ``mcp_signing_in`` names the open flow, and the watch
+    keeps a server that waited on one for the turn that reads the end's frame.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from kiro_crew.acp.session_provider import AcpSessionProvider
+    from kiro_crew.dashboard.chat_turn.mcp_session import (
+        _mark_mcp_oauth_completed,
+        _publish_session_mcp_report,
+        _watch_session_mcp_report,
+    )
+    from kiro_crew.dashboard.state import _ChatSlot
+    from kiro_crew.providers.acp import AcpProvider
+
+    runtime = _runtime(("s1", ["remote"]))
+    _answers(runtime, monkeypatch)
+    inner = AcpSessionProvider.__new__(AcpSessionProvider)
+    inner._handle = SimpleNamespace(session_id="s1")
+    inner._runtime = runtime
+    outer = AcpProvider.__new__(AcpProvider)
+    outer._client = inner
+    report = runtime._mcp_reports()["s1"]
+    provider = SimpleNamespace(
+        session_id="s1",
+        mcp_session_report=lambda: report,
+        set_mcp_report_changed_hook=lambda hook: setattr(report, "on_change", hook),
+        mcp_signing_in=outer.mcp_signing_in,
+        starts_mcp_sign_in_when_named=lambda: False,
+    )
+    slot, state = _ChatSlot("c1"), MagicMock()
+    _publish_session_mcp_report(state, slot, provider)
+    _watch_session_mcp_report(state, slot, provider)
+    await runtime._answer_open_external_url(5, _lazy())
+    slot.append("mcp_oauth", "Authorize remote", "msg msg-warn", meta={"server_name": "remote"})
+    connected = JsonRpcMessage(
+        method=METHOD_KAS_MCP_STATUS,
+        params={"sessionId": "s1", "servers": [{"name": "remote", "status": "connected"}]},
+    )
+
+    def card() -> dict:
+        [row] = [m for m in slot.messages if m["role"] == "mcp_oauth"]
+        return row["meta"]
+
+    assert report.payload()["awaiting_auth"] == ["remote"]
+    assert outer.mcp_signing_in("remote") is True
+    if snapshot_while_open:
+        runtime._fold_mcp_frame("s1", connected)
+    await _complete(runtime, serverName="remote", success=success, oauthFlowId="flow-1")
+    runtime._fold_mcp_frame("s1", connected)
+
+    assert outer.mcp_signing_in("remote") is False
+    assert report.payload()["ready"] == ["remote"]
+    assert not card().get("completed")
+    # The turn that reads the end's frame closes the card.
+    _mark_mcp_oauth_completed(state, slot, "remote", success=success)
+    assert card().get("completed" if success else "failed") is True
+
+
+@pytest.mark.asyncio
 async def test_a_failed_sign_in_fails_the_card_and_leaves_the_server_awaiting(monkeypatch):
     runtime = _runtime(("s1", ["remote"]))
     _answers(runtime, monkeypatch)
