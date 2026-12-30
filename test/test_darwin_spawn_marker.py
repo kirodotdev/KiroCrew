@@ -129,6 +129,13 @@ class TestDarwinProcessEnviron:
         assert pc.darwin_process_argv(77) == ["", "x"]
         assert pc.darwin_process_environ(77) == [_MARKER]
 
+    def test_a_record_padded_short_of_the_boundary_still_parses(self, libc) -> None:
+        """The skip stops at the first non-NUL byte, so argv[0] is never cut."""
+        record = struct.pack("<i", 2) + b"/usr/bin/npx\0" + b"npx\0x\0" + _MARKER + b"\0"
+        libc({77: record})
+        assert pc.darwin_process_argv(77) == ["npx", "x"]
+        assert pc.darwin_process_environ(77) == [_MARKER]
+
     def test_empty_middle_argument_is_kept_in_argv(self, libc) -> None:
         libc({77: _procargs([b"npx", b"", b"--headless"], [_MARKER])})
         assert pc.darwin_process_argv(77) == ["npx", "", "--headless"]
