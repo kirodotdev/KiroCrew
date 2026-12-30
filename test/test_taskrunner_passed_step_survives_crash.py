@@ -138,6 +138,40 @@ async def test_a_step_is_finished_only_once_that_is_saved(
     told = [c.args[0] for c in notified.await_args_list]
     assert told.count("Error: Task not saved") == int(lasting)
     assert replan.await_count == int(revised)
+    assert not any(t.superseded for t in pair)
+
+    if lasting:  # there is room again: Resume goes on after the step that passed
+        left[0] = 0
+        await runner.execute_plan(run.task_id)
+        await runner._tasks[run.task_id]
+        assert [t for t in ran if t is not broken] == pair
+        assert run.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_a_passed_step_is_not_planned_around_when_its_save_fails_during_a_pause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _runner(tmp_path)
+    monkeypatch.setattr(run_steps, "_SAVE_RETRY_DELAYS", ())
+    step = Step(index=1, title="S1", description="d")
+    run = _registered(runner, tmp_path, step)
+    replan = AsyncMock(return_value=[])
+    monkeypatch.setattr(runner, "_decompose", replan)
+
+    async def execute(*, task: Step, **_kw) -> bool:
+        task.status = StepStatus.PASSED
+        return True
+
+    async def save() -> None:
+        run.status = "pausing"
+        raise TaskSnapshotError("full")
+
+    monkeypatch.setattr(taskrunner, "execute_single_task", execute)
+    monkeypatch.setattr(runner, "_apersist_runs", save)
+    await runner._execute_tasks(run, "hk")
+    replan.assert_not_awaited()
+    assert (run.status, step.status, step.superseded) == ("pausing", StepStatus.PASSED, False)
 
 
 @pytest.mark.asyncio

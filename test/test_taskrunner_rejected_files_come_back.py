@@ -94,8 +94,9 @@ async def test_a_re_run_that_makes_the_rejected_files_again_is_reviewed_again(
 
 @requires_git
 @pytest.mark.asyncio
+@pytest.mark.parametrize("corrected", [True, False])
 async def test_a_retry_from_a_later_step_keeps_the_file_an_error_named(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corrected: bool
 ) -> None:
     """git failed once at step 1; step 2, retried and rejected, does not delete its file."""
     one = Step(index=1, title="write a", description="a.txt")
@@ -112,13 +113,19 @@ async def test_a_retry_from_a_later_step_keeps_the_file_an_error_named(
 
     monkeypatch.setattr(git_coord, "_git", fails_once)
 
-    def turn(step: Step) -> None:
-        (Path(run.work_dir) / f"{'ab'[step.index - 1]}.txt").write_text(f"made {len(asked)}")
+    hints: list[str] = []
+    prompts: list[str] = []
 
-    verdicts = [{"ok": False, "issue": "wrong"}]
-    runner = _scripted_runner(
-        monkeypatch, tmp_path, turn, lambda _p: verdicts.pop() if verdicts else {"ok": True}
-    )
+    def turn(step: Step) -> None:
+        hints.append(step.resume_hint)
+        text = "corrected" if corrected and step.resume_hint else "made"
+        (Path(run.work_dir) / f"{'ab'[step.index - 1]}.txt").write_text(text)
+
+    def judge(prompt: str) -> dict:
+        prompts.append(prompt)
+        return {"ok": len(prompts) > 1, "issue": "wrong"}
+
+    runner = _scripted_runner(monkeypatch, tmp_path, turn, judge)
     await runner._execute_tasks(run, "hk")
     assert run.status == "failed" and run.worktree_path in run.error
     assert (one.status, two.status) == (StepStatus.FAILED, StepStatus.PENDING)
@@ -128,7 +135,12 @@ async def test_a_retry_from_a_later_step_keeps_the_file_an_error_named(
     run.status, run.error = "running", ""
     await runner._execute_tasks(run, "hk")
 
-    assert not verdicts and two.status is StepStatus.PASSED
+    assert two.status is StepStatus.PASSED
+    # The rejected commit stays, so the re-run is told that, and a second review sees all of it.
+    assert len(hints) == 3 and "nothing it did was undone" in hints[2]
+    assert len(prompts) == (1 if corrected else 2) and "+++ b/b.txt" in prompts[-1]
+    whole = await git_coord.get_step_diff(run, two)
+    assert whole.count("+++ b/") == 2 and ("+corrected" if corrected else "+made") in whole
     listed = await real_git(run.repo_root, "ls-tree", "-r", "--name-only", run.branch_name)
     assert {"a.txt", "b.txt"} <= set(listed.split())
     await git_coord.finalize(run)

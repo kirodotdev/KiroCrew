@@ -457,10 +457,11 @@ async def _execute_single_task(
 
 
 async def _try_replan(self: TaskRunner, run: Project, failed_task: Task) -> bool:
-    if run.status in ("failed", "paused"):
-        # The step failed the run itself (a force_approval gate with no handler,
-        # a declared status file that says failed), or paused it for the user (a
-        # denied approval, an [OPTIONS:] ask): nothing is planned around it.
+    if run.status in ("failed", "paused") or failed_task.status is TaskStatus.PASSED:
+        # The step passed and only its save failed (``_save_passed_step``), or it failed the
+        # run itself (a force_approval gate with no handler, a declared status file that
+        # says failed), or paused it for the user (a denied approval, an [OPTIONS:] ask):
+        # nothing is planned around it.
         return False
     if run.replan_count >= _MAX_REPLAN:
         run.status = "failed"
