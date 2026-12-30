@@ -16,6 +16,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import os
@@ -29,6 +30,7 @@ from aiohttp import web
 
 from kiro_crew.atomic_write import atomic_write, fsync_dir, retry_read_sharing_window
 from kiro_crew.dashboard.boot_id import current_boot_id
+from kiro_crew.dashboard.origin import is_proxied_request, is_ssm_request
 from kiro_crew.dashboard.revocation_gen import (
     bump_revocation_gen,
     current_revocation_gen,
@@ -40,6 +42,13 @@ from kiro_crew.dashboard.token_secret import _get_secret
 from kiro_crew.sel import sel as _sel_fn
 
 logger = logging.getLogger("kiro_crew.dashboard.token_auth")
+
+# The two addresses of this machine's own loopback that the gateway listens on.
+# ``address_pin_key`` folds a direct request from either into one pin.
+_DIRECT_LOOPBACK_ADDRESSES = frozenset(
+    {ipaddress.IPv4Address("127.0.0.1"), ipaddress.IPv6Address("::1")}
+)
+_DIRECT_LOOPBACK_PIN_KEY = "ip:127.0.0.1"
 
 
 # -- Per-session access-cookie revocation -------------------------------------
@@ -1281,6 +1290,32 @@ def bind_token_peer(
     report it. It never changes the binding or the comparison.
     """
     _state.bind_peer(token, peer_key, session_exp or time.time() + MAX_SESSION_TTL_SECS, proxied)
+
+
+def address_pin_key(request: web.Request) -> str:
+    """The ``ip:`` pin key a request with no verified tailnet peer must satisfy.
+
+    The gateway listens on ``127.0.0.1`` and on ``[::1]``, and ``localhost`` resolves
+    to both, so one local window's requests can arrive from either address. A DIRECT
+    request (no forwarding header, not SSM, not the entry or trusted-front port) from
+    either spelling of loopback gets the one key ``ip:127.0.0.1``. Every other request
+    keeps ``ip:<remote>`` as the socket reports it, so a forwarded request, another
+    address, an unreadable address and a loopback address other than these two are
+    never widened. Pins are in memory, so a pin stored under the old key does not
+    survive the restart that brings this in.
+    """
+    remote = request.remote or "unknown"
+    if is_proxied_request(request) or is_ssm_request(request):
+        return f"ip:{remote}"
+    try:
+        address = ipaddress.ip_address(remote)
+    except ValueError:
+        return f"ip:{remote}"
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if address in _DIRECT_LOOPBACK_ADDRESSES:
+        return _DIRECT_LOOPBACK_PIN_KEY
+    return f"ip:{remote}"
 
 
 def bind_token_ip(token: str, ip: str, session_exp: float = 0.0, proxied: bool = False) -> None:

@@ -112,6 +112,23 @@ async def test_verified_peer_session_pins_to_identity_key(_tailnet_env) -> None:
 
 
 @pytest.mark.asyncio
+async def test_verified_peer_on_the_ipv6_loopback_keeps_its_identity_key(_tailnet_env) -> None:
+    """The loopback address pin is only the no-peer fallback: a verified peer
+    reaching the gateway from ``::1`` still pins to its identity, never to ``ip:``."""
+    from kiro_crew.dashboard import token_auth as _ta
+
+    _tailnet_env(_whois_payload())
+    mw = token_auth_middleware(tailnet_trust=_tailnet_trust())
+    token = generate_token("tsuser", ttl_seconds=300)
+    resp = await mw(_peer_request(remote="::1", query={"token": token}), _ok_handler)
+    assert resp.status == 200
+    cookie = resp.cookies.get("mc_token_5476")
+    assert cookie is not None
+    key, _exp, _proxied = _ta._state._peer_bindings[_ta._token_pin_key(cookie.value)]
+    assert key == "ts:node:you@example.com|phone.tail.ts.net"
+
+
+@pytest.mark.asyncio
 async def test_node_scope_replay_from_another_node_denied_with_device_reason(
     _tailnet_env,
 ) -> None:

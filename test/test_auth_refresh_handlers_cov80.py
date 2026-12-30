@@ -931,6 +931,32 @@ async def test_a_boot_bound_rotation_keeps_its_address_pin(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("remote", ["127.0.0.1", "::1"])
+async def test_a_boot_bound_rotation_from_loopback_keeps_the_one_loopback_pin(
+    state: RefreshStateManager, audit: list, remote: str
+) -> None:
+    """The rotated pin is the key the middleware computes for a direct loopback peer.
+
+    The middleware keys a direct request from either loopback family ``ip:127.0.0.1``.
+    A rotation that pinned the raw ``::1`` instead would be refused as an IP mismatch
+    on the very next request.
+    """
+    from kiro_crew.dashboard import boot_id
+    from kiro_crew.dashboard.token_auth import _state as _token_state
+    from kiro_crew.dashboard.token_auth import _token_pin_key
+
+    token, _chain, _jti, _exp = generate_refresh_token(
+        "alice", family="fam", boot=boot_id.current_boot_id()
+    )
+    request = _mk(cookies={refresh_cookie_name(str(PORT)): token}, remote=remote)
+    response = await h.api_auth_refresh(request)
+    assert response.status == 200
+
+    new_access = response.cookies[f"mc_token_{PORT}"].value
+    assert _token_state._peer_bindings[_token_pin_key(new_access)][0] == "ip:127.0.0.1"
+
+
+@pytest.mark.asyncio
 async def test_an_unbound_rotation_is_left_unpinned(
     state: RefreshStateManager, audit: list
 ) -> None:
