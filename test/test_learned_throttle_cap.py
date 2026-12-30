@@ -235,6 +235,23 @@ def test_only_a_per_account_rate_throttle_teaches_the_cap():
     assert not throttle_teaches_cap(rate, _signal(dependency.KIND_QUOTA_EXHAUSTED))
 
 
+def test_a_throttle_the_request_limit_gate_paces_teaches_no_second_cap(monkeypatch):
+    """The gate and this cap both learn from Kiro's per-user limit: only one of them may."""
+    from kiro_crew.acp import request_limit_gate
+
+    on = True
+    request_limit_gate.install(request_limit_gate.RequestLimitGate(enabled=lambda: on))
+    monkeypatch.setattr(request_limit_gate, "gate_enabled", lambda: on)
+    kiro = SimpleNamespace(user_rate_limit=True, user_rate_limit_gated=True)
+    other_harness = SimpleNamespace(user_rate_limit=True, user_rate_limit_gated=False)
+    # With no cool-down open the throttle carries no retry-after either.
+    signal = _signal(dependency.KIND_RATE_LIMITED)
+    assert not throttle_teaches_cap(kiro, signal)
+    assert throttle_teaches_cap(other_harness, signal)
+    on = False
+    assert throttle_teaches_cap(kiro, signal)
+
+
 def test_the_recovery_path_classifies_each_kind(monkeypatch):
     from kiro_crew.dashboard import chat_recovery_fabric
 

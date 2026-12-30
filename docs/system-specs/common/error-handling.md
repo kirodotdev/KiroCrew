@@ -589,7 +589,8 @@ unchanged (`modules/learn-cron-dashboard.md`).
 
 What a throttle does to the turns that come after it is the agent budget's: a
 per-account rate throttle (`user_rate_limit`, no retry-after) teaches the
-learned throttle cap on concurrent agent turns; a throttle with a retry-after
+learned throttle cap on concurrent agent turns while the request limit gate is
+off, and with the gate on the gate paces it; a throttle with a retry-after
 holds new agent turns for that long; any other holds them for
 `THROTTLE_HOLD_SECS`. A person's turn is never held by either
 ([adaptive-concurrency](../modules/adaptive-concurrency.md#learned-throttle-cap)).

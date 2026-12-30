@@ -663,12 +663,9 @@ async def _run_turn(
     self._report_evicted_attributions()
     self._tool_tracker.clear()
     if runtime_fabric_on():
-        from kiro_crew.acp.turn_park import note_park_state  # noqa: PLC0415 -- on only
+        from kiro_crew.acp.fabric_session_handle_reshow import turn_opens  # noqa: PLC0415
 
-        note_park_state(self, parkable=False)
-        from kiro_crew.acp.fabric_session_handle_reshow import install_reshow  # noqa: PLC0415
-
-        install_reshow(self)
+        turn_opens(self)
     self._reset_tool_silence()
     # A new turn starts a new batch window (``acp.batch_guard``).
     batch_window = getattr(self, "_batch_window", None)
@@ -1150,11 +1147,10 @@ async def _run_turn(
         # offer takes the runtime's one consent-URL slot first, and a
         # re-attempt never needs it.
         self._reattempt_failed_mcp_servers()
-        if runtime_fabric_on():
+        if runtime_fabric_on() and observe_idle is None and not agent_started:
             from kiro_crew.acp.mcp_front_hold_fabric import hold_front_reconnects
 
-            if observe_idle is None and not agent_started:
-                await hold_front_reconnects(self)
+            await hold_front_reconnects(self)
         # Build the request FIRST (for prompts, the slow, cancellable
         # image-encoding part — see prompt()'s _build), then mark the turn
         # active immediately before the write: a child permission frame

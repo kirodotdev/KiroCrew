@@ -17,9 +17,16 @@ import contextlib
 from typing import TYPE_CHECKING
 
 from kiro_crew.acp.session_handle_agent_turns import show_queued_request
+from kiro_crew.acp.turn_park import note_park_state
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import AcpSessionHandle
+
+
+def turn_opens(handle: AcpSessionHandle) -> None:
+    """What the switch adds as *handle*'s turn starts: it is not parked, and the re-show."""
+    note_park_state(handle, parkable=False)
+    install_reshow(handle)
 
 
 def install_reshow(handle: AcpSessionHandle) -> None:

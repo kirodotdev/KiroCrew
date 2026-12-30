@@ -279,7 +279,7 @@ class _BackgroundGate:
         self.people = 0
         self.running = 0
         #: A person's own turns between their admission and their stream's first event.
-        self.framing: set[Any] = set()
+        self.framing: weakref.WeakSet[Any] = weakref.WeakSet()
         self._waiters: Deque[asyncio.Future[None]] = deque()
 
     def _admits(self) -> bool:

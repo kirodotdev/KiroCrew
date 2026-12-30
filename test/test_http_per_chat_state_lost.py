@@ -233,6 +233,7 @@ async def test_rf_row_59_the_daemon_asks_the_front_before_a_resend(
         get=AsyncMock(return_value=None),
         release_exclusive=AsyncMock(return_value=None),
         unreserve=MagicMock(),
+        dropped_servers=frozenset(),
     )
     calls = CopyCalls()
     mine, theirs = socket.socketpair()

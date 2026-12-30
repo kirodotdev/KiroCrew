@@ -47,7 +47,8 @@ below the cap at all times, which keeps a place free for a person, and a person'
 throttled turn cuts the cap to one below the agent turns running, past the cooldown.
 
 Every path an agent turn meets a throttle on teaches it through
-:func:`teach_from_throttle`.
+:func:`teach_from_throttle`. While Kiro's request limit gate is on
+(``acp.request_limit_gate``) it paces those throttles, and this cap learns nothing.
 
 It counts only agent turns that may have a model call in flight: a turn asleep
 before its own retry, or parked in tool calls for ``agent_budget.PARK_SECS``
@@ -134,15 +135,19 @@ def throttle_teaches_cap(exc: BaseException, signal: Any) -> bool:
     per-account limit (``AcpError.user_rate_limit``) that names no retry-after.
 
     A throttle with a retry-after (a shared-capacity one) is waited out, never
-    learned from; a spent quota or credit allowance is no rate throttle at all.
-    *signal* is the throttle's ``taskq.dependency`` signal.
+    learned from; a spent quota or credit allowance is no rate throttle at all. Nor
+    is one that Kiro's request limit gate paces (``agent.request_limit_gate``): the
+    gate learns its own cap from the same throttle and holds every prompt to it, so
+    a second cap would cut twice. *signal* is the throttle's ``taskq.dependency`` signal.
     """
+    from kiro_crew.agent_sdk.request_limit import paces
     from kiro_crew.taskq.dependency import KIND_RATE_LIMITED
 
     return (
         getattr(signal, "kind", None) == KIND_RATE_LIMITED
         and getattr(signal, "retry_at", None) is None
         and getattr(exc, "user_rate_limit", False) is True
+        and not paces(exc)
     )
 
 
