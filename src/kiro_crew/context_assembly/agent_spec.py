@@ -1516,16 +1516,18 @@ def _render_contract(
     # jobs or for a chat. Then a worker or conductor: how its jobs meet its reports, and
     # with jobs off how it stops a process, which ``config/prompt.md`` tells the others.
     from kiro_crew.agent_sdk.background_job_contract import CONTRACT_JOBS_RUN
-    from kiro_crew.agent_sdk.background_tasks import chat_kind
+    from kiro_crew.agent_sdk.background_tasks import CHAT_CONDUCTOR, chat_kind, is_bot_thread
 
     jobs = background_jobs()
     if jobs:
         agent_prompt = _sections.background_jobs_section(
             agent_prompt, run=jobs == CONTRACT_JOBS_RUN
         )
-    role_rule = _sections.background_jobs_role_rule(
-        chat_kind(session_key or "", agent or ""), jobs=bool(jobs)
-    )
+    kind = chat_kind(session_key or "", agent or "")
+    if jobs and is_bot_thread(session_key or "", agent or ""):
+        # A Bot's thread runs workers whose jobs are live work, as a conductor does.
+        kind = CHAT_CONDUCTOR
+    role_rule = _sections.background_jobs_role_rule(kind, jobs=bool(jobs))
     if role_rule and role_rule not in agent_prompt:
         agent_prompt = f"{agent_prompt}\n\n{role_rule}" if agent_prompt else role_rule
     # Native Windows refuses a ``command`` cron, so the rule names a ``script`` job,

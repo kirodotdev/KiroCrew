@@ -28,6 +28,7 @@ from kiro_crew.kiro_prerequisite import (
     spawned_on_other_credential,
     spawned_under,
 )
+from kiro_crew.messaging.link import canonical_key
 from kiro_crew.metrics.sessions import END_REASON_RETIRED, record_sessions_ended
 from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
 
@@ -448,7 +449,7 @@ async def retire_kiro_identity_sessions(
                         owner._compact_timeout_backoff.pop(key, None)
                         self._suppress_replay.discard(key)
                         self._origin_links.pop(key, None)
-                        self.state.stop_requests.pop(key, None)
+                        self.state.stop_requests.pop(canonical_key(key), None)
                         self._discard_replay_gap(key)
                         # ``orphaned_holders`` is kept, as in ``remove``: a holder an
                         # earlier reset recorded still owes its late release.
@@ -611,7 +612,7 @@ async def retire_kiro_identity_sessions(
                             owner._compact_timeout_backoff.pop(key, None)
                             self._suppress_replay.discard(key)
                             self._origin_links.pop(key, None)
-                            self.state.stop_requests.pop(key, None)
+                            self.state.stop_requests.pop(canonical_key(key), None)
                             self._discard_replay_gap(key)
                             # ``orphaned_holders`` is kept, as in ``remove``.
                             # Selection only -- the committed fence is already open

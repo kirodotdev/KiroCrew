@@ -123,6 +123,22 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PATCH", "/api/security/soft-confirm-allows"): RouteAccess(
         "security.soft_confirm.allow", UNSTABLE
     ),
+    # Owner dashboard only, a Shared Crew teammate included; app tokens refused
+    # (handlers/decision_cards.py). The answer itself goes through POST /api/chat.
+    ("GET", "/api/decision-cards"): RouteAccess("decision_cards.read", UNSTABLE),
+    ("GET", "/api/decision-cards/{card_id}/frame"): RouteAccess(
+        "decision_cards.frame.read", UNSTABLE
+    ),
+    ("GET", "/api/decision-cards/{card_id}/picture/{name}"): RouteAccess(
+        "decision_cards.picture.read", UNSTABLE
+    ),
+    # Strict internal paths: a Bot's own tool, for its attested DM thread only
+    # (handlers/decision_cards.py).
+    ("POST", "/api/agent-decision/open"): RouteAccess("decision_cards.open", UNSTABLE),
+    ("POST", "/api/agent-decision/{card_id}/withdraw"): RouteAccess(
+        "decision_cards.withdraw", UNSTABLE
+    ),
+    ("POST", "/api/agent-decision/list"): RouteAccess("decision_cards.list_own", UNSTABLE),
     # A pod's own gateway process on this gateway's unix socket, while the
     # pod_host_sign_in preview is on (handlers/pod_host_sign_in.py).
     ("POST", "/api/pods/host-sign-in/token"): RouteAccess("pods.host_sign_in.token", PREVIEW),
@@ -142,6 +158,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # internal secret for an attested session (handlers/aws_access.py). It confirms an
     # AWS identity only against an approval the permission gate recorded.
     ("POST", "/api/aws-access"): RouteAccess("aws.access.confirm", UNSTABLE),
+    # Strict internal path, Unix socket only, the gateway owner's own processes: an
+    # agent runtime's stdio bridge relays one MCP message over the gateway's shared
+    # upstream session, or forgets its downstream session (mcp_gateway/remote_share.py).
+    ("POST", "/api/remote-mcp-share"): RouteAccess("mcp.remote_share.relay", UNSTABLE),
+    ("DELETE", "/api/remote-mcp-share"): RouteAccess("mcp.remote_share.forget", UNSTABLE),
     # Strict internal path: the ``permissions`` tool's gateway leg, called with the
     # internal secret for an attested session (handlers/permissions.py). It posts a
     # card and stores nothing; only the owner's press in Slack stores a role or a line.
@@ -151,9 +172,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/automation"): RouteAccess("chat.automation", UNSTABLE),
     # Strict internal paths: the knowledge tools' gateway legs, called with the
     # internal secret (handlers/knowledge_agent_context.py). ``agent-scope`` names
-    # the calling bot from its attested session; ``agent-remove-source`` removes a
-    # source that is that bot's alone.
+    # the calling bot from its attested session; ``agent-search`` searches as that
+    # reader; ``agent-remove-source`` removes a source that is that bot's alone.
     ("GET", "/api/knowledge/agent-scope"): RouteAccess("knowledge.agent_scope.read", UNSTABLE),
+    ("POST", "/api/knowledge/agent-search"): RouteAccess("knowledge.agent_search.read", UNSTABLE),
     ("POST", "/api/knowledge/agent-remove-source"): RouteAccess(
         "knowledge.agent_source.remove", UNSTABLE
     ),
@@ -397,8 +419,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/spawn/{agent_id}/background-jobs/{task_id}/stop"): RouteAccess(
         "spawn.background_jobs.stop", UNSTABLE
     ),
-    # The DELETE close's gates (chat_api/conductor_close.py); writes nothing, an app
-    # caller gets 0.
+    # The DELETE close's gates but not its close-only checks (chat_api/conductor_close.py);
+    # writes nothing, an app caller gets 0.
     ("GET", "/api/chat/slots/{slot}/close-preview"): RouteAccess(
         "chat.close_preview.read", UNSTABLE
     ),
@@ -428,6 +450,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("GET", "/api/chat/slots/{slot}/history/prompts"): RouteAccess(
         "chat.history_prompts.read", UNSTABLE
+    ),
+    # The same gate, for one page of the same transcript (decision_card_face.py).
+    ("GET", "/api/chat/slots/{slot}/answered-card/{card_id}/page"): RouteAccess(
+        "chat.answered_card_page.read", UNSTABLE
+    ),
+    ("GET", "/api/chat/slots/{slot}/card-picture/{name}"): RouteAccess(
+        "chat.card_picture.read", UNSTABLE
     ),
     # Owner gate, then the machine owner alone (crew_api_grant_requests). The Crew API
     # RFC marks the Owner tier experimental. Contract test: test_crew_api_grant_requests.py.
@@ -474,6 +503,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/owner/questions/{question_id}/answer"): RouteAccess(
         "crew_api.questions.answer", PREVIEW
     ),
+    # Owner gate, then the machine owner alone (crew_api_owner_settings): a closed list of
+    # gateway-wide settings, read only.
+    # Contract test: test_crew_api_owner_settings.py.
+    ("GET", "/v1/crew/owner/settings"): RouteAccess("crew_api.owner_settings.read", PREVIEW),
     # Owner gate, then the machine owner alone (crew_api_owner_bot_config): the twins of
     # the Bot profile's /api/members and /api/agents routes, same handlers. The Crew API
     # RFC marks the Owner tier experimental.
@@ -495,6 +528,20 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Contract test: test_crew_api_owner_bot_health.py.
     ("GET", "/v1/crew/owner/bots/{slug}/health"): RouteAccess(
         "crew_api.owner_bots.health", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone: Stop, then Reload session, on the Bot's
+    # own chat (crew_api_owner_bot_restart).
+    # Contract test: test_crew_api_owner_bot_restart.py.
+    ("POST", "/v1/crew/owner/bots/{slug}/restart"): RouteAccess(
+        "crew_api.owner_bots.restart", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone (crew_api_owner_bot_mcp): one Bot's own MCP
+    # servers. Contract test: test_crew_api_owner_bot_mcp.py.
+    ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers"): RouteAccess(
+        "crew_api.owner_bots.mcp_servers.list", PREVIEW
+    ),
+    ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): RouteAccess(
+        "crew_api.owner_bots.mcp_servers.read", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.

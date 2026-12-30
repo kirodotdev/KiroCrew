@@ -1758,7 +1758,12 @@ column in the agent's own `view.html`, `timed_out` when the run hit its limit, o
 too: the frame catches a callback's throw so the page's other callbacks still run, and
 hands it to a hook only the check installs before the page
 (`dashboard_frame.CALLBACK_THREW_HOOK`), which reports it as a script error (a thrown
-`Error` with the line it was thrown on); the tab installs no hook.
+`Error` with the line it was thrown on); the tab installs no hook. A script error or
+unhandled rejection the page marks handled (`window.onerror` returning `true`, or
+`preventDefault()` in its own listener) counts too, because the tab's init guard counts it
+and withholds the ready beacon: a script the check installs before the page
+(`dashboard_verify_handled.REPORT_HANDLED_JS`) hands each such event to a DevTools binding,
+and the result carries a note saying the page's handler hid it.
 **The page is not given the record.** The check runs before the page is applied, so a page that is not live never receives a value: the read `LivePage.arm` builds for the tab is taken inside the
 gateway only to be copied (`dashboard_synth.synthesize`), and the browser is handed the
 copy alone. The copy keeps the record's shape -- the fields the package declares, list
@@ -2737,6 +2742,17 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   whose mark or record cannot be read are refused, each with a denial row
   ([app-kit-platform § 56](app-kit-platform.md#56-an-app-deletes-only-the-artifacts-it-created-no-seam-level)). It does not change what
   `/api/artifacts/*` admits or what the owner may delete.
+- **A `data-action` button in an html or widget artifact fills the composer of the
+  chat on the same page**, on the artifact page (Agent chat open beside it) and in
+  the side panel, and never sends. Only the artifact in view may do it, not a hidden
+  tab's or one behind another Crew, and only for a press in it (`hasGesture`). A quiet notice above the frame says whether a
+  chat took the text, in full screen too, which stays open with its form and the
+  focus. It covers none of the document: on the artifact page it stands between the
+  header and the scroll area, in the side panel the frame gets shorter by it. With
+  no chat to take the text, it says to write to the agent in a chat; on a desktop
+  artifact page with Agent chat closed, it says to open Agent chat. A payload that
+  JSON cannot hold, or a far too large one, shows an error instead. The path is
+  [injected-messages: Widget actions](../common/injected-messages.md#widget-actions).
 - **The detail frame is sized to its document, and promoted to its own
   compositing layer.** Both are corrections to shapes that only misbehave on iOS
   WebKit, so both are invisible in a desktop dev loop and both are pinned by
@@ -2831,7 +2847,11 @@ bytes with each `os.linesep` turned back into `\n`, for a version an older Windo
 wrote, which wrote each `\n` that way; or with every `\r\n` and lone `\r` read as `\n`,
 so a version another machine's store wrote, carried in by a restored snapshot, matches
 an unchanged LF file. The MCP `artifact_update` path defaults to snapshots, while
-dashboard Save does not unless it sends `snapshot: true`.
+dashboard Save does not unless it sends `snapshot: true`. Before an agent's content write,
+or its snapshot of a linked file whose text differs, replaces `current.html`, text there
+that the newest version does not hold gets a version of its own, with an `edited` event by
+`user`; a dashboard package, whatever kind holds it, is left out, because such an event can
+approve its page.
 Older versions remain untouched until the prune cap is reached, so any retained
 version can be read via `get(slug, version=N)` or restored as a fresh snapshot by
 `artifact_revert`.
@@ -3353,7 +3373,7 @@ by the page's `ErrorNotice`.
 
 **Panel (frontend)** — the comments sidebar and the chat panel are mutually
 exclusive flex siblings of the artifact body, toggled from the toolbar (the
-sparkle button for chat, **More → Show comments** for comments); neither overlays
+**Agent chat** button for chat, **More → Show comments** for comments); neither overlays
 the artifact. The
 comment-count auto-reveal never switches away from an open chat panel, since the
 chat panel opens only on explicit action.

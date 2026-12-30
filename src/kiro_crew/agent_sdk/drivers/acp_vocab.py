@@ -47,6 +47,7 @@ from kiro_crew.acp.harness_notices import (
     title_ends_sentence,
 )
 from kiro_crew.acp.install_removed import is_own_install_removed
+from kiro_crew.acp.kas_wait_notices import NOTICE_KIND_ENGINE_WAIT
 from kiro_crew.acp.liveness import InFlightToolTracker
 from kiro_crew.acp.raw_sdk_tasks import (
     END_COMPLETED,
@@ -210,6 +211,8 @@ __all__ = [
     "NOTICE_KIND_ADAPTER",
     "NOTICE_KIND_MODE",
     "SEVERITY_WARNING",
+    # Kiro's engine waiting to send a limited request again (``acp/kas_wait_notices.py``).
+    "NOTICE_KIND_ENGINE_WAIT",
     "title_ends_sentence",
     # Claude Code's background work (``acp/raw_sdk_tasks.py``): the kinds of the two
     # notices it makes, how a task ended, the row types of an Agent's card (which also says
@@ -271,11 +274,11 @@ def is_user_worded_failure(exc: BaseException) -> bool:
 
     True for an ``AcpError`` with ``user_worded`` set (a curated formatter
     branch, or a raise site with fixed recovery wording such as an unavailable
-    model or a signed-out harness) whose ``transient`` verdict is not True. An
-    ``AcpPromptBusy`` follows the same bit: its text is the formatter's busy
-    wording only when that curated branch matched, and the fallback's provider
-    text otherwise. A retryable failure keeps a chat surface's generic "try
-    again" reply.
+    model or a signed-out harness), a retryable one included: a throttle's text
+    says what happened and to wait or pick another model, which a chat surface's
+    generic "try again" reply does not. An ``AcpPromptBusy`` follows the same bit:
+    its text is the formatter's busy wording only when that curated branch matched,
+    and the fallback's provider text otherwise.
 
     ``transient`` alone is not the test: it is a retry verdict set on every
     error frame, including the formatter's fallback that passes the provider's
@@ -290,4 +293,4 @@ def is_user_worded_failure(exc: BaseException) -> bool:
         return True
     if not isinstance(exc, AcpError) or isinstance(exc, (AcpTimeoutError, AcpProcessDied)):
         return False
-    return exc.user_worded and exc.transient is not True
+    return exc.user_worded

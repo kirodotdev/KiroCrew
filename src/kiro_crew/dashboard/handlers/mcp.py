@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 import kiro_crew._facade_mirror as _facade_mirror
+from kiro_crew import agent as agent_mod
 from kiro_crew import mcp_quarantine, mcp_server_policy, platform_compat
 from kiro_crew.agent import (
     AGENT_FILENAME,
@@ -72,9 +73,11 @@ from kiro_crew.dashboard.handlers.mcp_agent_sync import (
 from kiro_crew.dashboard.handlers.mcp_config_entries import (
     STORE_NOT_WRITTEN,
     _apply_kirocrew_change,
+    _audit_flag_write,
     _find_server_spec_anywhere,
+    _kiro_global_key_for_row,
+    _kiro_global_switch_targets,
     _kirocrew_entry_is_muted,
-    _name_held_elsewhere,
     _plan_shared_files,
     _remove_kirocrew_entry,
     _set_kirocrew_entry,
@@ -408,7 +411,7 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
     if to_sync:
         # Also add to global mcp.json (what ACP actually reads)
         async with _get_mcp_lock():
-            gdata = _load_config_or_refusal(_global_mcp_json())
+            gdata = await asyncio.to_thread(_load_config_or_refusal, _global_mcp_json())
             if isinstance(gdata, web.Response):
                 return gdata
             gservers = gdata.setdefault("mcpServers", {})
@@ -421,7 +424,7 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
             # present unmarked entry is never written, not even when its bytes
             # already match this emit: that state is also what reclaiming an entry
             # leaves behind, so stamping it would take the entry back.
-            _managed = kirocrew_managed_names()
+            _managed = await asyncio.to_thread(kirocrew_managed_names)
             for s in to_sync:
                 if s.is_remote:
                     current = gservers.get(s.name)
@@ -575,16 +578,6 @@ async def api_mcp_sync(request: web.Request) -> web.Response:
     )
 
 
-def _audit_flag_write(operation: str, name: str, path: Path, was_on: bool, enabled: bool) -> None:
-    """One security event for a server whose ``disabled`` flag *path* now holds."""
-    sel().log_api_access(
-        caller="dashboard",
-        operation=operation,
-        outcome="ok",
-        resources=f"{name} file={path} enabled={str(was_on).lower()}->{str(enabled).lower()}",
-    )
-
-
 async def api_mcp_toggle(request: web.Request) -> web.Response:
     """POST /api/mcp/toggle — enable or disable an MCP server globally.
 
@@ -643,9 +636,13 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
         # rebuild kept mounting the entry the flag never reached. A name that is
         # the alias of several raw keys is refused rather than guessed: the flag
         # would land on an entry the user did not name, or on a stub none of
-        # them reads.
+        # them reads. A switch of a name the store declares itself lands in the
+        # store, and also on a raw key that launches the same server or holds a
+        # mute (:func:`_kiro_global_switch_targets`).
         try:
-            key = _config_key_for(servers, name)
+            key, store_too = await asyncio.to_thread(
+                _kiro_global_switch_targets, servers, name, enabled
+            )
         except AmbiguousServerKey as exc:
             return web.json_response(
                 {"error": str(exc), "code": "mcp_server_name_ambiguous"}, status=409
@@ -693,13 +690,12 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
             key = name
 
         # Every refusal on the global path runs before anything is written; the
-        # write is the last step, and only after it lands does an enable lift a
-        # store mute left behind the global row (a per-tool stub, say), since a
-        # mute left in either file keeps the server off.
+        # write is the last step, and only after it lands is the store switched
+        # too: an enable lifts a store mute left behind the global row (a per-tool
+        # stub, say), since a mute left in either file keeps the server off.
         if key is not None and not store_held:
-            _refuse_commented_config(_global_mcp_json())
-            lift_store = enabled and await asyncio.to_thread(_kirocrew_entry_is_muted, name)
-            if lift_store:
+            await asyncio.to_thread(_refuse_commented_config, _global_mcp_json())
+            if store_too:
                 await asyncio.to_thread(_refuse_commented_config, _kirocrew_mcp_json())
             spec = servers[key]
             if not isinstance(spec, dict):
@@ -718,19 +714,20 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
             except Exception:
                 return _mcp_write_failed("mcp toggle")
             _audit_flag_write("mcp_toggle", name, _global_mcp_json(), was_on, enabled)
-            if lift_store:
+            if store_too:
                 # A store it cannot read or resolve is left as it is: the
                 # global write above is the toggle's answer, as it always was.
                 try:
-                    lifted = await _offload_config_write(
-                        _set_kirocrew_entry, name, enabled=True, existing_only=True
+                    switched = await _offload_config_write(
+                        _set_kirocrew_entry, name, enabled=enabled, existing_only=True
                     )
                 except McpConfigHasComments:
                     raise
                 except Exception:
                     return _mcp_write_failed("mcp toggle")
-                if lifted == "enabled":
-                    _audit_flag_write("mcp_toggle", name, _kirocrew_mcp_json(), False, True)
+                if switched == ("enabled" if enabled else "disabled"):
+                    store = _kirocrew_mcp_json()
+                    _audit_flag_write("mcp_toggle", name, store, not enabled, enabled)
 
         # 2. Sync to kirocrew.json tools/allowedTools (lock prevents lost updates vs agents.py)
         from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
@@ -795,7 +792,7 @@ async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
     async with _get_mcp_lock():
         try:
             # Inside the try: the comment check decodes the file as UTF-8 too.
-            _refuse_commented_config(_global_mcp_json())
+            await asyncio.to_thread(_refuse_commented_config, _global_mcp_json())
             data = loads_mcp_config(await asyncio.to_thread(_read_global_mcp_text), blank_ok=True)
         except FileNotFoundError:
             data = {"mcpServers": {}}
@@ -811,14 +808,12 @@ async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
         # disabledTools that the mounted entry never reads. An alias of
         # several raw keys is refused rather than guessed. A name another store
         # holds itself is that store's mount, so its list stays under the name.
-        key: str | None = None
-        if server in servers or not await asyncio.to_thread(_name_held_elsewhere, server):
-            try:
-                key = _config_key_for(servers, server)
-            except AmbiguousServerKey as exc:
-                return web.json_response(
-                    {"error": str(exc), "code": "mcp_server_name_ambiguous"}, status=409
-                )
+        try:
+            key = await asyncio.to_thread(_kiro_global_key_for_row, servers, server)
+        except AmbiguousServerKey as exc:
+            return web.json_response(
+                {"error": str(exc), "code": "mcp_server_name_ambiguous"}, status=409
+            )
         if key is None:
             # Server may exist in another scope (agent config, ~/.claude.json)
             # but not in kiro global mcp.json. Create a stub entry to hold
@@ -888,7 +883,7 @@ async def api_mcp_toggle_all(request: web.Request) -> web.Response:
     async with _get_mcp_lock():
         try:
             # Inside the try: the comment check decodes the file as UTF-8 too.
-            _refuse_commented_config(_global_mcp_json())
+            await asyncio.to_thread(_refuse_commented_config, _global_mcp_json())
             data = loads_mcp_config(await asyncio.to_thread(_read_global_mcp_text), blank_ok=True)
         except FileNotFoundError:
             data = {"mcpServers": {}}
@@ -1155,7 +1150,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
         async with _get_mcp_lock():
             try:
                 # Inside the try: the comment check decodes the file as UTF-8 too.
-                _refuse_commented_config(_global_mcp_json())
+                await asyncio.to_thread(_refuse_commented_config, _global_mcp_json())
                 data = loads_user_json(await asyncio.to_thread(_read_global_mcp_text))
             except (FileNotFoundError, json.JSONDecodeError):
                 data = {"mcpServers": {}}
@@ -1258,7 +1253,7 @@ async def api_mcp_server_detail(request: web.Request) -> web.Response:
     from kiro_crew.dashboard.handlers.agents import _get_config_lock  # noqa: F811
 
     async with _get_mcp_lock():
-        data = _load_config_or_refusal(_global_mcp_json())
+        data = await asyncio.to_thread(_load_config_or_refusal, _global_mcp_json())
         if isinstance(data, web.Response):
             return data
         data.setdefault("mcpServers", {})[name] = entry
@@ -1311,15 +1306,19 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.mcp_config_entries import (  # noqa: F401
         _SWITCHED_OFF_KEY,
+        SwitchTargetAmbiguous,
         _another_scope_declares,
         _for_another_file,
         _get_kirocrew_entry,
         _inherited_disabled_tools,
         _keep_what_leaves,
+        _kiro_global_key_for_enable,
         _kirocrew_switched_off_names,
         _laid_over,
+        _launch_relation,
         _mounted_shared_entry,
         _muted_raw_keys,
+        _name_held_elsewhere,
         _plan_kirocrew,
         _remove_from_agent_file,
         _replace_kirocrew_spec,

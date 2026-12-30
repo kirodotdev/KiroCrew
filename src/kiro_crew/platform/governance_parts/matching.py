@@ -174,7 +174,8 @@ def _match_path(item: str, pattern: str, *, any_case: bool = False) -> bool:
 
     Only the ITEM is normalized (``_norm_item``: expand → absolutize → lexically
     collapse ``.``/``..``); the PATTERN is only ``~``/``$VAR``-expanded and is
-    matched verbatim.  Normalizing the item — never the pattern — does two jobs
+    matched verbatim, and a deny also as its canonical reading (``_deny_readings``,
+    which never collapses a ``..`` against a glob).  Normalizing the item does two jobs
     and avoids one trap:
 
     * a ``..`` traversal cannot satisfy an ALLOW-mode prefix:
@@ -219,11 +220,186 @@ def _match_path(item: str, pattern: str, *, any_case: bool = False) -> bool:
     matches no pattern; ``classify_tool_args`` pairs it with the never-permittable
     unverifiable item, which an allow-mode set refuses.
     """
-    if isinstance(item, GuestPath):
-        norm = guest_norm(item)
-        return norm is not None and fnmatch.fnmatchcase(norm, _expand(pattern))
+    # A deny also meets the item as its canonical reading names it, so one written
+    # ``~/secret/`` or ``~/x/../secret/**`` refuses what it names instead of nothing.
     expanded = _expand(pattern)
-    return any(_spelling_meets(s, expanded, any_case) for s in _item_spellings(item))
+    if isinstance(item, GuestPath):
+        # A guest path is POSIX whatever this gateway is, so its readings are too.
+        readings = [expanded] + (_deny_readings(expanded, windows=False) if any_case else [])
+        norm = guest_norm(item)
+        return norm is not None and any(fnmatch.fnmatchcase(norm, p) for p in readings)
+    readings = [expanded] + (_deny_readings(expanded) if any_case else [])
+    spellings = _item_spellings(item)
+    return any(_spelling_meets(s, p, any_case) for p in readings for s in spellings)
+
+
+def _split_outside_classes(text: str, seps: str) -> list[str]:
+    """*text* cut at each separator outside a bracket expression.
+
+    A bracket expression is found with ``fnmatch``'s own scan, as in
+    :func:`_windows_glob`, and kept whole, so ``[\\-z]`` is never cut at its ``\\``.
+    """
+    parts: list[str] = []
+    cur: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        end = _class_end(text, i) if c == "[" else None
+        if end is not None:
+            cur.append(text[i : end + 1])
+            i = end + 1
+            continue
+        if c in seps:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    parts.append("".join(cur))
+    return parts
+
+
+def _path_segments(expanded: str, windows: bool) -> "tuple[str, int, list[str], bool]":
+    """*expanded* as its root, its count of leading separators, its segments and
+    whether it ends in a separator.
+
+    Either separator on Windows, ``/`` elsewhere. The root is ``/``, or on Windows
+    ``//`` for a share; a drive (``C:``) is the first segment.
+    """
+    parts = _split_outside_classes(expanded, "/\\" if windows else "/")
+    lead = 0
+    while lead < len(parts) - 1 and parts[lead] == "":
+        lead += 1
+    rest = parts[lead:]
+    trailing = len(rest) > 1 and rest[-1] == ""
+    if trailing:
+        rest = rest[:-1]
+    if rest == [""]:
+        rest = []
+    root = "" if not lead else ("//" if windows and lead >= 2 else "/")
+    # The separator after ``C:`` or ``\\srv\share`` is its root, as ``/`` is.
+    if trailing and windows and not root and len(rest) == 1 and _is_drive(rest[0]):
+        trailing = False
+    if trailing and root == "//" and len(rest) == 2:
+        trailing = False
+    return root, lead, rest, trailing
+
+
+def _is_drive(segment: str) -> bool:
+    """Whether *segment* is a Windows drive (``C:``), or a glob of one (``[CD]:``, ``?:``)."""
+    return re.fullmatch(r"(?:[A-Za-z?*]|\[[^\]/\\]+\]):", segment) is not None
+
+
+def _is_wildcard(segment: str) -> bool:
+    """Whether *segment* holds ``*``, ``?`` or a bracket expression ``fnmatch`` reads."""
+    if set(segment) & set("*?"):
+        return True
+    # An unclosed first ``[`` leaves no ``]`` for a later one to close on.
+    return _class_end(segment, segment.find("[")) is not None
+
+
+def _opens_with_glob(segment: str) -> bool:
+    """Whether *segment* starts with ``*`` or ``?``, which can meet an item's root.
+
+    shortcut: a leading class that holds a separator (``[/]x``) is not counted.
+    """
+    return segment[:1] in ("*", "?")
+
+
+def _is_glob(segment: str) -> bool:
+    """Whether *segment* holds a glob (:func:`_is_wildcard`), a ``$VAR`` or a leading ``~``.
+
+    Those are not expanded yet, so a ``..`` after one is kept. A ``~`` inside a name
+    (the short name ``PROGRA~1``) is a literal.
+    """
+    return "$" in segment or segment.startswith("~") or _is_wildcard(segment)
+
+
+def _class_end(text: str, i: int) -> "int | None":
+    """Where the bracket expression ``fnmatch`` reads at *text[i]* ends, or ``None``.
+
+    ``None`` when *i* is not a ``[`` that opens one: ``[`` opens it, a leading ``!``
+    and then a leading ``]`` belong to it, and the next ``]`` closes it; a ``[``
+    with no closing ``]`` is a literal.
+    """
+    if not (0 <= i < len(text)) or text[i] != "[":
+        return None
+    j = i + 1
+    if j < len(text) and text[j] == "!":
+        j += 1
+    if j < len(text) and text[j] == "]":
+        j += 1
+    while j < len(text) and text[j] != "]":
+        j += 1
+    return j if j < len(text) else None
+
+
+def _path_entry_shape(pattern: str, windows: "bool | None" = None) -> str:
+    """Why an expanded path *pattern* can never equal a normalized item, or ``""``.
+
+    The item is normalized (``_norm_item``) and the pattern is matched as written, so
+    a pattern holding a shape a normalized item never has meets nothing as written.
+    """
+    windows = _WINDOWS_PATHS if windows is None else windows
+    root, lead, segments, trailing = _path_segments(pattern, windows)
+    if trailing:
+        return "a trailing separator"
+    if "" in segments or lead > len(root):
+        return "a repeated separator"
+    if "." in segments or ".." in segments:
+        return "a dot segment"
+    return ""
+
+
+def _deny_readings(expanded: str, windows: "bool | None" = None) -> list[str]:
+    """The canonical readings of a non-canonical deny pattern, or ``[]`` when it has none.
+
+    ``_norm_item`` gives an item no trailing or repeated separator and no ``.`` or
+    ``..`` segment, so a deny spelled with one meets nothing as written. Its reading
+    drops empty and ``.`` segments and applies each ``..`` to a literal segment
+    before it; a ``..`` after a glob segment, ``~`` or ``$`` stays, since collapsing
+    it would drop the glob (``/a/**/../b``). A ``..`` at the root stays there, and on
+    Windows a drive (``C:\\``) and a share (``\\\\srv\\share``) are roots. A trailing
+    separator names a folder, so the reading is the folder and everything under it
+    (``~/secret/`` reads as ``~/secret`` and ``~/secret/**``). A relative pattern
+    has none: an item is always absolute. Only a deny takes these readings: each
+    adds matches, which refuses more. An allow keeps its pattern as written, which
+    refuses, and the loader warns about it (``ScopedRuleset.from_dict``).
+    """
+    windows = _WINDOWS_PATHS if windows is None else windows
+    if not _path_entry_shape(expanded, windows):
+        return []
+    root, _, segments, trailing = _path_segments(expanded, windows)
+    anchor = 0  # leading segments a ``..`` cannot remove
+    if windows and root == "//":
+        if segments[:1] in (["."], ["?"]):
+            return []  # a device prefix (``\\.\``): items are folded past it
+        anchor = 2
+    elif windows and not root and segments and _is_drive(segments[0]):
+        anchor = 1
+    if not root and not anchor and not (segments and _opens_with_glob(segments[0])):
+        return []  # relative: an item is always absolute; ``**/x`` can still meet one
+    out: list[str] = []
+    for seg in segments:
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if len(out) > anchor and out[-1] != ".." and not _is_glob(out[-1]):
+                out.pop()
+                continue
+            if len(out) == anchor:
+                continue  # ``/..`` is ``/`` and ``C:\..`` is ``C:\``
+        out.append(seg)
+    base = root + "/".join(out)
+    if len(out) == anchor and (root or anchor):
+        # Only the root is left. A root's own separator is not trailing, so the
+        # reading is the root and nothing under it (``/./``, ``C:\``, ``\\srv\share\``).
+        if anchor == 1:
+            return [base + "/"]
+        return [base, base + "/"] if anchor == 2 else [base]
+    if not trailing or base.endswith("**"):
+        return [base]
+    return [base, base.rstrip("/") + "/**"]
 
 
 def _item_spellings(item: str) -> list[tuple[str, str]]:
@@ -295,15 +471,22 @@ def _match_denied_path(item: str, pattern: str) -> bool:
     wins. Left unexpanded, such a pattern stays relative and meets no item, so the
     respelling only refuses. An allow keeps the literal, which refuses.
     """
+    return _match_path(item, _deny_pattern(pattern), any_case=True)
+
+
+def _deny_pattern(pattern: str) -> str:
+    """*pattern* with a leading ``$HOME``/``${HOME}`` read as ``USERPROFILE`` when ``HOME`` is unset.
+
+    See :func:`_match_denied_path`. The loader's shape warning reads a deny the same way.
+    """
     from kiro_crew.env import windows_twin_fills
 
     if "HOME" not in os.environ and windows_twin_fills(os.environ).get("HOME"):
         for lead in ("$HOME", "${HOME}"):
             rest = pattern[len(lead) :]
             if pattern.startswith(lead) and rest[:1] in ("", "/", "\\"):
-                pattern = "${USERPROFILE}" + rest
-                break
-    return _match_path(item, pattern, any_case=True)
+                return "${USERPROFILE}" + rest
+    return pattern
 
 
 def _path_allowed(item: str, patterns: Sequence[str]) -> bool:

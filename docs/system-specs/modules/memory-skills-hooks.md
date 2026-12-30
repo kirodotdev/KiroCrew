@@ -1835,12 +1835,19 @@ the shared connection under the lock when the calling thread already holds the
 lock (it must see its own section's uncommitted rows), when the pool is off
 (before `init()` finished, after `close()`, a file not in WAL mode), when the
 shared connection has a transaction open that no thread is inside, or when the
-pooled connection fails. A read that runs while another thread writes sees the
-last committed state. `close()` and a repeated `init()` interrupt reads in flight,
-wait up to five seconds for their connections, and close every one before the
-shared connection and the store-use lock go. Reads the lock already scopes (the
-resident scoring-set builds, `_check_recall_query`, the FAISS search) stay under
-it.
+pooled connection fails. The transaction check reads `in_transaction` only after
+a non-blocking acquire of the lock. Since SQLite 3.54 that read takes the
+connection's mutex while the thread holds the GIL, and a statement that calls
+back into Python (the `memory_lower` and `memory_text_contains` functions, the
+recall progress handler) holds the mutex while it waits for the GIL, so an
+unlocked read beside it deadlocks the process
+(`test/test_vector_memory_pooled_read_gil.py`). When another thread holds the
+lock, a locked section is running and the read goes to the pool. A read that
+runs while another thread writes sees the last committed state. `close()` and a
+repeated `init()` interrupt reads in flight, wait up to five seconds for their
+connections, and close every one before the shared connection and the
+store-use lock go. Reads the lock already scopes (the resident scoring-set
+builds, `_check_recall_query`, the FAISS search) stay under it.
 
 `StoreDbLock` logs a warning, once per call site, when a blocking acquisition
 happens on a thread that is running an event loop; tests set
@@ -4778,7 +4785,23 @@ removals refresh that snapshot without changing the canonical member. Sources
 shared by both templates occur once; a source changing between their reads refuses
 preparation. Conditional guides on a framework without native selectors have
 an explicit activation path: a user `#guide` reference or a matching file path
-loads the guide's full current text into the snapshot. A supplied user-text span
+loads the guide's full current text into the snapshot. A path matches when
+`fileMatchPattern`, read as a glob, covers it: a `/**/` part also matches no
+folder, `*` still crosses `/`, and `{a,b}` braces stay literal. A path is read
+without a sentence-final `.` or a closing bracket it does not open, keeps
+`(group)`, `[id]` and `@scope` folders whole, reads a Markdown link's label and
+target apart, and when it starts with `./` or with the project's root (in the caller's
+spelling or the resolved one, where a path starts) is also matched by its
+project-relative form; a path outside the project has no such form
+(`steering_selection.file_match_selected`). A `#guide` reference names the guide's
+whole file stem, with or without `.md` (`steering_selection.guide_mentions`):
+`#api.v2`, `#c++` and `#react@18` select `api.v2.md`, `c++.md` and `react@18.md`,
+not `api.md`, `c.md` and `react.md`. Each `#` names the longest name it spells
+among the steering guides the snapshot holds, found under `.kiro/steering` or
+declared by the template, and that span is not read again: `#api(v2)` selects
+`api(v2).md` alone. A guide one template's snapshot inlines and the other's points
+at stays a pointer, as that template held the longer name; a persona file keeps its
+body beside the pointer. A supplied user-text span
 excludes generated prefixes from selection; a modify hook's replacement is the
 effective request. Other conditional guides remain guarded discovery pointers.
 Auto relevance and file paths first discovered through tools remain agent-driven:
@@ -5105,7 +5128,7 @@ past the cap is read, the snapshot names the file with its size and the cap in o
 core `essential-context#oversized-skipped:<template>` note, and the KAS document
 reader and `kiro_launch_documents` skip it with a warning. It is never truncated:
 a file that size could not fit the 65,000-character envelope whole, and a prefix
-would present partial rules as complete. Steering past the 64-document cap (`_MAX_DOCUMENTS`) is left out unread instead of refusing the turn: steering is admitted in sorted order once its `inclusion` is known, so a conditional file that is not loaded takes no slot and the first steering documents that load fill the cap, a member's own source (persona, `SOUL.md`, declared resource, context settings) takes the last kept non-core steering file's slot, and one core `essential-context#over-cap-skipped:<template>` note counts and names what was left out; the KAS document reader and `kiro_launch_documents` count only the always-included steering they keep. A steering document whose `inclusion` value
+would present partial rules as complete. Steering past the 64-document cap (`_MAX_DOCUMENTS`) is left out unread instead of refusing the turn: steering is admitted in sorted order once its `inclusion` is known, so a conditional file that is not loaded takes no slot and the first steering documents that load fill the cap, a member's own source (persona, `SOUL.md`, declared resource, context settings) takes the last kept non-core steering file's slot (a conditional guide that is also the persona file is core as its pointer too, so a named one keeps its body), and one core `essential-context#over-cap-skipped:<template>` note counts and names what was left out; the KAS document reader and `kiro_launch_documents` count only the always-included steering they keep. A steering document whose `inclusion` value
 is not `always`, `fileMatch`, `manual` or `auto` reads as `always` in the snapshot,
 the KAS document reader and `kiro_launch_documents` alike (`_steering_inclusion`),
 with a warning naming the file, as `steering-and-hooks.md` documents; it never
@@ -7536,7 +7559,7 @@ Categories: `tool`, `preference`, `knowledge`. Startup injects lessons as TWO bl
 
 **Lesson topic index** (`memory_lesson_topic_index.py`, setting `memory.lesson_topic_index`, `off`, `shadow` or `enforce`, default `off`; `off` is the rollback). `_lessons_renderer` reads the mode once per renderer and passes it as `get_lessons_context(lesson_topic_index=...)` on both vector paths, through the recall child's job arguments too; explicit recall and the JSONL renderers never index. Only when the rule tier omitted rows: `render_lesson_tier(kept_out=...)` returns the kept rows, and `_with_topic_index` groups the rest in rule-block order. A row joins the topic whose leader's stored vector (`unit_vector` at the store's width) is is closest, when at cosine >= `TOPIC_COSINE` (0.6), else leads one; a row with no usable vector groups by its stored `category`; one-row topics fall to the "more" line. A label is the topic's `LABEL_WORDS` (3) terms (`memory_v2.terms` with `marked_words=False`, the alphanumeric split lesson recall ranks on; selective, no digits, no rule words) with the highest in-topic count times `log(1 + N / df)` over the whole rule tier. `render` lists topics largest first, `- <words>: <n> rules`, under a header naming `memory_recall`, then `- <rest> more rules in smaller topics`, all within `INDEX_CHARS_CAP` (1,500). No model call, no message embedding; about 90 ms for 860 omitted rules of 1,024 dimensions. `enforce` puts the index after the omission line and before the block's trailing blank line. `shadow` returns the block unchanged and records `record_stage(LESSON_TOPIC_INDEX, ...)` with `POLICY_VERSION`, `chars` (what `enforce` would add) and `topics` (`receipt_topics`: `id`, `count`, `members` as 6-hex `member_tag`s). A grouping error logs a warning and leaves the block unchanged. The kept rule set and order are the same under every mode. The render writes no store row.
 
-**Rule authority order** (`memory_rule_authority.py`, setting `memory.rule_authority_order`, `off` or `enforce`, default `enforce` since 2026-11-20; `off` is the rollback, and a stored `shadow`, a removed mode, reads as `enforce`). `_lessons_renderer` reads the mode once per renderer and passes it as `get_lessons_context(authority_order=...)` on both vector paths (default and private member store), through the recall child's job arguments too; the JSONL renderers are not affected. `authority(row)` is level 1 (user-taught) for `source = user_explicit` and level 3 (agent-inferred) for every other row, untagged legacy rows and an `agent_learn_add` row the lesson origin gate wrote included; level 2 (a consolidation row with a verified `user_quote`) has no rows, because the tier policy (`memory_tier_policy.py`) checks the quote but stores none on the row. `off` keeps the authored-before-untagged order byte for byte. `enforce` sorts the shipped rule order (authored before untagged, each by request relevance) stably by level, so that order holds inside a level; L1 is only as clean as `source`, so with `memory.lesson_origin_gate` at `off` an agent-triggered `learn_add` still ranks as L1; the same rows, the same 37,000 allowance and the same omission line, no relevance floor, findings untouched. `enforce` records `injection_receipts.record_stage(RULE_AUTHORITY_ORDER, ...)` with its mode and `POLICY_VERSION` and no ids. The render writes no store row.
+**Rule authority order** (`memory_rule_authority.py`, setting `memory.rule_authority_order`, `off`, `enforce` or `newest_first`, default `enforce` since 2026-11-20; `off` is the rollback, and a stored `shadow`, a removed mode, reads as `enforce`). `_lessons_renderer` reads the mode once per renderer and passes it as `get_lessons_context(authority_order=...)` on both vector paths (default and private member store), through the recall child's job arguments too; the JSONL renderers are not affected. `authority(row)` is level 1 (user-taught) for `source = user_explicit` and level 3 (agent-inferred) for every other row, untagged legacy rows and an `agent_learn_add` row the lesson origin gate wrote included; level 2 (a consolidation row with a verified `user_quote`) has no rows, because the tier policy (`memory_tier_policy.py`) checks the quote but stores none on the row. `off` keeps the authored-before-untagged order byte for byte. `enforce` sorts the shipped rule order (authored before untagged, each by request relevance) stably by level, so that order holds inside a level; L1 is only as clean as `source`, so with `memory.lesson_origin_gate` at `off` an agent-triggered `learn_add` still ranks as L1; the same rows, the same 37,000 allowance and the same omission line, no relevance floor, findings untouched. `newest_first` is `enforce` followed, after the fold, by `newest_taught_first(directives, entries)`: the `NEWEST_LEAD` (5) level-1 rows of the rule tier (tier `always` or none) that the store's read order (`updated_at DESC, key`) lists first move to the head, newest first, and every other row keeps its place, so the budget walk, the allowance and the omission line are the same and an inferred rule or a finding is never moved. It exists because request relevance counts every word a rule shares with the first message and recency only breaks exact ties: one word that every rule carries puts a rule taught a moment ago behind every rule with fewer distinct words, and past the budget it is left out. A build that does not list the value reads it as `enforce`; the JSONL renderers, the recall call and the startup warm-up read take no mode. Every mode but `off` records `injection_receipts.record_stage(RULE_AUTHORITY_ORDER, ...)` with its mode and `POLICY_VERSION` and no ids. The render writes no store row.
 
 **Relevance rule** (`memory_relevance_rule.py`, setting `memory.relevance_rule`, default `enforce`; `off` is the rollback, and a stored `shadow` reads as `enforce`). One token rule for the session-start blocks that test a row against the first message: a Latin or digit token counts at 3 or more characters, a CJK run gives its two-character pairs (`split_cjk_word`, through `lesson_validation.cjk_parts`), and a word counts when it passes the shared `text_scoring._is_selective_keyword` floor (3 or more characters, or a two-character word with a dense-script character, Han, kana and Hangul included), the one the episodic keyword fallback already uses; every gate filters its own store's words by that rule, and activity reuses the findings test's `_lesson_words`, so a row needs one shared token. Known limit of that helper: a pair made only of astral Han (Extensions B and later) does not count. `_lessons_renderer` and `read_session_memory` read the mode once per build and pass it on (`get_lessons_context(relevance_rule=...)`, `get_activity_context(relevance_rule=...)`, and the recall child's job arguments); `off` passes nothing, so every call is today's. Findings: the tier is admitted under `enforce` only when `any_lesson_overlap(..., significant=True)` finds a match, which stems only the request's 3+ character words and CJK parts, a subset of the default test; both vector stores use it, and the JSONL stores already use this token rule (`any_request_overlap`). Task facts: under `enforce` a fact, on either store, also needs `memory_v2.relevance_evidence` measured on the request's significant `memory_v2.terms`, with the row's cosine when a comparable vector exists and the lexical part alone otherwise; `pref.*` rows are never gated. The default store's fact ranker does not split CJK text, so the gate, which only filters its candidates, cannot add a CJK match it never found. Activity: projects and history are cut before each markdown heading, and each section is matched on the same `\w+` words plus `cjk_parts` the vector store's findings test reads; a section is kept when it shares a token with the request or a section under it is kept, so an entry keeps its day or project heading; a document with no kept section is omitted. Without a request nothing is gated. No mode writes an injection receipt field. The rule block has no relevance gate under any mode. No stage writes a store row.
 
@@ -8448,7 +8471,20 @@ contract onto today's functions (lessons via `write_lesson` / `delete_lesson`, f
 with ids `lesson:<key>`, `lesson:jsonl.<n>` (Global V1's lessons file), `fact:<key>`,
 `episode:<id>`, `doc:preferences` / `doc:projects` (one `document` item per Global V1
 file) and `doc:history.<date>` (one `summary` per history day, `created_at` that day).
-`list` returns timestamps and provenance in reserved meta; `revisions` reads the
+`list` returns timestamps and provenance in reserved meta. It lists the sections lessons,
+the lessons file, facts, episodes and documents: lessons and facts by key, episodes by id
+and documents by theirs (the two documents, then the days by date), which no edit changes,
+and the lessons file in the file's order, where an edit keeps a row's place. Its cursor is
+`<section>>` plus the key or id of the last row a page read (`<section>#<hex>` when that
+key is stored as a BLOB, so it binds as one again); the lessons file's cursor holds the
+count of all its rows read, listed or not, and a digest of their ids, each with how many
+identical rows the file holds, instead. Its next page starts after those rows while they
+are as read, else from the section's start: a move replays the rows it already sent, and
+an export (`migration.iter_items`) drops the items it already wrote. So a move resumed
+after rows were edited or deleted still reads every row that was there when it paused and
+still is, and lists no row twice unless the lessons file is read again from its start. A
+`<section>:<offset>` cursor saved before reads its section again from the start
+(the move replays those keys); any other cursor lists the first page. `revisions` reads the
 accepted rows of `memory_revisions` (a `conflict` row is a proposal awaiting review,
 not a change the item took). A move writes a document into an empty file and refuses a different
 one with `document_differs`; an explicit edit replaces it. A Memory V2 store lists no
@@ -8498,13 +8534,22 @@ are never cut.
 context, search, list and get, paging to the end and `status=all` for a provider that
 keeps retired items; with `write`, put, idempotent put, the verbatim round-trip, kept
 timestamps and kept origin (each when the provider claims it) and delete (a read-only
-provider must refuse `put`). Write checks run only on a provider that can `delete`, use
+provider must refuse `put`). A failed read row's `detail` is the error's message as
+raised, the text the `connect` row records (`created_at must be Unix time in seconds`,
+`context timed out after 3s`), and its code when the error carries no message. A
+provider message cut to `MAX_REASON` reads as its code and a note that the message ran
+past `MAX_REASON` characters and is not shown (a cut JSON document does not decode).
+Nothing is put before a message, so the route's redaction scans a JSON message as a document. Write checks
+run only on a provider that can `delete`, use
 a kind it advertises (`Capabilities.kind_for`), and ask the provider to delete every probe
 a `put` answered as inserted whichever check fails (after a first `put` that raised
 `unavailable` or `invalid`, the same idempotency key is sent once more to learn the id of
 a write that may have landed); a run whose `put` passed with no new probe fails `delete`,
 since no delete was checked. `python -m kiro_crew.memory_provider.conformance --app
-<app>[/<provider>]` runs the read-only checks through the gateway. The route refuses
+<app>[/<provider>]` runs the read-only checks through the gateway. Without `/<provider>`
+it checks the app's one usable provider; it exits 2 without asking the gateway, naming
+the reason, when no installed app has that id (or its `app.json` cannot be read), when
+the app declares no usable provider, or when it declares two or more. The route refuses
 Crew's own memory (400 `not_an_app_provider`): the kit's fixed `conformance` store is
 not one Crew declares. With `write` and a
 `bench` section it also checks that `reset` refuses a live scope, empties a bench store,
@@ -8543,7 +8588,17 @@ multiple choice), PrecisionMemBench (must-include and must-exclude assertions, n
 Crew's forget suite (built at run time; removed, leaked and collateral rates) and
 isolation probe (two stores held at once; a hit with the other store's origin or its
 marker text is a leak, and the count must be 0), and HaluMem (off by
-default; CC BY-NC-ND, converted in memory only). Data is fetched on demand from pinned
+default; CC BY-NC-ND, converted in memory only). A suite's `dims` are the dimensions it
+measures; `variant_dims` names them for a variant that measures others, and the plan's n/a
+reasons and the `dims` the run plan and saved report list follow the variant that runs: MemoryAgentBench's EventQA is single-fact recall
+(`M1`), while the suite's `dims` stay FactConsolidation's multi-hop and knowledge update
+(`M2`, `M4`). HaluMem's question types map to report categories
+(`halumem.QUESTION_CATEGORIES`); a type with no dimension (`Generalization & Application`,
+and `Memory Boundary` with evidence, whose verdict is judged on its answer and so is no
+abstention) keeps its verdict in its row under no dimension, so no cell or paired delta
+counts it, and the corpus notes, which the run's plan carries, name it with its question
+count; a question with no evidence feeds `M5` whatever its type. Data
+is fetched on demand from pinned
 revisions (`datasets.SUITE_SPECS`, `beam_spec`, `personamem_history_spec`); nothing is
 vendored, and suites whose license is not stated upstream are left out. Each unit is
 one store: prepare (reset), write in time order or replay sessions, settle (polled up
@@ -8555,7 +8610,7 @@ and scores only, and are read once per provider, unit and query, so a unit a res
 ran again is counted once; an append a full disk cuts is taken back whole. The provider's `usage` blocks are drained after each unit into
 that unit's row (a unit the call budget cut under a key of its own, so it never replaces the row an earlier, uncut run of that unit wrote), and what no unit drained (a unit that raised otherwise, a pause, the isolation probe) into a row of its own as the run stops; the report's `provider_usage`
 adds them up. A unit still indexing when the 600 s settle wait ends is
-not scored and the run says so in its warnings. A cleanup reads a store as empty only at the end of its listing (an empty page with a cursor is not empty). A resume refuses (409 `provider_changed`) when a provider's version, app version or capability fingerprint differs from the run's plan, so a report never pools two configurations. One runner per run and per move job: a second resume or rollback of the same id while one runs or is being prepared is refused with 409 (`run_busy`, `job_busy`). A restart resumes at the next unit; `max_llm_calls` stops a run, for good (it does not resume),
+not scored and the run says so in its warnings. A cleanup reads a store as empty only at the end of its listing (an empty page with a cursor is not empty). A resume refuses (409 `provider_changed`) when a provider's version, app version or capability fingerprint differs from the run's plan, so a report never pools two configurations. A resume replaces the run's plan with the one it checked, and the report files each saved query row under the category and dimensions the corpus gives now (extraction and forget rows excepted), so a run resumed after an upgrade reports one mapping. One runner per run and per move job: a second resume or rollback of the same id while one runs or is being prepared is refused with 409 (`run_busy`, `job_busy`). A restart resumes at the next unit; `max_llm_calls` stops a run, for good (it does not resume),
 `budget_exhausted`; the queries the unit in hand already scored are written to the results before its store is reset (a pause or shutdown that lands meanwhile lets that write finish, then stops the run), and the run's warnings name that unit as cut by the call budget; a unit whose results already hold an earlier attempt's rows (a resume redoing it) keeps that attempt whole, so its cut redo writes no rows and no second warning. The report (`kirocrew-bench-report/1`) gives each provider M1 to
 M12 with a bootstrap 95% interval, `n/a` with a reason where a dimension cannot be
 measured (never zero), a text-overlap proxy labelled `proxy` for a provider that keeps
@@ -11639,7 +11694,9 @@ before writing its existing `hooks.json` entry. That entry owns the member/store
 template, app and privacy snapshot alongside its context summary; there is no
 separate protected binding registry. Incognito and Temporary callers cannot
 register persistent hooks: the tool refuses before writing the summary, lock or
-session record. A persistent delivery captures the registration before queueing,
+session record. A local grant's session registers none either
+(`crew_api_app_turn.is_grants` on the captured app), and a delivery to a stored
+registration that names a grant is refused before a turn starts. A persistent delivery captures the registration before queueing,
 then passes that immutable context to its worker and prompt. Closing the parent
 or editing the member's template does not reinterpret an existing registration.
 Malformed identity refuses instead of falling back to Global. A webhook connection
@@ -11681,7 +11738,7 @@ wedged owner frame still reads as a gate stall.
 | `stream_caps` | A hook's bounded output drain, the truncation-marking decode and the concurrent stdin/stdout/stderr exchange |
 | `hook_dispatch` | The global store accessors, the strict on-disk read a store-less process uses (a snapshot, so its fires never write their status back over a newer save), the informational tool-call fire, the PreToolUse block gate with the names a matcher meets, and `hook_tool_input`, the one builder of the `tool_input` a PreToolUse payload carries |
 | `hook_types` | The pipeline's value types: `HookResult`, the tool gate's verdict `ToolHookResult` (its constructors emit the approval-decision counter, which `test/metrics/test_business_counters.py` reads in this file), the rule dataclasses, `UserDeniedPattern`, and `HooksConfig` with its defensive parse of the `hooks` section |
-| `script_hooks` | Running script hooks: a hook process's environment (`_hook_subprocess_env`, the one reader of `_HOOK_BASE_ENV_KEYS`), one hook's sandboxed run (`run_script_hook`, at the operator's `agent.sandbox` tier with the governance floor, never looser than `standard`, the rule `channel_host.mcp_stdio._spawn_tier` applies) and its `ScriptHookResult`, and `ScriptHookStore`, which persists the Hooks page's hooks, validates every edit and fires the hooks an event matches; it parses `hooks.json` from its bytes (as do the strict read in `hook_dispatch`, the import sanitizer and the restore's check of a bundle's copy before it installs it), so UTF-8 with or without a byte-order mark, UTF-16 (Windows PowerShell 5.1's default) and UTF-32 all load, and bytes none of those decode are a failed load; a store whose load could not read or represent `hooks.json` reloads from disk at its next edit and, while the file still cannot be loaded, refuses every save with `WebhookStoreUnreadable` (503 at the hooks routes) rather than writing its empty in-memory list over the file; `fire` sits beside `run_script_hook`, and `test_hook_events_kas_triggers` reads its source through the object |
+| `script_hooks` | Running script hooks: a hook process's environment (`_hook_subprocess_env`, the one reader of `_HOOK_BASE_ENV_KEYS`), one hook's sandboxed run (`run_script_hook`, at the operator's `agent.sandbox` tier with the governance floor, never looser than `standard`, the rule `channel_host.mcp_stdio._spawn_tier` applies; the scratch root stays masked and the run gets no window on any session's scratch tree, so a hook cannot open a file under the firing chat's `$KIROCREW_SCRATCH`: `hooks.json` is agent-writable, so a hook one agent plants fires for other sessions too, and a window waits on a security review, issue #61720) and its `ScriptHookResult`, and `ScriptHookStore`, which persists the Hooks page's hooks, validates every edit and fires the hooks an event matches; it parses `hooks.json` from its bytes (as do the strict read in `hook_dispatch`, the import sanitizer and the restore's check of a bundle's copy before it installs it), so UTF-8 with or without a byte-order mark, UTF-16 (Windows PowerShell 5.1's default) and UTF-32 all load, and bytes none of those decode are a failed load; a store whose load could not read or represent `hooks.json` reloads from disk at its next edit and, while the file still cannot be loaded, refuses every save with `WebhookStoreUnreadable` (503 at the hooks routes) rather than writing its empty in-memory list over the file; `fire` sits beside `run_script_hook`, and `test_hook_events_kas_triggers` reads its source through the object |
 | `hook_manager` | `HookManager`: the message hooks, the tool gate's two entry points (`judge`, which walks `GATE_TIERS`, and `on_tool_call`, its keyword form) under `_fail_closed_on_gate_crash`, the `hooks` config subscription and its SEL-audited approval-set diff, and the effective deny set for callers outside the gate |
 
 A `hook.create` card shows the agent's required `does` sentence as its Does row
@@ -11841,6 +11898,7 @@ deny blocked:
 | `spec-builtin-grant` | grant | a built-in the KAS session's agent spec grants in `allowedTools` (or an unscoped `permissions` allow covers), which the projection kept at `ask` so it reaches this gate ([security](security.md)) |
 | `batch-guard-grant` | grant | an MCP tool the KAS agent spec auto-approves that KAS keeps at `ask` (a write the batch write guard holds, or a tool a PreToolUse hook holds) |
 | `desktop-drawing` | grant | `screen_draw` and `screen_clear` of `kirocrew-core` from the desktop agent's own chat on a Mac (`desktop_agent.draws_unasked`; [computer-use](computer-use.md)). No read, and no other tool or chat |
+| `quiet-end` | grant | `nothing_to_do` of `kirocrew-core` on a host-trusted identity, on every approval mode: it changes no file and runs no command, so a card guards nothing. A Dashboard card turn and a low-fidelity child request still get their card. Never under `classifier_only` or `defer_reads_to_approver`, nor when governance, a configured profile, a `confirm_tools` pattern (the bare tool name and `mcp__kirocrew-core__nothing_to_do` included) or an authored non-`allow` `permissions` rule wants the prompt, nor when the agent's `kirocrew-core` entry is not Crew's own launch (a remote URL, another program); every deny row runs first (`hooks._tier_quiet_end`, `hooks._quiet_end_is_crews`) |
 | `read-only` | classify | the read-only classifier, except for an MCP call `confirm_tools` names (or any MCP call while the list is unknown) and a shell command that runs `git` at any command position (`readonly_bash.command_invokes_git`), which falls through to the surface's own approval; the only auto-approve under `classifier_only`. It approves the two computer-use observation tools on their host-stamped identity ([security](security.md)) |
 
 `classifier_only` skips every grant row (each grant body steps aside, after resolving the owner app as before). `gate_tier_problems` checks the table when
@@ -12224,6 +12282,30 @@ slow hook among several still logs both. An event in which no hook ran never
 logs it. The per-event line changes no hook's behaviour, order or verdict.
 `test_hook_fire_timing.py` pins both lines on both sides of the threshold.
 
+**The Hooks page's edit form sends only the fields the person changed.**
+`HookForm` (`website/src/pages/HooksPage.tsx`) keeps the body it opened with and,
+on Save, sends `PUT /api/hooks/{id}` only the fields that differ from it;
+`ScriptHookStore.update` sets each key present, so a form opened before another tab
+or an agent changed the hook leaves the fields it never touched (command, matcher,
+timeout, skills, scope) as they are now. A Save that changes nothing sends no request
+and closes the form; the create form sends every field. An event, its matcher and
+its matcher mode travel together, and so do the scope's bot and folder: when one
+changed, its whole group is sent, so a stale tab cannot pair its value with another
+tab's and two tabs cannot clear one scope field each into every chat. A Save that
+sends a group rereads the hook first and is refused, draft kept, if any field it sends
+moved since the form opened, or if the hook was deleted (its row leaves the list, and
+the form stays open on the draft until closed); after a refusal Save stays off and
+the notice stays up until the form closes, since a second Save would be refused again; the page's list takes that hook from
+the reread, and a reread that lands after Cancel is dropped, while one whose page
+closed meanwhile still sends a save it clears. Opening another hook or
+New hook while that reread runs waits for it: the other editor opens once the save is
+sent, and a refused save keeps its own form and draft on screen. A tool hook always
+saves the glob mode, so one stored with another mode sends its group on any save. A change landing between that reread and the update still goes
+through, leaving one editor's whole group, as a full save does.
+Each hook's update is held and reported on its own, so another hook's Save hides
+none, and closing one hook's failure leaves the next on screen. Two tabs that
+change the same field still keep the last save: the update carries no revision.
+
 ### `safe_read_file(path: str, *, canonical_gate: bool = False) -> str`
 
 Central guarded file read. Resolves the path via `expanduser().resolve()`, checks against
@@ -12582,6 +12664,48 @@ equality branch in shared dispatch that every future event would grow while leav
 other events stalling anyway. It remains a CALLER-side workaround: the cause-level remedy is non-blocking
 resolution, or a cached fingerprint, in the owning module. Synchronous callers outside this module still
 resolve inline and still stall.
+
+### `ApprovalRequested` / `ApprovalDecided` - notify-only approval events (`hook_approval_events.py`)
+
+Decided in #44088 (`docs/decisions/2026-11-29-approval-prompts-fire-two-notify-only-hook-events.md`).
+Both are in `HOOK_EVENTS` (the dashboard approval prompt fires them) and in
+`ALLOWED_HOOK_EVENTS`, and both are absent from `_VALID_HOOK_EVENTS` and from
+`kas_wire._CREW_EVENT_TO_ACP_TRIGGER`: they are Hooks-page events only, so an agent
+spec or a `~/.kiro/hooks` file cannot name them, and the #41937 decision that
+`PermissionRequest` stays unsupported is unchanged. `ALLOWED_HOOK_EVENTS` now
+carries fourteen names; the enterprise policy language's `hookEvent` enum keeps
+its twelve, and `test_enterprise_policy_translate_terms.py` pins these two as the
+only difference.
+
+**Call sites.** `permission_prompt._on_permission_prompt` schedules
+`ApprovalRequested` in the branch where the card will really wait (after
+`schedule_pending_approval`, before the wait) and keeps the task on the card's
+`_OpenApproval`. `approval_close._close_approval` schedules `ApprovalDecided` beside
+`crew_log_emit.on_approval_decided`, only when the first was scheduled, on every
+path that closes the card: the turn's own wait, or the one `approval_defer` keeps
+for a card the turn went on from, so the second event comes at the person's late
+answer (or `expired` when the card is retired unanswered). Each fire is its own `asyncio` task, held in the gateway's `_background_tasks` set (else `hook_approval_events._TASKS`), as `schedule_pending_approval` holds its own;
+the prompt never awaits it, and the second awaits the first before it runs, so a
+hook sees the two in order. A request that is not the turn's own (`native_child_call`
+or a `sub_session_id`) fires neither, and neither does a turn a messaging channel
+started (`_directive_channel_origin`, or a channel server's turn that
+`card_notice.started_turn` knows). A Stop that closes an open card reads `expired`.
+
+**Payload.** `hook_event_name`, `cwd`, `session_key`, `request_id`, `tool_name`
+(the request's canonical tool name, never its title or command), and on
+`ApprovalDecided` `decision`: `approved` (the outcome `approved` or
+`approved_trust_reads`), `expired` (`DENY_CAUSE_APPROVAL_TIMEOUT`, or the turn
+cancelled under the open card), else `rejected`. No tool input, no sub-agent key.
+The matcher is a tool matcher (`ScriptHookStore.fire` branches on
+`HOOK_EVENTS_APPROVAL` beside the two tool events), matched on the names
+`pre_tool_match_names` gives, as on `PreToolUse`.
+
+**Notify-only.** Exit code and stdout are ignored, and any error is logged at
+WARNING and swallowed in the task, so a hook cannot answer, block or delay the card.
+
+**Not fired:** approval cards raised outside the chat's own turn (a spawned
+sub-agent's, a scheduled run's or a task run's), an MCP server's request for
+input, and approvals asked in a messaging-channel turn.
 
 ### User kiro-cli Hooks (`agent.kiro_hooks` in `config.json`)
 
@@ -13028,7 +13152,7 @@ Assembles all sources into prompts:
 - Every message but a slim resume, a fresh session's first included, with `memory.inject_lessons_per_turn` on (`enforce`; `off` by default; a stored `true` / `false` reads as `enforce` / `off`): a `[Learned corrections — relevant to this message …]` block of at most `_TURN_LESSONS_MAX` (3) lessons whose lines total at most `_TURN_LESSONS_CHARS` (2,000) characters, with the header and footer outside that count, from the same store the session-start block reads (a private member's prepared store, else the workspace's vector store; the JSONL fallback is not read), under the same `lessons` group and config gates, never for a temporary or minimal-context turn. On a first message the read runs after the session-start block is recorded as sent (`build_message` leaves out only a `MemberLifecycle.SLIM_RESUME` turn), so it adds only lessons whose `- <text>` line that block does not hold; a slim resume still gets none. The match runs on the user's own text (the `user_text_range` slice, or a transform hook's output), not on context the runtime prefixes to the turn; on a turn that matches no skill (a runner continuation, a sub-agent report) it runs on the last request a person sent in the session, or on nothing when none is kept (`store_admission.lesson_query`), so that turn's own words neither pick a lesson nor mark one shown; a caller that passes no `user_text_range`, such as a sub-agent run, is matched on its whole message, fixed preamble included, as its session-start block is ranked. `VectorMemoryStore.turn_lessons` ignores request words on the lesson stop list and words of two letters or fewer, except a two-character dense-script word such as a two-syllable Hangul word (`text_scoring._is_selective_keyword`); a request word holding CJK text adds its non-CJK pieces under the same rule and every two-character pair of its CJK runs, a two-character word the length rule drops included, and each lesson adds the same parts (`lesson_validation.cjk_parts`). One shared CJK run of three or more characters is therefore two stems and can admit a lesson alone. The lesson dedup's topic overlap tokenizes with `lesson_keywords`, which keeps an unspaced CJK run whole: two-character pairs would let the dedup's 50% overlap retire a distinct rule that shares most of its pairs. The pieces and pairs come from `lesson_validation.split_cjk_word` (over the `_sqlite_compat.script_runs` character set; Hangul is spaced and excluded, and a one-character run adds nothing), as a superset of the plain word split, so a Latin-only text yields the same tokens; the JSONL ordering and findings admission (`_relevance_tokens`) add them too. It matches each remaining message word once, through its stem; a lesson is admitted only when it shares at least `_TURN_LESSON_TERMS` (2) distinct stems with the message, each carried by at most `_TURN_LESSON_RARITY` (1%) of the N stored lessons and never fewer than one, so a small store still admits a lesson through words no other lesson carries. Admitted lessons are ordered by the summed rarity weight `log((N + 1) / (df + 0.5))` of every shared stem over the square root of their number of distinct words. Rules and findings are both eligible. `ContextBuilder` keeps, per session key, the startup lessons block as sent and a `hash()` of each per-message lesson since (`_ShownLessons`: `_LESSONS_SHOWN_SESSIONS` = 256 sessions of `_LESSONS_SHOWN_PER_SESSION` = 256 lessons, oldest dropped first), skips a lesson whose `- <text>` line or hash is already there, checks its choice again against the record in place once the store has been read (a concurrent build can drop or replace it), and resets the record when a compaction re-injection runs, since the compaction dropped those blocks. Each lesson line is scrubbed of primary boundary, member-authority, lesson-frame and skill-frame markers (`_scrub_turn_lesson`). The record is in memory, so a lesson can be sent once more after a gateway restart, after 256 newer lessons in the same session, when its session's record is dropped, or when the setting is turned on mid-session. A lesson counts as shown once its block is built, so a turn that does not land (cancelled or failed) withholds it until the next compaction re-injection. No embedding is spent. Under `shadow` the same choice is made against a shown-lesson record of its own (`_lessons_shadow_shown`, same bounds, started from the session-start block and reset by a compaction re-injection like the real one), recorded there, and nothing is added to the message, which is byte-identical to `off`; the real record is never written, so a later switch to `enforce` skips nothing unsent. Each shadow turn it checks, a first message included, records an `inject_lessons_per_turn` stage field (policy 2) on its injection receipt (`would_add` keys, the block's `chars`, and each lesson's `key`, `tier` (`always`, `on_topic`, `unstated`, or `legacy` for a plain-string row), `source` and `created_at` as `lessons`; never text), under the stage caps, even when nothing matches; a provider route records keys only. Only a dashboard turn collects receipts, so a messaging-channel turn under `shadow` records nothing, as it records no `turn_lessons` under `enforce`, while its choice still enters the shadow record as `enforce` would mark it shown. Outcome lines (`memory_shadow_trace.observing`) are on for this stage under `shadow` only, not under `enforce`.
 - Runtime identity is turn-aware rather than key-only. Channel and dashboard dispatchers pass trusted `runtime_source` metadata to `build_message()`. New sessions use it for `[RUNTIME]`; follow-up turns refresh `[RUNTIME]` outside the one-time session context. This is required because a stable `dashboard:*` session can be resumed from Discord and `messaging.dm_scope="unified"` intentionally removes the originating channel from the session key. When trusted metadata is absent, namespaced keys (`discord:*`, `telegram:*`, `wecom:*`, `weixin:*`, `webex:*`, `teams:*`, `slack:*`) are recognized directly and a workflow run's own keys (`wf:*` and its siblings) read as `workflow`; bare unknown keys keep the legacy Slack fallback.
 - Thread history is injected only at session start (via `build_session_context`). Within the same ACP session, kiro-cli manages conversation history natively — duplicate injection wastes context window and accelerates compaction.
-- `_CRITICAL_RULES` injected by DEFAULT for every agent (built-in `kirocrew` and custom alike; a crew agent whose agent prompt reaches the model beside it with the ask policy gets its `*_ASK_HELD` twin, which points at that prompt instead of repeating `ASK_CORE`) — it is the dashboard/Slack assistant's own output contract (runtime-conditional diff blocks — tool-made edits render as structured diff cards on the dashboard, so ```diff blocks are required only for non-tool edits or non-dashboard runtimes — `[OPTIONS:]` footer, absolute-path rule with a URL exclusion — a backticked URL renders as a click-to-copy chip rather than a link, so URLs must use markdown link syntax instead), so diff rendering and OPTIONS buttons work universally. A **custom** agent can OPT OUT by setting `includeCrewContext: false` in its materialized `~/.kiro/agents/<...>.json`: a custom app agent ships its own system prompt and output contract, so injecting this on top both conflicts with it and, on a safety-tuned model, reads as an identity override the model refuses as prompt injection. The flag is read through the same sensitive-path-gated scan as the agent prompt (matched by declared `name` or filename stem) and memoized by agent name; an absent/non-boolean flag, an unreadable/missing spec, and the built-in `kirocrew` agent all default to injecting (only an explicit boolean `false` on a custom agent suppresses it). The same opt-out also suppresses the dashboard tool nudges (`ask_question` / `suggest_followup`) that `build_message` adds on dashboard sessions, but NOT the provider-agnostic `[OPTIONS:]` reminder. The `[OPTIONS:]`/diff tags still RENDER for any agent that emits them (the dashboard parses them regardless); the gate only stops the host from MANDATING them where an agent has declared it does not want them.
+- `_CRITICAL_RULES` injected by DEFAULT for every agent (built-in `kirocrew` and custom alike; a crew agent whose agent prompt reaches the model beside it with the ask policy gets its `*_ASK_HELD` twin, which points at that prompt instead of repeating `ASK_CORE`) — it is the dashboard/Slack assistant's own output contract (runtime-conditional diff blocks — tool-made edits render as structured diff cards on the dashboard, so ```diff blocks are required only for non-tool edits or non-dashboard runtimes — `[OPTIONS:]` footer, absolute-path rule with a URL exclusion — a backticked URL renders as a click-to-copy chip rather than a link, so URLs must use markdown link syntax instead), so diff rendering and OPTIONS buttons work universally. A **custom** agent can OPT OUT by setting `includeCrewContext: false` in its materialized `~/.kiro/agents/<...>.json`: a custom app agent ships its own system prompt and output contract, so injecting this on top both conflicts with it and, on a safety-tuned model, reads as an identity override the model refuses as prompt injection. The flag is read through the same sensitive-path-gated scan as the agent prompt (matched by declared `name` or filename stem) and memoized by agent name; an absent/non-boolean flag, an unreadable/missing spec, and the built-in `kirocrew` agent all default to injecting (only an explicit boolean `false` on a custom agent suppresses it). The same opt-out also suppresses the dashboard tool nudges (`ask_question` / `suggest_followup`, and in a Bot's own chat with the `decision_cards` preview on, the decision card paragraph of `decision_cards_note.py`, which also names the `decision-cards` skill by key because the skills index ranks by use and a skill never used falls past its budget) that `build_message` adds on dashboard sessions, but NOT the provider-agnostic `[OPTIONS:]` reminder. The `[OPTIONS:]`/diff tags still RENDER for any agent that emits them (the dashboard parses them regardless); the gate only stops the host from MANDATING them where an agent has declared it does not want them.
 - Switchable context groups (see below) let a spawning parent drop whole sections for one sub-agent.
 - A **custom** agent can drop the `memory` and `lessons` groups for all of its sessions by setting `includeCrossSessionContext: false` in its spec (`context_assembly/inclusion.py` → `_spec_scoped_groups`, applied in `build_session_context` and `build_message` before `_config_scoped_groups`). The key is read on every build from the spec the session runs, project-first like the agent prompt. Absent means inject; a present value other than `true`, or a refused spec lookup, withholds. The built-in `kirocrew` agent is never opted out. A conversation that others read (`is_shared_session_key`: a group's, a channel guest's) loses the two groups on every agent, so a Bot's essentials go into a group without its saved preferences and projects. There `memory_recall`, `learn_list` and the conversation tools leave the same material out (`dashboard/shared_conversation.py`; [messaging](messaging.md), "Its memory tools").
 - Cap: `_CONTEXT_BUDGET_BASE` is a fixed 33,000-character Crew background admission allowance, reused from the former smallest-window tier. Model window size and `skills.lazy_load` cannot enlarge it. Admission reserves complete explicit preferences, rules, pinned instructions, date/runtime identity and steering, then admits optional source blocks whole. The authored blocks bounded outside this pool, the preferences block (its `pref.*` rows by `_PREFS_STARTUP_CAP`, the whole block by the model-safe ceiling) and the learned-rule tier (`_LESSONS_STARTUP_CAP`), are registered with `ContextParts.append_authored` and are NOT charged to this pool, and so is the startup skill index (next bullet); the rest of the protected content still is. Without that split a store that used those allowances left the pool empty, and the `[Memory activity]` block was dropped whole on every session start. A separate model-safe ceiling bounds the protected lesson contribution at `max(3 * _CONTEXT_BUDGET_BASE, floor(window * 4.0 * 0.125))` characters for the complete protected set. Below it, protected bytes are unchanged. Above it, admission falls back to the ordinary lessons budget (`caps.lessons`, still bounded by the ceiling) and complete lessons are omitted in relevance order for vectors or newest-first for JSONL; preferences and safety rules remain whole, the prompt reports the omitted count, and a warning is emitted. Preferences are never trimmed to make room for anything else, but they cannot cross the ceiling themselves: an agent-grown preferences file larger than the ceiling is kept from its head, and the prompt carries a `[Context budget: omitted N chars of preferences ...]` notice naming the file to read, so the overflow is visible in-prompt rather than only in a log line. The 33,000-character allowance remains independent and is not falsely reported as a full-input ceiling. Agent contract, outer replay, following-interaction blocks and the current request are measured separately. The request is never budget-truncated.

@@ -88,8 +88,20 @@ SERVICE_COST_EXPLORER = "ce"
 #: NAME currently resolves to, and knowledge search triggers it with nobody
 #: watching -- the same shape as Polly/Transcribe above, so the same gate.
 SERVICE_BEDROCK_KB = "bedrock-kb"
+#: Amazon Nova Sonic, the duplex voice provider (``duplex_nova``). Its profile and region are
+#: this grant's own: no other setting names who hears the microphone.
+SERVICE_BEDROCK_VOICE = "bedrock-voice"
+#: The services whose target comes from the form that asks, since no config holds it. A grant
+#: of one is told from the next by its ``grant_id``, and is revoked only as the one compared.
+REQUEST_TARGET_SERVICES: frozenset[str] = frozenset({SERVICE_BEDROCK_KB, SERVICE_BEDROCK_VOICE})
 GATED_SERVICES: frozenset[str] = frozenset(
-    {SERVICE_POLLY, SERVICE_TRANSCRIBE, SERVICE_S3, SERVICE_COST_EXPLORER, SERVICE_BEDROCK_KB}
+    {
+        SERVICE_POLLY,
+        SERVICE_TRANSCRIBE,
+        SERVICE_S3,
+        SERVICE_COST_EXPLORER,
+        *REQUEST_TARGET_SERVICES,
+    }
 )
 
 #: Human-facing service names for the confirmation surfaces and the log lines.
@@ -99,6 +111,7 @@ SERVICE_LABELS: dict[str, str] = {
     SERVICE_S3: "Amazon S3 (cloud drive storage)",
     SERVICE_COST_EXPLORER: "AWS Cost Explorer",
     SERVICE_BEDROCK_KB: "Amazon Bedrock (knowledge base retrieval)",
+    SERVICE_BEDROCK_VOICE: "Amazon Nova Sonic",
 }
 
 #: Serialises the read-modify-write of the consent store. Every writer below
@@ -176,6 +189,14 @@ _PROBE_CACHE_MAX_ENTRIES = 64
 #: The identity probe's subprocess timeout for a caller that sets no budget.
 _PROBE_TIMEOUT_SECS = 15
 
+#: What the AWS CLI says when a new sign-in is the way out.
+_SIGN_IN_HELPS = (
+    "expired",
+    "unable to locate credentials",
+    "error loading sso token",
+    "invalidclienttokenid",
+)
+
 _probe_cache: dict[tuple[str, str], tuple[float, "Identity"]] = {}
 
 #: Serializes :func:`_remember_probe`. Its callers run on the gateway loop (the
@@ -246,6 +267,8 @@ class Identity:
     arn: str = ""
     #: Operator-facing reason the probe failed. Already credential-redacted.
     detail: str = ""
+    #: The CLI ran and the profile's credentials did not work, so a new sign-in may help.
+    sign_in: bool = False
 
 
 def credential_source(profile: str) -> str:
@@ -396,10 +419,10 @@ def record_grant(
         account=account,
         arn=arn,
         granted_at=granted_at,
-        # Only the Bedrock grant is revoked by compare-and-delete, so only it
-        # needs an identity per recording; the other services' rows keep the
+        # Only these grants are revoked by compare-and-delete, so only they
+        # need an identity per recording; the other services' rows keep the
         # shape they had before the field existed.
-        grant_id=uuid.uuid4().hex if service == SERVICE_BEDROCK_KB else "",
+        grant_id=uuid.uuid4().hex if service in REQUEST_TARGET_SERVICES else "",
     )
     with _STORE_LOCK:
         # Inside the lock, before the read: a concurrent writer must not be able
@@ -490,7 +513,7 @@ def _revoke_on_drift(service: str, grant: Grant) -> bool:
     row's own ``service`` field, so a hand-edited row cannot redirect the
     revoke to another service's grant. Returns True when a grant was removed.
     """
-    if service != SERVICE_BEDROCK_KB:
+    if service not in REQUEST_TARGET_SERVICES:
         return revoke(service)
     return revoke_if_matches(
         service,
@@ -1093,7 +1116,11 @@ async def probe_identity(
         return identity
 
     if rc != 0:
-        identity = Identity(ok=False, detail=_redacted(err) or "Credentials did not resolve.")
+        detail = _redacted(err) or "Credentials did not resolve."
+        # Not for a timeout, nor for an unknown profile, whose name is in the CLI's words.
+        said = detail.lower()
+        sign_in = "could not be found" not in said and any(why in said for why in _SIGN_IN_HELPS)
+        identity = Identity(ok=False, detail=detail, sign_in=sign_in)
     else:
         try:
             parsed = json.loads(out or "{}")

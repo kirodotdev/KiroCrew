@@ -456,6 +456,13 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # so it is in ``_CREW_PRECREATE_HIDDEN_DIR_LEAVES`` too, and in
     # ``_CREW_NO_ALIAS_LEAVES``.
     "kept-grants",
+    # A Bot's open decision cards (``dashboard/decision_cards.py``), hidden at the
+    # operator's request. Only the gateway writes and reads it; a Bot reaches its cards
+    # through its tools and the ``/api/agent-decision`` routes, so the raw file has no
+    # in-sandbox reader. Whole directory (``atomic_write`` temp sibling). Created on the
+    # first card, so it is in ``_CREW_PRECREATE_HIDDEN_DIR_LEAVES`` too, and in
+    # ``_CREW_NO_ALIAS_LEAVES``.
+    "decision-cards",
     # Crewmate teams (``crew_teams.py``): which crewmates are on which team. The
     # same shape as ``crew-panels`` and for the same reason it is not under
     # ``trust/``: a team is the OWNER's grouping, so the crewmates it groups must
@@ -582,6 +589,10 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # ``.kiro/agents/<launch name>.json`` here would choose the spec kiro-cli runs.
     # Read-only rather than hidden: kiro-cli itself must enter and list it.
     "app-agent-launch",
+    # The adoption ledgers, staged archives and pre-heal copies, all written by the
+    # gateway. A ledger reading ``adopted`` lets ``builtin_adoption_heal`` adopt the app
+    # again, so a sandboxed writer must not choose it.
+    "app-adoption",
     # Gateway-owned run records restore app authorization on cold continuation.
     # Keep results readable, but agent code must not rewrite its app owner.
     # The second root holds the same authority for retained V1 runs only.
@@ -1149,6 +1160,9 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     # Approved per-template MCP server entries: an entry's ``env`` or ``headers`` can
     # carry a credential, and no foreign child reads the record.
     "template-mcp-additions",
+    # Adoption state and the pre-heal copies of an app's files, which can hold a person's own
+    # settings. No foreign child reads it.
+    "app-adoption",
     # The SEL trust root and the audit key inside it.
     "trust",
     "sel_hmac.key",

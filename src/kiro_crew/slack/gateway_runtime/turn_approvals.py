@@ -197,6 +197,8 @@ def _interactive_approval(
             if approved and not by and (session_yes or said_here) and _mode_slot is not None:
                 session_approvals.remember(_mode_slot, _kinds)
             person_ask.answered_by_mode(event, by)
+            if approved and not by:
+                note_persons_yes()
             return approved
 
         # Low-fidelity CHILD request: the structured security context is
@@ -240,6 +242,7 @@ def _interactive_approval(
             ANSWERED_BY_YOLO,
             on_trust,
         )
+        from kiro_crew.late_approvals import note_persons_yes
         from kiro_crew.messaging import owner_grants
         from kiro_crew.subagent_backend_guards import BackendGuardHold
 

@@ -249,6 +249,22 @@ def _register_mcp_routes(app: web.Application) -> None:
     _connection_proxy = _deferred("connection_proxy", "api_connection_proxy")
     app.router.add_post("/api/connection-proxy", _connection_proxy)
     app.router.add_delete("/api/connection-proxy", _connection_proxy)
+    # A remote MCP server shared by every agent runtime of this gateway: a runtime's
+    # stdio bridge is its only caller. Strict internal, Unix-socket only.
+    _remote_mcp_share = _deferred("remote_mcp_share", "api_remote_mcp_share")
+    app.router.add_post("/api/remote-mcp-share", _remote_mcp_share)
+    app.router.add_delete("/api/remote-mcp-share", _remote_mcp_share)
+
+    async def _close_remote_shares(_app: web.Application) -> None:
+        # End each shared session at shutdown, so its server frees the slot. Only when
+        # a share was made: a gateway that never shared imports nothing here.
+        import sys
+
+        share = sys.modules.get("kiro_crew.mcp_gateway.remote_share")
+        if share is not None:
+            await share.close_all()
+
+    app.on_cleanup.append(_close_remote_shares)
     # The ``aws_access`` tool's gateway leg: strict internal, the caller's attested
     # session only. It answers only against an approval the permission gate recorded.
     app.router.add_post("/api/aws-access", _deferred("aws_access", "api_aws_access"))
@@ -959,6 +975,32 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/agent-ask/open", api_agent_ask_open)
     app.router.add_post("/api/agent-ask/{ask_id}/wait", api_agent_ask_wait)
     app.router.add_post("/api/agent-ask/{ask_id}/withdraw", api_agent_ask_withdraw)
+
+    # Decision cards: a Bot opens and withdraws its own through /api/agent-decision/*
+    # (strict internal paths, the caller's attested Bot thread only); the owner's
+    # dashboard reads them, and answers through POST /api/chat.
+    # Deferred: an optional, preview-gated subsystem is not imported at boot.
+    app.router.add_get(
+        "/api/decision-cards", _deferred("decision_cards", "api_decision_cards_list")
+    )
+    app.router.add_get(
+        "/api/decision-cards/{card_id}/frame",
+        _deferred("decision_cards", "api_decision_card_frame"),
+    )
+    app.router.add_get(
+        "/api/decision-cards/{card_id}/picture/{name}",
+        _deferred("decision_cards", "api_decision_card_picture"),
+    )
+    app.router.add_post(
+        "/api/agent-decision/open", _deferred("decision_cards", "api_agent_decision_open")
+    )
+    app.router.add_post(
+        "/api/agent-decision/{card_id}/withdraw",
+        _deferred("decision_cards", "api_agent_decision_withdraw"),
+    )
+    app.router.add_post(
+        "/api/agent-decision/list", _deferred("decision_cards", "api_agent_decision_list")
+    )
 
     # Artifacts — persistent, versioned LLM-generated UI
     app.router.add_get("/api/artifacts", api_artifacts_list)

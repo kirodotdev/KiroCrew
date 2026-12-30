@@ -234,7 +234,8 @@ function endpointPort(endpoint) {
 
 /**
  * Parse `netstat -ano` without depending on the localized state text.
- * A TCP listener is identified by its local port and wildcard foreign endpoint.
+ * A TCP listener is identified by its local port and a foreign port of 0. The host
+ * before that 0 is a wildcard on most builds and the listener's own on others.
  */
 function parseNetstatListenPids(stdout, port) {
   const wantedPort = positiveInteger(port, "port");
@@ -243,7 +244,7 @@ function parseNetstatListenPids(stdout, port) {
     const columns = line.trim().split(/\s+/);
     if (columns.length < 5 || columns[0].toUpperCase() !== "TCP") continue;
     if (endpointPort(columns[1]) !== wantedPort) continue;
-    if (columns[2] !== "0.0.0.0:0" && columns[2] !== "[::]:0") continue;
+    if (endpointPort(columns[2]) !== 0) continue;
     const pid = Number(columns[columns.length - 1]);
     if (Number.isInteger(pid) && pid > 0) pids.add(pid);
   }

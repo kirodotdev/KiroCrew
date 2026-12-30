@@ -19,6 +19,7 @@ Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_on_run_dropped
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -69,7 +70,8 @@ def _observe_background_completion(task: asyncio.Task[None]) -> None:
 
 
 _MAX_CONCURRENT_TASKS = 3  # max simultaneous task runs
-#: Finished runs other than cron runs that a start keeps; it prunes the older ones.
+#: Finished runs other than cron runs that a start keeps; it prunes the ones whose
+#: ``started_at`` is oldest.
 _FINISHED_RUNS_KEPT = 10
 
 
@@ -101,9 +103,15 @@ def begin_shutdown(self: TaskRunner) -> None:
     self._shutdown_started = True
 
 
-async def _reserve_start(self: TaskRunner, task_id: str) -> None:
-    """Reserve one start atomically against the shared admission gate."""
+async def _reserve_start(self: TaskRunner, task_id: str, run: Project | None = None) -> None:
+    """Reserve one start atomically against the shared admission gate.
+
+    ``run`` is the run a restart or resume read before it waited here: a start
+    holding the lock first can prune it, so it must still be the registered run.
+    """
     async with self._start_lock:
+        if run is not None and self._runs.get(task_id) is not run:
+            raise ValueError(f"Run {task_id} not found")
         self._require_workflow_ready()
         if self._admission_closed():
             raise ValueError("gateway admission is closed")
@@ -323,10 +331,7 @@ async def run(
                 await self._apersist_runs()
                 await self._taskq_end_run(run)
                 if run.branch_name:
-                    try:
-                        await git_coord.finalize(run)
-                    except Exception:
-                        logger.debug("Git finalize failed", exc_info=True)
+                    await self._finalize_git(run)
                 await self._workflow_finalize(run)
                 if self._consolidator:
                     self._consolidator.maybe_consolidate(history_key)
@@ -444,13 +449,40 @@ async def start_background(
             for done_id, run in self._runs.items()
             if run.status in ("completed", "failed", "cancelled")
         ]
-        # Finished cron runs are always purged.
-        cron_done = [done_id for done_id in completed if self._runs[done_id].source == "cron"]
+        # A run whose restart or resume is reserved (``_start_ids_in_flight``) or whose
+        # stop is still being written (``_stop_settles``) reads finished but is never pruned.
+        held = self._start_ids_in_flight | {
+            done_id for done_id, settle in self._stop_settles.items() if not settle.done()
+        }
+        # Finished cron runs are always purged, except a held one.
+        cron = {done_id for done_id in completed if self._runs[done_id].source == "cron"}
+        cron_done = [done_id for done_id in completed if done_id in cron and done_id not in held]
         for done_id in cron_done:
             self._runs.pop(done_id, None)
             self._stall_cancelled_ids.discard(done_id)
             self._run_session_keys.pop(done_id, None)
-        other_done = [done_id for done_id in completed if done_id in self._runs]
+        # Oldest by start: a restart, a resume or a plan's execution stamps a new
+        # ``started_at`` but keeps the run's place in ``_runs``. A run with no stamp (a
+        # plan cancelled before it ran) is no newer than the stamped finished run just
+        # before it, any finished run inserted after it, or its own cancel
+        # (``finished_at``), and goes before a stamped run it ties with, so it is never
+        # kept over the stamped run just before it or any run after it; equal keys keep
+        # insertion order. A held run keys the runs around it like any other; a held cron
+        # run keys none of them.
+        other_ids = [done_id for done_id in completed if done_id not in cron]
+        stamps = [self._runs[done_id].started_at or 0.0 for done_id in other_ids]
+        earlier, before = 0.0, []
+        for stamp in stamps:
+            before.append(earlier := stamp or earlier)
+        started: dict[str, tuple[float, int]] = {}
+        lowest = math.inf
+        for done_id, stamp, earlier in reversed(list(zip(other_ids, stamps, before))):
+            cancelled = self._runs[done_id].finished_at or math.inf
+            started[done_id] = (stamp, 1) if stamp else (min(earlier, lowest, cancelled), 0)
+            lowest = min(lowest, started[done_id][0])
+        other_done = [
+            done_id for done_id in sorted(other_ids, key=started.__getitem__) if done_id not in held
+        ]
         for done_id in other_done[:-_FINISHED_RUNS_KEPT]:
             self._runs.pop(done_id, None)
             self._stall_cancelled_ids.discard(done_id)
@@ -748,13 +780,21 @@ async def _settle_stopped_run(self: TaskRunner, run: Project, *, finalize_git: b
         await self._apersist_runs()
         await self._taskq_end_run(run)
         if run.branch_name and finalize_git:
-            try:
-                await git_coord.finalize(run)
-            except Exception:
-                logger.debug("Git finalize failed", exc_info=True)
+            await self._finalize_git(run)
         await self._workflow_finalize(run)
     finally:
         self._stop_settles.pop(run.task_id, None)
+
+
+async def _finalize_git(self: TaskRunner, run: Project) -> None:
+    """Clean up the run's worktree; a folder that is kept is named in the saved ``run.error``."""
+    error = run.error
+    try:
+        await git_coord.finalize(run)
+    except Exception:
+        logger.debug("Git finalize failed", exc_info=True)
+    if run.error != error:
+        await self._apersist_runs()
 
 
 async def _ensure_resumable_workspace(self: TaskRunner, run: Project, verb: str) -> bool:
@@ -772,17 +812,20 @@ async def _ensure_resumable_workspace(self: TaskRunner, run: Project, verb: str)
     """
     if not run.branch_name or await git_coord.workspace_is_valid(run):
         return True
+    run.error = ""
     if await git_coord.reinit_workspace_for_retry(run):
         return True
+    reason = f": {run.error}" if run.error else ""
     run.status = "failed"
     run.error = (
-        "Task Runner workspace worktree was lost and " f"could not be restored before {verb}"
+        "Task Runner workspace worktree was lost and "
+        f"could not be restored before {verb}{reason}"
     )
     run.finished_at = time.time()
     await self._apersist_runs()
     await self._notify(
         f"Error: {verb.capitalize()} failed",
-        "Workspace could not be restored",
+        f"Workspace could not be restored{reason}",
         run=run,
     )
     return False

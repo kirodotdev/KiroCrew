@@ -30,6 +30,8 @@ from handlers_taskrunner_coverage_helpers import (  # noqa: F401 -- the autouse 
     _stub_sel,
 )
 
+from kiro_crew.dashboard.crew_api_app_turn import GONE_GRANT_CLAIM, LOCAL_GRANT_APP_PREFIX
+from kiro_crew.dashboard.crew_api_owner_remote import PREFIX as OWNER_REMOTE_PREFIX
 from kiro_crew.dashboard.handlers.taskrunner import (
     api_taskrunner_cancel,
     api_taskrunner_execute_plan,
@@ -360,7 +362,7 @@ def _app_route_request(
 @_agent_routes
 @pytest.mark.parametrize(
     "agent",
-    ["x", "kirocrew", "none", f" {_OWN_AGENT}", [_OWN_AGENT], False, 0, []],
+    ["x", "kirocrew", "none", f" {_OWN_AGENT}", " ", "\t", [_OWN_AGENT], False, 0, []],
     ids=repr,
 )
 async def test_an_app_that_names_an_agent_that_is_not_its_own_is_refused(
@@ -466,9 +468,9 @@ async def test_a_planned_run_cancelled_while_an_app_execute_waits_is_not_resumed
     req = _execute_on(runner, "planned", "x")
     run, reserve, waiting = runner._runs["p1"], runner._reserve_start, asyncio.Event()
 
-    async def _reserve(task_id: str) -> None:
+    async def _reserve(task_id: str, *args: object, **kwargs: object) -> None:
         waiting.set()
-        await reserve(task_id)
+        await reserve(task_id, *args, **kwargs)
 
     runner._reserve_start = _reserve
     async with runner._start_lock:
@@ -562,16 +564,264 @@ async def test_an_app_execute_that_passed_the_check_files_exactly_one_row(
     assert admit.await_count == ("the-check" not in case)  # a cancel at the check ends there
 
 
+#: The three ways a body names no agent.
+_no_agent = pytest.mark.parametrize(
+    "named", [{}, {"agent": ""}, {"agent": None}], ids=["absent", "", "null"]
+)
+#: App claims that start with a Crew API prefix: of a local grant and of the owner's remote
+#: credential, and each prefix alone. A request under one is not judged for naming no agent.
+_CREW_API_CLAIMS = [
+    pytest.param(LOCAL_GRANT_APP_PREFIX + "g1", id="grant"),
+    pytest.param(GONE_GRANT_CLAIM, id="grant-unnamed"),
+    pytest.param(OWNER_REMOTE_PREFIX + "r1", id="owner-remote"),
+    pytest.param(LOCAL_GRANT_APP_PREFIX, id="grant-prefix-alone"),
+    pytest.param(OWNER_REMOTE_PREFIX, id="owner-remote-prefix-alone"),
+]
+#: Claims that start with no Crew API prefix, seven of them look-alikes of one: all are judged.
+_JUDGED_CLAIMS = ["exampleapp", "x:y", "local-grant", "owner-remote-x", "LOCAL-GRANT:g1"]
+_JUDGED_CLAIMS += ["Owner-Remote:r1", " local-grant:g1", "\towner-remote:r1", "x-owner-remote:r1"]
+
+
+def _no_agent_refused(resp: Any, denials: Any, operation: str, app: str = "exampleapp") -> None:
+    """*resp* is the 403 of an installed app that named no agent, with its one denied row."""
+    assert resp.status == 403
+    assert _body(resp) == {
+        "error": "an app's Task Runner work must name one of the app's own agents; "
+        "without one it would run on the owner's default agent",
+        "code": "app_agent_required",
+    }
+    denials.assert_called_once()
+    row = denials.call_args.kwargs
+    assert (row["caller"], row["operation"], row["outcome"]) == (app, operation, "denied")
+    assert (row["source"], row["error"]) == ("app_isolation", f"app {app!r} named no agent")
+
+
 @pytest.mark.asyncio
 @_agent_routes
-@pytest.mark.parametrize("named", [{}, {"agent": ""}, {"agent": None}], ids=["absent", "", "null"])
-async def test_an_app_that_names_no_agent_is_served_as_before(
-    tmp_path, app_agents, handler, match_info, body, method, named
+@_no_agent
+@pytest.mark.parametrize("claim", _JUDGED_CLAIMS, ids=repr)
+async def test_an_app_that_names_no_agent_is_refused(
+    tmp_path, app_agents, denials, allows, handler, match_info, body, method, named, claim
 ):
-    req, runner = _app_route_request(tmp_path, match_info, {**body, **named})
+    """Its work would run on the owner's default agent: nothing starts and nothing is written."""
+    req, runner = _app_route_request(tmp_path, match_info, {**body, **named}, claim)
+    runner._runs["p1"] = TaskRun("s.md", "s", task_id="p1", status="planned")
     resp = await handler(req)
+    _no_agent_refused(resp, denials, "taskrunner." + method.split("_")[0], claim)
+    getattr(runner, method).assert_not_awaited()
+    assert not list(tmp_path.rglob("TASK_*.md"))
+    allows.assert_not_called()
+
+
+def _run_route_request(
+    runner: Any, route: str, status: str, kept: Any, app: str, named: dict[str, Any]
+) -> tuple[Any, Any, Any]:
+    """*app*'s execute or retry of *runner*'s run ``p1`` in *status* keeping *kept*: the
+    handler, its request and the runner method it reaches."""
+    runner._runs["p1"] = TaskRun("s.md", "s", task_id="p1", status=status, agent=kept)
+    state, to = _state(runner), {"task_id": "p1"}
+    req = _request(state, match_info=to, json_body=named, request_app=app or "")
+    if route == "execute":
+        return api_taskrunner_execute_plan, req, runner.execute_plan
+    return api_taskrunner_retry, req, runner.retry_from_task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["execute", "retry"])
+@pytest.mark.parametrize("status", ["planned", "paused", "cancelled", "failed"])
+@pytest.mark.parametrize("kept", ["", None, _OWN_AGENT, "x"], ids=repr)
+@pytest.mark.parametrize("app", ["exampleapp", ""], ids=["app", "owner"])
+@_no_agent
+async def test_an_app_that_names_no_agent_runs_only_a_run_that_keeps_one(
+    tmp_path, app_agents, allows, denials, route, status, kept, app, named
+):
+    """Execute and retry run the agent the run keeps: an app's are refused when it keeps none."""
+    handler, req, reached = _run_route_request(_runner(tmp_path), route, status, kept, app, named)
+    resp = await handler(req)
+    if app and not kept:
+        _no_agent_refused(resp, denials, f"taskrunner.{route}")
+        reached.assert_not_awaited()
+    else:
+        assert resp.status == 200
+        reached.assert_awaited_once()
+        if route == "retry":
+            assert reached.await_args.args == ("p1", 1)
+        else:  # the runner gets what the body named and no ``app_agent``: the run's own agent runs
+            assert reached.await_args.args == ("p1",)
+            assert reached.await_args.kwargs["agent"] == named.get("agent", "")
+            assert "app_agent" not in reached.await_args.kwargs
+        denials.assert_not_called()
+    allows.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["execute", "retry"])
+async def test_an_app_that_names_no_agent_and_no_run_is_the_runners_to_answer(
+    tmp_path, app_agents, denials, route
+):
+    """A reference to no run is not judged: the runner answers it, as before."""
+    runner = _runner(tmp_path)
+    handler, req, reached = _run_route_request(
+        runner, route, "planned", _OWN_AGENT, "exampleapp", {}
+    )
+    del runner._runs["p1"]
+    reached.side_effect = ValueError("Run p1 not found")
+    resp = await handler(req)
+    assert (resp.status, _body(resp)) == (400, {"error": "Run p1 not found"})
+    reached.assert_awaited_once()
+    denials.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim", _JUDGED_CLAIMS, ids=repr)
+async def test_an_app_retry_by_a_runs_name_is_judged_by_the_run_it_names(
+    tmp_path, app_agents, denials, claim
+):
+    runner = _runner(tmp_path)
+    runner._runs["p1"] = TaskRun("s.md", "s", task_id="p1", status="failed", name="nightly")
+    req = _request(_state(runner), match_info={"task_id": "nightly"}, request_app=claim)
+    resp = await api_taskrunner_retry(req)
+    _no_agent_refused(resp, denials, "taskrunner.retry", claim)
+    runner.retry_from_task.assert_not_awaited()
+
+
+async def _answer(handler: Any, req: Any, claim: Any) -> Any:
+    """*handler*'s answer to *req*; for *claim* ``None`` as the person's own CLI on the host."""
+    if claim is not None:
+        return await handler(req)
+    del req["app"]
+    req["internal_auth"] = True
+    with patch("kiro_crew.dashboard.token_auth_sessionless._caller_on_host", return_value=True):
+        return await handler(req)
+
+
+@pytest.mark.asyncio
+@_agent_routes
+@_no_agent
+@pytest.mark.parametrize("claim", ["", None, *_CREW_API_CLAIMS], ids=repr)
+async def test_a_claim_that_is_not_judged_names_no_agent_as_before(
+    tmp_path, app_agents, denials, allows, handler, match_info, body, method, named, claim
+):
+    """Not judged: the owner's empty claim, no claim at all, and a claim with a Crew API prefix."""
+    req, runner = _app_route_request(tmp_path, match_info, {**body, **named}, app=claim or "")
+    runner._runs["p1"] = TaskRun("s.md", "s", task_id="p1", status="planned")
+    resp = await _answer(handler, req, claim)
     assert resp.status == 200
     assert getattr(runner, method).await_args.kwargs["agent"] == named.get("agent", "")
+    denials.assert_not_called()
+    allows.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim", ["", None, *_CREW_API_CLAIMS], ids=repr)
+@pytest.mark.parametrize("status", ["planned", "failed"])
+async def test_a_retry_under_a_claim_that_is_not_judged_is_served_as_before(
+    tmp_path, app_agents, denials, allows, claim, status
+):
+    handler, req, reached = _run_route_request(_runner(tmp_path), "retry", status, "", claim, {})
+    resp = await _answer(handler, req, claim)
+    assert resp.status == 200
+    reached.assert_awaited_once_with("p1", 1)
+    denials.assert_not_called()
+    allows.assert_not_called()
+
+
+@pytest.mark.asyncio
+@_agent_routes
+@pytest.mark.parametrize("claim", _CREW_API_CLAIMS)
+@pytest.mark.parametrize("agent", ["kirocrew", "x", " "], ids=repr)
+async def test_a_claim_that_is_not_judged_for_naming_none_is_judged_for_the_agent_it_names(
+    tmp_path, app_agents, denials, allows, handler, match_info, body, method, claim, agent
+):
+    """A claim with a Crew API prefix has no agent of its own: a name is refused, as before."""
+    req, runner = _app_route_request(tmp_path, match_info, {**body, "agent": agent}, app=claim)
+    resp = await handler(req)
+    assert (resp.status, _body(resp)["code"]) == (403, "not_own_agent")
+    getattr(runner, method).assert_not_awaited()
+    denials.assert_called_once()
+    allows.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("agent", [" ", "\t"], ids=repr)
+async def test_a_blank_agent_name_is_a_name_on_a_run_that_keeps_an_agent(
+    tmp_path, app_agents, agent
+):
+    """Blank is not "no agent": the run's kept agent does not run, the name is refused."""
+    run = (_runner(tmp_path), "execute", "planned", _OWN_AGENT, "exampleapp", {"agent": agent})
+    handler, req, reached = _run_route_request(*run)
+    resp = await handler(req)
+    assert (resp.status, _body(resp)["code"]) == (403, "not_own_agent")
+    reached.assert_not_awaited()
+
+
+_HANDLERS = "kiro_crew.dashboard.handlers.taskrunner"
+_OUTSIDE = {"source": "file", "spec": "../../etc/passwd"}
+
+
+def _full() -> AsyncMock:
+    """Fair admission with no room, as a recorder: awaited, it refuses."""
+    slot = AsyncMock(rejected=True)
+    slot.refusal_response = MagicMock(return_value=web.json_response({}, status=429))
+    return AsyncMock(return_value=slot)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("handler,match_info,body,method", _AGENT_ROUTES[:2], ids=["start", "plan"])
+@pytest.mark.parametrize("over", [{}, {"spec": ""}, _OUTSIDE], ids=["good", "no-spec", "outside"])
+async def test_start_and_plan_refuse_an_app_that_names_no_agent_before_every_other_refusal(
+    tmp_path, app_agents, denials, handler, match_info, body, method, over
+):
+    """Before the spec checks, the Task Runner switch and fair admission; its row off the loop."""
+    off = AsyncMock(return_value=web.json_response({"code": "app_disabled"}, status=409))
+    admit, threads = _full(), []
+    denials.side_effect = lambda **_: threads.append(threading.get_ident())
+    start = "kiro_crew.shared_crew.admission_entry.admit_background_run"  # start's admission
+    plan = "kiro_crew.shared_crew.turn_gate.run_admitted_or_raise"  # plan's own
+    with patch(f"{_HANDLERS}._task_runner_disabled", off), patch(start, admit), patch(plan, admit):
+        resp = await handler(_app_route_request(tmp_path, match_info, {**body, **over})[0])
+    _no_agent_refused(resp, denials, "taskrunner." + method.split("_")[0])
+    assert (off.await_count, admit.await_count) == (0, 0)
+    assert threads and threading.get_ident() not in threads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["execute", "retry"])
+@pytest.mark.parametrize(
+    "first", ["switch-off", "another-sessions-run", "body-not-json", "no-room"]
+)
+async def test_where_the_refusal_of_an_app_that_names_no_agent_sits_on_execute_and_retry(
+    tmp_path, app_agents, denials, route, first
+):
+    """After the Task Runner switch and the run's ownership check, which answer first as before;
+    before fair admission, and on retry before the body is read (execute reads the agent from it).
+    """
+    runner, admit, threads = _runner(tmp_path), _full(), []
+    denials.side_effect = lambda **_: threads.append(threading.get_ident())
+    status = "planned" if route == "execute" else "failed"
+    runner._runs["p1"] = TaskRun("s.md", "s", task_id="p1", status=status)
+    sent = {"raw_json_error": True} if first == "body-not-json" else {"json_body": {}}
+    req = _request(_state(runner), match_info={"task_id": "p1"}, request_app="exampleapp", **sent)
+    earlier = web.json_response({"code": first}, status=409)
+    off = AsyncMock(return_value=earlier if first == "switch-off" else None)
+    owned = AsyncMock(return_value=earlier if first == "another-sessions-run" else None)
+    with (
+        patch(f"{_HANDLERS}._task_runner_disabled", off),
+        patch(f"{_HANDLERS}._foreign_run_refusal", owned),
+        patch(f"{_HANDLERS}._admit_existing_run", admit),
+    ):
+        handler = api_taskrunner_execute_plan if route == "execute" else api_taskrunner_retry
+        resp = await handler(req)
+    if first in ("switch-off", "another-sessions-run"):
+        assert resp is earlier
+        denials.assert_not_called()
+    elif first == "body-not-json" and route == "execute":
+        assert (resp.status, _body(resp)["code"]) == (400, "invalid_json")
+        denials.assert_not_called()
+    else:
+        _no_agent_refused(resp, denials, f"taskrunner.{route}")
+        assert threads and threading.get_ident() not in threads
+    admit.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -696,13 +946,35 @@ async def test_the_named_limits_stay_refused(
 
 
 @pytest.mark.asyncio
-async def test_task_run_from_an_app_session_starts_as_before(tmp_path, app_agents):
-    """``task_run`` posts no agent, so a derived app claim on its call refuses nothing."""
-    req, runner = _app_route_request(tmp_path, {}, dict(_TASK_RUN_BODY))
-    req["internal_auth"] = True
+@pytest.mark.parametrize("claim", ["exampleapp", "", *_CREW_API_CLAIMS], ids=repr)
+async def test_task_run_is_refused_under_an_installed_apps_claim_and_no_other(
+    tmp_path, app_agents, denials, claim
+):
+    """``task_run`` posts no agent, so its call under an installed app's claim starts nothing."""
+    req, runner = _app_route_request(tmp_path, {}, dict(_TASK_RUN_BODY), app=claim)
+    if claim:
+        req["internal_auth"] = True  # the claim the middleware derived from the calling session
     resp = await api_taskrunner_start(req)
-    assert resp.status == 200
-    assert runner.start_background.await_args.kwargs["agent"] == ""
+    if claim == "exampleapp":
+        _no_agent_refused(resp, denials, "taskrunner.start")
+        runner.start_background.assert_not_awaited()
+    else:
+        assert resp.status == 200
+        assert runner.start_background.await_args.kwargs["agent"] == ""
+        denials.assert_not_called()
+
+
+@pytest.mark.asyncio
+@_agent_routes
+async def test_an_audit_sink_that_raises_still_refuses_an_app_that_names_no_agent(
+    tmp_path, app_agents, denials, handler, match_info, body, method
+):
+    denials.side_effect = RuntimeError("sink down")
+    req, runner = _app_route_request(tmp_path, match_info, body)
+    runner._runs["p1"] = TaskRun("s.md", "s", task_id="p1", status="planned")
+    resp = await handler(req)
+    assert (resp.status, _body(resp)["code"]) == (403, "app_agent_required")
+    getattr(runner, method).assert_not_awaited()
 
 
 @pytest.mark.asyncio

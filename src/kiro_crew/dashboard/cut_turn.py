@@ -154,6 +154,18 @@ def cut_turn_end(rows: list[dict[str, Any]]) -> int | None:
     return end
 
 
+def offered_above_cut(rows: list[dict[str, Any]], end: int | None, options_ts: str) -> bool:
+    """Whether the reply that offers the choices *options_ts* is not newer than the cut turn.
+
+    *end* is :func:`cut_turn_end`. A wake-up that wrote no reply leaves that older reply as
+    the newest one, but its choices belong to the turn that waits for Resume.
+    """
+    return end is not None and not any(
+        row.get("role") == "assistant" and str(row.get("ts") or "") == options_ts
+        for row in rows[end:]
+    )
+
+
 def rows_to_continue(rows: list[dict[str, Any]], *, below_wakes: bool) -> list[dict[str, Any]]:
     """*rows* up to the end of the turn a Resume goes on with.
 

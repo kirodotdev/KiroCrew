@@ -555,13 +555,14 @@ def _doctor_running_version(port: int, issues: list[str]) -> None:
     restarts, so a mismatch is an issue whose remedy is a restart.
     """
     # In-function: a family binds no project module at module scope (the facade rule).
+    from kiro_crew.apps.version import same_release
     from kiro_crew.service import live_target
 
     on_disk = live_target.selected_version()[0] or "unknown"
     running = _running_gateway_version(port)
     if running is None or on_disk == "unknown":
         print(f"  running:     ⚠️  {running or 'gateway version unknown'} (on disk {on_disk})")
-    elif running == on_disk:
+    elif same_release(running, on_disk):
         print(f"  running:     ✅ {running} (same as on disk)")
     else:
         print(f"  running:     ⚠️  {running}, on disk {on_disk} (restart needed)")
@@ -628,6 +629,7 @@ def _bundle_version_alignment() -> str:
     that sign-in fails the line has no age, as on status.
     """
     # In-function: a family binds no project module at module scope (the facade rule).
+    from kiro_crew.apps.version import same_release
     from kiro_crew.cli_server import _format_version_line, _owner_status
     from kiro_crew.port_resolution import resolve_client_port
     from kiro_crew.service import live_target
@@ -635,7 +637,7 @@ def _bundle_version_alignment() -> str:
     port = resolve_client_port(None)
     running = _running_gateway_version(port)
     selected, changed_at = live_target.selected_version()
-    if running and selected and running != selected:
+    if running and selected and not same_release(running, selected):
         data = _owner_status(port)
         if isinstance(data, dict) and data.get("version"):
             return _format_version_line(data, selected, changed_at)

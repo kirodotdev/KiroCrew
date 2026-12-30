@@ -31,13 +31,16 @@ from kiro_crew.agent import (
 )
 from kiro_crew.dashboard.handlers.mcp_config_entries import (
     _get_kirocrew_entry,
+    _kiro_global_key_for_row,
     _kirocrew_entry_is_muted,
     _scope_has_entry,
 )
 from kiro_crew.dashboard.handlers.mcp_config_files import (
+    AmbiguousServerKey,
     _config_entry_for,
     _extra_mcp_scopes,
     _global_mcp_json,
+    _read_global_mcp_text,
 )
 from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_sessions_for_mcp_change
 from kiro_crew.mcp_provenance import COPIED_KEY, WITHHELD_KEY
@@ -469,12 +472,14 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         # code-page save) reads as no entry, and as no file read for the grant.
         gservers: Any = {}
         try:
-            gdata = loads_mcp_config(
-                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
-            )
+            gdata = loads_mcp_config(_read_global_mcp_text(), jsonc=True, blank_ok=True)
             gservers = gdata.get("mcpServers", {})
-            spec: Any = _config_entry_for(gservers, name)
-        except FileNotFoundError:
+            # The key the server switch resolves: a raw key aliasing onto a name
+            # the store declares is another server, so nothing is copied for it.
+            key = _kiro_global_key_for_row(gservers, name, server=True)
+            spec: Any = gservers.get(key) if key is not None else None
+            spec = spec if isinstance(spec, dict) else None
+        except (FileNotFoundError, AmbiguousServerKey):
             spec = None
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             gservers, spec = None, None
@@ -679,9 +684,7 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
         mcp_servers = cfg.setdefault("mcpServers", {})
         gread: Any = None  # the global's servers for the grant; None when unreadable
         try:
-            gdata = loads_mcp_config(
-                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
-            )
+            gdata = loads_mcp_config(_read_global_mcp_text(), jsonc=True, blank_ok=True)
             gread = gdata.get("mcpServers", {})
         except FileNotFoundError:
             gdata, gread = {}, {}

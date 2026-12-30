@@ -11,7 +11,7 @@
  * `supported` is false and the UI shows an install hint instead of a toggle
  * that cannot work.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import { i18nT } from '../i18n/t'
 
@@ -43,6 +43,19 @@ function applicationServerKeyMatches(sub: PushSubscription, wantKey: ArrayBuffer
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
   return true
+}
+
+/** The gateway's push key. Rejects when there is none, or when it is not an
+ *  uncompressed P-256 point (65 bytes, first byte 4): comparing against such a
+ *  key would read as a rotation and drop a working subscription. A damaged key
+ *  can keep that shape, so the import checks that the point is on the curve. */
+async function serverPushKey(): Promise<ArrayBuffer> {
+  const { publicKey } = await api.vapidPublicKey()
+  const key = urlBase64ToArrayBuffer(publicKey)
+  const bytes = new Uint8Array(key)
+  if (bytes.length !== 65 || bytes[0] !== 4) throw new Error('no usable push key')
+  await crypto.subtle.importKey('raw', key, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+  return key
 }
 
 /** How long to wait for the service worker before giving up. `ready` never
@@ -104,14 +117,29 @@ export function usePushSubscription(): PushSubscriptionState {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  // Set by a click on the toggle: from then on the check below must not change it.
+  const clicked = useRef(false)
+
   // Reflect any existing subscription on mount (no gesture needed to read).
   useEffect(() => {
     if (!supported) return
     let cancelled = false
     serviceWorkerReady()
-      .then((reg) => reg.pushManager.getSubscription())
-      .then((sub) => {
-        if (!cancelled) setSubscribed(!!sub)
+      .then(async (reg) => {
+        const sub = await reg.pushManager.getSubscription()
+        if (cancelled) return
+        // "None" may predate a click that worked; a subscription outlives one that failed.
+        if (sub || !clicked.current) setSubscribed(!!sub)
+        if (!sub) return
+        // No push reaches a subscription on a key the gateway has since replaced, so
+        // show it as off: turning it on repairs it. Not repaired here, because a
+        // browser may want a click for that and another tab may be turning push off.
+        const wantKey = await serverPushKey().catch(() => null)
+        if (!wantKey) return
+        // Read again: another tab may have repaired it, or turned push off, meanwhile.
+        const now = await reg.pushManager.getSubscription()
+        if (cancelled || clicked.current) return
+        setSubscribed(!!now && applicationServerKeyMatches(now, wantKey))
       })
       .catch(() => {
         // Surface the read failure instead of silently showing the toggle as
@@ -126,6 +154,7 @@ export function usePushSubscription(): PushSubscriptionState {
 
   const subscribe = useCallback(async () => {
     if (!supported) return
+    clicked.current = true
     // A denied permission is sticky: the browser will not prompt again, so
     // refuse before touching the service worker or the gateway and say where
     // the switch lives.
@@ -146,9 +175,14 @@ export function usePushSubscription(): PushSubscriptionState {
         return
       }
       const reg = await serviceWorkerReady()
-      const { publicKey } = await api.vapidPublicKey()
-      const wantKey = urlBase64ToArrayBuffer(publicKey)
+      const before = await reg.pushManager.getSubscription()
+      const wantKey = await serverPushKey()
       const existing = await reg.pushManager.getSubscription()
+      // Another tab turned push off while the key loaded: that later choice stands.
+      if (before && !existing) {
+        setSubscribed(false)
+        return
+      }
       // A subscription minted against a since-rotated VAPID key (e.g. the
       // keystore file was regenerated) keeps working locally but every push to
       // it fails 401/403 — not 404/410 — so the server never prunes it and the
@@ -171,8 +205,8 @@ export function usePushSubscription(): PushSubscriptionState {
       const browserSub = sub
       await api.subscribePush(browserSub.toJSON()).catch(async (e: unknown) => {
         // The gateway has nothing to deliver to, so drop the browser side too:
-        // the mount read treats any browser subscription as "enabled", and a
-        // kept one would show the toggle on with nothing registered.
+        // the mount read treats a browser subscription on this key as "enabled",
+        // and a kept one would show the toggle on with nothing registered.
         await browserSub.unsubscribe().catch(() => {
           /* best-effort: the error below is what the user needs to see */
         })
@@ -180,6 +214,12 @@ export function usePushSubscription(): PushSubscriptionState {
         throw e
       })
       setSubscribed(true)
+      // Else the gateway keeps the replaced endpoint and fails on it for every note.
+      if (existing && existing.endpoint !== browserSub.endpoint) {
+        api.unsubscribePush(existing.endpoint).catch(() => {
+          /* best-effort, and not awaited: the new subscription already works */
+        })
+      }
     } catch {
       // The browser's push-service text is not actionable for the user; the
       // catalog string says what to do next.
@@ -191,6 +231,7 @@ export function usePushSubscription(): PushSubscriptionState {
 
   const unsubscribe = useCallback(async () => {
     if (!supported) return
+    clicked.current = true
     setBusy(true)
     setError(null)
     try {

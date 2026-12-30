@@ -28,6 +28,7 @@ import { initI18n } from '../src/i18n'
 import { i18nT } from '../src/i18n/t'
 import { store } from '../src/store'
 import { AboutPanel } from '../src/pages/settings/AboutPanel'
+import AppConfirmHost from '../src/components/AppConfirmHost'
 import '../src/index.css'
 
 const VERSION = '0.1.3-nightly.20260730t061200'
@@ -66,6 +67,14 @@ const SCENES: Record<string, Record<string, unknown>> = {
     version: VERSION,
     channel: 'nightly',
     pubDate: '2026-07-30T06:12:00Z',
+    notes: NOTES,
+  },
+  // Restart and install now, pressed while a scheduled script runs (below).
+  'restart-asks': {
+    state: 'downloaded',
+    armed: true,
+    version: VERSION,
+    channel: 'nightly',
     notes: NOTES,
   },
   'download-failed': {
@@ -108,6 +117,7 @@ document.documentElement.setAttribute('data-theme', theme)
   check: async () => ({ ok: true }),
   download: async () => ({ ok: true }),
   install: async () => ({ ok: true }),
+  relaunch: async () => ({ ok: true }),
   getInfo: async () => ({
     version: '0.1.2-nightly.20260729t073648',
     channel: 'nightly',
@@ -148,6 +158,20 @@ if (scene === 'restart-refused') {
   press.observe(document.body, { childList: true, subtree: true, characterData: true })
 }
 
+if (scene === 'restart-asks') {
+  const realFetch = window.fetch.bind(window)
+  window.fetch = async (input, init) => String(input).endsWith('/api/restart')
+    ? Response.json({ status: 'deferred', busy: 1, holders: [{ kind: 'script', name: 'nightly-sync', since_secs: 21, count: 1 }] })
+    : realFetch(input, init)
+  const press = new MutationObserver(() => {
+    const button = document.querySelector<HTMLButtonElement>('[data-testid="update-restart-now"]')
+    if (!button) return
+    press.disconnect()
+    button.click()
+  })
+  press.observe(document.body, { childList: true, subtree: true })
+}
+
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 qc.setQueryData(['update-state'], SCENES[scene] ?? SCENES.found)
 // AboutPanel's release notes section reads ['releases']; seeded so each scene
@@ -176,6 +200,7 @@ createRoot(document.getElementById('root')!).render(
             <AboutPanel />
           </div>
         </div>
+        <AppConfirmHost />
       </MemoryRouter>
     </QueryClientProvider>
   </Provider>,
