@@ -694,10 +694,10 @@ class TestASourceEditReachesTheNextSession:
         assert rebuild.call_count == rebuilds
 
     @pytest.mark.parametrize("held", ["fake_kiro_mcp.json", "fake_cc_mcp.json", "mcp.json"])
-    @pytest.mark.parametrize("error", [PermissionError(13, "held"), OSError(5, "I/O error")])
+    @pytest.mark.parametrize("error", [PermissionError(13, "held"), OSError(5, "I/O error"), b"{"])
     @pytest.mark.parametrize("stays_held", [False, True], ids=["released", "stays-held"])
     def test_an_edit_the_merge_could_not_read_reaches_the_next_session(
-        self, tmp_path: Path, monkeypatch, caplog, held: str, error: OSError, stays_held: bool
+        self, tmp_path: Path, monkeypatch, caplog, held: str, error, stays_held: bool
     ) -> None:
         """Another program holds a source for the merge's read: one more rebuild picks it up."""
         import kiro_crew.agent as agent_mod
@@ -709,6 +709,8 @@ class TestASourceEditReachesTheNextSession:
         read_bytes, merge = Path.read_bytes, mcp_sources.merge_mcp_sources
 
         def held_read(path: Path) -> bytes:
+            if hold and path.name == held and isinstance(error, bytes):
+                return error  # read as cut short for a moment: no OS error, the same loss
             if hold and path.name == held:
                 raise error
             return read_bytes(path)
@@ -800,6 +802,32 @@ class TestASourceEditReachesTheNextSession:
             monkeypatch.setattr(agent_mod, "rebuild_agent_config", rebuild)
             assert agent_mod.ensure_agent_materialized(managed) is True
         rebuild.assert_not_called()
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+    @pytest.mark.timeout(30)
+    def test_a_fifo_source_is_not_opened_again(self, tmp_path: Path, monkeypatch) -> None:
+        """The reader never opens a FIFO, so the rebuild's second look does not either."""
+        import threading
+
+        import kiro_crew.agent as agent_mod
+        from kiro_crew.agent_materialization import mcp_sources
+
+        cfg_dir = _bundled_defaults(tmp_path)
+        merge = mcp_sources.merge_mcp_sources
+        with mcp_merge_env(tmp_path, cfg_dir, cc_servers={}, kiro_servers={}) as kiro_mcp:
+            kiro_mcp.unlink()
+            os.mkfifo(kiro_mcp)
+
+            def write() -> None:
+                threading.Thread(target=kiro_mcp.write_bytes, args=(b"{}",), daemon=True).start()
+
+            # One writer for the fingerprint's read; from the merge on, one more waits for
+            # any later open, so a second look is seen in what is stored and blocks nothing.
+            monkeypatch.setattr(mcp_sources, "merge_mcp_sources", lambda c: (write(), merge(c))[1])
+            write()
+            agent_mod.install_agent()
+            assert b"" not in dict(agent_mod._mcp_sources_read[1]).values()
+            assert kiro_mcp.read_bytes() == b"{}"  # that writer still waits: nothing opened it
 
     def test_a_file_digest_leaves_out_the_nonce_value_and_nothing_else(self) -> None:
         import hashlib
