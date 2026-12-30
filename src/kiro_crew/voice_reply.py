@@ -41,21 +41,20 @@ from kiro_crew.constants import md_link_destination, strip_control_comments
 from kiro_crew.deploy.engine import resolve_aws_bin
 from kiro_crew.emoji_list import STANDARD_EMOJIS
 from kiro_crew.kiro_cli_bundle import powershell_single_quoted
-from kiro_crew.platform.context import redact_log_via_context
+from kiro_crew.platform.context import redact_log_via_context, redact_via_context
 from kiro_crew.platform_compat import IS_MACOS, IS_WINDOWS, trusted_system_bin
 from kiro_crew.sandbox import (
     SandboxUnavailableError,
     cgroup_scope_argv,
     create_subprocess_limited,
     sandboxed_spawn_argv_async,
+    scrub_agent_denied_env,
     scrub_env,
     without_python_env,
     wrap_argv,
     wrap_argv_async,
 )
 from kiro_crew.security import (
-    redact_credentials,
-    redact_exfiltration_urls,
     redact_with_findings,
 )
 from kiro_crew.speech_providers import (  # noqa: F401
@@ -474,14 +473,15 @@ def strip_markdown(text: str) -> str:
     # HTML tag interposed inside a key id), so a credential scan that ran on
     # the raw text has not necessarily seen the string TTS will speak.
     # Idempotent on clean text; placeholders survive re-scanning.
-    t, _ = redact_exfiltration_urls(t)
-    t, _ = redact_credentials(t)
+    t = redact_via_context(t)
     # Identifier underscores become word breaks only after the re-scan, so
     # a token whose pattern includes "_" is matched whole.
     t = _space_identifier_underscores(t)
     # Collapse space runs
-    t = re.sub(r"  +", " ", t)
-    return t.strip()
+    t = re.sub(r"  +", " ", t).strip()
+    # The last two steps joined words with one space, so a phrase a pattern names may stand
+    # there only now.
+    return redact_via_context(t)
 
 
 @cache
@@ -734,9 +734,9 @@ async def _run_tts_subprocess(
     """
     sandbox_cleanup: str | None = None
     try:
-        # Both preparation steps stat the filesystem — the sandbox probe walks
-        # PATH, and the cgroup wrap ensures the parent slice's limits — so
-        # neither may run inline on the event loop.
+        # The chokepoint stats the filesystem (the sandbox probe walks PATH, the
+        # cgroup wrap ensures the parent slice's limits), so it runs off the event
+        # loop. It already applies the cgroup scope; a second one nests and fails.
         cmd, child_env, sandbox_cleanup = await sandboxed_spawn_argv_async(
             cmd,
             mode="standard",
@@ -744,7 +744,6 @@ async def _run_tts_subprocess(
         )
         if IS_WINDOWS:  # the engine there is Windows PowerShell 5.1 (resolve_system_tts)
             child_env = platform_compat.windows_powershell_env(child_env)
-        cmd = await asyncio.to_thread(cgroup_scope_argv, cmd)  # cgroup DoS ceiling
         proc = await create_subprocess_limited(
             *cmd,
             env=child_env,
@@ -1323,8 +1322,9 @@ async def _synthesize_polly(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                # A Python AWS CLI must not load the gateway's packages.
-                env=without_python_env(),
+                # A Python AWS CLI must not load the gateway's packages, and the
+                # standard tier's launcher keeps the gateway-owned credentials.
+                env=scrub_agent_denied_env(without_python_env()),
             )
             try:
                 _, stderr = await asyncio.wait_for(proc.communicate(), timeout=30)

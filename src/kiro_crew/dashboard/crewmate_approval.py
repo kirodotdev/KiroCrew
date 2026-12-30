@@ -2,8 +2,11 @@
 
 The mode is ``agents.<name>.approval_mode``. Slot trust is in memory only, so it
 is seeded at each turn start (:func:`seed_for_turn`) and on a Profile change
-(:func:`apply_to_live_sessions`). The crewmate comes from the session's attested
-execution record. POLICY ∩ PROFILE still decides every call.
+(:func:`apply_to_live_sessions`). A mode written into the settings file reaches an open
+slot only when it is stricter than what the slot runs on: as the watcher reads it
+(:func:`follow_changed_profiles`), or as the next turn starts (:func:`settle_for_turn`). The
+crewmate comes from the session's attested execution record. POLICY ∩ PROFILE still decides
+every call.
 """
 
 from __future__ import annotations
@@ -64,8 +67,251 @@ def seed_for_turn(state: Any, slot: Any, config: Any, execution: Any) -> bool:
     from kiro_crew.dashboard.handlers.members import _seed_member_approval
 
     record = config.agents.get(name)
-    _seed_member_approval(state, slot, getattr(record, "approval_mode", "") or "")
+    _seed_member_approval(state, slot, getattr(record, "approval_mode", "") or "", name)
     return True
+
+
+#: The Profile modes from the one that asks most. Approve for me (2) is between the last two.
+_WIDTH = {"normal": 0, "trust_reads": 1, "trust": 3}
+
+
+def note_taken(slot: Any, value: str) -> None:
+    """The newest Profile mode *slot* was compared with, or put on, is *value*."""
+    slot._member_approval_seeded, slot._member_approval_from = True, value
+
+
+def _not_read_whole(config: Any) -> bool:
+    """Whether *config*'s load missed a settings file: the mode it names can be one that
+    file overrides (``config.local.json``, a link whose target is gone)."""
+    from kiro_crew.config.unparsed import read_as_defaults
+    from kiro_crew.dashboard.slot_ownership import bot_rows_unreadable
+
+    return read_as_defaults(config) or bot_rows_unreadable(config)
+
+
+def _file_mode(config: Any, name: str) -> str:
+    """The mode *config*'s file names for *name*; ``""`` when it names none or was not read."""
+    if _not_read_whole(config):
+        return ""
+    return getattr(config.agents.get(name), "approval_mode", "") or ""
+
+
+def taken_by_save(name: str, saved: str) -> str:
+    """The value to note once *saved* is written for *name*: the one the files now name.
+
+    A save writes ``config.json``; a mode ``config.local.json`` names stays in force over
+    it, and noting *saved* would make that unchanged mode look like a new edit. File IO.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig, overlay_entry
+
+    if not overlay_entry("agents", name, "approval_mode")[0]:
+        return saved
+    return _file_mode(KiroCrewConfig.load(), name)
+
+
+def _bot_name(config: Any, slot: Any, execution: Any) -> str:
+    """The Bot whose Profile mode *slot* takes: its worker's, or its own chat's."""
+    from kiro_crew.members import DM_SLOT_MODE
+
+    name = crewmate_name_for(config, execution)
+    return name or (slot.agent if slot.mode == DM_SLOT_MODE else "")
+
+
+def _sharing(state: Any, slot: Any) -> list[Any]:
+    """The open slots of *slot*'s session: a mode is the session's, held on each of them."""
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    key = effective_session_key(slot)
+    return [s for s in list(state._slots.values()) if effective_session_key(s) == key]
+
+
+async def _own_pick_applies(state: Any, slot: Any) -> bool:
+    """Whether the session's Approve for me is on and in force."""
+    from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.dashboard.mode_scope import approve_for_me_applies
+
+    if effective_session_key(slot) not in approve_for_me_keys(state):
+        return False
+    try:
+        for sharing in _sharing(state, slot):
+            if not await approve_for_me_applies(state, sharing):
+                return False
+    except Exception:  # noqa: BLE001 - an engine that cannot be told answers nothing itself
+        logger.warning("Could not tell whether Approve for me applies", exc_info=True)
+        return False
+    return True
+
+
+def _widths(state: Any, slot: Any, pick_applies: bool = False) -> tuple[int, int]:
+    """What *slot*'s session holds, and what its own mode lets run now, on :data:`_WIDTH`'s
+    scale. A time-limited grant is held whether it is live, over or hidden by the policy, and
+    is never the session's own mode; nor is a mode that is suspended or that the policy hides."""
+    from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+
+    held = 2 if effective_session_key(slot) in approve_for_me_keys(state) else 0
+    own = held if pick_applies else 0
+    for sharing in _sharing(state, slot):
+        own = max(own, 3 if sharing._trust else 1 if sharing._trust_reads else 0)
+        if sharing._trust_held or sharing._trust_scope:
+            held = 3
+        held = max(held, 1 if sharing._trust_reads_held else 0)
+    return held, own
+
+
+async def _hold_to(state: Any, slot: Any, value: str) -> None:
+    """Lower *slot* to the file's new *value* when it holds more; never raise it.
+
+    Through ``apply_approval_mode``, as a Profile save, except that the gateway-wide YOLO
+    stays: no one pressed anything. Lowering approves no waiting card. It ends a time-limited
+    grant, and the session lands on the stricter of its own mode and *value*: Trust Reads in
+    place of that grant would outlast it.
+    """
+    from kiro_crew.approval_mode_policy import clamp_session_mode
+    from kiro_crew.dashboard.chat_handlers import apply_approval_mode
+
+    taken = slot._member_approval_from
+    pick_applies = await _own_pick_applies(state, slot)
+    if state._slots.get(slot.key) is not slot or slot._member_approval_from != taken:
+        return  # a Profile save was applied meanwhile
+    held, own = _widths(state, slot, pick_applies)
+    if value and held > _WIDTH[value]:
+        await apply_approval_mode(
+            state,
+            mode=clamp_session_mode(value if own >= _WIDTH[value] else "normal"),
+            slot=slot,
+            slot_key=slot.key,
+            request_app="",
+            cron_creator="",
+            audit_caller=lambda _label: _PROFILE_CALLER,
+            cascade_may_raise=False,
+            ends_yolo=False,
+        )
+    elif not slot._member_approval_seeded:
+        return  # its first turn seeds it
+    note_taken(slot, value)
+
+
+def value_at_seed(state: Any, slot: Any, name: str, mode: str) -> str:
+    """The value to note as *slot* is seeded from *mode*, Bot *name*'s mode in the files.
+
+    A slot that holds a grant already (the owner's pick since a restart) keeps it, so it is
+    compared from what the settings watcher read last: an edit made since is still new."""
+    from kiro_crew.config import live
+
+    seen = live.snapshot()
+    if seen is None or not _widths(state, slot)[0] or _not_read_whole(seen):
+        return mode
+    return _file_mode(seen, name) if name else mode
+
+
+async def note_file_mode(slot: Any) -> None:
+    """Note the mode the settings watcher read last for a *slot* that no seed gave one (a
+    channel session after a restart), so an edit made since is new. Changes no mode."""
+    import asyncio
+
+    from kiro_crew.config import live
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.execution_context import read_session_execution
+
+    def _now() -> str | None:
+        config = live.snapshot() or KiroCrewConfig.load()
+        try:
+            name = _bot_name(config, slot, read_session_execution(slot_history_key(slot)))
+        except Exception:  # noqa: BLE001 - an unreadable record names no Bot
+            return None
+        return _file_mode(config, name) if name and not _not_read_whole(config) else None
+
+    value = await asyncio.to_thread(_now)
+    if value is not None and slot._member_approval_from is None:
+        note_taken(slot, value)
+
+
+async def follow_changed_profiles(state: Any, change: Any) -> None:
+    """The settings watcher read *change*: hold the open sessions of each Bot whose
+    ``approval_mode`` differs to it now, where they run on a looser one.
+
+    A looser mode, one cleared and one misspelt change no open chat. The Profile page and
+    ``PATCH`` apply what they save themselves, so the settings are read once more: *change*
+    can be older than such a save, and must not undo it.
+    """
+    import asyncio
+
+    from kiro_crew.approval_mode_policy import ensure_resolved, verdict_pending
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.dashboard.crew_api_app_turn import grant_of
+    from kiro_crew.execution_context import read_session_execution
+
+    modes = {
+        name: _file_mode(change.new, name)
+        for name in change.new.agents
+        if f"agents.{name}.approval_mode" in change.changed
+    }
+    slots = [
+        (slot, slot._member_approval_from)
+        for slot in list(state._slots.values())
+        if not grant_of(slot)
+        and any(value != slot._member_approval_from for value in modes.values())
+    ]
+    if not slots:
+        return
+
+    def _of_these_bots() -> list[tuple[Any, str | None, str]]:
+        ensure_resolved()
+        config = KiroCrewConfig.load()
+        out: list[tuple[Any, str | None, str]] = []
+        if _not_read_whole(config):
+            return out
+        for slot, taken in slots:
+            try:
+                execution = read_session_execution(slot_history_key(slot))
+            except Exception:  # noqa: BLE001 - its own chat is still told by its agent
+                execution = None
+            name = _bot_name(config, slot, execution)
+            if name in modes:
+                out.append((slot, taken, _file_mode(config, name)))
+        return out
+
+    for slot, taken, value in await asyncio.to_thread(_of_these_bots):
+        if verdict_pending():
+            return  # the next turn compares again
+        if state._slots.get(slot.key) is slot and taken == slot._member_approval_from != value:
+            await _hold_to(state, slot, value)
+
+
+async def settle_for_turn(state: Any, slot: Any, config: Any, execution: Any) -> None:
+    """Seed *slot* for its first turn, then hold it to a mode the file changed since.
+
+    *config* is the turn's own load, so a turn with nothing new reads no file. When it
+    differs, the settings are read once more: *config* can be older than a Profile save that
+    was applied since, and must not undo it.
+    """
+    seed_for_turn(state, slot, config, execution)
+    import asyncio
+
+    from kiro_crew.approval_mode_policy import ensure_resolved, verdict_pending
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.crew_api_app_turn import grant_of
+
+    taken = getattr(slot, "_member_approval_from", None)
+    if taken is None or grant_of(slot):
+        return
+    name = _bot_name(config, slot, execution)
+    if not name or _file_mode(config, name) in ("", taken):
+        return
+
+    def _now() -> str:
+        ensure_resolved()
+        return _file_mode(KiroCrewConfig.load(), name)
+
+    value = await asyncio.to_thread(_now)
+    if state._slots.get(slot.key) is not slot or slot._member_approval_from != taken:
+        return  # a Profile save was applied during the read
+    if value not in ("", taken) and not verdict_pending():
+        await _hold_to(state, slot, value)
 
 
 #: The state attribute mapping a worker's session key to the start on the conducting
@@ -278,6 +524,7 @@ async def apply_to_live_sessions(state: Any, name: str, mode: str) -> int:
     from kiro_crew.approval_mode_policy import clamp_session_mode, ensure_resolved
     from kiro_crew.config.sections import MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
 
+    taken = await asyncio.to_thread(taken_by_save, name, mode)
     # A final policy answer before the clamp: a passing deny is not a Profile choice.
     await asyncio.to_thread(ensure_resolved)
     workers = await asyncio.to_thread(_workers)
@@ -294,5 +541,5 @@ async def apply_to_live_sessions(state: Any, name: str, mode: str) -> int:
             cron_creator="",
             audit_caller=lambda label: "dashboard:member_profile",
         )
-        slot._member_approval_seeded = True
+        note_taken(slot, taken)
     return len(workers)

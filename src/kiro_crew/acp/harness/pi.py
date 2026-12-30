@@ -30,7 +30,7 @@ import stat
 import subprocess as subprocess_mod
 import tempfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -209,7 +209,7 @@ _PI_MCP_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 # digest over the raw bytes would read every Windows install as tampered and refuse
 # every pi session there. ``.gitattributes`` pins the checkout LF as well; the
 # normalization here is what keeps the property from resting on a repo-config line.
-PI_GATE_EXTENSION_SHA256 = "f9b1190e959b6dd2d78385dbcb771099b3ff8bef72bfb22fd37c57f720b34fb7"
+PI_GATE_EXTENSION_SHA256 = "07347f48db9046da1e68a81889c027927842581f2d08a0a89512fbb7cb3aed30"
 
 _pi_acp_argv_cache: tuple[list[str] | None, str] | object = launch_mod._UNRESOLVED
 
@@ -253,10 +253,10 @@ def _resolve_pi_bin() -> tuple[str | None, str]:
     override = os.environ.get(_ENV_PI_ACP_PI_COMMAND)
     if override:
         if platform_compat.is_executable_file(override):
-            return launch_mod._normalize_exe_casing(override) or override, search_path
+            return launch_mod._absolute_exe(override), search_path
         on_path = shutil.which(override, path=search_path)
         if on_path:
-            return launch_mod._normalize_exe_casing(on_path) or on_path, search_path
+            return launch_mod._absolute_exe(on_path), search_path
 
     mise_resolved = _mise_which(PI_BIN)
     if mise_resolved:
@@ -264,7 +264,7 @@ def _resolve_pi_bin() -> tuple[str | None, str]:
 
     on_path = shutil.which(PI_BIN, path=search_path)
     if on_path:
-        return launch_mod._normalize_exe_casing(on_path) or on_path, search_path
+        return launch_mod._absolute_exe(on_path), search_path
 
     return None, search_path
 
@@ -777,6 +777,43 @@ def _pi_hidden_tool_exposure(tools: list[str]) -> dict[str, str] | None:
     return out
 
 
+def pi_unhideable_servers(switched_off: Collection[tuple[str, str]]) -> frozenset[str]:
+    """The servers of *switched_off* with an entry pi has no spelling to hide.
+
+    The handoff leaves each one out whole (:func:`pi_mcp_handoff_payload`), so the array
+    it is written from does not mount it either.
+    """
+    return frozenset(
+        server for server, tool in switched_off if _pi_hidden_tool_exposure([tool]) is None
+    )
+
+
+def pi_spec_servers(agent: str) -> list[dict[str, Any]]:
+    """The servers *agent*'s spec puts in any pi session, for a check with no session.
+
+    What ``AcpClient._broker_only_spec_mounts`` keeps of the same translation: a server
+    pi cannot narrow is left out whole, and so is one that acts for a single session,
+    which only a member mount can carry. Of those, only one the handoff takes
+    (:func:`_pi_refusal`) is mounted, judged with Crew's relay in front as at a start.
+    """
+    from kiro_crew.acp.mcp_relay_launch import relay_elements
+    from kiro_crew.acp.session_mcp import session_mcp_projection
+    from kiro_crew.providers.mirrors.identity import identity_bound_crew_servers
+
+    projection = session_mcp_projection(agent)
+    left_out = pi_unhideable_servers(projection.disabled_tools) | identity_bound_crew_servers()
+    sent = relay_elements(projection.servers, backend=ACP_BACKEND_PI)
+    return [e for e in sent if e.get("name") not in left_out and _pi_refusal(e) is None]
+
+
+def _pi_refusal(element: dict[str, Any]) -> str | None:
+    """Why pi mounts no server for *element* (a ``WITHHELD_*`` code), or ``None``."""
+    name = element.get("name")
+    if not isinstance(name, str) or not _PI_MCP_SERVER_NAME_RE.fullmatch(name):
+        return WITHHELD_NAME_REFUSED
+    return WITHHELD_TRANSPORT_REFUSED if _pi_mcp_server_config(element) is None else None
+
+
 def new_pi_mcp_handoff_key() -> bytes:
     """A fresh AES-256-GCM key for one spawn's handoff file."""
     return os.urandom(32)
@@ -822,19 +859,16 @@ def pi_mcp_handoff_payload(
         if not isinstance(element, dict):
             continue
         name = element.get("name")
-        if not isinstance(name, str) or not _PI_MCP_SERVER_NAME_RE.fullmatch(name):
-            logger.warning("pi: MCP server %r has a name pi refuses; it is not mounted", name)
-            if isinstance(name, str):
-                held.setdefault(name, WITHHELD_NAME_REFUSED)
-            continue
+        refusal = _pi_refusal(element)
         config = _pi_mcp_server_config(element)
-        if config is None:
+        if refusal is not None or config is None or not isinstance(name, str):
             logger.warning(
-                "pi: MCP server %r has a transport or an env/header value pi would "
-                "reinterpret; it is not mounted",
+                "pi: MCP server %r has a name pi refuses, or a transport or an env/header "
+                "value pi would reinterpret; it is not mounted",
                 name,
             )
-            held.setdefault(name, WITHHELD_TRANSPORT_REFUSED)
+            if isinstance(name, str) and refusal is not None:
+                held.setdefault(name, refusal)
             continue
         if name in hidden:
             exposure = _pi_hidden_tool_exposure(hidden[name])
@@ -1107,12 +1141,13 @@ class PiLaunch(ProcessAdapter):
         # Two components, resolved separately because either can be absent on its
         # own and the not-found message must name the one that is.
         cached_pi_acp: tuple[list[str] | None, str] | object = _pi_acp_argv_cache
-        if cached_pi_acp is launch_mod._UNRESOLVED:
+        gone = await asyncio.to_thread(launch_mod.resolution_gone, cached_pi_acp)
+        if gone or cached_pi_acp is launch_mod._UNRESOLVED:
             # Both halves are fenced on the SAME generation: a clear is per harness
             # and pi keeps two caches under one id, so one bump has to cover both.
             epoch = launch_mod._resolution_epoch(self.backend)
-            cached_pi_acp = await asyncio.to_thread(_resolve_pi_acp_bin)
-            if launch_mod._resolution_epoch(self.backend) == epoch:
+            cached_pi_acp = found_acp = await asyncio.to_thread(_resolve_pi_acp_bin)
+            if launch_mod._resolution_epoch(self.backend) == epoch and (found_acp[0] or not gone):
                 _pi_acp_argv_cache = cached_pi_acp
         pi_acp_argv, pi_acp_search_path = (
             cached_pi_acp if isinstance(cached_pi_acp, tuple) else (None, "")
@@ -1126,10 +1161,12 @@ class PiLaunch(ProcessAdapter):
                 f"CLI alone does not serve ACP."
             )
         cached_pi: tuple[str | None, str] | object = _pi_bin_cache
-        if cached_pi is launch_mod._UNRESOLVED:
+        gone = await asyncio.to_thread(launch_mod.resolution_gone, cached_pi)
+        if gone or cached_pi is launch_mod._UNRESOLVED:
             epoch_pi_bin = launch_mod._resolution_epoch(self.backend)
-            cached_pi = await asyncio.to_thread(_resolve_pi_bin)
-            if launch_mod._resolution_epoch(self.backend) == epoch_pi_bin:
+            cached_pi = found_pi = await asyncio.to_thread(_resolve_pi_bin)
+            current = launch_mod._resolution_epoch(self.backend) == epoch_pi_bin
+            if current and (found_pi[0] or not gone):
                 _pi_bin_cache = cached_pi
         pi_bin, pi_search_path = cached_pi if isinstance(cached_pi, tuple) else (None, "")
         if not isinstance(pi_bin, str) or not pi_bin:

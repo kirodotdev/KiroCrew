@@ -37,6 +37,7 @@ const CHANNELS = {
   drag: "app-window:drag",
   showSession: "app-window:show-session",
   openExternal: "app-window:open-external",
+  openRoute: "app-window:open-route",
   revealFile: "app-window:reveal-file",
   openImage: "app-window:open-image",
   listGateways: "app-window:list-gateways",
@@ -167,6 +168,11 @@ function createBridge(ipc, identity) {
     showSession: (slotKey) => ipc.invoke(CHANNELS.showSession, String(slotKey || "")),
     /** Open an https link in the user's browser; the same rule as `showSession`. */
     openExternal: (url) => ipc.send(CHANNELS.openExternal, String(url)),
+    /**
+     * For the host's own page around the app (DesktopWindowRoot.tsx), so not levelled:
+     * bring the dashboard to one of its pages; the same rule as `showSession`.
+     */
+    openRoute: (route) => ipc.send(CHANNELS.openRoute, String(route)),
     /** `localFiles`: show an existing local file in the system file manager. */
     revealFile: (filePath) => ipc.send(CHANNELS.revealFile, String(filePath)),
     /** `localFiles`: open a local image in the system viewer. Resolves whether it opened. */

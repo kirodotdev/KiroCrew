@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { InlineComment } from './CommentOverlay'
 import { ImageCommentComposer } from './ImageCommentComposer'
 import { composerDraftStoreFor } from '../utils/composerDraftStore'
-import { IMAGE_BOX_DRAFT_SLOT, boxBelongsToImage, boxRectOf, imageAnchorOf, imageDraftKeyOf, imageUseAt, parseImageBoxDraft, serializeImageBoxDraft, type ImageBoxPlacement, type ImageCommentHost, type ImageUse, type PlainRect } from '../utils/imageComments'
+import { IMAGE_BOX_DRAFT_SLOT, boxBelongsToImage, imageBoxDraftStoreKey, boxRectOf, imageAnchorOf, imageDraftKeyOf, imageUseAt, parseImageBoxDraft, serializeImageBoxDraft, type ImageBoxPlacement, type ImageCommentHost, type ImageUse, type PlainRect } from '../utils/imageComments'
 
 /**
  * Image box comments in the file viewer.
@@ -31,22 +31,38 @@ type ImageSpot = { src: string; line?: number; column?: number }
  * for a text draft. One box per file is kept in the draft store as its
  * placement and typed text, so a slot switch brings the box and its text back.
  */
-export function useImageBoxDraft(filePath: string, readOnly: boolean) {
-  const store = useMemo(() => composerDraftStoreFor(`mc-image-box-draft:${filePath}`), [filePath])
+export function useImageBoxDraft(filePath: string, readOnly: boolean, draftKey: string = filePath) {
+  // Keyed by the panel's comment-list key, so a pop-out window (which starts
+  // with a copy of its opener's sessionStorage) never sees the side panel's box.
+  const store = useMemo(() => composerDraftStoreFor(imageBoxDraftStoreKey(draftKey)), [draftKey])
   const [draft, setDraft] = useState<BoxDraft | null>(null)
   const textRef = useRef<{ key: string; text: string } | null>(null)
   // Whether this box's comment box is on screen. The host keeps it current
   // while the box is in front, and it keeps its last value while the box is
   // hidden (a background tab, the diff view). A box that came back with the
   // panel and has no comment box yet, because its image hasn't loaded, was
-  // edited away or fails to load, guards nothing: no prompt on close and no
-  // refused drag, as a text draft saved for a passage that isn't selected
-  // guards nothing. Its image placing it, once loaded, makes it guard again.
+  // edited away or fails to load, refuses no drag, as a text draft saved for a
+  // passage that isn't selected holds no selection. Its image placing it, once
+  // loaded, makes it hold the drag again. A close is guarded by `hasKeptText`.
   const showableRef = useRef(false)
   const hasText = useCallback(() => showableRef.current && !!textRef.current?.text.trim(), [])
+  // Whether the box came back with the panel from the store (a chat switch
+  // tore the panel down under it), until a new box or a discard replaces it.
+  const restoredRef = useRef(false)
+  // What closing the tab would lose: the text in the box on screen, or in a
+  // box that came back with the panel. A restored box always asks, placed or
+  // not: whether its image is still in the file cannot be told for sure (the
+  // file may be a partial read, hold unsaved edits, or name the image another
+  // way), so the reader decides. A box drawn in this panel whose image an edit
+  // took away guards no close.
+  const hasKeptText = useCallback(
+    () => !!textRef.current?.text.trim() && (showableRef.current || restoredRef.current),
+    [],
+  )
   const discard = useCallback(() => {
     textRef.current = null
     showableRef.current = false
+    restoredRef.current = false
     // A read-only panel never touches the per-path store: the box saved there
     // belongs to the file tab that drew it.
     if (!readOnly) store.clear(IMAGE_BOX_DRAFT_SLOT, 0)
@@ -66,14 +82,16 @@ export function useImageBoxDraft(filePath: string, readOnly: boolean) {
       if (prev && prev.filePath === filePath) return prev
       textRef.current = null
       showableRef.current = false
+      restoredRef.current = false
       if (!saved) return null
       const { text, ...placement } = saved
       const restored = { ...placement, clientX: Number.NaN, clientY: Number.NaN, filePath, fullscreen: false }
       textRef.current = { key: imageDraftKeyOf(restored), text }
+      restoredRef.current = true
       return restored
     })
   }, [store, filePath, readOnly])
-  return { store, draft, setDraft, textRef, showableRef, hasText, discard }
+  return { store, draft, setDraft, textRef, showableRef, hasText, hasKeptText, discard }
 }
 
 export type ImageBoxDraftState = ReturnType<typeof useImageBoxDraft>

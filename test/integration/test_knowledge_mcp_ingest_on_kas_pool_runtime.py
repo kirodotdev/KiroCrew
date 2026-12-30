@@ -11,14 +11,13 @@ token before each prompt, and a scripted extraction reply.
 
 Asserted: every extraction worker was a ``RuntimeWorker``; the pool built one KAS
 process, not the background runtime, which ran the knowledge agent, served the seeded
-token to the engine's callback and had KAS's MCP subsystem switched off; the relay
-argv carries ``--agent-engine v3`` and ``--auth-method client``; no kiro-cli engine
-start was recorded; the scripted extraction was stored; the search returns the
+token to the engine's callback and had KAS's MCP subsystem switched off; the pool's
+KAS runs Kiro Crew's own engine (the harness's fake engine root), so the signed-out
+launcher is never started; the scripted extraction was stored; the search returns the
 document with its ``**Source:**`` and ``**Link:**`` lines. After the pool scales to
 zero, and after the gateway shuts down, no KAS process the pool started is alive.
 
-Not covered, as in that test: the relay is pinned by the operator binary override, so
-neither Kiro Crew's own engine bundle nor a live sign-in is exercised.
+Not covered, as in that test: a live sign-in. The token never leaves the test.
 """
 
 from __future__ import annotations
@@ -38,7 +37,6 @@ from kiro_crew.knowledge import llm_pool
 from kiro_crew.knowledge.llm_pool_runtime import RuntimeWorker
 from kiro_crew.mcp_tools import knowledge as knowledge_tools
 
-from . import kiro_cli_signed_out_launcher as launcher
 from .conftest import booted_gateway
 from .test_knowledge_mcp_ingest_on_kas_signed_out import (  # noqa: F401 -- fixture by import
     _REAL_POST,
@@ -49,7 +47,6 @@ from .test_knowledge_mcp_ingest_on_kas_signed_out import (  # noqa: F401 -- fixt
     SEARCH_WORD,
     SEEDED_TOKEN,
     _as_mcp_caller,
-    _has_pair,
     _launches,
     _merge_local_config,
     kas_signed_out_home,
@@ -175,13 +172,9 @@ async def test_a_document_added_over_mcp_is_extracted_on_the_pools_own_kas(
         assert runtime._kas_served_token_digest == token_digest(SEEDED_TOKEN)
         assert runtime._mcp_switched_off is True
 
-        kiro_cli_starts = [e for e in window if e["route"] != launcher.ROUTE_KAS_RELAY]
-        assert kiro_cli_starts == [], kiro_cli_starts
-        relays = [e for e in window if e["route"] == launcher.ROUTE_KAS_RELAY]
-        assert relays, window
-        for entry in relays:
-            assert _has_pair(entry["argv"], "--agent-engine", "v3"), entry
-            assert _has_pair(entry["argv"], "--auth-method", "client"), entry
+        # The pool's KAS is Kiro Crew's own engine: ``KIROCREW_KIRO_BIN`` is
+        # never started, relay or otherwise.
+        assert window == [], window
 
         store = gw.state.knowledge_store
         rows = await asyncio.to_thread(

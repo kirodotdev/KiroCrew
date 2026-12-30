@@ -24,6 +24,9 @@ if TYPE_CHECKING:
         logger,
     )
 
+_PROFILE_LOOKUPS_PER_WINDOW = 5
+_PROFILE_LOOKUP_WINDOW_SECS = 60
+
 
 async def api_slack_pins(request: web.Request) -> web.Response:
     """POST /api/slack/pins — pin/unpin/list pins on a tracked channel.
@@ -292,12 +295,11 @@ async def api_slack_profile(request: web.Request) -> web.Response:
         )
         return web.json_response({"error": "Slack not connected"}, status=503)
 
-    # Rate limiting: max 5 profile lookups per minute (#5)
     # Only counts authorized requests — unauthorized 403s don't consume slots
     now = time.monotonic()
     history: list[float] = getattr(state, "_profile_lookup_times", [])
-    history = [t for t in history if now - t < 60]
-    if len(history) >= 5:
+    history = [t for t in history if now - t < _PROFILE_LOOKUP_WINDOW_SECS]
+    if len(history) >= _PROFILE_LOOKUPS_PER_WINDOW:
         _sel().log_tool_invocation(
             session_key="dashboard",
             tool_name="read_slack_profile",

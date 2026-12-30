@@ -400,7 +400,9 @@ export function AdditionLine({ addition, name }: { addition: CardAddition; name:
   const from = addition.origin === 'gateway'
     ? i18nT('components.changeCards.addition_from_gateway')
     : addition.origin === 'registry'
-      ? i18nT('components.changeCards.addition_from_registry', { id: addition.registry_id ?? '', name })
+      ? addition.registry_name
+        ? i18nT('components.changeCards.addition_from_source', { source: addition.registry_name, id: addition.registry_id ?? '', name })
+        : i18nT('components.changeCards.addition_from_registry', { id: addition.registry_id ?? '', name })
       : i18nT('components.changeCards.addition_from_card', { name })
   const tools = addition.auto_approve
   return (

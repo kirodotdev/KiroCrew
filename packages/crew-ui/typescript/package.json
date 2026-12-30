@@ -1,7 +1,6 @@
 {
   "name": "@aws/kiro-crew-ui",
   "version": "1.0.0-preview.0",
-  "private": true,
   "description": "React hooks and components for apps that use a Kiro Crew through the Crew API (preview)",
   "license": "Apache-2.0",
   "repository": {
@@ -28,6 +27,9 @@
   "sideEffects": [
     "*.css"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "peerDependencies": {
     "@aws/kiro-crew": ">=1.0.0-preview.0 <2",
     "react": ">=18 <20"
@@ -36,7 +38,9 @@
     "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').copyFileSync('src/styles.css','dist/styles.css')\"",
     "typecheck": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "test:live": "vitest run test/live.test.tsx"
+    "test:live": "vitest run test/live.test.tsx",
+    "example:build": "vite build --config example/vite.config.mjs",
+    "example": "npm run example:build && node example/server.mjs"
   },
   "devDependencies": {
     "@aws/kiro-crew": "1.0.0-preview.0",
@@ -49,6 +53,7 @@
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "typescript": "5.9.3",
+    "vite": "8.4.4",
     "vitest": "4.1.12"
   }
 }

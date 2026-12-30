@@ -264,7 +264,7 @@ def test_kirocrew_markers_load_bundled_profile(tmp_path):
     assert all("playwright install" not in gate for gate in prof["gates"])
     assert prof["readiness"]["status_context"] == "PR Readiness"
     models = {r["name"]: r["model"] for r in prof["reviewers"]}
-    assert models["gpt"] == "gpt-6.2-sol"
+    assert models["gpt"] == "gpt-6.2-astra"
     assert models["opus"] == "claude-opus-5.5"
 
 
@@ -314,10 +314,9 @@ def test_charter_budgets_match_the_ci_workflows():
     """The budget numbers restated in the fallback charters must match the workflows.
 
     The charter hand-copies CI's budgets, and a hand copy drifts, so pin the
-    wording rather than trusting prose to be kept in sync. The Opus lane
-    carries a numeric cap; the GPT lane's budget is report-ALL (a numeric cap
-    lets a reviewer hold findings back for a later round), so its charter must
-    NOT restate a numeric cap.
+    wording rather than trusting prose to be kept in sync. Both lanes report ALL
+    (a numeric cap lets a reviewer hold findings back for a later round), so
+    neither charter may restate a numeric cap.
     """
     skill = (SKILL_DIR / "references" / "fallback-charters.md").read_text(encoding="utf-8")
 
@@ -325,14 +324,8 @@ def test_charter_budgets_match_the_ci_workflows():
     # validation prompt -- not in the workflow that merely invokes it.
     opus_contract = REPO_ROOT / ".github" / "review-prompts" / "opus-validate.md"
     claude = opus_contract.read_text(encoding="utf-8")
-    opus_match = re.search(r"At most (\d+) BLOCKING", claude)
-    assert opus_match, f"no BLOCKING budget in {opus_contract.name}"
-    opus_blocking = opus_match.group(1)
-
-    assert f"≤{opus_blocking} BLOCKING" in skill, (
-        "the opus charter's budget no longer matches the validation prompt "
-        f"({opus_blocking} BLOCKING)"
-    )
+    assert "report EVERY item that is left" in " ".join(claude.split())
+    assert re.search(r"[Aa]t most \d+ BLOCKING", claude) is None
     assert "advisory FINDING" not in claude, "the soft tier is gone from the opus prompt"
 
     # The GPT lane's budget lives with the contract that applies it -- the
@@ -345,10 +338,7 @@ def test_charter_budgets_match_the_ci_workflows():
         "cap returned, restore the numeric charter assertions here"
     )
     assert re.search(r"BUDGET: at most \d+ BLOCKING", gpt_contract) is None
-    assert "report-ALL" in skill, (
-        "the gpt charter's budget no longer matches codex-review.yml "
-        "(expected the report-ALL wording)"
-    )
+    assert skill.count("report-ALL") == 2, "the opus and gpt charters both report ALL"
     assert re.search(r"≤\d+ BLOCKING\*\* budget", skill) is None, (
         "the gpt charter still restates a numeric BLOCKING cap that "
         "codex-review.yml no longer has"
@@ -424,7 +414,8 @@ def test_every_floor_command_names_a_real_target():
     data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
     commands = "\n".join(data["setup"] + data["gates"])
 
-    for rel in sorted(set(re.findall(r"\bscripts/[A-Za-z0-9_.-]+\.(?:py|sh)", commands))):
+    script_path = r"(?<!\w)(?:\.github/)?scripts/[A-Za-z0-9_.-]+\.(?:py|sh)"
+    for rel in sorted(set(re.findall(script_path, commands))):
         assert (REPO_ROOT / rel).is_file(), f"floor references missing script {rel}"
 
     npm_scripts = set(re.findall(r"\bnpm(?: --prefix \S+)? run ([a-z0-9:-]+)", commands))
@@ -693,6 +684,51 @@ def test_the_backend_test_gate_runs_the_whole_tree_guards():
     entries = [g for g in data["gates"] if "run_scoped_tests.py --surface backend" in g]
     assert len(entries) == 1, entries
     assert entries[0].endswith("run_scoped_tests.py --surface backend --tree-scans"), entries[0]
+
+
+def test_the_floor_runs_fast_gates_source_only_ratchets_as_ci_lists_them():
+    """Fast Gate's Static Ratchet Gate is a minute of source-only tests, so the floor runs it.
+
+    The related-test runner selects these files only when a diff names their
+    subject, so a change that adds a redactor call site passed every floor gate
+    and then went red on `test_security_posture.py` in CI. The list is read from
+    the workflow, so a ratchet CI adds there fails here until the floor runs it too.
+    """
+    workflow = (REPO_ROOT / ".github" / "workflows" / "fast-gate.yml").read_text(encoding="utf-8")
+    step = workflow.split("- name: Run the source-only ratchets", 1)[1].split("\n\n", 1)[0]
+    ci_files = re.findall(r"test/[A-Za-z0-9_]+\.py", step)
+    assert ci_files, "fast-gate.yml no longer has the source-only ratchet step"
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    entries = [g for g in data["gates"] if "test/test_security_posture.py" in g]
+    assert len(entries) == 1, entries
+    assert re.findall(r"test/[A-Za-z0-9_]+\.py", entries[0]) == ci_files
+    # Workers go through xdist's knob so the memory budget still clamps them.
+    assert "-n auto" in entries[0] and "PYTEST_XDIST_AUTO_NUM_WORKERS" in entries[0]
+    # An inherited budget lowers the cap but never raises it past 4.
+    assert '[ "$N" -ge 1 ] 2>/dev/null && [ "$N" -le 4 ] || N=4' in entries[0]
+
+
+def test_the_floor_runs_the_flake_ratchet_and_the_commit_subject_check():
+    """Two cheap Fast Gate and PR Hygiene checks run on every pass, not only on some diffs.
+
+    The flake-pattern ratchet finds its own merge-base (`upstream` or `origin`), so
+    the gate passes none. The commit-subject check reads the commits since the
+    merge-base and the PR title, which is the single commit's subject, and runs the
+    base tip's copy of the checker, as PR Hygiene does.
+    """
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    flake = [g for g in data["gates"] if "test/test_flake_pattern_ratchet.py" in g]
+    assert len(flake) == 1 and "FLAKE_RATCHET_BASE" not in flake[0], flake
+    # A run that compared nothing is red, as Fast Gate makes it.
+    assert "error:flake-pattern ratchet compared nothing:UserWarning" in flake[0], flake
+    subject = [g for g in data["gates"] if ".github/scripts/commit_subject_check.py" in g]
+    assert len(subject) == 1 and '"$BASE..HEAD"' in subject[0], subject
+    assert "PR_TITLE=" in subject[0], subject
+    # log.showSignature would add verification lines the checker reads as commits.
+    assert subject[0].count("git log ") == subject[0].count("--no-show-signature") == 2
+    assert "git show refs/remotes/origin/main:.github/scripts/commit_subject_check.py" in (
+        subject[0]
+    ), subject
 
 
 def test_the_frontend_test_gate_runs_the_directory_listing_specs():
@@ -1357,3 +1393,22 @@ def test_positional_args_strip_flag():
 
 if __name__ == "__main__":  # pragma: no cover - manual convenience
     sys.exit(os.system("pytest -q " + __file__))
+
+
+def test_gpt_profile_mirrors_the_ci_lanes_model_and_fallback():
+    """Local GPT review runs CI's primary and falls back to CI's fallback model.
+
+    CI's GPT lanes run `openai.gpt-6.2-astra` and fall back to
+    `openai.gpt-6.2-sol` on a capacity or throttling error;
+    the profile's `model` / `model_tier` must name the same pair.
+    """
+    workflow = (REPO_ROOT / ".github" / "workflows" / "codex-review.yml").read_text(
+        encoding="utf-8"
+    )
+    primary = re.search(r'(?m)^\s*GPT_PRIMARY_MODEL="([^"]+)"$', workflow)
+    fallback = re.search(r'(?m)^\s*GPT_FALLBACK_MODEL="([^"]+)"$', workflow)
+    assert primary and fallback, "codex-review.yml names no GPT primary/fallback pair"
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    gpt = next(r for r in data["reviewers"] if r["name"] == "gpt")
+    assert primary.group(1).endswith(gpt["model"])
+    assert fallback.group(1).endswith(gpt["model_tier"])

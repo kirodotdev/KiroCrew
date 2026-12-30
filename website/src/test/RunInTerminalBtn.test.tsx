@@ -64,7 +64,9 @@ describe('RunInTerminalBtn', () => {
     await user.keyboard(keys)
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
     expect(requests).toHaveLength(0)
-    expect(trigger).toHaveFocus()
+    // The dialog leaves the DOM in one commit; the focus trap's passive-effect
+    // cleanup hands focus back to the trigger after it (useDialogFocusTrap).
+    await waitFor(() => expect(trigger).toHaveFocus())
 
     await user.keyboard('{Enter}')
     const dialog = await screen.findByRole('dialog')

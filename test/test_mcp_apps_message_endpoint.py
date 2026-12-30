@@ -492,6 +492,35 @@ async def test_message_resolves_channel_born_sessions(message_env, spool_tmp, mo
         state._slots.clear()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name,key",
+    [
+        ("task-review-tok", "taskrunner:task-7c2e:chat:tok"),
+        ("workflow-r1", "dashboard:chat-closed-42"),
+    ],
+    ids=["task-review", "workflow-result"],
+)
+async def test_message_reaches_an_open_result_tab(message_env, spool_tmp, name, key):
+    make_client, state = message_env
+    spool_id = _spool_record(session_key=key)
+    secret = _cbs(spool_id)
+    slot = _FakeSlot(running=True, key=name)
+    slot.linked_session_key = key
+    state._slots[name] = slot
+    try:
+        async with make_client() as client:
+            resp = await client.post(
+                "/api/mcp-apps/message",
+                headers={"X-Session-Key": key},
+                json=_msg_body(spool_id, secret),
+            )
+            assert resp.status == 200
+            assert len(slot._queue) == 1
+    finally:
+        state._slots.clear()
+
+
 def test_drain_derives_app_rows_structurally():
     """The drain's role/meta derivation for a queued app message is by KIND,
     mirroring the direct-dispatch inject twin — never by text prefix (a user

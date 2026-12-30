@@ -1,5 +1,7 @@
 import type { NavigateFunction, NavigationType, Location } from 'react-router-dom'
+import type { ChatAddress } from '../useChatAddress'
 import { openingHidesSessionList } from '../../../lib/crewMode'
+import { safeAreaSideX } from '../../../lib/safeAreaSideX'
 import { useState, useRef, useCallback, useEffect, useMemo, type MutableRefObject, type Dispatch, type SetStateAction } from 'react'
 import { useMotionValue, useTransform } from 'framer-motion'
 import { useStore } from 'react-redux'
@@ -10,8 +12,7 @@ import { useShellSlot } from '../../../hooks/useShellSlot'
 import { isTouchDevice } from '../../../utils/isTouchDevice'
 import { safeAreaLeft, registerDrawerTargets, animateDrawer, takeOverDrawer, useDrawerSwipe } from '../../../hooks/useDrawerSwipe'
 import { requestFolderReveal, openActivityPanel, openActivityToTab } from '../../../store/chatSlice'
-import { openClosedSession, noLaterPick } from '../../../lib/openClosedSession'
-import { api } from '../../../api/client'
+import { openClosedSession, noLaterPick, lookupClosedSession } from '../../../lib/openClosedSession'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import { openPanelView } from '../../../hooks/usePanelTabs'
 import type { ClosedSessionActions, SidebarFolderActions } from '../../../components/markdown/contexts'
@@ -48,6 +49,7 @@ interface SessionsDrawerOptions {
   /** True once a slot list has landed; before that an empty `filteredSlots` is not "no sessions". */
   slotsLoaded: boolean
   activeSlot: string | null
+  address: ChatAddress
   splitMode: boolean
   crewWindow: { instanceId: string; key: string; } | null
   activityOpen: boolean
@@ -70,6 +72,8 @@ interface SessionsDrawerOptions {
   sidebarPinnedRef: MutableRefObject<boolean>
   sidebarAutoHidden: MutableRefObject<boolean | null>
   toggleAct: () => void
+  /** When the closed session on its way was picked (`useOpeningSession`). */
+  openingSince: number | undefined
 }
 
 /**
@@ -79,7 +83,7 @@ interface SessionsDrawerOptions {
  *
  * Called from ChatPage at the position its statements held, so React registers its effects in the same order.
  */
-/** The window width from which a worker view keeps the sessions list open: the
+/** The shell row width from which a worker view keeps the sessions list open: the
  *  left nav, the list, a 560px chat and the side panel all fit. */
 export const CREW_WORKER_ROOMY_PX = 1600
 
@@ -96,9 +100,9 @@ export function workerHideRestore(prior: boolean | null, pinnedNow: boolean): bo
 }
 
 export function useSessionsDrawer({
-  embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, splitMode, crewWindow, activityOpen, showActionError, githubSourceHostsRef, hasBrowserTab,
+  embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, address: { ownsAddress, writeAddress, addressReturnTick }, splitMode, crewWindow, activityOpen, showActionError, githubSourceHostsRef, hasBrowserTab,
   hasLiveAppTab, jiraSourceHostsRef, bitbucketServerSourceHostsRef, gerritSourceHostsRef, selectSource, setRevealedSources, setSourceDismissed, sourceHostsRef, tabsCtl, drawerPopRef, chatFolders, setSidebarPinned, sidebarPinned, sidebarPinnedRef, sidebarAutoHidden,
-  toggleAct,
+  toggleAct, openingSince,
 }: SessionsDrawerOptions) {
   /**
    * Mobile sessions drawer, as ONE value rather than an open flag plus a
@@ -216,6 +220,8 @@ export function useSessionsDrawer({
    * marker would have the page consume an entry it never pushed.
    */
   const drawerEntryRef = useRef(false)
+  /** The drawer closed while the person was leaving, so its entry is unspent. */
+  const drawerPopOwedRef = useRef(false)
   const locationRef = useRef(location)
   locationRef.current = location
   const pushDrawerEntry = useCallback(() => {
@@ -223,17 +229,19 @@ export function useSessionsDrawer({
     // over the content, and Back there already means "leave the route".
     if (!isMobile || drawerEntryRef.current) return
     const loc = locationRef.current
-    drawerEntryRef.current = true
-    navigate({ pathname: loc.pathname, search: loc.search, hash: loc.hash })
-  }, [isMobile, navigate])
+    drawerEntryRef.current = writeAddress({ pathname: loc.pathname, search: loc.search, hash: loc.hash })
+  }, [isMobile, writeAddress])
   /** Spend the entry, if we still hold one. `drawerPopRef` is what tells the sid
    *  effect this POP is bookkeeping rather than a session the user asked for. */
   const consumeDrawerEntry = useCallback(() => {
     if (!drawerEntryRef.current) return
     drawerEntryRef.current = false
+    // The person is leaving for another page, whose entry is on top now: this pop
+    // would take that one and bring them back. Spent once Back returns here.
+    if (!ownsAddress()) { drawerPopOwedRef.current = true; return }
     drawerPopRef.current = true
     navigate(-1)
-  }, [navigate, drawerPopRef])
+  }, [navigate, ownsAddress, drawerPopRef])
   const openSidebar = useCallback(() => {
     if (drawerPhaseRef.current === 'open') return
     // Seat it offscreen before the mount so the first painted frame is the
@@ -266,14 +274,7 @@ export function useSessionsDrawer({
   const pickStore = useStore<RootState>()
   const chipClickRef = useRef(0)
   const closedSessionActions = useMemo<ClosedSessionActions>(() => ({
-    // Background: a failure leaves the text plain and says nothing, since the
-    // reader did not ask for anything yet.
-    lookup: async (key: string) => {
-      const row = await api.sessionMeta(key)
-      // The raw title ('' when untitled): the chip caches this row for the
-      // page's life, so it localizes the label at render, never here.
-      return row ? { key: row.key, title: row.title || '' } : null
-    },
+    lookup: lookupClosedSession,
     // The click: ask again, because the session may have been deleted since
     // the chip appeared. A failed check is said by the chip itself, inline at
     // the spot clicked, with a retry (`ClosedSessionNotice`). A create, fork,
@@ -346,6 +347,18 @@ export function useSessionsDrawer({
     runDrawerClose()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.key, navigationType])
+  useEffect(() => { drawerPopOwedRef.current = false }, [location.key])
+  // Back returned before the other page rendered: settle the entry of a drawer
+  // that opened or closed meanwhile.
+  useEffect(() => {
+    if (!addressReturnTick) return
+    // The unspent entry is still the one on top, so it is this drawer's again.
+    if (drawerPopOwedRef.current) drawerEntryRef.current = true
+    drawerPopOwedRef.current = false
+    if (drawerPhaseRef.current === 'open') pushDrawerEntry()
+    else consumeDrawerEntry()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addressReturnTick])
   // Close the drawer when a session is selected. Routed through closeSidebar so
   // it slides out — flipping straight to 'closed' would unmount it on the spot.
   //
@@ -387,6 +400,9 @@ export function useSessionsDrawer({
     closeSidebar()
   }, [activeSlot]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (isMobile && crewWindow) closeSidebar() }, [crewWindow]) // eslint-disable-line react-hooks/exhaustive-deps
+  // A closed session the user picked shows its title and skeleton in the pane before it
+  // becomes the active one: the pick dismisses the drawer then, not once it is open.
+  useEffect(() => { if (isMobile && openingSince !== undefined) closeSidebar() }, [openingSince]) // eslint-disable-line react-hooks/exhaustive-deps
   // Leaving the mobile viewport: drop the panel with no slide. There is no
   // mobile drawer to animate on the other side of that crossing, and the
   // desktop sidebar owns its own open state. The history entry goes with it —
@@ -678,7 +694,7 @@ export function useSessionsDrawer({
       // Entering a worker hides the list only on a desktop page with the preview
       // down; with the preview expanded the list is already its hide to restore.
       if (isMobile || embedded || previewExpanded) return
-      if ((window.innerWidth || 0) >= CREW_WORKER_ROOMY_PX) return
+      if (window.innerWidth - safeAreaSideX() >= CREW_WORKER_ROOMY_PX) return
       if (workerAutoHidden.current === null) workerAutoHidden.current = sidebarPinnedRef.current
       setSidebarPinned(false)
       return

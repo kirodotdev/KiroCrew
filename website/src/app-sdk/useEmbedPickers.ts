@@ -20,8 +20,7 @@ import type { FileKind } from '../components/FilePickerMenu'
 import { stripPickedToken } from '../chat-core/composer/mention'
 import { KAS_WORKFLOW_COMMAND_NAMES } from '../components/chat-input/kasSlashCommands'
 import { normalizeWindowsPath } from '../utils/fileTokens'
-import { useEmbedPickerSource } from './embedPickerSource'
-import type { AppApi } from './scopedApi'
+import type { ComposerPickerSource } from '../chat-core/composer/pickerSource'
 
 /** Commands the dashboard composer runs in the browser (`interceptSlashCommand`
  *  and its knowledge prefix). The embed has no side chat, no onboarding, no
@@ -29,9 +28,9 @@ import type { AppApi } from './scopedApi'
  *  Kiro Workflows commands, so its menu does not offer them. Exported for tests. */
 export const EMBED_HIDDEN_COMMANDS: readonly string[] = ['/btw', '/fork', '/kb', '/onboarding', '/side', ...KAS_WORKFLOW_COMMAND_NAMES]
 
-export function useEmbedPickers({ api, appName, slotKey, agent, draft, setDraft, textareaRef, stage, removeFile: removeStaged }: {
-  api: AppApi
-  appName: string
+export function useEmbedPickers({ source, slotKey, agent, draft, setDraft, textareaRef, stage, removeFile: removeStaged }: {
+  /** The transport's picker reads (`ChatTransport.pickers`). */
+  source: ComposerPickerSource
   slotKey: string
   agent?: string
   draft: string
@@ -42,7 +41,6 @@ export function useEmbedPickers({ api, appName, slotKey, agent, draft, setDraft,
   /** Unstage one file (`useComposerAttachments.removeFile`). */
   removeFile: (path: string) => void
 }) {
-  const source = useEmbedPickerSource(api, appName)
   const queryClient = useQueryClient()
   // The textarea behind the shared `ComposerControl` the pickers insert
   // through: read the caret, put it back after the inserted token.

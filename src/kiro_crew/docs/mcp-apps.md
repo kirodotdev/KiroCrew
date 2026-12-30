@@ -12,13 +12,14 @@ If you just want it working: **MCP Servers → Sharing → the server's Share sw
 
 ## Adding a server
 
-Open **MCP Servers** and click **Add Server**.
-Search for a server, select it, and review its install plan before installing.
-Every official-registry install lands disabled: installation alone does not
-start it. In the MCP Servers list, review the installed server's spec, set any
-required environment variables, and explicitly enable it there.
-An installed-but-disabled server stays listed, but its tools are not available
-until it is enabled.
+Open **MCP Servers** and press **Add**. Find a server, or press **Add your own** and
+paste its web address, command or JSON.
+The search covers the official MCP registry, GitHub's MCP registry, Docker's MCP
+catalog and any registry you added yourself.
+Before you add one, the dialog shows what it runs or connects to and asks for the
+keys it needs. Pressing **Add** there turns the server on; switch **Kiro Crew** off
+first to add it without starting it. If its publisher changed the entry after you
+opened it, nothing is added and the dialog shows the new launch.
 
 To use a vault credential, save it under **Settings > Secrets** and use
 `secret://KEY` as the environment value. Route the server through **MCP
@@ -78,7 +79,7 @@ an app may call (`_meta.ui.visibility`), and your organization's MCP policy stil
 applies. If the chat's agent is not running when an app calls its server, the app
 is told to send a message in the chat to resume it.
 
-When a sub-agent the engine runs (the **KAS sub-agents** feature preview) calls a
+When a sub-agent the engine runs (the **Kiro Agent sub-agents** feature preview) calls a
 tool that has an app, the app appears in the chat among the turn's steps, above
 the reply. Its header names the sub-agent before the server and tool, and the
 app's own calls work as they do for the agent's.
@@ -178,6 +179,10 @@ its apps render.
 
 The flag picks the destination **at render time**, so flipping it does not move
 diagrams already in your scrollback — render a new one.
+
+A Bot's own chat follows the same setting. It hides tool calls, so there the app
+appears by itself, or as the side panel control when the setting is on. An inline
+app there keeps its state while you scroll away and back.
 
 ## The `app` panel tab — a docking type with its own rules
 

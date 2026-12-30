@@ -815,6 +815,15 @@ def _fact_id_tokens(query: str) -> list[tuple[int, int, Identifier]]:
         cursor = token_end
 
 
+#: The ``@<version>`` recall prints after a memory's id (``memory_verdicts.version``),
+#: on a bracketed reference, a ``key:`` id or an episode's uuid. It names no memory.
+_VERSION_SUFFIX = re.compile(
+    r"(\[memory:[^\]\s@]+|(?<![0-9A-Za-z_.:-])key:[A-Za-z0-9_.]+"
+    r"|(?<![0-9A-Za-z_.:-])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+    r"@[0-9a-fA-F]{4}(?![0-9A-Za-z_@]|[.:/\\-][0-9A-Za-z])"
+)
+
+
 def exact_identifiers(query: str) -> tuple[list[Identifier], int]:
     """The identifiers ``exact`` looks for in *query* (the whole query as a phrase when it
     names none, without the one pair of quote marks it is wholly wrapped in), and how
@@ -823,6 +832,8 @@ def exact_identifiers(query: str) -> tuple[list[Identifier], int]:
     A memory's id as a reply prints it names that memory: a fact's ``key:<key>`` is
     looked for as its key, which a fact's text holds without the prefix.
     """
+    # A reference copied from a reply carries its version; the id without it is the memory.
+    query = _VERSION_SUFFIX.sub(r"\1", query)
     found: dict[str, Identifier] = {}
     start = 0
     for token_start, token_end, fact_id in _fact_id_tokens(query):
@@ -1014,7 +1025,9 @@ def _row_text(
     read as the head of another row.
     """
     kind = _KIND_OUT[row["kind"]]
-    head = f"[memory:{_ref(row)}] {kind}"
+    from kiro_crew.memory_recall import version_suffix
+
+    head = f"[memory:{_ref(row)}{version_suffix(row)}] {kind}"
     if day := recorded(row):
         head += f", recorded {day}"
     head = " ".join(redact(head).splitlines())
@@ -1299,6 +1312,16 @@ def run(
                 notes.append(echo.line(NOTE_NO_KEY, query, NOTE_NO_KEY_HIDDEN))
             if book:
                 notes.append(NOTE_NOTEBOOK_NO_KEYS)
+        from kiro_crew import memory_verdicts
+
+        # The version key, read on this snapshot: no wait on the writer lock.
+        secret = memory_verdicts.key(store, snapshot.db)
+    # Each listed row's head shows the version of the value it shows, which
+    # memory_rate checks; read from the row itself, so the two cannot differ.
+    for row in rows:
+        shown = memory_verdicts.version(row, secret)
+        if shown:
+            row["version"] = shown
     return render(
         mode,
         rows,

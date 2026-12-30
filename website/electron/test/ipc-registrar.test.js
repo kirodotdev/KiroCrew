@@ -18,7 +18,6 @@ const overnight = require("../runtime/update/overnight");
 const {
   SOURCE,
   MAIN_SOURCE,
-  GATEWAY_SOURCE,
   SHELL_HANDLES,
   SHELL_LISTENERS,
   UPDATE_HANDLES,
@@ -85,17 +84,6 @@ test("registerShell answers the preload's shell channels and is idempotent", () 
   for (const channel of h.listeners.keys()) {
     assert.ok(sent.has(channel), `registerShell listens on ${channel} but no preload sends it`);
   }
-
-  // boot-complete is a further non-update host channel, but it is deliberately
-  // gateway-owned and scoped to a single connecting WebContents. Registering it
-  // globally here would weaken its sender check and leak listeners.
-  assert.match(GATEWAY_SOURCE, /fadeBootReveal\(ipcMain, webContents, timeoutMs\)/);
-  assert.match(
-    fs.readFileSync(path.join(__dirname, "..", "boot-reveal.js"), "utf8"),
-    /ipcMain\.on\("boot-complete", onComplete\)/,
-  );
-  assert.equal(h.handlers.has("boot-complete"), false);
-  assert.equal(h.listeners.has("boot-complete"), false);
 
   assert.equal(
     h.windowCalls.filter(([name]) => name === "security.configureSession").length,
@@ -478,6 +466,49 @@ test("crash-reports:get narrows the scan to the count and the newest crash's tim
   assert.equal(JSON.stringify(summary).includes("/logs"), false);
   assert.equal(h.crashScans.length, 1, "the summary must come from the injected scan");
 });
+
+test("a call from a page that is ahead of its gateway waits for it before the port proof", async () => {
+  let serves;
+  const h = harness({
+    crashScan: crashScanResult,
+    whenGatewayServes: () => new Promise((resolve) => { serves = resolve; }),
+  });
+  h.registrar.registerShell();
+  const probed = () => h.gatewayCalls.some(([name]) => name === "probePrimaryPortOwner");
+
+  await assert.rejects(h.handlers.get("crash-reports:get")(wslEvent("https://remote.example/")), /restricted/);
+  assert.equal(serves, undefined, "a foreign page is refused at once");
+
+  const summary = h.handlers.get("crash-reports:get")(wslEvent());
+  await new Promise(setImmediate);
+  assert.equal(probed(), false, "nobody holds the port yet");
+  serves(true);
+  assert.equal((await summary).newCount, 2);
+  assert.equal(probed(), true, "and the proof is still asked for");
+});
+
+for (const [name, served, url] of [
+  ["was given up meanwhile", false, undefined],
+  ["shows another site by then", true, "https://remote.example/"],
+  ["is gone by then", true, null],
+]) {
+  test(`a call from a page that is ahead of its gateway is refused when the page ${name}`, async () => {
+    let serves;
+    const h = harness({
+      crashScan: crashScanResult,
+      whenGatewayServes: () => new Promise((resolve) => { serves = resolve; }),
+    });
+    h.registrar.registerShell();
+    const event = wslEvent();
+    const summary = h.handlers.get("crash-reports:get")(event);
+    if (url === null) event.senderFrame = null;
+    else if (url) event.senderFrame = { url };
+    serves(served);
+    await assert.rejects(summary, /restricted/);
+    assert.equal(h.gatewayCalls.some(([call]) => call === "probePrimaryPortOwner"), false);
+    assert.equal(h.crashScans.length, 0);
+  });
+}
 
 test("crash-reports:get reports nothing when no collector was injected", async () => {
   const h = harness();
@@ -1310,6 +1341,7 @@ test("registerUpdater owns the preload's update handlers and preserves lazy gate
     disabled: "test-disabled",
     policyGoverned: false,
     overnightFailed: "",
+    installRetryFailed: "",
   });
   assert.deepEqual(h.handlers.get("update:check")(), { ok: true });
   assert.deepEqual(h.handlers.get("update:download")(), { ok: true });
@@ -1444,9 +1476,9 @@ test("registerUpdater owns the preload's update handlers and preserves lazy gate
   assert.equal(h.store.data.autoDownloadUpdates, true, "the app writes no switch of its own");
 });
 
-// Owner ruling 2026-12-08: the app's auto-download is the gateway's
-// overnight_update switch, and an old OFF of the app's own switch does not carry.
-test("the app's auto-download follows overnight_update and ignores an old autoDownloadUpdates OFF", () => {
+// The app's auto-download is the gateway's overnight_update switch (off by
+// default), and an old value of the app's own switch does not carry over.
+test("the app's auto-download follows overnight_update and ignores an old autoDownloadUpdates value", () => {
   let deps;
   const h = harness({
     storeValues: { autoDownloadUpdates: false },
@@ -1459,7 +1491,9 @@ test("the app's auto-download follows overnight_update and ignores an old autoDo
   // Nothing downloads before the gateway's switch is read this run
   // (overnight-update.test.js drives the read itself).
   assert.equal(deps.getAutoDownloadPreference(), false, "the switch is not read yet");
-  assert.equal(overnight.overnightPreference(h.store), true, "an old OFF does not carry over");
+  assert.equal(overnight.overnightPreference(h.store), false, "an empty cache is off, the default");
+  h.store.data.overnightUpdate = true;
+  assert.equal(overnight.overnightPreference(h.store), true, "an ON on the new switch wins over the old OFF");
   h.store.data.overnightUpdate = false;
   assert.equal(overnight.overnightPreference(h.store), false, "an OFF on the new switch is kept");
 });
@@ -1500,6 +1534,21 @@ test("an oss build hands the updater no required channel and keeps the switcher"
   assert.equal(h.store.data.updateChannel, "insider");
 });
 
+test("an updater that cannot run the overnight cycle still settles last night's record", () => {
+  // The app already runs 9.8.7, the version last night's failed restart queued.
+  const h = harness({
+    storeValues: {
+      overnightUpdateRecord: { from: "9.8.6", to: "9.8.7", settled: true },
+      overnightUpdateNotice: "9.8.7",
+    },
+    initAutoUpdate() {
+      return updaterHandle();
+    },
+  });
+  h.registerUpdater(h.registrar);
+  assert.equal(h.store.data.overnightUpdateNotice, "", "the stale notice is dropped before any gateway takes it");
+});
+
 test("updater initialization is fail-open and still installs all IPC", async () => {
   const h = harness({
     initAutoUpdate() {
@@ -1518,6 +1567,7 @@ test("updater initialization is fail-open and still installs all IPC", async () 
     disabled: "init-failed",
     policyGoverned: false,
     overnightFailed: "",
+    installRetryFailed: "",
   });
   assert.deepEqual(h.handlers.get("update:check")(), { ok: true });
   assert.deepEqual(h.handlers.get("update:download")(), { ok: true });

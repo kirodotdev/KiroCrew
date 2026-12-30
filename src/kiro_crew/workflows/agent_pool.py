@@ -40,6 +40,7 @@ from kiro_crew.acp.worker_pool import WorkerPool
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.dashboard.workflow_step_mode import under_launch
 from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
 from kiro_crew.messaging.identity import publish_turn_identity
 from kiro_crew.security import redact
@@ -51,9 +52,10 @@ from kiro_crew.taskq.adapters.runner import (
     workflow_task_id,
 )
 from kiro_crew.taskq.dependency import DEFAULT_MAX_ATTEMPTS as DEPENDENCY_MAX_ATTEMPTS
-from kiro_crew.taskq.dependency import classify_exception
+from kiro_crew.taskq.dependency import DependencySignal, classify_exception
 from kiro_crew.taskq.model import KIND_WORKFLOW_AGENT, SIDE_EFFECT_UNKNOWN
 from kiro_crew.unattended_fail_closed import unattended_kwargs
+from kiro_crew.usage_limit_pause import SCOPE as LIMIT_SCOPE
 
 # Per-step tool-call ceiling is imported from agent_exec so the pooled and cold
 # paths cannot diverge; ``test_workflows_agent_pool.py`` pins them equal.
@@ -125,7 +127,8 @@ async def _run_step(
     calls is refused and audited on *key*, the step's session, and the refusal
     leads the text unless the step has a ``schema=`` (``_STEP_OPTS``), whose text
     is validated as JSON; each tool call it starts goes to the run's progress
-    (``agent_exec.step_on_event``).
+    (``agent_exec.step_on_event``). Its permission requests are answered under the
+    approval mode of the chat the run follows (``workflow_step_mode.under_launch``).
 
     A caller that writes the turn's usage row passes its own ``stop`` and calls
     ``stop.raise_if_interrupted()`` after that write, so a turn cut off from outside
@@ -137,7 +140,7 @@ async def _run_step(
     watch = stop if stop is not None else StepStopWatch()
     refusals: list[str] = []
     opts = _STEP_OPTS.get() or {}
-    coro = stream_and_collect(
+    turn = stream_and_collect(
         provider,
         prompt,
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
@@ -149,6 +152,7 @@ async def _run_step(
         **step_gate_app_kwargs(app),
         **(await unattended_kwargs()),
     )
+    coro = under_launch(opts, turn)
     text = await (asyncio.wait_for(coro, timeout) if timeout is not None else coro)
     if stop is None:
         watch.raise_if_interrupted()
@@ -740,6 +744,7 @@ def admitted_agent_fn(
     session_key: str = "",
     source: str = "",
     workspace: Optional[str] = None,
+    run_secs: Optional[float] = None,
 ) -> Callable[[str, dict], Any]:
     """Wrap ``agent_fn`` so every ``ctx.agent()`` call is a ``workflow_agent`` row.
 
@@ -750,11 +755,19 @@ def admitted_agent_fn(
     the adapters recognise (a 429 with ``Retry-After``, a 5xx, an auth
     failure) parks the row in ``waiting_dependency`` with its slot released
     and re-runs the call when the coordinator wakes it; terminal signals fail
-    it. The ``WorkerPool`` beneath keeps its own ``max_workers`` bound, so live
+    it. *run_secs* is the run's wall-clock ceiling: a usage limit that resets after
+    the run must end fails the call at once, since the wait could only end in the
+    run's timeout. The ``WorkerPool`` beneath keeps its own ``max_workers`` bound, so live
     workers never exceed ``min(max_workers, lane.effective)``.
     """
     call_no = itertools.count(1)
     lane = lane_for(session_key, source)
+    run_ends = None if run_secs is None else time.monotonic() + run_secs
+
+    def _resets_after_the_run(signal: DependencySignal) -> bool:
+        if run_ends is None or signal.retry_at is None or signal.dependency_scope != LIMIT_SCOPE:
+            return False
+        return signal.retry_at - time.time() >= run_ends - time.monotonic()
 
     async def _admitted(prompt: str, opts: dict) -> Any:
         # Measured before the lane slot is taken: a script may pass a non-string
@@ -825,9 +838,21 @@ def admitted_agent_fn(
                 await handle.fail_async(f"{type(exc).__name__}: {exc}"[:500])
                 raise
             except Exception as exc:
+                from kiro_crew.usage_limit_pause import resolve_reset
+
+                try:
+                    await resolve_reset(exc)  # a Kiro 402 names no reset: read usage first
+                except asyncio.CancelledError:
+                    handle.cancel("workflow run cancelled")  # as the arm above
+                    raise
                 signal = classify_exception(exc)
                 waits += 1
-                if signal is None or not signal.retryable or waits > DEPENDENCY_MAX_ATTEMPTS:
+                if (
+                    signal is None
+                    or not signal.retryable
+                    or waits > DEPENDENCY_MAX_ATTEMPTS
+                    or _resets_after_the_run(signal)
+                ):
                     await handle.fail_async(f"{type(exc).__name__}: {exc}"[:500])
                     raise
                 if not await admission.yield_dependency(handle, signal):

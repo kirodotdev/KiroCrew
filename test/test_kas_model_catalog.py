@@ -254,6 +254,28 @@ class TestRecording:
             {"model_id": "auto", "model_name": "auto", "display_name": "auto", "description": ""}
         ]
 
+    def test_the_recorded_line_is_logged_only_when_the_catalog_changes(self, caplog):
+        """A KAS start records the same select more than once; only a recording that
+        changes the rows or the account is logged, and every one still records."""
+        full = _select([_option("auto"), _option("m-1")])
+        with caplog.at_level(logging.DEBUG, logger=catalog.logger.name):
+            assert catalog.record_catalog(full, ACP_BACKEND_KAS, identity=_ID) is True
+            assert catalog.record_catalog(full, ACP_BACKEND_KAS, identity=_ID) is True
+            more = _select([_option("auto"), _option("m-1"), _option("m-2")])
+            assert catalog.record_catalog(more, ACP_BACKEND_KAS, identity=_ID) is True
+            assert catalog.record_catalog(more, ACP_BACKEND_KAS, identity="account-b") is True
+        recorded = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == catalog.logger.name and "catalog recorded" in r.getMessage()
+        ]
+        assert recorded == [
+            "KAS model catalog recorded from the session's model select (2 rows)",
+            "KAS model catalog recorded from the session's model select (3 rows)",
+            "KAS model catalog recorded from the session's model select (3 rows)",
+        ]
+        assert catalog.recorded_catalog_snapshot("account-b") is not None
+
     def test_the_reader_gets_a_copy(self):
         catalog.record_catalog(_select([_option("auto")]), ACP_BACKEND_KAS, identity=_ID)
         first = _recorded()

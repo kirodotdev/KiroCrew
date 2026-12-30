@@ -9,7 +9,7 @@ Phase 2's read-only local review:
 | Finding source | Repair preference, in order |
 |---|---|
 | Opus-family review lane | latest available Opus -> older Opus generations -> lower-capability available general model |
-| GPT 6.1 review lane | GPT 6 Astra -> GPT 6.1 Sol -> older capable GPT -> available general fallback |
+| GPT 6.2 review lane | GPT 6 Astra -> GPT 6.1 Sol -> older capable GPT -> available general fallback |
 
 1. Read current-head findings, settle whole-design concerns first, and apply the
    three questions above. Verify the originating lane; do not route by model names
@@ -35,7 +35,8 @@ Phase 2's read-only local review:
    the run result, transcript and diff; do not automatically rerun partial edits
    or start another writer while a run may still be active. Preserve completed
    work and hand off unresolved blockers when safe continuation is unclear.
-5. The parent reads the returned diff, tests and self-review, consolidates, and
+5. The parent reads the returned diff, tests and self-review, cuts the change
+   back to the finding (`time-budget.md`), consolidates, and
    runs relevant tests plus Phase 2's unchanged gates before authorized publication.
    Use runtime/provider-reported actual model evidence when available; a requested
    ID or effort-application note is not proof of service. Otherwise say

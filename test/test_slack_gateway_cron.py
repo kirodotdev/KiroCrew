@@ -73,6 +73,7 @@ class TestInitCron:
             mock_cs_inst = MagicMock()
             mock_cs_inst.start = AsyncMock()
             mock_cs_inst.start_reaper = MagicMock()
+            mock_cs_inst.list_jobs_async = AsyncMock(return_value=[])
             mock_cs.return_value = mock_cs_inst
             mock_cs.create = AsyncMock(return_value=mock_cs_inst)
             await orch._init_cron()

@@ -5,7 +5,9 @@ Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (Phase 3 step 5). Th
    - **10** → still running. In a chat slot, load `kirocrew-core::monitor_start`
      as the `[TOOL NAMES]` block says, request a finite same-session loop, then END THE TURN.
      Slot-less subagent, cron, webhook and task-runner turns cannot arm one: use
-     bounded in-turn `wait` + re-poll and disclose that fallback.
+     bounded in-turn `wait` + re-poll, or a poll job where your rules name
+     `start_in_background` (`babysit`, "In-turn wait and poll"), and disclose that
+     fallback.
 
      Arm it with the call in `references/monitor-loop.md` (read it first, swap in the
      real PR URL): `interval_secs=600, max_cycles=144, max_runtime_secs=86400,
@@ -27,3 +29,10 @@ Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (Phase 3 step 5). Th
      `python3 $SKILL_DIR/scripts/monitor_armed.py --pr <n>` (**0** armed, **20**
      not, **2** unreadable — not proof of absence), and confirm `cycle_count`
      advances. Keep pending cycles to one status poll.
+
+## Which mechanism drives the loop
+
+**Never hand the fix-and-push loop to a cron job or a HEARTBEAT.md task.** Neither
+can push a revision, and both report success while doing nothing (why:
+`references/rationale.md`). `monitor_watch` sees provider facts only, never reviewer
+posts, so this loop stays on `monitor_start`.

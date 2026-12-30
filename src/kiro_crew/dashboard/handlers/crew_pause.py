@@ -116,6 +116,47 @@ async def api_crew_pause(request: web.Request) -> web.Response:
         return await _pause(request)
 
 
+def _job_wakes(state: Any, keys: list[str]) -> set[str]:
+    """Of *keys*, the Bot slots that may wake: recorded as stopped only once their stop
+    shows a typed turn (``background_tasks.may_wake``; any other is recorded first).
+
+    A Bot's job wake (or a turn that read one) is stopped and never continued:
+    nobody typed it, and a continuation would ask the owner for its work. Whether a
+    turn read a wake is known only when its stop returns, so a Bot slot is recorded
+    after it (:func:`_pause`), never recorded first and taken back: a write that
+    fails, or a restart, then leaves no Continue for a wake.
+    """
+    from kiro_crew.dashboard.background_tasks import may_wake
+
+    return {k for k in keys if (slot := state.get_slot(k)) is not None and may_wake(state, slot)}
+
+
+def _already_stopped(state: Any, keys: list[str]) -> set[str]:
+    """Of *keys*, those whose turn a person's own Stop is ending: held, but owed no Continue."""
+    return {
+        k for k in keys if (slot := state.get_slot(k)) is not None and crew_pause.stopping(slot)
+    }
+
+
+async def _stop_reading_wake(state: Any, key: str) -> tuple[bool, bool]:
+    """:func:`_stop` *key*'s turn, and whether that turn was (or read) a Bot's job wake.
+
+    Read when the stop returns, unless a later turn opened on the slot meanwhile
+    (a wake the dispatch gate then cancels): its mark is not the stopped turn's, so
+    the reading taken just before the stop stands.
+    """
+    from kiro_crew.dashboard.background_tasks import slot_asks_nobody
+
+    slot = state.get_slot(key)
+    generation = getattr(slot, "_turn_generation", None)
+    before = slot is not None and slot_asks_nobody(slot)
+    stopped = await _stop(state, key)
+    slot = state.get_slot(key)
+    if slot is None or getattr(slot, "_turn_generation", None) != generation:
+        return stopped, before
+    return stopped, slot_asks_nobody(slot)
+
+
 async def _pause(request: web.Request) -> web.Response:
     state = request.app["state"]
     root = request.match_info.get("slot", "")
@@ -140,7 +181,11 @@ async def _pause(request: web.Request) -> web.Response:
     earlier = set((crew_pause.record(root) or {}).get("stopped") or [])
     # Recorded BEFORE the stops: a stopped turn's own end must already find its
     # queue held, or it would start the next queued message on its way out.
-    await asyncio.to_thread(crew_pause.pause, root, tree, own + targets)
+    wakes = _job_wakes(state, own + targets)
+    ended = _already_stopped(state, own + targets)
+    await asyncio.to_thread(
+        crew_pause.pause, root, tree, [k for k in own + targets if k not in wakes | ended]
+    )
     asked = [*own, *targets]
     # Read again now the hold is published: a turn that started during the write
     # (a patrol wake, a send) is stopped too, and a member created meanwhile is held.
@@ -156,7 +201,12 @@ async def _pause(request: web.Request) -> web.Response:
     saved = True
     if late or set(late_tree) - set(tree):
         try:
-            await asyncio.to_thread(crew_pause.pause, root, late_tree, late)
+            late_wakes = _job_wakes(state, late)
+            ended |= _already_stopped(state, late)
+            await asyncio.to_thread(
+                crew_pause.pause, root, late_tree, [k for k in late if k not in late_wakes | ended]
+            )
+            wakes |= late_wakes
         except OSError:
             # Stop only what the first record holds, so it stays true: a late turn
             # stopped but never recorded would not be continued on resume.
@@ -164,12 +214,51 @@ async def _pause(request: web.Request) -> web.Response:
             saved = False
         else:
             asked = [*asked, *late]
-    results = await asyncio.gather(*(_stop(state, key) for key in asked))
-    really = [key for key, ok in zip(asked, results, strict=True) if ok]
+    settled = True
+    #: Typed turns whose early write failed: written again once the stops settled.
+    unwritten: list[str] = []
+
+    from kiro_crew.dashboard.chat_runner import _keep_retry_past_pause
+
+    async def _stop_and_record(key: str) -> tuple[bool, bool]:
+        # Read again with no await before the stop: the turn a person's Stop was ending
+        # may have made way for a queued one, which that Stop did not name.
+        slot = state.get_slot(key)
+        named = slot is not None and crew_pause.stopping(slot)
+        if slot is not None and not named:
+            crew_pause.forget_stop(slot)
+        ok, wake = await _stop_reading_wake(state, key)
+        if ok and not wake and not named and key in wakes | ended:
+            # A Bot's typed turn that stopped, and was not a job wake nor read one, or
+            # the queued turn above: continued. Recorded as soon as its own stop returns,
+            # not after every other stop, and shielded so a cancelled request still
+            # writes it.
+            # shortcut: a restart before this write still loses its Continue; closing
+            # that needs the wake reading (``bt.STORE``, memory only) kept on disk.
+            try:
+                await asyncio.shield(asyncio.to_thread(crew_pause.pause, root, [], [key]))
+            except OSError:
+                # Tried again below, once ``settle_stopped`` may have freed room.
+                unwritten.append(key)
+        elif ok and wake and not named and not crew_pause.stop_pressed(slot):
+            _keep_retry_past_pause(state, slot)
+        return ok, wake
+
+    results = await asyncio.gather(*(_stop_and_record(key) for key in asked))
+    really = [key for key, (ok, _wake) in zip(asked, results, strict=True) if ok]
     # Only a turn that stopped is continued on resume. One that kept running (a
     # compaction declined the cancel) stays held when it ends, like the rest.
     if len(really) != len(asked):
         await asyncio.to_thread(crew_pause.settle_stopped, root, asked, really, earlier)
+    if unwritten:
+        try:
+            await asyncio.to_thread(crew_pause.pause, root, [], unwritten)
+        except OSError:
+            # Unrecorded, the typed turn is not continued; nothing a wake read is.
+            logger.warning(
+                "crew pause: could not record the typed turns of %s", root, exc_info=True
+            )
+            settled = False
     workers_stopped = [key for key in really if key != root]
     slot = state.get_slot(root)
     if slot is not None:
@@ -197,6 +286,17 @@ async def _pause(request: web.Request) -> web.Response:
             {
                 "error": "the crew paused, but its pause file could not be saved again, "
                 "so what started or joined meanwhile was not paused",
+                "code": "pause_file_unsaved",
+                "stopped": workers_stopped,
+                "not_stopped": not_stopped,
+            },
+            status=500,
+        )
+    if not settled:
+        return web.json_response(
+            {
+                "error": "the crew paused, but its pause file could not be saved, so "
+                "Resume all will not continue the bot's stopped turn",
                 "code": "pause_file_unsaved",
                 "stopped": workers_stopped,
                 "not_stopped": not_stopped,
@@ -244,6 +344,19 @@ async def memory_ready_for_drain(state: Any) -> bool:
     except MemoryStartupUnavailable:
         return False
     return True
+
+
+async def continues_first(state: Any, slot: Any) -> bool:
+    """Whether the turn a pause stopped on *slot* is continued before its queue runs.
+
+    A pause that lands while that turn's retry waits for the old session's teardown
+    revokes the retry as any Stop does, so the retry is dropped here: left at the head,
+    the drain would drop it and start what queued behind it instead of the stopped turn.
+    """
+    from kiro_crew.dashboard import chat_runner
+
+    await chat_runner._drop_revoked_replays(state, slot)
+    return not _queue_is_restored(slot) and crew_pause.only_automatic_queued(slot)
 
 
 async def drain_held_queue(state: Any, slot: Any, *, send_restored: bool = False) -> str:
@@ -306,7 +419,7 @@ _SETTLE_TRIES = 25
 _SETTLE_STEP_SECS = 0.2
 
 
-def _rearm_withheld_synthesis(state: Any, slot: Any) -> None:
+def rearm_withheld_synthesis(state: Any, slot: Any) -> None:
     """Re-ask a sub-agent synthesis the pause withheld, for an idle session.
 
     While paused the synthesis stays armed, and the recheck that found it held
@@ -322,6 +435,17 @@ def _rearm_withheld_synthesis(state: Any, slot: Any) -> None:
     chat_runner._arm_synthesis_recheck(state, slot)
 
 
+_STOPPED_CODE = "stopped_by_person"
+
+
+def _refuse_stopped(slot: Any) -> None:
+    """Continue's last check: a Stop pressed while it was prepared wins."""
+    from kiro_crew.dashboard.chat_handlers import SlotContinueRefusal
+
+    if crew_pause.stop_pressed(slot):
+        raise SlotContinueRefusal("the turn was stopped", _STOPPED_CODE)
+
+
 async def _hand_back(
     state: Any, key: str, *, stopped: bool = True, started: int | None = None
 ) -> str:
@@ -335,6 +459,11 @@ async def _hand_back(
     before the hold lifted: a turn this slot started since carries the thread
     on, so it gets no Continue and is not held again while it runs. A dispatch
     that ends before its turn starts does not count.
+
+    The stopped turn goes before a queue that holds nothing a person sent; those
+    entries follow it. A person's queued words run first and carry the thread on. A
+    person's Stop on the session meanwhile ends the obligation, as if the pause had
+    not stopped it.
     """
     from kiro_crew.dashboard import chat_handlers
     from kiro_crew.dashboard.state import load_window_off_loop
@@ -348,6 +477,10 @@ async def _hand_back(
         if not (slot.running or slot.linked_turn_running):
             break
         await asyncio.sleep(_SETTLE_STEP_SECS)
+    if stopped and crew_pause.stop_pressed(slot):
+        if slot.running or slot.linked_turn_running:
+            return "idle"  # its own end drains the queue
+        stopped = False
     if started is not None and slot._turns_started != started:
         return "drained"
     if slot.running or slot.linked_turn_running:
@@ -361,8 +494,10 @@ async def _hand_back(
     if state.get_slot(key) is not slot:
         return "closed"
     try:
-        if slot.queue_depth and (stopped or not _queue_is_restored(slot)):
-            # What queued while paused runs first; it carries the thread on.
+        continue_first = stopped and await continues_first(state, slot)
+        restored = _queue_is_restored(slot)
+        if slot.queue_depth and (stopped or not restored) and not continue_first:
+            # What the person queued while paused runs first; it carries the thread on.
             # A member the pause stopped sends its first restored card too.
             outcome = await drain_held_queue(state, slot, send_restored=stopped)
             if outcome != "dropped":
@@ -370,13 +505,20 @@ async def _hand_back(
             # The restored card was stale and is gone: the stopped turn is
             # still owed, so Continue it (or stay paused when that is refused).
         if not stopped:
-            _rearm_withheld_synthesis(state, slot)
+            rearm_withheld_synthesis(state, slot)
             return "idle"
         await chat_handlers.continue_slot_turn(
-            state, slot, directive_user_origin=True, allow_restored_queue=True
+            state,
+            slot,
+            directive_user_origin=True,
+            allow_restored_queue=True,
+            past_automatic_queue=True,
+            before_dispatch=partial(_refuse_stopped, slot),
         )
         return "continued"
     except chat_handlers.SlotContinueRefusal as exc:
+        if exc.code == _STOPPED_CODE:
+            return await _hand_back(state, key, stopped=False)
         return exc.code
     except Exception:
         logger.warning("crew resume: continue failed for %s", key, exc_info=True)
@@ -392,8 +534,20 @@ async def api_crew_resume(request: web.Request) -> web.Response:
     refused = await _gate(request, "crew_mode.resume")
     if refused is not None:
         return refused
-    async with _ROOT_LOCKS.hold(request.match_info.get("slot", "")):
-        return await _resume(request)
+    root = request.match_info.get("slot", "")
+    async with _ROOT_LOCKS.hold(root):
+        await crew_pause.ensure_loaded()
+        held = crew_pause.record(root)
+        if held is None:
+            return await _resume(request)  # not paused: answered there, marking nothing
+        # A Bot's job wake meanwhile is cancelled, as while paused (``turn_dispatch_gates``).
+        try:
+            with crew_pause.resuming_root(root):
+                return await _resume(request)
+        finally:
+            # After the mark, which holds them, and however the Resume ended.
+            _flush_bot_wakes(request.app["state"], root)
+            _drain_waiting(request.app["state"], {root, *held["tree"], *held["stopped"]})
 
 
 async def _resume(request: web.Request) -> web.Response:
@@ -415,7 +569,13 @@ async def _resume(request: web.Request) -> web.Response:
     started = {
         key: slot._turns_started for key in held_keys if (slot := state.get_slot(key)) is not None
     }
-    record = await asyncio.to_thread(crew_pause.resume, root)
+    dropping = asyncio.ensure_future(asyncio.to_thread(crew_pause.resume, root))
+    try:
+        record = await asyncio.shield(dropping)
+    except asyncio.CancelledError:
+        # The thread goes on: the route ends after it, so what waits meets no old hold.
+        await asyncio.wait([dropping])
+        raise
     if record is None:
         return _bad("not_paused", "this crew is not paused", status=409)
     # Every session the record held or stopped that still has a tab, read from
@@ -471,7 +631,6 @@ async def _resume(request: web.Request) -> web.Response:
         for k, o in zip([root, *keys], outcomes, strict=True)
         if o not in _HANDED_BACK and o != "running" and (k in stopped)
     ]
-    _flush_bot_wakes(state, root)
     state.push_slots_update()
     _audit(root, "resume", f"handed_back={len(keys)} pending={len(pending)} saved={saved}")
     if not saved:
@@ -494,8 +653,34 @@ async def _resume(request: web.Request) -> web.Response:
     )
 
 
+def _drain_waiting(state: Any, keys: set[str]) -> None:
+    """Start what waited in the queue of *keys* for the Resume that just ended.
+
+    A session whose stopped turn was continued drains at that turn's end. One whose
+    turn ended before the Resume did, or was stopped by a person, has no turn end left
+    to do it. The drain re-asks every hold, so a session paused again keeps its queue.
+    A sub-agent summary that turn's end held back is asked for again too.
+    """
+    for key in keys:
+        slot = state.get_slot(key)
+        if slot is None or slot.running or slot.linked_turn_running:
+            continue
+        task = asyncio.ensure_future(_start_waiting(state, slot))
+        state._background_tasks.add(task)
+        task.add_done_callback(state._background_tasks.discard)
+
+
+async def _start_waiting(state: Any, slot: Any) -> None:
+    if not _queue_is_restored(slot) and crew_pause.only_automatic_queued(slot):
+        if await drain_held_queue(state, slot) == "drained":
+            return
+    if not crew_pause.holds_slot(slot):
+        rearm_withheld_synthesis(state, slot)
+
+
 def _flush_bot_wakes(state: Any, root: str) -> None:
-    """Deliver what waited for a Bot's thread while it was paused (worker reports, app wakes).
+    """Deliver what waited for a Bot's thread while it was paused or resumed (worker
+    reports, app and program wakes).
 
     A thread the Resume continued delivers them at that turn's end anyway; an
     idle one has no turn end to wait for, so its flush is scheduled here.
@@ -503,9 +688,11 @@ def _flush_bot_wakes(state: Any, root: str) -> None:
     slot = state.get_slot(root)
     if slot is None:
         return
-    from kiro_crew.dashboard import mate_thread_wakes
+    from kiro_crew.dashboard import mate_limited_reports, mate_thread_wakes
 
     if mate_thread_wakes.is_crewmate_thread(slot):
+        # A person's Resume asks, as a turn end does, for a batch a usage limit held.
+        mate_limited_reports.ask_flush(state, root, slot)
         mate_thread_wakes.schedule_flush(state, root)
 
 

@@ -134,7 +134,8 @@ async def _reaper_loop(self: CronService) -> None:
                 continue
             # A claim cancel() or an earlier reap has taken is theirs to
             # finish, so a sweep inside their kill awaits never reaps it twice.
-            if claim.taken:
+            # One that waits for the app that owns the job has begun nothing.
+            if claim.taken or claim.waits_for_app:
                 continue
             # A done() task whose claim is still here never reached
             # _run_job_isolated's finally, so the job still reads as running.
@@ -664,12 +665,12 @@ async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -
                     # touches, or when step 2 raised.
                     "session_keys": ended,
                     "elapsed": int(elapsed),
-                    # Named for what the return now MEANS, not for what it used
-                    # to. kill_running_process returns True either because it
-                    # signalled a live child OR because it recorded the cancel
-                    # against a spawn still in flight, where there is no child to
-                    # signal yet. Auditing that second case as
-                    # "killed_subprocess" asserted a kill that never happened.
+                    # Named for what the return means: kill_running_process
+                    # returns True either because it signalled a live child OR
+                    # because it recorded the cancel against a spawn still in
+                    # flight, where there is no child to signal yet, so a
+                    # "killed_subprocess" key would assert a kill that never
+                    # happened.
                     "cancellation_accepted": killed_proc,
                     **(
                         {"kill_failed": kill_failed[:MAX_ERROR_DETAIL_LEN]}

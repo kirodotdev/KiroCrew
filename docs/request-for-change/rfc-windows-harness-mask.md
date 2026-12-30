@@ -320,7 +320,7 @@ where they were: no mask, nothing to escape.
 
 | Harness | Decision |
 |---|---|
-| Codex | Mode is `read-only` on Windows: `codex-acp` 2.12.1 offers no `external-sandbox`. Main sets `CODEX_ACP_EXTERNAL_SANDBOX=true` on every platform (`apply_spawn_env` in `acp/harness/codex.py`) and the implementation leaves that as it is: the adapter ignores the flag today, and a Kiro Crew update has to admit any adapter that honours it, which is where the choice for Windows belongs (S6). One defect surfaced once Codex could start: the adapter leaves the PowerShell command line on a Windows approval, and the approval comparison read that as a reused call id. The implementation accepts exactly that wrapper |
+| Codex | Mode is `read-only` on Windows: `codex-acp` 2.12.1 offers no `external-sandbox`. `codex-acp` 2.17.0 offers it, and `apply_spawn_env` in `acp/harness/codex.py` asks for it on macOS and Linux only (S6). One defect surfaced once Codex could start: the adapter leaves the PowerShell command line on a Windows approval, and the approval comparison read that as a reused call id. The implementation accepts exactly that wrapper |
 | Copilot CLI | Its sign-in stays where it is: `gh auth token` or `copilot login`, both in Credential Manager, both reachable at Low integrity (measured). Passing `COPILOT_GITHUB_TOKEN` from the gateway is recorded as the follow-up that would let a later change close Credential Manager (S5) |
 | OpenCode | Gets the mask like the other two. The four no-ask paths the repro found are routing defects on every platform and are out of scope here |
 
@@ -392,7 +392,7 @@ design adds.
 | S3, elevated gateway | The child is always de-elevated (5.2) |
 | S4, persistent ACL edits on the owner's credentials | The DACL of a hidden path is never written. A mandatory label is written on each one, and it stays (section 7 says what that means and how to take it off). OpenSSH's key check is unaffected. The owner cannot be locked out by a label at their own level |
 | S5, Windows credential stores outside the floor | **Open residual.** Credential Manager answers at Low integrity (`gh auth token` returned a token). The agent's shell can ask it. The floor is POSIX-spelled and names no Windows store; widening it is a separate change to the read gate |
-| S6, Codex `external-sandbox` | Not offered by `codex-acp` 2.12.1, so `read-only` is what is written. Whether to select it on Windows is decided when an adapter that offers it is admitted (5.7) |
+| S6, Codex `external-sandbox` | Kiro Crew asks for it on macOS and Linux only, so `read-only` is what is written on Windows. Whether to select it there is open (5.7) |
 | S7, provider binary planting | The masked child cannot write outside its write set (5.6) |
 | S8, shipping a native helper | None is shipped |
 

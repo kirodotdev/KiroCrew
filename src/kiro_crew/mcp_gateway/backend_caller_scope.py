@@ -72,6 +72,9 @@ class CallerScopeState:
     scope_tasks: set["asyncio.Task[None]"] = field(default_factory=set)
     call_gate: "Optional[call_gate.CallGate]" = None
     tab_tools: Optional[tuple[str, str]] = None
+    #: A copy per chat could not start: they would share one browser profile
+    #: (``tab_tenancy.saved_profile_launch``).
+    saved_profile: bool = False
     tab_active: dict[str, int] = field(default_factory=dict)
     #: The session whose tabs live in the browser's default context, the one
     #: holding the user's persistent profile: the first caller (``_tab_context``).
@@ -131,6 +134,11 @@ def _adjustable(self: Backend) -> bool:
     return not self.supports_caller_identity
 
 
+def note_saved_profile(self: Backend, argv: list[str]) -> None:
+    """Keep what the start command says about the server's browser profile."""
+    state(self).saved_profile = tab_tenancy.saved_profile_launch(argv)
+
+
 def note_tools_list(self: Backend, pending: "_PendingRequest", msg: dict[str, Any]) -> None:
     """Learn each tool's scope from a complete ``tools/list`` answer on this backend.
 
@@ -161,7 +169,7 @@ def note_tools_list(self: Backend, pending: "_PendingRequest", msg: dict[str, An
             )
             if st.call_gate is None and st.gated_tools:
                 st.call_gate = call_gate.CallGate(lambda fid, frame: _gated_write(self, fid, frame))
-            if tab_tenancy.single_page_browser(tools):
+            if tab_tenancy.single_page_browser(tools) and not state(self).saved_profile:
                 # No tab to give each chat: every chat gets its own copy. One
                 # already shared is recycled, and its stubs respawn privately.
                 self._record_hazard(hazards.HAZARD_SINGLE_PAGE_BROWSER, any_client=True)
@@ -443,6 +451,7 @@ def _tab_call_denial(self: Backend, pending: "_PendingRequest", tabs_tool: str) 
         tabs_tool,
         pending.session_key,
         agent=self.agent_for_stub(pending.stub_uuid),
+        governed_as=self.governed_as,
     )
 
 
@@ -808,7 +817,7 @@ async def after_own_calls(
 
         loop = asyncio.get_running_loop()
         deadline = loop.time() + DRAIN_DEADLINE_SECS
-        from kiro_crew.mcp_gateway.backend_liveness import _LISTEN_METHOD
+        from kiro_crew.mcp_gateway.backend_liveness import _STREAM_METHODS
 
         while self.is_alive and loop.time() < deadline:
             # A cancelled call gets no answer and an open listen never ends:
@@ -816,7 +825,7 @@ async def after_own_calls(
             own = {
                 p.original_id
                 for p in self._pending_requests.values()
-                if p.stub_uuid == stub_uuid and not p.cancelled and p.method != _LISTEN_METHOD
+                if p.stub_uuid == stub_uuid and not p.cancelled and p.method not in _STREAM_METHODS
             }
             if not own and not holds_answer():
                 break

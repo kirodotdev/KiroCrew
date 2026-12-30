@@ -18,7 +18,22 @@ holds.
   own no proven live or queued work, and its last word has to leave the next
   move with the worker. An unreadable activity probe suppresses no stall. A
   background task does not answer a `needs_human` report; only a new model turn
-  does.
+  does. A `stale` row is yours in the turn you read it, whatever woke you: read its pull request live when it has one, the worker's newest lines (when
+  `session_read_message` is refused, as in a code channel, its row and the pull
+  request, if any, are enough) and, when you have that tool, your own past turns
+  about it (`search_chat_history`; skip it when it would need an approval nobody
+  is there to give), then steer the worker
+  and record `action=decide`, dispatch it again, or close the item.
+- **A report you have not answered** (status `blocked`, `question` or `done`
+  with no `decide` or verdict recorded after it, and `awaits_person` false) is
+  never flagged `stale`: the move is yours. Answer it in the turn you see it on
+  the board. An ask still waiting on a person, or a person's hold, is
+  answered for now.
+- **`awaits_person`**: an `ask` you recorded still stands (no report and no
+  person's `steer` after it) and the worker's turn is not running. The item
+  waits on the person, not on you: leave it until they speak. It is the Board's
+  own "needs you" test, so the compact read tells an ask you passed on apart
+  from a report nobody answered.
 - **`report_undelivered`**: its worker TRIED to report or read its brief and
   the harness never delivered the call. Check that worker's `session_status`
   and its pull request, and tell the user what you find ("couldn't send its

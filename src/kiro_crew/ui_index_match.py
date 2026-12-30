@@ -22,13 +22,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kiro_crew import served_dist
+
 #: The committed index (generated + curated tiers). This and
 #: :data:`AUTO_INDEX_PATH` are the only files read; nothing a tool caller
 #: passes becomes a path.
 INDEX_PATH = Path(__file__).resolve().parent / "docs" / "ui-index.generated.json"
 #: The build-time auto tier, shipped inside the dashboard bundle (never
 #: committed). Optional: absent in a source checkout with no frontend build.
-AUTO_INDEX_PATH = Path(__file__).resolve().parent / "static" / "dist" / "ui-index.auto.json"
+AUTO_INDEX_PATH = served_dist.dist_dir() / "ui-index.auto.json"
 _AUTO_ARTIFACT = "auto"
 _AUTO_AVAILABLE = "available"
 _AUTO_UNAVAILABLE = "unavailable"

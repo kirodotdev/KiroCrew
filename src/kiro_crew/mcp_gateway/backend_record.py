@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Iterable, Optional
 
-from kiro_crew import platform_compat, process_identity
+from kiro_crew import atomic_write, platform_compat, process_identity
 
 logger = logging.getLogger(__name__)
 
@@ -43,10 +43,13 @@ def detach(path: Path) -> list[Path]:
 
     The record writer writes *path* afresh, so a boot reap that has not
     finished by then would lose the list it is working from. The record is
-    therefore RENAMED (``os.replace``, atomic, no bytes rewritten) to a name of
-    its own, ``<path>.reaping.<pid>.<ns>``, and the kills run off the startup
-    path. Nothing here writes file contents, so no failure can truncate a
-    record: a rename that fails leaves *path* exactly as it was. Every
+    therefore RENAMED (``atomic_write.replace_with_retry``, atomic, no bytes
+    rewritten) to a name of its own, ``<path>.reaping.<pid>.<ns>``, and the
+    kills run off the startup path. On Windows the rename is retried through
+    the brief window in which another handle (a scanner, an inherited handle)
+    holds the record open; the caller runs this in a worker thread, where that
+    retry applies. Nothing here writes file contents, so no failure can
+    truncate a record: a rename that fails leaves *path* exactly as it was. Every
     ``.reaping.*`` file present is returned, so one an interrupted earlier boot
     left behind is reaped again rather than forgotten.
     """
@@ -56,7 +59,7 @@ def detach(path: Path) -> list[Path]:
         # this daemon's record writer writes and its clean shutdown unlinks, so a
         # daemon that went on to serve would destroy the only list of the
         # previous generation's backends. The caller refuses to start instead.
-        os.replace(path, target)
+        atomic_write.replace_with_retry(path, target)
     try:
         return sorted(path.parent.glob(f"{glob.escape(path.name)}.reaping.*"))
     except OSError:
@@ -148,20 +151,37 @@ async def reap(path: Path, *, reason: str) -> int:
 
     Best-effort and never raises. The record is removed afterwards whatever
     happened to each entry: it describes a generation that is gone, and leaving
-    it would only let a later reap read it again. The summary line lists every
-    entry it did not kill under its outcome, so a backend that may still be
-    running is told apart from one the reap found nothing under. Returns how
-    many trees were signalled.
+    it would only let a later reap read it again. On Windows the trees are
+    stopped together, as many at a time as the loop's default executor runs,
+    not one after another: each stop is a tree walk on a worker thread. A reap
+    of more trees still takes longer, and the gain is smaller for trees of
+    several processes. On POSIX each stop is one synchronous group kill, so
+    they still run in record order. On Windows, a stop refused for want of a
+    cleanup admission, which the stops beside it may have held, is tried once
+    more on its own after they have all finished, one entry at a time in record
+    order. The summary line lists every entry it did not kill under its outcome,
+    in record order, so a backend that may still be running is told apart from
+    one the reap found nothing under. Returns how many trees were signalled.
     """
     try:
         raw = await asyncio.to_thread(path.read_text, encoding="utf-8")
     except OSError:
         return 0
+    entries = parse(raw)
+    pinned = iter(
+        await asyncio.gather(
+            *(_kill_pinned(pid, recorded) for pid, recorded in entries if recorded is not None)
+        )
+    )
     killed = 0
     left: dict[str, list[int]] = {}
-    for pid, recorded in parse(raw):
+    for pid, recorded in entries:
         # A line without a start id names no backend this record can vouch for.
-        outcome = "no_identity" if recorded is None else await _kill_pinned(pid, recorded)
+        outcome = "no_identity" if recorded is None else next(pinned)
+        if recorded is not None and outcome == "refused:WindowsCleanupCapacityError":
+            # The stops started beside it may have held the last cleanup
+            # admissions; every one of them has finished by now.
+            outcome = await _kill_pinned(pid, recorded)
         if outcome == "killed":
             killed += 1
         else:

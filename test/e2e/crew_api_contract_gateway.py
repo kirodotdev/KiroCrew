@@ -38,6 +38,7 @@ from e2e.crew_api_contract_spec import (
     multipart_body,
 )
 
+from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 _HOST = "127.0.0.1"
@@ -49,6 +50,8 @@ REDIRECT = "http://127.0.0.1:1/callback"  # never opened: the code is read off t
 _FORM = "application/x-www-form-urlencoded"
 #: The fake backend asks for approval of its tool call and waits for the answer.
 _GATED_INPUT = "[[GATED]] a tool call that waits for the owner"
+#: The fake backend raises an MCP server's form and waits for the answer.
+_FORM_INPUT = "[[ELICIT:form]] a form that waits for the owner"
 #: The header the embed page sends its credential in (``crew_api_embed``).
 _EMBED_HEADER = "X-Crew-Embed-Credential"
 
@@ -79,6 +82,8 @@ class Gateway:
         self._handle = handle
         # The approval a case raised and the turn that waits on it, until settled.
         self._waiting: tuple[str, threading.Thread] | None = None
+        # The question a case raised and the chat whose turn waits on it, until settled.
+        self._asking: tuple[str, str] | None = None
         # What the ``embed`` caller sends: the credential the last sign-in gave.
         self.embed_credential = ""
 
@@ -400,6 +405,16 @@ class Gateway:
         )
         return grant_id
 
+    def remote_grant(self) -> str:
+        """The id of a credential the owner made for a program on another machine."""
+        terms = {"kind": "owner_remote", "client_name": "Runner", "scopes": ["owner:read"]}
+        made = self._must(
+            self._owner_call("POST", "/v1/crew/owner/grants", terms),
+            201,
+            "POST /v1/crew/owner/grants",
+        )
+        return str(json.loads(made.body)["grant"]["id"])
+
     def kept_response(self) -> str:
         """The id of a turn the owner ran, which the gateway keeps to be read back."""
         ran = self._must(
@@ -479,6 +494,30 @@ class Gateway:
             "POST /v1/crew/workflows/runs",
         )
         return str(json.loads(started.body)["id"])
+
+    def schedule(self) -> str:
+        """The id of a schedule the owner made, which runs once a day."""
+        made = self._must(
+            self._owner_call(
+                "POST",
+                "/v1/crew/schedules",
+                {
+                    "name": "Contract digest",
+                    "model": self.model,
+                    "message": "hello",
+                    "schedule": {"every_secs": 86400},
+                },
+            ),
+            201,
+            "POST /v1/crew/schedules",
+        )
+        return str(json.loads(made.body)["id"])
+
+    def inbound_webhook(self) -> str:
+        """The id of an inbound webhook the owner made, which starts a new chat per message."""
+        path = "/v1/crew/inbound-webhooks"
+        made = self._owner_call("POST", path, {"label": "CI", "target": {"kind": "new"}})
+        return str(json.loads(self._must(made, 201, f"POST {path}").body)["webhook"]["id"])
 
     def conversation_with_a_turn(self) -> str:
         """The id of a conversation the owner ran one turn in."""
@@ -634,8 +673,71 @@ class Gateway:
         self.settle()
         return approval_id
 
+    def question(self, question_id: str) -> dict[str, Any]:
+        """A question, as the Owner route reads it."""
+        read = self._must(
+            self._owner_call("GET", f"/v1/crew/owner/questions/{question_id}"),
+            200,
+            "GET /v1/crew/owner/questions/{question_id}",
+        )
+        return dict(json.loads(read.body))
+
+    def _question_ids(self) -> set[str]:
+        listed = self._must(
+            self._owner_call("GET", "/v1/crew/owner/questions"), 200, "GET /v1/crew/owner/questions"
+        )
+        return {str(row["id"]) for row in json.loads(listed.body)["data"]}
+
+    def pending_question(self) -> str:
+        """The id of an MCP server's form that waits for the owner.
+
+        No dashboard page is open here: a form waits whether or not a client reads the
+        list. One question waits at a time, as one approval does.
+        """
+        self.settle()
+        known = self._question_ids()
+        key = self._dashboard("POST", "/api/chat/slots", {"agent": "default"})["key"]
+        self._dashboard("POST", "/api/chat?ws=1", {"slot": key, "message": _FORM_INPUT})
+        raised = wait_until(lambda: self._question_ids() - known, describe=self.diagnostics)
+        assert len(raised) == 1, f"one turn raised {sorted(raised)}\n{self.diagnostics()}"
+        question_id = raised.pop()
+        self._asking = (question_id, key)
+        return question_id
+
+    def answered_question(self) -> str:
+        """The id of a form the owner has answered, its turn ended."""
+        question_id = self.pending_question()
+        self._answer(question_id, {"action": "accept", "content": {"confirm": True}})
+        self.settle()
+        return question_id
+
+    def _answer(self, question_id: str, answer: dict[str, Any]) -> None:
+        self._must(
+            self._owner_call("POST", f"/v1/crew/owner/questions/{question_id}/answer", answer),
+            200,
+            "the owner's answer to the question",
+        )
+
+    def _settle_question(self) -> None:
+        """End the turn of the question a case raised: decline it if it still waits."""
+        if self._asking is None:
+            return
+        question_id, key = self._asking
+        self._asking = None
+        if self.question(question_id)["state"] == "pending":
+            self._answer(question_id, {"action": "decline"})
+
+        def ended() -> bool:
+            read = self._must(
+                self.owner_as_dashboard("GET", f"/api/chat/slots/{key}"), 200, "the chat's rows"
+            )
+            return not json.loads(read.body)["running"]
+
+        wait_until(ended, describe=self.diagnostics)
+
     def settle(self) -> None:
-        """End the turn of the approval a case raised: deny it if it still waits."""
+        """End the turn a case left waiting: decline its question, deny its approval."""
+        self._settle_question()
         if self._waiting is None:
             return
         approval_id, turn = self._waiting
@@ -738,6 +840,41 @@ class Gateway:
         self._must(self._owner_call("DELETE", target), 200, f"DELETE {target}")
         return str(item)
 
+    def cut_off_wake(self, key: str, slug: str, ref: str) -> None:
+        """Leave *key* as a gateway stopped before it kept a wake's answer leaves it.
+
+        A keyed create makes the record at the key's own place, then the record is
+        rewritten to the wake's unfinished one, so no Bot turn starts here.
+        """
+        self._must(
+            self._http(
+                "POST",
+                "/v1/conversations",
+                headers={
+                    "Authorization": f"Bearer {self._owner}",
+                    "Content-Type": JSON,
+                    idempotency.HEADER: key,
+                },
+                body=b"{}",
+            ),
+            200,
+            "POST /v1/conversations",
+        )
+        (path,) = self.home.rglob(f"{hashlib.sha256(key.encode()).hexdigest()}.json")
+        record = json.loads(path.read_text(encoding="utf-8"))
+        route = "/v1/crew/owner/bots/{slug}/wake"
+        record.update(
+            fingerprint=idempotency.fingerprint(
+                "POST", route, {"slug": slug}, {"ref": ref, "member": None}
+            ),
+            status=202,
+            kind=idempotency.UNFINISHED,
+            content_type="",
+            body=None,
+            result_id=None,
+        )
+        path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
     def send(self, operation: Operation, case: Case) -> tuple[Reply, str]:
         """Send *case* to *operation*; the reply and the request id that went with it."""
         if case.before is not None:
@@ -751,7 +888,7 @@ class Gateway:
         if query:
             path += "?" + urllib.parse.urlencode(query)
         request_id = "req_" + uuid.uuid4().hex
-        headers = {REQUEST_ID: request_id}
+        headers = {**case.headers, REQUEST_ID: request_id}
         if case.caller == EMBED:
             # The embed page's own request: its credential, from the gateway's origin.
             headers[_EMBED_HEADER] = self.embed_credential

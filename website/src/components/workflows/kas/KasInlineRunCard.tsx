@@ -50,12 +50,12 @@ import {
 } from './kasModel'
 import { AgentTag, KasRunStatusIcon, useNow } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
-import { KasApprovalCard, approvalAnswerFailure } from './KasRunView'
+import { KasRunApproval } from './KasRunView'
 import { KasLoopExhaustedControls, KasPauseReasonLine, KasPlanUpdateLine } from './KasParityControls'
 import { KasQuestionCard } from './KasQuestionCard'
 import { KasStepsTree } from './KasStepsTree'
 import { setKasSelection } from './kasSelection'
-import { useKasChatRuns, useKasRunActions, useKasState, useKasStepTranscript, useKasWorkflowsEnabled, useKasWorkflowsSetting } from './useKasWorkflows'
+import { useKasChatRuns, useKasState, useKasStepTranscript, useKasWorkflowsEnabled, useKasWorkflowsSetting } from './useKasWorkflows'
 
 /** The `A → B → C` step chain, or null with no plan. The leaf-step COUNT lives
  *  in {@link runFooterLine} ("{done}/{total} steps") now, so the card no longer
@@ -97,7 +97,6 @@ export function KasRunCardCompact({
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
   const slotId = useSlotId()
-  const { answer } = useKasRunActions()
   // The header's open target takes one of its row's two places, so the run's
   // controls, Stop run among them, sit under "...".
   const { controls, failure: controlFailure } = useKasRunControls(row, { stopOnly: readOnly, buttons: 0 })
@@ -238,13 +237,7 @@ export function KasRunCardCompact({
       {!readOnly && approvals.length > 0 ? (
         <div className="flex flex-col gap-2 px-3 pb-3">
           {approvals.map(approval => (
-            <KasApprovalCard
-              key={approval.key}
-              approval={approval}
-              pending={answer.isPending && answer.variables?.key === approval.key}
-              error={approvalAnswerFailure(answer, approval.key)}
-              onAnswer={optionId => answer.mutate({ key: approval.key, optionId })}
-            />
+            <KasRunApproval key={approval.key} approval={approval} />
           ))}
         </div>
       ) : null}

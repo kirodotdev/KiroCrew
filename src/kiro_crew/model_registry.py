@@ -96,6 +96,14 @@ _FALLBACK_PROVIDER_IDS: dict[str, str] = {
     "claude-sonnet-5.5": "global.anthropic.claude-sonnet-5-5[1m]",
     "claude-sonnet-5-5": "global.anthropic.claude-sonnet-5-5[1m]",
     "claude-sonnet-5-5[1m]": "global.anthropic.claude-sonnet-5-5[1m]",
+    "opus-5.6-1m": "global.anthropic.claude-opus-5-6[1m]",
+    "claude-opus-5.6": "global.anthropic.claude-opus-5-6[1m]",
+    "claude-opus-5-6": "global.anthropic.claude-opus-5-6[1m]",
+    "claude-opus-5-6[1m]": "global.anthropic.claude-opus-5-6[1m]",
+    "sonnet-5.6-1m": "global.anthropic.claude-sonnet-5-6[1m]",
+    "claude-sonnet-5.6": "global.anthropic.claude-sonnet-5-6[1m]",
+    "claude-sonnet-5-6": "global.anthropic.claude-sonnet-5-6[1m]",
+    "claude-sonnet-5-6[1m]": "global.anthropic.claude-sonnet-5-6[1m]",
     "haiku-5.5-1m": "global.anthropic.claude-haiku-5-5[1m]",
     "haiku": "global.anthropic.claude-haiku-5-5[1m]",
     "claude-haiku-5.5": "global.anthropic.claude-haiku-5-5[1m]",
@@ -989,12 +997,12 @@ def _build_indices() -> None:
     _DEFAULTS.clear()
     for key, entry in _REGISTRY.items():
         for provider, pid in entry.get("providers", {}).items():
-            idx = _CANONICAL_INDEX.setdefault(provider, {})
-            idx[key] = key  # canonical key resolves to itself
+            canonical_of = _CANONICAL_INDEX.setdefault(provider, {})
+            canonical_of[key] = key
             if pid:
-                idx[pid] = key  # provider id -> canonical
+                canonical_of[pid] = key
             for alias in entry.get("aliases", []):
-                idx.setdefault(alias, key)  # alias -> canonical (first wins)
+                canonical_of.setdefault(alias, key)
             if entry.get("default"):
                 _DEFAULTS.setdefault(provider, key)
     for provider, idx in _CANONICAL_INDEX.items():

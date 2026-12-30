@@ -24,6 +24,13 @@ describe('formatCadence', () => {
     expect(out).not.toContain('0 8 * * *')
   })
 
+  it('renders Sunday cron day 0 like day 7', () => {
+    const sunday0 = formatCadence({ name: 'x', message: 'y', schedMode: 'cron', cronExpr: '0 8 * * 0' })
+    const sunday7 = formatCadence({ name: 'x', message: 'y', schedMode: 'cron', cronExpr: '0 8 * * 7' })
+    expect(sunday0).toBe(sunday7)
+    expect(sunday0).toMatch(/^Weekly · Sunday /)
+  })
+
   it('distinguishes a weekday-range cron from a daily one', () => {
     const weekdays = formatCadence({ name: 'x', message: 'y', schedMode: 'cron', cronExpr: '0 17 * * 1-5' })
     const daily = formatCadence({ name: 'x', message: 'y', schedMode: 'cron', cronExpr: '0 17 * * *' })

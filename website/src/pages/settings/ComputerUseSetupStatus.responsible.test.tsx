@@ -22,7 +22,7 @@ const HINT_UNKNOWN = 'macOS gives this permission to the app that started Kiro C
 
 async function holderLine(
   responsible: ComputerUseResponsibleApp,
-  driver: 'native' | 'upstream' = 'native',
+  driver: 'native' | 'none' = 'native',
   accessibility: 'granted' | 'missing' = 'missing',
 ) {
   // At the desktop check, where a missing grant is a step: after a passed check the
@@ -31,7 +31,7 @@ async function holderLine(
     setupDoc('not_configured', {
       platform: 'macos',
       session: { kind: 'aqua' },
-      driver: { kind: driver, version: '' },
+      driver: { kind: driver, installed: driver === 'native' },
       steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
     }),
   )
@@ -120,6 +120,33 @@ describe('ComputerUseSetupStatus names the app macOS holds responsible for the g
   })
 
   it('shows no holder line outside the native driver', async () => {
-    expect(await holderLine({ kind: 'terminal', name: 'Terminal' }, 'upstream')).not.toBeInTheDocument()
+    expect(await holderLine({ kind: 'terminal', name: 'Terminal' }, 'none')).not.toBeInTheDocument()
+  })
+})
+
+describe('ComputerUseSetupStatus names the missing grant under the Needs permission badge', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  async function badgeLine(accessibility: 'granted' | 'missing', screen_recording: 'granted' | 'missing', responsible: ComputerUseResponsibleApp) {
+    getSetup.mockResolvedValue(
+      setupDoc('not_configured', {
+        platform: 'macos',
+        session: { kind: 'aqua' },
+        driver: { kind: 'native', version: '' },
+        steps: [{ id: 'verify', status: 'current' }, { id: 'ready', status: 'pending' }],
+      }),
+    )
+    renderWithProviders(<ComputerUseSetupStatus part="summary" onOpenSetup={vi.fn()} permissions={grants({ accessibility, screen_recording, responsible })} />)
+    await screen.findByText('Needs permission')
+    return screen.queryByTestId('cu-status-badge-grant')?.textContent ?? null
+  }
+
+  it.each([
+    ['missing', 'missing', { kind: 'terminal', name: 'iTerm' }, 'Turn on Accessibility for iTerm'],
+    ['granted', 'missing', { kind: 'this_app', name: 'Kiro Crew' }, 'Turn on Screen Recording for Kiro Crew'],
+    ['missing', 'granted', { kind: 'unknown', name: '' }, 'Turn on Accessibility'],
+    ['missing', 'granted', { kind: 'self', name: 'Python' }, 'Start Kiro Crew from the desktop app or a terminal you keep open'],
+  ] as const)('accessibility %s, screen recording %s, holder %j: %s', async (a, s, responsible, text) => {
+    expect(await badgeLine(a, s, responsible)).toBe(text)
   })
 })

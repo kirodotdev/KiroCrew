@@ -82,6 +82,7 @@ class _Turn:
         self._crew_log_terminal = terminal
         self._crew_log_turn_open = opened
         self._stop_reason = stop_reason
+        self._terminal_synthetic = False
         self.turn_exit = _TurnExit()
 
 

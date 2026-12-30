@@ -35,7 +35,7 @@ export function ApprovalNotice({ conversation, openUrl, labels }: ApprovalNotice
   const approvals = usePendingApprovals(conversation);
   if (approvals.error) {
     return (
-      <div className="kcui-root kcui-approvals" role="status" aria-live="polite">
+      <div className="kcui-root kcui-approvals kcui-approvals--note" role="status" aria-live="polite">
         <p className="kcui-line kcui-muted">{text.unavailable}</p>
         <button type="button" className="kcui-button" onClick={approvals.refresh}>{text.retry}</button>
       </div>

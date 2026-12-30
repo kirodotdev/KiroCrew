@@ -40,6 +40,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.dashboard import owed_tabs
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+from kiro_crew.executors import subprocess_executor
+
 logger = logging.getLogger(__name__)
 
 #: Every subagent entry type starts with this, and the serialized record carries
@@ -403,14 +407,28 @@ _replay_pool_lock = threading.Lock()
 
 
 def replay_executor() -> ThreadPoolExecutor:
-    """The pool every replay read runs on (rule 4), created on first use."""
+    """The pool every replay read runs on (rule 4), created on first use.
+
+    Enqueue-only: the loop submits here, and gets the pool from :func:`replay_pool`.
+    """
     global _replay_pool
     if _replay_pool is None:
         with _replay_pool_lock:
             if _replay_pool is None:
-                _replay_pool = ThreadPoolExecutor(
+                _replay_pool = EnqueueOnlyThreadPoolExecutor(
                     max_workers=_REPLAY_WORKERS, thread_name_prefix="mc-replay"
                 )
+    return _replay_pool
+
+
+async def replay_pool() -> ThreadPoolExecutor:
+    """:func:`replay_executor` for the loop: another thread builds a missing pool,
+    because that starts threads."""
+    if _replay_pool is None:
+        loop = asyncio.get_running_loop()
+        # Chosen: first calls that come together each hold one of the eight workers until
+        # the pool is there. It happens once per process, and the loop goes on meanwhile.
+        return await loop.run_in_executor(subprocess_executor(), replay_executor)
     return _replay_pool
 
 
@@ -459,14 +477,14 @@ STARTUP_RESTORE_WAIT_SECS = 300.0
 
 
 def startup_restore_wait(state: Any) -> Callable[[], Awaitable[object]] | None:
-    """What a socket's first replay waits on when it subscribed before ``ready``.
+    """What a socket's first replay waits on when it subscribed before the restore's end.
 
-    A restarted gateway accepts sockets before its boot restore puts the slots
+    A restarted gateway serves sockets before its boot restore puts the slots
     back, so a tab reconnecting at once names slots that are not open yet. A
-    socket that subscribes once the dashboard is ready, or on a state that never
+    socket that subscribes once every chat is back, or on a state that never
     began a rebuild, does not wait.
     """
-    if state.ready or not state.slot_list_rebuilding:
+    if owed_tabs.over(state) or not state.slot_list_rebuilding:
         return None
     rebuilt = state.startup_tabs_rebuilt
     return lambda: asyncio.wait_for(rebuilt.wait(), STARTUP_RESTORE_WAIT_SECS)

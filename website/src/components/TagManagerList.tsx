@@ -14,6 +14,7 @@ import { FOLDER_COLOR_PALETTE } from './folderColorCatalog'
 import { i18nT } from '../i18n/t'
 import { crudErrorMessage, policyErrorMessage } from './tagMutationError'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
+import { usePaneOnline } from '../lib/offlineReading'
 
 /**
  * One failed mutation's notice. `crud` notices (create, rename, recolor, status,
@@ -130,6 +131,9 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
   const [openColorId, setOpenColorId] = useState<string | null>(null)
   const [mutationErrors, setMutationErrors] = useState<Record<string, MutationErrorEntry>>({})
   const [newTagName, setNewTagName] = useState('')
+  // Creating a tag writes to the gateway, so an embedded pane offline refuses
+  // the Enter and keeps the typed name.
+  const paneOnline = usePaneOnline()
   const newTagDraftRevision = useRef(0)
   const mutationGenerations = useRef(new Map<string, number>())
   const beginMutation = (key: string): MutationErrorContext => {
@@ -607,6 +611,8 @@ export default function TagManagerList({ mode, selectedIds = [], onToggleTag, cr
             // Rule 1: single-line input — the guard alone; emptiness stays outside.
             if (ime.isComposing(e)) return
             if (createSubmitInFlight.current) return
+            // Offline the tag is not created and the typed name stays.
+            if (!paneOnline) return
             const draft = newTagName
             const v = draft.trim()
             if (!v) return

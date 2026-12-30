@@ -467,6 +467,19 @@ def test_the_rebuilds_secret_withhold_is_not_an_owner_off(toggle_home):
     assert auto_share.share_declared_servers() == ["vaulted"]
 
 
+def test_the_rebuilds_missing_program_mute_is_not_an_owner_off(toggle_home):
+    """A kept entry whose program is gone does not switch the name off."""
+    from kiro_crew.mcp_provenance import MISSING_KEY
+
+    # Its folder argument would hold the name per chat, were it read as a launch.
+    kept = {"command": "/gone/notes", "args": ["."], "disabled": True, MISSING_KEY: True}
+    _agents(toggle_home, default={"notes": kept})
+    assert auto_share.share_declared_servers() == []
+
+    _agents(toggle_home, default={"notes": kept}, custom={"notes": {"command": "notes"}})
+    assert auto_share.share_declared_servers() == ["notes"]
+
+
 def test_the_boot_pass_applies_new_stubs_live(tmp_path, toggle_home):
     """Run after the socket binds, it hands new stubs to the live apply path."""
     import asyncio
@@ -1783,6 +1796,20 @@ def test_the_global_mcp_file_follows_kiro_home(tmp_path):
         env=env,
         timeout=120,  # flake-ok: bounds a child that only imports, not a wait
         check=True,
-    ).stdout.split()
+    ).stdout.splitlines()
 
     assert out == [str(kiro.resolve() / "settings" / "mcp.json")] * 3
+
+
+def test_a_server_muted_with_a_non_boolean_stays_per_chat(toggle_home):
+    """Muted fail-closed (``mcp_entry_is_muted``), so no consent-free share is recorded for it."""
+    _agents(
+        toggle_home,
+        a={
+            "text-off": {"command": "npx", "args": ["-y", "@acme/a-mcp"], "disabled": "true"},
+            "text-false": {"command": "npx", "args": ["-y", "@acme/b-mcp"], "disabled": "false"},
+            "on": {"command": "npx", "args": ["-y", "@acme/c-mcp"]},
+        },
+    )
+
+    assert auto_share.share_declared_servers() == ["on"]

@@ -230,6 +230,9 @@ class _Slot:
         self.segment_shown_sha = hashlib.sha256()
         self.segment_removed: dict[str, str] = {}
         self.linked_session_key = ""
+        # Mirrors _ChatSlot: what the cards that outlive a turn have shown, read at a
+        # turn's start.
+        self._native_subagent_output: dict[str, list[str]] = {}
         # Mirrors _ChatSlot.project: the per-slot local project @mention/​/prompts
         # resolve against. "" means no project (global prompts only), matching
         # the fail-closed default of the real slot.
@@ -242,6 +245,7 @@ class _Slot:
         self._pending_steers: list[str] = []
         self._steer_retract = None
         self._steer_clear = None
+        self._desktop_ask = None
 
     def append(self, role, text, cls, *, meta=None):
         self.messages.append((role, text, cls))

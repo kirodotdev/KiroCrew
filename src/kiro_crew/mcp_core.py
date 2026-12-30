@@ -13,6 +13,7 @@ Tools:
     learn_remove    — remove lessons by substring
     learn_update    — change one lesson's always/on_topic tier
     pinned_memory   — pin, unpin or list the memories this chat pins
+    memory_rate     — say a memory helped, or was wrong, after using it
     task_run        — start the autonomous task runner
 """
 
@@ -118,6 +119,7 @@ from kiro_crew.port_resolution import port_is_gateway_owned, resolve_client_port
 from kiro_crew.security import (  # noqa: F401
     redact_credentials,
     redact_exfiltration_urls,
+    redact_exfiltration_urls_then_credentials,
     redact_local_paths,
 )
 from kiro_crew.sel import sel
@@ -128,7 +130,6 @@ from kiro_crew.session_directive import (
     refuse_if_markerless,
 )
 from kiro_crew.session_token_sig import session_key_from_env_token  # noqa: F401
-from kiro_crew.skills import SkillsLoader
 from kiro_crew.trigger_match import rank_triggered  # noqa: F401
 from kiro_crew.validation import (
     MCP_CORE_SCHEMAS,
@@ -144,7 +145,6 @@ from kiro_crew.validation import (
 # appears to use.
 _HANDLER_SURFACE = (
     HybridRetriever,
-    SkillsLoader,
     dedup_sweep,
     list_agents,
     outbox_dir,
@@ -155,15 +155,18 @@ _HANDLER_SURFACE = (
 )
 
 
-#: Names only the AutoNudge tools need -> the module that defines them. ``autonudge``
-#: loads the monitor stack (``irq``, the probes), which no other call reaches, so the
-#: server imports it on first use instead of at boot. ``mcp_core.<name>`` still reads them
-#: (the module ``__getattr__`` below), so a ``monkeypatch.setattr`` / ``mock.patch``
-#: through the facade works as before; this module's own code reads them through
-#: :func:`_on_first_use`, which looks in its globals first, so such a patch still wins.
+#: Names only some tools need -> the module that defines them, imported on first use
+#: instead of at boot. ``autonudge`` loads the monitor stack (``irq``, the probes), which
+#: only the AutoNudge tools reach. ``skills`` loads the skill runtime and the cron service
+#: (about 90 modules and 100 ms of a chat's first core call), which only the skill tools
+#: reach. ``mcp_core.<name>`` still reads them (the module ``__getattr__`` below), so a
+#: ``monkeypatch.setattr`` / ``mock.patch`` through the facade works as before; this
+#: module's own code reads them through :func:`_on_first_use`, which looks in its
+#: globals first, so such a patch still wins.
 _ON_FIRST_USE: dict[str, str] = {
     "binding_key_for": "kiro_crew.autonudge",
     "structured_monitor_binding_key_for": "kiro_crew.autonudge",
+    "SkillsLoader": "kiro_crew.skills",
 }
 
 
@@ -342,6 +345,104 @@ def _artifact_ref_link(slug: str, name: str) -> str:
 _FOLDER_PATH_SEP = "/"
 
 
+def _folder_path_segments(path: str, *, cut: bool) -> list[str]:
+    """*path*'s segments, stripped and lowercased; with *cut*, cut as the store cuts a name."""
+    from kiro_crew.artifact_store.folders import ArtifactFolderStore
+
+    parts = [s for s in path.split(_FOLDER_PATH_SEP) if s.strip()]
+    if cut:
+        return [ArtifactFolderStore.clean_name(s).lower() for s in parts]
+    return [s.strip().lower() for s in parts]
+
+
+def _folders_at_path(folders: list[Any], ref: str, *, cut: bool) -> list[Any]:
+    """The folders *ref* names: those the walk reaches, else those listed with that path.
+
+    Without *cut* the walk follows each folder a segment names, so two siblings of one name
+    both stay in and a path whose walk reaches two folders comes back as both. With *cut*, a
+    segment two siblings answer to ends the walk. Only where the walk ends early are the
+    folders whose listed ``path`` has the same segments the answer, so a folder the walk
+    reaches comes before any folder whose own name holds the path. The store breaks a tie in
+    its own file order, which the listing does not carry, so the caller takes a sole folder
+    only. A walk that branched across same-named siblings also returns the other folders
+    listed with that path: a sole chain left there is one of several the path renders, not
+    the folder the caller chose."""
+    segments = _folder_path_segments(ref, cut=cut)
+
+    def listed() -> list[Any]:
+        return [
+            f
+            for f in folders
+            if f.get("id") and _folder_path_segments(str(f.get("path") or ""), cut=cut) == segments
+        ]
+
+    reached: list[Any] = [{"id": ""}]
+    branched = False
+    for seg in segments:
+        parents = {str(f.get("id") or "") for f in reached}
+        named = [
+            f
+            for f in folders
+            if str(f.get("parent_id") or "") in parents
+            and str(f.get("name", "")).strip().lower() == seg
+        ]
+        if not named or (cut and len(named) > 1):
+            return listed()
+        branched = branched or len(named) > 1
+        reached = named
+    if branched:
+        ids = {str(f.get("id") or "") for f in reached}
+        reached = reached + [f for f in listed() if str(f.get("id") or "") not in ids]
+    return reached
+
+
+def _shared_folder_path(named: list[Any], ref: str, *, whole: bool = True) -> str:
+    """The refusal of *ref*, a path the folders *named* all render, with their ids.
+
+    Not *whole*: *ref* is only the part of the caller's path that exists, so one of the
+    ids alone would file one level too high."""
+    ids = ", ".join(sorted(str(f.get("id") or "?") for f in named))
+    safe_ref = redact_exfiltration_urls_then_credentials(ref)
+    remedy = (
+        "pass the folder id instead of a path"
+        if whole
+        else "create the rest of the path under the id you mean (artifact_folder_create with "
+        "that id as parent), then pass the new folder's id"
+    )
+    return f"{len(named)} folders render the same path {safe_ref} ({ids}) — {remedy}"
+
+
+def _artifact_folder_path_error(ref: Any) -> str:
+    """Why a tool that files into *ref* must not send it, or ``""``.
+
+    The save, move and folder-create routes make the missing end of a path, so they
+    take the first of two same-named folders in the store's own order. The tools refuse
+    such a path here, as :func:`_resolve_artifact_folder_id` does for the tools that
+    address a folder: the longest leading part of *ref* that exists must be one folder's,
+    matched as typed, else as the store cuts a name. A folder list that cannot be read
+    refuses nothing; the route answers for itself.
+    """
+    ref = str(ref or "").strip()
+    if not ref or ref.lower() == "root":
+        return ""
+    listing = _get("/api/artifact-folders")
+    rows = [] if listing.get("error") else listing.get("folders", [])
+    folders = [f for f in rows if isinstance(f, dict) and f.get("id")]
+    if any(f["id"] == ref for f in folders):
+        return ""
+    path = ref
+    while path:
+        named = _folders_at_path(folders, path, cut=False) or _folders_at_path(
+            folders, path, cut=True
+        )
+        if len(named) > 1:
+            return _shared_folder_path(named, path, whole=path == ref)
+        if named:
+            return ""
+        path = path.rpartition(_FOLDER_PATH_SEP)[0]
+    return ""
+
+
 def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     """Resolve an artifact-folder reference (id or human path) to a folder id.
 
@@ -356,8 +457,19 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     listed ``path`` has the same segments is taken. The listing carries every
     folder's full path, so a whole-path match is enough here; the store's
     ``resolve_path`` also matches a leading part because it creates the rest.
-    The walk runs first, so a path that resolved by name still resolves the same
-    way.
+    The walk runs first, so a path that one chain of names holds resolves to the
+    end of that chain. Only when neither finds the path do both run again with each
+    segment cut as the store cuts a name (``ArtifactFolderStore.clean_name``), so the
+    path that created a folder names it and a path that matches uncut keeps that match.
+
+    A path whose walk reaches two or more folders is refused with their ids, and so
+    is a path the walk misses that two or more listed paths match: the listing is
+    sorted by depth and then by the order a drag in the sidebar sets, so its first
+    folder is not one the caller chose. A folder one unbranched chain reaches is taken
+    over any number of folders whose own name holds the path. After a walk that
+    branched across same-named folders, any other folder listed with that path counts
+    too, so the path is refused even when only one chain reaches its end. The cut pass
+    takes a sole match and answers not found otherwise.
     """
     ref = str(ref or "").strip()
     if not ref or ref.lower() == "root":
@@ -369,44 +481,16 @@ def _resolve_artifact_folder_id(ref: str) -> tuple[str, str | None]:
     by_id = {f.get("id"): f for f in folders if isinstance(f, dict) and f.get("id")}
     if ref in by_id:
         return ref, None
-    segments = [s.strip().lower() for s in ref.split(_FOLDER_PATH_SEP) if s.strip()]
-    if not segments:
+    if not _folder_path_segments(ref, cut=False):
         return "", None
-    parent = ""
-    cur = ""
-    for seg in segments:
-        match = next(
-            (
-                f
-                for f in folders
-                if str(f.get("parent_id") or "") == parent
-                and str(f.get("name", "")).strip().lower() == seg
-            ),
-            None,
-        )
-        if match is None:
-            listed = next(
-                (
-                    f
-                    for f in folders
-                    if f.get("id")
-                    and [
-                        p.strip().lower()
-                        for p in str(f.get("path") or "").split(_FOLDER_PATH_SEP)
-                        if p.strip()
-                    ]
-                    == segments
-                ),
-                None,
-            )
-            if listed is not None:
-                return str(listed["id"]), None
-            safe_ref, _ = redact_exfiltration_urls(ref)
-            safe_ref, _ = redact_credentials(safe_ref)
-            return "", f"folder not found: {safe_ref}"
-        cur = str(match.get("id") or "")
-        parent = cur
-    return cur, None
+    named = _folders_at_path(folders, ref, cut=False)
+    if len(named) > 1:
+        return "", _shared_folder_path(named, ref)
+    if not named:
+        named = _folders_at_path(folders, ref, cut=True)
+    if len(named) != 1:
+        return "", f"folder not found: {redact_exfiltration_urls_then_credentials(ref)}"
+    return str(named[0].get("id") or ""), None
 
 
 def _artifact_reemit_hint(slug: str, name: str, kind: str = "widget") -> str:
@@ -781,6 +865,7 @@ if TYPE_CHECKING:  # the names of _ON_FIRST_USE, for type checkers and IDEs
         binding_key_for,
         structured_monitor_binding_key_for,
     )
+    from kiro_crew.skills import SkillsLoader  # noqa: F401
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.mcp_core_parts.crew import (  # noqa: F401
@@ -801,6 +886,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _invalidate_api_base,
         _resolve_api_port,
         _socket_path_for,
+        _verb_headers,
         session_identity_headers,
     )
     from kiro_crew.mcp_core_parts.governance import (  # noqa: F401

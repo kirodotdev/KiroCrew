@@ -71,7 +71,7 @@ function AccountsProbe() {
 
 describe('useAppQuery', () => {
   it('lands under the app namespace, byte-identical to a hand-written key', async () => {
-    // The literal is what `AwsControlPage.tsx` writes today. If the prefix shape
+    // The literal is what a page writes by hand. If the prefix shape
     // ever became `['app', 'aws-control', …]`, every existing
     // `invalidateQueries(['aws-control', …])` in the app would stop matching its
     // own queries — the failure this assertion exists to prevent.

@@ -625,6 +625,8 @@ describe("dashboard window wiring order", () => {
       "view.on:did-fail-load",
       "win.on:closed",
       "win.on:resize",
+      // The resize settle's timers are cleared at teardown.
+      "win.on:closed",
       "win.on:closed",
       "win.on:enter-full-screen",
       "win.on:leave-full-screen",
@@ -697,9 +699,31 @@ describe("dashboard window wiring order", () => {
     assert.equal(ask(), true, "an unreadable store still answers, as remote");
   });
 
+  it("a frameless Linux window answers the preload's frameless ask with true", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "linux", frameless: true });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:linux-frameless")(event);
+    assert.equal(event.returnValue, true);
+  });
+
+  it("a framed Linux window answers the preload's frameless ask with false", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "linux", frameless: false });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:linux-frameless")(event);
+    assert.equal(event.returnValue, false);
+  });
+
+  it("a macOS window answers the preload's frameless ask with false", async (t) => {
+    const { ipcBeforeLoad } = await wireDashboardWindow(t, { platform: "darwin" });
+    const event = {};
+    ipcBeforeLoad.get("dashboard:linux-frameless")(event);
+    assert.equal(event.returnValue, false);
+  });
+
+
   it("a frameless Linux window injects caption controls after the drag band", async (t) => {
     const { wiring, onLoad, win } = await wireDashboardWindow(t, { platform: "linux", frameless: true });
-    assert.equal(wiring[0], "new WebContentsView:[\"--kc-linux-frameless\"]");
+    assert.equal(wiring[0], "new WebContentsView:[]");
     assert.ok(!wiring.includes("view.on:zoom-changed"), "zoom tracking is macOS/Windows only");
     assert.deepEqual(onLoad, [
       "view.send:fullscreen-changed",
@@ -723,8 +747,15 @@ describe("dashboard window wiring order", () => {
       ...recordingEmitter("child", []),
       setWindowOpenHandler(handler) { this.windowOpenHandler = handler; },
     });
-    // The session pop-out: a same-origin window.open the dashboard allows in-app.
-    assert.deepEqual(viewContents.windowOpenHandler({ url: "http://localhost:5476/chat/x" }), { action: "allow" });
+    // The session pop-out: a same-origin window.open the dashboard allows in-app,
+    // with the one-setter preload that lets it say it holds an unsaved edit (#59548).
+    const allowed = viewContents.windowOpenHandler({ url: "http://localhost:5476/chat/x" });
+    assert.equal(allowed.action, "allow");
+    assert.deepEqual(Object.keys(allowed.overrideBrowserWindowOptions), ["webPreferences"]);
+    assert.deepEqual(Object.keys(allowed.overrideBrowserWindowOptions.webPreferences), ["preload"]);
+    assert.match(allowed.overrideBrowserWindowOptions.webPreferences.preload, /[\\/]popout-preload\.js$/);
+    // A window opened on a blob: (a widget's own page) gets no preload at all.
+    assert.deepEqual(viewContents.windowOpenHandler({ url: "blob:http://localhost:5476/0b1c" }), { action: "allow" });
     const popout = { webContents: childContents() };
     viewContents.emit("did-create-window", popout);
     const nested = { webContents: childContents() };

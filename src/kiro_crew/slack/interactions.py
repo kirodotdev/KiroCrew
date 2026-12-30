@@ -47,6 +47,7 @@ from kiro_crew.messaging.identity import channel_inbound_permitted
 from kiro_crew.messaging.queue_drain import entries_queued_by
 from kiro_crew.messaging.renderer import count_redaction_tags, redaction_notice
 from kiro_crew.messaging.session_trust import is_session_trusted, trust_permitted
+from kiro_crew.row_cut import cut_text  # noqa: F401 -- re-bound for the facade
 from kiro_crew.security import (
     redact_and_truncate,
     redact_credentials,
@@ -111,6 +112,7 @@ from kiro_crew.slack.outbound import (
     release_options_answer,
     settle_options_answer,
 )
+from kiro_crew.slack.reconnect import client_after_reconnect
 from kiro_crew.slack.renderer import (
     TOOL_APPROVE_ACTION_PREFIX,
     TOOL_DENY_ACTION_PREFIX,
@@ -546,7 +548,7 @@ async def dispatch(payload: dict) -> None:
                 metadata={"user_id": user_id, "reason": "no_dashboard"},
             )
             return
-        if not _orch or not _orch.slack:
+        if not _orch or not await client_after_reconnect(_orch):
             sel().log_tool_invocation(
                 session_key="",
                 agent="kirocrew",
@@ -558,7 +560,7 @@ async def dispatch(payload: dict) -> None:
             )
             return
         try:
-            slot = await _import_thread_to_slot(_orch.slack, ds, channel, thread_ts)
+            slot = await _import_thread_to_slot(None, ds, channel, thread_ts)
         except (ChannelAgentMismatchError, AnchorHandoffRefused) as exc:
             notice, reason = import_refusal(exc)
             sel().log_tool_invocation(
@@ -570,7 +572,8 @@ async def dispatch(payload: dict) -> None:
                 outcome="denied",
                 metadata={"user_id": user_id, "reason": reason},
             )
-            await _orch.slack.post_message(channel, notice, thread_ts)
+            if slack := await client_after_reconnect(_orch):
+                await slack.post_message(channel, notice, thread_ts)
             return
         if not slot:
             sel().log_tool_invocation(
@@ -877,6 +880,8 @@ async def dispatch(payload: dict) -> None:
 
 
 _resume_locks: dict[str, LoopBoundLock] = {}
+_MAX_RESUME_LOCKS = 1000
+_RESUME_LOCKS_EVICTED_PER_PASS = 200
 _RESUME_TAB_CLOSED_MSG = (
     "Resumed in Slack. The dashboard tab stays closed; reopen it from History to see it there."
 )
@@ -917,11 +922,10 @@ async def _handle_resume_choice(
     if not session_key:
         return
 
-    # Bounded eviction to prevent unbounded memory growth
-    if len(_resume_locks) > 1000:
+    if len(_resume_locks) > _MAX_RESUME_LOCKS:
         evicted = 0
         for k in list(_resume_locks):
-            if evicted >= 200:
+            if evicted >= _RESUME_LOCKS_EVICTED_PER_PASS:
                 break
             if not _resume_locks[k].locked():
                 _resume_locks.pop(k, None)
@@ -1021,7 +1025,8 @@ async def _handle_resume_choice(
                 else "Session resumed. Continue the conversation in this thread."
             )
             try:
-                thread_ts = await _orch.slack.post_message(target_channel, thread_msg)
+                slack = await client_after_reconnect(_orch)
+                thread_ts = await slack.post_message(target_channel, thread_msg)
             except Exception:
                 logger.debug("Failed to create session thread", exc_info=True)
                 return
@@ -1031,7 +1036,8 @@ async def _handle_resume_choice(
             label = f"\u25b6\ufe0f Resumed *{title}* in thread."
         elif mode == "dm":
             try:
-                dm_channel = await _orch.slack.open_dm(user_id)
+                slack = await client_after_reconnect(_orch)
+                dm_channel = await slack.open_dm(user_id)
             except Exception:
                 logger.debug("Failed to open DM for session resume", exc_info=True)
                 return
@@ -1039,7 +1045,8 @@ async def _handle_resume_choice(
                 return
             header = "\u2500" * 15 + "\n" f"\U0001f504 Resumed: *{title}*\n" + "\u2500" * 15
             try:
-                header_ts = await _orch.slack.post_message(dm_channel, header)
+                slack = await client_after_reconnect(_orch)
+                header_ts = await slack.post_message(dm_channel, header)
             except Exception:
                 logger.debug("Failed to post DM resume header", exc_info=True)
                 return
@@ -1137,7 +1144,8 @@ async def _handle_resume_choice(
                     txt, _ = redact_credentials(txt)
                     icon = "\U0001f9d1" if role == "user" else "\U0001f916"
                     try:
-                        await _orch.slack.post_message(
+                        slack = await client_after_reconnect(_orch)
+                        await slack.post_message(
                             target_channel,
                             f"{icon} {txt}",
                             thread_ts,
@@ -1255,9 +1263,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.interactions_context import ack_button  # noqa: F401
     from kiro_crew.slack.interactions_modals import _PRIVATE_METADATA_CAP  # noqa: F401
     from kiro_crew.slack.interactions_modals import _SHORTCUT_MAX_FILES  # noqa: F401
+    from kiro_crew.slack.interactions_modals import _SHORTCUT_NAME_MAX  # noqa: F401
+    from kiro_crew.slack.interactions_modals import _SHORTCUT_TEXT_MAX  # noqa: F401
     from kiro_crew.slack.interactions_modals import _fit_private_metadata  # noqa: F401
     from kiro_crew.slack.interactions_modals import _handle_config_submission  # noqa: F401
     from kiro_crew.slack.interactions_modals import _handle_voice_config_submission  # noqa: F401
+    from kiro_crew.slack.interactions_modals import _redacted  # noqa: F401
     from kiro_crew.slack.interactions_settings import _refresh_channels_modal  # noqa: F401
     from kiro_crew.slack.interactions_settings import _save_then_apply  # noqa: F401
     from kiro_crew.slack.interactions_options import _ACTION_PAYLOAD_CAP  # noqa: F401
@@ -1274,6 +1285,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.interactions_options import (  # noqa: F401
         _handle_options_several_submission,
     )
+    from kiro_crew.slack.interactions_options import _linked_to_dashboard  # noqa: F401
     from kiro_crew.slack.interactions_options import _mark_button_clicked  # noqa: F401
     from kiro_crew.slack.interactions_options import _options_block_id  # noqa: F401
     from kiro_crew.slack.interactions_options import _options_choices_from_payload  # noqa: F401

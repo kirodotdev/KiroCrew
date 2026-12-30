@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.chat_attachments import same_text_modulo_images
+from kiro_crew.dashboard import owed_tabs, restored_rows
 from kiro_crew.dashboard.chat_persistence import (
     _restore_dismissed_source_links,
     _validate_turn_timeout_secs,
@@ -30,8 +31,11 @@ from kiro_crew.dashboard.chat_utils_slots import (
 )
 from kiro_crew.dashboard.display_floor import DISPLAY_FLOOR_KEY, clip_to_floor, read_display_floor
 from kiro_crew.dashboard.slot_ownership import app_holds_gateway_key, gateway_key_holder
+from kiro_crew.dashboard.slot_persistence.message_entries import _attach_variants
 from kiro_crew.dashboard.slot_persistence.metadata_values import (
     _mark_source_links_off_unread,
+    _rebase_rehydrated_refresh_mark,
+    _rehydrate_slot_title,
     _restore_source_links_off,
 )
 from kiro_crew.dashboard.state import (
@@ -726,6 +730,11 @@ def _bind_cron_slot(
     # bound or surfaced instead.
     if app_holds_gateway_key(state, name, "cron.bind_slot"):
         return None
+    if owed_tabs.refuses_create(state, name):
+        # The job's saved tab did not come back in time, and a new one here would be
+        # saved over it. The result still reaches the bell and the run's history.
+        logger.warning("Cron '%s': its saved tab is still loading; result not shown there", job.id)
+        return None
     # Whether this call MINTS the tab decides whether it is filed into the job's
     # chat folder (see the end): a tab found in the table -- filed, unfiled or
     # dragged somewhere by the reader -- is left exactly where it is.
@@ -1411,10 +1420,11 @@ def _drop_history_copy(log: "ConversationLog", copy_key: str) -> None:
 
 def read_cron_tab_rows(log: "ConversationLog", key: str) -> CronTabRows:
     """*key*'s rows for hydrating its tab: without those its display floor hides."""
-    rows = log.read_messages(key)
+    rows = restored_rows.read(log, key, chained=False)
     floor = read_display_floor(log, key)
     shown, start, _ = clip_to_floor(rows, 0, floor) if floor else (rows, 0, False)
-    return shown, (start, durable_row_count(rows[:start]))
+    hidden = (start, durable_row_count(rows[:start]))
+    return restored_rows.RestoredRows(shown, rows.archived, files=rows.files), hidden
 
 
 async def prefetch_cron_history(
@@ -1567,6 +1577,75 @@ def seed_minted_cron_tab(state: DashboardState, slot: Any, line: Mapping[str, An
         seed_project_line(state, slot, dict(line))
 
 
+def seed_reopened_cron_chat(state: DashboardState, slot: Any, line: Mapping[str, Any]) -> None:
+    """Give a script cron's new tab of its closed chat what that chat's saved *line* holds.
+
+    Both routes a script cron reaches a closed chat through call this once the creator
+    fence has loaded and authorized *line*: the create route (``ctx.open_session``) and
+    the send route (``ctx.send_to_session``). The saved title comes back as a titled
+    name, so the automatic titler leaves it and a rename the person made stays; the
+    tab's marks and project directory come back through :func:`seed_minted_cron_tab`.
+    """
+    title = line.get("title")
+    if isinstance(title, str) and title:
+        _rehydrate_slot_title(slot, title, titled=True, metadata=line)
+        _rebase_rehydrated_refresh_mark(slot)
+    seed_minted_cron_tab(state, slot, line)
+
+
+async def stamp_cron_chat(
+    state: DashboardState, slot: Any, created_by: str, line: dict[str, Any] | None
+) -> None:
+    """Stamp a tab a script cron's send just minted as that cron's, then reopen its chat.
+
+    Awaited after the mint, before the turn; up to its one await it runs in the mint's
+    synchronous window. *line* is the saved line the creator fence authorized, empty
+    for a new chat: the tab takes its model and effort (unless a live tab on the
+    conversation holds a chosen model), title and filing. An effort outside the
+    built-in set restores as the default; its marker is then read in a worker thread,
+    shielded from a cancelled send, and set only if the tab is still the live one for its
+    key on the same binding, with neither pick generation moved and no queued effort
+    pick, so a close or any pick stands.
+
+    shortcut: a second send during the read, or anything else that changes the tab
+    during it, leaves the tab as that left it or on the default effort, as without
+    this restore; closing the first needs a slot field the pre-turn window load awaits.
+    """
+    from kiro_crew.dashboard import chat_persistence as cp
+    from kiro_crew.dashboard.slot_persistence.metadata_values import _restore_model_fields
+    from kiro_crew.dashboard.transcript_binding import live_model_outranks_disk
+
+    slot._created_by = created_by
+    if not line:
+        return
+    restored = not live_model_outranks_disk(state, slot)
+    if restored:
+        _restore_model_fields(slot, line, cfg=None)
+    seed_reopened_cron_chat(state, slot, line)
+    effort = line.get("reasoning_effort")
+    if not restored or not effort or slot.reasoning_effort:
+        return
+    binding, gens = slot._binding, (slot._model_pick_gen, slot._effort_pick_gen)
+
+    async def _set_if_marked() -> None:
+        if not await asyncio.to_thread(cp._has_validated_effort_marker, effort):
+            return
+        # The fence a queued pick's effort half yields to (apply_pending_model_pick,
+        # _rollback_pick): the same binding, and neither pick generation moved.
+        unmoved = slot._binding is binding and (slot._model_pick_gen, slot._effort_pick_gen) == gens
+        queued = getattr(slot._pending_model_pick, "reasoning_effort", None) is not None
+        if state._slots.get(slot.key) is slot and unmoved and not queued:
+            slot.reasoning_effort = cp._validate_reasoning_effort(effort, persisted_marker=True)
+
+    _PENDING_EFFORT_RESTORES.add(task := asyncio.ensure_future(_set_if_marked()))
+    task.add_done_callback(_PENDING_EFFORT_RESTORES.discard)
+    await asyncio.shield(task)
+
+
+#: Holds each shielded restore, so one a cancelled send left running is not collected.
+_PENDING_EFFORT_RESTORES: set[asyncio.Future[None]] = set()
+
+
 async def ensure_cron_slot(state: DashboardState, job: "CronJob") -> None:
     """Make an eligible job's tab exist — and carry its identity — at run START.
 
@@ -1600,6 +1679,8 @@ async def ensure_cron_slot(state: DashboardState, job: "CronJob") -> None:
     # Resolved before the turn starts, so the turn's own session_create meets a
     # tab in the workspace the turn runs in, an already linked tab included.
     workspace = await asyncio.to_thread(cron_tab_workspace, job)
+    # The tab this job had before a restart is the restore's to build.
+    await owed_tabs.until_not_owed(state, f"cron-{job.id}", owed_tabs.WORK_WAIT_SECONDS)
     slot = state.get_slot(f"cron-{job.id}")
     if _held_by_another(slot):
         # Never adopted (see _bind_cron_slot). Returned before any transcript
@@ -1693,7 +1774,8 @@ def hydrate_slot_from_history(
     """Load the newest ``CRON_TAB_HYDRATE_ROWS`` pre-loaded rows into a new slot.
 
     *hidden* is :data:`CronTabRows`'s count of the on-disk rows before *messages*
-    that a display floor hides: the slot's frozen prefix, so a save keeps them.
+    that a display floor hides. Those and the rows of *messages* the cap leaves out
+    are the slot's frozen prefix: a save keeps them, and the positions count them.
 
     Each row's ``meta`` rides along so a persisted ``meta.mid`` survives the
     round trip (``_ChatSlot.append`` preserves a supplied id and mints one only
@@ -1703,8 +1785,16 @@ def hydrate_slot_from_history(
     reconciliation selects the identity walk, no window id matches, and the
     whole hydrated history is served twice until the next flush rewrites it.
     """
-    if hidden[0]:
-        slot._disk_older_count, slot._disk_older_durable_count = hidden
+    archived = 0
+    if isinstance(messages, restored_rows.RestoredRows):
+        archived = messages.archived
+        restored_rows.note_files(slot, messages.files)
+    capped = max(0, len(messages) - CRON_TAB_HYDRATE_ROWS)
+    if hidden[0] or ((capped or archived) and not slot.messages):
+        slot._disk_older_count = hidden[0] + capped
+        restored_rows.set_position_base(
+            slot, hidden[1] + durable_row_count(messages[:capped]), archived
+        )
     # Only rows a reused slot held BEFORE this replay are skipped. Checking the
     # growing window would drop a replayed row that repeats an earlier one (a
     # second "yes"), and the next save would then write it ahead of the window.
@@ -1718,10 +1808,17 @@ def hydrate_slot_from_history(
         if content in held:
             continue
         ts = msg.get("ts")
+        # The row's stored class wins, as _load_rehydrated_window replays it: a
+        # Stop card's JSON class is its only record of being one, and the save
+        # writes the window's classes back. The fallback stays this replay's own
+        # (not default_row_cls), so a row with no stored class reads as before.
+        cls = msg.get("cls")
+        if not isinstance(cls, str) or not cls:
+            cls = f"msg msg-{'a' if role == 'assistant' else 'u'}"
         slot.append(
             role,
             content,
-            f"msg msg-{'a' if role == 'assistant' else 'u'}",
+            cls,
             # The row's own time, as _load_rehydrated_window replays it: the save
             # writes the window back, so a missing ts would stamp the reopen's time.
             ts=ts if isinstance(ts, str) else "",
@@ -1729,3 +1826,5 @@ def hydrate_slot_from_history(
             meta=(msg["meta"] if isinstance(msg.get("meta"), dict) else None),
             mint_mid=False,
         )
+        # The replies Regenerate kept: the save writes them back from the window.
+        _attach_variants(slot, msg)

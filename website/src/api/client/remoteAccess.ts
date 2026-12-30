@@ -166,6 +166,9 @@ export interface RemoteControlState {
   requested: boolean
   locked: boolean
   running: boolean
+  /** The relay's id for this Crew's endpoint, which a relay admin maps a Slack channel to.
+   *  Present only while connected. */
+  endpoint_id?: string
   /** Not connected yet but on its way (starting, or waiting for a host token): no restart needed. */
   connecting?: boolean
   /** On, but this gateway runs no relay client (turned on since it started), or config names
@@ -181,7 +184,7 @@ export interface RemoteControlState {
   stop_reason?: string
 }
 
-export function createRemoteAccessEndpoints({ get, post, put, j }: ClientTransport) {
+export function createRemoteAccessEndpoints({ get, post, put, j, jMobileLinkStatus }: ClientTransport) {
   const mobileAccess = {
     // `sessionKey` MUST carry the active slot's key (`dashboard:<slot>`) when one
     // is active: the server's restricted-session guard reads X-Session-Key, and
@@ -196,6 +199,12 @@ export function createRemoteAccessEndpoints({ get, post, put, j }: ClientTranspo
        *  when the encode failed: the link alone still works. A credential. */
       image?: string
     }>,
+    // Whether a link this session lent (the sign-in link above or the phone QR
+    // below) has been opened yet. The token rides the body, never the URL: it
+    // is a credential until its click window closes. A link the caller's
+    // session did not lend answers 404 `not_found`, which is not journaled.
+    mobileLinkStatus: (token: string) =>
+      post('/api/auth/mobile-link/status', { token }).then(jMobileLinkStatus) as Promise<{ redeemed: boolean }>,
     // Phone-connection methods available on this deployment under the current
     // governance ceiling (CPP mobile_connect seam). Descriptor-only: minting the
     // credential stays on each method's own endpoint above/below. An empty list

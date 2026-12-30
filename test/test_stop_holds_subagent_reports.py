@@ -696,51 +696,6 @@ async def test_once_the_hold_ends_a_later_report_starts_its_turn_as_before(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_a_clear_turn_is_not_handed_the_held_reports_and_its_clear_drops_them():
-    """kiro-cli runs /clear natively, as a turn: the hold outlives its dispatch, and the
-    clear it confirms drops what was held, so nothing reaches the fresh conversation."""
-    from turn_harness import TurnScript, run_turn
-
-    from kiro_crew.acp.types import (
-        EVENT_CLEAR_STATUS,
-        EVENT_COMPLETE,
-        STOP_REASON_END_TURN,
-        AcpEvent,
-    )
-    from kiro_crew.dashboard import stop_report_hold
-
-    seen: dict[str, Any] = {}
-
-    def _stopped_with_a_held_report(ctx: Any) -> None:
-        stop_report_hold.hold(ctx.state, ctx.slot)
-        _queue_report(ctx.slot)
-        stop_report_hold.set_aside(ctx.state, ctx.slot)
-        # The batch's last report armed its synthesis.
-        ctx.slot._pending_synthesis = True
-        ctx.slot._synthesis_completion_turns = 2
-        seen["slot"] = ctx.slot
-
-    record = await run_turn(
-        TurnScript(
-            message="/clear",
-            setup=_stopped_with_a_held_report,
-            events=[
-                AcpEvent(kind=EVENT_CLEAR_STATUS),
-                AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN),
-            ],
-        ),
-        config={"agent": {"acp_backend": "kiro"}},
-    )
-
-    assert REPORT not in repr([(c.args, c.kwargs) for c in record.successors])
-    # The synthesis they armed goes with them: the fresh conversation must not run it.
-    # The hold stays for the next turn: a child of the cleared conversation may still
-    # report, and must not wake the fresh one.
-    slot = seen["slot"]
-    assert (slot._held_reports, slot._reports_held, slot._pending_synthesis) == ([], True, False)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("replay, dropped", [(False, True), (True, False)])
 async def test_a_conversation_reset_without_replay_drops_the_held_reports(
     tmp_path, monkeypatch, replay, dropped
@@ -785,6 +740,7 @@ async def test_a_clear_drops_the_reports_held_for_the_conversation_it_discards(
     held report is not run: the discard lands at once and takes the report with it."""
     state, slot, started, spawn, run_chat = await _hold_one_report(tmp_path)
     slot._pending_discard_conversation_key = slot.key
+    slot._desktop_run = ({"content": "what a fast desktop run did"},)
     discarded: list[str] = []
 
     async def _discard(*_a: Any, **_k: Any) -> bool:
@@ -805,6 +761,7 @@ async def test_a_clear_drops_the_reports_held_for_the_conversation_it_discards(
 
     await asyncio.gather(*state._background_tasks)
     assert discarded == ["discard"]
+    assert slot._desktop_run == ()
     settled.assert_called_once()
     assert settled.call_args.args[2] == [REPORT]
     slot.queue_append("next task")

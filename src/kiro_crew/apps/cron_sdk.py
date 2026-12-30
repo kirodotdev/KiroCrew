@@ -506,8 +506,10 @@ class CronSDK:
         ``ValueError`` at create time instead of silently resolving to UTC when
         the job fires.
 
-        ``approval_mode`` is ``""`` (hook-based approval, the default) or
-        ``"auto"``, which auto-approves the job's tool calls. An unattended
+        ``approval_mode`` is ``""`` (Normal, hook-based approval, the default),
+        ``"trust_reads"`` (Reads: read-only calls run) or ``"auto"`` (Trust),
+        which auto-approves the job's tool calls; the spellings
+        ``cron_service.approval_modes`` lists are accepted too. An unattended
         agent job needs ``"auto"`` AT CREATE: with hook-based approval every
         tool call waits on a prompt nobody is present to answer, so the run
         stalls and repeated failures eventually auto-pause the job. Any other

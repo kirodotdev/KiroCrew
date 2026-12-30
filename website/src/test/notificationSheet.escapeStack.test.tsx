@@ -8,7 +8,8 @@
  * open detail, then the sheet), and the next press reaches the layer below.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -111,6 +112,21 @@ describe('bell sheet Escape on the Escape stack', () => {
     expect(sheet().selectedTs).toBeNull()
     expect(sheet().open).toBe(true)
     expect(log).toEqual([])
+  })
+
+  it('one Escape closes the sheet once Smart notification goes off with a card open', () => {
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={new QueryClient()}><Provider store={createTestStore()}><MemoryRouter>{children}</MemoryRouter></Provider></QueryClientProvider>
+    )
+    const { result, rerender } = renderHook(({ smart }) => useNotificationSheet(smart), { wrapper, initialProps: { smart: true } })
+    act(() => { result.current.toggle() })
+    act(() => { result.current.setInboxOpenId('note:1') })
+    expect(result.current.inboxOpenId).toBe('note:1')
+
+    rerender({ smart: false })
+    expect(result.current.inboxOpenId).toBeNull()
+    escape()
+    expect(result.current.open).toBe(false)
   })
 
   it('an Escape on an armed Clear control disarms it and keeps the sheet', async () => {

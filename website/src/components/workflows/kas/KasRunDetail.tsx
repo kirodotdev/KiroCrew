@@ -34,10 +34,9 @@ import { KasLoopExhaustedControls, KasPauseReasonLine, KasPlanUpdateLine, KasSte
 import { KasQuestionCard } from './KasQuestionCard'
 import { KasRunStatusIcon, useNow } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
-import { KasApprovalCard, approvalAnswerFailure } from './KasRunView'
+import { KasRunApproval } from './KasRunView'
 import { KasStepChat } from './KasStepChat'
 import { KasStepsTree } from './KasStepsTree'
-import { useKasRunActions } from './useKasWorkflows'
 
 /** Re-exported for the panel list, which imports it from here. */
 export { KasStepsTree }
@@ -67,7 +66,6 @@ export function KasRunDetail({
   onBack: () => void
 }) {
   const dispatch = useAppDispatch()
-  const { answer } = useKasRunActions()
   const { controls, failure: controlFailure } = useKasRunControls(row, { withDelete: true })
   const parentSlot = row.slotKey || slotKey
   const chatTitle = useAppSelector(s => {
@@ -169,13 +167,7 @@ export function KasRunDetail({
       ))}
 
       {approvals.map(approval => (
-        <KasApprovalCard
-          key={approval.key}
-          approval={approval}
-          pending={answer.isPending && answer.variables?.key === approval.key}
-          error={approvalAnswerFailure(answer, approval.key)}
-          onAnswer={optionId => answer.mutate({ key: approval.key, optionId })}
-        />
+        <KasRunApproval key={approval.key} approval={approval} />
       ))}
 
       {/* Tree table on top, full width; the selected step's chat below it. */}

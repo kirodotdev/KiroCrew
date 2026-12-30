@@ -100,6 +100,7 @@ def _sudo_run(
     input_text: str | None = None,
     cwd: str | None = None,
     env: dict[str, str] | None = None,
+    prompt: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     """Run a command with root privilege, capturing output.
 
@@ -107,7 +108,8 @@ def _sudo_run(
     :func:`_privilege_prefix`). Sudo prompts for a password on first use;
     subsequent calls within the cached ticket window run silently. All call
     sites (``install``, ``uninstall``, ``stop``) are interactive user commands
-    invoked from a TTY, so we always allow the prompt.
+    invoked from a TTY, so the prompt is allowed by default. ``prompt=False``
+    (``sudo -n``) is for an optional step: it fails at once where sudo would ask.
 
     A missing ``sudo`` is turned into a synthetic non-zero result rather than a
     raised ``FileNotFoundError``, so best-effort callers (``restart``, ``stop``)
@@ -115,9 +117,12 @@ def _sudo_run(
     (``install`` / ``uninstall``) call :func:`_require_privilege` first, so they
     surface the precise reason before reaching here.
     """
+    prefix = _privilege_prefix()
+    if prefix and not prompt:
+        prefix = [*prefix, "-n"]
     try:
         return subprocess.run(
-            [*_privilege_prefix(), *args],
+            [*prefix, *args],
             input=input_text,
             cwd=cwd,
             env=env,
@@ -132,7 +137,7 @@ def _sudo_run(
 
 
 def _systemctl(
-    *args: str, sudo: bool = True, user: bool = False
+    *args: str, sudo: bool = True, user: bool = False, prompt: bool = True
 ) -> subprocess.CompletedProcess[str]:
     """Run ``systemctl`` against one scope: the system manager, or with
     ``user=True`` the calling account's own manager (``systemctl --user``).
@@ -147,6 +152,9 @@ def _systemctl(
     no login-session variables (a gateway started from a system unit, and every
     shell it spawns) still finds the account's bus when its socket exists, and a
     "not reachable" reading names a host condition, not a missing variable.
+
+    ``prompt=False`` keeps a system-scope call from asking for a password
+    (see :func:`_sudo_run`).
     """
     if user:
         return subprocess.run(
@@ -157,7 +165,7 @@ def _systemctl(
             **UTF8_TEXT,
         )
     if sudo:
-        return _sudo_run("systemctl", *args)
+        return _sudo_run("systemctl", *args, prompt=prompt)
     return subprocess.run(["systemctl", *args], capture_output=True, check=False, **UTF8_TEXT)
 
 
@@ -443,8 +451,8 @@ def _restart_policy_line(state: _UnitState) -> str | None:
     remedy, or ``None`` when there is nothing to say.
 
     A unit written before ``render_unit`` emitted ``Restart=always`` carries
-    ``Restart=on-failure``, which never relaunches a gateway that exits 0: the
-    stale-asset watchdog's exit, and an in-place ``kirocrew restart``, leave the
+    ``Restart=on-failure``, which never relaunches a gateway that exits 0 (a
+    SIGTERM from outside systemd ends it with 0), so such an exit leaves the
     host with no gateway. Advisory, unlike :func:`_stale_unit_lines`: a host can
     run on such a unit for good, so ``kirocrew doctor`` warns without counting it
     as an issue. Same reading as :func:`_stale_unit_line`: the manager's loaded

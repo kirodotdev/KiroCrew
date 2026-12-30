@@ -13,7 +13,7 @@ already gone green on every lane with auto-merge armed.
 ```
 monitor_start(
   message="Check https://github.com/owner/repo/pull/123 with green_age.py "
-          "--pr 123 then pr_status.py --reviewers <profile reviewer names>. "
+          "--pr 123 then pr_status.py --reviewers gpt,opus. "
           "green_age 30: rebase and run the gates and related tests in a "
           "throwaway detached worktree. Green: do NOT push; move the "
           "branch to it and report it. Otherwise leave the branch "

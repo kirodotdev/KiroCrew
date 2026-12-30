@@ -33,6 +33,7 @@ from kiro_crew.dashboard import crew_api_event_records as event_records
 from kiro_crew.dashboard import crew_api_events as events
 from kiro_crew.dashboard.crew_api_conversations import OWNER, ConversationStore
 from kiro_crew.dashboard.crew_api_event_records import EventLog, Resync
+from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK, ResponseStore
 from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout
 
 client = _responses_client  # the route fixture of the POST /v1/responses tests
@@ -581,6 +582,44 @@ def test_a_conversation_whose_time_is_up_takes_its_stream_with_it(tmp_path) -> N
     store._swept_at = None
     store.sweep()
     assert [p for p in store.events.directory.iterdir() if p.is_file()] == []
+
+
+def test_a_delete_cannot_come_between_the_record_and_the_stream(tmp_path, monkeypatch) -> None:
+    store = ConversationStore(directory=tmp_path / "conversations", clock=_Clock())
+    responses = ResponseStore(directory=tmp_path / "responses", clock=store.clock)
+    made = store.create({}, OWNER)["id"]
+    store.events.append(made, event_records.TURN_STARTED, RESP)
+    store.events.append(made, event_records.TURN_COMPLETED, RESP)
+    events_after = store.events.events_after
+    deleted: list[bool] = []
+
+    def delete_unless_held() -> None:
+        # A delete takes RETENTION_LOCK, so it runs here only while the reader holds none.
+        if not RETENTION_LOCK.acquire(blocking=False):
+            deleted.append(False)
+            return
+        try:
+            deleted.append(store.delete(made, OWNER, responses))
+        finally:
+            RETENTION_LOCK.release()
+
+    def delete_then_read(conversation_id: str, since: int | None, limit: int) -> dict[str, Any]:
+        thread = threading.Thread(target=delete_unless_held)
+        thread.start()
+        thread.join(default_timeout())
+        assert not thread.is_alive(), "the delete worker never finished"
+        return events_after(conversation_id, since, limit)
+
+    monkeypatch.setattr(store.events, "events_after", delete_then_read)
+    try:
+        page = events._read(store, made, 1, 10, OWNER)
+    except Resync:
+        pytest.fail("a delete came between the record and the stream: 410 instead of the page")
+    monkeypatch.setattr(store.events, "events_after", events_after)
+    assert deleted == [False]
+    assert page is not None and _types(page) == [event_records.TURN_COMPLETED]
+    assert store.delete(made, OWNER, responses)
+    assert events._read(store, made, 2, 10, OWNER) is None
 
 
 def test_the_streams_live_in_the_directory_no_sandbox_reads(tmp_path) -> None:

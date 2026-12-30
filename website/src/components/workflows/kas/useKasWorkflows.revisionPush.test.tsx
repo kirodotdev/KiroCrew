@@ -121,7 +121,7 @@ describe('KAS state hooks and the revision frame', () => {
       { wrapper },
     )
     await act(async () => { await vi.advanceTimersByTimeAsync(10) })
-    expect(result.current.composer.approvals.map(a => a.key)).toEqual(['ap-old'])
+    expect(result.current.composer.map(a => a.key)).toEqual(['ap-old'])
 
     // When: the new process, whose revision started again at 0, has also reached 3 when the socket opens.
     kasState.mockResolvedValue({
@@ -137,7 +137,7 @@ describe('KAS state hooks and the revision frame', () => {
 
     // Then: the page shows the new process's run and approval.
     expect(result.current.state.data?.runs.map(r => r.workflowId)).toEqual(['wf-new'])
-    expect(result.current.composer.approvals.map(a => a.key)).toEqual(['ap-new'])
+    expect(result.current.composer.map(a => a.key)).toEqual(['ap-new'])
   })
 
   it('keep the cached answer when a read brings the same state', async () => {
@@ -154,7 +154,7 @@ describe('KAS state hooks and the revision frame', () => {
       { wrapper },
     )
     await act(async () => { await vi.advanceTimersByTimeAsync(10) })
-    const before = { state: result.current.state.data, approvals: result.current.composer.approvals }
+    const before = { state: result.current.state.data, approvals: result.current.composer }
 
     // When: a socket open reads the state again and gets an equal answer.
     await act(async () => {
@@ -165,7 +165,7 @@ describe('KAS state hooks and the revision frame', () => {
     // Then: the hooks hand back the same objects, so nothing re-renders.
     expect(kasState).toHaveBeenCalledTimes(2)
     expect(result.current.state.data).toBe(before.state)
-    expect(result.current.composer.approvals).toBe(before.approvals)
+    expect(result.current.composer).toBe(before.approvals)
   })
 
   it('reads a running step\'s transcript when it changed, never on a clock', async () => {

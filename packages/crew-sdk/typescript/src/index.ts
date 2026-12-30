@@ -44,7 +44,10 @@ export interface CrewOptions {
 /** A refusal: the status, and the error body the spec documents when it parses. */
 export class CrewApiError extends Error {
   readonly status: number;
-  /** The Crew API error code. The set is open: fall back on status. */
+  /**
+   * The Crew API error code, the OAuth error name, or the code a refusal sends beside
+   * its message in `error`. The set is open: fall back on status.
+   */
   readonly code: string | undefined;
   readonly type: string | undefined;
   readonly requestId: string | undefined;
@@ -54,13 +57,25 @@ export class CrewApiError extends Error {
   readonly response: Response;
 
   constructor(response: Response, body: unknown) {
-    const inner = (body as { error?: unknown } | undefined)?.error;
+    const refusal = body as { error?: unknown; code?: unknown; error_description?: unknown } | null | undefined;
+    const inner = refusal?.error;
     let code: string | undefined;
     let type: string | undefined;
     let message: string | undefined;
     let requestId: string | undefined;
     if (inner && typeof inner === 'object') {
       ({ code, type, message, request_id: requestId } = inner as Record<string, string | undefined>);
+    } else if (typeof inner === 'string') {
+      if (typeof refusal?.code === 'string' && refusal.code !== inner) {
+        // A gateway refusal outside the contract: a message, and its code beside it.
+        code = refusal.code;
+        message = inner;
+      } else {
+        // The OAuth error body (the local authorization routes repeat `error` as `code`).
+        code = inner;
+        type = 'oauth_error';
+        if (typeof refusal?.error_description === 'string') message = refusal.error_description;
+      }
     }
     super(`${response.status}${code ? ` ${code}` : ''}${message ? `: ${message}` : ''}`);
     this.name = 'CrewApiError';
@@ -130,10 +145,21 @@ export interface Crew {
   openaiOptions(): Promise<{ baseURL: string; apiKey: string }>;
   /** POST /v1/responses with `stream: true`; yields each event as it arrives. */
   streamResponse(body: CreateResponseRequest, options?: StreamOptions): AsyncGenerator<ResponseStreamEvent>;
-  /** GET /v1/responses/{id}?stream=true: pick a stream up after event `startingAfter`. */
+  /**
+   * GET /v1/responses/{id}?stream=true: pick a stream up after event `startingAfter`.
+   * A stream that starts with `response.created` (or at a `sequence_number` not past
+   * `startingAfter`) is the whole stream again, as the server sends for a cursor taken
+   * after a tool call: drop the text gathered so far and rebuild it from this one.
+   */
   resumeResponse(responseId: string, options?: StreamOptions & { startingAfter?: number }): AsyncGenerator<ResponseStreamEvent>;
-  /** GET /v1/crew/events as an event stream. Pass the last `seq` you handled as `since` to resume. */
-  streamEvents(options?: StreamOptions & { conversation?: string; bot?: string[]; since?: number }): AsyncGenerator<CrewEvent>;
+  /**
+   * GET /v1/crew/events as an event stream: one conversation's or one dashboard chat's
+   * events when named, else the instance's. Pass the last `seq` you handled as `since` to
+   * resume. Naming both `conversation` and `chat` throws a TypeError and sends nothing.
+   */
+  streamEvents(
+    options?: StreamOptions & { conversation?: string; chat?: string; bot?: string[]; since?: number },
+  ): AsyncGenerator<CrewEvent>;
   /** Follow a chat's running turn (owner only); resume with responseId and startingAfter. */
   streamChat(chatId: string, options?: StreamOptions & { responseId?: string; startingAfter?: number }): AsyncGenerator<ResponseStreamEvent>;
 }
@@ -258,13 +284,17 @@ export function createCrew(options: CrewOptions = {}): Crew {
       }
       if (!ended) throw new StreamClosedError(responseId, sequenceNumber);
     },
-    streamEvents: (stream) =>
-      sse(
+    streamEvents: (stream) => {
+      if (stream?.conversation !== undefined && stream.chat !== undefined) {
+        throw new TypeError('conversation and chat cannot be combined');
+      }
+      return sse(
         'GET',
         '/v1/crew/events',
-        { conversation: stream?.conversation, bot: stream?.bot, since: stream?.since },
+        { conversation: stream?.conversation, chat: stream?.chat, bot: stream?.bot, since: stream?.since },
         undefined,
         stream,
-      ),
+      );
+    },
   };
 }

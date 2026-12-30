@@ -16,6 +16,7 @@ takes its ``_review_contract`` from here: one contract per load.
 import importlib.machinery
 import importlib.util
 import os
+import re
 
 
 class _NoBytecodeSourceLoader(importlib.machinery.SourceFileLoader):
@@ -87,6 +88,49 @@ def classify_check(entry):
             return "running"
         return "fail"
     return "fail"  # unknown shape -> fail closed
+
+
+#: CI's two aggregates an AI review BLOCK turns red: the AI Review Hold step fails Lint
+#: Gate, and Coverage Gate needs Lint Gate.
+HOLD_GATES = ("Lint Gate", "Coverage Gate")
+#: What that step's error annotation on Lint Gate says (``ci.yml``).
+HOLD_MARK = "AI Review Hold: an AI review lane published BLOCK"
+_LINT_JOB_RE = re.compile(r"^(Backend|Frontend) Lint\b")
+HOLD_NOTE = (
+    "red only because the AI Review Hold failed it: Lint Gate carries the hold's annotation "
+    "and no lint job failed. Fix or override the BLOCKing AI lane, then re-run Lint Gate's "
+    "failed job; do not fix lint or coverage."
+)
+
+
+def ai_hold_gates(rollup, annotations):
+    """The (name, workflowRunId) of each HOLD_GATES row red only because of the AI Review Hold.
+
+    ``annotations(entry)`` returns the failed Lint Gate row's annotation messages, or None
+    when they cannot be read. Only that annotation proves the hold: a timed-out or
+    cancelled Lint Gate beside a red AI lane is not one.
+    """
+    failed = [e for e in rollup if classify_check(e) == "fail"]
+    held = set()
+    for gate in failed:
+        run_id = gate.get("workflowRunId")
+        if gate.get("name") != HOLD_GATES[0] or run_id is None:
+            continue
+        # Judged within the gate's own run: another run's lint red is that run's.
+        same_run = [e for e in failed if e.get("workflowRunId") == run_id]
+        if any(_LINT_JOB_RE.search(e.get("name") or "") for e in same_run):
+            continue
+        if not any(HOLD_MARK in (m or "") for m in annotations(gate) or []):
+            continue
+        held.add((HOLD_GATES[0], run_id))
+        # Coverage Gate needs Lint Gate, so the held run's Coverage Gate fails too; a
+        # timeout or a cancellation of its own is not that.
+        if any(
+            e.get("name") == HOLD_GATES[1] and (e.get("conclusion") or "").upper() == "FAILURE"
+            for e in same_run
+        ):
+            held.add((HOLD_GATES[1], run_id))
+    return held
 
 
 def superseded_key(entry):

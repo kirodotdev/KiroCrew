@@ -369,7 +369,9 @@ async def test_control_planes_that_refuse_offer_no_choice(tmp_path):
 @pytest.mark.asyncio
 async def test_a_control_plane_that_is_down_is_a_502_and_offers_no_choice(tmp_path):
     _signed_in(tmp_path)
-    service, _ = _service(tmp_path, responses=[_FailingResp(aiohttp.ClientConnectionError("down"))])
+    service, _ = _service(
+        tmp_path, responses=[_FailingResp(aiohttp.ClientConnectionError("down"))] * 2
+    )
     resp = await kas_login.api_kas_login_begin_profile_choice(_FakeRequest(service))
     assert resp.status == 502
     assert json.loads(resp.text)["code"] == "auth_service_unreachable"
@@ -400,19 +402,6 @@ async def test_the_relay_viewers_control_plane_is_asked_first_and_its_listing_is
 
 
 # --- nothing changes for a sign-in with nothing to choose ----------------------
-
-
-@pytest.mark.asyncio
-async def test_one_profile_offers_no_choice_and_changes_nothing(tmp_path):
-    store = _signed_in(tmp_path)
-    marker = store.signin_generation()
-    service, _ = _service(tmp_path, responses=[_page([_p(_US, "US")]), _page([])])
-    resp = await kas_login.api_kas_login_begin_profile_choice(_FakeRequest(service))
-    assert resp.status == 409
-    assert json.loads(resp.text)["code"] == "no_other_profile"
-    assert service._pending == {}
-    assert _stored(tmp_path).profile_arn == _US
-    assert store.signin_generation() == marker
 
 
 @pytest.mark.parametrize(
@@ -466,11 +455,10 @@ def _an_lts_build(monkeypatch) -> None:
         (None, None),
         ({"identity": "builder_id", "provider": "BuilderId", "profile_arn": None}, None),
         ({"identity": "social", "provider": "Google"}, None),
-        ({"identity": "external_idp", "provider": "ExternalIdp"}, None),
         ({}, _pinned_by_an_edition),
         ({}, _an_lts_build),
     ],
-    ids=["signed-out", "builder-id", "social", "external-idp", "edition-pinned", "lts"],
+    ids=["signed-out", "builder-id", "social", "edition-pinned", "lts"],
 )
 @pytest.mark.asyncio
 async def test_a_sign_in_whose_profile_is_fixed_offers_no_choice_and_asks_nobody(

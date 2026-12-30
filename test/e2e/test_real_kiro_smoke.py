@@ -224,6 +224,7 @@ def _booted_with_real_kiro(
             timeout=_READY_TIMEOUT,
             kiro_bin=kiro_bin,
             before_spawn=_preflight,
+            fake_kas_engine=False,
         ) as handle:
             client = _Client(handle.port, handle.token)
             client.diagnostics = handle.diagnostics
@@ -618,10 +619,15 @@ def _set_smoke_project(home: Path, project: Path) -> None:
     The gateway's start takes this file as its approved config. Where the host seals
     ``config.json``, this process's write after boot is never endorsed (its data home
     is another one), so it stays pending review and a new slot would never see it.
+
+    It selects the Kiro CLI harness: the default, KAS, runs Kiro Crew's own engine
+    (``acp/kas_route.py``) and never the host's kiro-cli this smoke drives.
     """
+    from kiro_crew.agent_sdk.backends import STORED_BACKEND_KIRO
     from kiro_crew.config.loader import update_config_locked
 
     def configure(data: dict) -> dict:
+        data.setdefault("agent", {})["acp_backend"] = STORED_BACKEND_KIRO
         data.setdefault("session", {})["eager_spawn"] = False
         data.setdefault("dashboard", {})["default_project"] = str(project)
         return data

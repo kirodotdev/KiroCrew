@@ -329,8 +329,14 @@ def _run_stdio_dispatch_loop(
         call_tool_fn if tools_owner is None else tools_owner
     )
 
-    def _tool_response(text: str) -> dict[str, Any]:
-        """Frame a tool result, flagging ``Error:`` prose when opted in."""
+    def _tool_response(text: str, caller: "CallerContext | None" = None) -> dict[str, Any]:
+        """Frame a tool result, flagging ``Error:`` prose when opted in.
+
+        *text* is first fitted to what *caller*'s engine passes on whole.
+        """
+        from kiro_crew.mcp_reply_limit import fit_answer, limit_for
+
+        text = fit_answer(text, limit_for(caller), server_name)
         flagged = error_prefix_is_error and text.startswith("Error:")
         return build_tool_response(text, is_error=flagged)
 
@@ -398,7 +404,11 @@ def _run_stdio_dispatch_loop(
                 # A DeferredTool is boxed as-is: the loop registers it and
                 # answers the request when a later step settles it.
                 _result_box.append(
-                    result if isinstance(result, DeferredTool) else _tool_response(result)
+                    (
+                        result
+                        if isinstance(result, DeferredTool)
+                        else _tool_response(result, caller_ctx)
+                    )
                 )
                 if _tool_errored:
                     # Exception escaped call_tool_fn (may bypass its internal
@@ -812,13 +822,18 @@ def _run_stdio_dispatch_loop(
                     if _caller_ctx is None and spawned_without_gateway_identity():
                         _refusal += external_client_identity_note(server_name)
                 elif _policy.unresolved == "gateway_locked":
+                    # Lazy: only a locked LTS gateway reaches this branch.
+                    from kiro_crew.lts_sign_in import sign_in_hint
+
                     _refusal = (
                         f"Error: tool '{tool_name}' is unavailable because the "
                         f"gateway is locked until Kiro is signed in (gateway_locked), "
                         f"so session {_policy_session}'s tool policy could not be "
                         f"read. Refusing the call rather than ignoring an operator's "
-                        f"exclusion list; sign in with kiro-cli on the gateway host "
-                        f"and the call succeeds once the gateway reopens."
+                        f"exclusion list; run the sign-in command the locked "
+                        f"dashboard shows, on the gateway host ({sign_in_hint()}, "
+                        f"plus --region <your organisation's region> outside "
+                        f"us-east-1), and the call succeeds once the gateway reopens."
                     )
                 elif _policy.unresolved == "resolution_failed":
                     # The exception class only; its message stays in the audit log.
@@ -890,6 +905,8 @@ def _run_stdio_dispatch_loop(
                         _refusal += f" Gateway reason: {_safe_detail}"
                 respond(req_id, _tool_response(_refusal))
             elif _policy.excludes(server_name, tool_name):
+                # An explicit exclude refuses even this session's own result tool, as
+                # ``mcp_shared_listing.within_policy`` leaves it unlisted.
                 sel().log_tool_invocation(
                     session_key=_policy_session,
                     source="mcp",
@@ -902,13 +919,16 @@ def _run_stdio_dispatch_loop(
                     req_id,
                     _tool_response(f"Error: tool '{tool_name}' is not available for this agent"),
                 )
-            elif (_included := _policy.include_for(server_name)) is not None and (
-                tool_name not in _included
+            elif (
+                (_included := _policy.include_for(server_name)) is not None
+                and tool_name not in _included
+                and not _policy.gives_result_tool(server_name, tool_name)
             ):
                 # The agent's spec grants this server tool by tool and opted in
                 # to having those refs honoured; a tool it did not name is not
                 # this agent's, listed or not. An EMPTY include is a server the
-                # spec withholds whole (``managedToolPolicy.excludeServers``).
+                # spec withholds whole (``managedToolPolicy.excludeServers``), and
+                # ``gives_result_tool`` withholds the result tool with it.
                 _whole = not _included
                 sel().log_tool_invocation(
                     session_key=_policy_session,
@@ -1074,7 +1094,7 @@ def _run_stdio_dispatch_loop(
             f"Error: {neutralize_markers(str(exc))}"  # not a directive: see call_tool_with_logging
         )
         _sel_audit("failed", entry.tool_name, entry.req_id, entry.session_key)
-        respond(entry.req_id, _tool_response(text))
+        respond(entry.req_id, _tool_response(text, entry.caller_ctx))
 
     def _refuse_pool_start(entry: _DeferredEntry, exc: Any) -> None:
         """Answer a call whose step pool could not start, after letting the
@@ -1127,7 +1147,7 @@ def _run_stdio_dispatch_loop(
             set_current_tenant_nonce("")
         # A write that raises propagates before the hook below: unanswered, the
         # call is told nothing, which claims nothing delivered.
-        frame = _tool_response(text)
+        frame = _tool_response(text, entry.caller_ctx)
         written = respond(entry.req_id, frame) is True
         # A pooled backend writes into the MCP gateway's broker, whose relay to
         # the client confirms nothing back, so none of its answers counts as

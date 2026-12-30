@@ -136,6 +136,22 @@ def test_a_trailing_arrow_drops_only_itself(render):
     assert out == "  A → B\n  C → D"
 
 
+@pytest.mark.parametrize("render", RENDERERS)
+def test_a_sequence_line_is_read_by_its_head_and_keeps_its_whole_message(render):
+    message = "x" * 5000 + "end"
+    out = render(f"sequenceDiagram\nA->>B: {message}\nA->>{'b' * 1000}: hi")
+    assert out == f"  A → B: {message}"
+
+
+@pytest.mark.parametrize("render", RENDERERS)
+@pytest.mark.parametrize("gap", ["", " "])
+@pytest.mark.parametrize(("colon_at", "shown"), [(999, True), (1000, True), (1001, False)])
+def test_a_sequence_line_is_shown_when_its_colon_is_in_the_head(render, gap, colon_at, shown):
+    name = "b" * (colon_at - len("A->>:"))
+    out = render(f"sequenceDiagram\nA->>B: hi\nA->>{name}:{gap}hello")
+    assert out == "  A → B: hi" + (f"\n  A → {name}: hello" if shown else "")
+
+
 def _fan(sources: int, targets: int) -> str:
     """A one-line flowchart whose two ``&`` groups draw ``sources * targets`` edges."""
     left = " & ".join(f"S{index}" for index in range(sources))

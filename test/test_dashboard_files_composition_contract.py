@@ -190,7 +190,8 @@ _OWNER_DEFS: dict[str, tuple[str, ...]] = {
 _OWNER_CONSTANTS = {"git_panel": ("_GIT_PANEL_STDOUT_CAP",)}
 
 #: Definitions that stay in the facade file: the seams the owners share -- the SEL
-#: accessor, the file-send audit, the sub-agent session mapping and the request-body
+#: accessor, the Slack post sender (``slack.sent_log`` loaded on first use, not at
+#: boot), the file-send audit, the sub-agent session mapping and the request-body
 #: error code -- the search walk's clock, the file viewer's owner-view verdict, whose
 #: body-scope ``source_providers`` import is the sibling-gate idiom the handlers
 #: package's modules cite by this file's name, and the two directory-picker routes,
@@ -198,10 +199,14 @@ _OWNER_CONSTANTS = {"git_panel": ("_GIT_PANEL_STDOUT_CAP",)}
 _FACADE_DEFS = (
     "_subagent_parent_session_key",
     "_sel",
+    "_slack_post_sender",
     "_audit_file_send",
     "_body_err_code",
     "_walk_monotonic",
     "_owner_view_bypasses_credential_pass",
+    "_file_view_redactor",
+    "_owner_view_redactor",
+    "_owner_view_pass",
     "api_browse_dirs",
     "api_browse_files",
 )
@@ -1278,7 +1283,7 @@ def test_no_owner_captures_a_name_tests_rebind_on_the_facade() -> None:
 #: out of the guard's sight, so each stays in exactly its homes.
 _GUARDED_CONSTRUCT_HOMES: dict[str, frozenset[str]] = {
     r"script-src 'none'; style-src 'unsafe-inline'": frozenset({"editor"}),
-    r"owner_view(?:_scope)?\(|redact_owner_view_via_context": frozenset({"files", "editor"}),
+    r"owner_view(?:_scope)?\(|redact_owner_view_via_context": frozenset({"files"}),
     r"(?m)^\s+_git = \[": frozenset({"editor"}),
     r"create_subprocess_exec\(": frozenset({"desktop"}),
 }

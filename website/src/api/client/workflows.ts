@@ -300,10 +300,20 @@ export interface KasRunRow {
   lastPlanUpdate?: { outcome: 'applied' | 'rejected' | 'dropped'; reason: string | null; at: string } | null
 }
 
+/** What picking an option grants. `session`: the yes is also kept for the chat's
+ *  session, for each held Bot limit in `sessionLimits`. */
+export interface KasOptionGrant {
+  scope: 'once' | 'step' | 'session'
+  match: 'command' | 'tool' | null
+  sessionLimits?: string[]
+}
+
 export interface KasApprovalOption {
   optionId: string
   kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
   name: string
+  /** Null on a plan's options, absent from an older gateway. */
+  grant?: KasOptionGrant | null
 }
 
 /** One step permission request waiting for a person. `plan` is KAS's

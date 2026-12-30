@@ -271,5 +271,5 @@ def test_unreadable_proc_and_bad_input_are_not_proven(fake_proc):
 
 def test_other_platforms_are_not_proven(fake_proc, monkeypatch):
     _fake_proc(fake_proc, tcp=_ROW.format(uid=0))
-    monkeypatch.setattr(tailnet_proxy_proof.sys, "platform", "darwin")
+    monkeypatch.setattr(tailnet_proxy_proof.sys, "platform", "win32")
     assert tailnet_proxy_proof.loopback_client_is_daemon(PEER, GW) is False

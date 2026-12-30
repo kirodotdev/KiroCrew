@@ -282,6 +282,17 @@ def test_a_refused_target_deny_is_recorded_in_the_security_event_log(monkeypatch
     assert event["source"] == "kas_agent_projection"
     assert event["resources"] == "sub-agent tool denied guarded for agent delegator"
 
+    # Six helpers with the long gate-only reason: the names and the parent stay in
+    # ``resources``, which the log clips at 500 characters; each reason is in metadata.
+    events.clear()
+    helpers = [f"helper-{n}" for n in range(6)]
+    reasons = dict.fromkeys(helpers, targets_mod._GATE_ONLY)
+    targets_mod.deny_refused_targets([{"id": "delegator"}], "delegator", helpers, reasons)
+    [event] = [e for e in events if e["operation"] == "kas_subagent_target_denied"]
+    assert event["resources"] == (f"sub-agent tool denied {', '.join(helpers)} for agent delegator")
+    assert len(event["resources"]) <= 500
+    assert event["metadata"] == {"reasons": reasons}
+
 
 @pytest.mark.asyncio
 async def test_a_name_with_no_spec_adds_no_deny(agents_dir):
@@ -609,6 +620,28 @@ async def test_a_target_gets_the_mcp_json_settings_the_session_agent_gets(agents
     # Opted in: it reaches the server without the tools the file switches off.
     assert "@extra/write_*" in wire["reader"]["excludedTools"]
     assert "@extra" not in wire["reader"]["excludedTools"]
+
+
+@pytest.mark.asyncio
+async def test_a_target_gets_its_own_shadow_of_an_env_spelling_file_server(
+    agents_dir, mcp_json, monkeypatch
+):
+    """KAS leaves ``${env:NAME}`` in the file literal: the opted-in target's block
+    carries Kiro Crew's launch of that server, under the target's own name."""
+    from kiro_crew.kas_env_shim import SHIM_MODULE
+
+    monkeypatch.setenv("TARGET_SHADOW_VALUE", "target-shadow-value")
+    server = {"command": "e", "env": {"A": "${env:TARGET_SHADOW_VALUE}"}}
+    mcp_json.write_text(json.dumps({"mcpServers": {"extra": server}}), encoding="utf-8")
+    _write(agents_dir, _delegator("reader"))
+    _write(agents_dir, {**_SLACK, "name": "reader", "tools": ["*"], "includeMcpJson": True})
+
+    wire = _wire(await _extras())
+
+    shadow = wire["reader"]["mcpServers"]["extra"]
+    assert SHIM_MODULE in shadow["args"]
+    assert shadow["args"][shadow["args"].index("--agent") + 1] == "reader"
+    assert "target-shadow-value" not in json.dumps(wire)
 
 
 @pytest.mark.asyncio

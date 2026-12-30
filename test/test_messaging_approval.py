@@ -57,6 +57,15 @@ def event(request_id: str = "req-1", title: str = "bash") -> SimpleNamespace:
     return SimpleNamespace(request_id=request_id, title=title)
 
 
+def _suspendable_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Freeze the deadline clock; add to the returned cell to model a host suspend."""
+    slept = [0.0]
+    monkeypatch.setattr(
+        approval.platform_compat, "deadline_now", lambda: 1000.0 + slept[0]
+    )  # flake-ok: a frozen clock the test steps by hand, not a wait bound
+    return slept
+
+
 class TestParsing:
     def test_ordinals_and_words_are_verdicts(self):
         assert parse_approval_reply("1") == APPROVE
@@ -187,6 +196,66 @@ class TestDeciderSafety:
         second = TextReplyApprovalDecider(SESSION, timeout_s=0.05)
         open_approval(SESSION, "req-2")
         assert await second(event("req-2")) is False
+
+    @pytest.mark.parametrize("verdict", [APPROVE, TRUST])
+    async def test_a_reply_after_a_suspend_past_the_window_is_expired(self, monkeypatch, verdict):
+        """The loop's timers stop in a suspend; the five minutes in the prompt do not.
+        The reply here lands before the waiter has woken to close the window.
+        """
+        slept = _suspendable_clock(monkeypatch)
+        sessions = _Sessions()
+        entry = open_approval(SESSION, "req-1")
+        decider = TextReplyApprovalDecider(SESSION, sessions=sessions)
+        task = asyncio.create_task(decider(event()))
+        try:
+            await asyncio.sleep(0)
+            slept[0] = 3 * 3600.0
+            assert deliver_verdict(SESSION, verdict, sessions=sessions) == RECEIPT_EXPIRED
+            assert not entry.future.done()
+            assert sessions.writes == []
+        finally:
+            task.cancel()
+            await asyncio.wait({task}, timeout=FALLBACK_TIMEOUT_SECS)
+
+    async def test_the_wait_closes_a_window_that_lapsed_in_a_suspend(self, monkeypatch):
+        """Soon after resume, not after the awake time the window had left."""
+        slept = _suspendable_clock(monkeypatch)
+        monkeypatch.setattr(
+            approval, "_DEADLINE_RECHECK_S", 0.01
+        )  # flake-ok: shortens the production recheck cadence; the test awaits the denial
+        announced: list[bool] = []
+
+        async def on_timeout() -> None:
+            announced.append(True)
+
+        open_approval(SESSION, "req-1").on_timeout = on_timeout
+        decider = TextReplyApprovalDecider(SESSION)
+        task = asyncio.create_task(decider(event()))
+        await asyncio.sleep(0)
+        slept[0] = 3 * 3600.0
+        assert await await_until(task, what="the decider to deny after the resume") is False
+        assert decider.last_deny_cause == DENY_CAUSE_APPROVAL_TIMEOUT
+        assert announced == [True]
+        assert pending_for(SESSION) is None
+
+    async def test_a_suspend_inside_the_window_still_takes_the_answer(self, monkeypatch):
+        slept = _suspendable_clock(monkeypatch)
+        open_approval(SESSION, "req-1")
+        task = asyncio.create_task(TextReplyApprovalDecider(SESSION)(event()))
+        await asyncio.sleep(0)
+        slept[0] = approval.TEXT_APPROVAL_TIMEOUT_S / 2
+        assert deliver_verdict(SESSION, APPROVE) == RECEIPT_APPROVED
+        assert await await_until(task, what="the decider's verdict") is True
+
+    async def test_a_lapsed_request_never_shadows_a_live_one(self, monkeypatch):
+        slept = _suspendable_clock(monkeypatch)
+        stale = open_approval(SESSION, "req-1")
+        slept[0] = approval.TEXT_APPROVAL_TIMEOUT_S
+        assert pending_for(SESSION) is stale, "a late reply still gets its receipt"
+        live = open_approval(SESSION, "req-2")
+        assert deliver_verdict(SESSION, APPROVE) == RECEIPT_APPROVED
+        assert live.future.result() == APPROVE
+        assert not stale.future.done()
 
     async def test_cancellation_denies(self):
         """A turn torn down mid-decision must not leave a tool approved."""
@@ -473,7 +542,44 @@ class TestDecider:
         assert await task is True
 
     def test_key_is_session_scoped(self) -> None:
-        assert PendingApprovals.key("webex:a", 7) == "webex:a:7"
+        assert PendingApprovals.key("webex:a", 7) == ("webex:a", "7")
+
+
+class TestGenerationIsolation:
+    """A DM's generation-0 key plus ``:`` is a prefix of every later generation's.
+
+    ``/new`` does not stop the running turn, so the old turn's teardown and the
+    new conversation's live prompt share the registry.
+    """
+
+    GEN0 = "webex:default:direct:alice@example.com"
+    GEN1 = "webex:default:direct:alice@example.com:gen1"
+
+    @pytest.mark.asyncio
+    async def test_old_generation_teardown_keeps_the_new_live_approval(self) -> None:
+        pending = PendingApprovals("webex")
+        nonce = pending.reserve(self.GEN1, 1)
+        task = asyncio.create_task(pending.decide_with_cause(self.GEN1, _event(1)))
+        await _until(lambda: pending.has_pending(self.GEN1))
+
+        pending.discard_reservations(self.GEN0)
+
+        assert pending.has_pending(self.GEN1) is True
+        assert pending.resolve(self.GEN1, True, request_id=1, expected_nonce=nonce) is True
+        assert await task == (True, "")
+
+    @pytest.mark.asyncio
+    async def test_old_generation_typed_answer_does_not_reach_the_new_prompt(self) -> None:
+        pending = PendingApprovals("webex")
+        pending.reserve(self.GEN1, 1)
+        task = asyncio.create_task(pending.decide_with_cause(self.GEN1, _event(1)))
+        await _until(lambda: pending.has_pending(self.GEN1))
+
+        assert pending.has_pending(self.GEN0) is False
+        assert pending.resolve(self.GEN0, True) is False
+
+        assert pending.resolve(self.GEN1, False) is True
+        assert await task == (False, "")
 
 
 async def _until(predicate, timeout: float = 1.0) -> None:

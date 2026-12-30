@@ -706,15 +706,28 @@ async def _publish_pr_observation(
     )
     judged_remarks = judged.get("remarks")
     seen = {str(ident) for ident in (judged_remarks if isinstance(judged_remarks, list) else [])}
+    judged_bodies = judged.get("bodies")
+    seen_bodies = judged_bodies if isinstance(judged_bodies, dict) else {}
     # Recorded as DATA on the reading, never acted on here: WHICH remarks are new
     # is a fact the judge weighs against the owner's criterion, and a core that
     # decided on it would be the comparator this design removes.
+    #
+    # An EDITED remark is new too: the judge never saw its current body, and a scrub
+    # that refuses the edit must count as a fresh loss or a quiet verdict on the rest
+    # holds the wake. A remark with no stored digest (a baseline written before
+    # digests were kept) can show no edit, so it falls back to the id alone.
     ids: list[str] = []
+    bodies: dict[str, str] = {}
     for row in facts.get("remarks") or []:
         if isinstance(row, dict):
             ident = str(row.get("id", ""))
+            body_digest = str(row.get("body_digest", "") or "")
             ids.append(ident)
-            row["first_seen_this_tick"] = ident not in seen
+            # Kept even when empty: a blank review that later gains text is an edit.
+            bodies[ident] = body_digest
+            prior_body = seen_bodies.get(ident)
+            edited = isinstance(prior_body, str) and prior_body != body_digest
+            row["first_seen_this_tick"] = ident not in seen or edited
     observed_at = float(getattr(observation, "observed_at", 0.0) or time.time())
     binding = (monitor.kind, monitor.target)
     try:
@@ -772,7 +785,10 @@ async def _publish_pr_observation(
     # rather than assigned for the same reason the evidence collector returns its
     # cursors -- every path that leaves before the commit has to leave the baseline
     # exactly as it was.
-    staged_baseline: dict = {"digest": this_digest, "remarks": ids[:_JUDGE_PR_SEEN_REMARKS]}
+    kept_ids = ids[:_JUDGE_PR_SEEN_REMARKS]
+    staged_baseline: dict = {"digest": this_digest, "remarks": kept_ids}
+    if kept_ids:
+        staged_baseline["bodies"] = {ident: bodies[ident] for ident in kept_ids}
     if settled:
         staged_baseline["settled"] = settled
     return unchanged, staged_baseline

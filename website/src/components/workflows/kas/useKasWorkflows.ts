@@ -10,7 +10,7 @@
  * re-reads either on a timer.
  */
 import { useSyncExternalStore } from 'react'
-import { useMutation, useQueries, useQuery, useQueryClient, keepPreviousData, type QueryClient } from '@tanstack/react-query'
+import { CancelledError, useMutation, useQueries, useQuery, useQueryClient, keepPreviousData, type QueryClient } from '@tanstack/react-query'
 
 import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot, type WorkflowEngineInfo } from '../../../api/client'
 import { queryClient } from '../../../api/queryClient'
@@ -339,6 +339,49 @@ export function useKasChatRuns(slotKey: string | null | undefined, enabled: bool
   return useQuery(chatRunsQuery(slotKey ?? '', enabled))
 }
 
+/** The reads whose one follow-up already waits for them (`readKasAgain`). */
+const followedReads = new WeakSet<Promise<unknown>>()
+
+/**
+ * Re-read the queries under `queryKey` so each answers from after now. Every
+ * re-read that must see a change calls it (the socket's frames and opens in
+ * `hooks/websocket/kasWorkflows.ts`, and a recipe list's `recipesRevision` in
+ * `useKasRecipes.ts`); a query no view reads is only marked stale.
+ *
+ * A read that is already out goes on (`cancelRefetch: false`), and its answer
+ * shows: a running step can send a frame each second, so replacing the read on
+ * each one would show nothing of a slower read until the step stops. That
+ * answer may be from before the change, and it clears the mark. So the read
+ * gets one follow-up, however many changes arrive during it: once it answers or
+ * fails, the query is marked again, and read again if a view reads it. A change
+ * during the follow-up gets it a follow-up of its own, so the last answer is
+ * from after the last change. A read that a newer one replaced (a Refresh, a
+ * control), or whose query left the cache, gets none.
+ *
+ * A follow-up that fails leaves an answer that was shown without an error as
+ * it was, still marked stale, so the next change or the next view reads again.
+ */
+export function readKasAgain(client: QueryClient, queryKey: readonly unknown[]): void {
+  for (const query of client.getQueryCache().findAll({ queryKey })) {
+    const read = query.promise
+    if (!read || query.state.fetchStatus !== 'fetching' || followedReads.has(read)) continue
+    followedReads.add(read)
+    const followUp = () => {
+      const answered = query.state.status === 'success'
+      void client.invalidateQueries({ queryKey: query.queryKey, exact: true })
+      if (!answered) return
+      // The promise is now the follow-up's own; one that a newer read replaced rejects with no error in the state.
+      void query.promise?.catch(() => {
+        if (query.state.status === 'error') query.setState({ status: 'success', error: null })
+      })
+    }
+    void read.then(followUp, (error: unknown) => {
+      if (!(error instanceof CancelledError)) followUp()
+    })
+  }
+  void client.invalidateQueries({ queryKey }, { cancelRefetch: false })
+}
+
 /**
  * Read the run listing of each chat in `slotKeys`, as {@link useKasChatRuns}
  * reads one chat's and from the same cache, for a surface that draws the step
@@ -435,23 +478,18 @@ export function approvalsForSlot(snap: KasRunsSnapshot, slotKey: string): KasApp
  * Gap 9: this chat's held KAS approvals, for a nested card ABOVE the composer,
  * so a step waiting on a person can be answered without hunting for the run
  * card (which scrolls away). Uses the ONE shared live state (react-query dedupes
- * on `KAS_STATE_KEY`), narrowed to this slot's runs, plus the same answer
- * mutation the run cards use. Inert — no request, no approvals — unless the KAS
- * preview is on and this chat has a slot key.
+ * on `KAS_STATE_KEY`), narrowed to this slot's runs. Inert — no request, no
+ * approvals — unless the KAS preview is on and this chat has a slot key.
  */
-export function useKasComposerApprovals(slotKey: string | null | undefined): {
-  approvals: KasApproval[]
-  answer: ReturnType<typeof useKasRunActions>['answer']
-} {
+export function useKasComposerApprovals(slotKey: string | null | undefined): KasApproval[] {
   const { enabled } = useKasWorkflowsEnabled()
-  const { answer } = useKasRunActions()
   const { data } = useQuery({
     queryKey: KAS_STATE_KEY,
     queryFn: () => api.kasState(),
     enabled: enabled && !!slotKey,
     select: (snap: KasRunsSnapshot) => approvalsForSlot(snap, slotKey as string),
   })
-  return { approvals: enabled ? (data ?? []) : [], answer }
+  return enabled ? (data ?? []) : []
 }
 
 /**

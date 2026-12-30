@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AcceptedBodyUnreadable, ApiError } from '../../../api/apiError'
 import { api } from '../../../api/client'
@@ -8,6 +8,16 @@ import { i18nT } from '../../../i18n/t'
 import { cleanInputs, kasChatTitle, kasLaunchSteps, launchKasWorkflow, type KasLaunchSteps } from './launchKasWorkflow'
 
 vi.mock('../../../api/client')
+
+// Fresh mocks for every test, so an answer one test sets never reaches the next.
+beforeEach(() => {
+  vi.mocked(api).kasLaunchRun = vi.fn()
+  vi.mocked(api).discardChatSlot = vi.fn()
+  vi.mocked(api).deleteChatSlot = vi.fn()
+  vi.mocked(api).chatSlots = vi.fn()
+  vi.mocked(api).chatFolders = vi.fn()
+  vi.mocked(api).createChatFolder = vi.fn()
+})
 
 /** Steps that record every call, in order, into one shared log. */
 function recordingSteps(overrides: Partial<KasLaunchSteps> = {}) {

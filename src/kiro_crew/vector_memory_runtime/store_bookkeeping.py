@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import memory_recall_filters as recall_filters
 from kiro_crew import memory_record_metadata as record_meta
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 
 if TYPE_CHECKING:
     from kiro_crew.vector_memory import VectorMemoryStore
@@ -63,10 +64,20 @@ def with_record_metadata(self: VectorMemoryStore, rows: list[dict]) -> list[dict
 MAY_BLOCK = "status != 'active' OR valid_from != '' OR valid_until != ''"
 
 
+def _may_block_query(scope: str) -> str:
+    """Select eligibility metadata under one caller-specific SQL *scope*."""
+    return (
+        "SELECT record_id, status, valid_from, valid_until "
+        f"FROM memory_record_meta WHERE ({scope}) AND ({MAY_BLOCK})"
+    )
+
+
 def _ineligible_ids(
     self: VectorMemoryStore,
     record_ids: list[str] | None = None,
     written: dict[str, Any] | None = None,
+    *,
+    whole_population: str | None = None,
 ) -> set[str]:
     """Filter before rank/cap; validity is evaluated again on every recall. *written*
     dates the rows the caller holds (``memory_recall_filters.held_stamps``)."""
@@ -75,24 +86,36 @@ def _ineligible_ids(
 
     _MAX_SQL_PARAMS = vm._MAX_SQL_PARAMS
 
-    predicate = MAY_BLOCK
+    unique = [] if record_ids is None else list(dict.fromkeys(record_ids))
     if record_ids is None:
-        rows = self._fetch_all_locked(
-            "SELECT record_id, status, valid_from, valid_until "
-            f"FROM memory_record_meta WHERE {predicate}"
-        )
+        rows = self._fetch_all_locked(_may_block_query("1"))
+    elif whole_population is not None and len(unique) > _MAX_SQL_PARAMS:
+        # A caller that already read a whole population too large for one keyed query
+        # picks its ids from one cached MAY_BLOCK read. The kind scope keeps metadata
+        # from another id space out while retaining every blocking row in this one.
+        kinds = record_meta.kinds_in_record_id_space(whole_population)
+        placeholders = ",".join("?" * len(kinds))
+
+        def may_block_rows() -> dict[str, Any]:
+            # Shared between callers: read only.
+            return {
+                row["record_id"]: row
+                for row in self._fetch_all_locked(
+                    _may_block_query(f"kind IN ({placeholders})"), kinds
+                )
+            }
+
+        cache_key = f"may_block:{','.join(kinds)}"
+        held = _count_cache.cached_count(self, cache_key, may_block_rows, single_flight=True)
+        rows = [held[record_id] for record_id in unique if record_id in held]
     else:
-        unique = list(dict.fromkeys(record_ids))
         rows = []
         for start in range(0, len(unique), _MAX_SQL_PARAMS):
             chunk = unique[start : start + _MAX_SQL_PARAMS]
             placeholders = ",".join("?" * len(chunk))
             rows.extend(
                 self._fetch_all_locked(
-                    "SELECT record_id, status, valid_from, valid_until "
-                    f"FROM memory_record_meta WHERE record_id IN ({placeholders}) "
-                    f"AND ({predicate})",
-                    tuple(chunk),
+                    _may_block_query(f"record_id IN ({placeholders})"), tuple(chunk)
                 )
             )
     # A timed recall leaves out what was written outside its filters here, so a search that
@@ -116,12 +139,15 @@ def _ineligible_ids(
     return outside | record_meta.ineligible_record_ids(rows)
 
 
-def _eligible_rows(self: VectorMemoryStore, rows, kind: str) -> list:
+def _eligible_rows(
+    self: VectorMemoryStore, rows, kind: str, *, whole_population: bool = False
+) -> list:
     # Only these candidate rows are ever tested against ``blocked``, so scope
-    # the ineligibility lookup to their ids: it then goes through the
-    # record_id PRIMARY KEY instead of scanning all of memory_record_meta
-    # (which only grows). ``identity in blocked`` is unchanged because
-    # ``blocked`` is restricted to ids drawn from these same candidates.
+    # the ineligibility lookup to their ids. Index-selected subsets then use the
+    # record_id PRIMARY KEY; a caller that read a whole population explicitly
+    # opts into picking from the cached MAY_BLOCK rows. ``identity in blocked``
+    # is unchanged because ``blocked`` is restricted to ids drawn from these
+    # same candidates.
     # A legacy row with no identity carries no metadata and cannot be
     # ranked: recall_evidence drops its non-string id and the payload
     # builder then reads row["id"]. Drop it here (both when blocked is
@@ -136,15 +162,22 @@ def _eligible_rows(self: VectorMemoryStore, rows, kind: str) -> list:
             candidates.append((row, identity))
     identities = [identity for _, identity in candidates]
     written = recall_filters.held_stamps(kind, candidates)
+    population = kind if whole_population else None
     # Inside one recall attempt on this store the lesson block and the lesson total ask
     # about the same identities, so the second ask reuses the first one's answer.
     answers = recall_filters.shared_eligibility(self)
     if answers is None:
-        blocked = self._ineligible_ids(identities, written)
+        blocked = self._ineligible_ids(identities, written, whole_population=population)
     else:
-        read_key = (recall_filters.timed_filters(), frozenset(identities))
+        read_key = (
+            recall_filters.timed_filters(),
+            population,
+            frozenset(identities),
+        )
         if read_key not in answers:
-            answers[read_key] = self._ineligible_ids(identities, written)
+            answers[read_key] = self._ineligible_ids(
+                identities, written, whole_population=population
+            )
         blocked = answers[read_key]
     return [row for row, identity in candidates if identity not in blocked]
 
@@ -201,17 +234,19 @@ def _log_event(
 
     ``commit=False`` is for a caller that holds its own write transaction (a
     copy job's group): the event then commits, or rolls back, with that write.
+    If SQLite ended that transaction on the event's INSERT (a full disk, an I/O
+    error), the caller's write is gone too, so the error is raised, not None.
     """
 
     from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
 
     _now_iso = vm._now_iso
 
-    try:
-        # Every write path funnels through here, from both locked and
-        # unlocked callers, so serialize on the (reentrant) _db_lock: an
-        # unsynchronized INSERT races a concurrent writer's implicit BEGIN.
-        with self._db_lock:
+    # Every write path funnels through here, from both locked and
+    # unlocked callers, so serialize on the (reentrant) _db_lock: an
+    # unsynchronized INSERT races a concurrent writer's implicit BEGIN.
+    with self._db_lock:
+        try:
             cursor = self.db.execute(
                 "INSERT INTO memory_events (event_type, memory_type, memory_key, "
                 "old_value, new_value, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -220,9 +255,11 @@ def _log_event(
             if commit:
                 self.db.commit()
             return cursor.lastrowid
-    except Exception:
-        logger.debug("Failed to log memory event", exc_info=True)
-        return None
+        except Exception:
+            if not commit and not self.db.in_transaction:
+                raise
+            logger.debug("Failed to log memory event", exc_info=True)
+            return None
 
 
 def get_events(self: VectorMemoryStore, limit: int = 50, offset: int = 0) -> list[dict]:

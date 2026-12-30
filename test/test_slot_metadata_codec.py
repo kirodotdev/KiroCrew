@@ -99,6 +99,7 @@ _POPULATED: dict = {
     "_session_notice_marks": ["0123456789abcdef", "fedcba9876543210"],
     "forked_from": "parent-slot",
     "forked_from_created_at": "2026-01-01T00:00:00",
+    "fork_copy_end_mid": "mid-child-last-copy",
     "fork_point_mid": "mid-parent-3",
     "fork_point_ts": "2026-10-29T12:00:00Z",
     "fork_direction": "tail",
@@ -119,6 +120,9 @@ _APPLIED = {
     "turn_in_flight_generation": "turn_generation",
     "turn_in_flight_prompt": "turn_prompt",
 }
+#: Fields a save never puts on the line, whatever the slot holds: the running turn is
+#: kept in ``history_turn_state``. With the cleared value a merge writes.
+_BESIDE = {"turn_in_flight_generation": 0, "turn_in_flight_prompt": None}
 
 
 #: The key order each save form writes for the keys saved files already carry: the
@@ -325,6 +329,8 @@ def _value(slot, applied, row):
 
 
 def _expected(source, row):
+    if row.key in _BESIDE:
+        return _BESIDE[row.key]
     if row.key == "queued_prompts":
         return durable_queue_entries(source._queue)
     return _value(source, None, row) if row.key not in _APPLIED else getattr(source, row.attr)
@@ -472,9 +478,16 @@ def test_both_save_forms_write_every_slot_owned_key(tmp_path, monkeypatch):
     slot = _populated(state)
     line = codec.encode(slot, folds=_full_folds(slot))
     merge = codec.encode(slot, merge=True, folds=_full_folds(slot))
-    assert sorted(SLOT_OWNED_META_KEYS - set(line)) == []
+    beside = {*_BESIDE, "turn_in_flight_anchor"}
+    assert not beside & set(line)
+    assert sorted(SLOT_OWNED_META_KEYS - beside - set(line)) == []
+    assert {key: merge[key] for key in _BESIDE} == _BESIDE
     assert (
-        sorted(SLOT_OWNED_META_KEYS - {"_type", "created_at", "last_consolidated"} - set(merge))
+        sorted(
+            SLOT_OWNED_META_KEYS
+            - {"_type", "created_at", "last_consolidated", "turn_in_flight_anchor"}
+            - set(merge)
+        )
         == []
     )
     # Each form writes in the codec's declared order...

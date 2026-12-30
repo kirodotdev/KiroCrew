@@ -1,9 +1,8 @@
 """The internal API path sets the dashboard's request barriers classify by.
 
-Which paths only internal processes may call (loopback plus ``X-Internal-Secret``),
-which the browser may also call, and the constants the deny-audit, CSRF and audit
-layers read with them. Pure data (a shipped built-in app's exact strict paths, read
-from its host grants, are data too):
+Which paths only internal processes may call (loopback plus ``X-Internal-Secret``) and
+which the browser may also call. Pure data (a shipped built-in app's exact strict paths,
+read from its host grants, are data too):
 ``kiro_crew.dashboard.server`` imports every name here and is the only module that
 does, so the server's binding is the one its owners read and the one a test rebinds.
 """
@@ -46,6 +45,10 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # handler re-asserts ``internal_auth`` and hands it to the declaring app's own
         # route. One fixed core path for every app, so no app route is admitted here.
         "/api/app-tools/call",
+        # An app tool's request for an owner action (``handlers/owner_actions.py``):
+        # posted by the ``kirocrew-core`` server with the calling chat's verified key.
+        # MCP-only, no browser caller; the handler re-asserts ``internal_auth``.
+        "/api/owner-actions/agent/request",
         # The ``app_store_search`` tool's read of the store listing; no browser page
         # calls it (the store reads ``/api/apps/registry``). A loopback cookie still
         # reaches it, as it does every strict path, and sees the same rows there.
@@ -88,10 +91,33 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # it posts a role or permission card for the caller's attested session, so a
         # dashboard cookie must not reach it. No browser caller.
         "/api/slack/permissions",
+        # The schedule tools' gateway leg. MCP-only: it acts for the caller's
+        # attested session. No browser caller.
+        "/api/automation",
         # The ``pinned_memory`` tool's gateway leg. MCP-only: it changes the
         # pinned memory of the caller's attested session. No browser caller.
         "/api/pinned-memory",
-        # Computer use: the live-view (PiP) frame ingress. STRICT for the same
+        # The ``memory_rate`` tool's gateway leg. MCP-only: it writes a verdict on a
+        # memory of the caller's own store, and the dashboard never rates. No
+        # browser caller.
+        "/api/memory/rate",
+        # The ``submit_result`` tool's gateway leg: it keeps the result of the
+        # caller's own ``json_schema`` turn (``handlers/crew_api_turn_result.py``).
+        # MCP-only, for the attested session. No browser caller.
+        "/api/crew-api/turn-result",
+        # The desktop agent's session tools (``sessions_overview``, ``sessions_find``,
+        # ``open_in_app``; ``handlers/desktop_agent_sessions_routes.py``). MCP-only, for
+        # a desktop agent chat's attested session. No browser caller.
+        "/api/desktop-agent-sessions",
+        # The desktop agent's drawing tools (``screen_draw``, ``screen_clear``;
+        # ``handlers/desktop_agent_screen_routes.py``). MCP-only, for a desktop agent
+        # chat's attested session. No browser caller.
+        "/api/desktop-agent-screen",
+        # Whether this gateway holds a record of a remote credential: the tool servers
+        # ask before a call that names no session starts work (``remote_turn.py``).
+        # MCP-only; the handler re-asserts ``internal_auth``. No browser caller.
+        "/api/crew-api/remote-credential-record",
+        # Computer use: the live-view frame ingress. STRICT for the same
         # reason as ``invoke`` — its body is a frame of the operator's own desktop
         # and its only caller is this gateway's own capture thread, so no browser
         # ever posts to it. The handler re-asserts loopback itself because a
@@ -180,6 +206,9 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # fall through to cookie auth and are refused before the handler's own
         # session recognition can run.
         "/api/resource-subscriptions",
+        # MCP-only: the ``webhook_connection`` tool. A browser owner uses
+        # /api/webhooks/tokens.
+        "/api/webhook-connections",
         # MCP-only (the four kirocrew-work tools); no browser caller. Prefix
         # matching covers "/record", "/brief" and "/report". Without this entry
         # the tools' internal-secret calls fall through to cookie auth and are
@@ -243,6 +272,11 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # dashboard ingests via its own cookie-authed knowledge routes. Same
         # wiring class as "/api/notifications/agent" above.
         "/api/knowledge/agent-document",
+        # The knowledge tools' reader scope and a bot's removal of its own
+        # source. MCP-only; each handler re-asserts ``internal_auth`` and reads
+        # the caller's bot from its session, never from the request.
+        "/api/knowledge/agent-scope",
+        "/api/knowledge/agent-remove-source",
         "/api/mcp/servers",
         # Session control -- the three routes behind the session_create /
         # session_stop / session_read_message MCP tools.
@@ -296,36 +330,6 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
     # once the boot's adoption pass has run, for a pin row's frozen grants.
     | _builtin_strict_internal_paths()
 )
-
-
-#: Statuses the deny-audit boundary treats as a permission decision. Deliberately
-#: not "any 4xx": a 404 from routing and a 302 from host canonicalization are
-#: outcomes, not refusals. Nothing raises 401 today (``token_auth_middleware``
-#: RETURNS its 401/403 and audits each itself), but a barrier that raises one is
-#: the same class of event as a raised 403, so it is covered by position too.
-_PRE_AUDIT_DENY_STATUSES = frozenset({401, 403})
-
-
-#: Suffix appended to an audited identity that reached the gateway THROUGH a
-#: proxy rather than from the client itself. ``<name>_via_proxy`` means a
-#: forwarder presented it.
-#:
-#: Read provenance from ``metadata["forwarded"]`` (``True`` / ``False``), not
-#: from this suffix. Every ``api_access`` row written while a request is being
-#: served records it: the auth and audit layers pass it explicitly, and a
-#: handler's own row takes the verdict the deny-audit boundary binds for the
-#: request (``kiro_crew.sel_request_provenance``). It means the same thing
-#: whichever of them wrote the row. A row with no ``forwarded`` key has no
-#: provenance recorded (one written outside any request, or by a background task
-#: after its request ended), which is never "made directly". The suffix is kept,
-#: unchanged, so existing readers and queries keyed on it keep matching.
-_VIA_PROXY_SUFFIX = "_via_proxy"
-
-
-#: Methods the CSRF barrier skips. A safe method does not mutate state, and
-#: GET-based exfiltration is covered by the Host barrier above, which runs on
-#: every method.
-_CSRF_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 # Mixed internal API paths — called by BOTH internal processes (loopback +

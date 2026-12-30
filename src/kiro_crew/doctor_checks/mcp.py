@@ -118,15 +118,11 @@ def _doctor_unresolved_mcp_refs() -> None:
         if backend == ACP_BACKEND_PI:
             print(f"  mcp tool refs: {label} needs a live session to check: {refs}")
             render._print_wrapped(
-                "Kiro Crew mounts the agent spec's own MCP servers directly only in "
-                "crewmate DMs and crewmate worker sessions on Pi. Other Pi sessions "
-                "get only Kiro Crew's own core and cron servers from the spec, when "
-                "its tools list names them or the agent has no spec file Kiro Crew can "
-                "use, and can receive pooled broker stubs "
-                "and Crew-owned Connections. A switched-off tool can withhold its entire "
-                "server from Crew's handoff. Pi may load the same name from its own "
-                "mcp.json. This default-spec check cannot tell which servers a live "
-                "session received."
+                "Kiro Crew hands Pi the agent spec's own MCP servers, pooled broker stubs "
+                "and Crew-owned Connections through its gate extension. A switched-off "
+                "tool named with a pattern Pi cannot match withholds its server. Pi may "
+                "load the same name from its own mcp.json. This default-spec check cannot "
+                "tell which servers a live session received."
             )
             continue
         if not has_mirror:
@@ -466,9 +462,8 @@ def _doctor_backend_ability_cards(cfg: KiroCrewConfig) -> None:
     * the in-use harness's card -- its projection kind, the reach of a per-tool MCP
       restriction, and the spec keys it withholds or has no channel for;
     * the harnesses where switching one tool off can withhold CREW'S OWN servers, the
-      fact a chooser needs before switching. A ``per-call`` harness withholds a
-      third-party server whole but still refuses per tool on Crew's own, so it is
-      not named.
+      fact a chooser needs before switching. No shipped harness does; one an edition or
+      a plugin registers with no per-tool channel is named.
 
     The row prints the declaration's own values, not an English gloss: the panel owns
     the prose and leaves out ``native``/``mirror``/``external``, so this report states

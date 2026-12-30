@@ -636,7 +636,9 @@ _GROUP_REAP_SECS = 2.0
 _GROUP_REAP_PAUSE_SECS = 0.02
 
 
-def _kill_group_until_empty(pgid: int, instance: str) -> tuple[dict, dict]:
+def _kill_group_until_empty(
+    pgid: int, instance: str, *, pinned_only: bool = False
+) -> tuple[dict, dict]:
     """SIGKILL the spawn's vouched members until none is left, or the time runs out.
 
     Each pass re-reads the group, so a child forked after the previous read, or a
@@ -648,7 +650,9 @@ def _kill_group_until_empty(pgid: int, instance: str) -> tuple[dict, dict]:
     killed: dict = {}
     deadline = time.monotonic() + _GROUP_REAP_SECS
     while True:
-        vouched, signalled = signal_orphaned_spawn_group(pgid, SIGKILL, instance)
+        vouched, signalled = signal_orphaned_spawn_group(
+            pgid, SIGKILL, instance, pinned_only=pinned_only
+        )
         killed.update(signalled)
         if not vouched or time.monotonic() >= deadline:
             return vouched, killed
@@ -816,26 +820,40 @@ async def install(
     # can be vouched for after npm's own pid has been reaped.
     spawn_instance = secrets.token_hex(8)
     spawn_env[KIROCREW_SPAWN_INSTANCE_ENV] = spawn_instance
+    from kiro_crew.deploy.engine import aws_spawn_command
+    from kiro_crew.shell_quoting import WindowsCommandLine
+
     try:
-        # Limits are applied AFTER exec by the spawn shim rather than by a
-        # ``preexec_fn``: an install runs third-party lifecycle scripts, so it
-        # gets the same fork-bomb / FD / memory / CPU cap every other routed
-        # spawn does, without forking the multi-thread gateway to deliver it.
-        #
+        # Off the loop: finding the system cmd.exe can walk PATH.
+        command = await asyncio.to_thread(aws_spawn_command, wrapped_argv)
         # ``start_new_session`` puts npm in its OWN process group so the whole
         # tree can be reaped. npm is a parent, not the worker: an install runs
         # third-party ``postinstall`` scripts as grandchildren, and killing only
         # npm on a timeout would leave those running with filesystem and network
         # access and no one waiting on them. Same reasoning as the pooled
         # handshake deadline, which killpg's for exactly this.
-        proc = await create_subprocess_limited(
-            *wrapped_argv,
+        spawn_kwargs: dict[str, Any] = dict(
             env=spawn_env,
             start_new_session=True,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
+        if isinstance(command, WindowsCommandLine):
+            from kiro_crew.platform_compat_offloop_spawn import create_subprocess_command_line
+
+            # On Windows ``npm`` is ``npm.cmd``, and a .cmd or .bat starts as one
+            # cmd.exe line, so the package spec reaches npm as given. The limit is
+            # asyncio's default, which the argv start below gets too.
+            proc = await create_subprocess_command_line(
+                command, program=wrapped_argv[0], limit=2**16, **spawn_kwargs
+            )
+        else:
+            # Limits are applied AFTER exec by the spawn shim rather than by a
+            # ``preexec_fn``: an install runs third-party lifecycle scripts, so it
+            # gets the same fork-bomb / FD / memory / CPU cap every other routed
+            # spawn does, without forking the multi-thread gateway to deliver it.
+            proc = await create_subprocess_limited(*wrapped_argv, **spawn_kwargs)
     except OSError:
         logger.debug("resolve-once: could not start npm for %s", spec.package, exc_info=True)
         _drop_sandbox_launcher(sandbox_cleanup)

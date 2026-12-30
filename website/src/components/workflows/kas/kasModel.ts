@@ -20,6 +20,7 @@ import type {
 } from '../../../api/client'
 import type { ChatMessage } from '../../../types'
 import { i18nT } from '../../../i18n/t'
+import { sessionAllowLabel } from '../../chat-input/sessionAllow'
 
 /** True when the gateway's trusted tool identity (`meta.mcp_server`, from the
  *  harness's own `_meta` channel, never the title) says an MCP server served
@@ -222,6 +223,18 @@ export function isRejectOption(option: Pick<KasApprovalOption, 'kind'>): boolean
  */
 export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind'>>(options: readonly T[]): { shown: T[]; more: T[] } {
   return splitRow(options, options.find(o => !isRejectOption(o)))
+}
+
+/**
+ * An option's words: Kiro Agent's own name, or the chat card's "Allow for this
+ * session" with the Bot limits it covers when the gateway keeps the yes for the
+ * chat's session (`grant.scope`). `sessionAllowLabel` reads one scope a line and
+ * is empty in a relayed pane, where a yes covers one call.
+ */
+export function approvalOptionLabel(option: Pick<KasApprovalOption, 'name' | 'grant'>): string {
+  if (option.grant?.scope !== 'session') return option.name
+  const scopes = ['1', ...(option.grant.sessionLimits ?? []).map(limit => `limit:${limit}`)]
+  return sessionAllowLabel(scopes.join('\n')) || option.name
 }
 
 /** One line of a plan approval's step list. */

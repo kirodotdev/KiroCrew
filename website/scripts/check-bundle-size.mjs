@@ -16,8 +16,8 @@
 // emits in analyze mode (see vite.config.ts), so a normal `npm run build` stays
 // byte-for-byte unaffected -- CI runs the analyze build and then this script.
 import path from 'path'
-import { pathToFileURL } from 'url'
 import { checkChunkBudgets, failGate, firstLoadBytes, formatBytes, loadSummaryOrExit } from './lib/bundleReport.mjs'
+import { isMain } from './lib/isMain.mjs'
 
 const KB = 1024
 
@@ -361,6 +361,6 @@ export function main(argv = process.argv.slice(2)) {
   )
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isMain(import.meta.url)) {
   main()
 }

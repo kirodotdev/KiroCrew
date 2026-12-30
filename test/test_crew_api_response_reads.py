@@ -106,7 +106,10 @@ async def test_a_streamed_turn_sends_its_events_again(client) -> None:
     after = await _replayed(client, response_id, "stream=true&starting_after=3")
     assert after == sent[4:]
     assert [event["sequence_number"] for event in after][0] == 4
-    assert await _replayed(client, response_id, "stream=true&starting_after=999") == []
+    # Never an empty stream: the last event alone, and past it the whole stream again.
+    last = sent[-1]["sequence_number"]
+    assert await _replayed(client, response_id, f"stream=true&starting_after={last}") == sent[-1:]
+    assert await _replayed(client, response_id, "stream=true&starting_after=999") == sent
 
 
 @pytest.mark.asyncio

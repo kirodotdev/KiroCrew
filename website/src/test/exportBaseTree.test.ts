@@ -28,6 +28,7 @@ function repoWithWebsite() {
   const repo = scratch('export-base-repo-')
   const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf-8' }).trim()
   git('init', '-q')
+  git('config', 'core.autocrlf', 'false')
   mkdirSync(join(repo, 'website'))
   writeFileSync(join(repo, 'website', 'package.json'), '{"name":"website"}\n')
   git('add', '.')

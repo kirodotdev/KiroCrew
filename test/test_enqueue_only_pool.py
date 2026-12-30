@@ -13,16 +13,22 @@ import asyncio
 import contextvars
 import functools
 import gc
+import os
+import re
 import subprocess
 import sys
 import threading
+import types
 from concurrent.futures import Future
+from pathlib import Path
 from typing import Any, Callable
 
 import pytest
 
 from kiro_crew import enqueue_only_pool
 from kiro_crew import platform_compat_offloop_spawn as offloop
+from kiro_crew.agent_discovery_parts import dir_revision
+from kiro_crew.config import loader_snapshots
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 from kiro_crew.testing.wait import default_timeout, finished, wait_until
 
@@ -432,6 +438,138 @@ def test_slow_waits_log_once_a_minute_and_count_the_rest(
     assert len(lines) == 2, lines
     assert lines[0].endswith("wait_ms=2000 run_ms=0 suppressed=0")
     assert "fn=builtins.int " in lines[1] and lines[1].endswith("suppressed=9")
+
+
+def test_two_holders_that_stop_at_one_line_are_told_apart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    entered = threading.Semaphore(0)
+    release = threading.Event()
+    bound = default_timeout()  # read here: its own frame is a Kiro Crew one
+    real_scandir = os.scandir
+
+    def held_scandir(*args: Any) -> Any:
+        if threading.current_thread().name.startswith("t-holders"):
+            entered.release()
+            assert release.wait(bound), "the test did not release the walk"
+        return real_scandir(*args)
+
+    monkeypatch.setattr(os, "scandir", held_scandir)
+    with EnqueueOnlyThreadPoolExecutor(max_workers=2, thread_name_prefix="t-holders") as pool:
+        try:
+            pool.submit(dir_revision.agents_dir_revision, tmp_path)
+            pool.submit(loader_snapshots.refresh_materialized_agents)
+            for _ in range(2):
+                assert entered.acquire(timeout=default_timeout())
+            said = pool.describe_running()
+        finally:
+            release.set()
+    assert str(tmp_path) not in said
+    entries = said.split(": ", 1)[1].split("; ")
+    where = {}
+    for entry in entries:
+        found = re.fullmatch(r"1x (\S+) at (.+) \(\d+s\)", entry)
+        assert found, entry
+        where[found[1].rpartition(".")[2]] = found[2].split(" > ")
+    assert set(where) == {"agents_dir_revision", "refresh_materialized_agents"}, said
+    walk, refresh = where["agents_dir_revision"], where["refresh_materialized_agents"]
+    assert walk[-1] == refresh[-1], "both stop at one line"
+    assert re.fullmatch(
+        r"agent_discovery_parts/spec_snapshot\.py:\d+ _iter_spec_entries", walk[-1]
+    ), said
+    assert re.fullmatch(
+        r"agent_discovery_parts/dir_revision\.py:\d+ agents_dir_revision", walk[0]
+    ), said
+    assert len(walk) == 2 and len(refresh) == 4, "the innermost four, outermost first"
+    assert walk != refresh
+
+
+def test_one_route_held_at_two_lines_is_one_entry_with_the_longest_ones_lines(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(enqueue_only_pool, "_monotonic", clock)
+    # Count this test's own frames as Kiro Crew's.
+    monkeypatch.setattr(enqueue_only_pool, "_PACKAGE_DIR", os.path.dirname(__file__) + os.sep)
+    entered = threading.Semaphore(0)
+    release = threading.Event()
+
+    def hold() -> None:
+        entered.release()
+        assert release.wait(default_timeout()), "the test did not release the route"
+
+    def route(first: bool) -> None:
+        if first:
+            hold()
+        else:
+            hold()
+
+    with EnqueueOnlyThreadPoolExecutor(max_workers=2, thread_name_prefix="t-route") as pool:
+        try:
+            for first in (True, False):
+                pool.submit(route, first)
+                assert entered.acquire(timeout=default_timeout())
+                clock.advance(5.0)
+            said = pool.describe_running()
+        finally:
+            release.set()
+    first_hold = route.__code__.co_firstlineno + 2
+    found = re.fullmatch(
+        r"2 of 2 workers busy, 0 calls queued: 2x \S+\.route at "
+        r"test_enqueue_only_pool\.py:(\d+) route > test_enqueue_only_pool\.py:\d+ hold \(10s\)",
+        said,
+    )
+    assert found, said
+    assert int(found[1]) == first_hold
+
+
+@pytest.mark.parametrize("changes", ["before the capture", "after the capture"])
+def test_a_worker_that_changes_calls_while_read_is_not_given_the_other_calls_lines(
+    monkeypatch: pytest.MonkeyPatch, changes: str
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(enqueue_only_pool, "_monotonic", clock)
+    # Count this test's own frames as Kiro Crew's.
+    monkeypatch.setattr(enqueue_only_pool, "_PACKAGE_DIR", os.path.dirname(__file__) + os.sep)
+    first_entered, first_release = threading.Event(), threading.Event()
+    second_entered, second_release = threading.Event(), threading.Event()
+
+    def first() -> None:
+        first_entered.set()
+        assert first_release.wait(default_timeout()), "the test did not release the first call"
+
+    def second() -> None:
+        second_entered.set()
+        assert second_release.wait(default_timeout()), "the test did not release the second call"
+
+    def change_calls() -> None:
+        clock.advance(5.0)
+        first_release.set()
+        assert second_entered.wait(default_timeout()), "the worker did not take the second call"
+
+    def current_frames() -> dict[int, types.FrameType]:
+        if changes == "before the capture":
+            change_calls()
+        frames = sys._current_frames()
+        if changes == "after the capture":
+            change_calls()
+        return frames
+
+    # The module's own ``sys`` binding, which only ``describe_running`` reads.
+    monkeypatch.setattr(
+        enqueue_only_pool, "sys", types.SimpleNamespace(_current_frames=current_frames)
+    )
+    with EnqueueOnlyThreadPoolExecutor(max_workers=1, thread_name_prefix="t-changes") as pool:
+        try:
+            pool.submit(first)
+            assert first_entered.wait(default_timeout())
+            pool.submit(second)
+            said = pool.describe_running()
+        finally:
+            first_release.set()
+            second_release.set()
+    name = f"{__name__}.{first.__qualname__}"
+    assert said == f"1 of 1 workers busy, 0 calls queued: 1x {name} at ? (5s)"
 
 
 def test_the_logged_name_comes_from_attributes_never_from_repr() -> None:

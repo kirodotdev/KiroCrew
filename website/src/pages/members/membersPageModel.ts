@@ -226,6 +226,8 @@ export interface ProfileCardOpen {
   tab: ProfileTab
   placement: 'column' | 'floating'
   openNonce: number
+  /** A Profile setting the opener asked to show (a refusal card's link). */
+  setting?: 'acp_backend'
 }
 
 /** A link named a crewmate that is gone, and who opened instead (`gone`). */

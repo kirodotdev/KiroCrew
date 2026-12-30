@@ -9,7 +9,13 @@ import type { McpSessionReport } from '../types'
  * absent is the same class of false authority this whole view exists to remove
  * — it would just move the wrong answer from one surface to another.
  */
-export type McpSessionServerState = 'started' | 'failed' | 'awaiting_auth' | 'disabled' | 'no_report'
+export type McpSessionServerState =
+  | 'started'
+  | 'failed'
+  | 'awaiting_auth'
+  | 'disabled'
+  | 'registry_dropped'
+  | 'no_report'
 
 /**
  * What ``name`` reported in this session.
@@ -18,6 +24,8 @@ export type McpSessionServerState = 'started' | 'failed' | 'awaiting_auth' | 'di
  * no live session looks like. A server the report's `states` names `disabled`
  * (switched off by its owner or the host) is in no bucket, so it is read there.
  * One that also waits for a sign-in stays `awaiting_auth`, so its Sign in shows.
+ * A server `states.registry_dropped` names was left out by policy and is read
+ * there too, so the view says why it never started.
  */
 export function mcpSessionServerState(
   name: string,
@@ -27,7 +35,10 @@ export function mcpSessionServerState(
   if (report.ready?.includes(name)) return 'started'
   if (report.awaiting_auth?.includes(name)) return 'awaiting_auth'
   if (report.states?.disabled?.includes(name)) return 'disabled'
+  // Failed before left-out: only `failed` shows its reason inline, so a server
+  // named in both keeps its error in view.
   if (report.failed?.includes(name)) return 'failed'
+  if (report.states?.registry_dropped?.includes(name)) return 'registry_dropped'
   return 'no_report'
 }
 
@@ -141,7 +152,7 @@ const NOT_READY_ORDER: readonly Exclude<McpSessionLoadState, 'connected'>[] = [
   'registry_dropped',
 ]
 
-export interface McpSessionLoadRow {
+interface McpSessionLoadRow {
   name: string
   state: McpSessionLoadState
 }
@@ -151,21 +162,6 @@ export interface McpSessionLoading {
   connecting: string[]
   /** Servers that connected. */
   ready: string[]
-  /**
-   * The servers the count is about, still-connecting ones first: every
-   * `connecting` and every `ready` server, so its length is the count's total.
-   */
-  counted: McpSessionLoadRow[]
-  /**
-   * The servers the count leaves out, because none of them is loading: failed,
-   * waiting for a sign-in, switched off, or left out by policy.
-   */
-  uncounted: McpSessionLoadRow[]
-  /**
-   * The report left servers out because one of its lists was full. A server
-   * with no state may be one of those, so it is not known to be loading.
-   */
-  partial: boolean
 }
 
 /** Wire data: keep the strings of a list, each once, in order. */
@@ -175,8 +171,7 @@ function names(value: unknown): string[] {
 }
 
 /**
- * Which of this session's servers are still connecting, which are ready, and
- * what is true of the rest.
+ * Which of this session's servers are still connecting, and which are ready.
  *
  * Read from `states` only. A report without it (a gateway or an agent backend
  * that does not say which servers are still connecting) yields no `connecting`
@@ -197,14 +192,8 @@ export function mcpSessionLoading(report?: McpSessionReport | null): McpSessionL
   const notReady = NOT_READY_ORDER.flatMap(state =>
     states && typeof states === 'object' ? take(state, states[state]) : [],
   )
-  const connecting = notReady.filter(row => row.state === 'connecting')
-  const ready = take('connected', report?.ready)
-  const omitted = report?.states_omitted
   return {
-    connecting: connecting.map(row => row.name),
-    ready: ready.map(row => row.name),
-    counted: [...connecting, ...ready],
-    uncounted: notReady.filter(row => row.state !== 'connecting'),
-    partial: typeof omitted === 'number' && omitted > 0,
+    connecting: notReady.filter(row => row.state === 'connecting').map(row => row.name),
+    ready: take('connected', report?.ready).map(row => row.name),
   }
 }

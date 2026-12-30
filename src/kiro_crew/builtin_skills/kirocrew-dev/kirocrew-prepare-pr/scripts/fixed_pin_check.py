@@ -113,11 +113,17 @@ def flagged_paths(candidates, spans, reviewers, contract):
 
     A span is a hash of the path, so the flagged path is recovered by hashing paths
     rather than by reading the lane's comment, which the lane rewrites on every head.
+    A lane that writes the location in backticks has its span hashed from the path
+    with the leading backtick ``FINDING_RE`` keeps, so that spelling is tried too.
     """
     return sorted(
         p
         for p in set(candidates)
-        if any(contract.span_hash(p, "{}/BLOCKING".format(r)) in spans for r in reviewers)
+        if any(
+            contract.span_hash(spelling, "{}/BLOCKING".format(r)) in spans
+            for r in reviewers
+            for spelling in (p, "`" + p)
+        )
     )
 
 

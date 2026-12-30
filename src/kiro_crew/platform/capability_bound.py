@@ -106,8 +106,8 @@ class BoundedCapabilityManager:
     symmetric — the dashboard polls the list endpoints, so a stalled unbounded
     read would accumulate pending gateway tasks, the same wedge class the bound
     exists to prevent. Only the sync ``available()`` probe (no subprocess or
-    network call) and the optional, I/O-free ``unavailable_reason()`` beside it
-    pass straight through.
+    network call) and the optional, I/O-free ``unavailable_reason()`` and
+    ``registry_name()`` beside it pass straight through.
 
     An explicit proxy (not a ``__getattr__`` delegator) so a Protocol method
     added later surfaces as a loud ``AttributeError`` here rather than silently
@@ -130,6 +130,12 @@ class BoundedCapabilityManager:
         read = getattr(self._inner, "unavailable_reason", None)
         reason = read() if callable(read) else ""
         return reason if isinstance(reason, str) else ""
+
+    def registry_name(self) -> str:
+        """The inner manager's OPTIONAL name for its registry, or ``""``. I/O-free."""
+        read = getattr(self._inner, "registry_name", None)
+        name = read() if callable(read) else ""
+        return name if isinstance(name, str) else ""
 
     async def list_mcp(self) -> List[Dict[str, Any]]:
         return await asyncio.wait_for(self._inner.list_mcp(), timeout=CAPABILITY_READ_TIMEOUT)

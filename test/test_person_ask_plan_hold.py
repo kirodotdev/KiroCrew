@@ -1,6 +1,6 @@
 """``person_ask``'s plan source, and every ladder that reads a person-only hold.
 
-A Kiro Agent workflow plan handoff is one of the calls only a person may approve
+A Kiro Agent workflow plan handoff is one of the calls no rule may approve
 (``person_ask.PLAN_TERM``), so it passes no auto-approve rule on any approval
 ladder; a live YOLO or a Trust grant answers it (``person_ask.held_past_trust``).
 :data:`_LADDERS` lists every module that asks ``person_ask`` for all its
@@ -24,6 +24,8 @@ import pytest
 import kiro_crew
 from kiro_crew import person_ask, web_ask_rule
 from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent
+from kiro_crew.aws_vend import hold as aws_hold
+from kiro_crew.security import soft_confirm
 
 _SRC = Path(kiro_crew.__file__).parent
 _TESTS = Path(__file__).parent
@@ -35,7 +37,10 @@ _LADDERS: dict[str, tuple[str, ...]] = {
         "test_kas_channel_person_hold.py::TestAgentChannelHolds",
         "test_kas_bulk_grant_person_hold.py::test_a_bulk_grant_answers_a_waiting_channel_plan_handoff",
     ),
-    "messaging/driver.py": ("test_kas_channel_person_hold.py::TestTurnDriverHoldsForAPerson",),
+    # ``messaging.driver.TurnDriver``'s holds.
+    "messaging/person_holds.py": (
+        "test_kas_channel_person_hold.py::TestTurnDriverHoldsForAPerson",
+    ),
     "slack/gateway_runtime/turn_approvals.py": (
         "test_kas_channel_person_hold.py::TestGatewayBackgroundApprovalHolds",
         "test_kas_channel_person_hold.py::TestHeartbeatNeverApprovesIt",
@@ -54,6 +59,9 @@ _LADDERS: dict[str, tuple[str, ...]] = {
     ),
     "dashboard/crew_api_unattended.py": (
         "test_crew_api_unattended.py::test_a_kas_plan_approval_on_a_listed_tool_is_left_to_the_owner",
+    ),
+    "dashboard/crew_api_structured_output.py": (
+        "test_crew_api_responses_json_schema.py::test_a_kas_plan_approval_is_left_to_the_owner",
     ),
 }
 
@@ -206,17 +214,32 @@ async def test_a_plan_handoff_is_held_in_every_build():
     [
         [],
         [person_ask.PLAN_HELD_PHRASE],
+        [aws_hold.HELD_PHRASE],
         ["deny shell", person_ask.PLAN_HELD_PHRASE],
+        ["deny shell", aws_hold.HELD_PHRASE],
         [person_ask.PLAN_HELD_PHRASE, "the organization's policy asks"],
+        [soft_confirm.HELD_PHRASE, aws_hold.HELD_PHRASE],
     ],
 )
-def test_trust_leaves_every_held_phrase_but_a_plans_to_a_person(phrases):
+def test_a_mode_leaves_every_held_phrase_but_a_plans_and_a_first_aws_uses_to_a_person(phrases):
     # Given: the held phrases of a call
     # When: Trust or YOLO reads which of them still need a person
     kept = person_ask.held_past_trust(phrases)
-    # Then: all of them but a plan handoff's, in order, and reading it twice changes nothing
-    assert kept == [p for p in phrases if p != person_ask.PLAN_HELD_PHRASE]
+    # Then: all of them but a plan handoff's and a first AWS use's, in order, and reading
+    # it twice changes nothing
+    answered = {person_ask.PLAN_HELD_PHRASE, aws_hold.HELD_PHRASE}
+    assert kept == [p for p in phrases if p not in answered]
     assert person_ask.held_past_trust(kept) == kept
+
+
+@pytest.mark.parametrize("mode", ["yolo", "trust", ""])
+def test_a_dashboard_chat_holds_a_first_aws_use_only_while_no_mode_answers(mode):
+    # A plan handoff takes the path of any other request there, whatever the mode.
+    assert person_ask.term_past_mode(person_ask.PLAN_TERM, mode) == ""
+    assert person_ask.term_past_mode(aws_hold.TERM, mode) == ("" if mode else aws_hold.TERM)
+    # A mode answers neither a dangerous cloud command nor an organization's ask by itself.
+    for term in (soft_confirm.TERM, "web_fetch"):
+        assert person_ask.term_past_mode(term, mode) == term
 
 
 @pytest.mark.asyncio

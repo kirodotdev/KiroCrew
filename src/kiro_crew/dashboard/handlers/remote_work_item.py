@@ -518,6 +518,7 @@ async def api_chat_slot_work_item_get(request: web.Request) -> web.Response:
                 "summary": item.summary,
                 "artifacts": item.artifacts,
                 "pr": item.pr,
+                "deliverables": item.deliverables,
                 "last_report_at": item.last_report_at,
             },
             "events": [event.to_dict() for event in events],
