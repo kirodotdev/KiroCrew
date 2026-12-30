@@ -140,7 +140,7 @@ export default function CrewApprovalCards({ root, compact = false, tree = 'crew'
       // the height budget and the scroll (ChatPane).
       // A flex gap: each card sits in an OfflineInert wrapper that is
       // `display: contents` while online, and `space-y-*` margins skip it.
-      className={compact ? 'flex flex-col gap-1.5' : tree === 'mate' ? 'mb-2 flex flex-col gap-2' : 'mx-2 mb-2 flex flex-col gap-2 max-h-[45vh] overflow-y-auto'}
+      className={compact ? 'flex flex-col gap-1.5' : tree === 'mate' ? 'mb-2 flex flex-col gap-2' : 'mx-2 mb-2 flex flex-col gap-2 max-h-[60vh] sm:max-h-[45vh] overflow-y-auto'}
       data-testid="crew-approval-cards"
       data-compact={compact ? 'true' : undefined}
     >
