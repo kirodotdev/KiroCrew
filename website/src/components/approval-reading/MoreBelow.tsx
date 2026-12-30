@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { ArrowDown } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
 import { Btn } from '../ui'
 
-/** Height of the cue bar, which sits on the edge where the reading is cut: one
- *  line and the card's gap above and below it. */
-const LIFT = 32
+/** Height of the cue, which sits on the edge where the reading is cut: its pill
+ *  and the room around it. */
+const LIFT = 34
 /** How far the bar hangs past the cut, where the box clips it: a phone rounds
  *  the two edges apart and a strip of the cut text would show under the bar. */
 const HANG = 2
@@ -62,6 +62,8 @@ function pageOn(node: HTMLElement) {
 }
 
 /** Says so while the reading's end is out of view; a fade alone reads as the end.
+ *  It is a pill with a down arrow over a shadowed edge, so it reads as more to
+ *  scroll to and never as a step that is folded shut.
  *  While a step that loses something is still below, its red title is the cue;
  *  failing that, an amber line still below.
  *  Placed by measurement: `sticky` holds to the nearest overflow box, which on a
@@ -112,9 +114,12 @@ export function MoreBelow() {
   return (
     <>
       {cut !== null && (
-        <Btn type="button" data-offline-local="" data-testid="approval-more-below" onClick={() => { if (loss) loss.scrollIntoView({ block: 'nearest' }); else if (marker.current) pageOn(marker.current) }} style={{ top: cut + HANG, minHeight: cut + HANG - bar, transform: 'translateY(-100%)' }} className={`absolute inset-x-0 z-10 flex items-center justify-start whitespace-normal rounded-none border-0 border-t bg-card px-2.5 py-2 text-left font-body text-[12px] leading-4 ${loss?.dataset.bad ? 'border-danger text-danger' : loss ? 'border-warn text-warn-text' : 'border-border-strong text-accent'}`}>
-          {/* One box for both, so a taller button centres the arrow with its text. */}
-          <span className="flex min-w-0 items-start gap-1"><ChevronDown size={12} className="h-4 shrink-0" /><span className="min-w-0 break-words">{loss ? loss.dataset.bad ?? loss.dataset.warn : i18nT('components.approvalReading.more_below')}</span></span>
+        <Btn type="button" data-offline-local="" data-testid="approval-more-below" onClick={() => { if (loss) loss.scrollIntoView({ block: 'nearest' }); else if (marker.current) pageOn(marker.current) }} style={{ top: cut + HANG, minHeight: cut + HANG - bar, transform: 'translateY(-100%)' }} className="group absolute inset-x-0 z-10 flex items-end justify-center whitespace-normal rounded-none border-0 bg-card px-2.5 py-0.5 font-body text-[12px] leading-4 shadow-[0_-8px_10px_-2px_rgb(0_0_0/0.45)] hover:bg-card">
+          {/* One pill for both, so a taller button keeps the arrow with its text. */}
+          <span className={`flex min-w-0 items-start gap-1 rounded-2xl border px-3 py-1 text-left group-hover:bg-bg-hover ${loss?.dataset.bad ? 'border-danger text-danger' : loss ? 'border-warn text-warn-text' : 'border-border-strong text-accent'}`}>
+            <ArrowDown size={12} className="h-4 shrink-0" />
+            <span className="min-w-0 break-words">{[i18nT('components.approvalReading.more_below'), loss && (loss.dataset.bad ?? loss.dataset.warn)].filter(Boolean).join(' · ')}</span>
+          </span>
         </Btn>
       )}
       <div ref={marker} aria-hidden className="h-px" />

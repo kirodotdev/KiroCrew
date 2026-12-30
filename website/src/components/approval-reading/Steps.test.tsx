@@ -102,7 +102,7 @@ describe('more below', () => {
       const cue = screen.getByTestId('approval-more-below')
       // A real button, named by the loss it leads to.
       expect(cue.tagName).toBe('BUTTON')
-      expect(cue.textContent).toBe(screen.getByTestId('approval-step').getAttribute('data-bad'))
+      expect(cue.textContent).toBe(`More below · ${screen.getByTestId('approval-step').getAttribute('data-bad')}`)
       fireEvent.click(cue)
       const losing = screen.getByTestId('approval-step')
       expect(scrollIntoView.mock.contexts).toEqual([losing])
