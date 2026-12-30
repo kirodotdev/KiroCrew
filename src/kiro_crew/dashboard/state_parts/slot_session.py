@@ -7,7 +7,8 @@ bookkeeping, deferred resets, eager spawn and the MCP report.
 
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
-Writes: ``_app``, ``_auto_tagged``, ``_billed_usage``, ``_binding``, ``_channel_runtime_origin``,
+Writes: ``_app``, ``_approve_for_me_missed_restarts``,
+``_auto_tagged``, ``_billed_usage``, ``_binding``, ``_channel_runtime_origin``,
 ``_created_by``, ``_created_by_sid``, ``_credit_stopped``, ``_max_credits``,
 ``_request_credits``, ``_request_error``,
 ``_crew_log_opened_sid``, ``_crew_log_pending_channel``,
@@ -460,6 +461,9 @@ def init_session_fields(self: _ChatSlot) -> None:
     # which the next one waits (chat_turn.eager_spawn._note_eager_spawn_failure).
     self._eager_spawn_failures = 0
     self._eager_spawn_retry_at = 0.0
+    # Approve-for-me changes that found no session to restart. A start under way
+    # compares it (chat_turn.eager_spawn._slot_binding) and ends when it moved.
+    self._approve_for_me_missed_restarts = 0
     # Unclaimed-prefetch teardown timer (resume prefetch). At most one per
     # slot: a newer resumed prefetch cancels the previous timer.
     self._prefetch_ttl_task = None

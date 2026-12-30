@@ -360,7 +360,7 @@ async def test_a_failed_file_is_read_once_per_content_change(tmp_path, opened):
     kstore = opened(KnowledgeStore(str(tmp_path / "knowledge.db")))
     folder, source_id, _source = _folder(tmp_path, kstore, files=1)
     doc = folder / "doc0.md"
-    os.utime(doc, (1_000_000, 1_000_000))
+    os.utime(doc, (1_700_000_000, 1_700_000_000))
     pipeline = _pipeline(kstore, _make_pool_with_fake_workers(pool_size=1))
     reads = _counted(pipeline, fail=True)
     watcher = FolderWatcher(kstore, pipeline)
@@ -370,7 +370,7 @@ async def test_a_failed_file_is_read_once_per_content_change(tmp_path, opened):
     assert len(reads) == 1
 
     doc.write_text("# Doc 0\n\nedited body\n", encoding="utf-8")
-    os.utime(doc, (1_000_100, 1_000_100))
+    os.utime(doc, (1_700_000_100, 1_700_000_100))
     await watcher.scan_source(_source())
     await watcher.scan_source(_source())
 
@@ -379,7 +379,7 @@ async def test_a_failed_file_is_read_once_per_content_change(tmp_path, opened):
     assert (row["status"], row["error_message"], row["mtime"]) == (
         "failed",
         "reader exploded",
-        1_000_100,
+        1_700_000_100,
     )
 
 
@@ -388,13 +388,13 @@ async def test_a_touched_failed_file_keeps_its_reason_and_records_the_new_mtime(
     kstore = opened(KnowledgeStore(str(tmp_path / "knowledge.db")))
     folder, source_id, _source = _folder(tmp_path, kstore, files=1)
     doc = folder / "doc0.md"
-    os.utime(doc, (1_000_000, 1_000_000))
+    os.utime(doc, (1_700_000_000, 1_700_000_000))
     pipeline = _pipeline(kstore, _make_pool_with_fake_workers(pool_size=1))
     reads = _counted(pipeline, fail=True)
     watcher = FolderWatcher(kstore, pipeline)
     await watcher.scan_source(_source())
 
-    os.utime(doc, (1_000_100, 1_000_100))
+    os.utime(doc, (1_700_000_100, 1_700_000_100))
     await watcher.scan_source(_source())
 
     assert len(reads) == 1, "a file whose bytes did not change was read again"
@@ -402,7 +402,7 @@ async def test_a_touched_failed_file_keeps_its_reason_and_records_the_new_mtime(
     assert (row["status"], row["error_message"], row["mtime"]) == (
         "failed",
         "reader exploded",
-        1_000_100,
+        1_700_000_100,
     )
 
 

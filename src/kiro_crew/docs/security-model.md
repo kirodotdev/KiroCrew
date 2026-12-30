@@ -742,6 +742,13 @@ Putting the layers and their limits together:
   with `hidepid=2` (see the note below). A gateway that `kirocrew service install`
   set up already starts with `--no-open`. The desktop app's sign-in screen still opens the
   browser when the app window cannot sign in by itself.
+  On Windows, auto-open by default asks Windows to open the sign-in link. In
+  the one test of this, Windows started Chrome, the registered browser, with
+  the link on the browser's command line, and the test that started the browser
+  read it there. A read from another account was not tested. Whoever reads the
+  link can use it to sign in within 5 minutes of its creation. On a Windows
+  host other people log in to, turn off auto-open with the same settings as
+  above. The `/proc` mount option is for Linux.
   On a managed host, the governance ceiling is what makes these
   non-optional for the agent — see your administrator.
   With `hidepid`, Kiro Crew can answer a command you run with 403

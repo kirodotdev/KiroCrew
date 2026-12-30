@@ -122,6 +122,18 @@ async def test_member_file_input_uses_ordinary_path_validation(tmp_path, handler
 
 
 @pytest.mark.asyncio
+async def test_a_start_answers_the_folder_the_run_works_in(tmp_path):
+    runner = _runner(tmp_path)
+    work = str(tmp_path / "work" / "task")
+    runner._runs["tid-1"] = TaskRun("", "", task_id="tid-1", work_dir=work)
+    spec = tmp_path / "task.md"
+    spec.write_text("work", encoding="utf-8")
+    response = await api_taskrunner_start(_request(_state(runner), json_body={"spec": str(spec)}))
+    assert response.status == 200
+    assert json.loads(response.body)["work_dir"] == work
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["incognito", "temporary"])
 async def test_restricted_inline_start_keeps_input_in_memory(tmp_path, mode):
     runner = _runner(tmp_path)
@@ -468,9 +480,9 @@ async def test_a_planned_run_cancelled_while_an_app_execute_waits_is_not_resumed
     req = _execute_on(runner, "planned", "x")
     run, reserve, waiting = runner._runs["p1"], runner._reserve_start, asyncio.Event()
 
-    async def _reserve(task_id: str) -> None:
+    async def _reserve(task_id: str, *args: object, **kwargs: object) -> None:
         waiting.set()
-        await reserve(task_id)
+        await reserve(task_id, *args, **kwargs)
 
     runner._reserve_start = _reserve
     async with runner._start_lock:

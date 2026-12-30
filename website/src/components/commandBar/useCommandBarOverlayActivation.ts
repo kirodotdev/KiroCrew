@@ -4,7 +4,7 @@ import type { QueryClient } from '@tanstack/react-query'
 
 import { commandFolderName, fileSessionInCommandFolder } from './sessionFolder'
 import type { ChatFolderRow } from './sessionFolder'
-import type { AppDispatch } from '../../store'
+import type { AppDispatch, AppStore } from '../../store'
 import { createSlot, requestSlotFolderOpen, setPendingInput, stagePendingSend, switchSlot } from '../../store/chatSlice'
 import { i18nT } from '../../i18n/t'
 
@@ -14,6 +14,7 @@ import type { ContributedCommand } from './contributedCommands'
 import { invalidateFoldersWhenIdle } from '../../api/chatFoldersWrite'
 import { ASK_SLOT_KEY, type Scope } from './commandBarOverlayModel'
 import type { useCommandBarOverlaySlots } from './useCommandBarOverlaySlots'
+import { focusComposerForOpenedSession } from '../../pages/chat/composerFocus'
 import { SETTINGS_REGISTRY } from '../../components/commandPalette/settingsRegistry.gen'
 import { settingsRoute } from '../../components/commandPalette/settingsRoute'
 
@@ -51,6 +52,7 @@ export function useCommandBarOverlayActivation({
   commandByIdRef,
   chatFoldersRef,
   dispatch,
+  store,
   navigate,
   queryClient,
   slots,
@@ -92,6 +94,7 @@ export function useCommandBarOverlayActivation({
   commandByIdRef: MutableRefObject<Map<string, ContributedCommand>>
   chatFoldersRef: MutableRefObject<unknown>
   dispatch: AppDispatch
+  store: AppStore
   /** False when a leave guard kept the page on screen. */
   navigate: (route: string) => boolean | void
   queryClient: QueryClient
@@ -212,7 +215,7 @@ export function useCommandBarOverlayActivation({
               // With the opt-out the reducer keeps the fresh slot selected atomically,
               // so the rejection needs no repair from here and stays ignored: the
               // activation held either way.
-              await dispatch(switchSlot({ key: slot.key, keepTargetOnMissing: true }))
+              await dispatch(switchSlot({ key: slot.key, keepTargetOnMissing: true, leaveSplit: true }))
                 .unwrap()
                 .catch(() => {})
               // Re-checked: the switch is another await, and the bar is still
@@ -229,6 +232,8 @@ export function useCommandBarOverlayActivation({
               // argument is never lost.
               const left = navigate(autoSend ? '/chat?autoSend=1' : '/chat') !== false
               dispatch(autoSend && left ? stagePendingSend(text) : setPendingInput(text))
+              // The caret goes behind the text once the bar is gone, see the New Session row.
+              if (left) focusComposerForOpenedSession(Promise.resolve(), slot.key, store, inputRef.current)
               onClose()
               // Filed LAST, and deliberately not awaited. A contributed row opens a new
               // session on every run, so unfiled they bury the reader's own chats and two
@@ -276,7 +281,7 @@ export function useCommandBarOverlayActivation({
           },
         )
     },
-    [dispatch, navigate, onClose, queryClient, dialogRunRef, commandByIdRef, setPendingRow, chatFoldersRef, setActionError],
+    [dispatch, store, navigate, onClose, queryClient, dialogRunRef, commandByIdRef, inputRef, setPendingRow, chatFoldersRef, setActionError],
   )
 
   const activateRoot = useCallback(

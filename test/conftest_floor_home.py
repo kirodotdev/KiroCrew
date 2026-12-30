@@ -634,6 +634,22 @@ def _breadcrumb_guard(real):
     return _guarded
 
 
+def _mcp_note_guard(real, folder):
+    """Keep the recovery notes of kiro-cli's ``mcp.json`` out of the operator's ``~/.kiro/crew``.
+
+    Every gateway of an account shares that folder, so it follows ``Path.home()`` and not
+    ``KIROCREW_HOME``. With ``Path.home()`` still the real home the notes go to *folder*;
+    a test that fakes its home keeps the real place.
+    """
+
+    def _guarded():
+        shared = (_REAL_USER_HOME / ".kiro" / "crew").resolve()
+        notes = real()
+        return {p: folder / n.name if n.is_relative_to(shared) else n for p, n in notes.items()}
+
+    return _guarded
+
+
 def _is_the_operators_default_home(path) -> bool:
     """Whether *path* is the real ``~/.kiro/crew`` (not a tmp stand-in for it)."""
     try:
@@ -854,7 +870,10 @@ _SHARED_KIRO_PATHS: tuple[tuple[str, str, str], ...] = (
 #: module at setup and the spawn would create the run-later folders in the operator's
 #: real home. It is a light leaf (``platform_compat`` and ``terminal_safe``), so the
 #: import costs milliseconds once per worker.
-_SHARED_KIRO_PATHS_IMPORTED: tuple[str, ...] = ("kiro_crew.sandbox_run_later",)
+_SHARED_KIRO_PATHS_IMPORTED: tuple[str, ...] = (
+    "kiro_crew.sandbox_run_later",
+    "kiro_crew.mcp_file_save",
+)
 
 
 @floor_guard
@@ -887,6 +906,10 @@ def _isolate_shared_kiro_paths(_isolation_dirs, _floor_monkeypatch):
                 importlib.import_module(module)
             except ImportError:  # pragma: no cover - partial checkout
                 pass
+    saves = sys.modules.get("kiro_crew.mcp_file_save")
+    if saves is not None:
+        notes = _isolation_dirs("mcp-notes") / "config-provenance"
+        monkeypatch.setattr(saves, "_sealed", _mcp_note_guard(saves._sealed, notes))
     targets = [
         (module, attr, relative)
         for module, attr, relative in _SHARED_KIRO_PATHS

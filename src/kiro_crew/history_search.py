@@ -41,6 +41,7 @@ from kiro_crew.history_index import (
     SessionSearchIndex,
     fold_texts,
 )
+from kiro_crew.history_late_results import oldest_first
 from kiro_crew.history_patience import FolderNotAnswering, read_each
 from kiro_crew.history_search_listing import (  # noqa: F401 - facade re-exports
     _CREW_CATALOG_FIELDS,
@@ -1061,10 +1062,14 @@ class SessionCatalogProjection:
         window = [
             meta for meta in window if _has_user_content(self._log, meta, indexed=keys is None)
         ]
+        # Each title is folded once per search, for the shortlist and the loop below.
+        folded_titles = [shown_title_folded(meta.get("title")) for meta in window]
         # The content index covers the newest window, so it vouches for no session of
         # an older one: asking it would cost a stat per session for nothing.
         allowed, rowids, postings = (
-            (None, {}, None) if window_index else self._index_shortlist(window, needles)
+            (None, {}, None)
+            if window_index
+            else self._index_shortlist(window, needles, folded_titles)
         )
         self._release_vouched_texts(rowids)
         if keys is None and title_filter is None and folders is None and not window_index:
@@ -1083,7 +1088,7 @@ class SessionCatalogProjection:
         for rank, meta in enumerate(window):
             key = meta["key"]
             visible = not is_incognito_transcript(meta.get("memory_mode"))
-            title_folded = shown_title_folded(meta.get("title"))
+            title_folded = folded_titles[rank]
             vouched = weights.has_postings and key in rowids
             if allowed is not None and key not in allowed:
                 # The index vouches for this session's current text and proved it
@@ -1393,7 +1398,7 @@ class SessionCatalogProjection:
         }
 
     def _index_shortlist(
-        self, window: list[dict], needles: list[SearchNeedle]
+        self, window: list[dict], needles: list[SearchNeedle], folded: list[str] | None = None
     ) -> tuple[set[str] | None, "dict[str, IndexRow]", dict[int, set[str]] | None]:
         """Narrow *window* to the sessions that could satisfy the gate.
 
@@ -1458,11 +1463,14 @@ class SessionCatalogProjection:
             return (None, rowids, None)
         unvouched = {meta["key"] for meta in window} - set(rowids)
         allowed: set[str] | None = None
-        # The fold does not depend on the needle, so it is done once for the whole query.
-        folded_titles = [(meta["key"], shown_title_folded(meta.get("title"))) for meta in window]
+        # The fold does not depend on the needle, so it is done once for the whole query
+        # (or by the caller: *folded* holds one fold per *window* row, in order).
+        if folded is None:
+            folded = [shown_title_folded(meta.get("title")) for meta in window]
+        folded_titles = list(zip((meta["key"] for meta in window), folded, strict=True))
         for pos, content_keys in per_needle.items():
             needle = needles[pos]
-            in_title = {key for key, folded in folded_titles if count_needle(needle, folded)}
+            in_title = {key for key, title in folded_titles if count_needle(needle, title)}
             satisfied = content_keys | in_title | unvouched
             allowed = satisfied if allowed is None else (allowed & satisfied)
         return (allowed, rowids, per_needle)
@@ -1715,7 +1723,8 @@ class SessionCatalogProjection:
         refusal row and a live row whose ``row_identity`` the archive yielded, so
         a row an interrupted rotation left in both is counted once. With *roles*,
         a row whose ``role`` is not in it is skipped too: the meaning leg reads
-        only what ``search_chat_history`` may show.
+        only what ``search_chat_history`` may show. What a later row carries of a
+        text is part of that text (``history_late_results.oldest_first``).
 
         A generator rather than a list so a caller can stop early — closing it
         closes the file — which is what lets :meth:`_content_snippet` read only as
@@ -1735,21 +1744,27 @@ class SessionCatalogProjection:
             yield text if raw else shown_text(text)
         path = self._log._path(key)
         with open(path, "rb") as handle:
-            for line in bounded_records(handle, path, label="history_search"):
-                line = line.strip()
-                if not line:
+            line, data = "", {}
+
+            def rows() -> Iterator[dict]:
+                nonlocal line, data
+                for line in bounded_records(handle, path, label="history_search"):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        data = json.loads(line)
+                    except (ValueError, RecursionError):  # past the nesting limit
+                        continue
+                    if isinstance(data, dict) and data.get("_type") != "metadata":
+                        yield data
+
+            for row in oldest_first(rows(), handle, path):
+                if is_refusal_row(row):
                     continue
-                try:
-                    data = json.loads(line)
-                except (ValueError, RecursionError):  # past the nesting limit
+                if roles is not None and str(row.get("role", "")).lower() not in roles:
                     continue
-                if not isinstance(data, dict) or data.get("_type") == "metadata":
-                    continue
-                if is_refusal_row(data):
-                    continue
-                if roles is not None and str(data.get("role", "")).lower() not in roles:
-                    continue
-                content = data.get("content")
+                content = row.get("content")
                 if isinstance(content, str) and content:
                     if archived and row_identity(data, line) in archived:
                         # A rotation that stopped before its live rewrite left

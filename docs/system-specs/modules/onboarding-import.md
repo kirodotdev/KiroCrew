@@ -6,6 +6,9 @@
 Kiro Crew. It runs from the first-run onboarding flow (after the Kiro CLI
 prerequisite gate, before the theme tour) and from Settings on demand.
 
+With the `first_run_cards` preview on, first run opens neither chapter, except in
+the cases that [config](config.md#foreign-agent-import-onboarding-state) names.
+
 When the scan finds nothing to import, the first-run chapter ends by itself and
 the flow moves on. A replay of the importer from Settings stays open on the
 "No supported setup found" result, so the click is answered. `/onboarding`

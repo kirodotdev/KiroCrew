@@ -92,6 +92,7 @@ async def events(turn: Any, provider: Any, stopped: Callable[[], bool]) -> Async
 
 async def _go_on(turn: Any, provider: Any, stopped: Callable[[], bool]) -> AsyncIterator[Any]:
     """The events of the prompt that goes on, its transient failures retried."""
+    from kiro_crew.agent_sdk import request_limit as request_limit_gate
     from kiro_crew.dashboard.chat_runner import _shared_dependency_delay
     from kiro_crew.llm_helpers import (
         TRANSIENT_RETRIES,
@@ -102,6 +103,12 @@ async def _go_on(turn: Any, provider: Any, stopped: Callable[[], bool]) -> Async
         throttle_retry_delay,
     )
     from kiro_crew.llm_helpers_parts.turn_stream import _TURN_ACTED_KINDS, _discard_failed_prompt
+    from kiro_crew.llm_helpers_parts.turn_usage import (
+        TurnUsage,
+        _attempt_usage,
+        _billing_stats,
+        _sum_usage,
+    )
     from kiro_crew.slack import wake_turns
     from kiro_crew.slack.handler import EVENT_COMPLETE, STOP_REASON_CANCELLED, LLMEvent
     from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
@@ -110,6 +117,7 @@ async def _go_on(turn: Any, provider: Any, stopped: Callable[[], bool]) -> Async
     delay = background_settle.FAILED_WAKE_SETTLE_SECS
     wake_seq = turn._wake_seq
     acted, retries, first_retry = False, 0, 0.0
+    spent = TurnUsage()  # what the failed prompts were billed: each send starts new stats
 
     def gate() -> None:
         """Memory only: the transport calls it right before it writes the prompt."""
@@ -131,29 +139,41 @@ async def _go_on(turn: Any, provider: Any, stopped: Callable[[], bool]) -> Async
         if wake_turns._pending(turn, provider):
             if not turn.answer.accumulated:
                 raise NotSent
-            yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)
+            yield LLMEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED, usage=spent)
             return
         turn._wake_seq = 0  # a Stop from here cancels this prompt, not the ended wake
+        answered, stats = False, _billing_stats(provider)
         try:
             async for event in provider.stream(prompt, prompt_gate=gate):
-                acted = acted or event.kind in _TURN_ACTED_KINDS
+                answered = answered or event.kind in _TURN_ACTED_KINDS
+                if event.kind == EVENT_COMPLETE and event.usage:
+                    event.usage = _sum_usage(spent, event.usage)
                 yield event
             return
         except Exception as exc:
             turn._wake_seq = wake_seq
-            if not acp_error_is_transient(exc) or prompt == _TRANSIENT_CONTINUE_MSG:
+            acted = acted or answered
+            spent = _sum_usage(spent, _attempt_usage(provider, since=stats))
+            if not acp_error_is_transient(exc):
+                raise
+            # One continue, except for Kiro's per-user limit while the request limit gate
+            # paces it: TRANSIENT_RETRIES below bounds those.
+            if prompt == _TRANSIENT_CONTINUE_MSG and not request_limit_gate.paces(exc):
                 raise
             if retries >= TRANSIENT_RETRIES and not connection_recovery_open(exc, first_retry):
                 raise
             retries += 1
             first_retry = first_retry or time.monotonic()
+            held = not answered and not await _discard_failed_prompt(provider, "Slack job-end turn")
             if acted:
-                # A tool may have run: go on, once, instead of starting over.
+                # A tool may have run: go on instead of starting over.
                 prompt = _TRANSIENT_CONTINUE_MSG
-            elif not await _discard_failed_prompt(provider, "Slack job-end turn"):
+            elif held:
                 raise  # the session may still hold it: sent again, it would run twice
             throttled = acp_error_is_throttle(exc)
             delay = throttle_retry_delay(retries) if throttled else connection_retry_delay(retries)
+            if request_limit_gate.paces(exc):
+                delay = request_limit_gate.retry_delay(delay)
             # No sooner than the provider asked for, here or in another session.
             delay = _shared_dependency_delay(exc, delay, slot_key=turn.session_key)
             logger.warning(

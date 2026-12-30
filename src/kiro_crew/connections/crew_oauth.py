@@ -1668,6 +1668,38 @@ async def _disconnect(slug: str, store: TokenStore) -> dict[str, bool]:
     return {"removed": removed, "revoked": revoked}
 
 
+async def cancel_owner_sign_ins(servers: dict[str, str]) -> None:
+    """Cancel a Crew sign-in still waiting for consent on an owner server that lost its use.
+
+    *servers* maps each name to the url its owner record named, as for
+    :func:`forget_owner_grants`; call this first, so a consent finished later on a
+    sign-in already waiting for it cannot store a pair that nothing would clean up
+    (one still starting, with no sign-in on its row yet, is not reached). Only a row
+    whose sign-in is for that exact name and url is cancelled, so a card's own row
+    under the same name is left alone. Never raises: the config change that ended the
+    entry has landed.
+    """
+    from kiro_crew.connections import mint
+
+    for name, url in servers.items():
+        try:
+            async with mint._mints_lock:
+                entry = mint._mints.get(name)
+                sign_in = entry.get("client") if entry is not None else None
+                custom = getattr(sign_in, "_custom", None) if isinstance(sign_in, SignIn) else None
+                token = entry.get("token") if entry is not None else None
+            if (
+                isinstance(custom, dict)
+                and custom.get("slug") == name
+                and custom.get("mcp_url") == url
+            ):
+                await mint.cancel_mint(name, token)
+        except Exception:  # noqa: BLE001 -- the config change already landed
+            logger.warning(
+                "could not cancel the sign-in of owner MCP server %r", name, exc_info=True
+            )
+
+
 async def forget_owner_grants(servers: dict[str, str]) -> None:
     """Revoke and delete what Crew holds for owner-added servers left without a use for it.
 

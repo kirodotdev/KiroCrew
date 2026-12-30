@@ -224,11 +224,13 @@ if TYPE_CHECKING:
         _HEARTBEAT_SUBAGENTS_MAX,
         _MODEL_THINK_WINDOW_DEFAULT_SECS,
         _end_on_own_job,
+        _end_reason_fields,
         _keepalive_body,
         _model_think_window,
         _note_tool_heartbeat,
         _forget_wait,
         _own_job_ended,
+        _own_job_reason,
         _provider_steer_stamp,
         _refuse_override_answer,
         _resolve_app_approval,
@@ -401,6 +403,7 @@ if TYPE_CHECKING:
         resolve_kiro_bin_for_spawn as _resolve_kiro_bin_for_spawn,
     )
     from kiro_crew.agent_sdk.kas_machine import person_vault_fenced  # noqa: F401
+    from kiro_crew.dashboard import decision_cards_kept  # noqa: F401
     from kiro_crew.dashboard import usage_limit_refresh as _limit_refresh  # noqa: F401
     from kiro_crew.dashboard.handlers import kiro_usage_api  # noqa: F401
     from kiro_crew.dashboard.handlers import kiro_usage_api_key  # noqa: F401

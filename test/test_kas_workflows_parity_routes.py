@@ -549,6 +549,7 @@ class _Chat(SimpleNamespace):
             "workspace": "",
             "agent_kind": "",
             "workflow_launch": "",
+            "_approve_for_me_missed_restarts": 0,
             "app_agent_owner": "",
             "_app": "",
             "_effort_overlay_clear": False,

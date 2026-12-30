@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 from kiro_crew import kiro_cps_hosts
-from kiro_crew.auth.login.endpoints import _REGION_RE
+from kiro_crew.auth.login.endpoints import _REGION_RE, BUILDER_ID_REGION
 from kiro_crew.connections.l0_probe import _https_url
 
 
@@ -170,3 +170,21 @@ def _portal_region(start_url: str) -> str:
     match = _PORTAL_HOST_RE.fullmatch(start_url)
     region = (match[1] or match[2] or match[3] or "us-gov-west-1") if match else ""
     return region if _REGION_RE.fullmatch(region) else ""
+
+
+def _company_portal(start_url: str, region: str) -> tuple[str, str]:
+    """The canonical start URL and the SSO Region of a Company SSO begin.
+
+    Raises the error that names what is wrong with either.
+    """
+    region = _clean_region(region)
+    cleaned = _canonical_start_url(start_url)
+    if not cleaned:
+        raise MissingStartUrlError("idc login requires the company start URL")
+    portal_region = _portal_region(cleaned)
+    if _CHINA_PORTAL_HOST_RE.fullmatch(cleaned) or not kiro_cps_hosts.is_served(portal_region):
+        raise InvalidStartUrlError(
+            "Kiro isn't available in this start URL's AWS Region.",
+            reason="region_not_served",
+        )
+    return cleaned, region or portal_region or BUILDER_ID_REGION
