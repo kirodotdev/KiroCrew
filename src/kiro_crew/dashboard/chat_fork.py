@@ -16,6 +16,7 @@ from kiro_crew.dashboard import approval_news, transcript_snapshot
 from kiro_crew.dashboard.chat_folders import _unhide_folder
 from kiro_crew.dashboard.chat_fork_conductor import conductor_root_fork_template
 from kiro_crew.dashboard.chat_fork_memory_mode import fork_child_memory_mode
+from kiro_crew.dashboard.chat_fork_mode import chain_stamps, fork_mode_stamp, fork_start_mode
 from kiro_crew.dashboard.chat_fork_pins import carry_pins
 from kiro_crew.dashboard.chat_fork_worktree import worktree_maker, worktree_refusal
 from kiro_crew.dashboard.chat_persistence import (
@@ -679,6 +680,16 @@ async def api_chat_slot_fork(
     source_creator = str(getattr(source.slot, "_created_by", "") or "")
     cron_creator = source_creator if is_cron_creator(source_creator, state, cron_creator) else ""
     to_template = await conductor_root_fork_template(source.slot, source.execution)
+    child_stamp = _inherit_pin(source.slot) if dash_cfg.fork_inherits_pin else None
+    fork_mode = ""
+    if not (request_app or cron_creator or request.get(_sandboxed.OWN_SESSION_KEY)):
+        # A person's fork opens on the mode they picked on the source, never above it;
+        # an app's, a cron's or an agent's stays on Normal.
+        fork_mode, teammate = await fork_start_mode(request, source.slot, cfg, source.execution)
+        if fork_mode:
+            child_stamp = chain_stamps(
+                child_stamp, fork_mode_stamp(state, request, source.slot, fork_mode, teammate)
+            )
     try:
         result = await fork_slot(
             state,
@@ -707,10 +718,7 @@ async def api_chat_slot_fork(
             # ``dashboard.fork_inherits_pin`` is off. Set through ``stamp`` so the
             # pin rides the child's birth save. Agent ``session_fork`` children
             # never get it: pinned marks a session as human-owned.
-            stamp=_with_cron_creator(
-                _inherit_pin(source.slot) if dash_cfg.fork_inherits_pin else None,
-                cron_creator,
-            ),
+            stamp=_with_cron_creator(child_stamp, cron_creator),
             audit_operation=_operation,
             to_template=to_template,
             make_project=(
@@ -724,12 +732,11 @@ async def api_chat_slot_fork(
         return _sandboxed.not_own_session()
     if isinstance(result, web.Response):
         return result
-    if not (request_app or cron_creator or request.get(_sandboxed.OWN_SESSION_KEY)):
-        # A person's fork opens on the mode they picked on the source, never above it;
-        # an app's, a cron's or an agent's stays on Normal.
-        from kiro_crew.dashboard.chat_default_mode import seed_fork
+    if fork_mode:
+        from kiro_crew.dashboard.mode_scope import record_or_notify
 
-        await seed_fork(state, request, source.slot, result.slot, cfg, source.execution)
+        # Kept over a restart before the fork is answered, as a pick is.
+        await record_or_notify(state)
     return web.json_response(
         {
             "ok": True,
