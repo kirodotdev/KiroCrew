@@ -1259,6 +1259,31 @@ async def _start_kiro_runtime_impl(
                         phases=phases,
                     )
                     handle = await unless_hung(runtime, load, when=own_process)
+                    if runtime_fabric_on() and share is not None:
+                        for _ in range(chat_share_fabric.LOAD_ENGINES - 1):
+                            if handle is not None or runtime.is_alive():
+                                break
+                            runtime = await chat_share_fabric.next_engine(
+                                self, share, runtime, _found_shared_runtime
+                            )
+                            meta["chat_runtime_recovered"] = True
+                            meta["chat_runtime_joined"] = share.joined
+                            handle = await self._load_session_with_retry(
+                                runtime,
+                                str(session_file) if session_file else "",
+                                resume_sid,
+                                session_cwd,
+                                agent,
+                                member_session_key=member_key,
+                                session_key=self._owning_session_key(),
+                                channel_id=self._owning_channel_id() or "",
+                                kas_memory_mode=self.kas_memory_mode,
+                                require_replay=self.is_kas_backend,
+                                crew_agent=self._crew_agent,
+                                start_priority=start_priority,
+                                focus_resume=self.focus_resume,
+                                phases=phases,
+                            )
                 finally:
                     phases["session_load"] = (time.monotonic() - _t_load) * 1000.0
                     turn_timing.phase("session_load", phases["session_load"])

@@ -5708,7 +5708,11 @@ holder cooperating (unlike cooperative drain), so it covers every kill mode:
    (`_RESUME_BACKOFF_BASE_S` → 1s, 2s, 4s). If the lock clears, the
    session resumes with full native history. A genuine (non-lock) load error is
    **not** retried, and a dead runtime aborts the loop immediately (the caller's
-   respawn path takes over). kiro-cli deletes `<sid>.lock` (under
+   respawn path takes over). With the runtime fabric on, a chat on a shared engine that
+   ends during the load is loaded again on the next engine, on up to
+   `chat_share_fabric.LOAD_ENGINES` (3) engines in all: engines can stop answering
+   together, and a fresh session would run again a command the chat had already started.
+   kiro-cli deletes `<sid>.lock` (under
    `kiro_sessions_dir()`) only on a clean exit, so a SIGKILLed holder's lock never
    clears by waiting: on the first `"active in another process"` refusal,
    `_unlink_dead_session_lock` reads the lock's `pid` and, only when that PID is

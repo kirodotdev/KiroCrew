@@ -1058,6 +1058,32 @@ def carry_refusal(provider: AcpProvider, runtime: AcpRuntime) -> None:
     setattr(runtime, "_join_refusal", getattr(provider, "_join_refusal", ""))
 
 
+#: How many engines may end one after another under one chat's load before it starts
+#: fresh with its history as text.
+LOAD_ENGINES = 3
+
+
+async def next_engine(
+    provider: AcpProvider,
+    share: Any,
+    runtime: AcpRuntime,
+    spawn: Callable[[], Awaitable[AcpRuntime]],
+) -> AcpRuntime:
+    """The engine for a chat whose load did not finish because *runtime* ended under it.
+
+    Engines can stop answering together, and a chat that leaves the first is placed on
+    the next before that one is found stuck. The chat's record is whole, so it is loaded
+    again there: a fresh session is told the conversation without its tool calls, and the
+    model then runs again what it had already started.
+    """
+    try:
+        await runtime.kill(expected=True, reason="reap before the chat loads elsewhere")
+    except Exception:  # noqa: BLE001 - it is dead; the next engine does not depend on it
+        logger.debug("reap of the ended runtime failed", exc_info=True)
+    provider._shared_scratch = provider._shared_scratch or runtime.work_scratch_dir
+    return await share.replace_dead(spawn, provider._shared_scratch)
+
+
 async def abandon_start(
     share: Any, runtime: AcpRuntime, handle: Any, failure: BaseException
 ) -> None:
