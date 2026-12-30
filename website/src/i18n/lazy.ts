@@ -4,7 +4,7 @@
  * Importing it installs a loader that fetches one catalog as its own chunk the
  * first time that language is needed, and re-exports the runtime API, so a
  * caller needs exactly one import. `main.tsx` boots through it; `./all` is the
- * eager twin the catalog-auditing tests and the crew-companion / Mochi app
+ * eager twin the catalog-auditing tests and the Mochi app
  * windows use. Why a language is always registered before it renders:
  * `./index`'s header.
  */

@@ -68,8 +68,6 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     if args.fake_kas_engine_root:
-        from pathlib import Path
-
         from kiro_crew.testing.fake_kas_engine import fake_kas_engine_root
 
         print(fake_kas_engine_root(Path(args.fake_kas_engine_root)))

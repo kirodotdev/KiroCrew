@@ -7,6 +7,7 @@ would be redundant I/O on the spawn hot path.
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1584,6 +1585,7 @@ async def test_shared_session_pid_write_is_drained_on_cancellation() -> None:
         patch("kiro_crew.subagent.AcpSessionProvider", MagicMock()),
         patch("kiro_crew.subagent.update_state", return_value=True),
         patch("kiro_crew.subagent.asyncio.to_thread", side_effect=_gated_to_thread),
+        patch("kiro_crew.platform_compat.process_incarnation_id", "{}:boot".format),
     ):
         task = asyncio.ensure_future(
             manager._create_shared_session(info, f"subagent:{info.id}", "")
@@ -1605,6 +1607,8 @@ async def test_shared_session_pid_write_is_drained_on_cancellation() -> None:
         with pytest.raises(asyncio.CancelledError):
             await task
     assert landed and landed[0]["pid"] == 9191
+    # Only Linux records an identity: the restart sweep signals nowhere else.
+    assert landed[0]["pid_incarnation"] == ("9191:boot" if sys.platform == "linux" else None)
     assert info._state_drain_active is False, "latch leaked past the drain"
 
 

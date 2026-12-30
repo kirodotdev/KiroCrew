@@ -135,14 +135,14 @@ describe('YoloDurationCard Turn on / Turn off', () => {
     expect(screen.queryByTestId('yolo-type-confirm')).toBeNull()
   })
 
-  it('the card and its confirmation say plainly what YOLO still refuses, in the danger color', async () => {
+  it('the card and its confirmation say plainly what still stops a command in YOLO, in the danger color', async () => {
     renderCard(httpStatus())
-    const note = /rules you set to the YOLO stop, and the hard floors/
+    const note = /rules marked “Asks even in YOLO” that you turned on, and the hard floors/
 
     const onCard = await screen.findAllByText(note)
     expect(onCard).toHaveLength(1)
     expect(onCard[0].className).toContain('text-danger')
-    expect(screen.getAllByText('YOLO approves everything with no card, including deny rules you turned on.')).toHaveLength(1)
+    expect(screen.getAllByText('YOLO approves with no card, including most deny rules you turned on.')).toHaveLength(1)
 
     fireEvent.click(screen.getByRole('button', { name: 'Turn on' }))
 
@@ -243,6 +243,15 @@ describe('YoloDurationCard Turn on / Turn off', () => {
     expect(api.chatMode).not.toHaveBeenCalled()
     expect(screen.queryByText(/Auto-approve is on until/)).toBeNull()
     expect(store.getState().dashboard.status?.yolo_scope).toBe('off')
+  })
+
+  it('a grant with no timed expiry makes no claim about what ends it', async () => {
+    // `yolo_until_shutdown` covers grants that do and do not survive a restart,
+    // so the line claims neither.
+    renderCard(httpStatus({ yolo: true, yolo_scope: 'gateway', yolo_until_shutdown: true }))
+
+    expect(await screen.findByText('Auto-approve is on, with no timed expiry.')).toBeTruthy()
+    expect(screen.queryByText(/until Kiro Crew restarts/)).toBeNull()
   })
 
   it('a failed Turn off says auto-approve could not be turned off and keeps the button', async () => {

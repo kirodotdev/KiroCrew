@@ -1,15 +1,15 @@
 """A run that a background job's wake turn starts gets no more Trust or YOLO than that turn had.
 
-When a background job ends, Kiro Agent starts a turn on the chat, and that turn has
-no Trust and no YOLO unless ``background_tasks.wake_follows_chat_mode`` lets it
-follow the chat's mode (``tool_approval``). A run the turn's model starts keeps that
-with the run, so its steps are judged as Normal: they ask before an irreversible
-cloud command under YOLO too, Trust approves none of their calls, and turning YOLO
-on leaves a held step waiting. These tests drive the chat turn's own wiring
-(``_turn_kas_workflows``), which notes the chat before the turn's stream marks the
-wake (``chat_runner._note_kas_wake``), and the frames of the chat's KAS session as the
-reader loop reads them (``kas_background_jobs.observe_frame``), which may be before
-that mark or after the turn's end.
+When a background job ends, Kiro Agent starts a turn on the chat. That turn takes the
+chat's Trust and YOLO unless ``background_tasks.wake_withholds_grants`` keeps them from
+it (``tool_approval``). A run such a turn's model starts then is not the chat's own
+(``RunOrigin.OUTSIDE``): no mode of the chat answers its steps, and turning YOLO on
+leaves a held step waiting. Every other wake's run follows the chat's mode as a person's
+does. These tests drive the chat turn's own wiring (``_turn_kas_workflows``), which notes
+the chat before the turn's stream marks the wake (``chat_runner._note_kas_wake``), and
+the frames of the chat's KAS session as the reader loop reads them
+(``kas_background_jobs.observe_frame``), which may be before that mark or after the
+turn's end.
 """
 
 from __future__ import annotations
@@ -25,7 +25,9 @@ from test_kas_workflows_step_gate import PERM, _no_name_refusal, _sent, _shell
 from test_soft_confirm import _off
 
 from kiro_crew.acp import kas_background_jobs
+from kiro_crew.dashboard.background_tasks import wake_withholds_grants
 from kiro_crew.kas_workflows import router_gate, wire
+from kiro_crew.kas_workflows.router_base import RunOrigin
 from kiro_crew.security import soft_confirm
 from kiro_crew.testing.wait import async_wait_until
 
@@ -38,6 +40,7 @@ async def _noted_chat(
     *,
     base: str = "normal",
     yolo: bool,
+    card_wrote: bool = False,
     others_wrote: bool = False,
     shared_crew: bool = False,
 ):
@@ -45,10 +48,12 @@ async def _noted_chat(
 
     The turn holds the Kiro Agent session ``acp-parent``, recorded as started with the
     workflow tools, which a turn on Kiro Agent needs to name its chat with the switch
-    read off at admission. *base* is the chat's own mode (``normal`` or ``trust``), *yolo* a live YOLO that
-    reaches the chat. Returns ``(router, slot, modes, note)``: setting
-    ``modes["yolo"]`` turns YOLO on, and awaiting ``note(self_wake)`` notes the next
-    turn.
+    read off at admission. *base* is the chat's own mode (``normal`` or ``trust``), *yolo*
+    a live YOLO that reaches the chat. *card_wrote*: a Dashboard card's or an untrusted
+    channel sender's turn ran in the chat and a job it may have started is not over.
+    *others_wrote*: someone other than the owner wrote in it, which counts under Shared
+    Crew (*shared_crew*). Returns ``(router, slot, modes, note)``: setting
+    ``modes["yolo"]`` turns YOLO on, and awaiting ``note()`` notes the next turn.
     """
     from kiro_crew.dashboard.chat_runner import _turn_kas_workflows
     from kiro_crew.kas_workflows import chat as kas_chat
@@ -63,22 +68,25 @@ async def _noted_chat(
     modes: dict[str, Any] = {"yolo": yolo}
     state = SimpleNamespace(
         is_yolo_active=lambda: modes["yolo"],
-        yolo_reaches=lambda _slot, channel_origin: True,
+        yolo_reaches=lambda _slot, channel_origin, any_turn=False: True,
     )
     slot = SimpleNamespace(
         key="chat-1",
         agent="",
         _app="",
         unattended=False,
+        running=True,
         turn_running=True,
+        _turn_mode_opener=True,
+        _turn_job_wake=False,
         _trust=base == "trust",
         _others_wrote=others_wrote,
+        _wake_card_wrote=card_wrote,
         _wake_foreign_wrote=others_wrote,
-        _turn_kas_wake_sid="",
     )
     cfg = SimpleNamespace(agent=SimpleNamespace(acp_backend="kas", kas_workflows=False))
 
-    async def note(self_wake: bool = False) -> None:
+    async def note() -> None:
         turn = SimpleNamespace(
             client=ChatProvider(FakeRuntime()),
             is_new=False,
@@ -86,7 +94,7 @@ async def _noted_chat(
             slot=slot,
             state=state,
             _kas_observe=False,
-            _directive_self_wake=self_wake,
+            _directive_self_wake=False,
             session_key="dashboard:chat-1",
         )
         assert (
@@ -95,6 +103,18 @@ async def _noted_chat(
 
     await note()
     return router, slot, modes, note
+
+
+def _mark_wake(slot) -> None:
+    """The gateway's turn on *slot* opens as a job's wake (``turn_entry``)."""
+    slot._turn_job_wake = True
+    slot._turn_mode_opener = not wake_withholds_grants(slot)
+
+
+def _end_turn(slot) -> None:
+    """The gateway's turn on *slot* ends; the next one to open is a person's."""
+    slot.running = slot.turn_running = slot._turn_job_wake = False
+    slot._turn_mode_opener = True
 
 
 def _start_run(sink, order: str, workflow_id: str = "w0") -> None:
@@ -148,6 +168,7 @@ async def _run_of_turn(
     base: str,
     yolo: bool,
     wake: bool,
+    card_wrote: bool = False,
     others_wrote: bool = False,
     shared_crew: bool = False,
     order: str = "run-start-first",
@@ -158,16 +179,20 @@ async def _run_of_turn(
     alone. Returns ``(router, runtime, sink, modes)``.
     """
     router, slot, modes, _note = await _noted_chat(
-        monkeypatch, base=base, yolo=yolo, others_wrote=others_wrote, shared_crew=shared_crew
+        monkeypatch,
+        base=base,
+        yolo=yolo,
+        card_wrote=card_wrote,
+        others_wrote=others_wrote,
+        shared_crew=shared_crew,
     )
     if wake:
         # Marked after the chat was noted, as the turn's stream marks it.
-        slot._turn_kas_wake_sid = "acp-parent"
+        _mark_wake(slot)
     rt = FakeRuntime()
     sink = router.sink_for(rt)
     _start_run(sink, order)
-    slot.turn_running = False
-    slot._turn_kas_wake_sid = ""
+    _end_turn(slot)
     _start_step(sink)
     return router, rt, sink, modes
 
@@ -185,20 +210,21 @@ async def _step_asks(
 
 
 @pytest.mark.parametrize("order", ["call-frames-first", "run-start-first"])
-@pytest.mark.parametrize("why", ["others-wrote", "shared-crew"])
+@pytest.mark.parametrize("why", ["card-turn", "shared-crew"])
 @pytest.mark.asyncio
 async def test_under_yolo_a_run_a_narrowed_wake_turn_started_holds_its_cloud_command(
     monkeypatch, why, order
 ):
     with patch.object(soft_confirm, "off_state", return_value=_off()):
-        # Given: under YOLO, a job's wake turn that had no YOLO, because other work
-        # wrote in the chat or Shared Crew is on, started the run
+        # Given: under YOLO, a job's wake turn that had no YOLO, because a Dashboard card
+        # may have started its job or a teammate may have, started the run
         router, rt, sink, _ = await _run_of_turn(
             monkeypatch,
             base="normal",
             yolo=True,
             wake=True,
-            others_wrote=why == "others-wrote",
+            card_wrote=why == "card-turn",
+            others_wrote=why == "shared-crew",
             shared_crew=why == "shared-crew",
             order=order,
         )
@@ -217,7 +243,7 @@ async def test_under_trust_a_step_write_of_a_run_a_narrowed_wake_turn_started_is
 ):
     # Given: under Trust, a job's wake turn that had no Trust started the run
     router, rt, sink, _ = await _run_of_turn(
-        monkeypatch, base="trust", yolo=False, wake=True, others_wrote=True, order=order
+        monkeypatch, base="trust", yolo=False, wake=True, card_wrote=True, order=order
     )
 
     # When: a step of the run asks to write a file
@@ -233,14 +259,14 @@ async def test_turning_yolo_on_leaves_a_narrowed_wake_runs_cloud_command_waiting
         # Given: a step of a run a narrowed job's wake turn started waits on its
         # irreversible cloud command, under Normal
         router, rt, sink, modes = await _run_of_turn(
-            monkeypatch, base="normal", yolo=False, wake=True, others_wrote=True
+            monkeypatch, base="normal", yolo=False, wake=True, card_wrote=True
         )
         await _step_asks(router, rt, sink, _CLOUD)
         assert _sent(rt) == [] and len(router.approvals()) == 1
 
         # When: the owner turns YOLO on
         modes["yolo"] = True
-        answered = await router.recheck_pending({"chat-1"}, {"chat-1"})
+        answered = await router.recheck_pending({"chat-1"})
 
     # Then: it keeps waiting for the person
     assert answered == 0 and _sent(rt) == [] and len(router.approvals()) == 1
@@ -249,20 +275,22 @@ async def test_turning_yolo_on_leaves_a_narrowed_wake_runs_cloud_command_waiting
 @pytest.mark.parametrize(
     "mode, command", [("yolo", _CLOUD), ("trust", _WRITE)], ids=["yolo-cloud", "trust-write"]
 )
-@pytest.mark.parametrize("turn", ["wake-follows-the-chat", "persons-turn"])
+@pytest.mark.parametrize("turn", ["wake", "wake-in-a-chat-others-wrote-in", "persons-turn"])
 @pytest.mark.asyncio
 async def test_a_run_a_following_wake_or_a_persons_turn_started_keeps_the_chats_mode(
     monkeypatch, turn, mode, command
 ):
     with patch.object(soft_confirm, "off_state", return_value=_off()):
-        # Given: a run started by a job's wake turn that follows the chat's mode (no
-        # one else wrote, Shared Crew off), or by a person's turn in a chat others wrote in
+        # Given: a run started by a job's wake turn that takes the chat's mode (whoever
+        # else wrote in the chat, with Shared Crew off), or by a person's turn while a
+        # Dashboard card's job may still run
         router, rt, sink, _ = await _run_of_turn(
             monkeypatch,
             base="trust" if mode == "trust" else "normal",
             yolo=mode == "yolo",
-            wake=turn == "wake-follows-the-chat",
-            others_wrote=turn == "persons-turn",
+            wake=turn != "persons-turn",
+            card_wrote=turn == "persons-turn",
+            others_wrote=turn == "wake-in-a-chat-others-wrote-in",
         )
 
         # When: a step asks
@@ -278,19 +306,19 @@ async def test_under_yolo_a_run_started_before_the_gateway_marks_the_wake_holds_
     monkeypatch, order
 ):
     with patch.object(soft_confirm, "off_state", return_value=_off()):
-        # Given: under YOLO, in a chat other work wrote in, a job ended and Kiro Agent
+        # Given: under YOLO, in a chat a Dashboard card's job ran in, a job ended and Kiro Agent
         # started its wake turn while the person's turn was still ending, so the
         # gateway has not marked the wake yet
-        router, slot, _modes, _note = await _noted_chat(monkeypatch, yolo=True, others_wrote=True)
+        router, slot, _modes, _note = await _noted_chat(monkeypatch, yolo=True, card_wrote=True)
         rt = FakeRuntime()
         sink = router.sink_for(rt)
         _job_ended(sink)
-        assert slot._turn_kas_wake_sid == ""
+        assert slot._turn_job_wake is False
 
         # When: the wake turn's model starts a run, and a step of it asks to run a
         # cloud command that cannot be undone
         _start_run(sink, order)
-        slot.turn_running = False
+        _end_turn(slot)
         _start_step(sink)
         await _step_asks(router, rt, sink, _CLOUD)
 
@@ -301,23 +329,22 @@ async def test_under_yolo_a_run_started_before_the_gateway_marks_the_wake_holds_
 @pytest.mark.asyncio
 async def test_a_wake_stays_recorded_after_a_stop_until_kiro_agents_turn_end(monkeypatch):
     with patch.object(soft_confirm, "off_state", return_value=_off()):
-        # Given: under YOLO, in a chat other work wrote in, a job's wake turn was
+        # Given: under YOLO, in a chat a Dashboard card's job ran in, a job's wake turn was
         # stopped: the gateway's turn ended, Kiro Agent's turn goes on
-        router, slot, _modes, _note = await _noted_chat(monkeypatch, yolo=True, others_wrote=True)
+        router, slot, _modes, _note = await _noted_chat(monkeypatch, yolo=True, card_wrote=True)
         rt = FakeRuntime()
         sink = router.sink_for(rt)
         _job_ended(sink)
-        slot._turn_kas_wake_sid = "acp-parent"
-        slot.turn_running = False
+        _mark_wake(slot)
+        _end_turn(slot)
 
         # When: its model starts run w0, Kiro Agent then ends the turn, a person's
         # turn starts run w1, and a step of each asks to run a cloud command
         _start_run(sink, "call-frames-first", "w0")
         _turn_ended(sink)
-        slot.turn_running = True
-        slot._turn_kas_wake_sid = ""
+        slot.running = slot.turn_running = True
         _start_run(sink, "call-frames-first", "w1")
-        slot.turn_running = False
+        _end_turn(slot)
         _start_step(sink, "w0", "s0")
         _start_step(sink, "w1", "s1")
         await _step_asks(router, rt, sink, _CLOUD, "s0", 1)
@@ -329,28 +356,24 @@ async def test_a_wake_stays_recorded_after_a_stop_until_kiro_agents_turn_end(mon
 
 
 @pytest.mark.asyncio
-async def test_a_live_self_wake_run_and_a_live_narrowed_wake_run_keep_their_marks_past_the_bound(
-    monkeypatch,
-):
+async def test_live_runs_keep_whose_work_they_do_past_the_bound(monkeypatch):
     from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
 
-    # Given: a monitor's self-wake turn started run w-self, and a job's wake turn with
-    # no Trust or YOLO started run w-job; both still run
-    router, slot, _modes, note = await _noted_chat(monkeypatch, yolo=False, others_wrote=True)
+    # Given: a person's turn started run w-mine, and a job's wake turn with no Trust or
+    # YOLO started run w-job; both still run
+    router, slot, _modes, note = await _noted_chat(monkeypatch, yolo=False, card_wrote=True)
     sink = router.sink_for(FakeRuntime())
-    await note(self_wake=True)
     sink.on_notification(
         wire.NOTIFY_RUN_START,
-        {"workflowId": "w-self", "parentSessionId": "acp-parent", "nodeTree": []},
+        {"workflowId": "w-mine", "parentSessionId": "acp-parent", "nodeTree": []},
     )
     await note()
-    slot._turn_kas_wake_sid = "acp-parent"
+    _mark_wake(slot)
     sink.on_notification(
         wire.NOTIFY_RUN_START,
         {"workflowId": "w-job", "parentSessionId": "acp-parent", "nodeTree": []},
     )
-    slot.turn_running = False
-    slot._turn_kas_wake_sid = ""
+    _end_turn(slot)
 
     # When: as many later runs as the router routes are first seen, and end
     for n in range(MAX_ROUTED_RUNS):
@@ -360,5 +383,5 @@ async def test_a_live_self_wake_run_and_a_live_narrowed_wake_run_keep_their_mark
         )
 
     # Then: both runs still read as their starting turns had them
-    assert router_gate._run_start(router, "w-self").self_wake is True
-    assert router_gate._run_start(router, "w-job").job_wake is True
+    assert router_gate._run_origin(router, "w-mine") is RunOrigin.CHAT
+    assert router_gate._run_origin(router, "w-job") is RunOrigin.OUTSIDE

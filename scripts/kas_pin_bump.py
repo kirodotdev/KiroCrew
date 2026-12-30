@@ -204,7 +204,7 @@ CI's pin and install tests (`test/test_kas_pin.py` and the KAS install tests) ch
 
 ## Manual verification
 
-Before merging, a maintainer re-captures the bundle-route live fixtures on this branch and runs a chat on the new engine (see `packaging/kas-al2/README.md`, "New engine releases").
+Before merging, a maintainer re-captures the bundle-route live fixtures on this branch and runs a chat on the new engine, with a `/compact` in a conductor's chat (see `packaging/kas-al2/README.md`, "New engine releases").
 
 ## Real-machine verification
 

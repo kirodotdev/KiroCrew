@@ -10,7 +10,7 @@ more fail without the change: a record the overlay gains while the command runs 
 like any other, and the keys named and their judgement come from one read of the overlay
 (the row whose later read holds the key; the other row passes on both trees). Whether the
 loader builds a record is not judged: a record it skips loses its made-up key's line only.
-The control tests pass without the change: they name a modelled key, a key of the registry,
+The control tests pass without the change: they name a modelled key, two keys of the registry,
 an overlay scalar over a modelled section, ``slack.dm_activation`` and the legacy ``wechat``
 section when neither file holds ``wecom`` (the loader reads it merged), and show the value
 ``config get`` answers. Each test builds its own two files and drives ``_config_cmd`` in
@@ -124,22 +124,13 @@ NOT_IN_EFFECT = [
         id="U4-connections",
     ),
     pytest.param(
-        {"channel_presets": ["a"]},
-        {"channel_presets": ["overlay"]},
-        "channel_presets",
-        '["saved"]',
-        "channel_presets",
-        ["saved"],
-        id="U5-channel_presets",
-    ),
-    pytest.param(
         {"dashboard": {"export_include_layer_b": True}},
         {"dashboard": {"export_include_layer_b": True}},
         "dashboard",
         json.dumps({"export_include_layer_b": False}),
         "dashboard.export_include_layer_b",
         False,
-        id="U6-dashboard-export_include_layer_b",
+        id="U5-dashboard-export_include_layer_b",
     ),
     pytest.param(
         {"agents": {"made-up-bot": {"model": "auto", "made_up": 1}}},
@@ -291,6 +282,17 @@ def test_control_voice_reply_key_of_the_registry_is_named(home: Path, capsys) ->
     capsys.readouterr()
     _set(home, "voice_reply.enabled", "false")
     assert _named(capsys.readouterr().err) == ["voice_reply.enabled"]
+
+
+def test_control_channel_presets_of_the_registry_is_named(home: Path, capsys) -> None:
+    # The New Channel dialog reads the overlay's list over config.json's.
+    _files(home, {"channel_presets": ["a"]}, {"channel_presets": ["overlay"]})
+    capsys.readouterr()
+    _set(home, "channel_presets", '["saved"]')
+    assert _named(capsys.readouterr().err) == ["channel_presets"]
+    assert _stored(home, "channel_presets") == ["saved"]
+    _run(home, "get", "channel_presets", None)
+    assert json.loads(capsys.readouterr().out) == ["overlay"]
 
 
 def test_control_modelled_leaf_is_named(home: Path, capsys) -> None:

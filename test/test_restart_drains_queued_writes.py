@@ -6,8 +6,8 @@ or the dashboard's cleanup hooks, where the session's log, queued trace spans an
 the member event log drain otherwise. Each restart test here records those three
 drains and the exec or exit, and requires the drains first, in the exit path's order;
 one requires them to run with the default pool held. The dashboard restart also writes
-the queued ``gateway.log`` tail right before its exec, through a flush that leaves the
-log listener running for a failed exec's own exit.
+the queued audit events and then the ``gateway.log`` tail right before its exec, the
+tail through a flush that leaves the log listener running for a failed exec's own exit.
 ``test_gateway_exit_path.py`` pins the same drains on the exit path.
 """
 
@@ -25,12 +25,14 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
-from kiro_crew import cli, eventlog_hooks, platform_compat, pre_exec_stops
+from kiro_crew import cli, eventlog_hooks, platform_compat, pre_exec_stops, sel
+from kiro_crew.connections import renewal_tasks
+from kiro_crew.connections.crew_oauth import CrewOAuthError
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import chat as dashboard_chat
 from kiro_crew.dashboard.handlers import updates
 from kiro_crew.slack import events
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 from kiro_crew.tracing import provider as tracing_provider
 
 
@@ -68,7 +70,7 @@ def _dashboard_restart(restart: _Restart, monkeypatch) -> Awaitable[object]:
 def _slack_restart(restart: _Restart, monkeypatch) -> Awaitable[object]:
     monkeypatch.setattr(events, "is_owner", lambda _caller: True)
     monkeypatch.setattr(events, "sel", lambda: MagicMock())
-    monkeypatch.setenv("INVOCATION_ID", "restart-test")
+    monkeypatch.setenv("KIROCREW_SERVICE_MANAGED", "1")
     monkeypatch.setattr("kiro_crew.cli.drain_log_queue_before_hard_exit", AsyncMock())
     monkeypatch.setattr(platform_compat, "hard_exit", restart.end("exit"))
     orch = SimpleNamespace(sessions=restart.state.sessions, dashboard_state=restart.state)
@@ -112,6 +114,34 @@ async def test_a_restart_drains_the_queued_writes_before_it_ends(
         assert restart.order.index("pre-exec stop") < restart.order.index("session log")
 
 
+@pytest.mark.parametrize("run", [_dashboard_restart, _slack_restart], ids=["dashboard", "slack"])
+@pytest.mark.asyncio
+async def test_a_restart_called_off_after_its_drain_admits_renewals_again(run, monkeypatch) -> None:
+    restart = _Restart()
+    monkeypatch.setattr(dashboard_chat, "save_all_slots_to_history", lambda _state: None)
+    monkeypatch.setattr(crew_log_emit, "drain_for_shutdown", lambda: True)
+    monkeypatch.setattr(pre_exec_stops, "_stops", {})
+    drained = asyncio.Event()
+
+    async def _flush_spans() -> None:
+        drained.set()
+        await asyncio.Event().wait()  # held here until the restart is cancelled
+
+    monkeypatch.setattr(tracing_provider, "flush_for_exit", _flush_spans)
+
+    async def _renewal() -> str:
+        return "renewed"
+
+    task = asyncio.ensure_future(run(restart, monkeypatch))
+    await await_until(drained)
+    with pytest.raises(CrewOAuthError):
+        await renewal_tasks.run_to_end(_renewal())
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await renewal_tasks.run_to_end(_renewal()) == "renewed"
+
+
 @pytest.mark.asyncio
 async def test_the_drains_do_not_wait_behind_a_saturated_default_pool(monkeypatch) -> None:
     """Every ``to_thread`` in the process shares the default pool, and once wedged
@@ -144,7 +174,7 @@ async def test_the_drains_do_not_wait_behind_a_saturated_default_pool(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_the_dashboard_restart_writes_the_gateway_log_tail_right_before_its_exec(
+async def test_the_dashboard_restart_writes_the_audit_and_log_tails_right_before_its_exec(
     monkeypatch,
 ) -> None:
     restart = _Restart()
@@ -157,10 +187,11 @@ async def test_the_dashboard_restart_writes_the_gateway_log_tail_right_before_it
         restart.order.append("gateway.log tail")
 
     monkeypatch.setattr(cli, "flush_log_queue_before_exec", _flush_log)
+    monkeypatch.setattr(sel, "flush_audit_queue", restart.end("audit queue"))
 
     await asyncio.wait_for(_dashboard_restart(restart, monkeypatch), timeout=30)
 
-    assert restart.order[-2:] == ["gateway.log tail", "exec"], restart.order
+    assert restart.order[-3:] == ["audit queue", "gateway.log tail", "exec"], restart.order
 
 
 def test_the_flush_writes_every_queued_record_and_keeps_the_listener(monkeypatch) -> None:

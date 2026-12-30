@@ -8,10 +8,12 @@
  * /members above the Bots, Slack style; a channel opens over the main chat column.
  */
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { registerDraftKey } from '../../../lib/paneDraftMirror'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 import { refreshDashboardReads } from '../../../api/dashboardRefresh'
+import { useHeldReadError } from '../../../utils/queryReadFailed'
 import { useViewerIsNotOwner } from '../../../hooks/sharedCrew/useSharedCrew'
 import { usePreviewFlag } from '../../../hooks/usePreviewFlag'
 import { PREVIEW_BOT_MESSAGING } from '../../../utils/previewFlags'
@@ -36,23 +38,56 @@ const keys = {
   status: [...KEY, 'status'] as const,
 }
 
+/** For the people and channel reads: a new observer (the switcher opening) does not
+ *  re-read a failed list on mount, so a notice already shown stays up; the poll
+ *  re-reads it. Spread into every observer of these keys: one without it would
+ *  re-read for all of them. */
+const KNOWN_FAILURE = { retryOnMount: false } as const
+
 /** Any change the API reports refetches what is on screen. */
 function useLive() {
   const qc = useQueryClient()
   const on = useBotMessagingOn()
-  // refreshDashboardReads, not invalidateQueries: a read slower than the poll is
-  // left to finish (and followed by one more), never cancelled tick after tick.
-  useEffect(() => on ? botMessagingApi.subscribe(() => { refreshDashboardReads(qc, KEY) }) : undefined, [qc, on])
+  useEffect(() => {
+    if (!on) return undefined
+    const lists = [keys.users, keys.conversations]
+    const isList = (k: readonly unknown[]) => lists.some(l => l.length === k.length && l.every((part, i) => part === k[i]))
+    return botMessagingApi.subscribe(() => {
+      // While the people or channel read is still out, the lists are left alone, not
+      // owed a follow-up: one started the moment a slow failure lands would clear its
+      // error before any notice saw it, and the next tick reads them again. Every
+      // other read (a channel's messages, the status) still refreshes on this tick.
+      // shortcut: a people or channel read that never answers keeps the lists from
+      // re-reading until it does; bound the reads with lib/withDeadline if a hung
+      // gateway read shows up.
+      if (lists.some(k => qc.getQueryState(k)?.fetchStatus === 'fetching')) {
+        for (const q of qc.getQueryCache().findAll({ queryKey: KEY })) {
+          if (!isList(q.queryKey)) refreshDashboardReads(qc, q.queryKey)
+        }
+        return
+      }
+      // refreshDashboardReads, not invalidateQueries: a read slower than the poll is
+      // left to finish (and followed by one more), never cancelled tick after tick.
+      refreshDashboardReads(qc, KEY)
+    })
+  }, [qc, on])
 }
 
 export function useBotMessagingUsers() {
   const { t } = useTranslation()
   const on = useBotMessagingOn()
-  const { data } = useQuery({ queryKey: keys.users, queryFn: () => botMessagingApi.listUsers(), enabled: on, staleTime: Infinity })
+  const query = useQuery({ ...KNOWN_FAILURE, queryKey: keys.users, queryFn: () => botMessagingApi.listUsers(), enabled: on, staleTime: Infinity })
+  const error = useHeldReadError(query).error as Error | null
+  const { data } = query
   const users = data?.users ?? {}
   return {
     me: data?.me ?? '',
     users,
+    /** Whether a list has been read; until then `users` is empty. A failed
+     *  refresh keeps the list it had. */
+    loaded: query.data !== undefined,
+    /** The last failed read's error, kept between reads, or null. */
+    error,
     // An empty name is the owner's on a host named only by its machine: shown as
     // "You" in the reader's language, never the server's English.
     name: (id: string) => users[id]?.name || (id === data?.me ? t('pages.botMessaging.owner_you') : id),
@@ -63,7 +98,7 @@ export function useBotMessagingUsers() {
 export function useConversations(): Conversation[] {
   useLive()
   const on = useBotMessagingOn()
-  const { data } = useQuery({ queryKey: keys.conversations, queryFn: () => botMessagingApi.listConversations(), enabled: on })
+  const { data } = useQuery({ ...KNOWN_FAILURE, queryKey: keys.conversations, queryFn: () => botMessagingApi.listConversations(), enabled: on })
   return data ?? []
 }
 
@@ -79,13 +114,18 @@ export function useMessages(id: string) {
 
 /** The error of the last failed read of the people and Bots, the channel list,
  *  or channel *id*'s messages, or null. Its message is the gateway's reason
- *  (blocked by the channels policy, a failed start), which the notices show. */
+ *  (a failed start), which the notices show. */
 export function useBotMessagingReadError(id: string | null): Error | null {
   const on = useBotMessagingOn()
-  const users = useQuery({ queryKey: keys.users, queryFn: () => botMessagingApi.listUsers(), enabled: on, staleTime: Infinity })
-  const conversations = useQuery({ queryKey: keys.conversations, queryFn: () => botMessagingApi.listConversations(), enabled: on })
+  const users = useQuery({ ...KNOWN_FAILURE, queryKey: keys.users, queryFn: () => botMessagingApi.listUsers(), enabled: on, staleTime: Infinity })
+  const conversations = useQuery({ ...KNOWN_FAILURE, queryKey: keys.conversations, queryFn: () => botMessagingApi.listConversations(), enabled: on })
   const messages = useQuery({ queryKey: keys.messages(id ?? ''), queryFn: () => botMessagingApi.listMessages(id ?? ''), enabled: on && !!id })
-  return users.error ?? conversations.error ?? (id ? messages.error : null) ?? null
+  // Held through each poll's re-read: a read with no data clears its error while
+  // it runs, which would unmount the notice until the read failed again.
+  const usersError = useHeldReadError(users).error as Error | null
+  const conversationsError = useHeldReadError(conversations).error as Error | null
+  const messagesError = useHeldReadError(messages).error as Error | null
+  return usersError ?? conversationsError ?? (id ? messagesError : null) ?? null
 }
 
 interface OlderPages {
@@ -229,7 +269,21 @@ export const botMessagingView = {
  *  so switching channels or going back never loses it; it goes only once sent
  *  or cleared. An "Ask the agent" hand-off leaves the page, so every bot
  *  messaging error notice offers none while one is held. */
-let drafts: ReadonlyMap<string, string> = new Map()
+// Kept in this tab's sessionStorage too, as the chat's own drafts are
+// (chatPaneDrafts): a reload (a gateway restart after an update reloads every
+// tab) hands the text back.
+const DRAFTS_KEY = 'mc-bot-messaging-drafts'
+// A relayed pane's storage is a shim the host mirrors key by key: registered,
+// these drafts survive a reconnect as the chat's own do.
+registerDraftKey('session', DRAFTS_KEY)
+function readStoredDrafts(): ReadonlyMap<string, string> {
+  try {
+    const raw: unknown = JSON.parse(sessionStorage.getItem(DRAFTS_KEY) ?? '{}')
+    if (!raw || typeof raw !== 'object') return new Map()
+    return new Map(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string' && !!e[1]))
+  } catch { return new Map() }
+}
+let drafts: ReadonlyMap<string, string> = readStoredDrafts()
 const draftListeners = new Set<() => void>()
 export function setBotMessagingDraft(channelId: string, text: string): void {
   if ((drafts.get(channelId) ?? '') === text) return
@@ -237,6 +291,8 @@ export function setBotMessagingDraft(channelId: string, text: string): void {
   if (text) next.set(channelId, text)
   else next.delete(channelId)
   drafts = next
+  // Storage full or blocked: the draft still lives here for this page.
+  try { sessionStorage.setItem(DRAFTS_KEY, JSON.stringify(Object.fromEntries(next))) } catch { /* kept in memory */ }
   draftListeners.forEach(l => l())
 }
 /** The unsent text left in *channelId*'s message box, or ''. */
@@ -263,9 +319,13 @@ export function setBotMessagingSendFailed(channelId: string, failed: boolean): v
 export function useBotMessagingSendFailed(channelId: string): boolean {
   return useSyncExternalStore(subscribeDrafts, () => failedSends.has(channelId))
 }
-/** Whether any bot messaging channel holds an unsent draft. */
+/** Whether any bot messaging channel the reader can open holds an unsent draft.
+ *  A draft left in a Bot's home channel (`home-<slug>`) has no message box, so it
+ *  holds nothing back; a listed ordinary channel with such an id still counts. */
 export function useBotMessagingDraftHeld(): boolean {
-  return useSyncExternalStore(subscribeDrafts, () => [...drafts.values()].some(d => d.trim() !== ''))
+  const ordinary = new Set(useConversations().filter(c => !c.homeOf).map(c => c.id))
+  return useSyncExternalStore(subscribeDrafts, () =>
+    [...drafts].some(([id, d]) => d.trim() !== '' && (!id.startsWith('home-') || ordinary.has(id))))
 }
 
 /** The channel open over the main column, or null; null while bot messaging is

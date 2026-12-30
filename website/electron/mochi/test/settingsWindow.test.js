@@ -316,3 +316,10 @@ test("a pending request from a destroyed window cannot leak into its successor",
   t.mock.timers.tick(mod.CLOSE_ACK_TIMEOUT_MS + 1);
   assert.strictEqual(second.destroyed, true);
 });
+
+test("the settings window is not fullscreenable, so it gets no full-screen Space of its own", () => {
+  const { mod, created } = loadModule();
+  mod.openSettingsWindow("http://127.0.0.1:5476");
+
+  assert.strictEqual(created[0].opts.fullscreenable, false);
+});

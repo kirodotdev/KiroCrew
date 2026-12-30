@@ -122,15 +122,14 @@ KAS_AUTO_BACKGROUND_META = _meta(
 
 #: ``agent.codex_external_sandbox`` help text, kept here for the same line budget.
 CODEX_EXTERNAL_SANDBOX_HELP = (
-    "When true, a codex chat whose codex-acp offers the external-sandbox mode "
-    "runs in it: commands run inside Kiro Crew's sandbox under Codex's "
-    "'untrusted' approvals, so a command Codex counts as safe (such as a plain "
-    "file read) runs without asking Kiro Crew. When false (the default), Kiro "
-    "Crew keeps Codex in its read-only mode even when the adapter offers "
-    "external-sandbox, so each command that leaves Codex's own sandbox asks "
-    "Kiro Crew's gate first. Either way, a command that runs can read every "
-    "file Codex reads, including ~/.codex/auth.json. Applies to sessions "
-    "started after the change."
+    "When true, a codex chat on macOS or Linux with codex-acp 2.17.0 or later runs its "
+    "commands in Kiro Crew's sandbox alone, because Codex's own sandbox cannot start "
+    "inside it. Codex then asks Kiro Crew before commands and patches, unless a rule "
+    "saved in Codex allows them, and cannot open an interactive terminal. A CODEX_CONFIG "
+    "or CODEX_PATH you set yourself keeps Codex's own sandbox. When false (the default), Codex keeps "
+    "its own sandbox, so a command fails until Codex asks to run it without that "
+    "sandbox. Either way, a command that runs can read every file Codex reads, including "
+    "~/.codex/auth.json. Applies to sessions started after the change."
 )
 
 
@@ -329,6 +328,21 @@ def task_kind_role(task_kind: object) -> str:
 # provider factory and the crews API's readout) and a second copy of the pair
 # would let them disagree about which agents take the role default.
 BACKGROUND_WORKER_AGENTS: tuple[str, ...] = ("kirocrew-lite", "kirocrew-heartbeat")
+
+# Cheap Claude Code model for those agents when the Background role pins nothing.
+# The ``claude_code`` seam cannot resolve ``"auto"``, so it needs a concrete model.
+# The family alias, not a versioned id that goes stale each release: it is sent the
+# way a user's own ``sonnet`` pin is (``acp_model_selection``).
+BACKGROUND_CC_MODEL = "sonnet"
+
+
+def background_cc_model(role_model: str) -> str:
+    """The Claude Code model a background agent runs on, given the Background role's model.
+
+    *role_model* is ``AgentConfig.resolve_model("background")``: a concrete pin wins,
+    ``"auto"`` or empty falls back to :data:`BACKGROUND_CC_MODEL`.
+    """
+    return role_model if role_model and role_model != DEFAULT_MODEL else BACKGROUND_CC_MODEL
 
 
 def coerce_role_models(raw: object) -> dict[str, str]:

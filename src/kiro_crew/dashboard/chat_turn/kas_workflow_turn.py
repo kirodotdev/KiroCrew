@@ -20,7 +20,6 @@ if TYPE_CHECKING:
         _kas_step_unattended_reader,
         _kas_turn_channel_reader,
         _kas_turn_job_wake_reader,
-        _kas_turn_self_wake_reader,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
 
@@ -111,6 +110,7 @@ async def _turn_kas_workflows(
     from kiro_crew.kas_workflows.router import (
         reconnect_from_turn as reconnect_kas_workflow_from_turn,
     )
+    from kiro_crew.kas_workflows.router_base import RunOrigin
 
     client = turn.client
     is_new = turn.is_new
@@ -131,9 +131,6 @@ async def _turn_kas_workflows(
                 turn_channel=_kas_turn_channel_reader(slot),
                 card_turn=_kas_card_turn_reader(slot),
                 unattended=_kas_step_unattended_reader(slot),
-                turn_self_wake=_kas_turn_self_wake_reader(
-                    slot, self_wake=turn._directive_self_wake is True
-                ),
                 turn_job_wake=_kas_turn_job_wake_reader(slot),
             )
         except Exception:  # noqa: BLE001 -- never costs the turn
@@ -156,7 +153,12 @@ async def _turn_kas_workflows(
     if turn._kas_observe:
         # The turn that reads a run's end inherits the run's origin; read before
         # the token is spent.
-        _run_from_channel = get_kas_workflow_router().observe_from_channel(message)
+        _run_origin = get_kas_workflow_router().observe_from_channel(message)
+        # The teammates whose turn started the run: this turn runs their work, so each
+        # call asks again whether they are still admitted (``contributors_admitted``).
+        from kiro_crew.shared_crew.turn_sender import reached
+
+        reached(slot, get_kas_workflow_router().observe_senders(message))
         _observe_refusal = observe_kas_workflow_from_turn(
             slot.key, message, client, is_new=is_new and not observes_run_parent
         )
@@ -164,17 +166,20 @@ async def _turn_kas_workflows(
             slot.append("assistant", _observe_refusal, "msg msg-a")
             state.push_slots_update()
             return _Flow.END
-        if _run_from_channel:
+        if _run_origin is not RunOrigin.CHAT:
             # The turn's own calls and a run its model starts keep the
             # ``--approval yolo`` grant away, as the run's steps do, and neither
             # YOLO nor the owner's Trust answers a deny-rules override or a
-            # confirm-only ask on it (readers: ``slot_ladder``'s comment on the field).
+            # confirm-only ask on it, nor passes one for a sub-agent it spawns
+            # (readers: ``slot_ladder``'s comment on the field).
             slot._turn_run_from_channel = True
-            # Channel content reached the chat, as other work does
-            # (``deny_override``), so its sub-agents get no YOLO pass after this.
-            from kiro_crew.dashboard.deny_override import mark_wake_foreign
+            # A run no mode answers for hands that on to one this turn starts.
+            slot._turn_foreign_steered = _run_origin is RunOrigin.OUTSIDE
+            from kiro_crew.dashboard.deny_override import mark_others_wrote, mark_wake_foreign
 
-            slot._others_wrote = True
+            # Nor does the wake of a job it starts (``background_tasks``).
+            slot._wake_card_wrote = True
+            mark_others_wrote(slot)
             mark_wake_foreign(slot)
     # An ordinary turn on a chat whose workflow run lost its Kiro Agent process
     # (a restart) re-attaches the run in the background; a no-op otherwise.

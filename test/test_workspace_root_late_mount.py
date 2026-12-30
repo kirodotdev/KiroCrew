@@ -60,7 +60,7 @@ def _read_only_parent(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
 
 
 def _dangling_link(tmp_path: Path, mp: pytest.MonkeyPatch, rq: pytest.FixtureRequest) -> str:
-    (tmp_path / "vol").symlink_to(tmp_path / "late-volume")
+    (tmp_path / "vol").symlink_to(tmp_path / "late-volume", target_is_directory=True)
     return str(tmp_path / "vol" / "ws")
 
 

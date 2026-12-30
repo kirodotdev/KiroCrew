@@ -54,7 +54,8 @@ def test_a_held_step_ask_becomes_one_critical_approval_note_that_opens_its_chat(
     args, kwargs = state.notified[0]
     assert args == ("approval", "Step waits", "Allow fs_write?")
     assert kwargs == {
-        "meta": {"run": "w1", "slot": "chat 1/a", "kas_ask": "ask-7"},
+        "meta": {"run": "w1", "slot": "chat 1/a"},
+        "kas_ask": "ask-7",
         "url": "/chat?slot=chat%201%2Fa",
         "channel": "system.approval",
         "publisher_session": "chat 1/a",

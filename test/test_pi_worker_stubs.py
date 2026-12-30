@@ -184,17 +184,19 @@ def test_a_pi_workers_base_server_reaches_it_once_as_a_stub(agents_dir, tmp_path
 
 
 @pytest.mark.parametrize(
-    "tools", [_LISTED, None, []], ids=["tools-listed", "no-tools-key", "tools-empty"]
+    ("tools", "expected"),
+    [(_LISTED, ["wx"]), (None, []), ([], [])],
+    ids=["tools-listed", "no-tools-key", "tools-empty"],
 )
 def test_a_worker_record_whose_slot_this_process_has_not_noted_takes_mains_path(
-    agents_dir, tmp_path, monkeypatch, tools
+    agents_dir, tmp_path, monkeypatch, tools, expected
 ):
     """The record says worker but the in-process slot set does not: no keyed stub.
 
-    Pinned: such a session mounts no server on this fixture with ``member_context``
-    off, whatever the Bot's ``tools`` says, as an ordinary pi start does.
+    Pinned: such a session mounts the spec's own entry with ``member_context`` off where
+    the Bot's ``tools`` names it, as an ordinary pi start does.
     """
     overlay = _install(agents_dir, tmp_path, monkeypatch, tools=tools).overlay
     monkeypatch.setattr(member_sessions, "_CREWMATE_WORKER_SLOTS", set())
     servers, _token = _pi_array(overlay, tmp_path, KEY, member_context=False)
-    assert sorted(e.get("name") for e in servers) == []
+    assert sorted(e.get("name") for e in servers) == expected

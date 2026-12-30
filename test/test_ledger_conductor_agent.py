@@ -273,10 +273,12 @@ def test_the_skill_is_a_pointer_and_not_a_second_procedure():
 
 
 def test_the_index_line_sends_a_reader_to_the_live_skill():
-    """Per-message trigger matching is off by default, so the ``## Available
-    Skills`` line is the only thing an agent reads before deciding to load a
-    skill. A deprecation that shows up as a normal-looking procedure summary gets
-    loaded; one whose first sentence says where the procedure went does not."""
+    """Per-message trigger matching is off by default, and the skill's
+    ``index: false`` keeps it out of the startup index, so the line a
+    ``skill_search`` list or search shows is the only thing an agent reads before
+    deciding to load it. A deprecation that shows up as a normal-looking procedure
+    summary gets loaded; one whose first sentence says where the procedure went
+    does not."""
     from kiro_crew.skills import SkillsLoader
 
     body = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")

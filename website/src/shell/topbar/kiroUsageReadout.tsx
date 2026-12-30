@@ -11,7 +11,7 @@ import { i18nT } from '../../i18n/t'
 import { useKiroAccountReading } from '../../hooks/useKiroAccountReading'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import HoverTip from '../../components/HoverTip'
-import { usageWindowsPillText } from '../../components/KiroUsageWindows'
+import { UsageWindowsPillText } from '../../components/KiroUsageWindows'
 
 /** {@link useKiroAccountReading} plus the account modal's open state and the
  *  capsule's "Sign in to Kiro" segment. */
@@ -118,12 +118,15 @@ export function kiroUsageSegment({ kiroUsageState, usageSegmentHidden, setKiroUs
       // spinner are both dropped: without it the failed and warming
       // states are one coin glyph apart in opacity alone.
       node = (<HoverTip key="usage" label={i18nT('app.kiro_credit_usage_unavailable')}><button className={`${seg} text-muted opacity-60`} onClick={() => setKiroUsageOpen(true)} aria-label={i18nT('app.kiro_credit_usage_unavailable')}><Coins size={12} /> <span className="font-mono text-[11px] tabular-nums">—</span></button></HoverTip>)
-    } else if (kiroUsageState === 'api-key') {
+    } else if (kiroUsageState === 'api-key' || kiroUsageState === 'api-key-no-credits') {
+      const keyLine = i18nT(kiroUsageState === 'api-key'
+        ? 'components.kiroAccountModal.credit_usage_api_key'
+        : 'components.kiroAccountModal.credit_usage_api_key_no_credits')
       // The sessions bill a KIRO_API_KEY, whose balance is not read here, so there
       // is no balance to show. A muted dash with the same info mark as the
       // account-only state, so it reads as a configuration and not a failed read;
       // the modal behind it says whose credits are being spent.
-      node = (<HoverTip key="usage" label={i18nT('components.kiroAccountModal.credit_usage_api_key')}><button className={`${seg} text-muted opacity-60`} onClick={() => setKiroUsageOpen(true)} aria-label={i18nT('components.kiroAccountModal.credit_usage_api_key')}><Coins size={12} /> <span className="font-mono text-[11px] tabular-nums">—</span> <Info size={11} aria-hidden="true" data-testid="kiro-usage-api-key-mark" /></button></HoverTip>)
+      node = (<HoverTip key="usage" label={keyLine}><button className={`${seg} text-muted opacity-60`} onClick={() => setKiroUsageOpen(true)} aria-label={keyLine}><Coins size={12} /> <span className="font-mono text-[11px] tabular-nums">—</span> <Info size={11} aria-hidden="true" data-testid="kiro-usage-api-key-mark" /></button></HoverTip>)
     } else if (kiroUsageState === 'signin-required' || kiroUsageState === 'signin-rejected') {
       // No live Kiro credential could be read (or it was rejected), so
       // the free API never got an answer about this account. Terminal,
@@ -149,12 +152,12 @@ export function kiroUsageSegment({ kiroUsageState, usageSegmentHidden, setKiroUs
       // Names the account and subscription, not just the balance: this pill
       // is the desktop's way to the plan page behind the modal (#23812).
       const title = i18nT('app.kiro_account_credits')
-      // With usage windows (sent only while the `usage_limit_windows` preview is
-      // on) the pill shows each window's share instead of the credit count.
+      // With usage windows the pill shows the most-used window's share instead of
+      // the credit count: the window UI shows no monthly numbers.
       const windows = kiroUsageState.windows
       node = (<HoverTip key="usage" label={title}><button className={kiroUsageState.stale ? `${seg} opacity-60` : seg} onClick={() => setKiroUsageOpen(true)} aria-label={title}>
         <Coins size={12} /> {!isMobile && (windows
-          ? <span className="tb-drop-usage font-mono text-[11px] whitespace-nowrap tabular-nums" data-testid="kiro-usage-windows-pill">{kiroUsageState.noLimit ? `${usedStr} · ` : ''}{usageWindowsPillText(windows)}</span>
+          ? <span className="tb-drop-usage font-mono text-[11px] whitespace-nowrap tabular-nums" data-testid="kiro-usage-windows-pill"><UsageWindowsPillText windows={windows} /></span>
           : <span className="tb-drop-usage font-mono text-[11px] whitespace-nowrap tabular-nums">{usedStr}{!kiroUsageState.noLimit && <span className="text-muted">/{limitStr}</span>}</span>)}
       </button></HoverTip>)
     }

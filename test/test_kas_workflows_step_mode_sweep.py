@@ -31,7 +31,8 @@ from kiro_crew.dashboard import chat_yolo
 from kiro_crew.dashboard.chat_handlers import api_chat_mode, api_chat_slot_approve
 from kiro_crew.dashboard.chat_runner import _kas_step_identity_reader, _kas_step_mode_reader
 from kiro_crew.dashboard.state import SlotOrigin, row_mid
-from kiro_crew.kas_workflows import wire
+from kiro_crew.kas_workflows import router_gate, wire
+from kiro_crew.kas_workflows.router_base import RunOrigin
 from kiro_crew.testing.wait import async_wait_until
 
 
@@ -234,9 +235,10 @@ _CLOUD = "gcloud compute instances delete vm-1"
 
 
 async def _hold_cloud(state, held, base: str) -> tuple:
-    """Under *base* (``normal`` or ``trust``, picked first), a step's irreversible
-    cloud command waits for the person on the question before it."""
+    """Under *base* (``normal`` or ``trust``, picked first), a cloud command that cannot be
+    undone of a step of the chat's own run waits for the person."""
     router, rt, slot, refuse, sink = held
+    router_gate._note_run_origin(router, "w0", RunOrigin.CHAT)
     if base == "trust":
         await _pick(state, "trust")
     sink.on_step_request(1, "s0", PERM, _shell(_CLOUD))
@@ -298,23 +300,24 @@ def _second_hold(monkeypatch, kind: str) -> list[bool]:
     return on
 
 
-@pytest.mark.parametrize("kind", ["held-phrase", "bot-limit"])
+@pytest.mark.parametrize("kind, runs", [("held-phrase", False), ("bot-limit", True)])
 @pytest.mark.asyncio
-async def test_the_picker_set_to_yolo_leaves_a_cloud_step_another_hold_covers_waiting(
-    state, held, cloud_asks, gateway_yolo, monkeypatch, kind
+async def test_the_picker_set_to_yolo_answers_what_yolo_answers_on_the_chats_own_turn(
+    state, held, cloud_asks, gateway_yolo, monkeypatch, kind, runs
 ):
-    # Given: a step's irreversible cloud command that an organization's ask or a
-    # moved Bot's held limit also covers
+    # Given: a step's irreversible cloud command that an organization's ask, which only a
+    # person answers, or a moved Bot's held limit, which YOLO answers, also covers
     _second_hold(monkeypatch, kind)
     router, rt = await _hold_cloud(state, held, "normal")
     # When: the person sets the chat's mode picker to YOLO
     await _pick(state, "yolo")
-    # Then: the step keeps waiting for the person
-    assert _sent(rt) == [] and len(router.approvals()) == 1
+    # Then: the step goes ahead only where YOLO answers both holds
+    assert _sent(rt) == (["yes"] if runs else [])
+    assert len(router.approvals()) == (0 if runs else 1)
 
 
 @pytest.mark.asyncio
-async def test_the_picker_set_to_yolo_leaves_a_cloud_step_waiting_whose_other_hold_lifted(
+async def test_the_picker_set_to_yolo_judges_a_waiting_cloud_step_by_the_holds_of_now(
     state, held, cloud_asks, gateway_yolo, monkeypatch
 ):
     # Given: a step's cloud command an organization's ask also held when it asked,
@@ -324,24 +327,8 @@ async def test_the_picker_set_to_yolo_leaves_a_cloud_step_waiting_whose_other_ho
     on[0] = False
     # When: the person sets the chat's mode picker to YOLO
     await _pick(state, "yolo")
-    # Then: it keeps waiting, as YOLO would still have asked about it when it asked
-    assert _sent(rt) == [] and len(router.approvals()) == 1
-
-
-@pytest.mark.asyncio
-async def test_the_picker_set_to_yolo_leaves_a_cloud_step_waiting_whose_event_was_not_kept(
-    state, held, cloud_asks, gateway_yolo, monkeypatch
-):
-    from kiro_crew.kas_workflows import router_gate
-
-    # Given: a step's cloud command that waits on its question alone, held with no
-    # identity event its checks could read again
-    monkeypatch.setattr(router_gate, "_retained_event", lambda _event: None)
-    router, rt = await _hold_cloud(state, held, "normal")
-    # When: the person sets the chat's mode picker to YOLO
-    await _pick(state, "yolo")
-    # Then: it keeps waiting for the person, not rejected
-    assert _sent(rt) == [] and len(router.approvals()) == 1
+    # Then: it goes ahead, as the same request made now would
+    assert _sent(rt) == ["yes"] and router.approvals() == []
 
 
 @pytest.mark.asyncio

@@ -1527,21 +1527,31 @@ class LLMPool:
                 if should_stop is not None and (refusal := should_stop()) is not None:
                     raise refusal
                 await self.start(should_stop=should_stop)
-            await self._semaphore.acquire()
-            async with self._start_lock:
-                if not self._started:
-                    # The idle reaper scaled the pool to zero while we were
-                    # blocked on the (now-discarded) semaphore. Do NOT release
-                    # the fresh semaphore that replaced it — just restart and
-                    # retry. The stale permit dies with the old semaphore.
-                    continue
-                # A held permit guarantees a matching index is already queued
-                # (release() enqueues before releasing the permit), so this
-                # never blocks.
-                idx = self._available.get_nowait()
-                self._in_use += 1
-                self._idle_since = None
-                worker = self._workers[idx]
+            semaphore = self._semaphore
+            await semaphore.acquire()
+            checked_out = False
+            try:
+                async with self._start_lock:
+                    # Not ours to use when the pool was scaled to zero while we
+                    # were blocked, even if another caller already restarted it:
+                    # the permit belongs to the semaphore that was discarded.
+                    if self._started and semaphore is self._semaphore:
+                        # A held permit guarantees a matching index is already
+                        # queued (release() enqueues before releasing the
+                        # permit), so this never blocks.
+                        idx = self._available.get_nowait()
+                        self._in_use += 1
+                        self._idle_since = None
+                        worker = self._workers[idx]
+                        checked_out = True
+            finally:
+                if not checked_out:
+                    # Hand the permit to the next waiter on the SAME semaphore.
+                    # Nothing else releases a discarded one, so keeping it would
+                    # park every other waiter there forever.
+                    semaphore.release()
+            if not checked_out:
+                continue
 
             if not worker.is_alive():
                 if should_stop is not None and (refusal := should_stop()) is not None:
@@ -1567,8 +1577,9 @@ class LLMPool:
                         replaced = False
                 if not replaced:
                     # Pool was shut down / scaled to zero while we respawned.
-                    # Discard the fresh worker and restart; the stale permit
-                    # dies with the old semaphore (as in the reaped path above).
+                    # Discard the fresh worker and restart; the stale permit goes
+                    # to the next waiter (as in the reaped path above).
+                    semaphore.release()
                     try:
                         await new_worker.shutdown()
                     except Exception:

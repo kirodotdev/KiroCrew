@@ -461,7 +461,8 @@ class CronRunRecord:
     started_at: float = 0.0
     finished_at: float = 0.0
     duration_ms: int = 0
-    status: str = "success"  # "success" | "failure" | "timeout" | "cancelled"
+    # "success" | "failure" | "timeout" | "cancelled" | "held" | "skipped" | "stopped"
+    status: str = "success"
     summary: str = ""
     trace: str = ""
     error: str = ""
@@ -668,7 +669,9 @@ class CronHistoryStore:
     def _job_path(self, job_id: str) -> Path:
         path = (self._dir / f"{job_id}.jsonl").resolve()
         if path.parent != self._dir.resolve():
-            raise ValueError(f"Path traversal blocked: {job_id!r}")
+            from kiro_crew.invalid_name import InvalidNameError
+
+            raise InvalidNameError(f"Path traversal blocked: {job_id!r}")
         return path
 
     def _lock_path(self) -> Path:

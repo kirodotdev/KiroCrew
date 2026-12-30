@@ -49,6 +49,38 @@ class KnowledgeKasSignedOut(_pool.KnowledgeHarnessUnavailable):
         )
 
 
+class KnowledgeSignInNotRenewed(_pool.KnowledgeHarnessUnavailable):
+    """The pool's KAS call failed because the Kiro sign-in could not be renewed now.
+
+    Stops the batch like :class:`KnowledgeKasSignedOut`, without asking for a sign-in.
+    """
+
+    code = "knowledge_sign_in_not_renewed"
+
+    def __init__(self) -> None:
+        # Skip the parent's LTS text: this is not a build refusal.
+        RuntimeError.__init__(
+            self,
+            "Couldn't add the document because Kiro couldn't confirm your sign-in. Try again "
+            "in a minute. If it keeps happening, check your network.",
+        )
+
+
+class KnowledgeOrganizationBlocked(_pool.KnowledgeHarnessUnavailable):
+    """The pool's KAS call failed because the organization's own rule blocks Kiro.
+
+    Stops the batch like :class:`KnowledgeKasSignedOut`, without asking for a sign-in.
+    """
+
+    code = "knowledge_organization_blocked"
+
+    def __init__(self) -> None:
+        from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT as why
+
+        # Skip the parent's LTS text: this is not a build refusal.
+        RuntimeError.__init__(self, f"Couldn't add the document because {why[0].lower()}{why[1:]}")
+
+
 class KnowledgeHostMemoryCritical(_pool.KnowledgeHarnessUnavailable):
     """Extraction was not started because this computer's memory is critical.
 
@@ -302,6 +334,10 @@ class SessionWorker(_pool.Worker):
                 raise
             if isinstance(exc, BackgroundAdmissionRefused):
                 raise KnowledgeHostMemoryCritical() from exc
+            if getattr(exc, "organization_blocked", False) is True:
+                raise KnowledgeOrganizationBlocked() from exc
+            if getattr(exc, "sign_in_not_renewed", False) is True:
+                raise KnowledgeSignInNotRenewed() from exc
             if _kas_signed_out(exc):
                 raise KnowledgeKasSignedOut() from exc
             raise
@@ -319,6 +355,8 @@ class SessionWorker(_pool.Worker):
             # The check before the call reads the file; this one reads what the
             # session itself registered, before any document text is sent on it.
             confirm_session=functools.partial(self._confirm_session, model=model),
+            # A cut extraction would parse as its first entity: stored as empty, not failed.
+            limits_fail=True,
         )
 
     async def shutdown(self) -> None:

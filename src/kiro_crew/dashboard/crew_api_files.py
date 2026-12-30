@@ -37,6 +37,7 @@ from aiohttp import BodyPartReader, web
 from aiohttp.http_exceptions import BadHttpMessage
 
 from kiro_crew.dashboard import crew_api_idempotency as idempotency
+from kiro_crew.dashboard.crew_api_auth import route_refusal_now
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_file_records import (
     STORE_KEY,
@@ -264,6 +265,10 @@ async def _upload(request: web.Request) -> web.StreamResponse:
         data, mime, filename = await _parts(request)
     except _Refusal as refusal:
         return await _refused(request, UPLOAD_OPERATION, grant, refusal)
+    # The parts arrive at the caller's pace: judged again before the file is kept.
+    denied = await route_refusal_now(request, UPLOAD_KEY)
+    if denied is not None:
+        return denied
     digest = hashlib.sha256(data).hexdigest()
     asked = {"filename": filename, "purpose": PURPOSE, "sha256": digest}
     # After the checks above, so they answer a retry as they answer any request.

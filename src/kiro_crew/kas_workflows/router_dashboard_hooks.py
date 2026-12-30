@@ -16,8 +16,8 @@ def dashboard_hooks(state: Any) -> DashboardHooks:
       muted) that opens its chat; once the ask is gone the note is marked read.
     - A run's outcome and its steps' notes become one ``notice`` row each in
       the run's chat, when that chat is open.
-    - A channel-started run's note that wakes no turn sets that chat's
-      ``_others_wrote`` and its ``_wake_foreign_wrote``
+    - A note that wakes no turn, from a run that is not the chat's own, sets that
+      chat's ``_others_wrote`` and its ``_wake_foreign_wrote``
       (``deny_override.mark_wake_foreign``), when that chat is open.
     """
     from urllib.parse import quote
@@ -27,7 +27,8 @@ def dashboard_hooks(state: Any) -> DashboardHooks:
             "approval",
             title,
             body,
-            meta={**dict(meta), "slot": slot_key, "kas_ask": key},
+            meta={**dict(meta), "slot": slot_key},
+            kas_ask=key,
             url=f"/chat?slot={quote(slot_key, safe='')}",
             channel="system.approval",
             publisher_session=slot_key,
@@ -58,12 +59,13 @@ def dashboard_hooks(state: Any) -> DashboardHooks:
     def mark_others_wrote(slot_key: str) -> None:
         slot = state.get_slot(slot_key)
         if slot is not None:
-            from kiro_crew.dashboard.deny_override import mark_wake_foreign
+            from kiro_crew.dashboard import deny_override
 
-            # Its sub-agents and later background turns get no YOLO answer after this,
-            # and its background job wakes take no Trust or YOLO.
-            slot._others_wrote = True
-            mark_wake_foreign(slot)
+            # Both count only under the Shared Crew preview: a teammate may then steer the
+            # chat (``others_may_steer``), and its job wakes take no Trust or YOLO
+            # (``background_tasks.wake_withholds_grants``).
+            deny_override.mark_others_wrote(slot)
+            deny_override.mark_wake_foreign(slot)
 
     return DashboardHooks(
         notify=notify,

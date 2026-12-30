@@ -34,25 +34,22 @@ Internalise these before your first call:
   the user it will stay behind theirs: an app `computer_launch_app` opens can come
   forward as it starts, and an app can bring itself forward while it handles an
   action. On Windows, `computer_set_value` sends no keys, but WPF, XAML and
-  Chromium windows may still come forward. On the open-source driver background is
-  the only delivery: when the desktop cannot do it, the refusal says what to do.
+  Chromium windows may still come forward.
 - **Relay what a result says about the user's pointer and focus.** On every driver,
   when an action moved the user's real pointer or took their keyboard focus, the
   result says so, a refusal included. Nothing moves either back, so tell the user.
   On macOS and on the built-in Windows driver a result also says when the app came
   to the front during the call or as it started: tell the user, since their next
-  keystrokes go to it. On Linux and on the open-source driver no result says so:
-  when the next state shows it, tell the user.
+  keystrokes go to it. On Linux no result says so: when the next state shows it,
+  tell the user.
 
 ### Which driver runs
 
-Kiro Crew drives the desktop with one of two drivers, chosen in `computer_use.json`:
-its built-in driver (the default everywhere), or the open-source driver it
-downloads and checks when the owner chose it on Linux or Windows.
-The tools, element indexes and refusals are the same with either. What
+Kiro Crew drives the desktop with its own built-in driver on macOS, Windows and
+Linux. The tools, element indexes and refusals are the same on each. What
 differs:
 
-- **Windows, or the open-source driver**: read `references/drivers.md` before acting.
+- **Windows**: read `references/drivers.md` before acting.
 - **Linux**: read `references/linux.md` before acting.
 
 ## The loop
@@ -63,11 +60,12 @@ differs:
 computer_list_apps()
 ```
 
-Returns the on-screen applications with their bundle ids (on Windows, image names),
-pids and window titles. Skip this if the user named an app you can pass straight
-through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle id
-(`"com.apple.finder"`) on macOS, and an app name (`"Notepad"`) or an image name
-(`"notepad.exe"`) on Windows, matched case-insensitively.
+Returns the open apps with bundle ids (on Windows, image names), pids and window
+titles. One marked hidden or minimized (macOS) works like any other: do not ask the
+user to open it. `app="TextEdit#4312"` there is one window of several. Skip this if the
+user named an app you can pass straight through: `app` accepts a display name
+(`"Finder"`, `"Preview"`) or a bundle id (`"com.apple.finder"`) on macOS, and an app name
+(`"Notepad"`) or an image name (`"notepad.exe"`) on Windows, in any case.
 
 **If the app you need is not running, open it:**
 
@@ -75,17 +73,14 @@ through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle i
 computer_launch_app(app="Paint")
 ```
 
-Give the app's NAME as the OS knows it — the name in the Start menu or the
-Applications folder. **A filesystem path, a command line and a document are all
-refused**, because this opens an application and nothing else: launch the app, then
-open the file from inside it with the tools below.
+Give the app's NAME, as in the Start menu or the Applications folder. **A filesystem
+path, a command line and a document are all refused**. On macOS open a document or web
+page with the shell's `open -g`, else inside the app.
 
-It returns the new window's element tree, so you can act immediately without a
-separate `computer_get_state`. Two things to remember:
+It returns the new window's element tree, so act without a `computer_get_state`:
 
-- **A cold start can take ten seconds.** The result says how long it took. Do NOT
-  call it twice for one app — a second call is how you end up with two copies and two
-  unsaved documents.
+- **A cold start can take ten seconds.** Do NOT call it twice for one app: that is
+  how you end up with two copies and two unsaved documents.
 - **If the app already has a window it is not launched again.** The refusal names
   that window and carries its tree: act on it.
 
@@ -225,7 +220,7 @@ single/double/triple), and `click_method`:
   reached the app but nothing happened. That is the signature of an app whose
   renderer does its own hit-testing and so ignores a posted click while another
   window is in front — browser-based and iPad-ported apps behave this way (Chrome,
-  VS Code, Slack, Freeform are the ones you will meet). It is the
+  VS Code, Slack, Freeform, Office pages). It is the
   one method built on a private Apple API, so it can stop working on a future macOS —
   when it is unavailable the refusal says so and names `app_post`. Do not reach for it
   first; reach for it when a covered window is the reason a click did nothing.
@@ -343,20 +338,26 @@ the path to render. Use `screenshot=false` only for unwatched, structure-only wo
 
 ## A request from the desktop agent panel
 
-A user message after a `[Desktop agent request]` context entry came from the desktop
-agent panel the person opened over an app on their Mac. The entry is Kiro Crew's, not
-the person's words.
+A user message after a `[Desktop agent request]` context entry is from the panel the
+person opened over a Mac app. The entry is Kiro Crew's, not the person's.
 
-- **Act on its `Front app:`** unless the person names another; the window list is
-  the truth, the entry a hint.
-- **`Screen: on-screen text only`**: no screenshot reaches this chat. Work from the
-  tree; do not ask for an image again.
-- **The person is at the machine.** A pointer-moving call is refused while they use
-  the mouse or keyboard, and after Pause, Stop or taking the app back every acting
-  call is refused. Once the request has ended (its turn finished, or this turn did
-  not start from the panel) every acting call is refused too, sub-agents included.
-  Relay the refusal; do not retry around it.
-- **Keep replies to a sentence or two**: the panel is small.
+- **"This"** is its `Selected text`, `Document` or `Page`, else `Front app:`; the
+  window list outranks the entry.
+- **Kiro Crew's sessions**: `sessions_overview`, `sessions_find`, `open_in_app`,
+  not `computer_*`; `search_chat_history` for a closed chat.
+- **You can draw on the screen**: `screen_draw` writes and draws over every app when the
+  person asks you to write, draw, mark or point, or where something is; not for other
+  answers. Say it in the reply too. Prefer `element` (an index of your last
+  `computer_get_state`) to points. An action clears the drawing: draw last. In System
+  Settings point, and leave the switch to the person.
+- **`Screen: on-screen text only`**: no screenshot comes; use the tree, never ask
+  for one again.
+- **The person is at the machine.** Pointer moves are refused while they type or use
+  the mouse; every acting call after Pause, Stop or taking any app back, and once
+  the request ended. Relay the refusal; never retry around it.
+- **App behind**: try `sky_click` before a left `global`.
+- **A separate job** goes to a sub-agent: it can act until it is done.
+- **Reply in a sentence or two**: the panel is small.
 
 ## Reading the refusals correctly
 

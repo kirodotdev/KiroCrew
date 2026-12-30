@@ -22,9 +22,12 @@ import math
 import struct
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import memory_record_metadata as record_meta
 from kiro_crew import memory_schema
 from kiro_crew.vector_memory_runtime import migration as _migration
+from kiro_crew.vector_memory_runtime import semantic as _semantic
 from kiro_crew.vector_memory_runtime.embedding import _EmbeddingVector
+from kiro_crew.vector_memory_runtime.write_outcomes import SemanticRejectCode
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -478,30 +481,57 @@ def promote_episodic_patterns(
     clusters = _migration.cluster_episodes(rows, min_sim)
 
     # Promote clusters with min_count+ members
+    candidates = []
     for members in clusters.values():
         if len(members) < min_count:
             continue
-        canonical = max(members, key=lambda m: len(m["text"]))
+        canonical = max(members, key=lambda m: (len(m["text"]), m["text"]))
         text = canonical["text"]
 
         key = self._infer_semantic_key(text)
         if not key:
             continue
+        candidates.append((key, self._extract_value_from_text(text), canonical, members))
 
-        value = self._extract_value_from_text(text)
-        # ``derived_from`` names the episode this fact was synthesized out of.
-        # The cluster's own rows are tombstoned immediately below, so without it
-        # the promoted fact is the only surviving trace and nothing records what
-        # it came from -- the one provenance question a reader of a promoted row
-        # actually asks. The canonical member is the representative the cluster
-        # was collapsed onto.
-        reject = self.set_semantic(
-            key,
-            value,
-            0.9,
-            "promotion",
-            facets=memory_schema.MemoryFacets(derived_from=str(canonical["id"])),
-        )
+    # Every "user prefers" cluster infers one key, and so does every tool fact of a project,
+    # so the first cluster written holds the key: the largest, then the least value, never
+    # the row order.
+    candidates.sort(key=lambda c: (-len(c[3]), c[1]))
+    for key, value, canonical, members in candidates:
+        reject: tuple[SemanticRejectCode, str] | None
+        # Read before the value: a write that lands after it fails this one's revision check.
+        with self._db_lock:
+            revision = record_meta.get_record_metadata(self.db, f"key:{key}").get("revision", 0)
+        held = self.get_semantic(key)
+        if (
+            held is not None
+            and held["source"] != "user_explicit"
+            and not _semantic._is_degenerate_value_json(held["value_json"])
+            and not _semantic._json_value_equal(
+                held["value_json"], json.dumps(value, ensure_ascii=False)
+            )
+            and self.validate_semantic(key, value, 0.9, "promotion") is None
+        ):
+            # Another value is a fact of its own, from this pass or an earlier one, so this
+            # cluster keeps its episodes as migrate_from_markdown keeps an extra "I prefer"
+            # value. A value a person set, or one the store's checks refuse, still goes to
+            # the store below, which refuses the write and records why.
+            reject = (SemanticRejectCode.CONFLICT, "the key holds another value")
+        else:
+            # ``derived_from`` names the episode this fact was synthesized out of.
+            # The cluster's own rows are tombstoned immediately below, so without it
+            # the promoted fact is the only surviving trace and nothing records what
+            # it came from -- the one provenance question a reader of a promoted row
+            # actually asks. The canonical member is the representative the cluster
+            # was collapsed onto.
+            reject = self.set_semantic(
+                key,
+                value,
+                0.9,
+                "promotion",
+                facets=memory_schema.MemoryFacets(derived_from=str(canonical["id"])),
+                expected_revision=revision,
+            )
         if reject is None:
             promoted += 1
             for m in members:

@@ -637,6 +637,7 @@ async def _continue(
             via="code_channel_resume",
             require_interrupted=True,
             allow_restored_queue=allow_restored_queue,
+            person_asked=allow_restored_queue,
             prepare_dispatch=_governance,
             dispatch_guard=_session_map_untaken,
             before_dispatch=_recheck,
@@ -1160,7 +1161,8 @@ def _names(state: Any, keys: list[str]) -> str:
     titles = []
     for key in keys:
         slot = state.get_slot(key) if callable(getattr(state, "get_slot", None)) else None
-        title = str(getattr(slot, "title", "") or key)
+        # Masked before the escape below, so the escape runs once on what is shown.
+        title = surface.display_text(str(getattr(slot, "title", "") or key), mentions=False)
         titles.append(title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
     text = ", ".join(titles)
     if len(text) <= 300:
@@ -1367,6 +1369,7 @@ def _notify_dashboard(
             "Code channel work to resume" if held else "Code channel work resumed",
             "\n\n".join(parts),
             meta={"channel_id": binding.channel_id, "session_key": binding.session_key},
+            waits_on_person=bool(held),
         )
     except Exception:  # pragma: no cover
         logger.debug("restart-resume dashboard notification failed", exc_info=True)
@@ -1889,6 +1892,7 @@ async def _stop_resumed(
 ) -> tuple[list[str], list[str]]:
     """Stop each session *record* resumed that is still the channel's own, still on
     the dispatch the restart resumed, and running; ``(stopped, failures)``."""
+    from kiro_crew import crew_pause
     from kiro_crew.dashboard.chat_handlers import stop_slot_turn
 
     channel = thread_runtime.room_id(binding)
@@ -1916,10 +1920,14 @@ async def _stop_resumed(
         # The resumed run's own task, not ``running``: a later send's admission
         # reservation reads as running before its dispatch moves the generation.
         if not getattr(slot, "turn_running", False):
+            crew_pause.note_idle_stop(slot)
             surface.audit(user, STOP_OPERATION, "allowed", f"{resources} result=idle")
             continue
         try:
-            result = await stop_slot_turn(state, slot, source="slack", escalate=False)
+            # A person's Stop: Resume all does not continue this turn.
+            result = await crew_pause.stop_for_person(
+                slot, stop_slot_turn(state, slot, source="slack", escalate=False)
+            )
         except Exception:
             logger.warning("code channel %s: resumed session not stopped", channel, exc_info=True)
             surface.audit(user, STOP_OPERATION, "error", resources, "stop failed")

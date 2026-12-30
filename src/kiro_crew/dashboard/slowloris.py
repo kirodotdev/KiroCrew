@@ -49,6 +49,9 @@ from typing import Any
 
 from aiohttp import hdrs, web
 
+from kiro_crew import platform_compat
+from kiro_crew.mcp_gateway.socketsec import get_peer_pid
+
 logger = logging.getLogger(__name__)
 
 # Max seconds a client may take to send the complete request line + headers
@@ -113,6 +116,13 @@ async def reject_compressed_body_middleware(
     return await handler(request)  # type: ignore[operator]
 
 
+def _unix_peer(transport: asyncio.BaseTransport) -> tuple[int, str] | None:
+    """The pid and start id of a unix socket's peer, ``None`` when unread or for TCP."""
+    pid = None if platform_compat.IS_WINDOWS else get_peer_pid(transport)
+    start_id = platform_compat.get_process_start_id(pid) if pid else None
+    return (pid, start_id) if pid and start_id else None
+
+
 class SlowlorisRequestHandler(web.RequestHandler):
     """``RequestHandler`` that bounds the request-line + header read time.
 
@@ -133,8 +143,12 @@ class SlowlorisRequestHandler(web.RequestHandler):
         self._srh_timeout = header_read_timeout
         self._srh_handle: asyncio.TimerHandle | None = None
         self._srh_disarmed = False
+        #: Who connected, read once as the connection is accepted. The pid alone can be
+        #: another process's by the time a request is handled (``member_memory_auth``).
+        self.unix_peer: tuple[int, str] | None = None
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        self.unix_peer = _unix_peer(transport)
         try:
             super().connection_made(transport)
         except OSError:

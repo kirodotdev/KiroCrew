@@ -43,6 +43,8 @@ import ctypes as C
 import ntpath
 import os
 import sys
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
@@ -104,6 +106,8 @@ __all__ = [
     "owner_only_dacl_matches",
     "owner_only_dacl_matches_parsed",
     "describe",
+    "DirectoryState",
+    "lock_directory_owner_only",
     "owner_is_trusted_allocator",
     "read_carried_dacl",
     "read_owner_and_dacl",
@@ -356,6 +360,28 @@ def _install_prototypes(advapi32: _DLL, kernel32: _DLL) -> None:  # pragma: no c
     advapi32.SetFileSecurityW.restype = W.BOOL
     advapi32.SetSecurityDescriptorControl.argtypes = [C.c_void_p, W.WORD, W.WORD]
     advapi32.SetSecurityDescriptorControl.restype = W.BOOL
+    # The by-handle lock (lock_directory_owner_only).
+    advapi32.GetSecurityInfo.argtypes = [
+        W.HANDLE,
+        W.DWORD,
+        W.DWORD,
+        C.POINTER(C.c_void_p),
+        C.POINTER(C.c_void_p),
+        C.POINTER(C.POINTER(_ACL)),
+        C.POINTER(C.POINTER(_ACL)),
+        C.POINTER(C.c_void_p),
+    ]
+    advapi32.GetSecurityInfo.restype = W.DWORD
+    advapi32.SetSecurityInfo.argtypes = [
+        W.HANDLE,
+        W.DWORD,
+        W.DWORD,
+        C.c_void_p,
+        C.c_void_p,
+        C.POINTER(_ACL),
+        C.POINTER(_ACL),
+    ]
+    advapi32.SetSecurityInfo.restype = W.DWORD
 
 
 def _load() -> tuple[_DLL, _DLL]:
@@ -908,6 +934,34 @@ def apply_owner_only(
     if not sids:
         raise AclWriteFailed("refusing to apply a DACL with no grants")
     advapi32, kernel32 = _load()
+    with _owner_only_acl(advapi32, kernel32, sids, inherit=inherit) as pacl:
+        rc = int(
+            advapi32.SetNamedSecurityInfoW(
+                os.fspath(path),
+                _SE_FILE_OBJECT,
+                _DACL_SECURITY_INFORMATION | _PROTECTED_DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                pacl,
+                None,
+            )
+        )
+    if rc != 0:
+        # The path is NOT included. In this codebase a path can itself be the
+        # secret (mcp_gateway/apps.py notes its spool FILENAMES are live
+        # capability tokens), so naming it here would be clear-text logging of
+        # sensitive information. The caller knows which path it passed.
+        raise AclWriteFailed(f"SetNamedSecurityInfoW failed (error {rc})")
+
+
+@contextmanager
+def _owner_only_acl(
+    advapi32: _DLL, kernel32: _DLL, sids: tuple[str, ...], *, inherit: bool
+) -> Iterator[Any]:
+    """An ACL granting each of *sids* full control, alive for the ``with`` block.
+
+    Raises :class:`AclWriteFailed` before yielding when it cannot be built.
+    """
     flags = (_OBJECT_INHERIT_ACE | _CONTAINER_INHERIT_ACE) if inherit else 0
     granted: list[C.c_void_p] = []
     try:
@@ -934,28 +988,167 @@ def apply_owner_only(
                 pacl, _ACL_REVISION, flags, _FILE_ALL_ACCESS, psid
             ):
                 raise AclWriteFailed(f"AddAccessAllowedAceEx failed (error {_last_error()})")
-        rc = int(
-            advapi32.SetNamedSecurityInfoW(
-                os.fspath(path),
-                _SE_FILE_OBJECT,
-                _DACL_SECURITY_INFORMATION | _PROTECTED_DACL_SECURITY_INFORMATION,
-                None,
-                None,
-                pacl,
-                None,
-            )
-        )
-        if rc != 0:
-            # The path is NOT included. In this codebase a path can itself be the
-            # secret (mcp_gateway/apps.py notes its spool FILENAMES are live
-            # capability tokens), so naming it here would be clear-text logging of
-            # sensitive information. The caller knows which path it passed.
-            raise AclWriteFailed(f"SetNamedSecurityInfoW failed (error {rc})")
+        yield pacl
     finally:
         # ConvertStringSidToSidW allocates with LocalAlloc, so every SID that was
         # successfully parsed must be freed even on the failure paths above.
         for psid in granted:
             kernel32.LocalFree(psid)
+
+
+_READ_CONTROL = 0x00020000
+_WRITE_DAC = 0x00040000
+_FILE_ATTRIBUTE_DIRECTORY = 0x10
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+
+
+@dataclass(frozen=True)
+class DirectoryState:
+    """What :func:`lock_directory_owner_only` read through its handle, for the caller's judge."""
+
+    owner: str
+    control: int  # the security descriptor's control word
+    aces: list[tuple[int, int, int, str]] | None  # as read_owner_and_dacl gives them; None: NULL
+    identity: str  # "<volume serial>:<file index>" of the directory that was opened
+    writable: bool  # whether this account could open it to change its list
+
+
+#: ``judge(state)`` -> whether to write the list.
+DirectoryJudge = Callable[[DirectoryState], bool]
+
+
+def _open_directory(
+    path: str | os.PathLike, access: int
+) -> tuple[int, os.stat_result]:  # pragma: no cover
+    """*path* opened for *access* without following a link, as a descriptor and its ``fstat``."""
+    from kiro_crew.platform_compat_links import _win_open_without_following
+
+    fd = _win_open_without_following(path, access=access)
+    try:
+        return fd, os.fstat(fd)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _os_handle(fd: int) -> int:  # pragma: no cover
+    import msvcrt
+
+    return int(msvcrt.get_osfhandle(fd))  # type: ignore[attr-defined]
+
+
+def _final_path(fd: int) -> str | None:  # pragma: no cover
+    from kiro_crew.platform_compat_links import _win_final_path
+
+    return _win_final_path(fd)
+
+
+def lock_directory_owner_only(
+    path: str | os.PathLike, *, sids: tuple[str, ...], judge: DirectoryJudge
+) -> bool:
+    """Give the directory *path* a protected, inheritable list of *sids*, through one handle.
+
+    For a directory that other accounts may already be able to rename or replace. It is
+    opened once without following a link (the open :func:`pin_directory` uses), and a link
+    (any reparse point) or a file there is refused, so what is read and written is the
+    directory that was there at the open: a link or another folder put at *path* afterwards
+    is never touched. *path* must be the resolved path (a ``\\\\?\\`` spelling is compared
+    in its plain form): a directory reached through a link above it (a folder above it
+    replaced by a link after the caller's checks) has another final path, and is refused.
+    While the handle is open, neither the directory nor a folder above it can be renamed or
+    deleted. It is opened to change its list when this account may, else to read it only.
+    *judge* gets the owner, control word, DACL entries, identity and whether it may be
+    changed (:class:`DirectoryState`) and answers whether to write; the policy stays with
+    the caller. The write is ``SetSecurityInfo`` on the same handle, one full-control
+    ``(OI)(CI)`` entry per SID, and Windows propagates it to everything already in the
+    directory that inherits from it and whose list this account may change, so its cost is
+    O(descendants) (0.238 ms per object, see :func:`owner_only_dacl_matches`): never call it
+    on the event loop.
+
+    Returns whether it wrote. Raises :class:`AclUnavailable` when the directory cannot be
+    opened or read, is not a plain directory or is not at *path*, :class:`AclWriteFailed`
+    when the write fails or *judge* asks for one it may not make, and whatever *judge*
+    raises.
+    """
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
+    if not sids:
+        raise AclWriteFailed("refusing to apply a DACL with no grants")
+    advapi32, kernel32 = _load()
+    writable = True
+    try:
+        try:
+            fd, info = _open_directory(path, _READ_CONTROL | _WRITE_DAC)
+        except PermissionError:
+            writable = False
+            fd, info = _open_directory(path, _READ_CONTROL)
+    except OSError as exc:
+        code = getattr(exc, "winerror", None) or exc.errno
+        raise AclUnavailable(f"cannot open the directory (error {code})") from None
+    try:
+        attributes = int(getattr(info, "st_file_attributes", 0))
+        if attributes & _FILE_ATTRIBUTE_REPARSE_POINT or not (
+            attributes & _FILE_ATTRIBUTE_DIRECTORY
+        ):
+            raise AclUnavailable("not a plain directory (a link, a file or another reparse point)")
+        expected = strip_extended_length_prefix(os.fspath(path))  # the drop _final_path makes
+        if _final_path(fd) != expected:  # exact, as _win_check_within compares
+            raise AclUnavailable("the directory opened is not at this path (a link above it)")
+        handle = _os_handle(fd)
+        owner = C.c_void_p()
+        dacl = C.POINTER(_ACL)()
+        descriptor = C.c_void_p()
+        rc = int(
+            advapi32.GetSecurityInfo(
+                handle,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                C.byref(owner),
+                None,
+                C.byref(dacl),
+                None,
+                C.byref(descriptor),
+            )
+        )
+        if rc != 0:
+            raise AclUnavailable(f"cannot read the security descriptor (error {rc})")
+        try:
+            control = W.WORD()
+            revision = W.DWORD()
+            if not advapi32.GetSecurityDescriptorControl(
+                descriptor, C.byref(control), C.byref(revision)
+            ):
+                raise AclUnavailable(f"cannot read the descriptor's control word ({_last_error()})")
+            owner_sid = _sid_to_string(advapi32, kernel32, owner)
+            aces = _dacl_entries(advapi32, kernel32, dacl) if dacl else None
+            if dacl and aces is None:
+                raise AclUnavailable("cannot read an entry of the access list")
+        finally:
+            kernel32.LocalFree(descriptor)
+        state = DirectoryState(
+            owner_sid, int(control.value), aces, f"{info.st_dev}:{info.st_ino}", writable
+        )
+        if not judge(state):
+            return False
+        if not writable:
+            raise AclWriteFailed("this account may not change the directory's access list")
+        with _owner_only_acl(advapi32, kernel32, sids, inherit=True) as pacl:
+            rc = int(
+                advapi32.SetSecurityInfo(
+                    handle,
+                    _SE_FILE_OBJECT,
+                    _DACL_SECURITY_INFORMATION | _PROTECTED_DACL_SECURITY_INFORMATION,
+                    None,
+                    None,
+                    pacl,
+                    None,
+                )
+            )
+        if rc != 0:
+            raise AclWriteFailed(f"SetSecurityInfo failed (error {rc})")
+        return True
+    finally:
+        os.close(fd)
 
 
 # ---------------------------------------------------------------------------

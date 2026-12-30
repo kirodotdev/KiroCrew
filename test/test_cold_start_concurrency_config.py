@@ -268,7 +268,9 @@ def test_gateway_boot_path_takes_no_sizing_step() -> None:
     assert "_log_session_start_sizing" not in init_services
     assert "describe_cold_start_limits" not in init_services
     assert "await self._log_session_start_sizing()" not in run
-    assert "self._schedule_session_start_sizing()" in run
+    behind = inspect.getsource(GatewayOrchestrator._start_behind_saved_chats)
+    assert "self._start_behind_saved_chats()" in run
+    assert "self._schedule_session_start_sizing()" in behind
     assert "widen_cold_start_queues()" in sizing
 
 

@@ -1,2 +1,2 @@
-+5
-security/soft_confirm.py: the module docstring says a Kiro Workflows step asks its chat's person only where that chat's own turn would ask (not under YOLO, not in an app's chat no person has opened, not in a run a monitor's self-wake turn started), and that the self-wake mark is kept in memory until Kiro Crew restarts, so a step of a reattached run asks. Docstring only; no pattern, catalog row or check changes.
++3
+security/soft_confirm.py: the module docstring says a Kiro Workflows step follows the chat that started its run: under Trust it asks once per CLI and service for the session, with the chat's own yeses, and under YOLO or in an app's chat no person has opened it does not ask. Docstring only; no pattern, catalog row or check changes.

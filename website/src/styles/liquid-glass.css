@@ -79,9 +79,12 @@
 
 /* Settings icon tiles (SidePanelLayout `tile`): the coloured rounded square
  * behind each Settings section icon, as macOS / iOS System Settings draw them.
- * Fixed hues by design -- a tile is an identity mark for its section, and the
- * same section must look the same in every theme -- with a light polarity that
- * is a shade deeper so a white glyph keeps contrast on a white list. */
+ * Fixed system hues -- a tile is an identity mark for its section -- with one
+ * white glyph ink, and a light polarity that is a shade deeper so that glyph
+ * keeps contrast on a white list. Every theme paints them, custom ones included,
+ * unless a pack opts in with `"settingsTiles": "palette"` in its theme.json:
+ * then `buildCustomThemeCss` maps each hue onto that pack's palette, on the tile
+ * element only (`settingsTileCss` in hooks/themeCss.ts). */
 :root {
   --tile-fg: #fff;
   --tile-gray: #8e8e93; --tile-blue: #0a84ff; --tile-green: #30d158; --tile-indigo: #5e5ce6;
@@ -92,6 +95,15 @@
   --tile-gray: #8e8e93; --tile-blue: #007aff; --tile-green: #34c759; --tile-indigo: #5856d6;
   --tile-orange: #ff9500; --tile-pink: #ff2d55; --tile-purple: #af52de; --tile-red: #ff3b30;
   --tile-teal: #32ade6;
+}
+/* Each hue's glyph ink, set on the tile span itself so `var(--tile-fg)` reads
+ * the value the span inherits: a pack without the key that sets `--tile-fg` on
+ * `body` keeps that glyph colour. An opted-in pack's tile rule (higher
+ * specificity) replaces these with its roles' `-fg` inks. */
+[data-icon-tile] {
+  --tile-gray-fg: var(--tile-fg); --tile-blue-fg: var(--tile-fg); --tile-green-fg: var(--tile-fg);
+  --tile-indigo-fg: var(--tile-fg); --tile-orange-fg: var(--tile-fg); --tile-pink-fg: var(--tile-fg);
+  --tile-purple-fg: var(--tile-fg); --tile-red-fg: var(--tile-fg); --tile-teal-fg: var(--tile-fg);
 }
 
 /* Crewmate goal marks (CrewGoals `goalColor`): the numbered dot that ties a

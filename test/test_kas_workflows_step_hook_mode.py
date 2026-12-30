@@ -1,9 +1,10 @@
 """A step's request is judged under the chat's mode as it stands once its hooks have run.
 
-The router reads the chat's mode for a step's request once, after the PreToolUse
-hooks the gate fires, and that one reading decides whether the question before an
-irreversible cloud command holds it, whether a step grant applies, and whether
-Trust, Trust reads or YOLO approves it. These tests switch the mode inside a hook.
+One reading of the chat's mode decides whether the question before an irreversible
+cloud command holds a step's request, whether a step grant applies, and whether Trust,
+Trust reads or YOLO approves it. When the mode moved while the PreToolUse hooks the gate
+fires ran, the request is judged again under the new one, and its hooks do not fire a
+second time. These tests switch the mode inside a hook.
 """
 
 from __future__ import annotations
@@ -66,17 +67,24 @@ def _router(modes: dict[str, bool]):
     return router, rt, sink, audits
 
 
-def _hook_switches(monkeypatch: pytest.MonkeyPatch, modes: dict[str, bool], **to: bool) -> None:
-    """A PreToolUse hook that sets *modes* to *to* while it runs, and blocks nothing."""
+def _hook_switches(
+    monkeypatch: pytest.MonkeyPatch, modes: dict[str, bool], **to: bool
+) -> list[None]:
+    """A PreToolUse hook that sets *modes* to *to* while it runs, and blocks nothing.
+
+    Returns the list that gains one item each time the hook fires."""
     from kiro_crew import hooks as hooks_mod
 
     real_pre = hooks_mod.permission_pre_tool_block
+    fired: list[None] = []
 
     async def _pre(*args: Any, **kwargs: Any) -> Any:
+        fired.append(None)
         modes.update(to)
         return await real_pre(*args, **kwargs)
 
     monkeypatch.setattr(hooks_mod, "permission_pre_tool_block", _pre)
+    return fired
 
 
 async def _step_asks(router, rt: FakeRuntime, sink, command: str) -> None:
@@ -103,13 +111,14 @@ async def test_yolo_turned_off_while_the_hooks_run_holds_the_steps_cloud_command
     # Given: a chat with Trust and YOLO on, whose PreToolUse hook turns YOLO off while it runs
     modes = {"trust": True, "yolo": True}
     router, rt, sink, audits = _router(modes)
-    _hook_switches(monkeypatch, modes, yolo=False)
+    fired = _hook_switches(monkeypatch, modes, yolo=False)
 
     # When: a step asks to run a cloud command that cannot be undone
     await _step_asks(router, rt, sink, _CLOUD)
 
-    # Then: it waits for the person, and Trust approves nothing
+    # Then: it waits for the person, Trust approves nothing, and its hook fired once
     assert _sent(rt) == [] and len(router.approvals()) == 1
+    assert len(fired) == 1
     assert [a for a in audits if a["outcome"] == "auto_approved"] == []
 
 
@@ -125,6 +134,47 @@ async def test_trust_turned_off_while_the_hooks_run_holds_the_steps_write(monkey
 
     # Then: it waits for the person
     assert _sent(rt) == [] and len(router.approvals()) == 1
+
+
+@pytest.mark.asyncio
+async def test_yolo_turned_on_while_the_hooks_run_approves_the_steps_cloud_command(monkeypatch):
+    # Given: a chat with Trust on, whose PreToolUse hook turns YOLO on while it runs
+    modes = {"trust": True, "yolo": False}
+    router, rt, sink, audits = _router(modes)
+    fired = _hook_switches(monkeypatch, modes, yolo=True)
+
+    # When: a step asks to run a cloud command that cannot be undone
+    await _step_asks(router, rt, sink, _CLOUD)
+
+    # Then: YOLO approves it with no question, and its hook fired once
+    assert _sent(rt) == ["yes"] and router.approvals() == []
+    [row] = [a for a in audits if a["outcome"] == "auto_approved"]
+    assert row["metadata"]["reason"] == "yolo" and len(fired) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_mode_that_moves_at_every_reading_leaves_the_step_to_the_person(monkeypatch):
+    from kiro_crew.kas_workflows import router_gate
+
+    # Given: a chat whose mode reads Trust, then YOLO, then Trust again, and so on
+    modes = {"trust": True, "yolo": False}
+    router, rt, sink, _audits = _router(modes)
+    fired = _hook_switches(monkeypatch, modes)
+    real, reads = router_gate._mode_now, []
+
+    def _moving(self, workflow_id):
+        reads.append(None)
+        modes["yolo"] = len(reads) % 2 == 0
+        return real(self, workflow_id)
+
+    monkeypatch.setattr(router_gate, "_mode_now", _moving)
+
+    # When: a step asks to write a file
+    await _step_asks(router, rt, sink, _WRITE)
+
+    # Then: after a bounded number of readings no mode approves it, and its hook fired once
+    assert _sent(rt) == [] and len(router.approvals()) == 1
+    assert len(reads) == router_gate.MAX_MODE_READS + 1 and len(fired) == 1
 
 
 @pytest.mark.parametrize(

@@ -467,6 +467,19 @@ def test_the_rebuilds_secret_withhold_is_not_an_owner_off(toggle_home):
     assert auto_share.share_declared_servers() == ["vaulted"]
 
 
+def test_the_rebuilds_missing_program_mute_is_not_an_owner_off(toggle_home):
+    """A kept entry whose program is gone does not switch the name off."""
+    from kiro_crew.mcp_provenance import MISSING_KEY
+
+    # Its folder argument would hold the name per chat, were it read as a launch.
+    kept = {"command": "/gone/notes", "args": ["."], "disabled": True, MISSING_KEY: True}
+    _agents(toggle_home, default={"notes": kept})
+    assert auto_share.share_declared_servers() == []
+
+    _agents(toggle_home, default={"notes": kept}, custom={"notes": {"command": "notes"}})
+    assert auto_share.share_declared_servers() == ["notes"]
+
+
 def test_the_boot_pass_applies_new_stubs_live(tmp_path, toggle_home):
     """Run after the socket binds, it hands new stubs to the live apply path."""
     import asyncio

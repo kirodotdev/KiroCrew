@@ -34,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.atomic_write import append_line, replace_with_retry
 
 from . import scorers, stats
 from .answer import Budget, BudgetExhausted, Llm, answer_query
@@ -301,14 +301,14 @@ def save(run: BenchRun) -> None:
 
 
 def _append(run_id: str, suffix: str, lines: Iterable[dict[str, Any]]) -> None:
-    body = "".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines)
+    body = "\n".join(json.dumps(line, separators=(",", ":")) for line in lines)
     if not body:
         return
     with _io_lock:
         path = _dir() / f"{run_id}{suffix}"
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(body)
+        # All the lines or none: _read_lines raises for good on one a full disk cut.
+        append_line(path, body)
 
 
 async def _write_through_a_pause(func: Callable[..., None], *args: Any, **kwargs: Any) -> None:

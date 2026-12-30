@@ -35,7 +35,7 @@ from kiro_crew.messaging.transport import (
     MessagingTransport,
     TransportCapabilities,
 )
-from kiro_crew.sel import sel
+from kiro_crew.sel import sel, sel_is_warm
 from kiro_crew.webex.cards import MAX_CARD_ACTIONS
 from kiro_crew.webex.client import WEBEX_MAX_TEXT, WebexClient, WebexInbound
 
@@ -458,10 +458,39 @@ class WebexTransport(MessagingTransport):
         )
         if not self.authorize(msg):
             return
+        if inbound.room_type == ROOM_GROUP:
+            self._audit_unmentioned_group(inbound)
         if self._dispatch is not None:
             # Received from a person: its start is FOREGROUND (kiro_crew.start_priority).
             inbound.person_origin = True
             await self._dispatch(inbound)
+
+    def _audit_unmentioned_group(self, inbound: WebexInbound) -> None:
+        """Record a space message Webex delivered without the bot's @mention.
+
+        Records only, enforces nothing: the caller dispatches the message either
+        way. Not recorded: a card press (it carries no mentions), an unknown bot
+        id (it proves nothing), and anything while the audit log is not warm
+        (building it here would read files on the event loop).
+        """
+        try:
+            bot_id = getattr(self._client, "bot_person_id", None)
+            if inbound.card_inputs is not None or not bot_id or bot_id in inbound.mentioned_people:
+                return
+            if not sel_is_warm():
+                logger.debug("webex: unmentioned-group audit not written: SEL not warm")
+                return
+            sel().log_api_access(
+                caller="webex",
+                operation="webex_transport.receive",
+                outcome="delivered_without_bot_mention",
+                source="webex",
+                resources=f"room_type={inbound.room_type} room={inbound.room_id}",
+            )
+        except Exception as exc:
+            # A failed record must never stop the message it describes. Only the
+            # error's type is logged: its text could quote the room id.
+            logger.debug("webex: the unmentioned-group audit failed (%s)", type(exc).__name__)
 
     def room_permitted(self, inbound: WebexInbound) -> bool:
         """Whether this ROOM may be answered in. Fail-closed, and audited.

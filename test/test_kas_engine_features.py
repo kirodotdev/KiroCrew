@@ -381,7 +381,10 @@ class TestCrewsOwnServers:
     def test_the_session_array_is_left_alone(self):
         array = [{"name": _MANAGED, "command": "kirocrew", "args": ["mcp"], "env": []}]
         caps = _caps(mcpRegistryPointers=True)
-        assert KasHarness().session_mcp_servers(array, agent_capabilities=caps) is array
+        sent = KasHarness().session_mcp_servers(array, agent_capabilities=caps)
+        # Told how long an answer this engine takes, and nothing else.
+        env = [{"name": "KIROCREW_TOOL_REPLY_LIMIT", "value": "29999"}]
+        assert sent == [{**array[0], "env": env}]
 
 
 class TestRuntimeSeam:

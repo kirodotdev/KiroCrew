@@ -22,17 +22,16 @@ import logging
 import os
 import sys as _sys
 import time
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from kiro_crew import _facade_mirror, model_registry, sandbox_launch_mark
 from kiro_crew.config.loader import config_dir
-from kiro_crew.cron_service.approval_modes import is_grant
 from kiro_crew.cron_service.approval_modes import normalize as normalize_job_mode
 from kiro_crew.cron_service.approval_modes import requests_grant
 from kiro_crew.cron_service.identity import agent_sequence_dispatches  # noqa: F401 -- re-exported
-from kiro_crew.cron_service.identity import cron_session_key_is_stable
+from kiro_crew.cron_service.identity import cron_run_principal, cron_session_key_is_stable
 from kiro_crew.cron_service.model import _JOB_TIMEOUT_SECS, CronJob
 from kiro_crew.cron_service.schedule import (
     ONE_SHOT_TIME_IGNORED_WARNING,
@@ -44,6 +43,7 @@ from kiro_crew.cron_service.schedule import (
     never_fires_warning,
     parse_time_string,
     resolve_timezone_name,
+    returns_in_later_years,
 )
 from kiro_crew.cron_service.store import CronStoreBusy, CronStoreUnreadable
 from kiro_crew.mcp_caller import current_caller
@@ -60,6 +60,7 @@ from kiro_crew.mcp_cron_chat_folder import (
     write_holding_chat_folder,
 )
 from kiro_crew.mcp_cron_list_render import (
+    _format_next_run,
     _render_cron_list_compact,
     _render_cron_list_full,
     _render_cron_list_json,
@@ -129,6 +130,30 @@ def _gate(name: str) -> Any:
     runs. A gate that cannot be imported raises here, and the call fails closed.
     """
     return getattr(_sys.modules[__name__], name)
+
+
+def _shown_zone(tz_name: str) -> tzinfo:
+    """The zone a time of a job in *tz_name* (``""``: the default zone) is written in."""
+    if tz_name:
+        try:
+            return ZoneInfo(resolve_timezone_name(tz_name) or "UTC")
+        except Exception:  # no zone data on this host: get_local_tz's fixed UTC
+            logger.debug("no zone data for %r", tz_name, exc_info=True)
+    return get_local_tz()[1]
+
+
+def _first_run_note(job: CronJob) -> str:
+    """When a new cron-expression *job* is first due, and whether its rule comes back in later
+    years, else ``""``: a caller left to work these out can tell the user a wrong day."""
+    if job.schedule.kind != "cron" or never_fires_warning(job.schedule):
+        return ""
+    first = _format_next_run(job, time.time(), _shown_zone(job_zone_name(job))).strip()
+    returns = returns_in_later_years(job.schedule.cron_expr or "")
+    return (f" {first}." if first else "") + (
+        " It names months, so it comes back in later years until cron_remove: tell the user."
+        if returns
+        else ""
+    )
 
 
 def _never_fires_note(job: CronJob) -> str:
@@ -215,9 +240,9 @@ def _call_tool_via_gateway(name: str, raw_args: dict[str, Any]) -> str | None:
         if refusal:
             return f"Error: {refusal}"
         args = dict(raw_args)
-        if name == "cron_add" and not args.get("channel"):
-            # Preserve the direct runtime's delivery default as an ordinary,
-            # server-validated argument; it confers no ownership authority.
+        if name == "cron_add" and not args.get("channel") and args.get("works_in_apps") is not True:
+            # Preserve the direct runtime's delivery default as an ordinary, server-validated
+            # argument; it confers no ownership authority. A routine's result stays in its chat.
             channel = _default_cron_channel()
             if channel:
                 args["channel"] = channel
@@ -234,13 +259,11 @@ def _call_tool_via_gateway(name: str, raw_args: dict[str, Any]) -> str | None:
             and "thread_ts" not in args
             and isinstance(channel_arg, (str, type(None)))
         ):
-            # Default the reply thread HERE, on the runtime side, because the
-            # verified caller channel (``_caller_channel_id()``) is only
-            # reliable before the gateway hop -- the HTTP boundary rebuilds the
-            # CallerContext without ``channel_id`` (dashboard/handlers/cron.py),
-            # so a comparison made on the gateway side would always see an empty
-            # caller channel and wrongly skip (or, worse, mis-apply) the
-            # inherit. A thread_ts is scoped to the channel it was created in,
+            # Default the reply thread here for a caller whose channel this process
+            # knows. For one it does not (an engine that starts this server itself
+            # names none), the gateway fills in a Slack thread's own channel and
+            # thread (``cron_jobs._slack_channel_of``).
+            # A thread_ts is scoped to the channel it was created in,
             # so only inherit the caller's thread when the resolved delivery
             # channel IS the caller's own channel: a defaulted channel is the
             # caller's own by construction, and an explicit channel must equal
@@ -530,6 +553,24 @@ def _unidentified_caller_refusal(tool_name: str) -> str:
     )
 
 
+def _adopt_session() -> str:
+    """What ``cron adopt --session-of`` needs to give a job to the calling chat.
+
+    An agent told only ``<session>`` fills in its engine's own session id, which no
+    chat has. The key of a sub-agent, a cron run or a single API turn soon stops
+    resolving, so for those the blank stays, for a person to fill. It stays too for
+    a saved chat whose name holds a credential, which the answer must not repeat.
+    """
+    # Imported here: the cron server answers its first calls without these modules.
+    from kiro_crew.chat_names import holds_credential
+    from kiro_crew.remote_turn import is_one_turn
+
+    key = _authz_session_key()
+    if not key.startswith("dashboard:") or is_one_turn(key) or holds_credential(key):
+        return "<session>"
+    return key
+
+
 def _not_found(job_id: str) -> str:
     """The ONE answer the ownership gate gives for any job it will not act on.
 
@@ -559,7 +600,7 @@ def _not_found(job_id: str) -> str:
         f"job exists or one exists that this session does not own, so do not report "
         f"it as proof the job is gone. `kirocrew cron list` shows every job with its "
         f"owner; if the job should belong to this session, ask the user to run "
-        f"`kirocrew cron adopt {job_id} --session-of <session>`."
+        f"`kirocrew cron adopt {job_id} --session-of {_adopt_session()}`."
     )
 
 
@@ -638,7 +679,7 @@ def _check_cron_job_ownership(svc: "CronService", job_id: str) -> str | None:
         return _not_found(job_id)
     if job.session_key == _UNOWNED:
         return _unowned_row_refusal(job_id)
-    if job.session_key != session_key:
+    if not _owned_by([job], session_key, svc):
         try:
             sel().log_tool_invocation(
                 session_key=session_key,
@@ -860,7 +901,7 @@ def _withdraw_pending_request(svc: "CronService", job_id: str) -> str:
     return "Withdrew the pending secret request."
 
 
-def _owned_by(jobs: list[CronJob], session_key: str) -> list[CronJob]:
+def _owned_by(jobs: list[CronJob], session_key: str, svc: Any = None) -> list[CronJob]:
     """The jobs *session_key* may reach -- for reading and for writing alike.
 
     ONE scope, deliberately. An earlier revision of this change had a wider read
@@ -872,11 +913,12 @@ def _owned_by(jobs: list[CronJob], session_key: str) -> list[CronJob]:
     An empty *session_key* returns nothing rather than every ownerless row, which
     is what ``j.session_key == session_key`` would otherwise mean: an
     unidentifiable caller can be sharing a pooled backend with identified ones, so
-    it gets nothing at all.
+    it gets nothing at all. A run beside its job's chat is the job (``cron_run_principal``).
     """
     if not session_key:
         return []
-    return [j for j in jobs if j.session_key == session_key]
+    owner = cron_run_principal(svc, session_key)
+    return [j for j in jobs if cron_run_principal(svc, j.session_key) == owner]
 
 
 _AUTO_APPROVAL_OWNER_ONLY = (
@@ -896,13 +938,6 @@ _AUTO_APPROVAL_OWNER_ONLY = (
 _AUTO_RESETTING_FIELDS = frozenset(
     {"message", "agent_id", "model", "cron_expr", "every_secs", "channel", "thread_ts"}
     | {"channel_type", "target_id"}
-)
-
-_AUTO_APPROVAL_RESET_NOTE = (
-    " Its {label} approval was turned off because the job changed; ask the "
-    "user to turn it back on: on the Schedule page, open the job, set its Approval "
-    "field to {label} and save; or run "
-    "`kirocrew cron update {job_id} --approval-mode {flag}`."
 )
 
 
@@ -957,11 +992,11 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # sees nothing rather than everything, because gatewayd can forward
         # caller=None on a pooled connection.
         session_key = _authz_session_key()
-        jobs = _audit_list_scope(_owned_by(jobs, session_key), jobs, session_key)
+        jobs = _audit_list_scope(_owned_by(jobs, session_key, svc), jobs, session_key)
         if not jobs:
             # NOT the store-empty string above: rows exist, they are just out
             # of scope. See _SCOPED_EMPTY for why the two must differ.
-            return _SCOPED_EMPTY
+            return _SCOPED_EMPTY.replace("<session>", _adopt_session())
         # Drill-in: ids filter forces full bodies for matching jobs only.
         if ids_filter:
             id_set = set(ids_filter)
@@ -999,6 +1034,11 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         auto_err = _refuse_tool_auto_approval("cron_add", args)
         if auto_err:
             return auto_err
+        in_apps = args.get("works_in_apps") is True
+        if in_apps and not getattr(current_caller(), "works_in_apps", False):
+            from kiro_crew.dashboard.desktop_routine import NOT_FROM_HERE  # the route did not check
+
+            return NOT_FROM_HERE
         n = args["name"]
         msg = args.get("message", "")
         script = args.get("script", "")
@@ -1052,11 +1092,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if at_ts is not None and at_ts < time.time():
             # Rendered in the zone the job keeps its wall clocks in, so a refused
             # at_time echoes the clock the caller typed rather than the process's.
-            try:
-                shown_tz = ZoneInfo(resolve_timezone_name(tz) or "UTC") if tz else get_local_tz()[1]
-            except Exception:  # no zone data on this host: get_local_tz's fixed UTC
-                shown_tz = get_local_tz()[1]
-            local = datetime.fromtimestamp(at_ts, shown_tz)
+            local = datetime.fromtimestamp(at_ts, _shown_zone(tz))
             return f"Error: resolved time {local.strftime('%I:%M %p %Z')} is in the past"
         channel = (args.get("channel") or "").strip() or None
         caller_channel = _caller_channel_id() or None
@@ -1096,19 +1132,11 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # channel it was created in, so it may only be inherited when the
         # resolved delivery channel IS the caller's OWN channel.
         #
-        # This inherit runs ONLY when the caller's channel is known HERE
-        # (``caller_channel`` is set) -- i.e. the direct-local dispatch path,
-        # where ``_caller_channel_id()`` is reliable. On the gateway path the
-        # HTTP boundary rebuilds the CallerContext WITHOUT ``channel_id``
-        # (dashboard/handlers/cron.py), so ``_caller_channel_id()`` is empty
-        # server-side; the thread was already resolved on the runtime side in
-        # ``_call_tool`` (where the caller channel is reliable) and forwarded as
-        # an explicit ``thread_ts`` argument, so re-deriving it here would at
-        # best duplicate that and at worst inherit a thread ``_call_tool``
-        # deliberately withheld for a cross-channel target. Requiring a known
-        # ``caller_channel`` is what keeps the guard effective on the primary
-        # routed path. Explicit ``thread_ts`` always wins; a non-Slack caller
-        # gets no thread.
+        # On the gateway route the caller's channel is the live session's own
+        # (``cron_jobs._slack_channel_of``), and it is empty for a caller that is
+        # no Slack thread. Requiring a known ``caller_channel`` keeps a
+        # cross-channel target out of the caller's thread. Explicit ``thread_ts``
+        # always wins.
         #
         # The gate is the thread_ts key being ABSENT, not merely falsy: an
         # explicit ``"thread_ts": ""`` is a caller opting OUT (top-level delivery
@@ -1143,6 +1171,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # A Bot's helper records the Bot's thread as the owner, as the Bot's own
         # cron_add would; only the gateway route sets it, from the live lineage.
         owner_key = getattr(current_caller(), "bot_thread_key", "") or session_key
+        # Before a folder or a chat-folder hold is made for the create: a
+        # restricted caller, or one recording under a restricted owner, leaves
+        # neither. The store keeps the same refusal for the owner.
+        from kiro_crew.cron_service.identity import restricted_creator_refusal
+
+        for creator in dict.fromkeys((session_key, owner_key)):
+            if restricted := restricted_creator_refusal(creator):
+                return f"Error: {restricted}"
         persistent_session = args.get("persistent_session")
         new_chat_per_run = args.get("new_chat_per_run") is True
         if not isinstance(persistent_session, bool):
@@ -1227,6 +1263,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                     auto_pause_after_failures=auto_pause_val,
                     alert_after_failures=alert_after_val,
                     person_owner=getattr(current_caller(), "person_tab", False),
+                    works_in_apps=in_apps,
                     # A Bot's job keeps the Profile mode the Bot holds now, across a
                     # restart; each fire re-checks it against the live Profile.
                     owner_grant=_creator_grant(owner_key),
@@ -1279,9 +1316,10 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             new_chat_per_run=new_chat_per_run,
             one_shot=bool(at_ts) and not every and not cron_expr,
         )
+        delivery = "" if in_apps else delivery  # the panel: ``desktop_routine`` says so
         return (
             f"Added job: {job.id} ({job.name}) [{sched_str}]. "
-            f"Tell the user: scheduled for {sched_str}.{delivery}{caveats}"
+            f"Tell the user: scheduled for {sched_str}.{_first_run_note(job)}{delivery}{caveats}"
             + (f" Note: {ONE_SHOT_TIME_IGNORED_WARNING}." if ignored else "")
             + _sub_floor_timeout_note(timeout_secs_val)
             + _never_fires_note(job)
@@ -1416,13 +1454,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # changes what the job does turns it off in the same write, so the owner
         # re-enables it on the Schedule page. Written unconditionally (a no-op on a
         # job that is not auto) so no read-then-write window can keep it on.
-        was_auto = False
-        prior_mode = ""
         if _AUTO_RESETTING_FIELDS.intersection(kwargs):
-            prior = svc.get_job(jid)
-            was_auto = prior is not None and is_grant(prior.approval_mode)
-            prior_mode = prior.approval_mode if prior is not None else ""
             kwargs["approval_mode"] = ""
+            kwargs["approval_reset"] = True
         kwargs["audit_actor"] = _authz_session_key()
         try:
             updated = write_holding_chat_folder(
@@ -1454,13 +1488,6 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             updated.persistent_session, not (updated.command or updated.script)
         )
         note = _sub_floor_timeout_note(args["timeout_secs"]) if "timeout_secs" in args else ""
-        if was_auto:
-            reads = prior_mode == "trust_reads"
-            note += _AUTO_APPROVAL_RESET_NOTE.format(
-                job_id=updated.id,
-                label="Reads" if reads else "Trust",
-                flag="trust_reads" if reads else "trust",
-            )
         note += _never_fires_note(updated)
         from kiro_crew.cron_service.mcp_check import save_warning
 
@@ -1491,7 +1518,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         session_key = _authz_session_key()
         if not session_key:
             return _unidentified_caller_refusal("cron_remove_all")
-        jobs = _owned_by(jobs, session_key)
+        jobs = _owned_by(jobs, session_key, svc)
         if not jobs:
             return "No cron jobs owned by this session."
         sel().log_tool_invocation(
@@ -1540,8 +1567,12 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         own_err = _check_cron_job_ownership(svc, jid)
         if own_err:
             return own_err
+        from kiro_crew.cron import CronTurnOnRefused
+
         try:
             resumed = svc.enable_job(jid, enabled=True)
+        except CronTurnOnRefused as exc:
+            return str(exc)
         except CronStoreBusy:
             return "Error: cron store busy, please retry"
         except CronStoreUnreadable as exc:
@@ -1819,8 +1850,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RESULT_PREVIEW_LEN,
         _fetch_history_stats,
         _fold_runs,
+        _format_last_run,
         _format_never_runs,
-        _format_next_run,
         _job_kind,
         _json_folder,
         _normalize_summary,
@@ -1875,9 +1906,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ALERT_AFTER_DESCRIPTION,
         _AUTO_PAUSE_AFTER_DESCRIPTION,
         _HOST_SIGN_IN_WAIT_PROPERTY,
+        _WAKE_THIS_CHAT_HINT,
         _list_tool_names,
         _offer_host_sign_in_wait,
         _tool_catalog,
+        _wake_this_chat_hint,
     )
     from kiro_crew.mcp_cron_vet import (  # noqa: F401
         _CRON_FOLDER_ID_RE,
@@ -1916,12 +1949,14 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         _ALERT_AFTER_DEFAULT,
         _AUTO_PAUSE_MAX,
         _AUTO_PAUSE_THRESHOLD,
+        usage_limit_wait,
     )
     from kiro_crew.cron_service.schedule import (  # noqa: F401
         compute_next_run_ts,
         never_fires,
     )
     from kiro_crew.loopback_http import (  # noqa: F401
+        gateway_socket_kwargs,
         loopback_urlopen,
     )
     from kiro_crew.mcp_instructions import CRON as _INSTRUCTIONS  # noqa: F401

@@ -38,11 +38,12 @@ from test_kas_workflows_step_gate import PERM, _sent, _shell
 
 from kiro_crew import session_directive
 from kiro_crew.acp.types import EVENT_TOOL_CALL, EVENT_TOOL_RESULT
-from kiro_crew.dashboard import card_send, chat_runner
+from kiro_crew.dashboard import archived_prefix, card_send, chat_runner
 from kiro_crew.dashboard.server import _apply_startup_yolo
 from kiro_crew.kas_workflows import policy
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows import wire
+from kiro_crew.kas_workflows.router_base import RunOrigin
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.safety_override import reset_singleton
 from kiro_crew.testing.wait import async_wait_until
@@ -87,9 +88,17 @@ def chat(tmp_path, monkeypatch):
     reset_singleton()
 
 
+_ORIGINS = {
+    "channel": RunOrigin.CHANNEL,
+    "no-record": RunOrigin.CHANNEL,
+    "dashboard": RunOrigin.CHAT,
+    "card": RunOrigin.OUTSIDE,
+}
+
+
 def _running_run(router, slot, *, origin: str) -> FakeRuntime:
-    """Run ``w-old`` runs: started by ``"channel"`` content, by a ``"dashboard"`` turn,
-    or, for ``"no-record"``, read from Kiro Agent's run list after a gateway restart,
+    """Run ``w-old`` runs: started by ``"channel"`` content, by a ``"dashboard"`` turn, by a
+    Dashboard ``"card"``'s, or, for ``"no-record"``, read from Kiro Agent's run list after a gateway restart,
     so no start of it was seen."""
     rt = FakeRuntime()
     sink = router.sink_for(rt)
@@ -99,7 +108,7 @@ def _running_run(router, slot, *, origin: str) -> FakeRuntime:
         None,
         lambda _: ("normal", "normal"),
         identity=lambda: ("", "", f"dashboard:{slot.key}"),
-        turn_channel=lambda: origin == "channel",
+        turn_channel=lambda: _ORIGINS[origin],
     )
     if origin == "no-record":
         listed_run(router, "w-old", "running", PARENT)
@@ -174,12 +183,24 @@ async def test_the_run_end_turns_own_call_takes_the_grant_only_for_a_dashboard_r
 
 
 @pytest.mark.parametrize(
-    ("origin", "expected"), [("channel", "held"), ("no-record", "held"), ("dashboard", "yes")]
+    ("origin", "trust", "expected"),
+    [
+        ("channel", False, "held"),
+        ("no-record", False, "held"),
+        ("dashboard", False, "yes"),
+        # The chat's Trust answers an ordinary call of a channel's run, and none of a card's.
+        ("channel", True, "yes"),
+        ("card", True, "held"),
+    ],
 )
 @pytest.mark.asyncio
-async def test_a_run_the_run_end_turns_model_starts_inherits_the_origin(chat, origin, expected):
-    # Given: run w-old has ended, started by channel content, of no kept origin or by the dashboard
+async def test_a_run_the_run_end_turns_model_starts_inherits_the_origin(
+    chat, origin, trust, expected
+):
+    # Given: run w-old has ended, started by channel content, of no kept origin, by the
+    # dashboard or by a card
     state, client, slot, router, started = chat
+    slot._trust = trust
     rt = _ended_run(router, slot, origin=origin)
     await async_wait_until(lambda: started)
     [(_key, message)] = started
@@ -520,4 +541,38 @@ async def test_a_continue_after_a_card_stopped_runs_end_turn_is_a_cards_turn(
     # Then: a turn the drain starts runs as a card's, and the chat's newest request is a
     # card's, so a person's Continue after the turn is a card's turn too
     assert drained is None or drained.get("_card_origin") is True
-    assert card_send.latest_user_row_is_card(slot.messages)
+    assert archived_prefix.request_marks(reversed(slot.messages), "owner", slot).card
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected"), [("channel", "yes"), ("dashboard", "yes"), ("card", "held")]
+)
+@pytest.mark.asyncio
+async def test_a_run_started_after_a_cards_run_ended_in_the_turn_is_the_cards(
+    chat, origin, expected
+):
+    """The chat's Trust answers its steps no more than it answered the card's run's."""
+    state, client, slot, router, _started = chat
+    rt = _running_run(router, slot, origin=origin)
+    sink = router.sink_for(rt)
+
+    async def then():
+        sink.on_notification(
+            wire.NOTIFY_RUN_START,
+            {
+                "workflowId": "w-new",
+                "parentSessionId": PARENT,
+                "nodeTree": [{"type": "step", "id": "a", "label": "Do"}],
+            },
+        )
+        yield _complete()
+
+    await _turn_the_run_ends_in(state, slot, client, router, rt, then)
+    slot._trust = True
+    sink.on_notification(
+        wire.NOTIFY_NODE_START,
+        {"workflowId": "w-new", "nodeId": "a", "type": "step", "sessionId": "s0"},
+    )
+    sink.on_step_request(1, "s0", PERM, _shell())
+    await async_wait_until(lambda: router.approvals() or rt.responses)
+    assert (_sent(rt) or ["held"])[0] == expected

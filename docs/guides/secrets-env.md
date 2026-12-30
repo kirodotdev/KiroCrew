@@ -144,7 +144,9 @@ A stored Connections OAuth client secret,
 `connections_client_secret`, with `host` set to the provider slug. It is listed
 only once stored. The Secrets routes do not edit it: a write or delete of that
 name returns `409` with code `managed_by_connections`; change it under
-**Settings → Connections**.
+**Settings → Connections & MCP**. The access token of a card connected with one,
+`CONNECTIONS_<SLUG>_ACCESS_TOKEN`, is listed and refused the same way, under the same
+kind.
 
 The two WakaTime OAuth read-auth entries appear in the catalog as kind
 `wakatime_oauth`: `WAKATIME_OAUTH_CLIENT_SECRET` and `WAKATIME_OAUTH_TOKENS`.
@@ -392,7 +394,7 @@ Each item's pane in Settings → Secrets has a **Used by** card. It lists the pl
 - **Integration**: the Bitbucket Server host token, the Linear API key, the Jev
   decision key (while referenced and consented to) and vault-sourced
   OpenTelemetry trace headers.
-- **Approved API**: an item `kirocrew secrets authorize` approved for an origin.
+- **Approved API**: an item `kirocrew secrets authorize` approved for an origin. On Windows, unless the agent runs under a harness with the Windows credential mask (Low integrity), its account can read the key that signs these approvals, so there an approval keeps the value from the model, not from a steered agent.
 - **Sprites profile**: the token a Sprites profile names, and the token each
   saved Sprites machine was made with (it is still needed to archive, reopen or
   delete that machine after its profile is removed).

@@ -356,18 +356,29 @@ test("a legacy gateway answering 404 on the successor's port also abandons the h
   assert.ok(logs.some((line) => line.includes("already has a responder")));
 });
 
-test("a successor whose gateway is still booting (503 starting) also counts as alive", async () => {
-  const built = staleBundleHarness();
-  const { state, timers } = built;
-  const successor = await spawnedSuccessor(built);
+test("a successor whose gateway only answers that it is starting has not proved itself", async () => {
+  // A gateway says so before it has loaded most of itself, and its start can still fail.
+  for (const ends of ["serves", "exits"]) {
+    const built = staleBundleHarness();
+    const { state, timers } = built;
+    const successor = await spawnedSuccessor(built);
 
-  state.http.status = 503;
-  state.http.body = JSON.stringify({ ready: false });
-  timers.fire(SUCCESSOR_POLL_MS);
-  await flush();
+    state.http.status = 503;
+    state.http.body = JSON.stringify({ ready: false, page_ready: true });
+    timers.fire(SUCCESSOR_POLL_MS);
+    await flush();
+    assert.deepStrictEqual(state.exits, [], "this instance keeps waiting");
+    assert.strictEqual(successor.child.killed, false);
 
-  assert.deepStrictEqual(state.exits, [0]);
-  assert.strictEqual(successor.child.killed, false);
+    if (ends === "serves") {
+      state.http.status = 200;
+      timers.fire(SUCCESSOR_POLL_MS);
+    } else {
+      successor.child.emit("exit", 1, null);
+    }
+    await flush();
+    assert.deepStrictEqual(state.exits, ends === "serves" ? [0] : [], ends);
+  }
 });
 
 test("a successor that exits before its gateway answers leaves this instance running with the failure surfaced", async () => {

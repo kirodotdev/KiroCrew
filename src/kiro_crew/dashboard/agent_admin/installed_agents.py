@@ -346,7 +346,10 @@ async def _do_agents_sync(request: web.Request) -> web.Response:
                         stop_copies_of_deleted(store)
 
                 with memory_store_namespace_lock():
-                    update_config_locked(mutate=_mutate, after_write=_drop_pruned)
+                    # Uninstalling a package can take every Bot it brought at once.
+                    update_config_locked(
+                        mutate=_mutate, after_write=_drop_pruned, allow_bot_loss=True
+                    )
                 from kiro_crew.context import release_cached_memory_store
 
                 for store_name in retired_stores:

@@ -99,6 +99,7 @@ async def test_a_cron_born_tabs_scheduled_run_streams_the_text_it_delivers(monke
         events = seen["head"] + await _read(seen["resp"])
     assert [e["sequence_number"] for e in events] == list(range(len(events)))
     assert events[0]["response"]["metadata"] == {"chat": CHAT, "turn": "3"}
+    assert events[0]["response"]["crew"]["message_ids"] == []
     done = [e["item"] for e in events if e["type"] == "response.output_item.done"]
     assert [(i["status"], i["content"][0]["text"]) for i in done] == [
         ("completed", "Checking the logs."),

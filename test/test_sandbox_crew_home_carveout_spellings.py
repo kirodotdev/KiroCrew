@@ -12,7 +12,7 @@ has -- those are DIFFERENT STRINGS for THE SAME directory.
 spelling lifts one entry, and the aliasing entry survives to bind an empty
 directory straight back over the tree that was just exposed. The gateway then
 stages a file the child cannot see, and the child reports it missing -- which is
-how the AWS Control drive preview failed with
+how a drive preview of the AWS Control app failed with
 
     s3:GetObject failed: [Errno 2] No such file or directory:
     '<data home>/aws-control-staging/drive-preview-XXXXXXX/object'
@@ -22,7 +22,6 @@ on a path the gateway had created with ``O_EXCL`` moments earlier.
 
 from __future__ import annotations
 
-import json
 import os
 
 import pytest
@@ -234,49 +233,30 @@ class TestTheLauncherStopsMaskingTheStagedDirectory:
             assert any(path.endswith(leaf) for path in hidden), leaf
 
 
-class TestTheDrivePreviewUsesTheSpellingSet:
-    def test_the_preview_grants_every_spelling_of_its_staging_directory(
+class TestTheTransferStagingUsesTheSpellingSet:
+    def test_the_window_is_every_spelling_of_the_staging_directory(
         self, symlinked_home, monkeypatch
     ):
-        """The producer side: the grant the AWS CLI spawn actually receives.
+        """The producer side: the window an AWS CLI spawn actually receives.
 
-        Pinned here rather than in the storage suite because the defect is a
-        property of the SPELLING, and the storage suite's staging seam points at
-        a temp directory outside the data home, where every spelling collapses to
-        one and the bug cannot appear.
+        Pinned here because the defect is a property of the SPELLING: with a
+        staging directory outside the data home every spelling collapses to one
+        and the bug cannot appear.
         """
-        from kiro_crew.apps.builtins.aws_control.backend import storage
+        from kiro_crew.deploy import transfer_staging
 
         _link, data_home = symlinked_home
-        staging_parent = data_home / _STAGING_LEAF
-        staging_parent.mkdir(parents=True, exist_ok=True)
-        captured: dict = {}
+        monkeypatch.setattr(sb, "effective_sandbox_mode", lambda _m: "standard")
 
-        def fake_checked(argv, profile, **kwargs):
-            captured["kwargs"] = kwargs
-            with open(argv[-1], "wb") as fh:
-                fh.write(b"head")
-            return json.dumps({"ContentRange": "bytes 0-3/4"})
-
-        monkeypatch.setattr(storage, "_checked", fake_checked)
-        monkeypatch.setattr(storage, "_preview_staging_parent", lambda: staging_parent)
-
-        data, size = storage.get_object_head_bytes(
-            "p",
-            "us-east-1",
-            "b",
-            "drive",
-            "a.txt",
-            account="111122223333",
-            max_bytes=1024,
+        granted = transfer_staging.cli_window_dirs(
+            data_home / transfer_staging.STAGING_DIR_LEAF / "call-abc123"
         )
 
-        assert (data, size) == (b"head", 4)
-        granted = captured["kwargs"]["extra_visible_dirs"]
         # One grant per crew-home spelling of the per-call directory, and every
         # one of them names that directory -- never the staging root, and never
         # a sibling call's directory.
         assert len(granted) == 3, granted
         for path in granted:
-            assert os.path.basename(path).startswith("drive-preview-"), path
-            assert os.path.basename(os.path.dirname(path)) == _STAGING_LEAF, path
+            assert os.path.basename(path) == "call-abc123", path
+            leaf = os.path.basename(os.path.dirname(path))
+            assert leaf == transfer_staging.STAGING_DIR_LEAF, path

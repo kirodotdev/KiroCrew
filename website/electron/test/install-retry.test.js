@@ -10,10 +10,16 @@ const {
   FAILED_KEY,
   MAX_START_RETRIES,
   noteInstall,
+  missed,
   planAtStart,
   retryAtStart,
-  failedTarget,
+  failedTarget: failedTargetOn,
+  forgetSettled,
+  waitsForQuit,
+  leaveForNextQuit,
 } = require("../runtime/update/install-retry");
+
+const failedTarget = (store, version) => failedTargetOn(store, version, "darwin");
 
 function memoryStore(initial = {}) {
   const data = { ...initial };
@@ -43,6 +49,16 @@ test("a start on any other version clears the record and does nothing", () => {
   assert.strictEqual(failedTarget(store, "0.16.2"), "");
 });
 
+test("the first start of an update that came in is not held up by the questions of a retry", () => {
+  const store = memoryStore();
+  assert.strictEqual(missed(store, "0.16.2"), false);
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip" });
+  assert.strictEqual(missed(store, "0.16.1"), true, "still the version it left");
+  assert.ok(store.data[RECORD_KEY], "planAtStart() reads it after this");
+  assert.strictEqual(missed(store, "0.16.2"), false);
+  assert.strictEqual(store.data[RECORD_KEY], null);
+});
+
 test("no record, or a record with the wrong shape, does nothing", () => {
   assert.deepStrictEqual(planAtStart({ store: memoryStore(), currentVersion: "1.0.0", fileExists: exists, log: quiet }), { action: "none" });
   const store = memoryStore({ [RECORD_KEY]: { from: 1, to: null } });
@@ -62,6 +78,123 @@ test(`retries stop after ${MAX_START_RETRIES}, and About is told which version d
   assert.strictEqual(failedTarget(store, "0.16.1"), "0.16.2");
   // Once the app runs another version, the notice is gone.
   assert.strictEqual(failedTarget(store, "0.16.2"), "");
+});
+
+test("on Windows the start after an install that did not come in says so, and tries nothing", () => {
+  const store = memoryStore();
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "C:\\cache\\Setup.exe" });
+  assert.strictEqual(failedTargetOn(store, "0.16.1", "win32"), "0.16.2");
+  assert.strictEqual(failedTargetOn(store, "0.16.2", "win32"), "", "it came in");
+  assert.strictEqual(failedTargetOn(memoryStore(), "0.16.1", "win32"), "", "no install was tried");
+  // Only macOS installs again at start (main.js retryInstallAtStart).
+  const main = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "main.js"), "utf8");
+  assert.match(main, /async function retryInstallAtStart\(probeGateway\) \{\n {2}if \(process\.platform !== "darwin"/);
+});
+
+test("a start on the new version forgets the install, so an older version put back by hand is not told that it failed", () => {
+  const store = memoryStore();
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "C:\\cache\\Setup.exe" });
+  forgetSettled(store, "0.16.1", { osPlatform: "win32", argv: ["KiroCrew.exe", "--updated"] });
+  assert.strictEqual(failedTargetOn(store, "0.16.1", "win32"), "0.16.2", "the version it left still tells it");
+  forgetSettled(store, "0.16.2", { osPlatform: "win32", argv: ["KiroCrew.exe", "--updated"] });
+  assert.strictEqual(failedTargetOn(store, "0.16.1", "win32"), "");
+});
+
+test("on Windows a person who opens the app while the installer may still unpack is not told that it failed", () => {
+  const MINUTE = 60 * 1000;
+  const QUIT = 1_800_000_000_000;
+  for (const [name, osPlatform, argv, minutes, told] of [
+    ["opened by the person at once: the installer leaves the update for the next quit", "win32", ["KiroCrew.exe"], 0, ""],
+    ["and 9 minutes later", "win32", ["KiroCrew.exe"], 9, ""],
+    ["opened after every installer has ended", "win32", ["KiroCrew.exe"], 10, "0.16.2"],
+    ["started by the installer, which could not install", "win32", ["KiroCrew.exe", "--updated"], 0, "0.16.2"],
+    ["macOS tries again at start", "darwin", ["app"], 0, "0.16.2"],
+  ]) {
+    const store = memoryStore();
+    noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "C:\\cache\\Setup.exe" }, QUIT);
+    forgetSettled(store, "0.16.1", { osPlatform, argv, now: QUIT + minutes * MINUTE });
+    assert.strictEqual(failedTargetOn(store, "0.16.1", "win32"), told, name);
+    // A start by hand right afterwards forgets only what never failed.
+    if (osPlatform !== "win32") continue;
+    forgetSettled(store, "0.16.1", { osPlatform, argv: ["KiroCrew.exe"], now: QUIT + minutes * MINUTE });
+    assert.strictEqual(failedTargetOn(store, "0.16.1", "win32"), told, `${name}, and opened again`);
+  }
+});
+
+test("an update that waits for the next quit waits until it is in, or has failed", () => {
+  const store = memoryStore();
+  const start = (version, argv, now) => forgetSettled(store, version, { osPlatform: "win32", argv, now });
+  const waits = () => waitsForQuit(store, "0.16.1", "0.16.2");
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", asked: true }, 1_800_000_000_000);
+  assert.strictEqual(waits(), false, "its installer runs");
+  start("0.16.1", ["KiroCrew.exe"], 1_800_000_000_000);
+  assert.strictEqual(waits(), true);
+  assert.strictEqual(waitsForQuit(store, "0.16.1", "0.16.3"), false, "for no other version");
+  assert.strictEqual(waitsForQuit(store, "0.16.1", undefined), false, "nor for the switch in Settings");
+  // Windows was shut down without a quit, and the app is opened days later.
+  start("0.16.1", ["KiroCrew.exe"], 1_900_000_000_000);
+  assert.strictEqual(waits(), true);
+  assert.strictEqual(failedTargetOn(store, "0.16.1", "win32"), "", "it has not failed");
+  start("0.16.1", ["KiroCrew.exe", "--updated"], 1_900_000_000_000);
+  assert.strictEqual(waits(), false);
+  assert.strictEqual(failedTargetOn(store, "0.16.1", "win32"), "0.16.2");
+  start("0.16.2", ["KiroCrew.exe"], 1_900_000_000_000);
+  assert.strictEqual(store.data[RECORD_KEY], null);
+});
+
+test("the update a person chose waits however late they open the app after a plain quit without it", () => {
+  const QUIT = 1_800_000_000_000;
+  const LATE = QUIT + 11 * 60 * 1000;
+  const store = memoryStore();
+  const start = (argv, now) => forgetSettled(store, "0.16.1", { osPlatform: "win32", argv, now });
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", asked: true }, QUIT);
+  start(["KiroCrew.exe"], LATE);
+  assert.strictEqual(waitsForQuit(store, "0.16.1", "0.16.2"), true);
+  start(["KiroCrew.exe"], LATE + 1);
+  assert.strictEqual(waitsForQuit(store, "0.16.1", "0.16.2"), true, "at every start until it is in");
+  // A restart that failed is told in About, at every later start too.
+  noteInstall(store, { from: "0.16.1", to: "0.16.2" }, LATE);
+  start(["KiroCrew.exe", "--updated"], LATE);
+  start(["KiroCrew.exe"], LATE + 1);
+  assert.strictEqual(waitsForQuit(store, "0.16.1", "0.16.2"), false);
+  assert.strictEqual(failedTargetOn(store, "0.16.1", "win32"), "0.16.2");
+});
+
+test("a Mac update that a quit leaves out waits for the next one, and is no failure", () => {
+  for (const asked of [true, false]) {
+    const store = memoryStore();
+    leaveForNextQuit(store, quiet);
+    assert.deepStrictEqual(store.data, {}, "nothing to leave");
+    noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip", asked });
+    assert.strictEqual(missed(store, "0.16.1"), true, "its installer had it");
+    leaveForNextQuit(store, quiet);
+    forgetSettled(store, "0.16.1", { osPlatform: "darwin", argv: ["app"] });
+    assert.strictEqual(waitsForQuit(store, "0.16.1", "0.16.2"), asked, "a click is asked for only where nobody has clicked");
+    assert.strictEqual(failedTarget(store, "0.16.1"), "");
+    assert.strictEqual(missed(store, "0.16.1"), false, "no start opens the install window for it");
+    assert.deepStrictEqual(planAtStart({ store, currentVersion: "0.16.1", fileExists: exists, log: quiet }), { action: "none" });
+    // The next quit hands it to an installer, which is ended half way.
+    noteInstall(store, { from: "0.16.1", to: "0.16.2", file: "/cache/update.zip" });
+    assert.strictEqual(waitsForQuit(store, "0.16.1", "0.16.2"), false);
+    assert.deepStrictEqual(planAtStart({ store, currentVersion: "0.16.1", fileExists: exists, log: quiet }), { action: "retry", to: "0.16.2" });
+  }
+});
+
+test("a log-out leaves a chosen update on record as one that waits, and a start on it drops that", () => {
+  const store = memoryStore();
+  noteInstall(store, { from: "0.16.1", to: "0.16.2", asked: true, waits: true });
+  assert.strictEqual(missed(store, "0.16.1"), false);
+  assert.strictEqual(waitsForQuit(store, "0.16.1", "0.16.2"), true);
+  assert.strictEqual(waitsForQuit(store, "0.16.1", "0.16.3"), false);
+  assert.strictEqual(missed(store, "0.16.2"), false);
+  assert.strictEqual(store.data[RECORD_KEY], null);
+});
+
+test("the updater's start forgets it", () => {
+  const { harness } = require("./ipc-registrar-test-helpers");
+  const h = harness({ storeValues: { [RECORD_KEY]: { from: "9.8.6", to: "9.8.7", file: null, tries: 0 } } });
+  h.registerUpdater(h.registrar); // the harness's app is 9.8.7
+  assert.strictEqual(h.store.data[RECORD_KEY], null);
 });
 
 for (const governance of ["governed", "unknown"]) {
@@ -254,9 +387,10 @@ test("main.js tries the install again before the main window, after the start-ti
   assert.match(fn, /governance = readPolicyGovernance\(\)/);
   assert.match(fn, /governance,\n\s+gatewayRunning,/);
   assert.ok(fn.indexOf("readPolicyGovernance()") < fn.indexOf("installRetry.planAtStart("), "policy is read before a try is spent");
-  // A start with no record probes no gateway and reads no policy.
-  const noRecord = fn.indexOf("if (!store.get(installRetry.RECORD_KEY, null)) return \"none\";");
-  assert.ok(noRecord !== -1 && noRecord < fn.indexOf("readPolicyGovernance()") && noRecord < fn.indexOf("await probeGateway()"));
+  // A start with no record, or after an install that came in, probes no gateway and reads
+  // no policy: the probe alone takes most of a second when nothing answers on the port.
+  const nothingMissed = fn.indexOf("if (!installRetry.missed(store, app.getVersion())) return \"none\";");
+  assert.ok(nothingMissed !== -1 && nothingMissed < fn.indexOf("readPolicyGovernance()") && nothingMissed < fn.indexOf("await probeGateway()"));
   assert.match(main, /installSplash,\n\}\);/, "the registrar gets the install window");
 });
 

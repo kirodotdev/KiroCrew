@@ -76,7 +76,15 @@ crew members and is its one task board (the panel shows no **Dashboard** tab the
 and the Sessions list draws it as a crew card with a **Conductor
 mode** filter. Its crew members are listed there, not as rows of your list. To
 start every new chat in conductor mode, turn on **Settings → Chat → Sessions →
-Start New Chats in conductor mode** (off by default). The first time you open a
+Start New Chats in conductor mode** (off by default). For one chat of the other
+type, open the caret beside the sidebar's **New** button: under **New chat** it
+offers **New chat with conductor mode** while new chats start plain, and **New chat
+without conductor mode** while they start in conductor mode. The row is left out
+when your default agent is already a conductor and when new chats start Incognito
+or Temporary, where conductor mode cannot run. When your default folder is pinned
+to a conductor, the plain row's chat still starts in conductor mode, and a notice
+says to click **Conductor mode** in the composer before your first message to keep
+it plain. The first time you open a
 conductor mode chat, its side panel opens on the **Board**. To keep the panel
 closed instead, turn off **Settings → Chat → Side panel → Auto-Open Board in Side
 Panel** (on by default). Conductor mode used to be a Feature Preview; a switch for
@@ -215,7 +223,7 @@ What the Skills section shows:
 |------|---------|
 | `src/kiro_crew/config/defaults.json` | Shipped base configuration. A development project can override it with `agents/defaults.json`. |
 | `src/kiro_crew/config/prompt.md` | Shipped system prompt. A development project can override it with `agents/prompt.md`. |
-| `~/.kiro/crew/agent.json` | Optional user overrides merged on top of defaults. |
+| `~/.kiro/crew/agent.json` | Optional user overrides merged on top of defaults. JSON without comments. While the file is empty or cannot be read, the worker, conductor and other agents keep the settings they were last built with; a bell note, `kirocrew doctor` and `kirocrew setup` name the file and the fix. |
 | `~/.kiro/crew/prompt.md` | Optional user prompt override, which takes priority over the shipped prompt. It must be UTF-8: a file that is unreadable, misencoded (for example UTF-16 from PowerShell redirection) or refused falls back to the shipped prompt with a gateway WARNING. |
 | `~/.kiro/agents/kirocrew.json` | Installed generated agent configuration. Rebuilt on every gateway start; not the place to add an MCP server. |
 

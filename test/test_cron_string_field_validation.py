@@ -372,6 +372,8 @@ class TestAntiDrift:
             "run_output",
             # Set only by the gateway's cron approver, from the waiting call's title.
             "awaiting_approval",
+            # Set only by the gateway: one of the history's own status words.
+            "run_row",
             "last_posted_hash",
             "last_failure_hash",
             "approval_mode",
@@ -390,6 +392,8 @@ class TestAntiDrift:
             "released_app_origin",
             # Set only by the run, from the raised error's transport tags.
             "last_error_kind",
+            # Set only by a run that met a Kiro limit: a digest the gateway computes.
+            "usage_hold_account",
         }
     )
 

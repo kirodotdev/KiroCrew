@@ -6,8 +6,9 @@ the run's origin and marks the chat as one other work reached (``_others_wrote``
 A note that does not wake it reaches the chat as that row alone, so the note path
 marks the chat itself when channel content started the run, as the run's end does
 (``handlers/kas_workflows._mark_running_turn``): ``_others_wrote`` for its deny
-rules and ``_wake_foreign_wrote`` for its background job wakes. A run a dashboard
-turn started leaves the chat as it was.
+rules and ``_wake_foreign_wrote`` for its background job wakes. Both marks count
+under the Shared Crew preview alone. A run a dashboard turn started leaves the chat
+as it was.
 """
 
 from __future__ import annotations
@@ -114,19 +115,21 @@ async def test_a_waking_note_leaves_the_mark_to_its_observe_turn(_rows):
     assert slot._wake_foreign_wrote is False
 
 
-def test_a_quiet_channel_run_note_then_a_job_wake_takes_normal_not_the_chats_trust_or_yolo(
-    monkeypatch,
+@pytest.mark.parametrize("shared_crew", [True, False])
+def test_a_quiet_channel_run_note_keeps_the_modes_from_a_job_wake_under_shared_crew(
+    monkeypatch, shared_crew
 ):
-    # Given: a channel-started run in a chat whose background job wakes may take its mode
+    # Given: a channel-started run in a chat whose background job wakes take its mode
     from kiro_crew.dashboard import background_tasks
 
-    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+    monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: shared_crew)
     router, slot = _chat(starter=False)
     rt = _run_started(router, from_channel=True)
-    assert background_tasks.wake_follows_chat_mode(slot) is True
+    assert background_tasks.wake_withholds_grants(slot) is False
 
     # When: a step's note that wakes no turn reaches the chat
     _note(router, rt, "success")
 
-    # Then: the chat's next background job wake takes Normal, not its Trust or YOLO
-    assert background_tasks.wake_follows_chat_mode(slot) is False
+    # Then: its next job wake takes no Trust or YOLO where a teammate can write in the
+    # chat (the Shared Crew preview), and takes the chat's as before where none can
+    assert background_tasks.wake_withholds_grants(slot) is shared_crew

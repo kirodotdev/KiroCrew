@@ -480,11 +480,11 @@ def test_client_id_must_be_a_non_empty_string_when_present(tmp_path, bad):
 def test_unknown_fields_are_still_rejected(tmp_path):
     """Optional client_id must not widen the schema to arbitrary keys."""
     payload = get_all_registry_providers()
-    payload[0]["client_secret"] = "nope"
+    payload[0]["client_password"] = "nope"
     registry_path = tmp_path / "registry.json"
     registry_path.write_text(json.dumps(payload), encoding="utf-8")
 
-    with pytest.raises(RegistryValidationError, match="unknown fields: client_secret"):
+    with pytest.raises(RegistryValidationError, match="unknown fields: client_password"):
         _load_registry(registry_path)
 
 

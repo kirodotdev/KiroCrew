@@ -236,11 +236,15 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
     // Every save below parses with `.then(j)`: a refused write (403, 400, a 409
     // changed baseline) rejects instead of resolving to a Response its Save
     // button would read as success.
-    saveMemoryPreferences: (content: string, store?: string) => put('/api/memory/preferences' + memoryStoreQuery(store), { content }).then(j) as Promise<{ ok: boolean }>,
+    //
+    // `base` is the text the editor loaded. The gateway writes only while the
+    // document still holds it (else 409 `memory_document_changed`); with none it
+    // compares against its own read, which the document always matches.
+    saveMemoryPreferences: (content: string, store?: string, base?: string) => put('/api/memory/preferences' + memoryStoreQuery(store), { content, base }).then(j) as Promise<{ ok: boolean }>,
     memoryProjects: (store?: string) => fetch('/api/memory/projects' + memoryStoreQuery(store)).then(j) as Promise<{ content?: string; content_redacted?: boolean }>,
-    saveMemoryProjects: (content: string, store?: string) => put('/api/memory/projects' + memoryStoreQuery(store), { content }).then(j) as Promise<{ ok: boolean }>,
+    saveMemoryProjects: (content: string, store?: string, base?: string) => put('/api/memory/projects' + memoryStoreQuery(store), { content, base }).then(j) as Promise<{ ok: boolean }>,
     memoryHistory: (store?: string) => fetch('/api/memory/history' + memoryStoreQuery(store)).then(j) as Promise<{ content?: string; content_redacted?: boolean }>,
-    saveMemoryHistory: (content: string, store?: string) => put('/api/memory/history' + memoryStoreQuery(store), { content }).then(j) as Promise<{ ok: boolean }>,
+    saveMemoryHistory: (content: string, store?: string, base?: string) => put('/api/memory/history' + memoryStoreQuery(store), { content, base }).then(j) as Promise<{ ok: boolean }>,
     memorySettings: () => fetch('/api/memory/settings').then(j),
     saveMemorySettings: (s: {history_idle_hours?: number; history_max_days?: number; pinned_memory?: 'off' | 'enforce'}) => put('/api/memory/settings', s).then(j) as Promise<{ ok: boolean }>,
     /** Every declared store with its lineage, row counts and backup state.
@@ -339,9 +343,22 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
         source_store: sourceStore, store, action_id: actionId, epoch,
         ...('items' in what ? { items: what.items } : { selection: sentSelection(what.selection) }),
       }).then(j) as Promise<MemoryCopyJobReply>,
-    /** Every copy a memory sent, in every bot's memory that holds one, finished ones too. */
-    memoryCopyJobsOutgoing: (store: string) =>
-      fetch('/api/memory/copy-jobs/outgoing?' + new URLSearchParams({ store })).then(j) as Promise<{ store: string; targets: { store: string; jobs: MemoryCopyJob[]; error?: string; name?: string; epoch?: string }[] }>,
+    /** Every copy a memory sent, in every bot's memory that holds one, finished ones too.
+     *  The server answers a page of stores at a time; this reads each page in turn by its
+     *  `cursor`, so the caller gets every target in one list. */
+    memoryCopyJobsOutgoing: async (store: string) => {
+      type Page = { store: string; targets: { store: string; jobs: MemoryCopyJob[]; error?: string; name?: string; epoch?: string }[]; cursor?: string | null }
+      const read = (cursor?: string) => fetch('/api/memory/copy-jobs/outgoing?' + new URLSearchParams({ store, ...(cursor ? { cursor } : {}) })).then(j) as Promise<Page>
+      const first = await read()
+      if (!first.cursor) return first
+      const targets = [...first.targets]
+      for (let cursor: string | null | undefined = first.cursor; cursor;) {
+        const page = await read(cursor)
+        targets.push(...page.targets)
+        cursor = page.cursor && page.cursor > cursor ? page.cursor : null
+      }
+      return { store: first.store, targets }
+    },
     /** Undo the job's unchanged copies, stopping it first while it copies; named by the run the
      *  page showed, so `stale` means an Undo already began. */
     memoryCopyJobUndo: (job: MemoryCopyJob) =>

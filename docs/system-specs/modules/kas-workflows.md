@@ -88,7 +88,7 @@ turned off". It is written best effort, since nothing is sent either way.
 | `src/kiro_crew/agent_sdk/kas_workflows_driver.py` | The ACP pieces the package needs, behind the agent SDK boundary (`scripts/check_agent_sdk_boundary.py`): the query process, reject option, permission event, the question's no-answer reply, `bind_waiting_sinks` and `existing_router` from `acp.workflow_sink`, and re-exports of the ACP names the step transcripts and the turn-end check read (`turn_boundary`, `KIND_TURN_END`, `KIND_USER_MESSAGE_ID_ASSIGNED`, `kiro_meta` and seven `UPDATE_*` kinds), and of the names the `agent.kas_workflows` switch reads (`KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION`, `engine_switches_workflows`, `engine_version_text`, `routes_runs`, `AcpTimeoutError`). |
 | `src/kiro_crew/acp/workflow_sink.py` | The seam a runtime hands the frames its session demux cannot place through. |
 | `src/kiro_crew/messaging/workflow_markers.py` | The human line a linked channel thread shows for a workflow marker row or event row. |
-| `src/kiro_crew/person_ask.py` | The calls only a person may approve; a plan handoff is one of its four sources (`PLAN_TERM`, `plan_handoff`), for every approval path outside this package that a plan reaches, and the one every approval mode answers (`held_past_trust`). |
+| `src/kiro_crew/person_ask.py` | The calls no rule may approve on its own; a plan handoff is one of its four sources (`PLAN_TERM`, `plan_handoff`), for every approval path outside this package that a plan reaches, and, with a first use of the AWS access tool, one every approval mode answers (`held_past_trust`). |
 
 ## Wire and mirror
 
@@ -170,8 +170,8 @@ while the session's workflows value is on: `session/new` or `session/load` sets 
 with `_meta.kiro.settings.workflows.enabled` (`chat.workflow_settings`), and
 `session/set_config_option` with `configId: "workflows"` changes it on an open
 top-level session from its next turn (kiro-team/kiro-agent #6255). Kiro Crew states
-it for a dashboard chat only (`chat.workflow_start`, a `dashboard` session key), on
-only on a runtime with a sink and only while `chat_workflows_enabled()` holds. The
+it for a dashboard chat only (`chat.workflow_start`, a `dashboard` session key), and
+states on only for a runtime with a sink and only while `chat_workflows_enabled()` holds. The
 start records what the session got once KAS accepted it, after the agent's tool
 list check, the engine version check and the sink check (`chat.note_accepted_start`:
 `chat.note_workflow_chat` for on, `chat.note_switchable_chat` for off with the tool
@@ -303,10 +303,9 @@ nobody watches.
 turn with the switch on, a workflow route or a runtime's first workflow notification. It holds the mirror and, in memory, which process
 drives each run and each step session, which chat each parent ACP session belongs
 to, each chat's approval-mode reader, `(agent, app, session key)` reader, turn reader,
-unattended reader, self-wake reader, job wake reader, session binding and session provider
+card turn reader, unattended reader, job wake reader, session binding and session provider
 (all from `note_chat_session`, which every caller must
-give the `(agent, app, session key)` reader), what the turn that started each run had
-(`router_gate.RunStart`, steps 6 and 8
+give the `(agent, app, session key)` reader), whose work each run does (`RunOrigin`, step 8
 of "A step's request"), the held approvals and questions, and two counters every
 surface reads as its change key: `revision` (moved on every change a surface would
 render; each move calls `DashboardHooks.changed`, which must return at once) and
@@ -406,36 +405,39 @@ Every run has a visible parent, the chat it belongs to:
   is spent, foreign or expired, and a chat whose claimed session is not the one KAS
   woke or was started afresh for this turn. The observe turn inherits the origin
   the router kept for its run (step 8 of "A step's request"): the token carries it
-  (`prepare_observe`'s `from_channel`, `observe_from_channel`, read before the token
-  is spent), and for a run channel content started, or one with no kept origin,
+  (`prepare_observe`'s `origin`, `observe_from_channel`, read before the token
+  is spent), and for a run that is not the chat's own, one with no kept origin included,
   the turn carries the slot's `_turn_run_from_channel` mark, so neither its own
   calls nor the steps of a run its model starts take the `gateway --approval yolo`
-  grant. Only the grant's reach (`yolo_reaches`), the origin reader of a run the
-  turn's model starts, `grant_answers.grant_answering`, `yolo_would_answer`,
-  the YOLO sweep's override check (`slot_approval._sweep_pending_approvals`) and
-  `deny_override.turn_is_owners` read that mark: on that
-  turn neither a live YOLO nor the owner's "Trust all tools" answers a deny-rules
-  override or a confirm-only MCP ask, and, as on a turn a channel narrowed, no
-  deny-rules override is offered, no stored "Allow for this session" override
-  applies, approve-for-me's owner check answers no, and a soft-confirm request
-  offers no Always allow. Setting
-  the mark also sets the chat's `_others_wrote`, so its sub-agents get no YOLO
-  pass of a deny rule (`deny_override`), and its `_wake_foreign_wrote`
-  (`deny_override.mark_wake_foreign`), so its background job wakes take no Trust
-  or YOLO. Nothing
-  else about the turn changes (a quiet end, a directive's producer and the guide
-  routes read the channel marks of a channel message or steer only). The turn's
-  start and end clear it. A chat whose turn runs when the run ends gets no observe turn: Kiro
+  grant. The end of a run no mode answers for (`RunOrigin.OUTSIDE`) also counts as that
+  someone's text steered into the turn (`_turn_foreign_steered`), so a run the turn's model
+  starts is theirs too. Only the grant's reach (`yolo_reaches`), the origin reader of a run the
+  turn's model starts, `grant_answers` (`grant_answering`, `override_answered_by`,
+  `yolo_would_answer`), `deny_override.spawned_child_follows_chat_mode` and
+  the YOLO sweep's override check (`slot_approval._sweep_pending_approvals`)
+  read that mark: on that
+  turn neither a live YOLO nor the chat's Trust answers a deny-rules
+  override or a confirm-only MCP ask, which wait for the owner's click, and a
+  sub-agent it spawns or steers follows no mode past a deny rule; one an earlier turn
+  spawned keeps its pass. Setting the mark also sets the chat's `_wake_card_wrote`, so
+  the wakes of its background jobs take neither mode until none of them is left
+  (`background_tasks.wake_withholds_grants`, `end_outside_mark`), and `_others_wrote`, read only under the
+  Shared Crew preview. Nothing
+  else about the turn changes (a quiet end, a directive's producer, the guide
+  routes, the offer of the deny-rules override and approve-for-me's owner check
+  read the channel marks of a channel message or steer only). The turn's start and end
+  clear it. A chat whose turn runs when the run ends gets no observe turn: Kiro
   Agent folds the end into that turn, so the observe turn starter
   (`handlers/kas_workflows.observe_turn_starter`, `_mark_running_turn`) gives the
-  running turn the same mark, and sets `_others_wrote` and `_wake_foreign_wrote`,
-  before the token is dropped. A chat that Pause all holds or a send has
-  reserved, with no turn running, gets both marks too, since Kiro Agent's own
-  turn reads the end in its session. A step's note from a run channel content
-  started, or one with no kept origin, that queues no observe turn (a `success`
+  running turn the same marks before the token is
+  dropped. A chat that Pause all holds or a send has reserved, with no turn
+  running, gets the two chat marks too, since Kiro Agent's own turn reads the end
+  in its session. A step's note from a run that is not the chat's own, one with no kept
+  origin included, that queues no observe turn (a `success`
   note, or no turn starter) sets the open chat's `_others_wrote` and
   `_wake_foreign_wrote` (`DashboardHooks.mark_others_wrote`), since its row is
-  all that carries it. A run a dashboard turn
+  all that carries it; both are read only under the Shared Crew preview, and the note
+  leaves `_wake_card_wrote` as it was. A run a dashboard turn
   or the launch route started leaves the turn as it was. A
   first claim of a session whose process
   drives a run under it (`KasWorkflowRouter.drives_a_run_under`) is not started
@@ -475,7 +477,8 @@ no-answer reply (`router_gate._run_refusal`).
 3. A request on a step no mirrored run owns is rejected.
 4. A command the request names (`policy.resolve_step_command`) is screened by
    `policy.deny_reason`: the effective deny set (Settings > Security opt-outs
-   honoured, governance pins re-added), the sensitive-path check and the
+   honoured, governance pins re-added, the rules the mode that answers the step
+   passes left out: `answering_mode.Answer.waivers`, step 6), the sensitive-path check and the
    exfiltration audit, as the cron `command` field is screened. A match is
    rejected and never shown as a card.
 5. A request with no option is rejected. A question on KAS's legacy permission
@@ -518,89 +521,97 @@ no-answer reply (`router_gate._run_refusal`).
    turn named (`note_chat_session`); before any turn named one, only the Hooks
    page's hooks fire. A step whose plan names no agent is refused, and so is one
    whose hooks cannot be read. A refusal is rejected; a held rule keeps the request for a
-   person, and so does a call only a person may approve (`person_ask`, as the chat
-   turn asks it: an organization's `ask` on a Kiro Agent web term, a cloud command
-   that cannot be undone unless a live YOLO reaches the chat for the run (never
-   for a run step 8 judges as Normal) or
-   nobody drives the chat (an app's chat no person has opened, `slot.unattended`,
-   read when the mode is, as step 8 says) or a monitor's self-wake turn started the run
-   (`_directive_self_wake`, read when the turn's `run_workflow` call is read, or
-   when the run is first seen if its call was not, and kept in memory until Kiro
-   Crew restarts: a step of such a run reattached after a restart, or of an ended
-   run the mirror let go that runs again, asks once, as a person's run does)
-   (`security.soft_confirm`, its audit row written at admission as before, and no
-   Trust sweep approving it; a request held by this question alone is marked
-   `soft_held`, and turning on YOLO for the whole gateway judges it again and
-   approves it only where the chat's mode reader then says a live YOLO reaches the
-   run and nothing else holds or refuses it; turning on a chat's own YOLO does not
-   judge it again (`mode_scope.chat_yolo_pick` sweeps with no `yolo_on`), and it
-   keeps waiting for its person; one that kept no identity event keeps waiting;
-   a request this question asks about, whatever else holds it too, offers only
-   Allow once and the one-time refusal, as the chat's own does, and an Always or
-   a reject-always sent anyway is answered once and records no step grant
-   (`PendingApproval.one_time_only`)), a first use of the
-   AWS access tool). A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
+   person unless the chat's YOLO answers it or, under Trust, the owner already allowed
+   that limit in the chat's session (a person's allow on the step's card is such a yes
+   when the card said so: drawn under Trust, each allow it offers names the limits in
+   `grant.sessionLimits`, and `once` reads `session`);
+   and so does, under the chat's Trust, a cloud command that cannot be undone
+   (`security.soft_confirm`) of a CLI and service the owner has not allowed in the chat's
+   session: `aws ec2` once, then `aws s3` once. The chat's own turn and its steps read and
+   write one record of those yeses (`dashboard.session_approvals`, in memory, so after a
+   gateway restart the first such command asks again), and the step's card names the services
+   in `grant.sessionLimits` as it names the limits. A yes also answers the parallel steps
+   that wait on nothing but what it covers (`recheck_pending`'s `covered`). For a channel's
+   run, or one whose start no record names, no yes lasts, so each such command asks, as on
+   a channel's own turn. A run that a monitor's or loop's wake started is the chat's own and
+   asks as the wake's turn does. YOLO asks nothing here, and neither does an app's chat no person
+   has opened (`slot.unattended`), whose own turn does not ask (`router_gate._asks_cloud`).
+   In every other mode the step's own request is the question, so an "Always" (step 7)
+   answers the next one. The audit row is written at admission in every case.
+   Held too is a call no rule may approve
+   (`person_ask`, as the chat turn asks it: an organization's `ask` on a Kiro Agent web
+   term, and in a chat on neither Trust nor YOLO a first use of the AWS access tool). An
+   app's chat has no mode here, nor has a chat a teammate may steer
+   (`deny_override.others_may_steer`), nor any chat for a run that is not its own (step 8;
+   `router_gate._answer`, which hands the gate the
+   chat's `answering_mode.Answer`): its steps meet every deny rule, held rule and first
+   AWS use, and step 8 still decides an ordinary call. Under Trust a deny rule the owner
+   set to ask only below Trust, or allowed in the chat's session, passes; any other
+   refuses the step with no card. A mode passes a deny rule only for a shell command whose
+   bytes the transport delivered unredacted (`deny_override.call_may_override`), as on every
+   surface: a rule that matches another tool's call refuses it in every mode. A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
    passes these checks is held for a person whatever the chat's mode.
 7. A person's earlier "Always" in this step session (`_step_grant_key`, at most 64
    per step and 512 step sessions) allows it once.
 8. The chat's approval mode decides the rest: Trust (or a process-wide override)
    allows, Trust reads allows only a read-only shell command that runs no git, and
-   Normal holds. An unknown chat or an unreadable mode holds. The mode is read
-   once per request, after step 6's PreToolUse hooks have run
-   (`router_gate._step_refusal`), and that one reading decides the question
-   before a cloud command that cannot be undone, whether step 7's grant applies,
-   and this step's approval: a mode changed while the hooks run, either way,
-   applies to that request. The `gateway
-   --approval yolo` grant reaches a step only as it reaches its chat's turns
-   (`yolo_reaches`, [cli.md](cli.md)), with the run's own origin in place of the
-   turn's: the router keeps, from the run's first notification, whether a channel
-   message had opened or steered the chat turn running then
-   (`_kas_turn_channel_reader`), for the run's whole life
-   (`router_gate._note_first_sight`). A run the launch route started is the
-   dashboard's; a run with no record (one read first from Kiro Agent: a reattach,
-   boot recovery, a list) and one first seen while no turn runs count as channel
-   content's, so its steps keep asking under that grant. A run that a background
-   job's wake turn started while that turn had no Trust or YOLO
-   (`background_tasks.wake_follows_chat_mode` said no: someone other than the
-   owner or the chat's verified creator wrote in the chat, `_wake_foreign_wrote`,
-   or the Shared Crew preview is on;
-   `_kas_turn_job_wake_reader`) has
-   its steps judged as Normal whatever the chat's mode: Trust allows none of their
-   calls, a live YOLO does not waive the question before a cloud command that
-   cannot be undone, and turning YOLO on leaves such a held step waiting. The
-   record is taken when the run is first noted, usually at its `run_workflow`
-   call's first frame, on the reader loop: the wake runs on the chat's KAS session
-   from the `turn_start` the job store took as a job's wake
-   (`kas_background_jobs.observe_frame`) to Kiro Agent's `turn_end`
-   (`BackgroundTaskStore.in_wake_turn`), so a run started before the chat's turn
-   marks the wake, or after a Stop ended that turn, counts; the turn's own mark
-   (`_turn_kas_wake_sid`) counts too. Each run's record is kept in memory until
-   Kiro Crew restarts; past `MAX_ROUTED_RUNS` records, only those of runs the mirror
-   no longer holds are dropped, oldest first, so a run the mirror holds keeps its own.
-   A Slack message from a sender the Bot lists, proven live, starts a plain turn
-   ([channel-host](channel-host.md), Whose message), with no channel mark, so a run
-   its model starts is recorded as a dashboard turn's: its steps follow the chat's
-   Trust and the gateway's YOLO as that turn's own calls do. Once that turn has
-   ended, its steps also get the chat's own YOLO, which the turn's own calls did
-   not, because the record keeps no word of whether the starting turn followed the
-   chat's mode. The same holds for a run a cron delivery's or a teammate's turn
-   starts. Both are listed for the hardening PR on approvals and refusals.
-   A step of a run with no record (reattached after a restart, or an ended run the
-   mirror let go that runs again) follows the chat's mode again. The turn that reads a
-   run's end inherits the run's channel origin ("Observe", above), so a run its model
-   starts there is recorded with the ended run's channel origin; it is not judged as
-   Normal for the ended run's job wake (a known issue, follow-up PR 7). An auto-approval
+   Normal holds. An unknown chat or an unreadable mode holds. One reading of the mode
+   decides the whole request: what step 6 lets it answer, whether step 7's grant applies
+   and this step's approval. When the mode moved while the PreToolUse hooks ran, either
+   way, the request is judged again under the new one and its hooks do not fire a second
+   time; a mode that moves at each of `MAX_MODE_READS` readings approves nothing and a
+   person is asked (`router_gate._step_refusal`). What the mode answers depends
+   on whose work the run does (`router_base.RunOrigin`), which the router keeps for the
+   run's whole life:
+
+   | Whose | Which runs | An ordinary call | A deny rule, a held limit, a first AWS use |
+   |---|---|---|---|
+   | `CHAT` | one the launch route started for the machine's owner, one the chat's model started on a turn that follows the chat's mode (a Shared Crew teammate's in a session included, while they are admitted), one an app's chat started on its own turn | the chat's mode | the chat's mode, in no app's chat (step 6) |
+   | `CHANNEL` | one a channel message's turn started, or a turn such a message was steered into; one on a turn with no named author (a listed sender's, a cron delivery while the Shared Crew preview is on); one first seen while no turn runs; one with no record (read first from Kiro Agent: a reattach, boot recovery, a list) | the chat's Trust and a YOLO turned on in Settings; never the `gateway --approval yolo` grant or the chat's own YOLO | none |
+   | `OUTSIDE` | one a Dashboard card's, an untrusted channel sender's, an app's, a teammate's in a Bot's chat, or a revoked teammate's turn started, a job's wake one of those may stand behind, or a turn that took such text later (`kas_step_mode._turn_works_for_another`); a card's run is stopped too ("A run a Dashboard card's turn starts", above); one the launch route started for a teammate; one a teammate directs | none: each call waits for a person | none |
+
+   The router reads it from the turn that runs when the run's first notification arrives
+   (`_kas_turn_channel_reader`, `router_gate._note_first_sight`), or when the first frame of
+   that turn's `run_workflow` call does, if it was read (`_note_card_run_call`).
+   A job's wake that takes no Trust or YOLO (`background_tasks.wake_withholds_grants`) is
+   also read off the chat's KAS session (`_kas_turn_job_wake_reader`): it runs from the
+   `turn_start` the job store took as a job's wake (`kas_background_jobs.observe_frame`) to
+   Kiro Agent's `turn_end` (`BackgroundTaskStore.in_wake_turn`), so a run it starts before
+   the chat's turn marks the wake, or after a Stop ended that turn, is `OUTSIDE` too.
+   The record is in memory; past `MAX_ROUTED_RUNS` records, only those of runs the mirror no
+   longer holds are dropped, oldest first, so a live run keeps its own. A chat's own run was judged
+   then, so the turn that runs when a step asks changes nothing
+   (`answering_mode.chat_mode`'s *granted*); a channel's run takes what a channel's turn
+   takes when it asks (`yolo_reaches`, [cli.md](cli.md)). The turn that reads a
+   run's end inherits the run's origin ("Observe", above), so a run its model
+   starts there is recorded as the ended run was. A `CHAT` or `CHANNEL` run whose turn ran
+   a Shared Crew teammate's words when the run was first seen (the sender, or one who had steered
+   it) is kept with them (`router_base.HeldOrigin`): each read of its origin asks whether
+   they are all still admitted, and the first that finds one revoked makes the run
+   `OUTSIDE` for good, a later invite included (`router_gate._run_origin`,
+   `_note_outside`), so the next step waits for a person.
+   The turn that reads such a run's end, an observe turn or the turn Kiro Agent folds
+   the end into (`_mark_running_turn`), takes them as its contributors
+   (`observe_senders`), checked at each of its calls. An auto-approval
    selects the request's allow-once option only, passes the name-grant check every
    auto-approve tier runs, and is written to the security event log first; a write
    that fails holds the request instead.
 9. A held request waits on a card, at most 64 at once; past that it is rejected. A
    command the router cannot read is held too, and no mode answers it.
 
+A request of a Shared Crew teammate's, or one through a relayed remote-crew pane, that says what a run does next (a step reply, a
+question's answer, resume, `retry`, `restart`, `grant`, ending a step) makes the run
+`OUTSIDE` from then on and drops each "Always" given in its steps
+(`router_gate._note_outside`), once the router's own checks pass and before Kiro Agent gets
+the frame. The routes ask `deny_override.steer_keeps_following`, as the sub-agent routes do.
+A pause, a stop, a delete, a dismissed question, a model change and a reconnect say nothing
+of it. A relayed pane's allow covers the one call, whatever the card says of the session.
+
 A person's allow meets every admission check again before it is sent, so a rule
 added while the step waited still refuses it. "Always" on a tool is sent to KAS as
 allow-once and recorded as the step grant above, so no rule persists in KAS that
 would skip Kiro Crew's screen. A plan request offers the person approve once or
-reject, as the chat's own plan request does (`_PLAN_HIDDEN_KINDS`); an Always that
+reject, as the chat's own plan request does (`_STANDING_KINDS`); an Always that
 still arrives for a plan is sent once, so KAS keeps no rule and the step's next plan
 asks its person again. When a chat's mode
 changes, `recheck_pending` judges its held tool approvals again, and one a rule now
@@ -609,13 +620,20 @@ chat's own held calls: the mode set to Trust or YOLO (`apply_approval_mode`'s sw
 for the chats that sweep reaches), with the step's chat now reading Trust. A change
 to Trust reads, and a Trust, Trust reads or YOLO press on one of the chat's
 permission requests, answer that one request and leave a held step waiting, as they
-leave the chat's own. Plans, unreadable commands, requests a held rule covers and
-requests a person is answering are left alone. The one exception to the held rule is item 6's
-`soft_held` request when the mode is set to YOLO.
+leave the chat's own. A request a held rule or the question before a cloud command covers,
+or a first AWS use, is judged in the
+chat's mode as it is now, so it is approved when that mode answers it. Plans, unreadable
+commands and requests a person is answering are left alone, and with the switch off every
+request keeps waiting.
 
 `router_answers` keeps one claim per request from the moment the reader reads it.
 Every answer is written through that claim with a check that runs under the
-runtime's stdin write lock, so a request is written at most once. A Stop marks its
+runtime's stdin write lock, so a request is written at most once. A person's answer
+is logged before its send; when its frame is never written (refused at the write, the
+claim withdrawn, the session gone) a second row on the same request id says
+`not_delivered`, and a frame the pipe took whose drain then failed counts as answered,
+is never sent again, and gets a `delivery_unconfirmed` row
+(`router_answers._audit_delivery`). A Stop marks its
 step stopped before its `session/cancel` is queued: every open claim of that step is
 answered `cancelled` (one security log row each) and no allow is written for it
 later, including a request read after the Stop.
@@ -649,8 +667,8 @@ sees it. A chat's own calls have the same limit.
 #### The step gate's inputs
 
 The chat turn judges a call with two `HookManager.on_tool_call` calls on
-`run_in_tool_gate_pool` (the first judgement, and the second one of a deny a person
-overrode) and one `mate_held_rules.held_for` call, all in
+`run_in_tool_gate_pool` (the first judgement, and the second one of an overridden
+deny, once per rule passed) and one `mate_held_rules.held_for` call, all in
 `dashboard/chat_turn/tool_approval.py`. Each input they pass, and what
 `policy.step_gate` passes for it:
 
@@ -661,9 +679,9 @@ overrode) and one `mate_held_rules.held_for` call, all in
 | The agent file's limits only Kiro Crew's gate applies (`spec_shell_allowlist`, `spec_shell_readonly`, `spec_write_allowlist`, `spec_write_cwd`, `spec_unjudged_denies`, `spec_parent_limits`, `spec_denied_grant`) and the agent's grants | stamped by the chat's session handle on every request of its agent (`_build_permission_event`) | the same stamps by the handle's own stamping functions (`session_handle_permissions.stamp_session_agent_rules`), from the chat's session the router holds (`note_chat_session`'s provider), on a copy of the step's event before each judgement, so a re-check reads the session as it is then (`kas_step_identity.with_chat_session_rules`); the grants are inert, since the step gate acts on a deny only. With no chat session recorded nothing is stamped, as the step's hooks then read none |
 | `agent`, `app` | the chat's agent alias and app (`slot.agent`, `slot._app`) | the same, from the reader the chat's turn gave `note_chat_session`; then, only when a profile is bound to the step's agent itself, that agent with no app |
 | `resolved_agent`, `trust_reads`, `pre_tool_hooks_fire` | the agent that served the turn, the chat's Reads mode, true | none: each only lets the gate grant (the owner app of a first-party MCP grant, the read-only tier, a grant a hook held) and never refuses; a step is auto-approved only by the router's own Trust and Trust reads rungs |
-| `deny_waivers` | the keys of a deny a person overrode | none: a step is never offered that override |
+| `deny_waivers` | the keys a person overrode for the session, then those an override passes | the keys the chat's mode passes, else none; none for a run that is not the chat's own, nor for a call no override may reach (step 6): a step is never offered the override card |
 | `unattended_turn` | only on a monitor wake | always: a governance check that cannot be evaluated refuses |
-| `held_for` | the turn's key and `agent=slot.agent` | the chat's session key with the chat's agent, then, only when a profile is bound to the step's agent, with that agent; held when either holds |
+| `held_for` | the turn's key and `agent=slot.agent` | the chat's session key with the chat's agent, then, only when a profile is bound to the step's agent, with that agent; held when either holds, unless the chat's YOLO answers it, which it never does for a run that is not the chat's own |
 | `_operator_confirms_call` | read by the own-child verbs rung and approve-for-me only | not read: a step has neither rung, and the gate's own confirm match only withholds grants |
 | The tool-name check (`chat_utils._validate_tool_name`) | on the gate's path before a person is asked, on every approving rung and on a person's allow | the same function in the input screen (`policy.step_input_denial`), at admission and before the mode sweep's or a person's allow |
 | The PreToolUse hooks | the chat agent's spec hooks, the Hooks page's hooks and the user's `~/.kiro/hooks` files, once | the step agent's spec hooks and, when the step runs another agent, the chat agent's in the same fire; the Hooks page's hooks, the user's files and a hook both agent files name once (step 6) |
@@ -906,6 +924,9 @@ turn has claimed is not removed by the pre-warm limit or eviction
 finished one and one with no live process hold nothing.
 The idle chat sweep reads the same list (`slot_retention.kas_run_held`, in its
 selection and in its re-check before the close), so it never archives such a chat.
+The Crew API's Bot health asks it too, and answers `unknown` for such a Bot, not `idle`;
+it does the same while a reconnect turn after a crash is due (`kas_workflow_triggers.reconnect_due`)
+and, for every Bot, until the boot recovery task has ended, however it ends.
 The restart census counts each `running` run a live process here drives as one
 `workflow` holder, as it counts a running Crew engine run; a run paused on a person
 is not counted, since a restart stops no step of it and the boot pass reconnects it
@@ -1078,7 +1099,8 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   turn's gate, held rules and hooks are judged under, all read when a step asks, and its turn reader,
   `_kas_turn_channel_reader`, read when a run is first seen) before the turn can
   start a run, so a run the model starts finds its chat (the launch route names
-  the session itself, with the same three readers). An ordinary turn names it
+  the session itself, with the same three readers and the unattended one; a turn gives
+  that one too, and its card turn and job wake readers). An ordinary turn names it
   while the switch that admission read is on, or while the chat's session has the
   workflow tools for this turn (`kas_workflow_turn._session_has_workflows`,
   `chat.has_kas_workflows` read after the claim under the key the turn claimed,
@@ -1185,7 +1207,9 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   only their held steps can be approved.
 - At startup the dashboard starts `start_kas_boot_recovery` once per process.
   `recover_runs_on_boot` reads the gate, waits `OWNER_ABANDON_SECS` plus
-  `BOOT_RECOVERY_SLACK_SECS`, reads the gate again, and calls `recover_on_boot` with
+  `BOOT_RECOVERY_SLACK_SECS`, reads the gate again, waits until every saved chat is back
+  (`owed_tabs.wait_for_all`: before that a chat with no slot is not a closed one; a start
+  whose restore ended early recovers nothing), and calls `recover_on_boot` with
   an open chat as *chat_exists* and the open chats' project folders as *folders*. A
   chat busy with a turn gets no extra one: that turn reattaches its runs. Nor does a
   chat Pause all holds: its runs wait for its first turn after Resume all.
@@ -1287,16 +1311,23 @@ The other stand-downs before the claim are settled by the same rule:
    read for the route's own claim). Both starts call them, with their log lines and
    their order, so the route gives the no-session refusal wherever the background
    start stands down on them. A turn refuses there too, or sets up the member's
-   context first.
+   context first. One of them stops the route alone: the owner's return to a Bot's own
+   thread starts its session on the record it has (`bot=True`,
+   `dashboard/bot_thread_start.py`), and the route never asks for that. The stand-downs
+   of that start alone (a start staggered after a crash, a paused Bot, a Bot's channel
+   servers still coming up) never reach the route for the same reason.
 5. The host-memory allowance, the memory-pressure hold
    (`_pressure_hold_blocks_prewarm`), the allowance after a start
    (`_prewarm_start_allowance`), the hold on new pre-warms after a memory trim
    (`PrewarmHold`, `dashboard/prewarm_pressure.py`), the pre-warm registration and
    the resume pre-warm's 600 s limit stay the background start's only. A turn meets
    none of them, and the idle hold keeps the run's session.
-6. Not a stand-down: a turn waits for the gateway's memory preparation before its
+6. A conversation the context cap may trim (`_context_cap_owns_start`). The background
+   start leaves it to the chat's turn. The route has run the cap itself on the idle chat
+   before its claim (row 9 above), so it asks nothing and claims what the cap left.
+7. Not a stand-down: a turn waits for the gateway's memory preparation before its
    claim, and neither the background start nor the route does.
-7. A Bot worker's project. The background start waits out a close of the worker and
+8. A Bot worker's project. The background start waits out a close of the worker and
    puts a project the close moved back in the worker's worktree before it reads it
    (`settle_worker_project`), and stands down for a worker the close ended. The route
    takes the same step before it reads the chat's project, and refuses that worker as
@@ -1362,15 +1393,17 @@ in the shutdown's teardown.
 ## Plan handoffs on every approval path
 
 A plan handoff (`chat.needs_a_person`: `_meta.kiro.toolId` `update_workflow`) is one
-of the calls only a person may approve on every path a plan reaches that decides a
+of the calls no rule may approve on every path a plan reaches that decides a
 permission request outside a dashboard chat's turn and a step's gate. `person_ask.py` names
 those calls from four sources asked together: an organisation's `ask` on a web call
 (`web_ask_rule`, [governance.md](governance.md)), the AWS access tool's first use
 (`aws_vend.hold`), a cloud command that cannot be undone (`security.soft_confirm`)
 and a plan handoff (`person_ask.PLAN_TERM`, `person_ask.PLAN_HELD_PHRASE`). The
 approval paths that ask `person_ask.needs_person` or `person_ask.held_phrases` hold
-a plan the way they hold the others, with one exception: every approval mode
-answers a plan handoff exactly as it answers any other request in the same state,
+a plan the way they hold the others, with one exception, which a first use of the AWS
+access tool shares (but for a channel sender's own Trust, which answers a plan and
+confirms no AWS account): every approval mode
+answers it exactly as it answers any other request in the same state,
 as on the chat path (`person_ask.held_past_trust`). The approval modes are a YOLO,
 an `auto` or `trust` mode, a Trust of a session, thread, conversation, slot or
 channel whoever set it, and a Trust or YOLO switch's sweep of waiting requests;
@@ -1391,13 +1424,14 @@ phrase (`held_past_trust`), so the approval modes it applies answer a plan held 
 nothing else as well: the Slack gateway's background approver, which a Slack
 AutoNudge turn continuing a dashboard chat reaches, under a live YOLO,
 `--approval yolo`, `auto` or the parent chat's Trust; and a cron job's `auto`
-(`cron_service.fields.auto_job_approver`). A Bot limit, a backend guard hold or
-another person-only phrase held beside the plan still leaves it to a person there.
+(`cron_service.fields.auto_job_approver`). A Bot limit YOLO does not answer, a backend
+guard hold or a web `ask` held beside the plan still leaves it to a person there.
 A sub-agent's pass of an unlocked deny rule (`tool_permission._deny_rule_pass`) also
 reads the held limits and the request's phrases past the plan phrase, so a plan held
 for nothing else gets the pass an ordinary request gets: a live YOLO passes it, and
-otherwise the owner's deny-rule override prompt asks. With anything else held, the
-deny rule still refuses the call, and nobody is asked.
+otherwise the owner's deny-rule override prompt asks. With anything else held (a Bot
+limit that neither YOLO nor an earlier yes answers, a web `ask`), the deny rule still
+refuses the call, and nobody is asked.
 Which channels can ask a person is in
 [messaging.md](messaging.md). The dashboard chat turn ("The dashboard", above)
 asks `person_ask.needs_person` for the other sources and does not read its plan

@@ -75,10 +75,10 @@ class _SwitchOffAtWrite(FakeRuntime):
         super().__init__()
         self._chat = chat
 
-    async def send_response(self, request_id, result, *, withdrawal_check=None):
+    async def send_response(self, request_id, result, **kwargs):
         if self._chat.off_at_write:
             self._chat.on = False
-        await super().send_response(request_id, result, withdrawal_check=withdrawal_check)
+        await super().send_response(request_id, result, **kwargs)
 
 
 def _step_router(chat: _Chat, audits: list[dict[str, Any]]):
@@ -157,7 +157,7 @@ async def _allow_once(router) -> str | None:
 async def _sweep(router, chat: _Chat, mode: str) -> None:
     """The chat moved to *mode* (Trust or YOLO), and the move's sweep run."""
     chat.mode = mode
-    await router.recheck_pending(approving={"chat-1"}, yolo_on={"chat-1"} if mode == "yolo" else ())
+    await router.recheck_pending(approving={"chat-1"})
 
 
 @pytest.mark.parametrize("when", ["while-judged", "before-judged"])

@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 
 import pytest
+from stray_line_helpers import cyclic_gc_quiesced  # noqa: F401 - fixture
+from stray_line_helpers import too_deep_to_encode
 
 from kiro_crew.projection import (
     EMPTY_WATERMARK,
@@ -421,11 +423,9 @@ class TestAFailedWriteLeavesMemoryAuthoritativeAndThePreviousFileIntact:
         assert store.save("a", Savepoint("summing", 3, 4, {"bad": object()}, IDENTITY)) is False
         assert store.load("a", "summing", state_version=3, identity=IDENTITY) is None
 
+    @pytest.mark.usefixtures("cyclic_gc_quiesced")
     def test_state_nested_past_the_interpreter_limit_costs_the_savepoint(self, tmp_path):
-        state = []
-        for _ in range(10_000):
-            state = [state]
-
+        state = too_deep_to_encode(sort_keys=True)
         store = DirectoryCheckpointStore(tmp_path)
 
         assert store.save("a", Savepoint("summing", 3, 4, state, IDENTITY)) is False

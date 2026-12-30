@@ -330,6 +330,7 @@ function isDashboardDocument(url, backendUrl) {
  *   gateway is stopped the same way a user quit stops it.
  * @param {(msg: string) => void} [deps.log]
  * @param {string} [deps.platform]        Defaults to process.platform.
+ * @param {string[]} [deps.argv]          Defaults to process.argv.
  * @returns {{softwareActive: boolean, switches: string[], dashboardLoaded: () => boolean}}
  *   `dashboardLoaded` is the one app-wide "a dashboard document has finished
  *   loading in this run" fact; renderer-exhausted-notice.js reads it too, so
@@ -343,6 +344,7 @@ function initGpuCrashFallback({
   requestQuit,
   log = () => {},
   platform = process.platform,
+  argv = process.argv,
 } = {}) {
   const version = app.getVersion();
   const armed = readArmedFallback({ store, version, platform });
@@ -369,7 +371,8 @@ function initGpuCrashFallback({
     platform,
     log,
     relaunch: () => {
-      app.relaunch();
+      // Nobody asks for this restart: one that opened behind does so again (opened-behind.js).
+      app.relaunch({ args: argv.slice(1) });
       requestQuit();
     },
   });

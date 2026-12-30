@@ -179,14 +179,25 @@ def _cron_auth_expiry(job: CronJob, exc: BaseException) -> bool:
     Typed data only, never the error's text: the harness needs a new sign-in
     (``acp_error_needs_sign_in``: it reported itself signed out, the ACP layer tagged a
     session-expiry answer for the sign-in card, or the error's AWS code is an expired
-    token), or an update removed the install this gateway runs from
+    token), Kiro refused the account under a valid sign-in (``signed_in_refused``), the
+    sign-in could not be renewed just then (``sign_in_not_renewed``), or an update
+    removed the install this gateway runs from
     (``AcpInstallRemoved``'s ``install_removed`` tag), which the restart its error asks
-    for clears. Agent jobs only: a command or script job never runs the ACP turn those
+    for clears, or the organization's own rule blocks Kiro (``organization_blocked``).
+    Agent jobs only: a command or script job never runs the ACP turn those
     verdicts come from, and its own launch checks the interpreter (``cron_exec``).
     """
     if job.command or job.script:
         return False
-    return acp_error_needs_sign_in(exc) or getattr(exc, "install_removed", False) is True
+    return acp_error_needs_sign_in(exc) or any(
+        getattr(exc, tag, False) is True
+        for tag in (
+            "install_removed",
+            "signed_in_refused",
+            "sign_in_not_renewed",
+            "organization_blocked",
+        )
+    )
 
 
 def _cron_failure_attribution(job: CronJob, _run_provider: object | None) -> tuple[bool, bool]:
@@ -348,7 +359,7 @@ async def _inject_with_retry(
     """
     from kiro_crew.agent_sdk.spec_hooks import live_session_entry
     from kiro_crew.channel_spec_hooks import SessionSpecGate
-    from kiro_crew.cron_turn_agents import cron_turn_agent
+    from kiro_crew.cron_turn_agents import cron_turn_agent, report_agent_of
     from kiro_crew.dashboard.handlers.usage import turn_usage_row
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
     from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
@@ -378,7 +389,7 @@ async def _inject_with_retry(
             # A spawn from this turn is judged as the agent its tool gate judges
             # it as, as on the cron turn itself (``cron_turn_agents``).
             # Each attempt is a turn of the parent's session, billed to it.
-            with cron_turn_agent(parent_key, agent):
+            with cron_turn_agent(parent_key, report_agent_of(info)):
                 async with turn_usage_row(
                     parent_key, client, surface="subagent_report", trigger="subagent", agent=agent
                 ) as billed:

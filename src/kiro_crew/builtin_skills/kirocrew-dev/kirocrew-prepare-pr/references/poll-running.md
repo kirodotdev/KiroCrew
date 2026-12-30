@@ -5,7 +5,9 @@ Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (Phase 3 step 5). Th
    - **10** → still running. In a chat slot, load `kirocrew-core::monitor_start`
      as the `[TOOL NAMES]` block says, request a finite same-session loop, then END THE TURN.
      Slot-less subagent, cron, webhook and task-runner turns cannot arm one: use
-     bounded in-turn `wait` + re-poll and disclose that fallback.
+     bounded in-turn `wait` + re-poll, or a poll job where your rules name
+     `start_in_background` (`babysit`, "In-turn wait and poll"), and disclose that
+     fallback.
 
      Arm it with the call in `references/monitor-loop.md` (read it first, swap in the
      real PR URL): `interval_secs=600, max_cycles=144, max_runtime_secs=86400,

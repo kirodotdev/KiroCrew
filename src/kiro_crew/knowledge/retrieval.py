@@ -60,6 +60,10 @@ _CANDIDATE_IN_CHUNK = 900
 _CJK_SUBRUN_MAX_LEN = 6
 _CJK_SUBRUN_MAX_CANDIDATES = 24
 
+# Sentence marks cut from the end of a graph candidate that names no entity as
+# typed. Only these: "C++" and "C#" carry their signs as part of the name.
+_TRAILING_MARKS = "?!.,;:"
+
 
 def _cjk_subruns(word: str) -> list[str]:
     """Contiguous CJK substrings of ``word``, longest first, bounded.
@@ -637,6 +641,11 @@ class HybridRetriever:
         entity_ids = set()
         for term in candidates:
             ent = self.store.find_entity(term, scope=scope)
+            if not ent:
+                # Only after a miss, so "Yahoo!" does not also bring "Yahoo".
+                bare = term.rstrip(_TRAILING_MARKS)
+                if bare and bare != term:
+                    ent = self.store.find_entity(bare, scope=scope)
             if ent:
                 entity_ids.add(ent["id"])
 

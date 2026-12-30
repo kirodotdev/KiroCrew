@@ -17,16 +17,18 @@ by name. Nothing here redacts: every text that leaves is built in ``router.py``.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from typing import TYPE_CHECKING, Any, Collection, Mapping, NamedTuple
 
-from kiro_crew.kas_workflows import asks
+from kiro_crew.kas_workflows import asks, policy
 from kiro_crew.kas_workflows import router_answers as _r_answers
 from kiro_crew.kas_workflows import router_base, wire
-from kiro_crew.kas_workflows.router_base import PendingApproval
+from kiro_crew.kas_workflows.router_base import PendingApproval, RunOrigin
 from kiro_crew.kas_workflows.step_identity import with_chat_session_rules
 
 if TYPE_CHECKING:
+    from kiro_crew.dashboard.answering_mode import Answer
     from kiro_crew.kas_workflows.router import KasWorkflowRouter
 
 logger = logging.getLogger("kiro_crew.kas_workflows.router")
@@ -136,6 +138,22 @@ def _identity_now(
         return None, "the step's identity could not be read"
 
 
+class Mode(NamedTuple):
+    """What a chat's mode says of one of its runs' steps, read at one moment (:func:`_mode_now`)."""
+
+    #: ``(mode, SEL provenance)`` for an ordinary call (:func:`_step_mode`).
+    ordinary: tuple[str, str] | None
+    #: What answers the calls the gate holds for a person or a deny rule refuses.
+    answer: Answer
+    #: Whether a cloud command that cannot be undone asks (:func:`_asks_cloud`).
+    asks_cloud: bool
+
+
+def _mode_now(self: KasWorkflowRouter, workflow_id: str) -> Mode:
+    ordinary = _step_mode(self, workflow_id)
+    return Mode(ordinary, _answer(self, workflow_id), _asks_cloud(self, workflow_id, ordinary))
+
+
 async def _step_refusal(
     self: KasWorkflowRouter,
     params: Mapping[str, Any] | None,
@@ -145,38 +163,66 @@ async def _step_refusal(
     event: Any = None,
     fire_hooks: bool = True,
     identity: tuple[Any, str | None] | None = None,
-) -> tuple[str | None, bool, Any, bool, bool, tuple[str, str] | None]:
-    """Judge a step's request: ``(refusal, held, identity event, soft only, soft confirm, mode)``.
+) -> tuple[str | None, policy.StepGate, Any, tuple[str, str] | None]:
+    """Judge a step's request: ``(refusal, the tool gate's verdict, identity event, mode)``.
 
     A step of a run a Dashboard card's turn started, and any step while the switch
     is off, is refused before anything else (:func:`_run_refusal`). Then the
-    identity (*identity*, read when the request arrived; else built here from the
-    reader's caches, unless *event* is the one admission built), then the input
-    screen, then the tool gate. A refusal rejects the request; ``held`` keeps it for
-    a person, and ``soft only`` says only the question before a cloud command that
-    cannot be undone holds it (``policy.StepGate.soft_only``), and ``soft confirm``
-    says that question asks the person, whatever else holds it too
-    (``policy.StepGate.soft_confirm``). A check that raises
-    refuses. ``mode`` is the chat's mode (:func:`_run_mode`), read once after the
-    gate's hooks have run: it decides whether that question holds the request
-    (:func:`_soft_confirm_asks`), and the caller's grant and approval use it too.
+    identity (*identity*, read when the request arrived; else built
+    here from the reader's caches, unless *event* is the one admission built),
+    then the input screen, then the tool
+    gate. A refusal rejects the request; the verdict's ``held`` keeps it for a person. A
+    check that raises refuses.
+
+    ``mode`` is the one :func:`_step_mode` reading the whole verdict was made under, which
+    the caller's approval uses too (:meth:`KasWorkflowRouter._auto_approve`). PreToolUse
+    hooks can run for seconds: when the chat's mode moved meanwhile, either way, the
+    checks run again under the new one, and the hooks do not fire a second time.
     """
     refused = await _run_refusal(self, owner[0])
     if refused:
-        return refused, False, event, False, False, None
+        return refused, policy.StepGate(), event, None
     if event is None:
         if params is None:
-            return "identity: the step's request was not kept", False, None, False, False, None
+            return "identity: the step's request was not kept", policy.StepGate(), None, None
         event, why = identity if identity is not None else _identity_now(self, params, plan=plan)
         if event is None:
-            return f"identity: {why}", False, None, False, False, None
+            return f"identity: {why}", policy.StepGate(), None, None
+    now = _mode_now(self, owner[0])
+    for _ in range(MAX_MODE_READS):
+        read = now
+        refusal, gate = await _judge(self, params, owner, event, read, fire_hooks=fire_hooks)
+        now = _mode_now(self, owner[0])
+        if refusal or now == read:
+            return refusal, gate, event, read.ordinary
+        fire_hooks = False
+    # Its mode moved during every reading: no mode approves it, so a person is asked.
+    return None, gate, event, None
+
+
+#: How often one request is judged while its chat's mode moves (:func:`_step_refusal`).
+MAX_MODE_READS = 4
+
+
+async def _judge(
+    self: KasWorkflowRouter,
+    params: Mapping[str, Any] | None,
+    owner: tuple[str, str],
+    event: Any,
+    mode: Mode,
+    *,
+    fire_hooks: bool,
+) -> tuple[str | None, policy.StepGate]:
+    """``(refusal, the tool gate's verdict)`` of the identity *event* under *mode*."""
+    answer = mode.answer
+    waivers = await _call_waivers(answer, event)
     try:
-        reason = await asyncio.to_thread(self._input_screen, event, params)
+        reason = await asyncio.to_thread(self._input_screen, event, params, **waivers)
     except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
         logger.warning("workflow step input screen failed; rejecting", exc_info=True)
         reason = "the tool-input screen could not run"
     if reason:
-        return f"input screen: {reason}", False, event, False, False, None
+        return f"input screen: {reason}", policy.StepGate()
     slot_key = self.slot_of(owner[0]) or ""
     step_session = (params or {}).get("sessionId")
     # Judged under the key the chat's own turn is judged under, not the slot name
@@ -196,108 +242,44 @@ async def _step_refusal(
             chat=chat[:2] if chat else None,
             step_session=step_session if isinstance(step_session, str) else "",
             fire_hooks=fire_hooks,
+            **({"answer": answer} if answer.mode else {}),
+            **({"ask_cloud": True} if mode.asks_cloud else {}),
+            **waivers,
         )
     except Exception:  # noqa: BLE001 -- a gate that cannot run refuses
         logger.warning("workflow step tool gate failed; rejecting", exc_info=True)
-        return "tool gate: the tool gate could not run", False, event, False, False, None
+        return "tool gate: the tool gate could not run", policy.StepGate()
     if verdict.refusal:
-        return f"tool gate: {verdict.refusal}", False, event, False, False, None
-    mode = _run_mode(self, owner[0])
-    asks = verdict.soft_confirm and _soft_confirm_asks(self, owner[0], mode)
-    held = verdict.held and not (verdict.soft_only and not asks)
-    return None, held, event, held and verdict.soft_only, asks, mode
-
-
-def _soft_confirm_asks(
-    self: KasWorkflowRouter, workflow_id: str, mode: tuple[str, str] | None
-) -> bool:
-    """Whether a step of *workflow_id* asks its person before a cloud command that cannot be undone.
-
-    As the turn that started the run would ask (``tool_approval``'s soft confirm): yes
-    unless nobody drives the chat (its unattended reader, an app's chat no person has
-    opened), a monitor's self-wake turn started the run (kept with the run until
-    Kiro Crew restarts, :class:`RunStart`), or *mode*, the request's one reading of
-    :func:`_run_mode`, says a live YOLO reaches this run's steps (never for a run a
-    job's wake turn with no YOLO started). A chat with no mode reader, or a reader
-    that raises, asks.
-    """
-    slot_key = self.slot_of(workflow_id)
-    reader = self._slot_mode.get(slot_key) if slot_key else None
-    if reader is None:
-        return True
-    if _run_start(self, workflow_id).self_wake:
-        return False
-    unattended = self._slot_unattended.get(slot_key) if slot_key else None
-    try:
-        if unattended is not None and unattended() is True:
-            return False
-    except Exception:  # noqa: BLE001 -- an unreadable reader asks
-        logger.debug("chat unattended state unreadable for %s", slot_key, exc_info=True)
-        return True
-    return mode is None or mode[1] != "yolo"
-
-
-def _yolo_reaches_run(self: KasWorkflowRouter, workflow_id: str) -> bool:
-    """Whether a live YOLO reaches *workflow_id*'s steps now (:func:`_run_mode`).
-
-    False with no reader, or one that raises.
-    """
-    mode = _run_mode(self, workflow_id)
-    return mode is not None and mode[1] == "yolo"
-
-
-def _run_mode(self: KasWorkflowRouter, workflow_id: str) -> tuple[str, str] | None:
-    """The ``(mode, reason)`` *workflow_id*'s steps are judged under now; None when unreadable.
-
-    The chat's mode reader, with the run's kept origin, so a run channel content
-    started and a run whose origin was not kept get no CLI-only YOLO. Normal for a run
-    a background job's wake turn with no Trust or YOLO started (:class:`RunStart`), so
-    its steps get neither. None with no reader, or one that raises.
-    """
-    slot_key = self.slot_of(workflow_id)
-    reader = self._slot_mode.get(slot_key) if slot_key else None
-    if reader is None:
-        return None
-    start = _run_start(self, workflow_id)
-    if start.job_wake:
-        return router_base.MODE_NORMAL, ""
-    try:
-        return reader(start.from_channel)
-    except Exception:  # noqa: BLE001 -- an unreadable mode asks
-        logger.debug("chat approval mode unreadable for %s", slot_key, exc_info=True)
-        return None
+        return f"tool gate: {verdict.refusal}", policy.StepGate()
+    return None, verdict
 
 
 async def _recheck_refusal(
     self: KasWorkflowRouter, approval: PendingApproval
-) -> tuple[str | None, bool, tuple[str, str] | None]:
+) -> tuple[str | None, policy.StepGate, tuple[str, str] | None]:
     """Every admission check again on a held step, before the sweep or a person allows it.
 
     The operator's rules may have changed since it was held. The identity event
     admission built is judged again (its caches may be gone by now); the
     PreToolUse hooks are not fired a second time. A held step that kept no event
-    cannot be judged, and refuses. Returns ``(refusal, held, mode)``, *mode* the
-    chat's mode read once after the checks (:func:`_step_refusal`).
+    cannot be judged, and refuses. Returns ``(refusal, verdict, mode)``, as
+    :func:`_step_refusal`.
     """
     if approval.gate_event is None:
-        return "identity: the step's identity was not kept", False, None
+        return "identity: the step's identity was not kept", policy.StepGate(), None
     command = approval.raw_command
     if command is not None:
-        try:
-            reason = await asyncio.to_thread(self._screen, command)
-        except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
-            logger.warning("workflow step screen failed; rejecting", exc_info=True)
-            reason = "the deny-rule screen could not run"
+        reason = await _command_refusal(self, approval.workflow_id, command, approval.gate_event)
         if reason:
-            return f"deny rule: {reason}", False, None
-    refusal, held, _event, _soft_only, _soft_confirm, mode = await self._step_refusal(
+            return f"deny rule: {reason}", policy.StepGate(), None
+    refusal, gate, _event, mode = await self._step_refusal(
         approval.raw_params,
         (approval.workflow_id, approval.node_id),
         plan=approval.is_plan,
         event=approval.gate_event,
         fire_hooks=False,
     )
-    return refusal, held, mode
+    return refusal, gate, mode
 
 
 _event_command = router_base._event_command
@@ -376,58 +358,198 @@ async def _audit_person_answer(
     return fields
 
 
+async def _command_refusal(
+    self: KasWorkflowRouter, workflow_id: str, command: str, event: Any
+) -> str | None:
+    """Why the operator's deny rules refuse *command*, past those the chat's mode passes for
+    the call's identity *event*.
+
+    A screen that cannot run refuses.
+    """
+    try:
+        waivers = await _call_waivers(_answer(self, workflow_id), event)
+        return await asyncio.to_thread(self._screen, command, **waivers)
+    except Exception:  # noqa: BLE001 -- a screen that cannot run refuses
+        logger.warning("workflow step screen failed; rejecting", exc_info=True)
+        return "the deny-rule screen could not run"
+
+
+async def _call_waivers(answer: Answer, event: Any) -> dict[str, frozenset[str]]:
+    """``{"waived": ...}``, the deny rules *answer* passes with no card for the call *event*,
+    else ``{}``: only a call an override may reach, as on every surface."""
+    from kiro_crew.dashboard.deny_override import call_may_override
+
+    if not call_may_override(event):
+        return {}
+    keys = await asyncio.to_thread(answer.waivers)
+    return {"waived": keys} if keys else {}
+
+
+def _answer(self: KasWorkflowRouter, workflow_id: str) -> Answer:
+    """What answers for *workflow_id*'s steps now: the owning chat's mode, with that chat
+    (``answering_mode``).
+
+    Only for the chat's own run (:func:`_run_origin`), in a chat that is no app's and that no
+    teammate may steer (``deny_override.others_may_steer``): the chat's model directs its
+    runs' steps too.
+    """
+    from kiro_crew.dashboard import answering_mode, deny_override
+
+    slot_key = self.slot_of(workflow_id) or ""
+    identity = _chat_identity(self, slot_key)
+    if identity is None or identity[1] or _run_origin(self, workflow_id) is not RunOrigin.CHAT:
+        return answering_mode.NOTHING
+    chat = getattr(self._slot_mode.get(slot_key), "chat", None)
+    mode, reason = _step_mode(self, workflow_id) or ("", "")
+    if mode != router_base.MODE_TRUST or deny_override.others_may_steer(chat):
+        return answering_mode.NOTHING
+    answered_by = answering_mode.YOLO if reason == "yolo" else answering_mode.TRUST
+    return answering_mode.Answer(answered_by, chat)
+
+
+def _asks_cloud(self: KasWorkflowRouter, workflow_id: str, mode: tuple[str, str] | None) -> bool:
+    """Whether a step of *workflow_id* asks before a cloud command that cannot be undone
+    (``security.soft_confirm``) that *mode* (:func:`_step_mode`) would approve.
+
+    As the chat's own turn asks under Trust, whoever's work the run does; the owner's yes
+    then covers that CLI and service for the chat's session (:func:`_session_limits`). Not
+    under YOLO, nor in an app's chat no person has opened (its unattended reader), whose
+    turn does not ask either. Every other mode leaves the call to the step's own card.
+    """
+    if mode is None or mode[0] != router_base.MODE_TRUST or mode[1] == "yolo":
+        return False
+    unattended = self._slot_unattended.get(self.slot_of(workflow_id) or "")
+    try:
+        return unattended is None or unattended() is not True
+    except Exception:  # noqa: BLE001 -- an unreadable reader asks
+        logger.debug("chat unattended state unreadable for %s", workflow_id, exc_info=True)
+        return True
+
+
+def _session_limits(
+    self: KasWorkflowRouter, workflow_id: str, limits: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Which held Bot *limits*, or cloud services, a person's yes to a step covers for the
+    chat's session: all of them under the chat's Trust, as on the chat's own card, else
+    none."""
+    from kiro_crew.dashboard import answering_mode
+
+    answer = _answer(self, workflow_id)
+    return limits if answer.mode == answering_mode.TRUST and answer.chat is not None else ()
+
+
+def _remember_limits(
+    self: KasWorkflowRouter, approval: PendingApproval, gate: policy.StepGate
+) -> None:
+    """Keep a person's yes for each held limit and cloud service of *gate*, what holds the
+    step now, that its card said the yes covers (``PendingApproval.session_limits``,
+    ``session_services``)."""
+    from kiro_crew.dashboard import session_approvals
+
+    workflow_id = approval.workflow_id
+    limits = _session_limits(self, workflow_id, gate.limits)
+    services = _session_limits(self, workflow_id, gate.services)
+    kinds = session_approvals.held_kinds(
+        [name for name in services if name in approval.session_services],
+        [limit for limit in limits if limit in approval.session_limits],
+    )
+    if not kinds:
+        return
+    chat = _answer(self, workflow_id).chat
+    session_approvals.remember(chat, kinds)
+    # Parallel steps ask the same question at once: that yes answers those too.
+    covered = [
+        key
+        for key, held in self._pending.items()
+        if (asked := session_approvals.held_kinds(held.session_services, held.session_limits))
+        and self.slot_of(held.workflow_id) == self.slot_of(workflow_id)
+        and all(session_approvals.covers(chat, kind) for kind in asked)
+    ]
+    if covered:
+        self._spawn(self.recheck_pending(covered=covered))
+
+
+def _step_mode(self: KasWorkflowRouter, workflow_id: str) -> tuple[str, str] | None:
+    """What answers an ordinary call of *workflow_id*'s steps now: ``(mode, SEL provenance)``.
+
+    The owning chat's mode, read as the run's origin says (:func:`_run_origin`), and Normal
+    for a run no mode answers for. None when the chat or its mode cannot be read.
+    """
+    slot_key = self.slot_of(workflow_id)
+    reader = self._slot_mode.get(slot_key) if slot_key else None
+    if reader is None:
+        return None
+    origin = _run_origin(self, workflow_id)
+    if origin is RunOrigin.OUTSIDE:
+        return router_base.MODE_NORMAL, ""
+    try:
+        return reader(origin is RunOrigin.CHANNEL)
+    except Exception:  # noqa: BLE001 -- an unreadable mode asks
+        logger.debug("chat approval mode unreadable for %s", slot_key, exc_info=True)
+        return None
+
+
 def _current_mode(self: KasWorkflowRouter, workflow_id: str) -> str | None:
-    """The approval mode *workflow_id*'s steps are judged under now, or None when unreadable."""
-    mode = _run_mode(self, workflow_id)
+    """The mode of :func:`_step_mode` alone, or None when unreadable."""
+    mode = _step_mode(self, workflow_id)
     return mode[0] if mode is not None else None
 
 
-class RunStart(NamedTuple):
-    """What the turn that started a run had, kept with the run (:func:`_note_run_start`).
+def _run_origin(self: KasWorkflowRouter, workflow_id: str) -> RunOrigin:
+    """Whose work *workflow_id* does: its kept origin, a channel's with none.
 
-    A run gets one only when this router sees it start: the launch route's own start,
-    its ``run_workflow`` call, or its first notification (:func:`_note_first_sight`).
-    A run it first read from Kiro Agent (a reattach, boot recovery, a list), whose
-    start no record of this gateway names, reads as :data:`UNKNOWN_RUN_START`.
+    A run gets an origin only when this router sees it start: the launch route's
+    own start, its ``run_workflow`` call (:func:`_note_card_run_call`), or its first
+    notification (:func:`_note_first_sight`). A run it
+    first read from Kiro Agent (a reattach, boot recovery, a list), whose start no
+    record of this gateway names, counts as channel content's
+    (:attr:`~RunOrigin.CHANNEL`).
+
+    A run kept with what it holds on (``router_base.HeldOrigin``) is another's
+    (:func:`_note_outside`) from the first read its check fails or raises, so a teammate
+    who lost access has the next step of a run their turn started wait for a person.
     """
-
-    #: Channel content reached that turn: the ``--approval yolo`` grant does not reach
-    #: the run's steps.
-    from_channel: bool
-    #: That turn was a monitor's self-wake: the steps ask nobody before a cloud command
-    #: that cannot be undone, as that turn does not.
-    self_wake: bool = False
-    #: That turn was a background job's wake with no Trust or YOLO: the steps are
-    #: judged as Normal.
-    job_wake: bool = False
-
-
-#: The start of a run with no record: channel content's, the side that keeps the
-#: ``--approval yolo`` grant from its steps; its steps ask before a cloud command
-#: that cannot be undone, and follow the chat's mode.
-UNKNOWN_RUN_START = RunStart(from_channel=True)
+    origin = self._run_origins.get(workflow_id, RunOrigin.CHANNEL)
+    kept = self._run_holds.get(workflow_id) if origin is not RunOrigin.OUTSIDE else None
+    if kept is None:
+        return origin
+    try:
+        held = kept.holds() is True
+    except Exception:  # noqa: BLE001 -- a check that cannot answer gives no rights
+        held = False
+    if held:
+        return origin
+    _note_outside(self, workflow_id)
+    return RunOrigin.OUTSIDE
 
 
-def _run_start(self: KasWorkflowRouter, workflow_id: str) -> RunStart:
-    """What the turn that started *workflow_id* had: its kept record, else :data:`UNKNOWN_RUN_START`."""
-    return self._run_starts.get(workflow_id, UNKNOWN_RUN_START)
+def _run_senders(self: KasWorkflowRouter, workflow_id: str) -> tuple[str, ...]:
+    """The teammates *workflow_id*'s own-chat origin holds on (``router_base.HeldOrigin``)."""
+    kept = self._run_holds.get(workflow_id)
+    return kept.senders if kept is not None else ()
 
 
-def _from_channel(self: KasWorkflowRouter, workflow_id: str) -> bool:
-    """Whether channel content started *workflow_id* (:func:`_run_start`); True with no record."""
-    return _run_start(self, workflow_id).from_channel
-
-
-def observe_from_channel(self: KasWorkflowRouter, message: str) -> bool:
-    """Whether channel content started the run whose end observe *message* reads.
+def observe_from_channel(self: KasWorkflowRouter, message: str) -> RunOrigin:
+    """The origin of the run whose end observe *message* reads, falsy for the chat's own.
 
     Read by the observe turn before it spends the token (``router.observe_from_turn``):
-    the turn inherits the run's origin, so a channel-started run's end, and a run its
-    model starts, keep the ``--approval yolo`` grant away as the run's own steps do.
-    True for a message this router holds no observe for.
+    the turn inherits the run's origin, so another's run's end, and a run its model
+    starts, take from the chat's mode what the run's own steps do. A channel's for a
+    message this router holds no observe for.
     """
     held = self._observes.get(self.observe_token(message) or "")
-    return held is None or held[3] is not False
+    return RunOrigin.CHANNEL if held is None else held[3]
+
+
+def observe_senders(self: KasWorkflowRouter, message: str) -> tuple[str, ...]:
+    """The teammates whose words started the run whose end observe *message* reads.
+
+    Read with :func:`observe_from_channel`: the turn checks each again at every call,
+    as it checks a teammate who steered it. None for a message this router holds no
+    observe for.
+    """
+    held = self._observes.get(self.observe_token(message) or "")
+    return () if held is None else held[4]
 
 
 def observe_from_card(self: KasWorkflowRouter, message: str) -> bool:
@@ -437,7 +559,7 @@ def observe_from_card(self: KasWorkflowRouter, message: str) -> bool:
     (:func:`_stop_card_run`'s runs), so its calls get what the card's own turn would.
     """
     held = self._observes.get(self.observe_token(message) or "")
-    return held is not None and held[4] is True
+    return held is not None and held[5] is True
 
 
 def _expire_observes(self: KasWorkflowRouter) -> None:
@@ -456,101 +578,119 @@ def take_observe(self: KasWorkflowRouter, slot_key: str, token: str) -> str | No
     return held[2]
 
 
-def _note_run_start(self: KasWorkflowRouter, workflow_id: str, start: RunStart) -> None:
-    """Keep what the turn that started *workflow_id* had, for the run's whole life.
+def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, origin: RunOrigin) -> None:
+    """Keep whose work *workflow_id* does, for the run's whole life.
 
-    Kept in memory until Kiro Crew restarts. Past ``MAX_ROUTED_RUNS`` records, the
-    oldest record of a run the mirror does not hold goes first, as the run routes
-    go (``KasWorkflowRouter._prune_routes``), and no other: a run the mirror holds
-    keeps its record, and the mirror holds at most that many runs; a pending
-    ``run_workflow`` call's record can be dropped only when nearly every other record
-    is of a run the mirror holds, and the run's ``run_start`` then takes it again
-    from the same turn's readers. A run reattached after a restart, or one the
-    mirror let go and Kiro Agent sends again, may then
-    read as :data:`UNKNOWN_RUN_START`: a step of it keeps the ``--approval yolo``
-    grant away, asks once before a cloud command that cannot be undone as a
-    person's run does, and follows the chat's Trust and YOLO. An id longer than the
-    mirror holds (``MAX_RUN_ID_CHARS``) is not kept: no step of such a run is routed.
+    Past ``MAX_ROUTED_RUNS`` records, the oldest record of a run the mirror does not hold
+    goes first, as the run routes go (``KasWorkflowRouter._prune_routes``), and no other:
+    a run the mirror holds keeps its record, and the mirror holds at most that many runs.
+    A run whose entry went counts as channel content's again (:func:`_run_origin`). An id
+    longer than the mirror holds (``MAX_RUN_ID_CHARS``) is not kept: no step of such a run
+    is routed, and no entry counts as channel content's.
     """
     from kiro_crew.kas_workflows.mirror import MAX_RUN_ID_CHARS
     from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
 
     if len(workflow_id) > MAX_RUN_ID_CHARS:
         return
-    self._run_starts.pop(workflow_id, None)
-    self._run_starts[workflow_id] = start
-    while len(self._run_starts) > MAX_ROUTED_RUNS:
+    self._run_origins.pop(workflow_id, None)
+    self._run_holds.pop(workflow_id, None)
+    self._run_origins[workflow_id] = origin
+    while len(self._run_origins) > MAX_ROUTED_RUNS:
         # The new record's run may not be in the mirror yet: its call came first.
         gone = next(
-            (w for w in self._run_starts if w != workflow_id and w not in self.mirror), None
+            (w for w in self._run_origins if w != workflow_id and w not in self.mirror), None
         )
         if gone is None:
             return
-        del self._run_starts[gone]
+        self._run_origins.pop(gone)
+        self._run_holds.pop(gone, None)
+        self.__dict__.get("_outside_answers", {}).pop(gone, None)
 
 
-def _turn_start(self: KasWorkflowRouter, slot_key: str | None, session_id: str) -> RunStart:
-    """What *slot_key*'s turn on KAS session *session_id* has, for a run it starts now."""
-    return RunStart(
-        _turn_from_channel(self, slot_key),
-        _turn_is_self_wake(self, slot_key),
-        _turn_is_job_wake(self, slot_key, session_id),
-    )
+def _keep_origin(
+    self: KasWorkflowRouter, workflow_id: str, origin: RunOrigin | router_base.HeldOrigin
+) -> None:
+    """:func:`_note_run_origin` for what a turn's reader answered, with what it holds on."""
+    if not isinstance(origin, router_base.HeldOrigin):
+        _note_run_origin(self, workflow_id, origin)
+        return
+    _note_run_origin(self, workflow_id, origin.origin)
+    if workflow_id in self._run_origins:
+        self._run_holds[workflow_id] = origin
+
+
+def _note_outside(self: KasWorkflowRouter, workflow_id: str) -> None:
+    """Someone other than the machine's owner directs *workflow_id* from here on: no mode of
+    its chat answers its steps any more, nor does an "Always" given in one before. Who
+    it rested on stays kept (:func:`_run_senders`): a turn that reads its end runs their
+    words."""
+    kept = self._run_holds.get(workflow_id)
+    _note_run_origin(self, workflow_id, RunOrigin.OUTSIDE)
+    if workflow_id in self._run_origins:
+        # Each outside answer counts: an "Always" decided before it and written after goes.
+        counts = self.__dict__.setdefault("_outside_answers", {})
+        counts[workflow_id] = counts.get(workflow_id, 0) + 1
+    if kept is not None and workflow_id in self._run_origins:
+        self._run_holds[workflow_id] = kept
+    for session_id in list(self._step_grants):
+        step = self.mirror.run_for_step_session(session_id)
+        if step is not None and step[0] == workflow_id:
+            self._step_grants.pop(session_id)
 
 
 def _note_first_sight(self: KasWorkflowRouter, workflow_id: str) -> None:
-    """Keep what the turn running when a run the mirror did not hold was first seen had.
+    """Keep whose work the turn does that ran when a run the mirror did not hold was first seen.
 
     A run the chat's model starts shows first this way, while the turn that
     started it still runs: Kiro Agent sends its ``run_start`` once the model's
     ``run_workflow`` call has completed, before that turn's ``turn_end`` and its
-    prompt's answer. The chat's turn readers say whether channel content reached
-    that turn, whether it is a monitor's self-wake, and whether it is a background
-    job's wake with no Trust or YOLO on the run's parent session (:func:`_turn_start`);
-    a run the mirror would not hold, or one whose chat is not known, reads as channel
-    content's. A run whose ``run_workflow`` call frames were read first has its
-    record kept from the call (:func:`_note_card_run_call`), and is not first seen here.
+    prompt's answer. The chat's turn reader says whose work that turn does
+    (:func:`_turn_origin`); a run the mirror would not hold, or one whose chat is not
+    known, counts as channel content's. A run whose ``run_workflow`` call frames were
+    read first has its origin kept from the call (:func:`_note_card_run_call`), and is
+    not first seen here.
     """
     slot_key = self.slot_of(workflow_id) if workflow_id in self.mirror else None
     parent = self.mirror.parent_of(workflow_id) if slot_key else None
-    _note_run_start(self, workflow_id, _turn_start(self, slot_key, parent or ""))
-    if slot_key and (
-        _card_turn_runs(self, slot_key) or _turn_is_cards(self, self.mirror.parent_of(workflow_id))
-    ):
+    _keep_origin(self, workflow_id, _turn_origin(self, slot_key, parent or ""))
+    if slot_key and (_card_turn_runs(self, slot_key) or _turn_is_cards(self, parent)):
         _stop_card_run(self, workflow_id)
 
 
-def _turn_is_self_wake(self: KasWorkflowRouter, slot_key: str | None) -> bool:
-    """Whether *slot_key*'s running turn is a monitor's self-wake; False when it cannot be read."""
-    reader = self._slot_self_wake.get(slot_key) if slot_key else None
+def _turn_origin(
+    self: KasWorkflowRouter, slot_key: str | None, session_id: str
+) -> RunOrigin | router_base.HeldOrigin:
+    """Whose work a run does that *slot_key*'s turn on KAS session *session_id* starts now.
+
+    What the chat's turn reader says, a channel's with no reader or one that raises; and
+    another's while a background job's wake that takes no Trust or YOLO runs on that
+    session by the frames read so far (:func:`_turn_is_job_wake`), which the chat's own
+    turn may not have marked yet, or no longer.
+    """
+    if _turn_is_job_wake(self, slot_key, session_id):
+        return RunOrigin.OUTSIDE
+    reader = self._slot_turn_channel.get(slot_key) if slot_key else None
     try:
-        return reader is not None and reader() is True
-    except Exception:  # noqa: BLE001 -- an unreadable turn asks
-        logger.debug("chat turn's self-wake mark unreadable for %s", slot_key, exc_info=True)
-        return False
+        answer = RunOrigin.CHANNEL if reader is None else reader()
+        if isinstance(answer, router_base.HeldOrigin):
+            return dataclasses.replace(answer, origin=RunOrigin(answer.origin))
+        return RunOrigin(answer)
+    except Exception:  # noqa: BLE001 -- an unreadable turn counts as channel content's
+        logger.debug("chat turn's origin unreadable for %s", slot_key, exc_info=True)
+        return RunOrigin.CHANNEL
 
 
 def _turn_is_job_wake(self: KasWorkflowRouter, slot_key: str | None, session_id: str) -> bool:
     """Whether a job's wake with no Trust or YOLO runs on *slot_key*'s KAS session *session_id*.
 
-    False with no reader; True when the reader raises, so the run's steps are judged
-    as Normal.
+    False with no reader; True when the reader raises, so no mode answers the run's steps.
     """
     reader = self._slot_job_wake.get(slot_key) if slot_key else None
     try:
         return reader is not None and reader(session_id) is True
-    except Exception:  # noqa: BLE001 -- an unreadable turn is judged as Normal
+    except Exception:  # noqa: BLE001 -- an unreadable turn takes no mode
         logger.debug("chat turn's job wake mark unreadable for %s", slot_key, exc_info=True)
-        return True
-
-
-def _turn_from_channel(self: KasWorkflowRouter, slot_key: str | None) -> bool:
-    """Whether channel content reached *slot_key*'s running turn; True when it cannot be read."""
-    reader = self._slot_turn_channel.get(slot_key) if slot_key else None
-    try:
-        return True if reader is None else reader() is not False
-    except Exception:  # noqa: BLE001 -- an unreadable turn counts as channel content's
-        logger.debug("chat turn's channel content unreadable for %s", slot_key, exc_info=True)
         return True
 
 
@@ -638,9 +778,9 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
     mirror holds under another session is another chat's, left alone. A call whose
     first frame (``tool_call``) was read with no card mark, and while no observe turn
     for a card run's end was pending on the session (:func:`_card_end_unread`), stays
-    that turn's when its completion is read during a card's turn: what that turn had
-    is kept as its run's record (:class:`RunStart`, read at the call's first frame),
-    so the run's first sight does not stop it either.
+    that turn's when its completion is read during a card's turn: whose work that turn
+    did (:func:`_turn_origin`, read at the call's first frame) is kept as its run's
+    origin, so the run's first sight does not stop it either.
     """
     from kiro_crew.kas_workflows.mirror import MAX_RUN_ID_CHARS
     from kiro_crew.kas_workflows.router import MAX_ROUTED_RUNS
@@ -673,7 +813,7 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
             or _card_end_unread(self, session_id)
         )
         if key is not None and not card:
-            self._person_calls[key] = _turn_start(self, slot_key, session_id)
+            self._person_calls[key] = _turn_origin(self, slot_key, session_id)
             while len(self._person_calls) > MAX_ROUTED_RUNS:
                 self._person_calls.pop(next(iter(self._person_calls)))
         return
@@ -685,7 +825,7 @@ def _note_card_run_call(self: KasWorkflowRouter, session_id: str, update: Any) -
     if self.mirror.parent_of(workflow_id) not in (None, session_id):
         return
     if turn is not None:
-        _note_run_start(self, workflow_id, turn)
+        _keep_origin(self, workflow_id, turn)
     elif _turn_is_cards(self, session_id) or _card_turn_runs(self, slot_key):
         _stop_card_run(self, workflow_id)
         _send_card_stop(self, workflow_id)
@@ -787,7 +927,7 @@ def _card_end_unread(self: KasWorkflowRouter, session_id: str) -> bool:
     observe turn has entered the card mark.
     """
     self._expire_observes()
-    return any(held[2] == session_id and held[4] for held in self._observes.values())
+    return any(held[2] == session_id and held[5] for held in self._observes.values())
 
 
 async def _cancel_card_run(self: KasWorkflowRouter, workflow_id: str) -> None:
@@ -846,7 +986,6 @@ def _retained_event(event: Any) -> Any:
     tool-call cache's own bound (``TOOL_CALL_CACHE_MAX_PAYLOAD_CHARS``), keeps
     nothing.
     """
-    import dataclasses
     import json
 
     from kiro_crew.kas_workflows.step_identity import payload_bound
@@ -871,7 +1010,10 @@ def _retained_event(event: Any) -> Any:
 
 
 async def recheck_pending(
-    self: KasWorkflowRouter, approving: Collection[str] = (), yolo_on: Collection[str] = ()
+    self: KasWorkflowRouter,
+    approving: Collection[str] = (),
+    *,
+    covered: Collection[str] = (),
 ) -> int:
     """Judge held approvals again after a chat's approval mode changed.
 
@@ -882,15 +1024,12 @@ async def recheck_pending(
     calls the change approved (``slot_approval._sweep_pending_approvals``, the mode
     set to Trust or YOLO): a held step of one of those chats that now reads Trust
     is approved too, whether or not its mode changed. A change to Trust reads, and
-    a press on one request, approve no held step. Returns how many were answered here.
+    a press on one request, approve no held step. *covered* names the held approvals a
+    person's yes to another step just covered for the session (:func:`_remember_limits`),
+    judged and approved the same way. Returns how many were answered here.
 
-    A step a held rule or a person-only call holds is skipped, except one held only
-    by the question before a cloud command that cannot be undone
-    (``PendingApproval.soft_held``) in a chat of *yolo_on*, the chats this change
-    turned YOLO on for, while a live YOLO reaches its run (:func:`_yolo_reaches_run`):
-    it is judged again, and approved only when nothing else now holds or refuses it,
-    as a live YOLO would have run it unasked. One that kept no identity event
-    cannot be judged again, so it keeps waiting for the person. With the switch off,
+    A step the tool gate still holds for a person in the mode the chat is on now keeps
+    waiting. One that kept no identity event is refused. With the switch off,
     read when a step is judged again or under the write lock right before its
     approval is written (``router_answers._send``), nothing is approved or rejected:
     the step keeps waiting.
@@ -904,22 +1043,13 @@ async def recheck_pending(
             continue
         if key in self._answering:
             continue  # a person is answering it
-        slot_key = self.slot_of(approval.workflow_id) or ""
-        approve = slot_key in approving
-        if approval.gate_held and not (
-            approval.soft_held
-            and approval.gate_event is not None
-            and approve
-            and slot_key in yolo_on
-            and _yolo_reaches_run(self, approval.workflow_id)
-        ):
-            continue  # a held rule or a person-only call covers it
+        approve = key in covered or (self.slot_of(approval.workflow_id) or "") in approving
         mode = self._current_mode(approval.workflow_id)
         if not approve and mode == self._decided_under.get(key):
             continue  # nothing changed since this one was last judged
         self._decided_under[key] = mode
-        # ``judged``, the mode read once after the checks, decides the rest.
-        refusal, held, judged = await self._recheck_refusal(approval)
+        # ``judged``, the mode the checks ran under, decides the rest.
+        refusal, gate, judged = await self._recheck_refusal(approval)
         if self._pending.get(key) is not approval or key in self._answering:
             # Answered, or a person began answering it, meanwhile: not
             # decided here, so a later sweep may still decide it.
@@ -928,8 +1058,8 @@ async def recheck_pending(
         if refusal == SWITCHED_OFF_REFUSAL:
             self._decided_under.pop(key, None)
             continue  # the switch is off: it waits for a Stop, as every held step does
-        if held and not refusal:
-            continue
+        if gate.held and not refusal:
+            continue  # only a person may answer it, in the mode the chat is on now too
         if refusal:
             self._pending.pop(key, None)
             self._decided_under.pop(key, None)
@@ -945,8 +1075,6 @@ async def recheck_pending(
             continue
         if not approve or judged is None or judged[0] != router_base.MODE_TRUST:
             continue  # held: only a change that approved its chat's held calls approves it
-        if approval.gate_held and judged[1] != "yolo":
-            continue  # YOLO went off while it was judged: it still waits for the person
         self._pending.pop(key, None)
         self._sweeping[key] = approval
         ok = False

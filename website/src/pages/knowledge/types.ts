@@ -40,6 +40,12 @@ export interface SourceLocation {
   source_id: string
   section_title?: string
   chunk_range?: string
+  /** The source's display name. */
+  source_name?: string | null
+  /** The cited file within a folder or vault source. */
+  file_path?: string
+  /** The cited artifact's display name, shown as is: it may hold a slash. */
+  artifact_name?: string
 }
 
 /**
@@ -67,7 +73,9 @@ export interface SourceSpend {
   files_skipped: number
   files_pending: number
   chunks_embedded: number
-  estimated_llm_calls_remaining: number
+  /** `null` when the size stats could not run: the source's folder sits on a
+   * mount whose probes are stuck, so the list answers without an estimate. */
+  estimated_llm_calls_remaining: number | null
 }
 
 export interface Source {
@@ -96,6 +104,9 @@ export interface Source {
   summary_topic?: string
   summary_themes?: string
   spend?: SourceSpend
+  /** Set when it holds documents whose end did not fit in the library. The line
+   *  figures come only for a source of one document. */
+  partial?: { documents: number } & PartialLines | null
   /** False when the gateway refuses Sync (409 source_not_syncable), e.g. the Auto-added source. */
   syncable?: boolean
   /** True while a folder scan of this source runs. sync_status reads 'synced'
@@ -107,7 +118,14 @@ export interface Source {
   audience_bot?: string | null
 }
 
-export interface SourceFileInfo {
+/** How far a partly indexed document is stored. `indexed_lines` is 0 when the cut
+ *  falls inside its first line. */
+export interface PartialLines {
+  indexed_lines?: number
+  document_lines?: number
+}
+
+export interface SourceFileInfo extends PartialLines {
   file_path: string
   status: 'pending' | 'scanning' | 'done' | 'deduped' | 'failed' | 'skipped'
   error_message?: string | null

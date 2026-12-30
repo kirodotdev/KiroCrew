@@ -31,10 +31,25 @@ if TYPE_CHECKING:
     from kiro_crew.hooks import ToolCall
     from kiro_crew.platform.spec_denied_grant import SpecDeniedGrant
 
-#: kiro-cli's shell and write names, as :func:`gate_tiers._spec_builtin_names` gives them.
+#: kiro-cli's shell and write names, as :func:`gate_spec_tiers._spec_builtin_names` gives them.
 _SHELL_NAMES = frozenset({"execute_bash", "execute_pwsh"})
+
+#: How many ``deniedCommands`` entries the refusal row matches on one match budget
+#: (:func:`refusal_groups`), so a longer list never leaves an entry less budget
+#: than a list of this length gives it.
+REFUSAL_GROUP = 64
 _WRITE_NAMES = frozenset({"fs_write", "fs_append", "str_replace"})
 _WEB_FETCH = "web_fetch"
+
+
+def drive_relative(path: str) -> bool:
+    r"""Whether *path* names a drive letter but no root (``C:x``, ``C:``); False off Windows.
+
+    Win32 resolves such a path against that drive's own current directory, which
+    need not be the session directory, so it cannot be judged by joining it to *cwd*.
+    A UNC share and a device or verbatim prefix are not this shape."""
+    drive, rest = os.path.splitdrive(path)
+    return len(drive) == 2 and drive[1] == ":" and not rest.startswith(("\\", "/"))
 
 
 def _path_denied(
@@ -42,7 +57,7 @@ def _path_denied(
 ) -> bool | None:
     r"""Whether a deny in *patterns* covers the write *target*, or ``None`` (unknown).
 
-    Read wider than :func:`gate_tiers._write_target_uncovered` reads an allowlist:
+    Read wider than :func:`gate_spec_tiers._write_target_uncovered` reads an allowlist:
     the target is denied when ANY of its spellings (as written, normalized, or
     symlink-resolved) is covered, or covered by an entry whose directory part is
     resolved through a link. A relative target with no session directory, a target lookup
@@ -92,6 +107,8 @@ def _path_denied(
     # breaks it; the cwd's names are judged as written; ``C:..\x`` is absolute only once
     # trimmed. A device form (``\\.\``, ``//?/``) is folded as written: the fold applies its
     # ``..`` as Win32 does, where ``normpath`` pins its prefix (``\\.\C:\..\UNC\h``).
+    if drive_relative(expanded):  # its drive's own current directory need not be *cwd*
+        return True if os.path.isabs(cwd) and denied(os.path.join(cwd, expanded)) else None
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return None
@@ -348,6 +365,30 @@ def _first_word(text: str) -> tuple[str, str]:
     return word, space + rest
 
 
+def refusable_deny(raw: object) -> bool:
+    """Whether the refusal row can refuse what the ``deniedCommands`` entry *raw*
+    names (``kas_spec_denies._refusable_deny`` says why): Crew reads it as wide as
+    kiro-cli and it writes no ``allowed_commands.UNGRANTABLE_COMMAND_CHARS``."""
+    pattern = allowed_commands.parse_deny(raw)
+    return pattern is not None and not pattern.writes_ungrantable
+
+
+def refusal_groups(denied: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
+    """The groups of *denied* the refusal row matches, each on a budget of its own.
+
+    A list of :data:`REFUSAL_GROUP` entries or fewer is one group, in written
+    order. A longer one is three: its first entries as written, its first
+    :func:`refusable_deny` entries (the ones refused on their own when KAS misses
+    an entry, ``kas_spec_denies.uncarried_denied_commands``), and the rest. Each
+    entry a shorter list refused is then matched among at most as many entries,
+    in the same order, so the extra entries never spend its budget."""
+    if len(denied) <= REFUSAL_GROUP:
+        return (denied,)
+    refusable = tuple(raw for raw in denied if refusable_deny(raw))[:REFUSAL_GROUP]
+    groups = (denied[:REFUSAL_GROUP], refusable, denied[REFUSAL_GROUP:])
+    return tuple(group for group in groups if group)
+
+
 def spec_denies_refusal(call: ToolCall, names: tuple[str, ...]) -> str | None:
     """Why the ``spec-denies`` row refuses *call*, or ``None``: its spec's checked
     ``deniedCommands`` or write ``deniedPaths`` names it. A ``deny_policy``: the
@@ -365,7 +406,8 @@ def spec_denies_refusal(call: ToolCall, names: tuple[str, ...]) -> str | None:
         return None
     prefix = "Blocked by this agent's spec: "
     if grant.denied_commands and call.is_shell and _SHELL_NAMES.intersection(names):
-        if shell_denies_match(grant.denied_commands, call.command) is True:
+        groups = refusal_groups(grant.denied_commands)
+        if any(shell_denies_match(group, call.command) is True for group in groups):
             return prefix + "the command matches its deniedCommands"
     if grant.denied_write_paths and _is_write(call, names):
         if _write_denied(call, grant) is True:

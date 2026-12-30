@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { offlineProps } from '../../utils/offline'
+import { usePaneOnline } from '../../lib/offlineReading'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
 import { Clock, FolderX, XCircle } from 'lucide-react'
@@ -23,6 +25,8 @@ import { armInFlightCloseHold, confirmCloseHold, extendInFlightCloseHold, fetchS
 const CLOSE_HOLD_KEEPALIVE_MS = 10_000
 import { collectFolderSubtreeIds } from '../../utils/folderTree'
 import type { ChatFolder } from '../../types'
+import { thrownNotice } from '../../utils/thrownNotice'
+import type { ErrorReport } from '../../utils/errorReport'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 
 /** Why a previewed root stays, per the server's `root_kept`. */
@@ -88,11 +92,13 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
   closeOnly?: boolean
   onClose: () => void
 }) {
+  const paneOnline = usePaneOnline()
   const queryClient = useQueryClient()
   const dispatch = useAppDispatch()
   const activeSlot = useAppSelector(s => s.chat.activeSlot)
   const [includeTopLevel, setIncludeTopLevel] = useState(false)
   const [error, setError] = useState('')
+  const [errorReport, setErrorReport] = useState<ErrorReport | undefined>()
   const [notice, setNotice] = useState('')
   // Busy lines make rows tall, so the capped list can hide a session it will
   // close: fade its bottom edge while more rows sit below.
@@ -136,7 +142,8 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
   // query key moving. Close reads it again first and, when it moved, shows the new
   // count and asks for a second press instead of closing on the old one.
   const closeAfterRecount = async () => {
-    setError(''); setNotice('')
+    if (!paneOnline) return
+    setError(''); setErrorReport(undefined); setNotice('')
     if (conductors.length > 0) {
       const shown = workerCounts.data
       const fresh = (await workerCounts.refetch()).data
@@ -233,7 +240,10 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
       }
       onClose()
     },
-    onError: (e) => setError(e instanceof Error ? e.message : i18nT('components.errorBoundary.something_went_wrong')),
+    onError: (e) => {
+      const { message, report } = thrownNotice(e, i18nT('pages.chatSidebar.cleanup_request_failed'))
+      setError(message); setErrorReport(report)
+    },
   })
   const title = root
     ? i18nT(closeOnly ? 'pages.chatSidebar.close_all_sessions_in_title' : rootKept ? 'pages.chatSidebar.close_sessions_in_title' : 'pages.chatSidebar.close_sessions_and_delete_title', { name: root.name })
@@ -248,6 +258,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
           className="text-[12px] px-2 py-1 whitespace-nowrap"
           data-testid="folder-cleanup-confirm"
           disabled={cleanup.isPending || (!closeOnly && preview.isFetching) || countingWorkers}
+          {...(paneOnline ? {} : offlineProps(false, i18nT('utils.offline.close_sessions')))}
           onClick={() => { void closeAfterRecount() }}
         >{root
           ? (closeOnly
@@ -337,7 +348,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
               </>)}
       </div>
       {notice && <div className="text-[12px] text-muted mb-2" role="status" data-testid="folder-cleanup-notice">{notice}</div>}
-      <ErrorNotice message={error} askAgent onHandoff={onClose} className="mb-2" testId="folder-cleanup-error" />
+      <ErrorNotice message={error} report={errorReport} askAgent onHandoff={onClose} className="mb-2" testId="folder-cleanup-error" />
       </div>
     </Modal>
   )

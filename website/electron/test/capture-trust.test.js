@@ -203,3 +203,37 @@ describe("createCaptureTrust", () => {
     }
   });
 });
+
+describe("one-shot capture surfaces", () => {
+  it("grants a once-registered surface its first request only", () => {
+    // The Mochi crop window: its page makes one request right after it opens.
+    // A page kept open (hidden) must not get a second whole-screen frame.
+    const crop = surface(`${PANE}/app-windows/mochi/snip.html`);
+    assert.equal(registerCaptureSurface(crop.wc, PANE, { once: true }), true);
+    const trust = trustOver(crop);
+    assert.equal(trust({ frame: crop.main }), true);
+    assert.equal(trust({ frame: crop.main }), false);
+    assert.equal(trust({ frame: crop.main }), false);
+    assert.equal(registeredOrigin(crop.wc), undefined);
+  });
+
+  it("keeps the grant when the first request is refused", () => {
+    // A refused request (wrong origin) is not the page's capture, so it must
+    // not use the grant up.
+    const crop = surface(`${DASH}/elsewhere`);
+    registerCaptureSurface(crop.wc, PANE, { once: true });
+    const trust = trustOver(crop);
+    assert.equal(trust({ frame: crop.main }), false);
+    crop.main.url = `${PANE}/app-windows/mochi/snip.html`;
+    assert.equal(trust({ frame: crop.main }), true);
+    assert.equal(trust({ frame: crop.main }), false);
+  });
+
+  it("leaves a surface registered without once open to repeated requests", () => {
+    const dash = surface(`${DASH}/chat`);
+    registerCaptureSurface(dash.wc, DASH);
+    const trust = trustOver(dash);
+    assert.equal(trust({ frame: dash.main }), true);
+    assert.equal(trust({ frame: dash.main }), true);
+  });
+});

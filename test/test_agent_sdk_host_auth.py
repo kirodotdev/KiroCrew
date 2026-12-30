@@ -25,7 +25,7 @@ from kiro_crew.agent_sdk import host_auth, native_allow_stores, tool_gate
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.doctor_checks import render
 from kiro_crew.security import paths as security_paths
-from kiro_crew.security import paths_targets
+from kiro_crew.security import paths_lists, paths_targets
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 SRC = Path(__file__).resolve().parent.parent / "src"
@@ -306,10 +306,22 @@ def test_the_override_pairing_is_the_declaration_projection() -> None:
     relocated token is still fenced. The pairing has to name the same leaf the
     floor fences and the same variable the resolver reads -- it was a third
     hand-maintained copy of both."""
-    assert security_paths._OVERRIDE_ANCHORED_LEAVES == (
+    declared = (
         host_auth.override_anchored_leaves()
         + native_allow_stores.override_anchored_leaves()
         + identity_stores.override_anchored_leaves()
+        + paths_lists._APPDATA_ANCHORED_LEAVES
+    )
+    # On Windows a row an app backend is sent another spelling of (goose's ``APPDATA``) names it too.
+    spelt = paths_targets._ADAPTER_SPELLING_ENVS
+    assert set(spelt) <= set(paths_targets._PROFILE_FOLDER_ENVS)
+    assert security_paths._OVERRIDE_ANCHORED_LEAVES == tuple(
+        (
+            (leaf, envs, under)
+            if leaf in paths_lists._PROFILE_FOLDER_LEAVES
+            else (leaf, (*envs, *(spelt[e] for e in envs if e in spelt)), under)
+        )
+        for leaf, envs, under in declared
     )
     assert security._OVERRIDE_ANCHORED_LEAVES is security_paths._OVERRIDE_ANCHORED_LEAVES
     assert security_paths._OVERRIDE_ANCHORED_LEAVES, "no leaf is override-anchored; vacuous"
@@ -745,6 +757,18 @@ def test_a_harness_that_signs_in_on_its_own_says_where_its_terminal_is() -> None
             assert host_auth.HOST_TERMINAL_NOTE in text, declaration.backend
 
 
+def test_the_sign_in_steps_are_the_commands_the_remedy_names() -> None:
+    """The panel shows the steps beside the prose, so the two never name two commands."""
+    stepped = [d for d in host_auth.AGENT_AUTH_DECLARATIONS if d.sign_in_steps]
+    assert len(stepped) >= 7
+    for declaration in stepped:
+        assert host_auth.signs_in_separately(declaration.backend), declaration.backend
+        # Codex's prose names its sign-in without the command.
+        if declaration.backend != "codex":
+            for step in declaration.sign_in_steps:
+                assert step in declaration.sign_in_remedy, declaration.backend
+
+
 def test_the_kiro_signed_out_message_tells_the_user_to_send_again() -> None:
     """The signed-out message ends at sending again, not at starting a new chat.
 
@@ -841,6 +865,17 @@ def test_a_kas_message_names_the_sign_out_that_lets_a_waiting_key_in(monkeypatch
     # row: the dashboard keeps its sign-in strip and Resume.
     assert host_auth.kas_sentence_route(text) == plain
     assert host_auth.kas_signed_out_route(text) == "bundle"
+
+    # The key is off because the settings could not be read: that is the cause named,
+    # and the dashboard keeps this row's own text, which holds it.
+    from kiro_crew.dashboard.chat_turn.recovery import _kas_signed_out_notice
+
+    unread = host_auth.signed_out_message("kas", route=kas_route.KasRoute(config_unread=True))
+    assert unread == f"{base} {host_auth.kas_config_unread_note(quoted=True)}"
+    assert "config.json" in unread and "`kirocrew doctor`" in unread
+    assert host_auth.kas_signed_out_route(unread) == "bundle"
+    assert _kas_signed_out_notice(unread) == {}
+    assert _kas_signed_out_notice(base) != {}
 
     # A caller with no runtime reads the last spawn: the model-refused message,
     # where an expired sign-in also lands, in the panel's plain form.

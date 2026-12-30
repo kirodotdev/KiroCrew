@@ -9,6 +9,7 @@ their sink.
 
 from __future__ import annotations
 
+import enum
 import json
 import re
 import weakref
@@ -57,10 +58,8 @@ _MAX_PLAN_CHARS = 16000
 
 #: Option kinds a person may pick. Anything else on a request is not offered.
 _OFFERED_KINDS = frozenset({"allow_once", "allow_always", "reject_once", "reject_always"})
-#: The kinds a request answered once only (``PendingApproval.one_time_only``) does
-#: not offer a person: approve once or reject, as the chat's own plan request and
-#: its question before a cloud command that cannot be undone
-#: (``KasWorkflowRouter._answer`` sends one once).
+#: The kinds a plan handoff does not offer a person: approve once or reject, as the
+#: chat's own plan request (``KasWorkflowRouter._answer`` sends one once).
 _STANDING_KINDS = frozenset({"allow_always", "reject_always"})
 
 
@@ -180,9 +179,11 @@ class KasRuntime(Protocol):
         result: dict[str, Any],
         *,
         withdrawal_check: Callable[[], None] | None = None,
+        on_written: Callable[[bytes], None] | None = None,
     ) -> None:
         """``withdrawal_check`` runs under the write lock right before the write and
-        may raise to withdraw it (``AcpRuntime.send_response``)."""
+        may raise to withdraw it; ``on_written`` once the pipe took the frame, before
+        the drain (``AcpRuntime.send_response``)."""
 
     async def send_notification(self, method: str, params: dict[str, Any]) -> None: ...
 
@@ -253,39 +254,42 @@ class PendingApproval:
     #: answer judge it again (``router_gate._recheck_refusal``). Never sent to a client.
     raw_params: Mapping[str, Any] | None = None
     gate_event: Any = None
-    #: The tool gate held it (a moved Bot's held rule): no approval mode or grant
-    #: answers it, only a person.
-    gate_held: bool = False
-    #: Held only by the question before a cloud command that cannot be undone
-    #: (``policy.StepGate.soft_only``): turning YOLO on where it reaches the run
-    #: judges it again (``router_gate.recheck_pending``).
-    soft_held: bool = False
-    #: That question asks the person for it, whatever else holds it too
-    #: (``policy.StepGate.soft_confirm``; not where the chat's YOLO lifts it).
-    soft_confirm: bool = False
+    #: The held Bot limits an allow covers for the owning chat's session, which the card
+    #: names on each allow it offers (``router_gate._session_limits``).
+    session_limits: tuple[str, ...] = ()
+    #: The cloud services (``aws ec2``) it covers there too, each for every command of it
+    #: that cannot be undone (``security.soft_confirm``).
+    session_services: tuple[str, ...] = ()
     #: Its ``router_answers.AnswerClaim``: the only authority for answering it.
     claim: Any = field(default=None, compare=False, repr=False)
-
-    @property
-    def one_time_only(self) -> bool:
-        """Whether a person answers it this once only: a plan, or a call the question
-        before a cloud command that cannot be undone asks about, whose standing grant
-        would never be read (``_admit_request`` reads no grant for a held call)."""
-        return self.is_plan or self.soft_confirm
 
     def _card_grant(self, option: Mapping[str, str]) -> dict[str, Any] | None:
         """What picking *option* grants, as its card states it; None on a plan's card.
 
         ``once`` for every option of a request whose command is unreadable, and
         for an "always" allow with no :attr:`grant_key` to match on; otherwise
-        :func:`_option_grant`.
+        :func:`_option_grant`. An allow that also covers held Bot limits or cloud
+        services for the chat's session (:attr:`session_limits`,
+        :attr:`session_services`) is not ``once``: it names each in ``sessionLimits``.
         """
         if self.is_plan:
             return None
         kind = option.get("kind")
         if self.command_unreadable or (self.grant_key is None and kind == "allow_always"):
-            return {"scope": "once", "match": None}
-        return _option_grant(kind, (self.grant_key or "").startswith("cmd:"))
+            grant: dict[str, Any] = {"scope": "once", "match": None}
+        else:
+            grant = _option_grant(kind, (self.grant_key or "").startswith("cmd:"))
+        covers = self.session_limits or self.session_services
+        if covers and kind in ("allow_once", "allow_always"):
+            from kiro_crew.dashboard.session_approvals import limit_text
+
+            if grant["scope"] == "once":
+                grant["scope"] = "session"
+            grant["sessionLimits"] = [
+                *(f"{name} commands that cannot be undone" for name in self.session_services),
+                *(limit_text(limit) for limit in self.session_limits),
+            ]
+        return grant
 
     def to_payload(self) -> dict[str, Any]:
         return {
@@ -297,7 +301,7 @@ class PendingApproval:
             "options": [
                 {**dict(o), "grant": self._card_grant(o)}
                 for o in self.options
-                if not (self.one_time_only and o.get("kind") in _STANDING_KINDS)
+                if not (self.is_plan and o.get("kind") in _STANDING_KINDS)
             ],
             # A plan handoff carries KAS's text and, when KAS sent it, the steps
             # to add as a tree (``_meta.kiro.workflowPlan``), already neutralized.
@@ -383,6 +387,10 @@ def _reject_result(params: Mapping[str, Any]) -> dict[str, Any]:
     return {"outcome": {"outcome": "selected", "optionId": option_id}}
 
 
+#: A teammate's answer whose access ended while it waited: nothing was recorded or sent.
+ACCESS_ENDED = "Your access to this Crew ended, so nothing was answered."
+
+
 def _alive(ref: "weakref.ReferenceType[Any] | None") -> Any:
     runtime = ref() if ref is not None else None
     return runtime if runtime is not None and runtime.is_alive() else None
@@ -400,13 +408,60 @@ MODE_TRUST_READS = "trust_reads"
 
 
 #: ``(from_channel) -> (mode, reason)``: the owning chat's mode NOW for a step of a
-#: run channel content started (*from_channel*) or not, and the SEL provenance an
-#: auto-approval under it records (``trust``, ``yolo``, ``scoped``, ...).
+#: :attr:`RunOrigin.CHANNEL` run (*from_channel*) or of the chat's own, and the SEL provenance
+#: an auto-approval under it records (``trust``, ``yolo``, ``scoped``, ...).
 ModeReader = Callable[[bool], tuple[str, str]]
 
-#: ``() -> bool``: whether channel content reached the owning chat's running turn
-#: NOW, True when no turn runs; read when a run is first seen (``note_chat_session``).
-TurnChannelReader = Callable[[], bool]
+
+@dataclass(frozen=True)
+class ChatModeReader:
+    """A :data:`ModeReader` with the owning *chat*, whose session keeps the kinds its owner
+    already allowed (``dashboard.session_approvals``)."""
+
+    read: ModeReader
+    chat: Any
+
+    def __call__(self, from_channel: bool) -> tuple[str, str]:
+        return self.read(from_channel)
+
+
+class RunOrigin(enum.IntEnum):
+    """Whose work a run does, so what its chat's mode answers for its steps.
+
+    Kept with the run for its whole life (``router_gate._note_run_origin``). Falsy for the
+    chat's own.
+    """
+
+    #: The chat's own: the mode answers its steps as it answers the chat's own turn.
+    CHAT = 0
+    #: A messaging channel's, or one whose start this gateway did not see: the mode answers
+    #: an ordinary call, but not under ``--approval yolo``'s grant, and nothing that holds one.
+    CHANNEL = 1
+    #: A Dashboard card's, a teammate's, or an app's in a chat that is not its own: no mode
+    #: answers, so every call waits for a person.
+    OUTSIDE = 2
+
+
+@dataclass(frozen=True)
+class HeldOrigin:
+    """A run's origin, the chat's own or a channel's, that holds only while *holds* answers
+    True.
+
+    A run a Shared Crew teammate's turn started, or one whose turn ran a teammate's
+    words (*senders*, ``turn_sender.Senders``): *holds* asks whether each of them is
+    still admitted, at every read of the run's origin (``router_gate._run_origin``), and
+    the run is another's from the first read it does not. The turn that reads the run's
+    end runs their words too (``KasWorkflowRouter.observe_senders``).
+    """
+
+    origin: RunOrigin
+    senders: tuple[str, ...]
+    holds: Callable[[], bool]
+
+
+#: ``() -> RunOrigin | HeldOrigin``: whose work the owning chat's running turn does NOW;
+#: read when a run is first seen (``note_chat_session``).
+TurnChannelReader = Callable[[], "RunOrigin | HeldOrigin"]
 
 #: ``() -> bool``: whether a Dashboard card's turn runs on the owning chat's session
 #: NOW; read when a run is first seen (``note_chat_session``).
@@ -416,11 +471,7 @@ CardTurnReader = Callable[[], bool]
 #: no person has opened, ``slot.unattended``); read when a step asks.
 UnattendedReader = Callable[[], bool]
 
-#: ``() -> bool``: whether the owning chat's running turn is a monitor's self-wake
-#: NOW; read when a run is first seen (``note_chat_session``).
-SelfWakeReader = Callable[[], bool]
-
-#: ``(session_id) -> bool``: whether a background job's wake that has no Trust or YOLO
+#: ``(session_id) -> bool``: whether a background job's wake that takes no Trust or YOLO
 #: runs NOW on the owning chat's KAS session *session_id*, by the frames read so far;
 #: read on the reader loop when a run is first noted (``note_chat_session``).
 JobWakeReader = Callable[[str], bool]
@@ -532,9 +583,9 @@ class DashboardHooks:
     - ``transcript_changed(workflow_id, node_id)``: a step's transcript
       (``step_transcripts``) changed; called on the loop by every frame that
       changed it and must return at once (the dashboard coalesces and pushes).
-    - ``mark_others_wrote(slot_key)``: channel content reached the chat with no
-      turn to carry it (a step's note that wakes no turn), so the chat's
-      ``_others_wrote`` and ``_wake_foreign_wrote`` are set.
+    - ``mark_others_wrote(slot_key)``: the note of a run that is not the chat's own
+      reached the chat with no turn to carry it (a step's note that wakes no turn),
+      so the chat's ``_others_wrote`` and ``_wake_foreign_wrote`` are set.
 
     Every hook is best effort: a missing one or one that raises costs the
     signal, never the run.

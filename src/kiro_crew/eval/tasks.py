@@ -448,7 +448,7 @@ def _run_check(case: Case, origin: Path, pyc: str) -> dict[str, Any]:
         return {"pass": False, "parts": {}, "notes": ["hidden check timed out"]}
     finally:
         kill_group(proc.pid)
-    for line in reversed(stdout.splitlines()):
+    for line in reversed(stdout.split("\n")):
         try:
             verdict = json.loads(line)
         except ValueError:
@@ -1600,7 +1600,7 @@ def _jsonl_objects(path: Path) -> list[dict[str, Any]]:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
-    return [obj for obj in map(_json_line, text.splitlines()) if obj is not None]
+    return [obj for obj in map(_json_line, text.split("\n")) if obj is not None]
 
 
 def _served_models(out: Path) -> list[str]:

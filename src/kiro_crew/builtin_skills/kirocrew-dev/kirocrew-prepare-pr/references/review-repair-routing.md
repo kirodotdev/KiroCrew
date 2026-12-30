@@ -9,7 +9,7 @@ Phase 2's read-only local review:
 | Finding source | Repair preference, in order |
 |---|---|
 | Opus-family review lane | latest available Opus -> older Opus generations -> lower-capability available general model |
-| GPT 6.1 review lane | GPT 6 Astra -> GPT 6.1 Sol -> older capable GPT -> available general fallback |
+| GPT 6.2 review lane | GPT 6 Astra -> GPT 6.1 Sol -> older capable GPT -> available general fallback |
 
 1. Read current-head findings, settle whole-design concerns first, and apply the
    three questions above. Verify the originating lane; do not route by model names

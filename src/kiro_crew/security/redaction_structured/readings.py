@@ -42,12 +42,18 @@ reads text with ``str`` methods.
 
 from __future__ import annotations
 
+import bisect
 import functools
 import string
 import unicodedata
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE_RUN_RE
+
+from .charsets import BACKSLASHES_MAX
+from .model import SECRET
 
 Reading = tuple[str, Callable[[int], int], dict[int, int]]
 
@@ -271,3 +277,248 @@ def joined_reading(
         {},
         tuple(unexamined),
     )
+
+
+#: Whether ``engine.scan`` reads a text's JSON strings decoded too; off inside
+#: :func:`escapes_as_written`. Task-local, so one caller's scope reaches no other task.
+JSON_READING: ContextVar[bool] = ContextVar("kirocrew_redaction_json_reading", default=True)
+
+
+@contextmanager
+def escapes_as_written() -> Iterator[None]:
+    """Run the enclosed scans on the text as written only: ``engine.scan`` reads no
+    :func:`json_reading` and no escaped member name. For a caller that undoes the escapes
+    itself, one level at a time, and decides from what the scan finds in each level and
+    in each form it builds (``decisions.scan_text``, ``credential_cut``). Re-entrant."""
+    token = JSON_READING.set(False)
+    try:
+        yield
+    finally:
+        JSON_READING.reset(token)
+
+
+#: The character each JSON string escape after its backslash stands for, but ``\u``.
+_JSON_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", '"': '"', "\\": "\\"}
+_JSON_ESCAPES["/"] = "/"
+_HEX = frozenset(string.hexdigits)
+
+
+def json_reading(text: str, quotes: list[int] | None = None) -> Reading:
+    """Read *text* as the JSON strings it holds would decode.
+
+    Each escape (``\\n``, ``\\u00e9``, a surrogate pair, ``\\"``, ``\\\\``, ``\\/``) is the
+    one character it stands for. Whether a quote opens or closes a string is read forward,
+    line by line (:func:`_read_json`), never guessed from the characters around it. A
+    quote that opens a JSON value (after ``:``, ``[`` or ``,``) or a member name (after
+    ``{``) is a line break, so the value starts a line as its decoded text does. That
+    quote and its delimiter are JSON's own, read as written: an escape there is a
+    character of a string, never a delimiter. An escaped quote, ``\\"`` or ``\\u0022``,
+    that closes a member name whose value is code is a line break too
+    (:func:`_ends_member_name`). An escape maps back onto its last character and
+    ``struck`` takes a hit that starts there back to its backslash, so a hit covers each
+    whole escape it reads.
+
+    With *quotes*, *text* is such a reading itself and *quotes* the offsets (in text order)
+    of the quotes it decoded: an escape is then read only inside a JSON string one of them
+    opens, so a JSON string inside a JSON string reads as its own escapes decode. Elsewhere
+    a backslash stands for itself, as an escaped backslash and a letter (``\\\\n``) read
+    once do.
+    """
+    view, to_text, struck, _state = _read_json(text, quotes)
+    return view, to_text, struck
+
+
+def json_state(text: str) -> str:
+    """The quotes that open the JSON strings still open where *text* ends, as
+    :func:`json_reading` reads it forward: ``"`` for a string of the text, then ``\\"``
+    for a string of the JSON text inside it. A stream puts them in front of a look-behind
+    it cuts after *text*, so its reading of what follows is the whole text's."""
+    return _read_json(text, None)[3]
+
+
+def _read_json(
+    text: str, quotes: list[int] | None
+) -> tuple[str, Callable[[int], int], dict[int, int], str]:
+    """:func:`json_reading` of *text*, and :func:`json_state` of its end.
+
+    The read goes forward. Its own quotes are those of the strings it decodes (each quote
+    as written, or the decoded *quotes* given); the quotes it decodes from an escape are
+    the next level's (``\\"``, ``\\u0022``, none that a decoded backslash escapes). Each
+    quote of a level opens a string or closes the one it opened, and a line break of
+    *text* closes every string (JSON writes none inside one), as a quote of the level
+    above and a decoded line break close a string of the next level."""
+    parts: list[str] = []
+    marks: list[int] = []
+    lasts: list[int] = []
+    shifts: list[int] = []
+    struck: dict[int, int] = {}
+    at = size = shift = 0
+    n = len(text)
+    own = None if quotes is None else frozenset(quotes)
+    # Whether a string of this level is open, and one of the next level.
+    outer = inner = False
+
+    # The backslashes the view ends in: a quote decoded after an odd run of them is one
+    # the view escapes, a quote of a JSON string inside a string, never a name's end here.
+    tail = 0
+
+    def plain(stop: int) -> None:
+        nonlocal at, size, tail, outer, inner
+        piece = text[at:stop]
+        tail = 0 if piece else tail
+        out: list[str] = []
+        last = 0
+        q = piece.find('"')
+        while q != -1:
+            if piece.find("\n", last, q) != -1:
+                outer = inner = False
+            if own is None or at + q in own:
+                if not outer and _after_delimiter(text, at + q):
+                    out = out or list(piece)
+                    out[q] = "\n"
+                outer, inner = not outer, False
+            last = q + 1
+            q = piece.find('"', last)
+        if piece.find("\n", last) != -1:
+            outer = inner = False
+        parts.append("".join(out) if out else piece)
+        size += stop - at
+        at = stop
+
+    j = text.find("\\")
+    while j != -1:
+        r = j
+        while r < n and text[r] == "\\":
+            r += 1
+        plain(j)
+        if own is not None and not outer:
+            j = text.find("\\", r)
+            continue
+        if r - j >= BACKSLASHES_MAX:
+            parts.append(text[j : r - 1])
+            size += r - 1 - j
+            tail = r - 1 - j
+            at = j = r - 1
+        while j < r:
+            c, k = text[j + 1 : j + 2], 2
+            ch = _JSON_ESCAPES.get(c, "")
+            if c == "u" and len(hex4 := text[j + 2 : j + 6]) == 4 and set(hex4) <= _HEX:
+                ch, k = chr(int(hex4, 16)), 6
+                lo = text[j + 8 : j + 12] if text[j + 6 : j + 8] == "\\u" else ""
+                if "\ud800" <= ch < "\udc00" and len(lo) == 4 and set(lo) <= _HEX:
+                    low = int(lo, 16)
+                    if 0xDC00 <= low < 0xE000:
+                        ch, k = chr(0x10000 + (ord(ch) - 0xD800) * 0x400 + low - 0xDC00), 12
+            if ch == '"' and tail % 2 == 0:
+                # A quote of the next level: it closes the string it opened, if any.
+                if inner and _ends_member_name(text, j + k):
+                    ch = "\n"
+                inner = not inner
+            elif ch == "\n":
+                inner = False
+            tail = tail + 1 if ch in ("", "\\") else 0
+            if not ch:
+                k = 1
+                parts.append("\\")
+            else:
+                parts.append(ch)
+                marks.append(size)
+                lasts.append(j + k - 1)
+                struck[j + k - 1] = j
+                shift += k - 1
+                shifts.append(shift)
+            size += 1
+            j += k
+            at = j
+        j = text.find("\\", at)
+    plain(n)
+    view = "".join(parts)
+    state = ('"' if outer else "") + ('\\"' if inner else "")
+    if not marks and view == text:
+        return text, lambda offset: offset, {}, state
+
+    def to_text(offset: int) -> int:
+        i = bisect.bisect_right(marks, offset) - 1
+        if i >= 0 and marks[i] == offset:
+            return lasts[i]
+        return offset + (shifts[i] if i >= 0 else 0)
+
+    return view, to_text, struck, state
+
+
+def _after_delimiter(text: str, q: int) -> bool:
+    """Whether the quote at ``text[q]``, one that opens a string, follows ``:``, ``[``,
+    ``,`` or ``{`` past blanks: a JSON value's or member name's, not a JSON text that is
+    one string, nor a quote of prose or code."""
+    k = q - 1
+    while k >= 0 and text[k] in " \t\r\n":
+        k -= 1
+    return k >= 0 and text[k] in ":[,{"
+
+
+def _ends_member_name(text: str, i: int) -> bool:
+    """Whether the escaped quote before ``text[i]``, one that closes a string, ends a
+    member name (blanks, then ``:`` or ``=``) whose value is source code
+    (:func:`_source_expression`). Each of these characters is read as it decodes
+    (:func:`_decoded_at`), in any of its spellings."""
+    ch, i = _past_blanks(text, i)
+    return ch in (":", "=") and _source_expression(text, i)
+
+
+#: The characters that end a value's first word: blanks, quotes and JSON's and code's
+#: punctuation. A backslash that decodes to itself ends it too.
+_WORD_ENDS = frozenset(" \t\r\n\"'\\,;:()[]{}<>")
+_JSON_LITERALS = ("true", "false", "null")
+
+
+def _source_expression(text: str, i: int) -> bool:
+    """Whether the value from ``text[i]`` on, past blanks, is a source-code expression
+    (``{\\"X-API-Key\\": os.environ[...]}``): the one value an escaped member name is read
+    apart from, so the code stays as written, as main keeps it. It starts with an ASCII
+    letter, ``_`` or ``$``, and its first word is not a JSON literal (``true``, ``false``,
+    ``null``) and not a token the table masks by its shape (``ghp_...``). Every other
+    value (a number, a sign, a literal, a bracket, a quote, a token) and a value the
+    text ends in before its first word ends take the default: the name stays tied to it,
+    so it reads as the same JSON written directly does."""
+    ch, at = _past_blanks(text, i)
+    if not (ch and ch.isascii() and (ch.isalpha() or ch in "_$")):
+        return False
+    word = []
+    while ch and ch not in _WORD_ENDS:
+        word.append(ch)
+        ch, at = _decoded_at(text, at)
+    if not ch:
+        return False
+    value = "".join(word)
+    if value in _JSON_LITERALS:
+        return False
+    from .engine import resolve, scan  # the engine reads this module: imported on use
+
+    with escapes_as_written():
+        hits = resolve(scan(value).hits)
+    return not any(h.tier == SECRET and h.start == 0 for h in hits)
+
+
+def _past_blanks(text: str, i: int) -> tuple[str, int]:
+    """The first decoded character from ``text[i]`` on that is not a blank, and where the
+    character after it starts."""
+    ch, after = _decoded_at(text, i)
+    while ch in (" ", "\t"):
+        ch, after = _decoded_at(text, after)
+    return ch, after
+
+
+def _decoded_at(text: str, i: int) -> tuple[str, int]:
+    """The character ``text[i]`` starts as :func:`json_reading` decodes it, and where the
+    next one starts: ``""`` where *text* ends, or ends in what may still become an escape.
+    A backslash that starts no escape stands for itself."""
+    if text[i : i + 1] != "\\":
+        return text[i : i + 1], i + 1
+    c = text[i + 1 : i + 2]
+    if c == "u":
+        hex4 = text[i + 2 : i + 6]
+        if set(hex4) <= _HEX:
+            return (chr(int(hex4, 16)), i + 6) if len(hex4) == 4 else ("", i)
+    if c in _JSON_ESCAPES:
+        return _JSON_ESCAPES[c], i + 2
+    return ("\\" if c else ""), i + 1

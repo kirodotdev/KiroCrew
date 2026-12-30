@@ -8,7 +8,9 @@ summary; ``verbose=true`` reproduces the legacy full output byte-for-byte
 
 from __future__ import annotations
 
+import time
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 
@@ -114,6 +116,26 @@ class TestCronListCompact:
         assert "channel=C0123ABC456" in out
         assert "last=ok" in out
 
+    @pytest.mark.parametrize("form", ["compact", "verbose", "ids"])
+    def test_every_text_form_says_when_a_job_last_ran(self, home, monkeypatch, form):
+        monkeypatch.setattr("kiro_crew.mcp_cron.get_local_tz", lambda: ("UTC", timezone.utc))
+        svc = CronService(base_dir=home)
+        job = svc.add_job(name="ran", message="hi", every_secs=300)
+        args = {"compact": {}, "verbose": {"verbose": True}, "ids": {"ids": [job.id]}}[form]
+        assert "Last run" not in _call_tool_inner("cron_list", args)
+        job.last_run_ts = datetime(2026, 3, 4, 15, 6, tzinfo=timezone.utc).timestamp()
+        svc._save()
+        assert "\n  Last run: 2026-03-04 03:06 PM UTC\n" in _call_tool_inner("cron_list", args)
+
+    def test_an_unreadable_last_run_time_does_not_break_the_list(self, home):
+        svc = CronService(base_dir=home)
+        job = svc.add_job(name="odd", message="hi", every_secs=300)
+        svc.add_job(name="fine", message="hi", every_secs=300)
+        job.last_run_ts = 1e18
+        svc._save()
+        out = _call_tool_inner("cron_list", {})
+        assert "Last run: at an invalid stored time" in out and "fine" in out
+
     def test_compact_truncates_last_error(self, home):
         svc = CronService(base_dir=home)
         job = svc.add_job(name="errjob", message="hi", every_secs=300)
@@ -124,6 +146,22 @@ class TestCronListCompact:
         assert "err=BOOM" in out
         assert " ... " in out
         assert "Q" * 400 not in out
+
+    @pytest.mark.parametrize("args", [{}, {"verbose": True}])
+    def test_a_job_that_waits_for_the_usage_limit_shows_no_error(self, home, args):
+        svc = CronService(base_dir=home)
+        job = svc.add_job(name="heldjob", message="hi", every_secs=300)
+        job.last_status = "error"
+        job.last_error = "BOOM usage limit reached"
+        job.last_error_kind = "usage_limit_held"
+        job.limit_hold_until = time.time() + 3600
+        svc._save()
+        out = _call_tool_inner("cron_list", args)
+        assert "BOOM" not in out and "aiting" in out and "usage limit" in out
+        # A paused job runs at no reset, so the list promises none.
+        svc.enable_job(job.id, enabled=False)
+        out = _call_tool_inner("cron_list", args)
+        assert "BOOM" not in out and "aiting" not in out and "met the usage limit" in out
 
     def test_compact_last_error_keeps_the_refusal_rule_at_its_end(self, home):
         """A gate refusal names its rule last, after a long command title."""

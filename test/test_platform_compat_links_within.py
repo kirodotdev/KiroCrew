@@ -162,6 +162,58 @@ class TestUnlinkWithin:
             pcl._win_unlink_within(1, "a")
 
 
+class TestCreateFile:
+    """``PinnedDirectory.create_file`` on its Windows route, over a real folder."""
+
+    @pytest.fixture
+    def folder(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> pcl.PinnedDirectory:
+        class _WindowsOs:
+            name = "nt"
+
+            def __getattr__(self, attribute: str) -> Any:
+                return getattr(os, attribute)
+
+        # Through the facade: both names are bound by more than one owner module.
+        monkeypatch.setattr(pc, "os", _WindowsOs())
+        monkeypatch.setattr(pc, "IS_POSIX", False)
+        return pcl.PinnedDirectory(-1, str(tmp_path))
+
+    def test_a_file_in_the_pinned_directory_is_handed_over(
+        self, folder: pcl.PinnedDirectory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(pcl, "_win_check_within", lambda directory_fd, fd, path: None)
+        fd = folder.create_file("a.txt")
+        os.write(fd, b"x")
+        os.close(fd)
+        assert (tmp_path / "a.txt").read_bytes() == b"x"
+        with pytest.raises(FileExistsError):
+            folder.create_file("a.txt")
+
+    def test_a_file_that_landed_elsewhere_is_removed_and_refused(
+        self, folder: pcl.PinnedDirectory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        opened: list[int] = []
+        removed: list[tuple[Any, ...]] = []
+
+        def outside(directory_fd: int, fd: int, path: str) -> None:
+            opened.append(fd)
+            raise OSError(errno.EXDEV, "outside", path)
+
+        monkeypatch.setattr(pcl, "_win_check_within", outside)
+        monkeypatch.setattr(pcl, "_windows_file_identity", lambda fd: (1, b"id"))
+        monkeypatch.setattr(
+            pcl,
+            "unlink_path_if_identity",
+            lambda path, identity, *, directory: removed.append((path, identity, directory)),
+        )
+        with pytest.raises(OSError) as raised:
+            folder.create_file("a.txt")
+        assert raised.value.errno == errno.EXDEV
+        assert removed == [(str(tmp_path / "a.txt"), (1, b"id"), False)]
+        with pytest.raises(OSError):
+            os.fstat(opened[0])
+
+
 @requires_symlinks
 @pytest.mark.skipif(
     pc.IS_WINDOWS,

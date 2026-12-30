@@ -169,6 +169,18 @@ class TestKiroOverageLimit:
         assert out.startswith("You've reached your overage limit. Retrying will not help")
         assert out.count(_REQ) == 1
 
+    @pytest.mark.parametrize(("backend", "kiro"), [("", True), ("kas", True), ("claude", False)])
+    def test_a_kiro_limit_is_tagged_and_asks_for_a_usage_refresh(self, backend, kiro):
+        from kiro_crew import usage_limit_pause
+        from kiro_crew.acp.client import AcpError, _raise_acp_error
+
+        usage_limit_pause.reset_state()
+        with pytest.raises(AcpError) as info:
+            _raise_acp_error(_err(self._TEXT), backend=backend)
+        assert info.value.usage_limit is True
+        assert info.value.kiro_usage_limit is kiro
+        assert usage_limit_pause.take_refresh_request() is kiro
+
 
 class TestEnvelopeIsNotATransientSignal:
     def test_envelope_alone_is_not_transient(self):
@@ -222,6 +234,26 @@ class TestProviderDetail:
         """With no usable detail the dict is still better than nothing."""
         out = _format_acp_error({"code": -32603, "message": "Internal error", "data": ""})
         assert "Prompt error: {" in out
+
+    def test_an_internal_error_with_empty_data_says_what_to_do(self):
+        """The frame a turn ends with on Windows when a firewall rule blocks its connection."""
+        error = {"code": -32603, "message": "Internal error", "data": {}}
+        out = _format_acp_error(error)
+        assert out.startswith("The agent stopped this turn with an internal error")
+        assert "Send your message again" in out
+        assert "{" not in out
+        assert _is_transient_raw_error(error) is False
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            {"code": -32603, "message": "Internal error"},
+            {"code": -32603, "message": "Internal error", "data": {"field": 1}},
+            {"code": -32602, "message": "Invalid params", "data": {}},
+        ],
+    )
+    def test_a_frame_that_says_more_keeps_its_own_text(self, error):
+        assert "internal error and gave no reason" not in _format_acp_error(error)
 
 
 class TestMalformedRequestIsTerminalAndActionable:

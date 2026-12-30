@@ -1059,11 +1059,13 @@ async def _dismiss(
     NEWER report brings it back. Nothing reaches the worker. Only while the item still
     waits on the person AND *report_id* (the ask the page showed) is still its newest
     report, judged under the board lock; otherwise ``409 not_waiting``, so a newer ask
-    filed after the page's last poll is never dismissed unseen.
+    filed after the page's last poll is never dismissed unseen. A store that could not
+    be read answers ``503 ledger_unreadable`` and leaves the ask as it was.
     """
     # Through the facade, as every caller outside the family is; deferred because the
     # steer owner reads this module lazily and a module-scope import would close it.
     from kiro_crew.dashboard.handlers.work_ledger import (
+        STEER_STORE_UNREADABLE,
         _last_report_id,
         record_person_steer_result,
     )
@@ -1081,6 +1083,10 @@ async def _dismiss(
             "denied",
             resources=f"conductor={key} item={item_id}:dismiss:{why}",
         )
+        if why == STEER_STORE_UNREADABLE:
+            return _refuse_503(
+                why, "Nothing was skipped: the work ledger could not be read right now; try again."
+            )
         return _refuse(
             why or "not_recorded",
             "Nothing was skipped: this ask changed or was answered since the page loaded.",
@@ -1254,13 +1260,17 @@ async def api_work_ledger_board_action(request: web.Request) -> web.Response:
     # Deferred, matching ``session_control.stop_target``'s own import: importing
     # ``chat_handlers`` at module scope closes an import cycle back through
     # ``server``.
+    from kiro_crew import crew_pause
     from kiro_crew.dashboard.chat_handlers import stop_slot_turn
 
     # ``escalate=False`` for the same reason ``stop_target`` passes it: a browser
     # whose request timed out re-sends it, and an escalation would discard the
     # worker's queue and pending steers for what is a retry rather than a second
     # decision. A repeat that finds the worker running still stops it.
-    result = await stop_slot_turn(state, slot, source=_STOP_SOURCE, escalate=False)
+    # A person's Stop: Resume all does not continue this turn.
+    result = await crew_pause.stop_for_person(
+        slot, stop_slot_turn(state, slot, source=_STOP_SOURCE, escalate=False)
+    )
 
     # The audit outcome comes from the result, not from having reached this line.
     # The delegate answers 200 with ``ok: False`` when it cannot reach the worker's

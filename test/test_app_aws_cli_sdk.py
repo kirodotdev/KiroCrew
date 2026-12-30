@@ -218,6 +218,32 @@ def test_an_operation_an_update_added_waits_for_the_owner(granted, calls, rows) 
     assert raised.value.reason == cli.NOT_APPROVED
 
 
+def test_an_approval_reaches_a_context_built_while_the_operation_waited(
+    granted, calls, tmp_path
+) -> None:
+    """The hook context is built once: it carries the seam, and each call reads the approval."""
+    from kiro_crew.apps.manager_records import approved_manifest_permissions
+
+    granted["approved"] = set()
+    info = {"name": APP, "manifest": {"permissions": {"awsCli": ["sts get-caller-identity"]}}}
+    sdk = build_app_context(APP, tmp_path, permissions=approved_manifest_permissions(info)).aws_cli
+    assert sdk is not None
+
+    def refusal() -> str:
+        with pytest.raises(cli.AwsCliRefused) as raised:
+            sdk.run(["sts", "get-caller-identity"], PROFILE, 20)
+        return raised.value.reason
+
+    assert refusal() == cli.NOT_APPROVED
+    assert calls == []
+    granted["approved"] = {"sts get-caller-identity"}
+    sdk.run(["sts", "get-caller-identity"], PROFILE, 20)
+    assert len(calls) == 1
+    granted["enabled"] = False
+    assert refusal() == cli.NOT_ENABLED
+    assert len(calls) == 1
+
+
 def test_the_app_row_offers_a_held_operation_for_the_owner(granted) -> None:
     """The detail page reads ``awsCliGrant``; approving sends ``grantsConsent.awsCli``."""
     from kiro_crew.apps.point_grants import point_grant_families

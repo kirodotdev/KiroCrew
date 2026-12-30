@@ -1181,6 +1181,9 @@ class TestRedactionSinkRegistry:
             "redact_tree",
             "redact_and_truncate",
             "redact_via_context",
+            # search_shown_text.installed_text: redact() and, with an edition installed,
+            # its context policy over the same text.
+            "redact_installed(",
             # Delegates to redact_via_context, plus containment for a miscomposed host.
             "redact_log_via_context",
             # The transcript write boundary: the composed policy for a user row, else
@@ -1241,6 +1244,10 @@ class TestRedactionSinkRegistry:
             # redacted_for_app (apps/app_redaction.py) is redact_via_context under
             # always_scan, the same pass in the caller's thread.
             "redacted_for_app(",
+            # hosts_sdk._redacted (apps/hosts_sdk.py), which the host seams call as
+            # `hs._redacted`, is redacted_for_app and then the account-id mask
+            # (launch_failure_log.masked_for_app), empty when the pass cannot run.
+            "hs._redacted(",
             # _redact_obj (dashboard/handlers/workflows.py) runs redact_exfiltration_urls
             # THEN redact_credentials on every string, dict keys included; the
             # Kiro Workflows routes import it rather than defining their own pair.
@@ -1248,6 +1255,10 @@ class TestRedactionSinkRegistry:
             # redact_exfiltration_urls_then_credentials (security/exfil.py) is
             # redact_credentials(redact_exfiltration_urls(text)), byte for byte.
             "redact_exfiltration_urls_then_credentials(",
+            # The Board's _redact_deep (dashboard/handlers/work_ledger_board.py) runs
+            # redact_via_context on every string. Named by its import, because other
+            # modules have a _redact_deep of their own that takes any redactor.
+            "from kiro_crew.dashboard.handlers.work_ledger_board import _redact_deep",
         )
         for label, module, detail in security_posture._REDACTION_SINKS:
             text = (pkg / module).read_text(encoding="utf-8")
@@ -1533,6 +1544,16 @@ class TestPostureClaimsMatchEnforcement:
             len(security.compute_effective_denied(security.BUILTIN_DENIED_RULES, (), True, (), ()))
             < control["count"]
         )
+
+    def test_no_summary_points_at_a_control_the_section_does_not_hold(self, snapshot) -> None:
+        """Live Security Posture is read-only: the rule switches and the redaction
+        toggle sit in sibling sections, which the page links to by control key."""
+        for control in snapshot["controls"]:
+            summary = " ".join(control["summary"].split())
+            assert "Settings \u2192" not in summary, control["key"]
+            # Only the list the row itself opens may be called "below".
+            assert "below" not in summary.replace("Listed below are", ""), control["key"]
+            assert "above" not in summary, control["key"]
 
     def test_write_protected_detail_is_not_unconditional(self, snapshot) -> None:
         control = self._control(snapshot, "write_protected_paths")
