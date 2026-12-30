@@ -52,3 +52,9 @@ def test_a_kas_listing_is_still_approved_without_a_confirm_pattern(tmp_path):
 def test_a_confirm_pattern_naming_a_kas_listing_asks(tmp_path, pattern):
     config = HooksConfig(confirm_tools=[pattern])
     assert _kas_listing(config, str(tmp_path)).action != TOOL_AUTO_APPROVE
+
+
+@pytest.mark.parametrize("kind", ["read", "fetch"])
+def test_a_confirm_list_the_load_could_not_read_leaves_a_read_kind_call_approved(tmp_path, kind):
+    config = HooksConfig(confirm_tools_unknown=True)
+    assert _judge(config, str(tmp_path), kind).action == TOOL_AUTO_APPROVE
