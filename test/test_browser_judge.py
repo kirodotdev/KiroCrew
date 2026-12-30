@@ -613,7 +613,8 @@ def test_the_oldest_site_is_dropped_past_the_cap(notes, monkeypatch):
     monkeypatch.setattr(judge, "MAX_SITES", 2)
     for i, host in enumerate(("a.example", "b.example", "c.example")):
         judge.remember(host, ["x"])
-        os.utime(judge._path(host), (1000 + i, 1000 + i))
+        stamp = 1_600_000_000 + 2 * i
+        os.utime(judge._path(host), (stamp, stamp))
     judge.remember("d.example", ["x"])
     assert judge.recall("a.example") == [] and judge.recall("b.example") == []
     assert judge.recall("c.example") == ["x"] and judge.recall("d.example") == ["x"]
