@@ -140,11 +140,12 @@ _OBSERVED_KEYED = {
         "(SandboxPolicy.session_masks), which the launch resolves once for the "
         "session a process is started for. Empty where the edition asks for nothing."
     ),
-    "project_seal": (
-        "The project MCP files that exist in the session's folder, which the spawn "
-        "seals read-only once (project_mcp_targets via the project_folder wrap "
-        "option). Keyed in place of work_dir where the folder is per session, so a "
-        "session never runs on a process that left its own files unsealed."
+    "sealed_paths": (
+        "What the spawn's sandbox covers only because it exists then: on Linux the home "
+        "credential folders and files its tier hides, and, in place of work_dir where the "
+        "folder is per session, the project MCP files it seals read-only "
+        "(project_mcp_targets via the project_folder wrap option). A session never runs "
+        "on a process that left one of these open."
     ),
     "sandbox_mode": (
         "The effective tier: the raw sandbox_mode parameter clamped by the governed "

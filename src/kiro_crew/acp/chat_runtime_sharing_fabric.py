@@ -602,19 +602,26 @@ class ChatRuntimeKey:
     tools there, and Crew builds the session's payload (agent spec, steering,
     hooks consent, project MCP holds, spec gates) from that folder
     (``AcpRuntime._kas_custom_agents``). The OS sandbox hides the same
-    credential paths whatever the folder, so a joiner's folder is as reachable
+    credential paths whatever the folder (those that exist at the spawn, which
+    ``sealed_paths`` keys), so a joiner's folder is as reachable
     as it would be from a process of its own. The one per-folder OS rule is the
     read-only seal on the folder's project MCP files, made at spawn, so it is
-    keyed instead as ``project_seal``. On macOS a delegated runtime is bound to
+    keyed instead, in ``sealed_paths``. On macOS a delegated runtime is bound to
     one folder by descriptor (``bind_voice_safe_agent_workspace``) and Seatbelt
     seals absent names too, so ``work_dir`` stays keyed there. On Windows a
     process's current directory cannot be deleted while it runs, so an engine shared
     across folders would hold its founder's folder after that folder's last chat
     closed; keyed, the engine ends with it (``runtime_spare`` keeps none there).
-    ``project_seal``
-        The project MCP files of the session's folder that exist now: the files
+    ``sealed_paths``
+        What the spawn's sandbox covers only because it exists now. On Linux, the
+        home credential folders and files its tier hides (:func:`hidden_home_paths`):
+        one made after an engine started, such as a first ``docker login``'s
+        ``~/.docker``, is open in that engine, so a chat starting then takes one that
+        hides it, as a process of its own would.
+
+        And the project MCP files of the session's folder: the files
         the founder's spawn seals read-only (``project_mcp_targets``; the Linux
-        launcher binds only files that exist). Empty when ``work_dir`` is keyed,
+        launcher binds only files that exist). None when ``work_dir`` is keyed,
         and for most folders, which hold no such file: those sessions share. A
         folder that holds one shares only with sessions whose folder has the
         same sealed files, so every session's own files stay sealed.
@@ -646,7 +653,7 @@ class ChatRuntimeKey:
     codex_external_sandbox: bool = False
     trust_scope: tuple[str, str, str] = ("", "", "")
     tool_surface_pinned: bool = False
-    project_seal: tuple[str, ...] = ()
+    sealed_paths: tuple[str, ...] = ()
     kas_code_intelligence: bool = True
     mask_tree: str = ""
 
@@ -676,7 +683,7 @@ class ChatRuntimeKey:
         trust_scope: tuple[str, str, str] | None = None,
         tool_surface_pinned: bool = False,
         spawn_sandbox_mode: str | None = None,
-        project_seal: tuple[str, ...] = (),
+        sealed_paths: tuple[str, ...] = (),
         kas_code_intelligence: bool = True,
         mask_tree: str = "",
     ) -> "ChatRuntimeKey":
@@ -694,16 +701,15 @@ class ChatRuntimeKey:
 
         *tool_surface_pinned* (:func:`agent_pins_tool_surface`) keys ``agent`` and
         ``spec_generation`` even where the harness takes them per session.
-        *project_seal* is :func:`project_seal_of` for *work_dir*, read by the caller
-        off the event loop; it is keyed only where ``work_dir`` is not.
+        *sealed_paths* is :func:`hidden_home_paths`, and :func:`project_seal_of` for
+        *work_dir* where that is not keyed, read by the caller off the event loop.
         """
         per_session = per_session_fields(acp_backend)
         if tool_surface_pinned:
             per_session = per_session - TOOL_SURFACE_FIELDS
-        folder_per_session = "work_dir" in per_session
         return cls(
-            work_dir="" if folder_per_session else _freeze_path(work_dir),
-            project_seal=tuple(sorted(project_seal)) if folder_per_session else (),
+            work_dir="" if "work_dir" in per_session else _freeze_path(work_dir),
+            sealed_paths=tuple(sorted(sealed_paths)),
             agent="" if "agent" in per_session else agent or "",
             model="" if "model" in per_session else model or "",
             sandbox_mode=sandbox_mode or "",
@@ -742,7 +748,7 @@ KAS_PER_SESSION_FIELDS: Final[frozenset[str]] = frozenset(
 def project_seal_of(work_dir: str | Path | None) -> tuple[str, ...]:
     """The project MCP files of *work_dir* a spawn there would seal: those that exist.
 
-    The key's ``project_seal`` (:class:`ChatRuntimeKey`). Blocking (stats files);
+    Part of the key's ``sealed_paths`` (:class:`ChatRuntimeKey`). Blocking (stats files);
     call it off the event loop.
     """
     from kiro_crew.project_mcp_files import project_mcp_targets
@@ -750,6 +756,31 @@ def project_seal_of(work_dir: str | Path | None) -> tuple[str, ...]:
     if not work_dir:
         return ()
     return tuple(t for t in project_mcp_targets(os.fspath(work_dir)) if os.path.isfile(t))
+
+
+def hidden_home_paths(sandbox_mode: str) -> tuple[str, ...]:
+    """The home credential folders and files a *sandbox_mode* spawn hides that exist now.
+
+    Part of the key's ``sealed_paths`` (:class:`ChatRuntimeKey`). Linux only: Seatbelt
+    denies a path that does not exist yet too. The data home's own entries are left out:
+    every spawn makes the missing ones first. Blocking.
+    """
+    if not sys.platform.startswith("linux"):
+        return ()
+    from kiro_crew import sandbox_tiers as tiers
+
+    mode = tiers.effective_sandbox_mode(sandbox_mode)
+    if mode == "off":
+        return ()
+    tier = tiers._mode_to_level(mode)
+    if tier == "standard":
+        names = list(tiers._STANDARD_DIRS)
+    else:
+        policy = tiers._sandbox_policy()
+        names = [*(policy.cc_dirs() if tier == "cc" else policy.strict_dirs()), *tiers._CC_FILES]
+    crew = tuple(f"{prefix}/" for prefix in tiers._CREW_HOME_PREFIXES)
+    paths = (os.path.join(Path.home(), n) for n in names if not n.startswith(crew))
+    return tuple(p for p in paths if os.path.exists(p))
 
 
 #: Per harness: the key fields its sessions carry per session, so sessions that

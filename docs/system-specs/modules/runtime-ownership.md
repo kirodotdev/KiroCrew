@@ -396,9 +396,14 @@ sub-agent targets, skills, spec gates and the scheduled batch's stale check
 (`person_turn_reprojects`) from the runtime's folder, and `_work_dir` is the runtime's;
 its `cwd`, and the folder its hooks fire from (`kas_hook_checkout`), stay its own. The
 OS sandbox hides the same credential paths whatever the folder, so the pool's
-sessions in different folders share one process; the one per-folder OS rule, the
+sessions in different folders share one process. On Linux it covers only the paths
+that exist at the spawn, so the key carries the home credential folders and files the
+session's tier hides that exist now (`hidden_home_paths`, in `sealed_paths` on every
+shared harness): after a first `docker login` makes `~/.docker`, a new chat starts an
+engine that hides it, and the chats already open keep theirs, as each keeps its own
+process with sharing off. The one per-folder OS rule, the
 read-only seal on the folder's existing project MCP files, is made once at spawn, so the
-key carries those files as `project_seal` and a folder holding one shares only with
+key carries those files as `sealed_paths` and a folder holding one shares only with
 folders whose sealed files are the same. KAS also takes kiro-cli's
 `chat.enableCodeIntelligence` once, at `initialize`, from the founder's folder, so the
 key carries the session's own folder's value as `kas_code_intelligence` and a folder

@@ -294,10 +294,10 @@ def test_a_folder_with_sealed_project_mcp_files_keeps_its_own_process(tmp_path):
     )
     key = ChatRuntimeKey.build
     assert key(**base, work_dir=plain) == key(**base, work_dir=tmp_path / "other")
-    assert key(**base, work_dir=plain) != key(**base, work_dir=project, project_seal=seal)
+    assert key(**base, work_dir=plain) != key(**base, work_dir=project, sealed_paths=seal)
     # kiro-cli keys the folder, so it never reads the seal.
-    kiro = {**base, "acp_backend": ACP_BACKEND_KIRO}
-    assert key(**kiro, work_dir=plain).project_seal == ()
+    seals, _ = chat_share_fabric._folder_inputs(project, ACP_BACKEND_KIRO, "off")
+    assert seals == ()
 
 
 @pytest.mark.skipif(_FOLDER_KEYED, reason="macOS and Windows key the folder itself")
@@ -324,6 +324,50 @@ def test_a_folder_that_changes_during_placement_does_not_join(tmp_path, moved):
     placed = _place_all([first, late])
     assert placed[0].pid != placed[1].pid
     assert first.key != late.key and late.key == late._build_key()
+
+
+@pytest.fixture
+def linux_home(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".kiro" / "crew" / ".vault").mkdir(parents=True)
+    monkeypatch.setattr(sharing_fabric.sys, "platform", "linux")
+    monkeypatch.setattr(sharing_fabric.Path, "home", lambda: home)
+    return home
+
+
+def test_the_key_holds_the_credential_folders_the_spawn_hides(linux_home, monkeypatch):
+    hidden = sharing_fabric.hidden_home_paths
+    # The data home's own entries are made before every spawn, so they are no difference.
+    assert hidden("auto") == hidden("strict") == ()
+    (linux_home / ".docker").mkdir()
+    (linux_home / ".aws").mkdir()
+    (linux_home / ".netrc").write_text("", encoding="utf-8")
+    docker, aws, netrc = (str(linux_home / n) for n in (".docker", ".aws", ".netrc"))
+    # The standard tier leaves ``~/.aws`` and the single files to the agent's tools.
+    assert hidden("auto") == (docker,)
+    assert set(hidden("strict")) == {docker, aws, netrc}
+    assert hidden("off") == ()
+    monkeypatch.setattr(sharing_fabric.sys, "platform", "darwin")
+    assert hidden("strict") == ()  # Seatbelt denies a path before it exists
+
+
+@pytest.mark.parametrize("backend", [ACP_BACKEND_KAS, ACP_BACKEND_CLAUDE])
+def test_a_chat_never_joins_an_engine_older_than_a_credential_folder(linux_home, backend):
+    """The first ``docker login`` after the engine started: the Linux launcher covered no
+    ``~/.docker`` in it, so a chat starting now takes an engine that hides it."""
+    make = _kas_placement if backend == ACP_BACKEND_KAS else _claude_placement
+
+    def start(session: str):
+        seals, _ = chat_share_fabric._folder_inputs("/w", backend, "auto")
+        return make(session, POOL, work_dir="/w", sealed_paths=seals)
+
+    first, same = start(LEAD), start(WORKER_A)
+    assert first.key == same.key
+    (linux_home / ".docker").mkdir()
+    late, later = start(WORKER_B), start("dashboard:next")
+    assert late.key != first.key
+    placed = _place_all([late, later])
+    assert placed[0].pid == placed[1].pid
 
 
 def test_a_process_placed_alone_is_no_spare():

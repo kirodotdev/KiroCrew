@@ -52,6 +52,7 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import (
     ChatRuntimeKey,
     chat_runtime_cap,
     chat_sharing_ineligible_reason,
+    hidden_home_paths,
     kas_chat_sharing_ready,
     member_scope_of,
     note_kas_ready,
@@ -151,7 +152,7 @@ class ChatSharePlacement:
         member_scope: tuple[str, str] = ("", ""),
         tool_surface_pinned: bool = False,
         harness_era: str | None = None,
-        project_seal: tuple[str, ...] = (),
+        sealed_paths: tuple[str, ...] = (),
         kas_code_intelligence: bool = True,
         servers: int = 0,
     ) -> None:
@@ -164,7 +165,7 @@ class ChatSharePlacement:
         names = ("_on_gate_queued", "_on_gate_acquired")
         self._clock = tuple(getattr(provider, name, None) for name in names)
         # The folder's sealed project MCP files, keyed where the folder is not.
-        self._project_seal = project_seal
+        self._sealed_paths = sealed_paths
         # The sharing scope, read once at this start: the gateway's one pool, and off
         # KAS a Bot session's own member and store (``trust_scope_for``).
         self._principal = principal or session_key
@@ -256,7 +257,7 @@ class ChatSharePlacement:
             codex_external_sandbox=self._codex_external_sandbox,
             trust_scope=trust_scope_for(p._client.backend, self._principal, self._member_scope),
             tool_surface_pinned=self._tool_surface_pinned,
-            project_seal=self._project_seal,
+            sealed_paths=self._sealed_paths,
             kas_code_intelligence=self._kas_code_intelligence,
             mask_tree=mask_tree(_facts_of(p), self.session_key),
         )
@@ -422,7 +423,10 @@ class ChatSharePlacement:
                 native = not self._keys_spec and await self._spec_needs_own_process_now()
                 turn_timing.lap("place", "_spec_needs_own_process_now")
                 seal, code_intelligence = await asyncio.to_thread(
-                    _folder_inputs, self._work_dir, self._provider._client.backend
+                    _folder_inputs,
+                    self._work_dir,
+                    self._provider._client.backend,
+                    self._sandbox_mode,
                 )
                 turn_timing.lap("place", "_folder_inputs")
                 facts = await _read_facts(
@@ -467,7 +471,7 @@ class ChatSharePlacement:
             )
             _keep_facts(self._provider, facts)
             folder_holds = (
-                seal == self._project_seal and code_intelligence == self._kas_code_intelligence
+                seal == self._sealed_paths and code_intelligence == self._kas_code_intelligence
             )
             if (
                 generation_holds
@@ -524,7 +528,7 @@ class ChatSharePlacement:
             self._forward_ssh = forward
             self._kas_telemetry = telemetry
             self._codex_external_sandbox = codex_sandbox
-            self._project_seal = seal
+            self._sealed_paths = seal
             self._kas_code_intelligence = code_intelligence
             self.key = self._build_key()
         return await self._place_alone(
@@ -999,16 +1003,21 @@ async def _read_facts(
     )
 
 
-def _folder_inputs(work_dir: str | Path, backend: str) -> tuple[tuple[str, ...], bool]:
-    """What *work_dir* decides for *backend*'s process though the key holds no folder.
+def _folder_inputs(
+    work_dir: str | Path, backend: str, sandbox_mode: str
+) -> tuple[tuple[str, ...], bool]:
+    """What the home and *work_dir* decide for *backend*'s process as they stand now.
 
-    The project MCP files its spawn seals, and KAS's ``codeIntelligence``. Read before
-    the acquisition and again after it. Blocking.
+    The paths its spawn hides or seals because they exist, and KAS's
+    ``codeIntelligence``. Read before the acquisition and again after it. Blocking.
     """
     from kiro_crew.acp.kas_cli_settings import kiro_cli_code_intelligence_enabled
 
     return (
-        project_seal_of(work_dir) if "work_dir" in per_session_fields(backend) else (),
+        (
+            *hidden_home_paths(sandbox_mode),
+            *(project_seal_of(work_dir) if "work_dir" in per_session_fields(backend) else ()),
+        ),
         kiro_cli_code_intelligence_enabled(work_dir) if backend == ACP_BACKEND_KAS else True,
     )
 
@@ -1241,7 +1250,7 @@ async def resolve_chat_share(
             pinned,
             _self_signed_era(backend, extra_env),
             _codex_external_sandbox_for(backend),
-            *_folder_inputs(work_dir, backend),
+            *_folder_inputs(work_dir, backend, sandbox_mode),
             count_declared_servers(agent, work_dir) if backend == ACP_BACKEND_KAS else 0,
         )
 
@@ -1254,7 +1263,7 @@ async def resolve_chat_share(
         pinned,
         harness_era,
         codex_external_sandbox,
-        project_seal,
+        sealed_paths,
         code_intelligence,
         servers,
     ) = await asyncio.to_thread(_read_placement_inputs)
@@ -1284,7 +1293,7 @@ async def resolve_chat_share(
         member_scope=member_scope,
         tool_surface_pinned=pinned,
         harness_era=harness_era,
-        project_seal=project_seal,
+        sealed_paths=sealed_paths,
         kas_code_intelligence=code_intelligence,
         servers=servers,
     )
