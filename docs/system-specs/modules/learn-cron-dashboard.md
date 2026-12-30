@@ -1237,7 +1237,7 @@ A finished `message` cron fans out to three surfaces, in this order:
 
 1. the **dashboard slot + bell** — `inject_cron_result_to_dashboard` (gated on `persistent_session and not hide_in_chat`; the tab is filed into the job's chat folder when it is minted, see **Run Filing into a Chat Folder**) then `notify`;
 2. the **originating channel**, when `job.session_key` names a non-Slack conversation. `_deliver_channel_reply` runs the governed cross-surface ladder (origin link → non-Slack mirror link → a direct session's stored peer id; see [slack-gateway](slack-gateway.md)) and reports whether the send landed. without this rung a cron created from Telegram would reach only the bell and Slack;
-3. **Slack**, only when rung 2 did NOT deliver, so a channel-born cron never double-posts.
+3. **Slack**, only when rung 2 did NOT deliver, so a channel-born cron never double-posts. A post Slack refuses with a 429 posted nothing, so it waits Slack's `Retry-After` and is sent again (`slack/retry.py::post_answer`, bounded by `ANSWER_PATIENCE_SECS` and by the run's own deadline); any other failure is not retried and rings the bell.
 
 A multi-agent run (a dispatching `agent_sequence`) takes the same
 `_deliver_cron_agent_result` once its last agent has replied. Its result is that
