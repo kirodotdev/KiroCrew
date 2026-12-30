@@ -54,6 +54,14 @@ const MessageActionLayer = lazy(() => import('./messageActions/MessageActionLaye
 // app's module loads when the user chooses to open a link in it.
 const LinkOpenLayer = lazy(() => import('./linkOpen/LinkOpenLayer'))
 const ExternalOpenFailedNotice = lazy(() => import('./components/ExternalOpenFailedNotice'))
+// The Kiro account modal loads with its first open (the top bar's credits pill),
+// not with the dashboard. A chunk that fails to load shows its notice, with
+// Try Again, at the top of the page (LazyModalFrame).
+const KiroAccountModal = lazyRetry(() => import('./components/KiroAccountModal'), {
+  layout: 'block',
+  title: () => i18nT('components.kiroAccountModal.load_failed'),
+  scope: 'kiro-account-modal',
+})
 const SelectionActionLayer = lazy(() => import('./selectionActions/SelectionActionLayer'))
 // Lazy for the same reason: the crew work-item board is opened from a conductor
 // session or the Crew page, never at startup.
@@ -98,7 +106,8 @@ import ShortcutsModal from './components/ShortcutsModal'
 import QuickSearchSurface from './components/QuickSearchSurface'
 import GlobalChatSearchHost from './components/globalChatSearch/GlobalChatSearchHost'
 import ReportProblemModal from './components/ReportProblemModal'
-import KiroAccountModal from './components/KiroAccountModal'
+import { lazyRetry } from './components/lazyRetry'
+import LazyModalFrame from './components/LazyModalFrame'
 import { AccountAvatar, ACCOUNT_AVATAR_TOUCH_PX } from './components/AccountAvatar'
 
 import { i18nT } from './i18n/t'
@@ -318,6 +327,9 @@ export default function App() {
   // pane can take its rect, but hidden and inert under it.
   const relayActive = useAppSelector(s => s.instances.relayActive ?? null)
   const [relayPanesOn] = useState(() => relayPaneBridge() !== null)
+  // Mounted from the modal's first open on, so each later close still animates out.
+  const [kiroAccountMounted, setKiroAccountMounted] = useState(false)
+  if (kiroUsageOpen && !kiroAccountMounted) setKiroAccountMounted(true)
   const decorSlot = useThemeDecorSlot()
 
   /**
@@ -926,7 +938,11 @@ export default function App() {
           inside this pane, so the pane's own display:none hides them; the other
           two portal. The popout and embed frames mount their own copies. */}
       <MetricsCard metrics={metrics} />
-      <KiroAccountModal open={kiroUsageOpen} onClose={() => setKiroUsageOpen(false)} usage={kiroUsageState} />
+      {(kiroUsageOpen || kiroAccountMounted) && (
+        <LazyModalFrame open={kiroUsageOpen} onClose={() => setKiroUsageOpen(false)}>
+          <KiroAccountModal open={kiroUsageOpen} onClose={() => setKiroUsageOpen(false)} usage={kiroUsageState} onHandoff={() => setKiroUsageOpen(false)} />
+        </LazyModalFrame>
+      )}
       <Lightbox />
       <ImportSessionOutcomeNotice navigateToChat />
       <RunInTerminalShellNotice error={runInTerminal.error} onDismiss={runInTerminal.dismiss} />
