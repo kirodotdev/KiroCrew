@@ -137,6 +137,36 @@ def test_a_replaced_legacy_secret_is_on_disk_before_the_old_file_goes(
         assert {_identity(secret.parent), _identity(secret.parent.parent)} <= at_unlink[0]
 
 
+def test_a_dropped_startup_approval_is_gone_from_disk(
+    tmp_path: Path, app_home: Path, synced: set[Identity], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    protected_app_state.write_startup_text("test-app", "{}")
+    folder = protected_app_state._record_path(
+        protected_app_state.APP_STARTUP_KIND, "test-app", ".json"
+    ).parent
+    synced.clear()
+
+    assert install_app(_source(tmp_path, "1.0.0")).ok
+
+    assert protected_app_state.read_startup_text("test-app") is None
+    assert IS_WINDOWS or _identity(folder) in synced
+
+
+def test_a_secret_that_cannot_be_read_stops_the_install_and_stays(
+    tmp_path: Path, app_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    protected_app_state.write_secret("test-app", "kept-secret")
+    real_read = protected_app_state.read_secret
+
+    def _refuse(name: str) -> str:
+        raise PermissionError(errno.EACCES, "denied")
+
+    monkeypatch.setattr(protected_app_state, "read_secret", _refuse)
+
+    assert not install_app(_source(tmp_path, "1.0.0")).ok
+    assert real_read("test-app") == "kept-secret"
+
+
 def _refuse_file_syncs_of(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     from kiro_crew.apps import tree_sync
 

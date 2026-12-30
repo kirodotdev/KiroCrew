@@ -499,6 +499,7 @@ def install_app(
         from kiro_crew.atomic_write import fsync_dir
 
         sync_tree(dest)
+        fsync_dir(dest.parent.parent)  # the first install creates ``apps/``
         # The scripts the dashboard will run: copied from the source this install
         # copies, never from the sandbox-writable tree (``protected_app_ui``).
         protected_app_ui.discard(
@@ -616,6 +617,10 @@ def install_app(
         prior_grants_text = _approved_grants_snapshot(name)
         prior_startup_text = protected_app_state.read_startup_text(name)
         prior_held_text = protected_app_state.owner_held_snapshot(name)
+        try:
+            prior_secret = protected_app_state.read_secret(name)
+        except UnicodeDecodeError:
+            prior_secret = None  # no secret this gateway wrote; the new one replaces it
     except (OSError, ValueError) as exc:
         return AppResult(
             ok=False,
@@ -624,13 +629,8 @@ def install_app(
             error_code="app_install_approvals_unreadable",
         )
     # circular import: token_auth -> dashboard -> bridges -> manager
-    from kiro_crew.dashboard.token_auth import (
-        generate_app_secret,
-        read_app_secret,
-        write_app_secret,
-    )
+    from kiro_crew.dashboard.token_auth import generate_app_secret, write_app_secret
 
-    prior_secret = read_app_secret(name)
     record_written = False
 
     def _record_landed() -> None:
@@ -666,13 +666,10 @@ def install_app(
         # The secret for token-based auth (App Kit §5.1), before the record: nothing gives
         # an app that reads as installed a missing one.
         write_app_secret(name, generate_app_secret())
-        for path in (
-            protected_app_state._owner_held_path(name),
-            protected_app_state.grants_path(name),
-            protected_app_state.secret_path(name),
-        ):
-            if path.exists():  # an install that holds nothing for the owner keeps no such file
-                sync_record(path)
+        sync_record(protected_app_state.grants_path(name))
+        sync_record(protected_app_state.secret_path(name))
+        with contextlib.suppress(FileNotFoundError):  # an install may hold nothing back
+            sync_record(protected_app_state._owner_held_path(name))
         _write_installed(name, meta, on_written=_record_landed, synced=True)
     except (OSError, ValueError) as exc:
         try:
@@ -681,7 +678,7 @@ def install_app(
             protected_app_state.restore_owner_held(name, prior_held_text)
             _restore_approved_grants(name, prior_grants_text)
             protected_app_state.write_startup_text(name, prior_startup_text)
-            if prior_secret:
+            if prior_secret is not None:
                 protected_app_state.write_secret(name, prior_secret)
             else:
                 protected_app_state.secret_path(name).unlink(missing_ok=True)
