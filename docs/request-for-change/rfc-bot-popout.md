@@ -103,23 +103,6 @@ Two additions: the header button or chip, and the row menu item. Both are the
 additions `website/AGENTS.md` reserves for an accepted RFC. Nothing else on the
 page changes.
 
-### 5.6 Mockups
-
-Static HTML mockups drawn with the kiro-dark and kiro-light theme variables and
-lucide icons. They are mockups, not the built UI. Each image is 1440x900; the
-dark set sits beside the light one in `assets/bot-popout/`.
-
-1. The Bot header with the new "Pop out to window" button and its tooltip.
-   ![Bot header button, light](assets/bot-popout/a-header-button-light.png)
-2. The Bots list row menu with "Pop out to window".
-   ![Row menu, light](assets/bot-popout/b-row-menu-light.png)
-3. While popped out: the accent "Popped out" chip and the row menu's "Focus popped-out window".
-   ![Popped out, light](assets/bot-popout/c-popped-out-light.png)
-4. The pop-out window: the Bot's chat and tabs, with "Return" and no global navigation or sessions sidebar.
-   ![Pop-out window, light](assets/bot-popout/d-popout-window-light.png)
-5. Today's session pop-out beside the Bot pop-out, to show it is the same convention.
-   ![Session and Bot pop-out, light](assets/bot-popout/e-session-vs-bot-light.png)
-
 ## 6. Migration plan
 
 One phase, one pull request, started only after this document is accepted.
