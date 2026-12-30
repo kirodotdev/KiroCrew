@@ -104,7 +104,10 @@ def _servers_can_save(folder: Path) -> bool:
     if sys.platform != "linux":
         return True
     probe = [sys.executable, "-c", _RENAME_PROBE, str(folder)]
-    return subprocess.run(probe, check=False, timeout=FALLBACK_TIMEOUT_SECS).returncode == 0
+    return (
+        subprocess.run(probe, check=False, timeout=FALLBACK_TIMEOUT_SECS, cwd=folder).returncode
+        == 0
+    )
 
 
 @contextlib.asynccontextmanager
@@ -115,7 +118,13 @@ async def _slack(state: Path) -> AsyncIterator[tuple[_Running, Any]]:
     spec = _spec(
         "slack",
         [sys.executable, "-P", "-m", "kirocrew_channel_slack"],
-        {"SLACK_API_BASE": fake.base + "/api", "SLACK_BOT_TOKEN": "secret://slack-bot"},
+        {
+            "SLACK_API_BASE": fake.base + "/api",
+            "SLACK_BOT_TOKEN": "secret://slack-bot",
+            # urllib also reads OS proxies when the child inherits none.
+            "NO_PROXY": "127.0.0.1",
+            "no_proxy": "127.0.0.1",
+        },
     )
 
     async def say(text: str) -> None:
@@ -137,6 +146,9 @@ async def _wecom(state: Path) -> AsyncIterator[tuple[_Running, Any]]:
         "WECOM_WS_URL": fake.url,
         "WECOM_BOT_ID": BOT_ID,
         "WECOM_BOT_SECRET": "secret://wecom-bot",
+        # Override both spellings: urllib prefers an inherited lowercase no_proxy.
+        "NO_PROXY": "127.0.0.1",
+        "no_proxy": "127.0.0.1",
     }
     spec = _spec("wecom", [sys.executable, "-P", "-m", "kirocrew_channel_wecom"], env)
 
