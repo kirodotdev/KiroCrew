@@ -1,8 +1,8 @@
-"""A sign-in that names no slot to replace removes an outranking dead slot.
+"""A sign-in that names no slot to replace removes every slot that outranks it.
 
-The store resolves by fixed slot order, so a lapsed or refresh-refused entry above
-a new sign-in would keep the user signed out. These pin which slots the login
-service removes after the save, and which it keeps.
+The store resolves by fixed slot order, so an older entry above a new sign-in would
+be the one in use. These pin which slots the login service removes after the save,
+and which it keeps.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from test_kas_login_service import (
 from kiro_crew.auth import store as store_module
 from kiro_crew.auth.login import device
 from kiro_crew.auth.service import KasLoginService
-from kiro_crew.auth.store import KasToken, TokenStore
+from kiro_crew.auth.store import KasToken, TokenStore, TokenStoreError
 
 
 def _store_higher(store: TokenStore, identity: str, state: str) -> None:
@@ -98,8 +98,9 @@ async def test_a_new_sign_in_drops_an_unusable_slot_that_would_shadow_it(
 
     store = TokenStore(tmp_path)
     _store_higher(store, higher, state)
-    # A blocked or unregistered slot still reads signed in, but its refresh fails.
-    assert (resolve_signed_in(store) is None) is (state not in ("blocked", "unregistered"))
+    # A blocked slot still reads signed in, but its refresh fails. An unregistered
+    # one cannot renew at all, so it reads signed out (``KasToken.is_usable``).
+    assert (resolve_signed_in(store) is None) is (state != "blocked")
     result = await _sign_in_idc_from_the_card(store, monkeypatch)
     assert result["status"] == "authorized"
     signed_in = resolve_signed_in(store)
@@ -110,28 +111,23 @@ async def test_a_new_sign_in_drops_an_unusable_slot_that_would_shadow_it(
 
 @pytest.mark.parametrize("higher", ["external_idp", "builder_id"])
 @pytest.mark.asyncio
-async def test_a_new_sign_in_never_drops_a_usable_higher_slot(tmp_path, monkeypatch, higher):
-    """Only an explicit switch (``replaces``) removes a slot the user can still use."""
+async def test_a_new_sign_in_replaces_a_usable_higher_slot(tmp_path, monkeypatch, higher):
+    """No caller begins one over a sign-in it can see, so a live slot landed while
+    this sign-in waited: it is the older of the two."""
     from kiro_crew.auth.whoami import resolve_signed_in
 
     store = TokenStore(tmp_path)
     _store_higher(store, higher, "live")
     result = await _sign_in_idc_from_the_card(store, monkeypatch)
     assert result["status"] == "authorized"
-    assert "replaced" not in result
-    # It still outranks the new sign-in, so the poll says so.
-    assert result["code"] == "previous_identity_not_removed"
-    assert store.load(higher) is not None
-    assert resolve_signed_in(store).identity == higher
-    assert store.load("identity_center") is not None
+    assert result["replaced"] == [higher]
+    assert "code" not in result
+    assert store.load(higher) is None
+    assert resolve_signed_in(store).identity == "identity_center"
 
 
 @pytest.mark.asyncio
-async def test_a_new_sign_in_keeps_a_live_slot_beneath_a_dropped_unusable_one(
-    tmp_path, monkeypatch
-):
-    """external_idp lapsed above a live builder_id: the lapsed one goes, the live
-    one stays and still outranks the new Google sign-in."""
+async def test_a_new_sign_in_removes_every_slot_above_it(tmp_path, monkeypatch):
     from kiro_crew.auth.whoami import resolve_signed_in
 
     store = TokenStore(tmp_path)
@@ -145,11 +141,8 @@ async def test_a_new_sign_in_keeps_a_live_slot_beneath_a_dropped_unusable_one(
     monkeypatch.setattr(device, "initiate_device_authorization", _fake_initiate)
     login_id = (await service.begin_device("google"))["login_id"]
     result = await service.poll_device(login_id)
-    assert result["replaced"] == ["external_idp"]
-    assert result["code"] == "previous_identity_not_removed"
-    assert store.load("external_idp") is None
-    assert resolve_signed_in(store).identity == "builder_id"
-    assert store.load("social") is not None
+    assert result["replaced"] == ["external_idp", "builder_id"]
+    assert resolve_signed_in(store).identity == "social"
 
 
 @pytest.mark.asyncio
@@ -172,50 +165,37 @@ async def test_a_new_sign_in_drops_a_slot_with_a_marker_from_before_this_change(
 
 
 @pytest.mark.asyncio
-async def test_a_new_sign_in_keeps_a_slot_whose_refusal_marker_cannot_be_read(
+async def test_a_new_sign_in_removes_a_higher_slot_whose_state_cannot_be_read(
     tmp_path, monkeypatch
 ):
-    """An unreadable marker keeps the slot and the poll says the old one may still win,
-    instead of failing after the new credential is already saved."""
+    """An unreadable marker or entry says nothing about which sign-in is newer."""
     store = TokenStore(tmp_path)
     _store_higher(store, "builder_id", "rejected")
     store._refresh_rejected_path("builder_id").write_bytes(b"\xff\xfe")
-    result = await _sign_in_idc_from_the_card(store, monkeypatch)
-    assert result["status"] == "authorized"
-    assert result["code"] == "previous_identity_not_removed"
-    assert "replaced" not in result
-    assert store.load("builder_id") is not None
-    assert store.load("identity_center") is not None
-
-
-@pytest.mark.asyncio
-async def test_a_new_sign_in_warns_when_a_higher_entry_cannot_be_read(tmp_path, monkeypatch):
-    """``load`` answers None for an entry it could not read; one still listed in the
-    vault is reported, not passed over as an empty slot."""
-    store = TokenStore(tmp_path)
-    _store_higher(store, "builder_id", "lapsed")
     real_load = store.load
     monkeypatch.setattr(
         store, "load", lambda identity: None if identity == "builder_id" else real_load(identity)
     )
     result = await _sign_in_idc_from_the_card(store, monkeypatch)
     assert result["status"] == "authorized"
-    assert result["code"] == "previous_identity_not_removed"
-    assert real_load("builder_id") is not None
+    assert "code" not in result
+    assert real_load("builder_id") is None
+    assert store.resolve().identity == "identity_center"
 
 
-def test_delete_if_judges_the_token_read_under_the_lock(tmp_path):
-    """The predicate sees the token as stored when the lock is held, and nothing is
-    deleted when it says no."""
+@pytest.mark.asyncio
+async def test_a_higher_slot_that_cannot_be_removed_is_reported(tmp_path, monkeypatch):
     store = TokenStore(tmp_path)
     _store_higher(store, "builder_id", "live")
-    seen = []
-    assert store.delete_if("builder_id", lambda t: seen.append(t.access_token) or False) is False
-    assert seen == ["at-builder_id"]
-    assert store.load("builder_id") is not None
-    assert store.delete_if("builder_id", lambda t: True) is True
-    assert store.load("builder_id") is None
-    assert store.delete_if("builder_id", lambda t: True) is False
+
+    def _refuse(identity):
+        raise TokenStoreError("disk says no")
+
+    monkeypatch.setattr(store, "delete", _refuse)
+    result = await _sign_in_idc_from_the_card(store, monkeypatch)
+    assert result["status"] == "authorized"
+    assert result["code"] == "previous_identity_not_removed"
+    assert store.load("identity_center") is not None
 
 
 @pytest.mark.asyncio
@@ -249,7 +229,7 @@ async def test_a_new_sign_in_leaves_a_lower_slot_alone(tmp_path, monkeypatch):
 )
 def test_a_throttled_refresh_is_not_read_as_a_refusal(body, rejected):
     """A 400 that asks the client to wait records no refusal, so a later sign-in
-    never deletes that renewable slot as dead."""
+    does not read that renewable slot as signed out."""
     from kiro_crew.auth.refresh import RefreshRejected, _http_failure
 
     assert isinstance(_http_failure("SSO-OIDC", 400, body), RefreshRejected) is rejected

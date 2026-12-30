@@ -20,8 +20,10 @@ import gzip
 import io
 import json
 import os
+import shutil
 import sqlite3
 import struct
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
@@ -40,6 +42,7 @@ from kiro_crew.apps import host_exports_sdk as ex
 from kiro_crew.apps.context import build_app_context
 from kiro_crew.apps.official_catalog import _disclosed_permissions_manifest
 from kiro_crew.apps.permissions import format_permissions_summary
+from kiro_crew.identity_stores import state_db_candidates
 from kiro_crew.snapshot_left_out import LeftOut
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -1268,6 +1271,202 @@ def test_a_linked_store_is_refused(granted, homes, store, tmp_path, shape) -> No
     assert conv.store_location() == (None, "store_rejected_link")
     store["db"] = real
     assert conv.store_location() == (real, "")
+
+
+def _store_under(home: Path) -> Path:
+    """A one-row kiro-cli store at the platform's fixed location below *home*."""
+    db = state_db_candidates(sys.platform, home, {})[0]
+    db.parent.mkdir(parents=True)
+    with sqlite3.connect(db) as c:
+        c.execute("CREATE TABLE conversations_v2 (key TEXT, conversation_id TEXT, value TEXT)")
+        c.execute("INSERT INTO conversations_v2 VALUES ('k', 'c1', 'hello')")
+    return db
+
+
+def _use_home(monkeypatch, home: Path | str) -> None:
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    for name in ("XDG_DATA_HOME", "LOCALAPPDATA"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize("shape", ["at_home", "above_home", "trailing_slash", "dotdot"])
+def test_a_home_behind_a_link_is_followed_except_on_windows(tmp_path, monkeypatch, shape) -> None:
+    """The owner's own layout: ``/home/u`` -> ``/data/u``, or ``/home`` -> ``/data``."""
+    db = _store_under(tmp_path / "data" / "u")
+    link = tmp_path / "link"
+    make_dir_link(link, tmp_path / "data" / "u" if shape == "at_home" else tmp_path / "data")
+    home = {
+        "at_home": f"{link}",
+        "above_home": f"{link}/u",
+        "trailing_slash": f"{link}/u/",
+        "dotdot": f"{link}/u/../u",
+    }[shape]
+    _use_home(monkeypatch, home)
+    refused = (None, "store_rejected_link")
+    assert conv.store_location() == (refused if os.name == "nt" else (db, ""))
+
+
+@_PINNED_WALK
+@pytest.mark.parametrize(
+    "folder",
+    [
+        b"data",
+        pytest.param(
+            b"data-\xff",
+            id="not_utf8",
+            marks=pytest.mark.skipif(
+                sys.platform in ("win32", "darwin"), reason="file names are always Unicode there"
+            ),
+        ),
+    ],
+)
+def test_a_home_behind_a_link_exports_its_conversations(
+    granted, rows, homes, tmp_path, monkeypatch, folder
+) -> None:
+    data = tmp_path / os.fsdecode(folder)  # not in the list above: Windows cannot decode it
+    _store_under(data / "u")
+    make_dir_link(tmp_path / "link", data)
+    _use_home(monkeypatch, tmp_path / "link" / "u")
+    monkeypatch.setattr("kiro_crew.hooks.emit_internal_read_audit", lambda *_a: True)
+    (homes["data"] / "sessions" / "a.jsonl").write_text("{}\n")
+    result = _sdk(homes).sessions(conversations=True)
+    assert (result["conversationRows"], result["conversationsSkipped"]) == (1, "")
+    assert conv.DB_ARCNAME in _members(result["path"])
+
+
+@pytest.mark.parametrize("linked_home", [False, True])
+@pytest.mark.parametrize(
+    "shape", [pytest.param("file", marks=requires_symlinks), "folder", "inside_home", "top"]
+)
+def test_a_link_below_the_home_is_refused(tmp_path, monkeypatch, shape, linked_home) -> None:
+    """At the store's name, its folder or the first folder, whatever the home itself is."""
+    real = tmp_path / "data" / "u"
+    planted = (real if shape == "inside_home" else tmp_path) / "planted"
+    store = _store_under(planted).relative_to(planted)
+    linked = {"file": store, "top": Path(store.parts[0])}.get(shape, store.parent)
+    (real / linked).parent.mkdir(parents=True, exist_ok=True)
+    if shape == "file":
+        (real / linked).symlink_to(planted / linked)
+    else:
+        make_dir_link(real / linked, planted / linked)
+    if linked_home:
+        make_dir_link(tmp_path / "link", tmp_path / "data")
+    _use_home(monkeypatch, tmp_path / "link" / "u" if linked_home else real)
+    assert conv.store_location() == (None, "store_rejected_link")
+    # Naming the default folder in the setting does not skip the link test.
+    monkeypatch.setenv("XDG_DATA_HOME", str(real / ".local" / "share"))
+    assert conv.store_location() == (None, "store_rejected_link")
+
+
+@pytest.mark.skipif(
+    sys.platform in ("win32", "darwin"), reason="XDG_DATA_HOME moves the store on Linux only"
+)
+@pytest.mark.parametrize(
+    ("named", "reason", "on_windows"),
+    [
+        ("link/u/.local/share", "", "store_rejected_link"),
+        ("data/u/.local/share", "", "store_relocated_outside_fence"),
+        *(
+            (named, "store_relocated_outside_fence", "store_relocated_outside_fence")
+            for named in ("link/u/below", "data/u/below", "outside", "moved")
+        ),
+    ],
+)
+def test_xdg_data_home_must_name_the_default_folder_itself(
+    tmp_path, monkeypatch, named, reason, on_windows
+) -> None:
+    """By the home as written or by its real path; a link that leads there is not its name."""
+    db = _store_under(tmp_path / "data" / "u")
+    default = db.parents[1]
+    make_dir_link(tmp_path / "link", tmp_path / "data")
+    make_dir_link(tmp_path / "data" / "u" / "below", default)
+    make_dir_link(tmp_path / "outside", default)
+    shutil.copytree(default, tmp_path / "moved")
+    _use_home(monkeypatch, tmp_path / "link" / "u")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / named))
+    assert conv.store_location() == (None if reason else db, reason)
+    monkeypatch.setattr(conv, "os", SimpleNamespace(name="nt", environ=os.environ))
+    assert conv.store_location() == (None, on_windows)
+
+
+_REFUSED = "store_rejected_link"
+_NOT_ON_WINDOWS = pytest.mark.skipif(os.name == "nt", reason="Windows folds `..` by name")
+
+
+@requires_symlinks
+@pytest.mark.parametrize(
+    ("old", "want"),
+    [
+        ("missing", _REFUSED),
+        ("file", _REFUSED),
+        ("folder", "data"),
+        ("link_to_a_folder_without_u", _REFUSED),
+        ("link_to_a_folder_with_u", "elsewhere"),
+        pytest.param(
+            "unsearchable",
+            _REFUSED,
+            marks=pytest.mark.skipif(
+                os.name == "nt" or os.geteuid() == 0, reason="root passes any folder"
+            ),
+        ),
+        ("dangling", _REFUSED),
+        ("relative", "data"),
+        ("two_links", "data"),
+        pytest.param("home_spelled_through_missing", "store_absent", marks=_NOT_ON_WINDOWS),
+    ],
+)
+def test_a_home_link_is_followed_only_to_where_the_system_goes(
+    tmp_path, monkeypatch, old, want
+) -> None:
+    """A home link to ``data/old/../u``: ``realpath`` names ``data/u`` whatever ``old`` is."""
+    stores = {"data": _store_under(tmp_path / "data" / "u")}
+    old_dir, home = tmp_path / "data" / "old", tmp_path / "home"
+    target: Path | str = f"{old_dir}/../u"
+    if old == "file":
+        old_dir.write_text("")
+    elif old in ("folder", "unsearchable", "relative"):
+        old_dir.mkdir()
+    elif old.startswith("link_to"):
+        (tmp_path / "elsewhere" / "x").mkdir(parents=True)
+        old_dir.symlink_to(tmp_path / "elsewhere" / "x", target_is_directory=True)
+        if old.endswith("with_u"):
+            stores["elsewhere"] = _store_under(tmp_path / "elsewhere" / "u")
+    if old == "relative":
+        target = "data/old/../u"
+    elif old == "dangling":
+        target = tmp_path / "gone"
+    elif old == "two_links":
+        make_dir_link(tmp_path / "hop", tmp_path / "data")
+        target = tmp_path / "hop" / "u"
+    if old == "home_spelled_through_missing":
+        home = Path(target)
+    else:
+        home.symlink_to(target, target_is_directory=True)
+    _use_home(monkeypatch, home)
+    if old == "unsearchable":
+        old_dir.chmod(0)
+    try:
+        got = conv.store_location()
+    finally:
+        if old == "unsearchable":
+            old_dir.chmod(0o700)
+    # Windows tests the whole path, and every home here but the skipped one is a link.
+    expected = (stores[want], "") if want in stores else (None, want)
+    assert got == ((None, _REFUSED) if os.name == "nt" else expected)
+
+
+def test_a_missing_home_is_skipped_not_raised(tmp_path, monkeypatch) -> None:
+    _use_home(monkeypatch, tmp_path / "missing")
+    assert conv.store_location() == (None, "store_absent")
+
+
+@requires_symlinks
+def test_a_link_loop_at_the_home_is_refused_not_raised(tmp_path, monkeypatch) -> None:
+    (tmp_path / "a").symlink_to(tmp_path / "b", target_is_directory=True)
+    (tmp_path / "b").symlink_to(tmp_path / "a", target_is_directory=True)
+    _use_home(monkeypatch, tmp_path / "a")
+    assert conv.store_location() == (None, "store_rejected_link")
 
 
 def test_the_audit_id_is_registered() -> None:

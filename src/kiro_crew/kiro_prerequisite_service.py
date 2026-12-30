@@ -30,6 +30,7 @@ from kiro_crew.kiro_prerequisite_agent_specs import _default_spec_lister
 from kiro_crew.kiro_prerequisite_candidate import register_process_start_override_attestation
 from kiro_crew.kiro_prerequisite_identity import _AUTH_FINGERPRINT_ABSENT
 from kiro_crew.kiro_prerequisite_identity_store import (
+    RelocatedStoreProbe,
     _auth_store_mappings,
     _ensure_auth_staging_parent,
 )
@@ -341,6 +342,7 @@ class KiroPrerequisiteService:
         # on every identity poll, so the diagnostic logs once per service rather
         # than flooding; see current_identity_fingerprint.
         self._relocation_logged = False
+        self._relocated_store_probe = RelocatedStoreProbe()
         # Sticky: some fresh read observed a DIFFERENT signed-in account than
         # the recorded baseline. Forces the retirement sweep at the next turn
         # gate even after the store switches back (the A->B->A round trip a
@@ -612,6 +614,11 @@ class KiroPrerequisiteService:
         # remedy, and its empty answer (a timeout, an unnamed failure) stands.
         if remedy and not result.get("installed") and not result.get("sandbox_remedy"):
             result["sandbox_remedy"] = remedy
+        if result.get("sandbox_remedy") == sandbox.REMEDY_WSL_NO_USER_NS:
+            from kiro_crew.sandbox_probe import wsl_distro_name
+
+            # The dashboard fills the switch command in with this name.
+            result["wsl_distro_name"] = wsl_distro_name()
         from kiro_crew.service.apparmor import bundled_cli, default_exec_path, userns_fix_command
 
         # An AppImage puts no `kirocrew` on the user's PATH, and `service install`

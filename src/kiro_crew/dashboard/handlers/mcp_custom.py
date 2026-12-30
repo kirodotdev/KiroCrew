@@ -534,6 +534,7 @@ async def _record_owner_servers(entries: dict[str, dict]) -> None:
     except Exception:  # noqa: BLE001 -- the add itself already landed
         logger.warning("could not record owner MCP servers %s", sorted(entries), exc_info=True)
         return
+    await crew_oauth.cancel_owner_sign_ins(dropped)
     await crew_oauth.forget_owner_grants(dropped)
 
 

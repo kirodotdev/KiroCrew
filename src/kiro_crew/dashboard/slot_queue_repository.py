@@ -262,6 +262,14 @@ def holds_sendable_entry(queue: Any) -> bool:
     return any(not is_held_queue_entry(item) for item in queue or ())
 
 
+def without_notices(queue: Any) -> list[Any]:
+    """*queue* less its automation notices: one queued in an idle chat waits for the
+    next turn and starts none."""
+    from kiro_crew.dashboard.chat_utils_injected_rows import AUTOMATION_NOTICE_KIND
+
+    return [item for item in queue or () if item.get("kind") != AUTOMATION_NOTICE_KIND]
+
+
 #: Marks the entry a ``session_run_queued`` chose on a running target. The verb
 #: promotes it and stops the turn, and the turn's end drain reads this mark to run
 #: exactly that entry next, past the child-work hold as the idle Run now does. The

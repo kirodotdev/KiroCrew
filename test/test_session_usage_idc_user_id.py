@@ -79,7 +79,11 @@ class TestFetchUsageLimitsReportsTheSignedInUserId:
         expiry = datetime.now(timezone.utc) + timedelta(minutes=30)
 
         def fake(db, _now):
-            return ("signed-in", expiry, uid) if db == api._CLI_SQLITE_DBS[0] else None
+            return (
+                ("signed-in", expiry, uid, "", "us-east-1")
+                if db == api._CLI_SQLITE_DBS[0]
+                else None
+            )
 
         return fake
 

@@ -82,6 +82,7 @@ from kiro_crew.acp.runtime_models import (
     resolve_pin_spelling_on,
 )
 from kiro_crew.acp.structured_error_data import (
+    _RE_KAS_NETWORK_ERROR,
     CREDENTIALS_REFUSED_TEXT,
     OVERSIZE_REPLY_DATA,
     UNEXPLAINED_INTERNAL_ERROR_TEXT,
@@ -220,6 +221,12 @@ class AcpError(Exception):
         # row as auth unread; ``auth_required`` (signs in through Crew) offers the Kiro
         # card, ``kiro_cli_sign_in`` (the Kiro CLI harness) kiro-cli's sign-in commands.
         self.sign_in_needed = self.auth_required = self.kiro_cli_sign_in = False
+        # The sign-in could not be renewed now but was not refused, so none of the three
+        # tags above is set (``agent_sdk.kas_machine.raise_turn_error``).
+        self.sign_in_not_renewed: bool = False
+        # The organization's own network or key rule kept Kiro from the sign-in, so none of
+        # the three tags above is set (``agent_sdk.kas_machine.raise_turn_error``).
+        self.organization_blocked: bool = False
         # Spent-allowance tag, set by :func:`_raise_acp_error` when the raw
         # frame is a usage-limit answer ("The monthly usage limit has been
         # reached"), so the dashboard's error row can offer a route that needs
@@ -298,6 +305,11 @@ class AcpError(Exception):
         # ``llm_helpers.acp_error_is_session_not_found`` routes it down the
         # reset-and-reload-once path a dropped session takes.
         self.credential_reload: bool = False
+        # Set by ``acp.kas_refused_sign_in``: Kiro refused the prompt while Crew's sign-in
+        # is valid, so no sign-in fixes it and none of the sign-in tags above is set.
+        self.signed_in_refused: bool = False
+        # Set with it when the chosen Kiro profile was deleted.
+        self.kiro_profile_gone: bool = False
         # Set from the raw frame when the backend holds no session under the id it
         # was asked for (``structured_error_data.frame_is_unknown_session``); the
         # same reset-and-reload-once path as a "Session not found" answer.
@@ -1231,7 +1243,8 @@ def _format_acp_error_worded(
         elif (
             _RE_5XX_NAMED.search(haystack)
             or _RE_5XX_STATUS.search(haystack)
-            or _RE_5XX_HINT.search(haystack)
+            # A KAS network error's own sentence carries the hint too, and keeps it.
+            or (_RE_5XX_HINT.search(haystack) and not _RE_KAS_NETWORK_ERROR.search(haystack))
         ):
             # Transient backend 5xx — Bedrock/Codewhisperer surfaces a
             # momentary InternalServerError (often wrapped in a

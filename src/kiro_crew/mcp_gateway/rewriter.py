@@ -133,7 +133,8 @@ _FINGERPRINT_NAME = ".rewrite-fingerprint"
 # ``CREW_ADDED_KEY``.
 # 22: a source file's ``CREW_ADDED_KEY`` is dropped; each pass records the maps it
 # wrote in ``_CREW_PROVENANCE_NAME``.
-_FINGERPRINT_SCHEMA = 22
+# 23: a stub of a server that declares no env carries ``--later-env-file``.
+_FINGERPRINT_SCHEMA = 23
 
 # The fingerprint inputs of the latest pass into each overlay directory, kept so
 # a caller can read the settings a pass was built from without a second scan.

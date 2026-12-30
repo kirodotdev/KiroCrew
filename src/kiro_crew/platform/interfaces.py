@@ -852,6 +852,23 @@ class McpToolingProvider(Protocol):
         """
         ...
 
+    def mcp_share_now(self, server: str) -> str:
+        """``"share"`` when *server* may run in the gateway for a new chat now, else ``"per_chat"``.
+
+        WIRED: the gateway daemon calls it inline, on its loop, when a stub first
+        attaches to *server* and on a prewarm
+        (``mcp_gateway.backend_wire._edition_shares_now``), not on a running
+        stub's respawn or reconnect. It must answer at once from what
+        the edition already holds and never block: a probe, its age and its
+        refresh belong to the edition, off this call. On ``"per_chat"`` the attach
+        is refused as a fall-back, and that chat runs its own copy in its own
+        sandbox; chats already attached keep the shared one. A server whose
+        declaration holds ``secret://`` stays in the gateway, which alone resolves it. A
+        hook that raises or answers anything else runs the server per chat. The
+        default, here and in the public Default, is ``"share"``.
+        """
+        return "share"
+
     def launch_token_normalizer(self, token: str) -> str:
         """*token* (one argument of an MCP launch) with a known version folder folded.
 
@@ -1405,6 +1422,10 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     DECISION_MODEL_LAST,
     DECISION_MODEL_OFFERED,
     DECISION_MODEL_UNAVAILABLE,
+    DUPLEX_NO_ANSWER,
+    DUPLEX_NO_PERMISSION,
+    DUPLEX_NOT_READY,
+    FRONT_ENTRY_TRUSTED_FRONT_PORT,
     PROVIDER_ACTION_LOGIN,
     AcceptanceCheckProvider,
     AudioChunk,
@@ -1423,6 +1444,7 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     DuplexSession,
     Ended,
     FeedbackTrackerProvider,
+    FrontVerifier,
     JailProvider,
     MobileConnectMethod,
     MobileConnectProvider,
@@ -1442,6 +1464,7 @@ from kiro_crew.platform.interfaces_runtime import (  # noqa: E402,F401 - re-expo
     TtsProvider,
     TunnelProvider,
     UtteranceEnd,
+    VerifiedFront,
 )
 from kiro_crew.platform.interfaces_structural import (  # noqa: E402,F401 - re-exported
     AppRegistryPolicy,

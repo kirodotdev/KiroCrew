@@ -169,8 +169,10 @@ from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
     _close_managed,
     _close_preview,
     _conductor_line,
+    _live_task_keys,
     _managed_layer,
     _whole_conductor_line,
+    _workers_busy,
     api_chat_slot_close_preview,
     close_as_person,
 )
@@ -356,6 +358,7 @@ from kiro_crew.dashboard.chat_api.slot_detail import (  # noqa: F401
     SLOT_DETAIL_PAGE_BYTE_BUDGET,
     _append_unflushed_tail,
     _append_unflushed_tail_from_offset,
+    _bounded_page_suffix,
     _bounded_slot_page,
     _context_reading,
     _context_snapshot_fields,
@@ -501,6 +504,7 @@ from kiro_crew.dashboard.chat_api.turn_stop import (  # noqa: F401
     _cancel_cron_run,
     _cancel_preparing_runner,
     _cancel_target,
+    _claim_run_now,
     _compaction_in_flight,
     _decline_compacting_interrupt,
     _dispatch_run_now_idle,
@@ -612,6 +616,7 @@ from kiro_crew.dashboard.chat_title_fork import (  # noqa: F401
     schedule_fork_title,
 )
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
+    _AUTO_RESUME_MSG,
     _MANUAL_CONTINUE_MSG,
     _MANUAL_RESUME_MSG,
     _UNOWED_WINDOW_ROLES,
@@ -793,6 +798,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     chat_message_frame,
     durable_row_count,
     holds_conversation,
+    holds_spoken_row,
     is_stop_event_row,
     is_turn_interrupted,
     load_window_off_loop,
@@ -800,6 +806,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     parse_cls_meta,
     request_slot_origin,
     row_mid,
+    unspoken_request_rows,
 )
 from kiro_crew.dashboard.stop_retires_approval import (
     retire_stopped_cards,

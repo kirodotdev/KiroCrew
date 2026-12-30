@@ -62,7 +62,7 @@ _BASE_NAMES = frozenset("""
         _CREATABLE_MODES _ChatSlot _CommitToken _DEFERRED_PLAIN_CREATE_KNOWN_KEYS
         _DurablePrefixMismatch _FLUSH_SNAPSHOT_RETRIES _FOLLOWUP_TEXT_FIELDS
         _GUARDED_WRITE_WAIT_SECS _HandoverDrainResult _MANUAL_CONTINUE_MSG
-        _MANUAL_RESUME_MSG _MAX_CONTEXT_CONTENT _MAX_CONTEXT_PER_SOURCE _MAX_DEFERRED_NOTES
+        _AUTO_RESUME_MSG _MANUAL_RESUME_MSG _MAX_CONTEXT_CONTENT _MAX_CONTEXT_PER_SOURCE _MAX_DEFERRED_NOTES
         _MAX_DISMISSED_SOURCE_LINKS _MAX_RECENT_PROJECTS _MAX_SOURCE_LEN
         _MemberMemoryRequiresNewConversation _NOTE_CONTEXT_MAX_AGE _NudgeRetireFailed
         _REOPEN_REREAD_EXTRA_ATTEMPTS _REOPEN_REREAD_RETRY_SECS _RESUME_APP_NOT_FOUND
@@ -76,7 +76,8 @@ _BASE_NAMES = frozenset("""
         _append_unflushed_tail_from_offset _apply_source_link_unlink
         _approval_target_required _attach_variants _audit_source_link_unlink
         _autocompact_txn_lock _autocompact_txn_locks _await_guarded_history_write
-        _bounded_slot_page _broadcast_context_reset _broadcast_expired_oauth_banners
+        _bounded_page_suffix _bounded_slot_page _broadcast_context_reset
+        _broadcast_expired_oauth_banners
         _build_pending_context_entry _build_stream_chunk _bump_slot_tags_revision
         _cancel_cron_run _cancel_target _close_slot _coerce_requested_mode _collapse_wire_rows
         _compaction_in_flight _configured_backend_for_slot _context_reading
@@ -566,6 +567,7 @@ slot_detail | _append_unflushed_tail_from_offset | function
 slot_detail | _append_unflushed_tail | function
 slot_detail | _DurablePrefixMismatch | class
 slot_detail | _durable_prefix_counter | function
+slot_detail | _bounded_page_suffix | function
 slot_detail | _bounded_slot_page | function
 slot_detail | api_chat_slot_detail | async function
 slot_detail | _slot_detail | async function

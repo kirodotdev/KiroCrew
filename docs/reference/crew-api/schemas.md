@@ -1322,7 +1322,7 @@ The one place an inbound webhook sends to.
 
 ## IncompleteReason
 
-Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away what the turn needs while it ran, with or without background; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message.
+Open enum. output_schema_mismatch (amendment, 2026-12-18, proposed): a json_schema turn ended without a result that matches its schema. budget_exceeded (amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667): the request's own turns were billed its `crew.max_credits` or more and it still needed another prompt. grant_unverified (amendment, 2026-12-23, proposed): the user took away the scope, the Bot or the work folder the turn needs while it ran, with or without background, or its grant could not be verified when its lease ran out; when the turn may no longer be read, output is empty and an error keeps its code with a fixed message. A turn stopped because its grant was revoked, given up or paused, or its App was turned off, reads status cancelled and has no reason.
 
 Type: `turn_token_limit`, `tool_call_limit`, `turn_time_limit`, `grant_unverified`, `output_schema_mismatch`, `budget_exceeded`.
 
@@ -1789,6 +1789,36 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `stall_after_seconds` | integer | yes | How long a turn may go without progress before stalled is true. |
 | `turn` | object or null | yes | null when no turn runs. |
 
+## OwnerBotMcpServer
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `revision` | string | yes | The agent file's revision; a write sends it back. |
+| `command` | string | no | Only on a command server. |
+| `args` | array of string | no | Only on a command server. |
+| `env` | object | no | Only on a command server. |
+| `url` | string | no | Only on a URL server. |
+| `headers` | object | no | Only on a URL server. |
+| `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+
+## OwnerBotMcpServerList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `revision` | string | yes |  |
+| `data` | array of [OwnerBotMcpServer](schemas.md#ownerbotmcpserver) | yes |  |
+
+## OwnerBotMcpServerStatus
+
+What is known about the server. No route tries it, so nothing here says that it works or why it does not start.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `state` | string | yes | Open enum: values will be added, and a client must treat one it does not know as not known. disabled: the Bot's file turns the server off. not_checked: nothing has checked the server; it does not mean the server works. |
+
 ## OwnerBotRegister
 
 The POST /api/agents fields a register may set. The path names the Bot, a new Bot gets its own memory, and a picture is staged after the Bot exists.
@@ -1821,6 +1851,16 @@ The POST /api/agents fields a register may set. The path names the Bot, a new Bo
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `ok` | boolean | yes |  |
+
+## OwnerBotRestart
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | string: `bot.restart` | yes |  |
+| `bot` | string | yes | The Bot's name. |
+| `stopped` | boolean | yes | Whether a running turn was stopped. A stopped turn is not sent again. |
+| `replaced` | boolean | yes | Whether the chat's old engine was ended, or left when other chats share it. The next one starts at once or with the chat's next turn. Always true on 200. |
+| `queued` | integer | yes | Messages waiting in the chat's queue; they run in order once the restart ends. |
 
 ## OwnerBotWake
 
@@ -1987,6 +2027,25 @@ One field of a form, as the dashboard's card receives it. Limits the server did 
 
 Type: `pending`, `answered`, `declined`, `expired`, `withdrawn`.
 
+## OwnerSetting
+
+One gateway-wide setting.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `value` | string or integer or null | yes | The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override. |
+| `saved` | any | yes | What config.json stores, in the version the gateway accepted; null when it stores nothing for this setting. A change made to the file by hand that waits for the owner's review is not in use, and no field shows it. A number that JSON has no form for, such as NaN, is given as text. |
+| `source` | `default`, `config`, `local_override` | yes | Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does. |
+| `restart_pending` | boolean | yes | True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart. |
+
+## OwnerSettings
+
+The gateway-wide settings the Owner API serves.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `settings` | object | yes | One entry per setting on the list, by its key, such as agent.model. |
+
 ## Quota
 
 This grant's quota and usage.
@@ -2040,7 +2099,7 @@ Retention: stored responses (with the stream events used to resume), the event i
 | `id` | string | yes |  |
 | `object` | `response` | yes |  |
 | `created_at` | [Timestamp](schemas.md#timestamp) | yes | Unix seconds. |
-| `status` | [ResponseStatus](schemas.md#responsestatus) | yes | requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). |
+| `status` | [ResponseStatus](schemas.md#responsestatus) | yes | requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Not served yet: a turn that waits for an approval reads in_progress. Its stream sends the mcp_approval_request item, and GET /v1/crew/approvals?state=pending lists the approval of a turn that ran in a conversation. |
 | `model` | string | yes |  |
 | `output` | array of [OutputItem](schemas.md#outputitem) | yes |  |
 | `error` | object or null | no |  |
@@ -2052,7 +2111,7 @@ Retention: stored responses (with the stream events used to resume), the event i
 
 ## ResponseStatus
 
-requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request).
+requires_action means it is waiting for the user to answer an approval (output has an mcp_approval_request). Not served yet: a turn that waits for an approval reads in_progress. Its stream sends the mcp_approval_request item, and GET /v1/crew/approvals?state=pending lists the approval of a turn that ran in a conversation.
 
 Type: `queued`, `in_progress`, `requires_action`, `completed`, `failed`, `cancelled`, `incomplete`.
 

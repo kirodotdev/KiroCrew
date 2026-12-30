@@ -257,6 +257,8 @@ ALLOWED_HOOK_EVENTS = frozenset(
         "FileDeleted",
         "UserTriggered",
         "SessionLaneChanged",
+        "ApprovalRequested",
+        "ApprovalDecided",
     }
 )
 

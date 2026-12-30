@@ -70,6 +70,7 @@ if TYPE_CHECKING:
         effective_session_key,
         fork_title_pending,
         hold_crew_steer,
+        is_harness_slash_command,
         is_registered_agent_name,
         knowledge_meta,
         late_wait_over_refusal,
@@ -874,17 +875,20 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             )
         request[_CREW_PERSON_STEER] = (_crew_root, slot.key, message)
 
-    # The typing lease (Shared Crew): while another collaborator is typing in
-    # this session, a send from anyone else is refused with the typist named,
-    # and the sender keeps the draft. Steering a running turn is never refused.
-    _locked = _composer_locked_answer(request, state, slot, steer)
+    # The typing lease (Shared Crew): while another collaborator is typing in this session, a
+    # send from anyone else is refused with the typist named, and the sender keeps the draft.
+    # Steering a running turn is never refused. A typed command is queued, so the lease holds it.
+    # A command is a word on Kiro Crew's own list, the same on every harness. Words that only KAS
+    # answers (`/knowledge`, `/effort`, `/plan`, `/rewind`) are not on it and steer, on purpose:
+    # what they mean depends on the chat's backend and the person's own quick prompts.
+    _cmd = not _text_injected and is_harness_slash_command(message.split()[0], cc_provider=False)
+    _locked = _composer_locked_answer(request, state, slot, steer and not _cmd)
     if _locked is not None:
         return _locked
 
-    # First submit wins (Shared Crew): settle this send against the session's
-    # send revision before any branch can queue, steer or start it. A loser is
-    # refused here with the winner named (none past the settle wait), and its
-    # tab keeps the draft.
+    # First submit wins (Shared Crew): settle this send against the session's send revision
+    # before any branch can queue, steer or start it. A loser is refused here with the winner
+    # named (none past the settle wait), and its tab keeps the draft.
     from kiro_crew.shared_crew import send_race as _send_race
 
     _race_answer = await _settle_send_race(request, state, slot, body, message)
@@ -913,7 +917,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     _panel_request = desktop_run.is_request(slot, {"meta": user_meta})
     # Conductor mode "Pause all" holds this session: a send is queued, not started,
     # and waits for Resume all (or the session's own Continue).
-    _crew_paused = crew_pause.holds_slot(slot)
+    _crew_paused = crew_pause.holds_send(slot, person=_person_send)
     _responsive_eligible = False
     # The responsive path records its send as the person's own
     # (`directive_user_origin=True`), so only a person's send may take it.
@@ -968,7 +972,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     )
 
     # Asked again after the replay await: a Pause all may have landed during it.
-    _crew_paused = _crew_paused or crew_pause.holds_slot(slot)
+    _crew_paused = _crew_paused or crew_pause.holds_send(slot, person=_person_send)
     if card_origin and (slot.turn_running or slot._turn_admission_reserved or _crew_paused):
         # Idle when the gate looked; a turn started since, or a Pause all landed. A
         # card never queues or steers, so it is refused rather than parked behind the
@@ -985,22 +989,24 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     if (_wait_over := _wait_over_refusal(slot, _answers)) is not None:
         return _wait_over
     if slot.turn_running or slot._turn_admission_reserved or _crew_paused:
-        # Mid-turn steer: inject into the RUNNING turn instead of queueing for
-        # the next turn. Gated on an explicit `steer` flag + a live, steer-capable
-        # inner AcpClient that _run_chat published on the slot. App-authenticated
-        # sends cannot steer because doing so would inherit the live turn's human
-        # provenance; they fall through to the fail-closed queue below.
-        # Fire-and-forget —
-        # the inline steer card materializes when kiro-cli echoes steering_consumed
-        # (EVENT_STEER_CONSUMED). If steer is requested but unavailable (no live
-        # client / unsupported backend / RPC error), fall through to the queue
-        # path so the user's text is NEVER silently dropped.
+        # Mid-turn steer: inject into the RUNNING turn instead of queueing for the next turn.
+        # Gated on an explicit `steer` flag + a live, steer-capable inner AcpClient that
+        # _run_chat published on the slot. App-authenticated sends cannot steer (they would
+        # inherit the live turn's human provenance); they fall through to the queue below.
+        # Fire-and-forget: the inline steer card materializes when kiro-cli echoes
+        # steering_consumed (EVENT_STEER_CONSUMED). If steer is requested but unavailable (no
+        # live client / unsupported backend / RPC error), fall through to the queue path so
+        # the user's text is NEVER silently dropped.
         #
-        # `steer: "auto"` is the composer's third mode: the sender asked Jev which
-        # of the two shipped paths this message takes. Decided HERE, above both
-        # branches, because the answer chooses between them -- and only here, where
-        # a turn IS running (this branch's own condition) and the send is the
-        # session's own human, are the point's preconditions already established.
+        # `steer: "auto"` is the composer's third mode: the sender asked Jev which of the two
+        # shipped paths this message takes. Decided HERE, above both branches, because the
+        # answer chooses between them -- and only here, where a turn IS running (this branch's
+        # own condition) and the send is the session's own human, do its preconditions hold.
+        # A typed command runs only at the start of a turn (``_turn_slash_gate``). Steered, the
+        # model reads it as text, so it waits for the next turn. `merge_queued_messages` (off by
+        # default) may join it to other queued text, on purpose, as it does a command sent with Queue.
+        if _cmd:
+            steer = None
         _auto_strip: dict | None = None
         _auto_queues = False
         if steer_is_auto(steer) and _person_send and not _responsive_eligible:
@@ -1032,13 +1038,11 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             and not _admission_pending
             and not (_crew_paused and not slot.turn_running)
         ):
-            # Client-minted send correlation id (the same `meta.sendId`
-            # convention the plain send path persists): thread it through the
-            # steer so the persisted row and the steer_push echo can be matched
-            # back to the optimistic bubble by id rather than by text.
-            # Raw client input — the sink (`normalize_send_id` at the top of
-            # `steer_into_running_turn`) type-checks and length-bounds it,
-            # treating anything unusable as absent (the old-client shape).
+            # Client-minted send correlation id (the same `meta.sendId` convention the plain send
+            # path persists): thread it through the steer so the persisted row and the steer_push
+            # echo can be matched back to the optimistic bubble by id rather than by text. Raw
+            # client input: the sink (`normalize_send_id` in `steer_into_running_turn`) checks and
+            # length-bounds it, treating anything unusable as absent (the old-client shape).
             # circular import: session_control imports this package's modules at module level.
             from kiro_crew.dashboard.session_control import containment_meta as _containment_meta
 
@@ -1120,26 +1124,22 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # steer requested but unavailable -> fall through to queue below.
         if _panel_request:
             return desktop_run.refused(slot)
-        # Queue the message - return JSON immediately (no SSE needed).
-        # The existing SSE reader will pick up queued messages as _run_chat
-        # processes the queue in its finally block. The message is non-empty
-        # here (hoisted guard above the busy branch), so `queued: true`
-        # always reports a real enqueue. `queue_id` lets the sender bind its
-        # pre-send composer state to THIS entry (the dashboard's cancel-queued
-        # restore), which no content-based key can do: serialization is not
-        # injective and other tabs can queue colliding content.
+        # Queue the message - return JSON immediately (no SSE needed). The existing SSE reader
+        # will pick up queued messages as _run_chat processes the queue in its finally block.
+        # The message is non-empty here (hoisted guard above the busy branch), so `queued: true`
+        # always reports a real enqueue. `queue_id` lets the sender bind its pre-send composer
+        # state to THIS entry (the dashboard's cancel-queued restore), which no content-based key
+        # can do: serialization is not injective and other tabs can queue colliding content.
         #
-        # The client's `meta.sendId` rides on the entry too (same gate as the
-        # steer path above: `normalize_send_id` treats anything unusable as
-        # absent). The drain unions entry meta onto the row it writes, so the
-        # queued send's row ends up carrying the same id a dispatched send's row
-        # gets from `slot.append(..., meta=user_meta)` below -- the only way a
-        # sender can prove ITS message landed without matching by text.
-        # The attachment lists (`meta.files` / `meta.dirs`) ride the same way:
-        # the renderer resolves `[attached_file N]` markers against them, and a
-        # drained row without them truncates a spaced path at its first space.
-        # The server-derived author rides the entry to the drain, which writes
-        # it on the row and charges the drained turn to that person.
+        # The client's `meta.sendId` rides on the entry too (same gate as the steer path above:
+        # `normalize_send_id` treats anything unusable as absent). The drain unions entry meta
+        # onto the row it writes, so the queued send's row ends up carrying the same id a
+        # dispatched send's row gets from `slot.append(..., meta=user_meta)` below -- the only
+        # way a sender can prove ITS message landed without matching by text. The attachment
+        # lists (`meta.files` / `meta.dirs`) ride the same way: the renderer resolves
+        # `[attached_file N]` markers against them, and a drained row without them truncates a
+        # spaced path at its first space. The server-derived author rides the entry to the drain,
+        # which writes it on the row and charges the drained turn to that person.
         from kiro_crew.shared_crew.attribution import author_meta as _author_meta
         from kiro_crew.shared_crew.identity import actor_of as _queued_actor_of
 
@@ -1841,8 +1841,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # `user` nor quoted into a linked thread as if someone typed it.
             _turn_kwargs["_turn_actor"] = "cron"
         elif _agent_origin:
-            # A hub conductor's send (rfc-conductor-remote-dispatch): a crew's
-            # turn, not a person's, so it is not filed under `user` either.
+            # A hub conductor's send (rfc-conductor-remote-dispatch): a crew's turn too.
             _turn_kwargs["_turn_actor"] = "crew"
         if _accepted_attachments:
             _turn_kwargs["_attachments"] = _accepted_attachments
@@ -1859,6 +1858,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             _turn_gate.note_admission_ended(slot, turn_admission)
             state.push_slots_update()
 
+        _turn_gate.note_turn_opener(slot, _turn_kwargs)
         # Opened here so the turn task's copied context carries the record.
         turn_timing.begin(slot.key, "ws" if ws_mode else "sse", _timing_t0)
         turn_timing.mark("dispatched")

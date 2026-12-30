@@ -30,7 +30,14 @@ from restore_window_helpers import (
     write_chat,
 )
 
-from kiro_crew import channel_transcript_migration, history, history_patience
+from kiro_crew import (
+    channel_transcript_migration,
+    history,
+    history_index,
+    history_patience,
+    history_vectors,
+    sqlite_wal,
+)
 from kiro_crew.dashboard import (
     boot_tabs,
     chat_persistence,
@@ -323,7 +330,18 @@ def _slack_chat_with_a_copy(home, key: str) -> None:
 
 
 @pytest.fixture
-def slack(home):
+def slack(home, monkeypatch):
+    # The late merges delete their copies at once, and each delete truncates the WAL of the
+    # search stores. SQLite answers a checkpoint beside another one with busy at once, so here
+    # they take turns: these tests are about which copies a start merges and when.
+    one_at_a_time = threading.Lock()
+
+    def _in_turn(conn, **kwargs) -> bool:
+        with one_at_a_time:
+            return sqlite_wal.wal_truncated(conn, **kwargs)
+
+    for store in (history_index, history_vectors):
+        monkeypatch.setattr(store, "wal_truncated", _in_turn)
     for key in SLACK:
         _slack_chat_with_a_copy(home, key)
     return home

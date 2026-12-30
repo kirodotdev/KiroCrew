@@ -57,6 +57,7 @@ const apiMock = vi.hoisted(() => ({
   chatFolders: vi.fn(),
   chatSlotDetail: vi.fn(),
   resumeChatSlot: vi.fn(),
+  createChatSlot: vi.fn(),
   sessionsSearch: vi.fn(),
   instancesSearchSessions: vi.fn(),
   listInstances: vi.fn(),
@@ -159,6 +160,7 @@ beforeEach(() => {
   // can display, so the resume actually enters the slot (see isChatPageSurface).
   apiMock.resumeChatSlot.mockReset().mockImplementation((key: string) =>
     Promise.resolve({ ok: true, key, mode: '', surface: '', messages: [], has_more: false, total: 0, next_before: 0 }))
+  apiMock.createChatSlot.mockReset().mockResolvedValue(slot({ key: 'zzq-new', messages: 0 }))
   // The search path answers with the live session the reader already has open.
   apiMock.sessionsSearch.mockReset().mockResolvedValue({ sessions: [{ key: ACTIVE, title: 'Active session' }] })
   apiMock.instancesSearchSessions.mockReset().mockRejectedValue(new Error('instances off'))
@@ -235,6 +237,13 @@ describe('opening a session from the Command Bar focuses the composer (#15732)',
     const { store, composer, input } = await open()
     chooseRow(input, 'Other session')
     await waitFor(() => expect(store.getState().chat.activeSlot).toBe(OTHER))
+    await expectClosedAndComposerFocused(composer, FIELD)
+  })
+
+  it('when New Session makes a new one', async () => {
+    const { store, composer, input } = await open()
+    chooseRow(input, 'New Session')
+    await waitFor(() => expect(store.getState().chat.activeSlot).toBe('zzq-new'))
     await expectClosedAndComposerFocused(composer, FIELD)
   })
 

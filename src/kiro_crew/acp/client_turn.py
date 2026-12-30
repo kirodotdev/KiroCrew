@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, AsyncGenerator, AsyncIterator, Callable
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import (
+    antigravity_mcp_failure,
     batch_guard,
     claude_queued_steer,
     client_mimocode_session,
@@ -143,6 +144,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
     ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR,
     ACP_BACKENDS_INLINE_COMPACTION,
+    ACP_BACKENDS_MCP_FAILURE_ENDS_TURN,
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
     prompt_command_issue,
 )
@@ -659,6 +661,8 @@ async def _prompt_loop(
             if self._settle_steering_answer(msg):
                 continue
 
+            if self.backend in ACP_BACKENDS_MCP_FAILURE_ENDS_TURN:  # a server that did not load
+                await antigravity_mcp_failure.raise_if_turn_ends_on_it(self, msg, req_id, remaining)
             action = self._process_message(msg, req_id)
             if self.backend == ACP_BACKEND_MIMOCODE:
                 # A grant ``approve_tool`` refused under an ``mcp`` control installed
@@ -1425,6 +1429,8 @@ async def _dispatch_events(
                         self.last_prompt_stats.text_chunks += 1
                         self._stale_eligible = not self._active_tool_calls.possibly_open
                         self._prompt_or_tool_seen = True
+                    else:
+                        self.last_prompt_stats.thinking_chunks += 1
                     yield AcpEvent(
                         kind=kind,
                         text=chunk,

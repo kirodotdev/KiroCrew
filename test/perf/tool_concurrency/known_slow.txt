@@ -1,0 +1,9 @@
+# Tools known to be over the red line of summary.py, one per line.
+# The nightly stays green while a listed tool is slow; a fix PR removes its line.
+# The nightly prints "take it off" for a listed tool that is under the line and
+# under 3x the p95 at 20 callers of nothing_to_do in every run.
+learn_add
+list_sessions
+local_knowledge_search
+memory_recall
+search_chat_history

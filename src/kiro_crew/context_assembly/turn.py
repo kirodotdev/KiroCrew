@@ -796,7 +796,7 @@ def conductor_reread_part(
 
 
 def ledger_reinjection_part(session_key: str | None, turn_text: str) -> str:
-    """The session's ``[work ledger]`` snapshot for a post-compaction turn, or ``""``.
+    """The session's ``[session ledger]`` snapshot for a post-compaction turn, or ``""``.
 
     A compaction drops whatever the agent had read of its own durable state, and
     the instruction to read it again went with it. A monitor-loop cycle already
@@ -821,7 +821,7 @@ def ledger_reinjection_part(session_key: str | None, turn_text: str) -> str:
     if not snapshot or snapshot in turn_text:
         return ""
     return (
-        "[REINJECTED AFTER COMPACTION — work ledger]\n"
+        "[REINJECTED AFTER COMPACTION — session ledger]\n"
         + ctx._neutralize_structural_markers(snapshot)
         + "\n[END REINJECTED]\n\n"
     )
@@ -970,9 +970,29 @@ def project_line(
             "This is the codebase you are working in for this session. "
             "File search, @-mentions, and code references are scoped to "
             "this directory. Prefer files and patterns from this project "
-            "when answering questions.\n\n"
+            f"when answering questions.{_copy_note(project)}\n\n"
         )
     return ""
+
+
+def _copy_note(project: str) -> str:
+    """What a fork's own copy adds to its ``[PROJECT]`` line, ``""`` for any other folder.
+
+    The copied rows name their sources' absolute paths. The note rides the line, so it
+    goes out in the line's delivery slot whenever the line does.
+    """
+    from kiro_crew.fork_copy import sources_of
+
+    sources = sources_of(project)
+    if not sources:
+        return ""
+    named = " or ".join(sources)
+    return (
+        f" {project} is a separate git worktree of {sources[0]}, on its own branch. "
+        f"A path under {named} in earlier messages means the same path under {project}: "
+        f"edit files only under {project}, never under {named}. "
+        f"Uncommitted changes in {named} were not copied here."
+    )
 
 
 def rail_parts(
@@ -1193,6 +1213,21 @@ SUGGEST_FOLLOWUP_GUIDANCE = (
     "worker-report, wake or other automated turn, do not call it.)"
 )
 
+#: What to do while something slow runs, for every session. It stands right above the
+#: request, because the agent settles its plan in the step that starts the slow thing: said
+#: in the system prompt alone, far above the request, it was read by fewer turns, and said
+#: once the thing runs (a tool result), it comes too late. An interactive turn carries it in
+#: its rules block, a run no person reads (a cron job, a sub-agent, a webhook, a task step)
+#: on its own (``build_message``).
+SLOW_WORK_GUIDANCE = (
+    "\n\n(Slow work: before you start something that takes minutes or wait for it (a job, CI, "
+    "a review, an approval, a deploy, another person), go through each later step of this "
+    "request, and do now, in the same step, what does not need its whole result: run the "
+    "later build, test or check on what is there already, on a candidate or on a copy; write "
+    "the report or note and leave the result's line open. Start independent slow commands "
+    "together, each in its own call. Never pass a gate early.)"
+)
+
 #: Added to the ``[OPTIONS:]`` paragraph while Smart notification is
 #: on (``notifications.inbox``), after its last sentence and before its closing ")".
 OPTIONS_BRIEF_SENTENCE = (
@@ -1212,7 +1247,7 @@ def interactive_guidance(
     conductor_thread: bool = False,
     project: str | None = None,
 ) -> list[str]:
-    """The ``[OPTIONS:]`` and dashboard-tool guidance paragraphs of a turn.
+    """The ``[OPTIONS:]``, slow-work and dashboard-tool guidance paragraphs of a turn.
 
     Every built message carries them. Whether the engine is sent them again is
     the provider's call at the wire (``build_message`` binds the block as the
@@ -1247,6 +1282,7 @@ def interactive_guidance(
             if inbox.enabled()
             else OPTIONS_REMINDER
         )
+        _interactive_guidance.append(SLOW_WORK_GUIDANCE)
         if conductor_thread:
             from kiro_crew import agent as agent_mod
 

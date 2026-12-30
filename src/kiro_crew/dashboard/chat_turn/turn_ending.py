@@ -121,7 +121,7 @@ def _correct_leak_on_next_turn(slot: _ChatSlot) -> None:
         "ephemeral": True,
         "injectedAt": time.time(),
     }
-    if not slot.append_pending_context(entry):
+    if not slot.append_pending_context(entry, own_note=True):
         logger.warning(
             "Leak correction for slot %s not queued: its context queue is full", slot.key
         )

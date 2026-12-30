@@ -88,6 +88,11 @@ class _TargetUnknown(RuntimeError):
     rather than an internal error."""
 
 
+class _RunsPerChat(_TargetUnknown):
+    """The edition runs the server in each chat now (``mcp_share_now``): a fall-back
+    like a missing target, but the target is there."""
+
+
 def _declared_non_secret_env(pool_key: PoolKey) -> dict[str, str]:
     """Return the FORWARDABLE declared env for a SHARED ``pool_key``, or ``{}``.
 

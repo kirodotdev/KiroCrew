@@ -26,7 +26,9 @@ passes it to `AgentImportFlow` as `keepOpenWhenEmpty`. First run has two
 chapters, Import setup and then the Customize tour. While a replayed importer is
 open, the host does not derive the Customize tour from the completion flags, so
 only one first-run chapter is on screen; the importer's own exits open the next
-chapter.
+chapter. The page beside one of the tour's popovers can be used: a page the user
+opens there stays open, and so does the popover, until Next or Skip. Next asks
+that page's leave guard first, so an unsaved draft there is not lost.
 
 A reload during the Customize tour resumes it from two browser keys
 `website/src/components/OnboardingFlow.tsx` owns: `mc-onboarding-step` in
@@ -767,7 +769,14 @@ skipped: [...], secret_count, unsupported_count, ledger}`. `item_outcomes` is
 authoritative; the aggregate counts MUST be derived from it and MUST NOT be
 reported independently. `embedding_backfill_pending` is **backend-only** — it
 tells the handler to schedule the embedding sweep and MUST NOT cross into the
-browser (the HTTP `summary` does not carry it).
+browser (the HTTP `summary` does not carry it). The HTTP answer's `came_over` is
+derived from `item_outcomes` too: the number of `accepted` `skills`, and the ids of
+the sources with an `accepted` item of `instructions`.
+
+With the `first_run_cards` preview on, the results screen counts Came over, Already known to
+Kiro Crew and Not brought over, with Keep both or Replace mine added to the run before, and
+says which skills and instructions came. Where neither was picked, or after a run that
+failed, its line is the one of the preview off.
 
 ## No session import
 

@@ -83,6 +83,62 @@ async def counted(events: Any, seen: list[int], info: Any) -> AsyncIterator[Any]
         runs(False)
 
 
+class Parts:
+    """Where the parts of a run's reply end, so that its report sets them apart.
+
+    The run's own tool call, or a turn that a job's end starts, ends a part. A child's
+    call does not: it can land in the middle of a sentence.
+    """
+
+    def __init__(self) -> None:
+        self.ends: list[int] = []  # the length of the reply at each
+        self._child_call = ""  # a child's call, whose own frame names no child
+
+    def note(self, event: Any, length: int) -> None:
+        """End the part at *length* when *event* is the run's own call or request for one."""
+        from kiro_crew.llm_helpers import EVENT_PERMISSION_REQUEST, EVENT_TOOL_CALL
+
+        call = getattr(event, "tool_call_id", "") or ""
+        if getattr(event, "sub_session_id", ""):
+            self._child_call = call
+        elif getattr(event, "native_child_call", False) or (call and call == self._child_call):
+            return
+        elif event.kind in (EVENT_TOOL_CALL, EVENT_PERMISSION_REQUEST):
+            self.ends.append(length)
+
+    async def over_budget(
+        self, manager: Any, info: Any, usage: Any, text: str, bailed: list[bool]
+    ) -> bool:
+        """``limit_bail.over_budget``, whose report sets the parts of *text* apart."""
+        from kiro_crew.subagent_manager import limit_bail
+
+        return await limit_bail.over_budget(manager, info, usage, text, bailed, self.apart)
+
+    def cut(self, text: str, count: int) -> str:
+        """*text* without its last *count* characters, and without the ends in them."""
+        kept = text[:-count]
+        self.ends = [end for end in self.ends if end <= len(kept)]
+        return kept
+
+    def apart(self, text: str) -> str:
+        """The whole reply *text* with a blank line where two parts meet without a space.
+
+        *text* as it is when that would change what redaction hides in it: a value the
+        model wrote around a call must still be read whole.
+        """
+        from kiro_crew.security import redact
+
+        cuts = [0]
+        for end in sorted(set(self.ends)):
+            if 0 < end < len(text) and not (text[end - 1].isspace() or text[end].isspace()):
+                cuts.append(end)
+        if len(cuts) == 1:
+            return text
+        parted = "\n\n".join(text[a:b] for a, b in zip(cuts, [*cuts[1:], len(text)]))
+        same = redact(parted).replace("\n\n", "") == redact(text).replace("\n\n", "")
+        return parted if same else text
+
+
 def shows_something(event: Any) -> bool:
     """Whether *event* is this session's own and shows on the card.
 

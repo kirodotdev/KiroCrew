@@ -342,7 +342,7 @@ class TestSpawnWithApprovalCallback:
 
         approval_callback.assert_awaited_once()
         assert info.done is True
-        assert info.error == "spawn rejected"
+        assert (info.outcome, info.start_rejected, info.error) == ("stopped", True, "")
         assert info.result == ""
         on_done_callback.assert_awaited_once_with(info)
 

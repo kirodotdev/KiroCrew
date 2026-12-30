@@ -41,7 +41,7 @@ import random
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from kiro_crew.credential_cut import cut_head
@@ -187,6 +187,8 @@ class DependencySignal:
     terminal kinds and for a quota exhaustion without a known reset.
     ``dependency_scope`` names the shared budget: every task that reports the
     same scope waits on the same schedule. ``source`` names the adapter.
+    ``as_of`` is set when the error did not state ``retry_at`` itself: the epoch
+    second it was looked up, so a recovery after that voids it.
     """
 
     kind: str
@@ -195,6 +197,7 @@ class DependencySignal:
     retry_at: float | None = None
     retryable: bool = True
     detail: str = ""
+    as_of: float | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in SIGNAL_KINDS:
@@ -222,12 +225,13 @@ class DependencySignal:
             "retry_at": self.retry_at,
             "retryable": self.retryable,
             "detail": self.detail,
+            "as_of": self.as_of,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "DependencySignal | None":
         try:
-            retry_at = data.get("retry_at")
+            retry_at, as_of = data.get("retry_at"), data.get("as_of")
             return cls(
                 kind=str(data["kind"]),
                 dependency_scope=str(data["dependency_scope"]),
@@ -235,6 +239,7 @@ class DependencySignal:
                 retry_at=float(retry_at) if retry_at is not None else None,
                 retryable=bool(data.get("retryable", True)),
                 detail=str(data.get("detail", "")),
+                as_of=float(as_of) if as_of is not None else None,
             )
         except (KeyError, TypeError, ValueError):
             return None
@@ -506,6 +511,8 @@ class DependencyCoordinator:
         self._fail_listeners: list[Callable[[str, str], None]] = []
         self._lock = threading.RLock()
         self._scopes: dict[str, ScopeSchedule] = {}
+        #: When :meth:`recovered` was last called for a scope, waiters or not.
+        self._recovered_at: dict[str, float] = {}
         #: Waiters held with ``hold_rowless``: no row exists for them, so their
         #: wake and give-up never touch the store.
         self._rowless: set[str] = set()
@@ -757,7 +764,8 @@ class DependencyCoordinator:
         or a late member of an earlier wave, joins the wait and spends none of
         the scope's probe budget.
         A server-supplied ``retry_at`` is honoured exactly and only ever
-        extends the schedule. The attempts cap and the wall-clock deadline
+        extends the schedule, except one looked up (``as_of``) before the scope's
+        last :meth:`recovered`: that one is due now. The attempts cap and the wall-clock deadline
         both end every waiter in the scope as ``failed``.
 
         Answers ``unpersisted`` when no row records the wait (the store could not
@@ -774,6 +782,8 @@ class DependencyCoordinator:
         if signal.terminal:
             return self._terminal(task_id, signal, generation, now)
         with self._lock:
+            if signal.as_of is not None and signal.as_of <= self._recovered_at.get(scope, 0.0):
+                signal = replace(signal, retry_at=now)
             held_before = hold_rowless and task_id in self._rowless
             sched = self._scopes.get(scope)
             if sched is None:
@@ -1068,13 +1078,20 @@ class DependencyCoordinator:
     # -- waking --------------------------------------------------------------
 
     def recovered(self, scope: str) -> bool:
-        """An external recovery signal for *scope*: wake now, still staged."""
+        """An external recovery signal for *scope*: wake now, still staged.
+
+        A new probe goes first, also when an earlier wave is still out. The wait deadline
+        counts from here, not from the first report: a wait for a far stated reset may be
+        older than the whole budget, and would fail in place of waking.
+        """
         with self._lock:
+            now = self._recovered_at[scope] = self.now()
             sched = self._scopes.get(scope)
             if sched is None:
                 return False
-            sched.retry_at = self.now()
+            sched.since = sched.retry_at = now
             sched.server_retry_at = None
+            sched.phase = PHASE_WAITING
             return True
 
     def forget(self, task_id: str) -> None:

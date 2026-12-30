@@ -378,6 +378,11 @@ def note_stop(self: SessionManager, key: str) -> bool:
     return self._lifecycle_boundary().note_stop(key)
 
 
+def keep_stops_recordable(self: SessionManager, key: str) -> None:
+    """Count Stops for *key* from now on, with or without a live session."""
+    self._lifecycle_boundary().keep_stops_recordable(key)
+
+
 def open_replay_gap(self: SessionManager, key: str) -> None:
     """Keep Stops recordable for *key* across a reset-then-replay window."""
     self._lifecycle_boundary().open_replay_gap(key)

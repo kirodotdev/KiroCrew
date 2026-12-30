@@ -61,6 +61,10 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
     # ``_shutdown_and_exit`` runs this whole method under an ``asyncio.timeout_at``
     # deadline GRACEFUL_SHUTDOWN_SECS away, so this is that bound's deadline.
     graceful_deadline = asyncio.get_running_loop().time() + GRACEFUL_SHUTDOWN_SECS
+    from kiro_crew.dashboard import crash_marks
+
+    # First, before any record: a kill from here on is a planned exit, not a crash.
+    await crash_marks.mark_planned_exit()
     # Before any service a task run uses is stopped (memory just below, then the
     # MCP broker and sessions): a step those stops break is the shutdown, not the
     # run failing, so the runner leaves every active run for the restart to resume.
@@ -237,6 +241,10 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         except Exception:
             logger.debug("Dashboard slot save before shutdown failed", exc_info=True)
         self.dashboard_state.file_indexes.stop_all()
+        from kiro_crew.dashboard import background_stop_notices
+
+        self._shutdown_step = "telling Slack threads about lost background jobs"
+        await background_stop_notices.threads_told(self.dashboard_state)
 
     if installer_tasks or app_update_drain:
         self._shutdown_step = "stopping update work"
@@ -747,6 +755,9 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
             user_chose = sig == signal.SIGINT
 
             def _exit() -> None:
+                from kiro_crew.dashboard import crash_marks
+
+                crash_marks.record_marker(crash_marks.PLANNED_EXIT_SUFFIX)
                 if user_chose:
                     _mark_ctrl_c()
                 _force_exit()
@@ -952,6 +963,12 @@ async def _shutdown_and_exit(
     # Remote session environments stop with the gateway that drives them, in
     # parallel with the graceful shutdown and under their own ceiling.
     _env_stop = asyncio.create_task(_stop_session_environments())
+    # Closed before the stop starts: a renewal admitted during it could find the
+    # drain's budget spent and be cut between the provider's answer and the vault.
+    from kiro_crew.connections import renewal_tasks
+
+    renewal_tasks.close_renewals()
+    _renewal_drain = asyncio.create_task(renewal_tasks.drain_renewals())
     # ``_shutdown`` writes each step's name to ``_shutdown_step`` as the step
     # starts, so the warning below says which step the stop was in when its
     # budget ran out or it raised. The deadline's step is read in the loop pass
@@ -1000,6 +1017,9 @@ async def _shutdown_and_exit(
             self._shutdown_step,
             exc_info=error,
         )
+    # A Connection's renewal in flight reaches its vault write. Drained beside the
+    # graceful stop, so it adds nothing to a shutdown that used its whole budget.
+    await _renewal_drain
     await _sign_in_drain
     await _env_stop
     try:

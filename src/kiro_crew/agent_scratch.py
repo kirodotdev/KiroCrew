@@ -97,14 +97,17 @@ import re
 import secrets
 import shutil
 import stat
-import tempfile
 import threading
 import time
-from collections.abc import Iterable, MutableMapping
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from kiro_crew import agent_scratch_users, platform_compat
+from kiro_crew.agent_scratch_errors import (  # noqa: F401 - callers read both here
+    ScratchBoundaryError,
+    SharedScratchJoinError,
+)
 from kiro_crew.agent_scratch_tool_caches import rebuilt_output
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import (
@@ -115,7 +118,6 @@ from kiro_crew.config.loader import (
     valid_scratch_root_override,
 )
 from kiro_crew.owner_only_files import mkdirs_owner_only
-from kiro_crew.platform_compat_links import strip_extended_length_prefix
 from kiro_crew.work_root import _activity_time
 
 if TYPE_CHECKING:
@@ -267,40 +269,6 @@ _CAN_CAP_LOGS = (
     and os.open in os.supports_dir_fd
     and os.unlink in os.supports_dir_fd
 )
-
-
-class ScratchBoundaryError(Exception):
-    """A scratch path is a link, so writing through it would leave the boundary.
-
-    Deliberately NOT an ``OSError``. Every write site here carries an ``except
-    OSError`` branch meaning "the write did not happen, and the grace-window
-    rule covers an unowned dir", and a planted link is not a failed write, so
-    it must not read as one.
-
-    The same event has two right answers, which is why the two raise sites are
-    handled differently:
-
-    * from :func:`allocate_scratch` no child exists yet, and scratch is hygiene
-      rather than a spawn prerequisite -- the spawners catch this beside
-      ``OSError`` and spawn with inherited temp.
-    * from :func:`record_owner` a child is already LIVE and is aiming an
-      unsandboxed gateway write at a path of its own choosing -- the spawners'
-      live-process guard reaps it, which stops the attempt instead of declining
-      one write of it.
-    """
-
-
-class SharedScratchJoinError(ScratchBoundaryError):
-    """A live process could not JOIN the owner marker of a tree it INHERITED.
-
-    Raised by the spawners at their :func:`adopt_owner` site only -- never for
-    the process's own directory -- so a caller that inherits on behalf of a
-    slot (``session_background.get_bg_session``) can tell "the inherited tree
-    is unjoinable" apart from "this process's own marker was tampered with":
-    the first is grounds to abandon the inherit and spawn again on a fresh
-    tree, the second says nothing about the inherited tree, which still holds
-    the sessions' staged work and must be kept for the next attempt.
-    """
 
 
 def scratch_root() -> Path:
@@ -941,81 +909,6 @@ SCRATCH_ENV_KEYS = ("TMPDIR", "TMP", "TEMP", "KIROCREW_SCRATCH", KIRO_CHAT_LOG_F
 #: ``acp.codex_sqlite.SQLITE_HOME_ENV``), handed to that one process. An inherited
 #: value reads as the operator's choice, so every later Codex runtime would get it.
 _ALLOCATED_ENV_KEYS = ("CODEX_SQLITE_HOME",)
-
-
-def drop_inherited_scratch_env(env: MutableMapping[str, str]) -> tuple[str, ...]:
-    """Remove from *env* every scratch export that names a tree under the managed root.
-
-    The gateway's own environment can carry the whole :func:`scratch_env` set
-    of whichever agent shell started it -- a restart run from inside a session
-    hands the gateway that session's ``TMPDIR``/``TMP``/``TEMP``,
-    ``KIROCREW_SCRATCH`` and ``KIRO_CHAT_LOG_FILE``. Those name a directory
-    owned by a pid this gateway is not, which the hourly sweep reclaims once
-    that owner is dead and the tree idle; a child that inherits them names a
-    dead path for its whole life. A spawn whose own allocation succeeds
-    overwrites every key (:func:`scratch_env`); one whose allocation FAILS
-    spawns "with inherited temp", and without this step the inherited temp is
-    that dead tree: ``tempfile`` raises ``ENOENT`` and npm spins. The cron
-    child has the same guard on the same keys
-    (``cron_script_child_env._clean_cron_env``).
-
-    Dropped, not re-pointed: with the key absent the child falls to its own
-    platform default (``/tmp``, ``%SystemRoot%\\Temp``), the same place a spawn
-    with no inherited temp already lands, and nothing here has to know what
-    the platform default is. A value OUTSIDE the managed root is the operator's
-    own temp directory and is kept: it is the right inheritance when scratch
-    cannot be allocated. Lexical, like every other path rule on a scratch
-    name; the root itself counts as under it. The same rule covers the private
-    allocations a spawner names beside that set (:data:`_ALLOCATED_ENV_KEYS`).
-    Mutates *env*; returns the keys dropped, in :data:`SCRATCH_ENV_KEYS` order,
-    then :data:`_ALLOCATED_ENV_KEYS` order.
-    """
-    root = scratch_root()
-    dropped: list[str] = []
-    for key in (*SCRATCH_ENV_KEYS, *_ALLOCATED_ENV_KEYS):
-        value = env.get(key)
-        if not value:
-            continue
-        path = Path(value)
-        if path == root or root in path.parents:
-            del env[key]
-            dropped.append(key)
-            continue
-        # The key only, never the value. Whether the value would count as under
-        # the root once both sides lose ``\\?\`` tells a spelling miss from the
-        # operator's own temp directory.
-        plain = Path(strip_extended_length_prefix(value))
-        plain_root = Path(strip_extended_length_prefix(str(root)))
-        logger.debug(
-            "scratch env kept: key=%s under_root=False equal_after_prefix_strip=%s",
-            key,
-            plain == plain_root or plain_root in plain.parents,
-        )
-    return tuple(dropped)
-
-
-def drop_own_inherited_scratch_env() -> None:
-    """At gateway start: :func:`drop_inherited_scratch_env` on this process's own environment.
-
-    ``tempfile`` caches its default directory once per process, so after a drop the
-    cache is cleared and re-resolved past the tree, instead of every ``tempfile`` write
-    in the gateway raising ``ENOENT`` once the sweep reclaims it. A dropped temp key is
-    re-pointed at that default rather than left unset, as ``_clean_cron_env`` does for a
-    cron child: a native Windows child with no ``TMP``/``TEMP`` puts its temp files in
-    the user's profile directory. A host with no usable temp directory keeps them unset.
-    """
-    dropped = drop_inherited_scratch_env(os.environ)
-    if not dropped:
-        return
-    logger.info("agent-scratch: dropped inherited %s naming the scratch root", ", ".join(dropped))
-    tempfile.tempdir = None
-    try:
-        temp = tempfile.gettempdir()
-    except OSError:
-        return
-    for key in dropped:
-        if key in ("TMPDIR", "TMP", "TEMP"):
-            os.environ[key] = temp
 
 
 def cap_kiro_cli_logs(
@@ -1816,6 +1709,10 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
       the recorded owner is the launcher pid, and descendants can outlive
       it while still writing (``tempfile`` creates entries directly under
       ``$TMPDIR``, keeping the dir mtime fresh).
+    * A dead owner over a tree a session binding still names
+      (``agent_scratch_trees.bound_tree_names``) waits :data:`_UNOWNED_IDLE_SECONDS`
+      with no write, not the hour: the chat may be resumed and rejoin it. Deleting
+      the chat retires its binding, and the hour applies again.
     * A dead owner over a LIVE USER the marker does not name is kept, however
       idle: a process outside every named group whose exec-time scratch
       exports, working directory or an open descriptor name a path inside the
@@ -1879,6 +1776,10 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     removed = 0
     users: dict[str, int] | None = None
     grace = 0.0 if only else _UNOWNED_GRACE_SECONDS  # an owned dir's idle wait
+    # Trees a chat's binding still names (read once, when an owned tree first needs it):
+    # a resume rejoins one, so its dead owner keeps it for the unowned idle wait.
+    bound: frozenset[str] | None = frozenset()
+    bound_read = False
     for entry in entries:
         if entry.name == QUARANTINE_DIRNAME:
             continue  # the sweep's own holding area: expired below, never swept
@@ -1925,6 +1826,14 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
             # subject controls.
             continue
         quiet_for = _UNOWNED_IDLE_SECONDS if not pids else grace
+        if pids and only is None:  # a Codex kill's private state is no chat's tree
+            if not bound_read:
+                from kiro_crew import agent_scratch_trees  # imports this module
+
+                bound, bound_read = agent_scratch_trees.bound_tree_names(), True
+            if bound is None or entry.name in bound:
+                # An unreadable index may name any tree: each waits the longer time.
+                quiet_for = _UNOWNED_IDLE_SECONDS
         if idle < quiet_for:
             continue
         if any(_pgroup_alive(pid) for pid in pids):
@@ -2003,3 +1912,10 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     removed += _expire_quarantine(reference, cap)
     _rescue().enforce_limits(rescue_dir(), reference, cap)
     return removed
+
+
+# Split out; re-exported so this stays the import path callers use.
+from kiro_crew.agent_scratch_inherited_env import (  # noqa: E402,F401
+    drop_inherited_scratch_env,
+    drop_own_inherited_scratch_env,
+)

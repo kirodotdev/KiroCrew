@@ -88,39 +88,49 @@ Current status:
   After the download the app starts the same installer in the background with
   `--prepare`. It unpacks the new version into a folder of its own inside the
   install folder (`.0` to `.9`), has Windows write all of it to the disk, counts the
-  files, checks that the app, the gateway's Python and its launcher are among them, and
-  lets the new version's own programs open what its first start needs, so that Windows
-  Defender is done with them. Settings → About says "Preparing the update." meanwhile, and
-  only then offers the restart. Restart now, or your next quit, runs the installer a
-  second time: it renames the old version out of the way and the new one into place, which
-  takes about a tenth of a second, and shows no window. On a 4-processor machine with
-  Defender on,
+  files, checks that the app, the gateway's Python, its launcher and the archives of its
+  modules are among them, and lets the new version's own programs open what its first
+  start needs, so that Windows Defender is done with them. Settings → About says
+  "Preparing the update." meanwhile, and only then offers the restart. Restart now, or
+  your next quit, runs the installer a second time: it renames the old version out of the
+  way and the new one into place, which takes about a tenth of a second, and shows no
+  window. On a 4-processor machine with Defender on,
   the first session row is back about 10 seconds after Restart now. Five minutes after
-  its start the new version deletes the old one. If you shut Windows down with the app
-  open, the update is not installed, and what was unpacked serves the next day.
+  its start the new version deletes the old one. If you shut Windows down or sign out with
+  the app open, the update is not installed, nothing opens by itself at the next sign-in,
+  and what was unpacked serves the next day.
+- **After a quit that puts in an update the app opens again by itself.** It comes back
+  behind the other windows and does not take the keyboard; a window that was maximized is
+  that again once you go to it. After Restart now it comes back in front, and also when you
+  open the app while the update goes in. A quit without an update leaves the app closed. So
+  does a run of Setup that you start yourself, which offers to open the app at its end.
 - **What still shows the installer's progress window.** An install for all users, the
   first update from a release that could not prepare one, and a quit while an update
   is still being unpacked: the installer then unpacks first, or waits for the rest,
   which takes about a minute, while the old version stays in place. It waits at most five
   minutes. After that you keep the old version, and a box says that it was not updated.
-  The window asks nothing and closes by itself. After a plain quit the app stays closed; after a
-  restart (Restart now, or the update at night) the installer opens it. A folder of your own choice, outside `Programs` and
-  `Program Files`, takes longer, because Defender scans there while the files are
-  written.
+  The window asks nothing, closes by itself, and the app opens. Before it updates an
+  install for all users, Windows can ask for an administrator's consent. Without that the
+  version you have stays, and the app stays closed until you open it. A folder of your own
+  choice, outside `Programs` and `Program Files`, takes longer, because Defender scans
+  there while the files are written.
 - **An update downloads only what differs from the installer before it**, which is kept
   as `%LOCALAPPDATA%\<package-name>-updater\installer.exe`. The installer puts itself
   there, except for all users: with administrator rights it writes nothing into a folder
   that a person can fill with links, and the app keeps the file after each download. So
-  only the first update after an install for all users is downloaded whole (about 420 MB).
+  only the first update after an install for all users is downloaded whole (about 370 MB).
 - **You can open the app again while an update is unpacked.** The version you had
   opens, and the installer leaves it alone. The new one goes in at your next quit,
   within a second or two. An install for all users is unpacked again then.
 - **An update that cannot go in leaves the version you have.** If another program
   holds a file of the install open, the installer tries for 10 seconds, puts
-  everything back each time, and starts the old version again if you asked for a
-  restart; About then says that the update did not install. A shell that works inside
-  the install folder does not stop it. After a plain quit, and in an update with a
-  progress window, a box also says for half a minute why it did not go in and what you
+  everything back each time, and opens the old version again, after a plain quit behind the
+  other windows; About then says that the update did not install. Programs of the app that
+  have ended but not yet closed their files, as on a computer whose processors are all
+  busy, are given the processor for that. A shell that works inside the install folder does
+  not stop an update. When the next quit's update cannot go in either, the app stays closed,
+  so that you can always quit it. Then, and in an update with a progress window, a box says
+  for half a minute why it did not go in and what you
   can do. If the installer is ended half way, or the power
   fails within half a minute of an update that was not unpacked beforehand, run it
   again: it always puts a whole version in place. What it did is in
@@ -131,7 +141,7 @@ Current status:
   first when it is short. With less, About says so while the app runs, and nothing is
   installed. The first update from a release that cannot prepare one finds out only
   after the quit: the installer then says how much is needed and how much is free. The
-  version you have stays, and after a restart it opens again.
+  version you have stays, and opens again.
 - **An install folder can be at most 81 characters long.** That is
   `%LOCALAPPDATA%\Programs\KiroCrew Nightly` with a profile folder name of 32
   characters. In a longer one the installer unpacks nothing, because Windows would
@@ -174,7 +184,7 @@ Current status:
   channel holds stays), and — via the `customUnInstall` macro in `website/electron/build/installer.nsh`
   — this channel's electron-updater cache under
   `%LOCALAPPDATA%\<package-name>-updater`, which holds a full installer payload
-  (about 420 MB) that nothing else would ever reclaim. An install for all users keeps that
+  (about 370 MB) that nothing else would ever reclaim. An install for all users keeps that
   cache, because its uninstaller runs with administrator rights and deletes nothing in
   a folder that a person can fill with links. Two things scope the removal.
   It is guarded on `isUpdated`, because an installer of an earlier release runs the
@@ -204,7 +214,9 @@ Current status:
   controls remain on the right.
 - **Precompiled Windows gateway startup** — packaging traces the real
   `kiro_crew.cli_server` import after pruning and ships hash-based (unchecked) bytecode for
-  that import closure beside its sources. It also traces the MCP stub
+  that import closure beside its sources, most of both in two archives
+  ([desktop-app: Windows: packed](../build/desktop-app.md)), because every single file costs
+  an install and an update time. It also traces the MCP stub
   (`kiro_crew.mcp_gateway.stub`), whose modules the gateway never imports, so a
   stub start on a per-machine install the user cannot write to compiles nothing.
   The gateway itself reads its modules from one file, the boot image the build
@@ -1448,6 +1460,15 @@ is `desktop-update.log` in the data home.
   handler. The web terminal itself works here on a
   ConPTY shell; only its tab title, completions and the live cwd handed to chat are POSIX-only (see
   the per-feature table).
+- **A lesson or cron message lost its double quotes** — Windows PowerShell 5.1
+  drops the embedded double quotes of a native command's argument before Kiro
+  Crew starts, so `kirocrew learn add 'say "hi" now'` stores `say hi now` and
+  nothing can tell. Pipe the text instead and pass `-` in its place:
+  `'say "hi" now' | kirocrew learn add -`. The same `-` works for the `cron add`
+  message (not for a `--command` job, which keeps `-` as typed), `cron update
+  --message`, `cron preview --message` and `chat -m`. A
+  pipe sends the text in `$OutputEncoding`, so for text beyond ASCII set
+  `$OutputEncoding = [System.Text.UTF8Encoding]::new()` first.
 
 ## Related
 
