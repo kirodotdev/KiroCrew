@@ -4423,7 +4423,14 @@ view: a stage opened for another of its sessions closes the older one.
   `drain_restored_parked_sends`), so an accepted parked send runs before the wake.
   The check-in jobs are not listed on the Schedule page or in the Bot's
   Schedules tab (`GET /api/crons` drops them through
-  `goal_reminder.is_reminder_job`); the switches are their only control;
+  `goal_reminder.is_reminder_job`); the switches are their only control. A
+  switch whose job was paused outside the tab (`kirocrew cron pause`) reads off
+  on the tab and on a check-ins card (`goal_reminder.running_cadences`), a save
+  of another switch leaves that job paused, and turning the switch on resumes
+  it; a save's `expected` is compared with the switches as shown (a goal card's
+  Undo compares with what its Apply wrote), and the Undo of a check-ins card
+  that resumed a paused check-in pauses that same job again (`hold`), and is
+  refused when that job is gone;
 - the **Heartbeat**, a fourth cadence of the same record (`member_goals.CADENCE_HEARTBEAT`; related:
   the RFC "Mate heartbeat", rfc-crewmate-heartbeat.md under
   docs/request-for-change; its switch is the first row of the Schedules tab's
