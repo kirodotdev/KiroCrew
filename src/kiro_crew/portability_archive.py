@@ -127,6 +127,8 @@ SKIP_EXCLUDED_BY_NAME = "excluded_by_name"
 SKIP_OVER_IMPORT_BUDGET = "over_import_budget"
 SKIP_UNSAFE_NAME = "unsafe_name"
 SKIP_INVALID_SETTING = "invalid_setting"
+#: A settings document that passed its checks and could not be written here.
+SKIP_NOT_INSTALLED = "not_installed"
 
 #: Bounds on a ``skipped`` list, as `apps.plugin_import` bounds its own: past either one
 #: a skip is counted in ``skipped_past_cap`` instead of described. The byte bound counts
@@ -144,6 +146,8 @@ _MAX_SKIP_PATH_CHARS = 1024
 _SKIP_RECORD_SLACK = 48
 #: The list's brackets turning nonempty and a ``skipped_past_cap`` count.
 _SKIP_LIST_OVERHEAD = 64
+#: What a ``count`` key and its value add to a record.
+_SKIP_COUNT_SLACK = 32
 
 
 def _skip_record_size(reason: str, path: str) -> int:
@@ -161,42 +165,79 @@ class SkipLog:
     """The ``skipped`` list of one export or import: ``{"reason", "path"}`` per item.
 
     The shape `snapshot_build` writes into a snapshot manifest. Paths only, relative
-    to the data home (or below the archive's top directory), never contents. By-name
-    exclusions are expected and can be many, so they are one record per rule with a
-    ``count``. Bounded by :data:`MAX_SKIP_RECORDS` and :data:`MAX_SKIP_BYTES`.
+    to the data home (or below the archive's top directory), never contents. Items
+    that are expected and can be many -- a by-name exclusion -- or must not be named --
+    a chat whose privacy could not be read -- are one record per ``(reason, path)``
+    with a ``count`` (:meth:`count`). Every record, plain or counted, spends the same
+    :data:`MAX_SKIP_RECORDS` and :data:`MAX_SKIP_BYTES`; past them an item is counted
+    in ``skipped_past_cap`` instead.
     """
 
-    __slots__ = ("_records", "_bytes", "_past_cap", "_excluded")
+    __slots__ = ("_records", "_bytes", "_past_cap", "_counted")
 
     def __init__(self) -> None:
         self._records: list[dict[str, object]] = []
         self._bytes = 0
         self._past_cap = 0
-        self._excluded: dict[str, int] = {}
+        self._counted: dict[tuple[str, str], int] = {}
+
+    def _admit(self, size: int) -> bool:
+        if (
+            len(self._records) + len(self._counted) >= MAX_SKIP_RECORDS
+            or self._bytes + size > MAX_SKIP_BYTES
+        ):
+            self._past_cap += 1
+            return False
+        self._bytes += size
+        return True
 
     def add(self, reason: str, path: str) -> None:
-        size = _skip_record_size(reason, path)
-        if len(self._records) >= MAX_SKIP_RECORDS or self._bytes + size > MAX_SKIP_BYTES:
-            self._past_cap += 1
-            return
-        self._records.append({"reason": reason, "path": _clip_skip_path(path)})
-        self._bytes += size
+        if self._admit(_skip_record_size(reason, path)):
+            self._records.append({"reason": reason, "path": _clip_skip_path(path)})
+
+    def count(self, reason: str, path: str) -> None:
+        """Count one item under the ``(reason, path)`` record, *path* a fixed name."""
+        key = (reason, _clip_skip_path(path))
+        if key in self._counted:
+            self._counted[key] += 1
+        elif self._admit(_skip_record_size(reason, path) + _SKIP_COUNT_SLACK):
+            self._counted[key] = 1
 
     def exclude(self, rule: str) -> None:
         """Count one item left out by the by-name *rule* (a fixed name, never a path)."""
-        self._excluded[rule] = self._excluded.get(rule, 0) + 1
+        self.count(SKIP_EXCLUDED_BY_NAME, rule)
 
     def write_into(self, doc: dict) -> None:
         """Set *doc*'s ``skipped`` list (and ``skipped_past_cap`` past the bounds)."""
         doc["skipped"] = [
             *self._records,
             *(
-                {"reason": SKIP_EXCLUDED_BY_NAME, "path": rule, "count": n}
-                for rule, n in sorted(self._excluded.items())
+                {"reason": reason, "path": path, "count": n}
+                for (reason, path), n in sorted(self._counted.items())
             ),
         ]
         if self._past_cap:
             doc["skipped_past_cap"] = self._past_cap
+
+
+def _append_skip(doc: dict, reason: str, path: str) -> None:
+    """Add one record to the ``skipped`` list *doc* already carries, inside its bounds.
+
+    For a skip decided after the list was written (an import's refused setting): the
+    record counts against the same :data:`MAX_SKIP_RECORDS` and :data:`MAX_SKIP_BYTES`
+    as the ones :class:`SkipLog` wrote, and past them goes to ``skipped_past_cap``.
+    """
+    records = doc.setdefault("skipped", [])
+    used = sum(
+        _skip_record_size(str(r.get("reason")), str(r.get("path")))
+        + (_SKIP_COUNT_SLACK if "count" in r else 0)
+        for r in records
+    )
+    size = _skip_record_size(reason, path)
+    if len(records) >= MAX_SKIP_RECORDS or used + size > MAX_SKIP_BYTES:
+        doc["skipped_past_cap"] = doc.get("skipped_past_cap", 0) + 1
+        return
+    records.append({"reason": reason, "path": _clip_skip_path(path)})
 
 
 def _mc_dir() -> Path:

@@ -247,6 +247,31 @@ def _build_export_zip(
     _pf = _facade()
     mc = _pf._mc_dir()
     contents_summary: dict = {}
+    # Every item the export passes over, recorded in the manifest's
+    # ``skipped`` list (`SkipLog`), the shape a snapshot manifest carries.
+    skips = _pf.SkipLog()
+
+    def _record_skip(reason: str, rel: PurePath) -> None:
+        if reason != _pf.SKIP_EXCLUDED_BY_NAME:
+            skips.add(reason, rel.as_posix())
+            return
+        rule = _pf._export_exclusion_rule(rel)
+        if rule is not None:
+            skips.exclude(rule)
+
+    def _carried_by_name(src: Path) -> bool:
+        """Whether a file the export reads by name is a regular file; else record why."""
+        if src.is_file() and not src.is_symlink():
+            return True
+        if os.path.lexists(src):
+            reason = pinned_fs.SKIP_SYMLINK if src.is_symlink() else pinned_fs.SKIP_NOT_REGULAR
+            try:
+                rel = src.relative_to(mc).as_posix()
+            except ValueError:  # a component stored outside the data home
+                rel = src.name
+            skips.add(reason, rel)
+        return False
+
     # Core JSON/text files (none of them is memory)
     core_files: tuple[str, ...] = (
         ()
@@ -264,7 +289,7 @@ def _build_export_zip(
     )
     for fname in core_files:
         src = mc / component_source(mc, fname)
-        if src.is_file() and not src.is_symlink():
+        if _carried_by_name(src):
             archived = CRONS_ARCHIVE_FILE if fname == CRONS_HOME_FILE else fname
             with open(src, "rb") as fh:
                 if fname == "notifications.jsonl":
@@ -279,7 +304,7 @@ def _build_export_zip(
     # the core files above -- the directory holds nothing else that rides (its lock
     # file is this host's runtime state), so the pinned tree walk below is not needed.
     teams_src = mc / "crew-teams" / "teams.json"
-    if not memory_only and teams_src.is_file() and not teams_src.is_symlink():
+    if not memory_only and _carried_by_name(teams_src):
         with open(teams_src, "rb") as fh:
             _pf._add_from_fd(zf, fh.fileno(), f"{prefix}/crew-teams/teams.json")
         contents_summary["crew-teams/teams.json"] = teams_src.stat().st_size
@@ -287,7 +312,7 @@ def _build_export_zip(
     # SQLite databases via backup API
     for db_name in ("memory.db", "memory_index.db"):
         src = mc / db_name
-        if src.is_file() and not src.is_symlink():
+        if _carried_by_name(src):
             contents_summary[db_name] = _add_sqlite_member(zf, src, f"{prefix}/{db_name}")
 
     # Directory trees: workspace, plan_memory, skills
@@ -297,18 +322,6 @@ def _build_export_zip(
     # ``pin_directory`` refuses a reparse point at a name, so pinning the
     # configured spelling would return an empty archive on such a host.
     mc_real = os.path.realpath(mc)
-    # Every item the walks and the chat writer pass over, recorded in the manifest's
-    # ``skipped`` list (`SkipLog`), the shape a snapshot manifest carries.
-    skips = _pf.SkipLog()
-
-    def _record_skip(reason: str, rel: PurePath) -> None:
-        if reason != _pf.SKIP_EXCLUDED_BY_NAME:
-            skips.add(reason, rel.as_posix())
-            return
-        rule = _pf._export_exclusion_rule(rel)
-        if rule is not None:
-            skips.exclude(rule)
-
     dir_counts: dict[str, int] = {}
     # ``skill_count`` counts skill directories, not files, the same way the CLI
     # backup manifest does: a skill with scripts and references is still one skill.
@@ -420,7 +433,7 @@ def _build_export_zip(
             session_mtimes,
             manifest=manifest,
             order=session_order,
-            on_skip=_record_skip,
+            skips=skips,
         )
         skips.write_into(manifest)
         contents_summary["session_count"] = exported

@@ -99,9 +99,11 @@ from kiro_crew.portability_archive import (
     REBUILDABLE_DIRS,
     SKIP_EXCLUDED_BY_NAME,
     SKIP_INVALID_SETTING,
+    SKIP_NOT_INSTALLED,
     SKIP_OVER_IMPORT_BUDGET,
     SKIP_UNSAFE_NAME,
     SkipLog,
+    _append_skip,
     _chat_stem,
     _entry_is_link,
     _import_skip_rule,
@@ -341,11 +343,12 @@ def _stage_workspace_dir_verdict(
     staged.write_text(f"{quote}{value}{quote}\n", encoding="utf-8")
 
 
-def _skip_setting(summary: dict, label: str, why: str) -> None:
+def _skip_setting(summary: dict, label: str, why: str, reason: str = SKIP_INVALID_SETTING) -> None:
+    """Report *label* skipped; *reason* tells a refused document from a failed write here."""
     summary["items"].append(f"{label} (skipped: {why})")
     summary.setdefault("refused_merges", []).append(label)
     # A code, never *why*: the error text can quote the document it refused.
-    summary.setdefault("skipped", []).append({"reason": SKIP_INVALID_SETTING, "path": label})
+    _append_skip(summary, reason, label)
 
 
 def _vet_archive_settings(snap: Path, summary: dict) -> dict[str, object]:
@@ -481,7 +484,7 @@ def _merge_settings(
             try:
                 update_config_locked(target, mutate=_install_if_absent)
             except (ConfigReadError, ConfigWriteRefused, OSError) as exc:
-                _skip_setting(summary, "config", str(exc))
+                _skip_setting(summary, "config", str(exc), SKIP_NOT_INSTALLED)
             else:
                 if installed:
                     summary["items"].append("config (restored)")
@@ -507,7 +510,7 @@ def _merge_settings(
         try:
             installed_prefs = bool(patch) and ui_prefs.install_imported_ui_prefs(patch)
         except (ui_prefs.UiPrefsError, OSError) as exc:
-            _skip_setting(summary, "ui-prefs", str(exc))
+            _skip_setting(summary, "ui-prefs", str(exc), SKIP_NOT_INSTALLED)
         else:
             if installed_prefs:
                 summary["items"].append(f"ui-prefs (restored{note if dropped else ''})")
@@ -525,7 +528,7 @@ def _merge_settings(
             live = channel_settings if channel_settings is not None else ChannelSettings()
             installed_notes = live.install_imported(channels)
         except OSError as exc:
-            _skip_setting(summary, "notification-settings", str(exc))
+            _skip_setting(summary, "notification-settings", str(exc), SKIP_NOT_INSTALLED)
         else:
             if installed_notes:
                 summary["items"].append(
@@ -1450,6 +1453,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_TRANSCRIPT_HEADER_BYTES,
         _SETTINGS_DOCUMENTS,
         _SHRINK_HINT,
+        _SKIP_COUNT_SLACK,
         _SKIP_LIST_OVERHEAD,
         _SKIP_LIST_RESERVE,
         _SKIP_RECORD_SLACK,

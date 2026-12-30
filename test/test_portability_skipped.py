@@ -8,6 +8,7 @@ holds, and an archive without the list still imports.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -171,6 +172,74 @@ def test_a_refused_setting_is_recorded_by_code_not_by_its_error_text(tmp_path, m
     assert _SECRET not in json.dumps(summary.get("skipped", []))
 
 
+def test_a_setting_this_install_cannot_write_is_not_called_invalid(tmp_path, monkeypatch):
+    prefs = json.dumps({"prefs": {"mc-terminal-font": '{"fontSize":15}'}})
+    zip_path = _archive(tmp_path / "prefs.zip", {"snap/ui-prefs.json": prefs})
+
+    def _refuse(_patch):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(portability.ui_prefs, "install_imported_ui_prefs", _refuse)
+    summary = _import(zip_path, tmp_path / "target", monkeypatch)
+
+    assert {"reason": "not_installed", "path": "ui-prefs"} in summary.get("skipped", [])
+    assert {"reason": "invalid_setting", "path": "ui-prefs"} not in summary.get("skipped", [])
+
+
+def test_export_records_a_linked_tree_and_a_linked_settings_file(home, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "skills" / "s").mkdir(parents=True)
+    (elsewhere / "skills" / "s" / "SKILL.md").write_text(_SECRET, encoding="utf-8")
+    (elsewhere / "hooks.json").write_text("{}", encoding="utf-8")
+    try:
+        os.symlink(elsewhere / "skills", home / "skills", target_is_directory=True)
+        os.symlink(elsewhere / "hooks.json", home / "hooks.json")
+    except (OSError, NotImplementedError):
+        pytest.skip("this host cannot make a symlink")
+
+    _zip_bytes, manifest = create_export_zip()
+
+    skipped = manifest.get("skipped") or []
+    assert {"reason": "symlink", "path": "skills"} in skipped
+    assert {"reason": "symlink", "path": "hooks.json"} in skipped
+    # An optional tree that is simply absent is not a skip.
+    assert not any(r["path"] in ("plan_memory", "memory_stores") for r in skipped)
+
+
+def test_export_counts_a_transcript_it_cannot_reopen_without_naming_it(home, monkeypatch):
+    _chat(home, "dashboard_kept")
+    _chat(home, "dashboard_secret")
+    real_open = portability._open_contained_file
+
+    @contextlib.contextmanager
+    def _gone_for_secret(root_real, rel):
+        if rel.name == "dashboard_secret.jsonl":
+            yield None
+            return
+        with real_open(root_real, rel) as fd:
+            yield fd
+
+    monkeypatch.setattr(portability, "_open_contained_file", _gone_for_secret)
+    _zip_bytes, manifest = create_export_zip(include_sessions=True)
+
+    assert manifest.get("skipped") == [
+        {"reason": "unreadable_entry", "path": "sessions", "count": 1}
+    ]
+    assert "dashboard_secret" not in json.dumps(manifest)
+    assert manifest["contents"]["session_count"] == 1
+
+
+def test_a_file_named_like_an_excluded_folder_is_counted_under_that_rule(home):
+    (home / "workspace" / "project").mkdir()
+    (home / "workspace" / "project" / "uploads").write_text("x", encoding="utf-8")
+
+    _zip_bytes, manifest = create_export_zip()
+
+    assert manifest.get("skipped") == [
+        {"reason": "excluded_by_name", "path": "uploads", "count": 1}
+    ]
+
+
 def test_an_archive_without_the_list_still_imports(home, tmp_path, monkeypatch):
     zip_bytes, _ = create_export_zip()
     old = tmp_path / "old.zip"
@@ -203,6 +272,19 @@ def test_the_list_is_bounded_and_counts_the_overflow():
     log.write_into(doc)
     assert len(doc["skipped"]) == portability.MAX_SKIP_RECORDS
     assert doc["skipped_past_cap"] == 5
+
+
+def test_a_counted_row_and_a_late_record_spend_the_same_bound():
+    log = portability.SkipLog()
+    for i in range(portability.MAX_SKIP_RECORDS):
+        log.add("symlink", f"workspace/{i}")
+    log.exclude("node_modules")
+    doc: dict = {}
+    log.write_into(doc)
+    portability._append_skip(doc, "invalid_setting", "ui-prefs")
+
+    assert len(doc["skipped"]) == portability.MAX_SKIP_RECORDS
+    assert doc["skipped_past_cap"] == 2
 
 
 def test_the_list_fits_its_byte_bound_whatever_the_path_lengths():

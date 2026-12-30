@@ -2237,19 +2237,23 @@ Every item the export or the import passes over is recorded, in the
 `{"reason", "path"}` shape a snapshot manifest writes (`portability_archive.SkipLog`):
 the export manifest's `skipped` list and the import summary's `skipped` list. Paths are
 relative to the data home (or below the archive's top directory); a record never
-carries a file's contents or an error text. The export records a link (`symlink`), a
-directory it cannot pin or list or a file it refuses at open (`unreadable_entry`), an
-entry that is neither file nor directory (`not_regular`), and a chat whose transcript
-does not open (`unreadable_entry`) or that is past the import budget
-(`over_import_budget`); a withheld
-private chat is only counted. The import records an unsafe member name
-(`unsafe_name`), a link entry (`symlink`) and a settings document it refused
-(`invalid_setting`, labelled as in `items`, whose text is unchanged). A by-name
+carries a file's contents or an error text. The export records a link (`symlink`) --
+a file or folder in a tree, a whole tree such as a linked `workspace`, or a settings
+file it reads by name -- a directory it cannot pin or list or a file it refuses at open
+(`unreadable_entry`), an entry that is neither file nor directory (`not_regular`), and
+a chat past the import budget by its transcript's path (`over_import_budget`). A
+transcript that does not reopen could be a private chat's, so it is only counted, as
+one `{"reason": "unreadable_entry", "path": "sessions", "count": n}` record; a withheld
+private chat is counted in `sessions_withheld` alone. An optional tree that is absent
+is not a skip. The import records an unsafe member name (`unsafe_name`), a link entry
+(`symlink`), and a settings document it refused (`invalid_setting`) or could not write
+here (`not_installed`), labelled as in `items`, whose text is unchanged. A by-name
 exclusion is one `excluded_by_name` record per rule with a `count`; a SQLite sidecar
 and a store's host-local state are not recorded, since neither is data left behind.
-The list holds at most `MAX_SKIP_RECORDS` records and `MAX_SKIP_BYTES` bytes, and
-counts the rest in `skipped_past_cap`; the chat budget reserves the bytes its own
-records can add (`_session_skips_reserve`). An archive without the list imports as before.
+The list holds at most `MAX_SKIP_RECORDS` records, counted rows included, and
+`MAX_SKIP_BYTES` bytes, and counts the rest in `skipped_past_cap`; the chat budget
+reserves the bytes its own records can add (`_session_skips_reserve`). An archive
+without the list imports as before.
 The settings files and the crew teams document take their ZIP header date from
 `_zip_date_time`, as the tree and chat members do, so a file dated before 1980 local time
 (a home seeded from an image built at the epoch) or after 2107 is exported with the nearest

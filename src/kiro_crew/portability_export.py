@@ -45,6 +45,7 @@ from kiro_crew.portability_archive import (
     EXPORT_EXCLUDE,
     SKIP_EXCLUDED_BY_NAME,
     SKIP_OVER_IMPORT_BUDGET,
+    SkipLog,
     _chat_stem,
     _entry_is_link,
     _in_rebuildable_dir,
@@ -210,7 +211,10 @@ def _export_exclusion_rule(rel: PurePath) -> str | None:
     if name.endswith(".pid"):
         return "*.pid"
     folders = rel.parts[:-1]
-    found = next((p for p in folders if p in EXCLUDE_DIRS), None) or _rebuildable_dir_of(rel.parts)
+    # Every part, the file's own name included, as `_is_excluded` reads them.
+    found = next((p for p in rel.parts if p in EXCLUDE_DIRS), None) or _rebuildable_dir_of(
+        rel.parts
+    )
     if found is not None:
         return found
     return "auto" if rel.parts[0] == "skills" and "auto" in folders else rel.parts[0]
@@ -306,16 +310,19 @@ def _walk_pinned(
     reparse point at the name itself, so a junction planted at ``workspace``
     fails at its own open rather than being followed.
 
-    *listed* is set for a directory this walk found in its parent's listing, so a
-    failure to pin it is a skip worth recording; a tree root that is absent is not.
+    *listed* is set for a directory this walk found in its parent's listing. A
+    directory that is there and will not pin -- a link, or one this process cannot
+    open -- is reported; one that is absent (an optional tree) is not.
     """
     here = os.path.join(root_real, *rel_dir.parts)
     try:
         pin = platform_compat.pin_directory(here)
     except OSError:
         # not a real directory, or a reparse point: refused, not followed
-        if listed and on_skip is not None:
-            on_skip(pinned_fs.SKIP_UNREADABLE_ENTRY, rel_dir)
+        if on_skip is not None and (listed or rel_dir.parts) and os.path.lexists(here):
+            # The name's own lstat, never a lookup through it.
+            link = platform_compat.is_link_or_junction(here)
+            on_skip(pinned_fs.SKIP_SYMLINK if link else pinned_fs.SKIP_UNREADABLE_ENTRY, rel_dir)
         return
     try:
         if descend:
@@ -525,7 +532,7 @@ def _write_sessions(
     *,
     manifest: dict,
     order: list[str] | None = None,
-    on_skip: _OnSkip | None = None,
+    skips: SkipLog | None = None,
 ) -> tuple[int, int, int]:
     """Write the persistent dashboard chats into *zf*; ``(exported, withheld, skipped)``.
 
@@ -546,9 +553,11 @@ def _write_sessions(
     *order* is the stem order to attempt, most-recent-first (the pre-pass's plan);
     ``None`` discovers and sorts the candidates here.
 
-    *on_skip* hears each chat left out by name: one whose transcript does not open
-    (``unreadable_entry``) and one past the budget (``over_import_budget``). A withheld
-    private chat is only counted, so the archive does not name it.
+    *skips* records each chat left out: one past the budget by its transcript's path
+    (``over_import_budget``), after its header said it is not private. A transcript that
+    does not open could be a private chat's, so it is only counted, under the
+    ``sessions`` folder (``unreadable_entry``); a withheld private chat is counted in
+    ``sessions_withheld`` alone. Neither is named.
     """
     stems = order if order is not None else _session_candidates(mc_real)
 
@@ -569,8 +578,8 @@ def _write_sessions(
             rel = PurePath(SESSIONS_DIR_NAME, f"{stem}{_TRANSCRIPT_SUFFIX}")
             with _open_contained_file(mc_real, rel) as transcript_fd:
                 if transcript_fd is None:
-                    if on_skip is not None:
-                        on_skip(pinned_fs.SKIP_UNREADABLE_ENTRY, rel)
+                    if skips is not None:
+                        skips.count(pinned_fs.SKIP_UNREADABLE_ENTRY, SESSIONS_DIR_NAME)
                     continue
                 # Recheck privacy under the write lock: a chat planned while
                 # persistent can be turned incognito/temporary before the stream
@@ -593,8 +602,8 @@ def _write_sessions(
                     or manifest_need > manifest_bytes_left
                 ):
                     skipped += 1
-                    if on_skip is not None:
-                        on_skip(SKIP_OVER_IMPORT_BUDGET, rel)
+                    if skips is not None:
+                        skips.add(SKIP_OVER_IMPORT_BUDGET, rel.as_posix())
                     continue
                 before = len(zf.infolist())
                 _add_session_from_fd(zf, transcript_fd, f"{prefix}/{rel.as_posix()}", mtimes)
