@@ -1041,6 +1041,41 @@ def test_a_cancel_while_the_size_is_counted_saves_nothing(gated, monkeypatch) ->
     assert [id(m) for m in agent.messages] == [id(m) for m in before]
 
 
+class _OtherSessions:
+    """A session manager of the project's own: not the CLI's snapshot manager, so
+    the gate has no call that saves a replaced history through it."""
+
+
+def test_a_session_manager_the_gate_cannot_save_through_declines(gated, monkeypatch) -> None:
+    """An exported agent keeps the session manager it came with. A history replaced
+    in memory there is saved nowhere, and the next load brings the old one back. So
+    the command is declined before anything is summarized or changed."""
+    seen = _summarizer(monkeypatch)
+    agent = _served(gated)
+    monkeypatch.setattr(gated.gate, "SnapshotSessionManager", _Sessions)
+    agent._session_manager = _OtherSessions()
+    before = list(agent.messages)
+
+    with pytest.raises(RuntimeError, match="cannot save a compacted history"):
+        _turn(agent, "/compact")
+
+    assert seen["calls"] == 0
+    assert [id(m) for m in agent.messages] == [id(m) for m in before]
+
+
+def test_an_agent_with_no_session_manager_is_compacted_in_memory(gated, monkeypatch) -> None:
+    """Nothing is saved for such an agent, so no load can bring an old history back."""
+    seen = _summarizer(monkeypatch)
+    agent = _served(gated)
+    monkeypatch.setattr(gated.gate, "SnapshotSessionManager", _Sessions)
+    agent._session_manager = None
+
+    events = _turn(agent, "/compact")
+
+    assert seen["calls"] == 1 and len(agent.messages) == 3
+    assert events[0] == {"data": "Conversation compacted: 6 messages are now 3."}
+
+
 # ── the memberships, and what the rest of Crew reads off them ────────────────
 
 

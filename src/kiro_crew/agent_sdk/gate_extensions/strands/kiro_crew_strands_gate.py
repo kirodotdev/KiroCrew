@@ -868,6 +868,10 @@ _COMPACT_FAILED = (
     "Kiro Crew could not compact this conversation: the model returned no usable "
     "summary. The conversation is unchanged."
 )
+_COMPACT_UNSAVED = (
+    "Kiro Crew could not compact this conversation: this project's session manager "
+    "cannot save a compacted history. The conversation is unchanged."
+)
 
 
 def _compacted_result(agent: Agent, text: str, tokens: int | None) -> Any:
@@ -1117,6 +1121,12 @@ async def _compact(agent: Agent, context: str) -> Any:
     if len(before) <= _COMPACT_KEEP_RECENT:
         text, tokens = _COMPACT_NOTHING, None
     else:
+        manager_ = getattr(agent, "_session_manager", None)
+        if manager_ is not None and not isinstance(manager_, SnapshotSessionManager):
+            # A project's own session manager has no call that saves a replaced
+            # history: its next load would bring the old one back. Declined before
+            # anything is summarized or changed.
+            raise RuntimeError(_COMPACT_UNSAVED)
         reported = _held_size(agent)
         estimated_before = await _context_tokens(agent)
         view = _CompactView(agent)
@@ -1138,8 +1148,7 @@ async def _compact(agent: Agent, context: str) -> Any:
         tokens = _compacted_tokens(reported, estimated_before, await _context_tokens(view))
         agent.messages[:] = view.messages
         try:
-            manager_ = getattr(agent, "_session_manager", None)
-            if isinstance(manager_, SnapshotSessionManager):
+            if manager_ is not None:
                 # The worker saves after its own compact; nothing else saves a turn
                 # that never reached the model.
                 await manager_.save_snapshot(agent, is_latest=True)
