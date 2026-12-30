@@ -76,6 +76,58 @@ def test_a_longer_title_is_carried_whole(chat) -> None:
     assert ("tool", row["content"]) in history_late_results.row_texts(carrier)
 
 
+@pytest.mark.parametrize(
+    "first, arguments, appends",
+    [
+        ("Tool: bash", None, True),
+        ("Tool: mcp__notes_find", "", True),
+        ("Tool: bash", "ls /work", False),
+        ("Tool: Read File", None, False),
+        ("Tool: /work/notes", None, False),
+        ("Tool: key7", None, False),
+        ("Approved: bash", None, False),
+    ],
+)
+def test_a_new_title_without_arguments_is_added_only_over_a_tools_name(
+    chat, first, arguments, appends
+) -> None:
+    """Any other first title may be one that was taken back, so it has to leave the file."""
+    chat.call()
+    row = chat.slot.messages[-1]
+    row["content"] = first
+    if arguments is not None:
+        row["meta"]["input"] = arguments
+    chat.flush()
+    chat.whole, before = 0, chat.path.read_bytes()
+    row["content"] = "Tool: echo titleneedle"
+    _end(chat)
+    chat.say()
+    chat.save()
+    assert chat.whole == (0 if appends else 1)
+    assert chat.path.read_bytes().startswith(before) is appends
+    assert (first in chat.path.read_text()) is appends
+    [saved] = [r for r in chat.read() if r["meta"]["mid"] == row["meta"]["mid"]]
+    assert (saved["content"], saved["meta"]) == (row["content"], row["meta"])
+    chat.restart()
+
+
+def test_a_second_new_title_takes_the_first_one_out_of_the_file(chat) -> None:
+    chat.call()
+    row = chat.slot.messages[-1]
+    row["content"] = "Tool: bash"
+    chat.flush()
+    chat.whole, row["content"] = 0, "Tool: echo oneneedle"
+    chat.say()
+    chat.save()
+    assert chat.whole == 0 and "oneneedle" in chat.path.read_text()
+    row["content"] = "Tool: echo twoneedle"
+    chat.say()
+    chat.save()
+    assert chat.whole == 1 and "oneneedle" not in chat.path.read_text()
+    chat.restart()
+    assert "twoneedle" in chat.path.read_text()
+
+
 @pytest.mark.parametrize("now", ["Tool: other", "Tool: run 2 /work"])
 def test_a_row_that_left_the_window_gets_its_title_and_says_the_first_one_too(chat, now) -> None:
     while len(chat.slot.messages) < WINDOW:

@@ -66,6 +66,7 @@ const stateOf = (c: Cell): FaceState => ({
   over: ENDED.has(c.run),
   notDone: c.run === 'not done',
   sendsHeard: false,
+  wordsWait: false,
   listening: mic(c),
   speaking: reading(c),
   kept: c.kept,

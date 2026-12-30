@@ -3519,6 +3519,14 @@ load reports `onboarded=false`, validates the whole body first (a 400 writes not
 answers an unreadable file with `500 {"code": "config_unreadable"}` and the bytes
 untouched, and builds its response from a fresh load.
 
+`run_config_write` holds the loop-side config lock until its worker thread is done,
+through `run_to_completion`: a cancelled caller keeps waiting, and the cancellation is
+re-raised afterwards. Its worker is the executor's future (`run_in_executor` with the
+caller's context), not a task, so a loop teardown (`asyncio.run` cancelling every task
+after a second Ctrl-C) cancels only the caller: the caller ends once the write is done,
+a write still queued behind a busy executor still runs, and nothing re-awaits a
+cancelled task forever. Pinned by `test/test_run_config_write_loop_teardown.py`.
+
 ### Partial config updates: `read_config_for_update()` / `write_config_atomically()`
 
 Many callers do not hold a whole `KiroCrewConfig` — they flip one toggle
@@ -4761,6 +4769,8 @@ class AgentConfig:
     dependency_wait_deadline_secs: int = 3600  # wall-clock ceiling on one dependency wait; 0 = attempts cap only. Load-time clamped to [0, 86400]
     dependency_wake_per_tick: int = 0          # waiters released per wake tick after the recovery probe; 0 = the current effective admission capacity. Load-time clamped to [0, 4096]
     dependency_wake_spacing_secs: float = 1.0  # pause between staged wake ticks. Load-time clamped to [0, 60]
+    request_limit_gate: bool = True            # on by default (RFC provider-throttle-queue §4.6): one gate paces every Kiro prompt once Kiro sends its per-user limit (USER_REQUEST_RATE_EXCEEDED): one shared cool-down, a learned cap on prompts in flight (halved per throttled window, +1 per clean minute), typed turns first. false = every prompt sent at once. Live. See modules/acp-client.md § Kiro request limit gate
+    request_limit_wait_secs: float = 900.0     # how long a chat turn Kiro throttled for that limit keeps re-sending through the gate before the throttle row. Load-time clamped to [0, 86400]. Live
     interactive_command_policy: str = "cancel"  # "cancel" | "wait": what the tool-stall watchdog does when a stalled shell command is classified waiting_input -- cancel that call non-lethally and re-drive with a non-interactive hint, or announce waiting_input once and keep the turn open (bounded by the turn ceiling). Never answers the prompt. An unknown value loads as "cancel". Read by _load_watchdog_settings (new handles + hot-apply). See modules/acp-client.md § Interactive-command policy
 
 @dataclass
@@ -6356,6 +6366,19 @@ starts with `import_onboarded=true` and retains legacy status past the new first
 gate, while a new or not-yet-onboarded workspace sees import before the existing
 onboarding. `GET /api/theme/boot` exposes the resolved `import_onboarded` boolean
 alongside the existing non-secret theme boot fields.
+
+With the `dashboard.feature_previews.first_run_cards` preview on, first run opens neither
+the import nor the tour: the boot answer carries `first_run_cards: true`, and the owner's
+first page saves both flags in one `PUT /api/config/theme`. The harness choice and sign-in
+before them (`FirstRunSignInHold`) are unchanged, and the save waits until they let the app
+go. A page load that left a setup screen for Settings saves nothing. After their Skip or
+"Set up later", or when their status cannot be read, both chapters still open on that page
+load, as the tour's last card names the sign-in. In a tab that holds "Tell Kiro about you"
+answers not saved yet, the tour goes on after a reload. A save that is refused
+is said once, and the next page load tries again. A flag that `config.local.json` holds at
+`false` is no refusal: it asks for first run on each page load, and this one has no
+screens, so nothing is said. `/onboarding` still plays both chapters, and
+Settings > General still opens the import alone.
 
 The frontend also recognizes the older browser-only `mc-onboarded` marker when
 no `mc-import-onboarded` marker exists. Before applying false server defaults,

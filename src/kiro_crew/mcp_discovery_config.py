@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import stat
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,7 @@ from kiro_crew.mcp_discovery_server_info import (
     _scope_priority,
     crew_grant_refused,
 )
+from kiro_crew.mcp_file_save import HalfSaved, read_settled
 from kiro_crew.mcp_oauth_projection import (
     names_client_secret,
     oauth_issuer,
@@ -140,7 +142,9 @@ def _mcp_names_from_file(path: Path) -> set[str]:
     if not path.is_file():
         return set()
     try:
-        data = loads_user_jsonc(safe_read_file(str(path)))
+        data = loads_user_jsonc(read_settled(path, lambda: safe_read_file(str(path))))
+    except BlockingIOError:
+        raise
     except (json.JSONDecodeError, UnicodeDecodeError, OSError, TypeError):
         return set()
     servers = data.get("mcpServers") if isinstance(data, dict) else None
@@ -225,8 +229,14 @@ def _load_mcp_json_by_source(
             # JSONC-tolerant: Kiro itself reads these files with comments, so a
             # commented-out server must not drop every other server in the file.
             # canonical_gate: a stall off the loop cannot skip a readable file and drop its mutes.
-            data = loads_user_jsonc(safe_read_file(str(p), canonical_gate=True), blank_ok=True)
+            read = partial(safe_read_file, str(p), canonical_gate=True)
+            data = loads_user_jsonc(read_settled(p, read), blank_ok=True)
         except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (BlockingIOError, HalfSaved) as exc:
+            if skipped is None:
+                raise  # a caller that applies mutes must not go on without them
+            skipped.append((p, getattr(exc, "reason", "another program is saving it")))
             continue
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             # Bytes that are not UTF-8, or not JSON, are unusable: skip the file.

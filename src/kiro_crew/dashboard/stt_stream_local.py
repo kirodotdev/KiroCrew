@@ -44,6 +44,9 @@ logger = logging.getLogger("kiro_crew.dashboard.stt_stream")
 #: without cosmetic decodes, and overflow fails clearly.
 _MAX_LOCAL_BUFFER_BYTES = STREAM_SAMPLE_RATE_HZ * 2 * 90
 _MAX_LOCAL_BUFFER_FRAMES = 1024
+#: A backlog this long asks the client to stop capturing, so that what was said is
+#: transcribed. The audio still on its way then fits below the limits above.
+_STOP_LOCAL_BUFFER_BYTES = STREAM_SAMPLE_RATE_HZ * 2 * 80
 #: Native abort cleanup precedes socket teardown; allow its final coded frame
 #: to reach the browser before the browser's own fallback closes the socket.
 _LOCAL_FINAL_WIRE_GRACE_SECS = 15
@@ -426,6 +429,7 @@ async def _run_local_session(
 
     async def _read_audio() -> None:
         nonlocal buffered_bytes, client_gone, drain_task
+        asked_to_stop = False
         async for msg in ws:
             if fatal_outcome is not None:
                 break
@@ -448,6 +452,9 @@ async def _run_local_session(
                 _note_received_speech(msg.data)
                 buffered_bytes += len(msg.data)
                 inbox.put_nowait(msg.data)
+                if buffered_bytes > _STOP_LOCAL_BUFFER_BYTES and not asked_to_stop:
+                    asked_to_stop = True
+                    await _send({"type": "stop", "code": _CODE_MAX_DURATION})
             elif msg.type == WSMsgType.TEXT:
                 if len(msg.data) > _MAX_TEXT_FRAME_BYTES:
                     logger.warning(

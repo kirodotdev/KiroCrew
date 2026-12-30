@@ -149,6 +149,7 @@ def _scan_mcp_servers(usage: dict[str, list[Place]], stored: frozenset[str]) -> 
     from kiro_crew.agent_discovery import read_agent_spec_strict
     from kiro_crew.agent_spec_format import iter_agent_spec_files_strict
     from kiro_crew.config.paths import mate_agents_dir
+    from kiro_crew.mcp_file_save import read_mcp_text
     from kiro_crew.mcp_gateway.mate_overlays import list_mate_sources
     from kiro_crew.user_json import loads_mcp_config
 
@@ -174,7 +175,7 @@ def _scan_mcp_servers(usage: dict[str, list[Place]], stored: frozenset[str]) -> 
     read_specs(mates.files)
     settings = agents_dir.parent / "settings" / "mcp.json"
     if _present(settings, stat.S_ISREG):
-        loaded = loads_mcp_config(settings.read_text(encoding="utf-8"), jsonc=True, blank_ok=True)
+        loaded = loads_mcp_config(read_mcp_text(settings), jsonc=True, blank_ok=True)
         _add_server_refs(usage, stored, loaded.get("mcpServers"))
 
 

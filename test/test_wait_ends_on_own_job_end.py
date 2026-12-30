@@ -385,6 +385,43 @@ def test_a_job_that_ended_is_named_before_one_that_runs(session, running):
     assert later["end_wait_reason"] == "job_running"
 
 
+@pytest.mark.parametrize("cap", ["WAKE_CAP", "GATEWAY_WAKE_CAP"])
+@pytest.mark.parametrize("tab, key", [(SLOT, "known"), ("", "slack:1700000000.000100")])
+def test_a_wait_goes_on_to_the_jobs_end_while_the_wake_cap_would_stop_its_turn(
+    session, running, monkeypatch, cap, tab, key
+):
+    """The turn the job's end starts would be stopped, so this turn reads the result."""
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    monkeypatch.setattr(dash_bt, cap, 1)
+    monkeypatch.setattr(dash_bt, "_notice", lambda *_a, **_k: None)
+    state = _state(_ChatSlot(SLOT) if tab else None)
+    if tab:
+        assert dash_bt.wake_allowed(state, SLOT) is True
+    else:
+        dash_bt.count_thread_wake(state, key)
+
+    first = {"wait_id": "w1", "remaining": 600}
+    assert _ping(state, first, session, tab=tab, key=key) == {"ok": True}
+    jobs.observe_frame(SID, _notice_row())
+    reply = _ping(state, {"wait_id": "w1", "remaining": 595}, session, tab=tab, key=key)
+    assert reply["end_wait_reason"] == "job_end"
+    # Asking counted no wake, and the turn was not told of a running job: under the cap
+    # again, its next wait is.
+    monkeypatch.setattr(dash_bt, cap, 2)
+    later = _ping(state, {"wait_id": "w2", "remaining": 600}, session, tab=tab, key=key)
+    assert later["end_wait_reason"] == "job_running"
+
+
+def test_a_runs_wait_reads_no_chats_cap(session, running, monkeypatch):
+    """A cron run or a sub-agent reads its jobs' turns itself, with no hourly cap."""
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    monkeypatch.setattr(dash_bt, "GATEWAY_WAKE_CAP", 0)
+    reply = _ping(_state(None), {"wait_id": "w1"}, session, tab="", key="subagent:a1")
+    assert reply["end_wait_reason"] == "job_running"
+
+
 def test_the_record_of_told_turns_is_bounded(monkeypatch):
     from kiro_crew.agent_sdk import held_job_notices as held
 

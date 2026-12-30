@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import platform_compat
 from kiro_crew.acp import (
     kas_folder_round,
+    kas_wait_notices,
     kas_wire,
     raw_sdk_tasks,
     tool_output_facts,
@@ -1202,6 +1203,10 @@ async def _dispatch_events(
                 # A notification nothing here reads; one naming a call is a
                 # frame for it of a kind the silence timer cannot read.
                 self._retire_call_timer(named_tool_call_id(msg.params))
+                # The engine waits to send a limited request again: a notice row.
+                _engine_wait = kas_wait_notices.wait_event(msg)
+                if _engine_wait is not None:
+                    yield _engine_wait
             elif action == "update":
                 # A session that left the permission state its host requires is
                 # closed before any of the frame is yielded. Read only on a host

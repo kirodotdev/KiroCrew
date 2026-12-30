@@ -14,6 +14,8 @@ reload or a gateway restart still reads it. One record per paused root (``paused
   all continues.
 * ``root_released``: the root itself starts turns again while the members the
   record still names stay held (a Resume that left a turn tearing down).
+* ``ended``, when present: the ``stopped`` members a person stopped since
+  (:func:`save_stops`). Resume all does not continue them; their own Continue does.
 * ``owed``: the members whose turn the dispatch gate ended because of the pause
   (:func:`owe_turn`). They stay in ``stopped`` whatever their Stop answered.
 
@@ -51,7 +53,7 @@ import weakref
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterable, Iterator
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterable, Iterator
 
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.paths import data_home
@@ -79,6 +81,13 @@ _resuming_roots: set[str] = set()
 #: hand-backs finish: a turn its dispatch gate ends meanwhile is still continued
 #: by that Resume. Stored with the records, so a restart does not lose them.
 _resuming: dict[str, list[str]] = {}
+#: Per session a person stopped, once accepted: whether that Stop still names its last turn.
+#: The slot owns the check, so it goes with the slot.
+_stops: Any = weakref.WeakValueDictionary()  # process-cache-ok: weak, the slot's mark decides
+_STOP_UNSAVED_TEXT = (
+    "⚠️ The turn is stopped, but the Stop could not be saved. If Kiro Crew restarts before you "
+    "resume the crew, this turn continues then. Press Stop again to save it."
+)
 _loaded_from: Path | None = None
 #: The live state holds a Resume all hand-back the disk refused
 #: (:func:`forget_resuming`). Every write stores the whole map, so the next one
@@ -111,6 +120,8 @@ def _clean_paused(raw: Any) -> dict[str, dict[str, Any]]:
             "paused_at": at if isinstance(at, str) else "",
             "root_released": rec.get("root_released") is True,
         }
+        if ended := _keys(rec.get("ended")):
+            out[root]["ended"] = ended
     return out
 
 
@@ -264,6 +275,8 @@ def _commit(
     if resuming is None:
         resuming = _resuming
     memory_only = _prune(_memory_only if memory_only is None else memory_only, records)
+    unmarked = records, resuming
+    records, resuming = _with_stops(records, resuming, memory_only)
     undoing = (_continuing | set(resuming)) - {own}
     body = None
     if (
@@ -278,6 +291,10 @@ def _commit(
     if body is None:
         body = _body(records, resuming)
     if body is None:
+        # A Stop nothing stored yet must not refuse a write that fits without it.
+        records, resuming = unmarked
+        body = _body(records, resuming)
+    if body is None:
         # The loader ignores a bigger file as damaged, so writing one would drop
         # every stored pause at the next restart: refuse it, live state unchanged.
         raise OSError(f"crew pause: the pause file would exceed {MAX_FILE_BYTES} bytes")
@@ -286,6 +303,28 @@ def _commit(
     atomic_write(path, body, mode=0o600, restrict_to_owner=True, newline="\n")
     _unsaved = False
     _publish(records, resuming, memory_only)
+
+
+def _with_stops(
+    records: dict[str, dict[str, Any]],
+    resuming: dict[str, list[str]],
+    memory_only: dict[str, dict[str, list[str]]],
+) -> tuple[dict[str, dict[str, Any]], dict[str, list[str]]]:
+    """*records* and *resuming* with every person's Stop that stands. Caller holds ``_lock``."""
+
+    def pressed(key: str) -> bool:
+        check = _stops.get(key)
+        return check is not None and check()
+
+    out = {}
+    for root, rec in records.items():
+        named = {*rec["stopped"], *memory_only.get(root, {}).get("stopped", [])}
+        ended = sorted(k for k in named if k in rec.get("ended", []) or pressed(k))
+        out[root] = {k: v for k, v in rec.items() if k != "ended"}
+        if ended:
+            out[root]["ended"] = ended
+    kept = {root: [k for k in keys if not pressed(k)] for root, keys in resuming.items()}
+    return out, {root: keys for root, keys in kept.items() if keys}
 
 
 def _publish(
@@ -387,9 +426,11 @@ def pause(root: str, tree: list[str], stopped: list[str]) -> dict[str, Any]:
             "owed": sorted(old.get("owed") or []),
             "paused_at": old.get("paused_at") or datetime.now(timezone.utc).isoformat(),
             "root_released": False,
+            # A turn this pause stops is a later one than the Stop named.
+            "ended": sorted(set(old.get("ended") or []) - set(stopped)),
         }
         _commit(records)
-        return dict(records[root])
+        return dict(_records[root])
 
 
 def settle_stopped(
@@ -423,6 +464,7 @@ def owe_turn(slot_key: str) -> bool:
     finished handing its stopped members back. ``False`` means the hold was lifted
     with nothing owed, so the gate lets the turn run.
     """
+    global _unsaved
     with _lock:
         _ensure_loaded()
         records = _copy_records()
@@ -431,6 +473,10 @@ def owe_turn(slot_key: str) -> bool:
             owes = slot_key in rec["held"] or _is_root_of(slot_key, root, rec)
             if not owes:
                 continue
+            if slot_key in rec.get("ended", []):
+                # A later turn than the one the person stopped.
+                records[root]["ended"].remove(slot_key)
+                added.setdefault(root, [])
             for field in ("stopped", "owed"):
                 if slot_key not in rec.get(field, []):
                     stored = records[root].setdefault(field, [])
@@ -449,11 +495,17 @@ def owe_turn(slot_key: str) -> bool:
                 # always did; store it elsewhere if that ever shows up.
                 logger.warning("crew pause: owed turn of %s kept in memory only", slot_key)
                 memory_only = _copy_memory_only()
+                stored = _copy_records()
                 for root, fields in added.items():
                     for field in fields:
                         keys = memory_only.setdefault(root, {}).setdefault(field, [])
                         keys.append(slot_key)
-                _publish(_stored, None, memory_only)
+                    if slot_key in (ended := stored[root].pop("ended", [])):
+                        ended.remove(slot_key)
+                        _unsaved = True  # the file still says that a person ended it
+                    if ended:
+                        stored[root]["ended"] = ended
+                _publish(stored, None, memory_only)
         if any(slot_key in rec.get("owed", []) for rec in _records.values()):
             return True
         # The record is gone, but the Resume all that dropped it continues this
@@ -520,8 +572,8 @@ def resume(root: str) -> dict[str, Any] | None:
     """Drop *root*'s record and return it, ``None`` when it was not paused. BLOCKING.
 
     Its stopped members are stored as resuming in the same write, until
-    :func:`forget_resuming` says they were handed back. ``memory_only``, when
-    present, names the stopped members whose stop the file had refused.
+    :func:`forget_resuming` says they were handed back, less the ``ended`` ones.
+    ``memory_only``, when present, names the stopped members whose stop the file had refused.
     """
     with _lock:
         _ensure_loaded()
@@ -532,7 +584,8 @@ def resume(root: str) -> dict[str, Any] | None:
             unsaved = (_memory_only.get(root) or {}).get("stopped")
             rec = _merge({root: rec}, _memory_only)[root]
             resuming = dict(_resuming)
-            stopped = set(rec.get("stopped") or [])
+            rec = _with_stops({root: rec}, {}, {})[0][root]
+            stopped = set(rec["stopped"]) - set(rec.get("ended") or [])
             if stopped:
                 resuming[root] = sorted(set(resuming.get(root) or []) | stopped)
             # Only stopped members can be held again (forget_resuming's pending).
@@ -570,7 +623,7 @@ def release(slot_key: str) -> dict[str, dict[str, Any]]:
         before_memory_only = _copy_memory_only()
         for root, rec in list(records.items()):
             unsaved = memory_only.get(root, {})
-            for field in ("held", "stopped", "owed"):
+            for field in ("held", "stopped", "owed", "ended"):
                 in_memory = slot_key in unsaved.get(field, [])
                 if slot_key not in rec.get(field, []) and not in_memory:
                     continue
@@ -702,9 +755,7 @@ def note_stop(slot: Any) -> None:
     """A person pressed Stop on *slot*: Resume all does not continue the turn it had last.
 
     True until the slot takes another turn, or a Continue is asked for
-    (:func:`forget_stop`). Memory only.
-    shortcut: a restart while the crew stays paused forgets a Stop pressed after the
-    pause; store it with the record if that ever shows up.
+    (:func:`forget_stop`). The mark is in memory; :func:`save_stops` stores the Stop.
     """
     if resume_owes(slot) and not slot.running and slot._queue:
         # circular import: the queue kinds' module reads the state facade.
@@ -712,6 +763,7 @@ def note_stop(slot: Any) -> None:
 
         if is_synthetic_recovery_item(slot._queue[0]):
             slot.queue_pop(0)  # Resume all's own Continue, queued and not started yet
+    _stops.pop(slot.key, None)  # not accepted yet: no write stores this press
     slot._stopped_generation = getattr(slot, "_turn_generation", -1)
     slot._stopped_turn_ended = not _runs_uncounted(slot)
     slot._stopped_on = None
@@ -723,9 +775,85 @@ def note_stop(slot: Any) -> None:
 
 def note_idle_stop(slot: Any) -> None:
     """A person pressed Stop where a stop of an idle *slot* does nothing: the turn Resume
-    all may still owe it ended before the press, and is not continued."""
+    all may still owe it ended before the press, and is not continued.
+
+    The caller awaits :func:`save_stops`, or does it all inside :func:`saving_stops`."""
     if not slot.running and not _runs_uncounted(slot):
         note_stop(slot)
+        _accept_stop(slot)
+
+
+def _accept_stop(slot: Any) -> None:
+    """Let every write from here on store the Stop noted on *slot*.
+
+    Not once it is closing: a session reopened under its key has other turns."""
+    slot._stop_check = lambda: stop_pressed(slot) and not getattr(slot, "is_closing", False)
+    _stops[slot.key] = slot._stop_check
+
+
+async def save_stops(*slots: Any) -> None:
+    """Store a person's accepted Stop of *slots* with the pause that owes their turn. One
+    whose last turn no Stop ended is left out.
+
+    Every write of the pause file asks the marks noted here (:func:`_with_stops`), so a
+    write under way that names the turn cannot undo the Stop. One the disk refuses leaves
+    the mark in memory, says so in the chat, and is tried again by the next press or write.
+    """
+    slots = tuple(slot for slot in slots if stop_pressed(slot))
+    for slot in slots:
+        _accept_stop(slot)
+    # Asked after the marks are set: a writer that takes the lock later reads them. With a
+    # write owed (``_unsaved``) the file can name a turn that memory does not.
+    if _loaded_from == _path() and not _lock.locked() and not _unsaved:
+        slots = tuple(slot for slot in slots if _owes(slot.key))
+    if slots:
+        import asyncio
+
+        # Shielded: a cancelled request still stores it.
+        saved = await asyncio.shield(asyncio.to_thread(_store_stops, [s.key for s in slots]))
+        for slot in slots if not saved else ():
+            slot.append("notice", _STOP_UNSAVED_TEXT, "msg msg-info")
+
+
+@contextlib.asynccontextmanager
+async def saving_stops(slots: Iterable[Any]) -> AsyncIterator[None]:
+    """:func:`save_stops` for *slots*, read at the end of the block: once after its last
+    stop, so a slow disk holds none back, and however the block ends. A failed save never
+    hides the cancellation or the error that ended it."""
+    try:
+        yield
+    except BaseException:
+        try:
+            await save_stops(*slots)
+        except Exception:
+            logger.warning("crew pause: could not save a Stop that was cut short", exc_info=True)
+        raise
+    await save_stops(*slots)
+
+
+def _owes(slot_key: str) -> bool:
+    """Whether a record, or a Resume all under way, still has *slot_key*'s turn to continue."""
+    return any(
+        slot_key in rec["stopped"] and slot_key not in rec.get("ended", [])
+        for rec in _records.values()
+    ) or any(slot_key in keys for keys in _resuming.values())
+
+
+def _store_stops(keys: list[str]) -> bool:
+    """:func:`save_stops`'s write; ``False`` when the disk refused it. BLOCKING."""
+    with _lock:
+        try:
+            _ensure_loaded()
+        except OSError:
+            return False  # logged there; the file may name the turn
+        if not _unsaved and not any(_owes(key) for key in keys):
+            return True
+        try:
+            _commit(_copy_records())
+        except OSError:
+            logger.warning("crew pause: Stop of %s kept in memory only", keys)
+            return False
+        return not any(_owes(key) for key in keys)  # the size cap left it out
 
 
 def _runs_uncounted(slot: Any) -> bool:
@@ -765,12 +893,13 @@ def forget_stop(slot: Any) -> None:
     slot._stopped_generation = -1
 
 
-async def stop_for_person(slot: Any, stopping: Awaitable[Any]) -> Any:
+async def stop_for_person(slot: Any, stopping: Awaitable[Any], *, save: bool = True) -> Any:
     """Await *stopping*, a person's Stop of *slot*'s turn, and return its answer.
 
     Noted first (:func:`note_stop`), so the stopped turn's own end already finds it, and
     forgotten when nothing was stopped: a Stop declined, refused, or raised before it
-    moved the slot's stop state.
+    moved the slot's stop state. Without *save* the caller, which has more to stop, runs
+    this inside :func:`saving_stops`.
     """
     note_stop(slot)
     before = (getattr(slot, "_stop_generation", 0), getattr(slot, "_stop_state", ""))
@@ -779,9 +908,17 @@ async def stop_for_person(slot: Any, stopping: Awaitable[Any]) -> Any:
     except BaseException:
         if (getattr(slot, "_stop_generation", 0), getattr(slot, "_stop_state", "")) == before:
             forget_stop(slot)
+        else:
+            _accept_stop(slot)
+            if save:
+                await save_stops(slot)
         raise
     if answer and (answer.get("compacting") or answer.get("ok") is False):
         forget_stop(slot)
+    else:
+        _accept_stop(slot)
+        if save:
+            await save_stops(slot)
     return answer
 
 
@@ -883,7 +1020,7 @@ def rename_root(old: str, new: str) -> bool:
         rec = records.pop(old, None)
         if rec is None or new in records:
             return False
-        for field in ("tree", "held", "stopped", "owed"):
+        for field in ("tree", "held", "stopped", "owed", "ended"):
             rec[field] = [k for k in rec.get(field) or [] if k != old]
         records[new] = rec
         memory_only = _copy_memory_only()

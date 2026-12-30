@@ -1364,7 +1364,7 @@ async def fire_now(
     if bridge is not None:
         if not schedule_bridge.admitted(self):
             return None, SERVICE_SHUTTING_DOWN_MESSAGE, 503
-        return await bridge.fire_now(loop_id)
+        return await schedule_bridge.drained(self, bridge.fire_now(loop_id))
     loop = self.get_by_id(loop_id)
     if loop is None:
         return None, "loop not found", 404
