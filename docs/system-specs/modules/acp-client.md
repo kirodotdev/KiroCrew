@@ -1872,7 +1872,8 @@ tools whose result is a new session key, `session_create`, `session_fork` and
 letter, in either case and read lowercase, an `it_`, `chat-` or `art_` id, a 10-20 digit id, a PR number after `#`
 (not in a file write's arguments, where `#333` is a colour: there such a number
 is never cited and is learned when its batch ends, as the model's text is),
-`pull/`, `runs/`, `"pr":` or `gh pr <verb>`; times are not tokens; read with
+`pull/`, `pulls/`, `issues/`, `runs/`, `"pr":` or `gh pr <verb>` (options
+before the number skipped, with a valued option's value); times are not tokens; read with
 plain string checks, not regular expressions: the text is split on characters
 that cannot be part of a token and each piece is tested with `startswith`,
 `isdigit` and a fixed hex set, and a `"pr"` field is also read with `json.loads`
