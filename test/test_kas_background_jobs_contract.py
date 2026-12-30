@@ -259,6 +259,10 @@ def test_a_chats_pause_is_a_job_that_does_not_begin_with_sleep():
     rule = sections.JOBS_RUNTIME_PROCESS_RULE
     pause = rule.partition("A pause is a job too. ")[2].partition("or end your turn.")[0]
     assert pause.startswith("Never begin a command with `sleep`")
+    # The user's own `sleep 20; echo done` is no job either, and KAS answers it with the
+    # exit code alone. A model that takes that for a started job waits for no end.
+    assert "`sleep` or `Start-Sleep`, not even one the user wrote: put `date;` in front." in pause
+    assert "an exit code and no job id means that the command has ended: go on now." in pause
     command = pause.partition("start `")[2].partition("`")[0]
     assert "sleep " in command and command.split(";")[0].split()[0] != "sleep"
     # `wait` is approved in advance, so the pause must not add a card to a read after it.
