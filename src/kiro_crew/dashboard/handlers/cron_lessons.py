@@ -569,10 +569,13 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         from kiro_crew import memory_tier_policy as _tier_policy
         from kiro_crew.memory_origin_gate import TURN_HUMAN, triggering_turn
 
-        tier_mode = _tier_policy.configured_mode()
         # The shadow report's re-teach signal for every stage: the stored lessons
         # this rule comes within the re-teach bar of, read before the write too.
-        teach = rule_emb is not None and _trace.observing()
+        # Both flags load the config file, so they are read off the event loop:
+        # on the loop they held every other request while each save read them.
+        tier_mode, teach = await asyncio.to_thread(
+            lambda: (_tier_policy.configured_mode(), rule_emb is not None and _trace.observing())
+        )
         by_person = (
             member is None  # a member's tip re-teaches nothing
             and (tier_mode == _tier_policy.MODE_SHADOW or teach)

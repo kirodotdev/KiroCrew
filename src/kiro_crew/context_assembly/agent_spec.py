@@ -1519,11 +1519,11 @@ def _render_contract(
     from kiro_crew.agent_sdk.background_tasks import CHAT_CONDUCTOR, chat_kind, is_bot_thread
 
     jobs = background_jobs()
+    kind = chat_kind(session_key or "", agent or "")
     if jobs:
         agent_prompt = _sections.background_jobs_section(
-            agent_prompt, run=jobs == CONTRACT_JOBS_RUN
+            agent_prompt, run=jobs == CONTRACT_JOBS_RUN, conductor=kind == CHAT_CONDUCTOR
         )
-    kind = chat_kind(session_key or "", agent or "")
     if jobs and is_bot_thread(session_key or "", agent or ""):
         # A Bot's thread runs workers whose jobs are live work, as a conductor does.
         kind = CHAT_CONDUCTOR
