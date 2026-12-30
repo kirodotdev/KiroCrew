@@ -260,21 +260,16 @@ def test_the_unset_reference_guard_keeps_warning_for_a_broker_stub():
     assert found and _NAME in found[0]
 
 
-@pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_SESSION_MCP_ARRAY))
-@pytest.mark.parametrize("held_by", ["session", "gateway"])
-def test_the_guard_judges_the_element_the_harness_is_sent(backend, held_by, agents_dir):
-    """A reference the array still carries reaches the server as text, so it is unset.
+def _judge_as_sent(backend: str, *, gateway: dict, own: dict | None) -> tuple[list, list]:
+    """``(probe's env as sent, guard entries)`` for the array *backend* is really sent.
 
-    goose's mirror puts the reference back to keep the value off its disk; every
-    other session-array harness is sent the value. pi has no mirror: the client
-    hands it the spec's translated servers (``_broker_only_spec_mounts``).
+    pi has no mirror: the client hands it the spec's translated servers
+    (``_broker_only_spec_mounts``).
     """
     from kiro_crew.acp.session_mcp import session_mcp_projection
 
-    _write_probe(agents_dir)
-    own = {_NAME: "http://127.0.0.1:1/mcp"}
-    with patch.dict("os.environ", own if held_by == "gateway" else {}):
-        with session_env(own if held_by == "session" else None):
+    with patch.dict("os.environ", gateway):
+        with session_env(own):
             translated = session_mcp_projection("kirocrew")
             mirror = mirror_for(backend)
             wire = (
@@ -284,18 +279,54 @@ def test_the_guard_judges_the_element_the_harness_is_sent(backend, held_by, agen
                 if mirror
                 else translated.servers
             ) or []
-        sent = _by_name(wire)["probe"]["env"]
         found, _ = warn_unset_env_placeholders(
             translated.agent_spec,
             wire,
             backend=backend,
             agent="kirocrew",
             child_env=(),
-            session_env=own if held_by == "session" else None,
+            session_env=own,
         )
-    kept_reference = sent == [{"name": "PROBE_URL_KIRO", "value": "${" + _NAME + "}"}]
-    assert kept_reference == (backend == ACP_BACKEND_GOOSE)
-    assert bool(found) == kept_reference
+    return _by_name(wire)["probe"]["env"], found
+
+
+@pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_SESSION_MCP_ARRAY))
+@pytest.mark.parametrize("held_by", ["session", "gateway", "nobody"])
+def test_the_guard_judges_the_element_the_harness_is_sent(backend, held_by, agents_dir):
+    """goose is sent the reference as written, so the session's env never fills it.
+
+    goose: warned unless the gateway holds the name, and the entry says the
+    reference is sent as written. Every other harness is sent the value the
+    session's env fills, so only a name nobody holds is warned.
+    """
+    _write_probe(agents_dir)
+    own = {_NAME: "http://127.0.0.1:1/mcp"}
+    sent, found = _judge_as_sent(
+        backend,
+        gateway=own if held_by == "gateway" else {},
+        own=own if held_by == "session" else None,
+    )
+    goose = backend == ACP_BACKEND_GOOSE
+    as_written = [{"name": "PROBE_URL_KIRO", "value": "${" + _NAME + "}"}]
+    assert (sent == as_written) == (goose or held_by == "nobody")
+    assert bool(found) == (held_by == "nobody" or (goose and held_by == "session"))
+    assert all(("sent as written" in entry) == goose for entry in found)
+
+
+@pytest.mark.parametrize("backend", [ACP_BACKEND_GOOSE, ACP_BACKEND_CODEX])
+def test_a_filled_value_that_holds_a_reference_is_not_reported(backend, agents_dir):
+    """A value whose own text holds ``${NAME}`` is the server's, not a miss."""
+    _write_spec(
+        agents_dir,
+        servers={
+            "probe": {"command": "/bin/probe", "env": {"P": "${" + _NAME + "}", "T": "${TPL}"}}
+        },
+        tools=["@probe"],
+    )
+    _, found = _judge_as_sent(
+        backend, gateway={_NAME: "demo", "TPL": "render ${" + _NAME + "}"}, own=None
+    )
+    assert found == []
 
 
 class _Stop(Exception):

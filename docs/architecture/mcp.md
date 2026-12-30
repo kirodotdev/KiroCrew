@@ -1173,10 +1173,13 @@ one (`test/test_mcp_probe_stale_error.py`).
   any other array element on its own. A server the attempt pruned as
   unstartable is not judged, and neither is a
   KAS spec server off the wire: KAS's projection withholds its env or hands it to
-  Crew's launcher, whose expansion logs an unset name itself. A reference that a
-  session-array element still carries as sent is unset whatever the view holds,
-  because the harness hands it to the server as written: goose's mirror puts the
-  reference back to keep the value off its disk (`keep_env_references`). Both
+  Crew's launcher, whose expansion logs an unset name itself. A goose element that
+  still carries a reference is judged on the gateway view without the session's
+  env: goose's mirror puts the reference back to keep the value off its disk
+  (`keep_env_references`), so the session's env never reaches that server. Its
+  entry and log line say the reference is sent as written, and leave out the
+  advice to set the variable. Known limit: a name the gateway holds is not
+  reported there, though goose still hands the server the literal. Both
   composition sites call it, beside the remote-header `secret://` guard it mirrors.
 - KAS expands only `${VAR}` in the `mcp.json` files it reads itself (global,
   `KIRO_HOME` and workspace), never `${env:VAR}`. A server it starts from one
