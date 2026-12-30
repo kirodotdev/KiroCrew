@@ -818,7 +818,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     )
     from kiro_crew.platform_compat_runtime import (  # noqa: F401
         _BROWSER_CHILD_SOURCE,
-        _BUNDLED_PAYLOAD_RE,
         _DEADLINE_CLOCK_ID,
         _ENABLE_PROCESSED_OUTPUT,
         _ENABLE_VIRTUAL_TERMINAL_PROCESSING,

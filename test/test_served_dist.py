@@ -62,6 +62,8 @@ def test_the_layout_names_match_the_build_script_and_platform_compat() -> None:
             f'build_backend "$PBS_{"ARM64" if backend.endswith("arm64") else "X64"}" "$ELECTRON_DIR/backend-dist/{backend}"'
             in text
         )
+    single = served_dist.SINGLE_ARCH_BACKEND_DIRNAME
+    assert f'build_backend "$PBS_DIR" "$ELECTRON_DIR/backend-dist/{single}"' in text
     assert f'"$ELECTRON_DIR/backend-dist/{served_dist.SHARED_DIST_DIRNAME}"' in text
 
 

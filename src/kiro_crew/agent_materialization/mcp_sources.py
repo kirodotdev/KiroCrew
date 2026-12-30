@@ -576,7 +576,10 @@ def _same_launch(entry: dict, spec: dict, *, server: str) -> bool:
         # Identity, not liveness: _commands_diverged also reports a resolved pin
         # whose file is gone, and that pin still names this program (the merge
         # re-resolves it once adopted). Only that branch is exempted here.
-        if _commands_diverged(source_cmd, entry_cmd) and not (
+        # The declaration is compared on the app's current runtime, so a rendering
+        # that names the removed one is too.
+        current = platform_compat.current_bundle_command(entry_cmd)
+        if _commands_diverged(source_cmd, current) and not (
             _names_a_location(entry_cmd)
             and _basenames_match(entry_cmd, expand_spec_args([source_cmd], server=server)[0])
         ):

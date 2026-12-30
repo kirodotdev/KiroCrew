@@ -18,7 +18,6 @@ import logging
 import ntpath
 import os
 import platform
-import re
 import shutil
 import signal
 import site
@@ -566,12 +565,6 @@ def is_windows_on_arm() -> bool:
     return IS_WINDOWS and platform.machine().casefold() in _WINDOWS_ARM_MACHINES
 
 
-#: A runtime directory of the desktop app, a child of ``backend-dist``: the plain
-#: name in a single-arch app, one per arch in the universal macOS app.
-#: ``packaging/build-desktop.sh`` owns the names.
-_BUNDLED_PAYLOAD_RE = re.compile(r"kirocrew-backend(?:-(?:arm64|x64))?")
-
-
 def current_bundle_command(command: str) -> str:
     """*command*, or the same file in the runtime this gateway runs from.
 
@@ -598,9 +591,18 @@ def current_bundle_command(command: str) -> str:
     else:
         return command
     payload, *inner = saved.relative_to(parent).parts
-    if not inner or ".." in inner or not _BUNDLED_PAYLOAD_RE.fullmatch(payload):
+    if not inner or ".." in inner:
         return command
-    if parent.resolve() != dist:
+    # Imported here: a name bound in this module becomes one of ``platform_compat``'s.
+    from kiro_crew.served_dist import SINGLE_ARCH_BACKEND_DIRNAME, UNIVERSAL_BACKEND_DIRNAMES
+
+    if payload != SINGLE_ARCH_BACKEND_DIRNAME and payload not in UNIVERSAL_BACKEND_DIRNAMES:
+        return command
+    try:
+        # By identity: a case-insensitive volume spells one directory several ways.
+        if not os.path.samefile(parent, dist):
+            return command
+    except OSError:
         return command
     moved = dist.joinpath(running[at], *inner)
     return str(moved) if moved.is_file() and os.access(moved, os.X_OK) else command

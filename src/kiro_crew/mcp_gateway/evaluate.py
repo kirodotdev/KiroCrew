@@ -39,6 +39,7 @@ from kiro_crew.mcp_gateway.verdict_cache import (
     load_cache,
     now,
 )
+from kiro_crew.platform_compat import current_bundle_command
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +123,9 @@ def identity_for(server: Any) -> Identity:
     caller-sensitive would ship its first caller's ``initialize`` result to
     everyone else, which is the outcome this identity exists to prevent.
 
+    The file fingerprinted is the one that starts: a command saved in a removed
+    runtime directory of the desktop app is followed (``current_bundle_command``).
+
     BLOCKING IO: resolving the binary walks ``PATH``, and each fingerprint stats
     and hashes bounded content. Call it from a worker thread.
     """
@@ -133,7 +137,7 @@ def identity_for(server: Any) -> Identity:
         env_hash=hash_effective_env(
             {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else {}
         ),
-        binary_version=_launch_fingerprint(server.command, args),
+        binary_version=_launch_fingerprint(current_bundle_command(server.command), args),
     )
 
 

@@ -2029,14 +2029,22 @@ The universal macOS app keeps its runtime in `backend-dist/kirocrew-backend-arm6
 `backend-dist/kirocrew-backend`. A server saved with the app's own `python3.12` by
 absolute path then names a removed file. `platform_compat.current_bundle_command`
 answers the same file in the running runtime, only when the saved path is missing, it
-sits in a runtime directory of this app's `backend-dist`, and the running runtime
-holds an executable at the same relative path; every other command comes back
-unchanged. Four readers of a saved command apply it: the command step the spec rebuild
-and the change-card checks share (`mcp_sources._resolve_spec_command`), so a card that
-kept the saved line still matches the launch it approves; the merge of a per-template
-addition; the MCP page's probe; and its comparison of `mcp.json` with the agent spec,
-so a followed command does not read as out of sync.
-The saved line (`mcp.json`, `additions.json`) is not rewritten.
+sits in a runtime directory of this app's `backend-dist` (the names in `served_dist`,
+the directory compared by file identity), and the running runtime holds an executable
+at the same relative path; every other command comes back unchanged. The saved line
+(`mcp.json`, `additions.json`) is not rewritten, so each reader of it applies the rule:
+
+- the command step the spec rebuild and the change-card checks share
+  (`mcp_sources._resolve_spec_command`), so a card that kept the saved line still
+  matches the launch it approves, and the merge of a per-template addition;
+- the test that a rendered alias is its store entry's server (`mcp_sources._same_launch`),
+  on both sides, so the first rebuild after the update keeps the alias and its grants;
+- the `mcp_servers` policy (`mcp_server_policy.server_items`), which judges the file that
+  starts: a rule that names only the removed path does not admit its replacement;
+- the MCP page's probe, with its per-process lock (`same_process_lock`) and the binary
+  fingerprint of a shareability measurement (`evaluate.identity_for`);
+- the page's comparison of `mcp.json` with the agent spec, so a followed command does
+  not read as out of sync.
 
 ### Per-template MCP additions
 

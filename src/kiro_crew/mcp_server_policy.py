@@ -39,6 +39,7 @@ import time
 import weakref
 from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
+from kiro_crew import platform_compat
 from kiro_crew.build_reuse import one_build
 from kiro_crew.mcp_provenance import SOURCE_KEY
 from kiro_crew.platform.mcp_identity import (
@@ -114,9 +115,11 @@ def server_items(entry: Mapping[str, Any]) -> tuple[str, ...]:
 
     A rebuilt agent spec holds the full path of a program a person named bare, so both
     spellings are judged as the full path. A package identity is given only to the
-    computer's own runner (:func:`_is_host_runner`). Blocking.
+    computer's own runner (:func:`_is_host_runner`). A command saved in a removed
+    runtime directory of the desktop app is judged as the file that starts in its
+    place (``platform_compat.current_bundle_command``). Blocking.
     """
-    program = program_path(entry)
+    program = platform_compat.current_bundle_command(program_path(entry))
     if not program:
         return mcp_server_identities(entry)
     return mcp_server_identities(

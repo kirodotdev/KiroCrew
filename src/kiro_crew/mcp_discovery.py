@@ -163,6 +163,10 @@ _same_process_users: dict[tuple[str, ...], int] = {}
 async def same_process_lock(server: McpServerInfo) -> AsyncIterator[None]:
     """Wait until no other name that starts the same process as *server* is running.
 
+    The key names the file that starts, so a command saved in a removed runtime
+    directory of the desktop app (``current_bundle_command``) shares the lock of the
+    one that replaces it.
+
     A server that starts no process (remote, or no command) waits for nothing. A
     caller that also takes a fan-out slot takes this FIRST, so a name waiting on
     its sibling holds no slot another server could use. Not reentrant: code
@@ -174,6 +178,8 @@ async def same_process_lock(server: McpServerInfo) -> AsyncIterator[None]:
     if key is None:
         yield
         return
+    started = await asyncio.to_thread(platform_compat.current_bundle_command, server.command)
+    key = (_launcher_key(started), *key[1:])
     lock = _same_process_locks.get(key)
     if lock is None:
         lock = _same_process_locks[key] = LoopBoundLock()
