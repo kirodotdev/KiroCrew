@@ -101,7 +101,9 @@ ROWS = {
 
 def test_every_calm_sentence_has_its_exact_row() -> None:
     assert CALM == exact.SENTENCES == set(ROWS)
-    assert {key: key in _keys(command) for key, command in ROWS.items()} == dict.fromkeys(ROWS, True)
+    assert {key: key in _keys(command) for key, command in ROWS.items()} == dict.fromkeys(
+        ROWS, True
+    )
 
 
 @pytest.mark.parametrize(
