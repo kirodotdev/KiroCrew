@@ -889,7 +889,9 @@ def darwin_process_argv(pid: int) -> list[str] | None:
     carries the program and the head of its arguments. Returns None rather than
     an empty list when the record cannot be parsed, so a caller can fall back to
     the executable path instead of treating "unreadable" as "no arguments".
-    Empty arguments are kept in their slots, as ``execve`` passed them.
+    Empty arguments are kept in their slots, as ``execve`` passed them, but an
+    argv of only empty strings is None too: it names no program, so a caller
+    falls back to the executable path just as for an unreadable record.
     """
     libc = _darwin_sysctl_handle()
     if libc is None:
@@ -905,7 +907,7 @@ def darwin_process_argv(pid: int) -> list[str] | None:
             return None
         argc, strings = tokens
         argv = [p.decode("utf-8", errors="replace") for p in strings[:argc]]
-        return argv or None
+        return argv if any(argv) else None
     except Exception:
         return None
 
