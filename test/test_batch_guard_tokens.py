@@ -63,6 +63,11 @@ def _window():
         ("gh pr comment --repo=octo/demo 1155 --body ok", {"1155"}),
         ("gh pr close -c done 1155", {"1155"}),
         ("gh pr edit -m v1 1155", {"1155"}),
+        # --comment takes a value on close only; on review it is a flag.
+        ("gh pr close --comment done 1155", {"1155"}),
+        ("gh pr review --comment 1155 -b ok", {"1155"}),
+        ("gh pr comment --attach shot.png 1155", {"1155"}),
+        ("gh pr merge --squash  1155;", {"1155"}),
         # The REST paths of a pull request or an issue.
         ("gh api -X PUT repos/octo/demo/pulls/1155/merge", {"1155"}),
         ("gh api repos/octo/demo/issues/1155/comments -f body=ok", {"1155"}),
@@ -80,10 +85,29 @@ def test_a_token_is_an_id_a_write_could_quote(text, expected):
         "gh pr view --json 1155",
         # A value-less option glued to the next word by a shell operator.
         "gh pr checks --watch && echo 1155",
+        # A digit inside a quoted value is not the PR number.
+        'gh pr review --approve -b "LGTM 2 nits"',
+        "gh pr comment --body 'Passed 12 checks'",
+        # A bundle of short flags ending in a valued one takes the next word.
+        "gh pr review -rb 1155",
+        # Past an option, the operand must be the number alone.
+        "gh pr merge --squash 1155-fix-login",
+        "gh pr merge --squash 2>/dev/null",
+        # A dated file name under an issues/ folder is no issue number.
+        "docs/issues/2026-12-30.md",
     ],
 )
 def test_a_gh_pr_option_value_is_not_a_pr_number(text):
     assert _guard().tokens_of(text) == set()
+
+
+def test_a_number_cut_at_the_gh_pr_window_end_is_not_read():
+    # A long option value pushes the number across the window's end: the cut
+    # "45" of "4512" must not be read as the PR number.
+    tokens = _guard().tokens_of
+    path = "x" * 236
+    assert tokens(f"gh pr edit --body-file {path} 4512") == set()
+    assert tokens(f"gh pr edit --body-file {path[:200]} 4512") == {"4512"}
 
 
 @pytest.mark.parametrize(
