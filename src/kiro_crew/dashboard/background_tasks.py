@@ -80,14 +80,15 @@ _STOP_FAILED_NOTICE = (
     '⚠ Kiro Crew could not stop the background job "{description}" in this chat; it '
     "keeps running. Ask the agent to stop it, or stop the command yourself."
 )
+_GO_ON_HINT = "If this chat does not go on by itself, send a message to go on."
 _RESTART_NOTICE = (
     "⚠ Run again any of the {count} background job(s) this chat had running: Kiro Crew "
-    "stopped or restarted, and how they ended is not known."
+    f"stopped or restarted, and how they ended is not known. {_GO_ON_HINT}"
 )
 _RESTART_TASK_NOTICE = "Interrupted when Kiro Crew stopped; how it ended is not known."
 _EXIT_NOTICE = (
     "⚠ Run again any of the {count} background job(s) this chat had running: the engine "
-    "that ran them stopped, and how they ended is not known."
+    f"that ran them stopped, and how they ended is not known. {_GO_ON_HINT}"
 )
 _WAKE_LOST_NOTICE = (
     "⚠ More than {count} background job turns waited in this chat, so Kiro Crew does "
