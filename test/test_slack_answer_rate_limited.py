@@ -17,6 +17,7 @@ from slack_sdk.errors import SlackApiError
 from slack_transport_dispatch_helpers import RecordingSlackClient, ScriptedProvider
 from test_cron_slack_delivery import _make_gateway, _make_job, _run_callback
 from test_slack_handler_turn_outcomes import _TrackNativeSessions
+from test_slack_kas_wake_turns import _KEY, _Provider, wake  # noqa: F401 - a fixture
 from test_slack_transport_dispatch_turn_outcomes import (
     _answer_events,
     _run_verdict_turn,
@@ -24,6 +25,8 @@ from test_slack_transport_dispatch_turn_outcomes import (
 )
 
 from conftest import MockSlackClient
+from kiro_crew.agent_sdk.background_tasks import note_slack_binding
+from kiro_crew.cron_service.claims import RUN_CLAIM, _RunClaim
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.slack import no_stream_reply, retry
 from kiro_crew.slack.handler import handle_message
@@ -42,14 +45,24 @@ def _rate_limited(retry_after: str = "2") -> SlackApiError:
 
 @pytest.fixture
 def waits(monkeypatch):
-    """The ``Retry-After`` seconds each wait asked for; no clock is read."""
+    """The seconds each wait slept, on a clock that only those waits move."""
     asked: list[float] = []
+    real_sleep = asyncio.sleep
 
-    async def _wait(exc: BaseException) -> float:
-        asked.append(retry._retry_after_secs(exc) or 0.0)
-        return asked[-1]
+    class _Clock:
+        @staticmethod
+        def awake_now() -> float:
+            return 1000.0 + sum(asked)
 
-    monkeypatch.setattr(no_stream_reply, "_wait_retry_after", _wait)
+    class _Asyncio:
+        @staticmethod
+        async def sleep(secs: float) -> None:
+            asked.append(secs)
+            await real_sleep(0)
+
+    monkeypatch.setattr(retry, "platform_compat", _Clock, raising=False)
+    for module in (retry, no_stream_reply):
+        monkeypatch.setattr(module, "asyncio", _Asyncio)
     return asked
 
 
@@ -169,4 +182,115 @@ async def test_a_retry_after_of_zero_still_ends(waits):
     with pytest.raises(SlackApiError):
         await retry.post_answer(post)
 
-    assert post.await_count == retry.ANSWER_PATIENCE_SECS + 1
+    assert waits == [1.0] * int(retry.ANSWER_PATIENCE_SECS), "never a retry with no pause"
+
+
+@pytest.mark.asyncio
+async def test_a_slow_refusal_counts_against_the_patience(waits):
+    async def _post() -> str:
+        waits.append(20.0)  # the request itself took this long
+        raise _rate_limited("5")
+
+    with pytest.raises(SlackApiError):
+        await retry.post_answer(_post)
+
+    assert waits.count(20.0) == 3, "60 s after the first send no new wait starts"
+
+
+@pytest.fixture
+def run_deadline():
+    """Runs a call inside a cron run whose deadline is *left* seconds away."""
+
+    async def _call(left: float, send: str, post):
+        previous = RUN_CLAIM.get()
+        claim = _RunClaim("scheduled", 0.0, deadline_awake=1000.0 + left)
+        RUN_CLAIM.set(("j1", claim))
+        try:
+            return await getattr(retry, send)(post)
+        finally:
+            RUN_CLAIM.set(previous)
+
+    return _call
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("send", ["post_answer", "post_after_rate_limit"])
+async def test_a_wait_never_reaches_the_deadline_of_its_cron_run(waits, run_deadline, send):
+    post = AsyncMock(side_effect=[_rate_limited("30"), "ts-1"])
+
+    with pytest.raises(SlackApiError):
+        await run_deadline(35.0, send, post)
+
+    assert post.await_count == 1 and waits == []
+
+
+@pytest.mark.parametrize("refused", ["first part", "later part"])
+def test_a_finished_cron_run_near_its_deadline_keeps_its_result(waits, refused):
+    """No time left to wait: the run ends well with the delivery warning, not a timeout."""
+    gw = _make_gateway()
+    limited = _rate_limited("30")
+    gw.slack.post_blocks = AsyncMock(side_effect=limited if refused == "first part" else ["ts-1"])
+    gw.slack.post_message = AsyncMock(side_effect=limited)
+    gw.sessions.set_thread = AsyncMock()
+    gw.sessions.set_channel = AsyncMock()
+    job = _make_job()
+    previous = RUN_CLAIM.get()
+    RUN_CLAIM.set((job.id, _RunClaim("scheduled", 0.0, deadline_awake=1035.0)))
+    try:
+        result = _run_callback(gw, job, stream_result="finished work " * 400)
+    finally:
+        RUN_CLAIM.set(previous)
+
+    assert waits == []
+    assert "finished work" in result and job.last_status != "error"
+    notes = [c.args[2] for c in gw.dashboard_state.notify.call_args_list]
+    assert any("Job completed but Slack delivery failed" in n for n in notes)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("send", ["post_answer", "post_after_rate_limit"])
+@pytest.mark.parametrize("left", [300.0, -5.0], ids=["time left", "the run is over"])
+async def test_a_wait_that_fits_its_cron_run_is_taken(waits, run_deadline, send, left):
+    post = AsyncMock(side_effect=[_rate_limited("30"), "ts-1"])
+
+    assert await run_deadline(left, send, post) == "ts-1"
+    assert waits == [30.0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("placeholder", [True, False], ids=["edited in", "posted"])
+async def test_a_stop_during_the_wait_ends_a_background_wakes_answer(
+    wake, waits, placeholder  # noqa: F811 - the fixture imported above
+):
+    """`!stop` pressed while Slack refuses the reply a job's end started: no later send."""
+    note_slack_binding(_KEY, bound=False)  # as the thread's typed turn records
+    w = wake.start(_Provider([LLMEvent(kind="text_chunk", text=ANSWER)]))
+    real_post, real_update = w.slack.post_message, w.slack.update_message
+    refused: list[str] = []
+
+    def _refuse(text: str) -> None:
+        if text == ANSWER:
+            w.sessions.stops += 1
+        refused.append(text)
+        raise _rate_limited()
+
+    async def _post(channel, text, thread_ts=None):
+        if refused and refused[-1] == ANSWER or placeholder:
+            return await real_post(channel, text, thread_ts)
+        _refuse(text)
+
+    async def _update(channel, ts, text="", blocks=None):
+        if ANSWER in text and ANSWER not in refused:
+            _refuse(text)
+        return await real_update(channel, ts, text, blocks)
+
+    w.slack.post_message, w.slack.update_message = _post, _update
+    await w.fire()
+
+    sent = [kw.get("text") or "" for name, kw in w.slack.actions if name in ("post", "update")]
+    assert refused[-1] == ANSWER and waits == [2.0]
+    assert not any(ANSWER in t or "Something went wrong" in t for t in sent)
+    assert w.log.rows == [] and w.sessions.failures == 0
+    assert w.sessions.permit.locked() is False
+    if placeholder:
+        assert any(name == "delete" for name, _ in w.slack.actions), "no reply is left thinking"

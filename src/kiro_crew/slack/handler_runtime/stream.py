@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -138,12 +139,14 @@ async def _final_update_landed(
     *,
     raise_on_primary_failure: bool = False,
     markdown: str = "",
+    stopped: Callable[[], bool] | None = None,
 ) -> bool:
     """``_safe_final_update``, reporting whether every part of *text* landed.
 
     *markdown* is the same reply before its mrkdwn render. mrkdwn has no table, so
     a reply ``markdown_table_parts`` gives parts for is edited in as ``markdown``
     blocks, where Slack draws it; an edit that fails is made with *text* instead.
+    *stopped* ends the wait for a rate-limited edit (``retry.post_answer``).
     """
     from kiro_crew.slack.retry import post_after_rate_limit, post_answer
 
@@ -161,6 +164,7 @@ async def _final_update_landed(
         await post_answer(
             lambda: slack.update_message(channel, ts, parts[0]),
             carries_answer=raise_on_primary_failure,
+            stopped=stopped,
         )
     except Exception:
         logger.debug("Failed to update message %s", ts, exc_info=True)

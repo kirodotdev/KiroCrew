@@ -161,17 +161,22 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         # ── Cancelled check: suppress response if message was deleted mid-flight ──
         # A job-end turn has no router task for a Stop to cancel: read its count here,
         # after the yield and before the first answer send.
-        _stopped_wake = False
-        if turn._wake:
+        def _wake_stopped() -> bool:
             from kiro_crew.slack import wake_turns
 
-            _stopped_wake = wake_turns.stop_pressed(turn)
-        if _stopped_wake:
-            # Stopped, not deleted: what the thread already saw stays, as on a typed
-            # turn stopped mid-stream; no final send and no transcript row follow.
+            return bool(turn._wake) and wake_turns.stop_pressed(turn)
+
+        async def _end_stopped_wake() -> None:
+            from kiro_crew.slack import wake_turns
+
             await wake_turns.seal_stopped(turn)
             await turn.clear_working_indicators()
             turn.release_permit()
+
+        if _wake_stopped():
+            # Stopped, not deleted: what the thread already saw stays, as on a typed
+            # turn stopped mid-stream; no final send and no transcript row follow.
+            await _end_stopped_wake()
             return
         if sessions.is_cancelled(session_key, msg_ts):
             logger.info("Message %s cancelled (deleted) — suppressing response", msg_ts)
@@ -454,6 +459,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
         # push the consecutive-failure breaker toward a session reset.
         _answer_text_to_send = bool(clean_text) and clean_text != _NO_RESPONSE
         _answer_reached = not _answer_text_to_send
+        _shown: str | None = None  # what a placeholder showed before the answer's edit
         # True once the timing footer rode in the stream's seal (the answer
         # message itself); the footer site below then posts no second one.
         _footer_inline = False
@@ -488,7 +494,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                 # failure; a send that returns is confirmed delivery.
                 final_text = _convert_tables(clean_text) if clean_text else _NO_RESPONSE
                 # The reply carries the answer from here: a stopped wake's seal leaves it.
-                answer.shown = None
+                _shown, answer.shown = answer.shown, None
                 await _final_update_landed(
                     slack,
                     channel,
@@ -497,6 +503,7 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                     reply_ts,
                     raise_on_primary_failure=True,
                     markdown=_reply_markdown,
+                    stopped=_wake_stopped,
                 )
                 _answer_reached = True
             else:
@@ -504,10 +511,20 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                 # Answer-carrying: a raise means the reader got nothing; a return
                 # is confirmed delivery.
                 await post_answer(
-                    lambda: slack.post_message(channel, clean_text or _NO_RESPONSE, reply_ts)
+                    lambda: slack.post_message(channel, clean_text or _NO_RESPONSE, reply_ts),
+                    stopped=_wake_stopped,
                 )
                 _answer_reached = True
-        except Exception:
+        except Exception as send_exc:
+            from kiro_crew.dashboard.handlers.messaging import _slack_rate_limited
+
+            if _slack_rate_limited(send_exc) and _wake_stopped():
+                # Stopped while Slack was refusing the answer: no notice and no row. The
+                # reply still shows what it showed before that send.
+                if answer.shown is None:
+                    answer.shown = _shown
+                await _end_stopped_wake()
+                return
             # An answer-carrying send failed: the reader received no answer.
             logger.exception("Slack answer delivery failed for %s", session_key)
             await turn.book_failure()

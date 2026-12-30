@@ -152,17 +152,11 @@ async def post_continuation(
     return False
 
 
-async def _wait_retry_after(exc: BaseException) -> float:
-    """Wait 429 *exc*'s ``Retry-After`` (1 s when absent, at most ``_MAX_RETRY_AFTER_SECS``).
+async def _wait_retry_after(exc: BaseException) -> None:
+    """Wait the ``Retry-After`` of 429 *exc* (``retry.retry_wait_secs``)."""
+    from kiro_crew.slack.retry import retry_wait_secs
 
-    Returns the seconds waited.
-    """
-    from kiro_crew.slack.retry import _MAX_RETRY_AFTER_SECS, _retry_after_secs
-
-    asked = _retry_after_secs(exc)
-    wait = min(1.0 if asked is None else asked, _MAX_RETRY_AFTER_SECS)
-    await asyncio.sleep(wait)
-    return wait
+    await asyncio.sleep(retry_wait_secs(exc))
 
 
 async def _post_retrying_429(
