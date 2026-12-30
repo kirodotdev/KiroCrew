@@ -17379,6 +17379,7 @@
         "perm_not_applicable": "Nicht nötig",
         "holder_hint": "macOS gibt diese Berechtigung der App, die {{productName}} gestartet hat.",
         "holder_hint_unknown": "macOS gibt diese Berechtigung der App, die {{productName}} gestartet hat, etwa Terminal oder der Desktop-App.",
+        "open_directly": "Oder beende {{productName}} und öffne es über das Dock oder den Programme-Ordner, damit seine eigene Berechtigung gilt. Eine laufende Antwort wird abgebrochen.",
         "ask_accessibility": "macOS nach Bedienungshilfen fragen",
         "ask_screen_recording": "macOS nach Bildschirmaufnahme fragen",
         "grant_asked": "macOS fragt jetzt.",
