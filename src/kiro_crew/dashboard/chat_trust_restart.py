@@ -731,6 +731,10 @@ def _parse_chats(chats: Any, *, signed: bool) -> tuple[HeldMode, ...]:
         raw_session = chat.get("session") if signed else ""
         session = raw_session if isinstance(raw_session, str) else ""
         over = str(chat.get("over") or "")
+        if "over" not in chat and mode != "trust" and chat.get("keep") is False:
+            # A release from before that field kept no pick in a Bot's chat, and named no
+            # Profile mode with it: the stricter of the two holds. A Trust is not taken.
+            over = UNREAD_PROFILE_MODE if chat.get("own_pick") is True else ""
         keep = signed and (chat.get("keep") is True or bool(over)) and bool(session)
         held[
             HeldMode(

@@ -548,3 +548,48 @@ async def test_a_profile_made_stricter_while_down_wins_over_the_pick(home, kind,
     await asyncio.to_thread(_set_mode, tmp_path, "normal")
     state, slot = await _start(slot, tmp_path)
     assert await _runs_on(state, slot) == "normal"
+
+
+def _as_before_over(monkeypatch) -> None:
+    """Write the record as a release from before ``over`` does."""
+    body_of = chat_trust_restart._chats_body
+
+    def _older(held):
+        body = body_of(held)
+        for chat in (body or {}).get("chats", ()):
+            if chat.pop("over"):
+                chat["keep"] = False
+        return body
+
+    monkeypatch.setattr(chat_trust_restart, "_chats_body", _older)
+
+
+@BOTH
+@pytest.mark.parametrize(
+    "profile, picked, later, expected",
+    [
+        ("", "normal", "", "normal"),
+        ("", "trust_reads", "", "trust_reads"),
+        ("", "trust_reads", "normal", "normal"),
+        ("normal", "trust_reads", "normal", "normal"),
+        ("normal", "trust", "normal", "normal"),
+        ("trust", "normal", "trust", "normal"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_older_releases_record_gives_the_stricter_of_pick_and_profile(
+    home, monkeypatch, kind, profile, picked, later, expected
+):
+    state, slot, tmp_path = await _open(home, profile, kind)
+    with monkeypatch.context() as patched:
+        _as_before_over(patched)
+        await _pick(state, slot, picked)
+        await asyncio.to_thread(chat_trust_restart.record, state)
+    path = kept_grants.kept_dir() / kept_grants.CHATS_RECORD
+    written = await asyncio.to_thread(path.read_text, encoding="utf-8")
+    assert picked in written and '"over"' not in written
+    await asyncio.to_thread(_set_mode, tmp_path, later)
+    state, slot = await _start(slot, tmp_path)
+    assert await _runs_on(state, slot) == expected
+    state, slot = await _restart(state, slot, tmp_path)
+    assert await _runs_on(state, slot) == expected
