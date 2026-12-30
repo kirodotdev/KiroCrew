@@ -123,7 +123,8 @@ class Origin:
     #: With *outside_text*: a listed sender's proven live channel message, or a wake-up its
     #: turn set (``channel_host.deliver``). Its turn may give a wake-up it sets the grants it
     #: takes itself (``deny_override.turn_is_listed_senders``). Host-set only; a queue entry
-    #: does not carry it, so a turn a later drain starts sets wake-ups that ask.
+    #: does not carry it, so a turn a later drain starts sets wake-ups that ask, except an
+    #: unchanged retry of such a turn (``slot_queue_repository.LISTED_SENDER_KEY``).
     listed: bool = False
     #: The id of the webhook connection the text came on, so what it queued ends with it
     #: (``dashboard.webhook_queue``).
