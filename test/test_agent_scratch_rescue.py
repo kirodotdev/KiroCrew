@@ -1618,6 +1618,79 @@ def test_a_checkout_named_like_a_tool_spool_is_still_saved(home: Path, upstream:
     assert len(_entries(home)) == 1
 
 
+def test_repositories_loose_scan_does_not_multiply_by_tool_logs_or_checkouts(
+    tmp_path: Path, upstream: Path
+) -> None:
+    """Issue #62745: loose-file filtering must not re-walk parents per log or checkout."""
+    base_path = type(tmp_path)
+    reads = 0
+
+    class CountingPath(base_path):  # type: ignore[valid-type,misc]
+        @property
+        def parents(self):  # type: ignore[override]
+            nonlocal reads
+            reads += 1
+            return super().parents
+
+    tree = CountingPath(tmp_path / "dead")
+    tree.mkdir()
+    _clone(upstream, tree / "clone")
+    _clone(upstream, tree / "toolbox-telemetry-parser")
+    (tree / "clone2").mkdir()
+    sibling_prefix = tree / "clone2" / "keep.txt"
+    sibling_prefix.write_text("keep\n")
+    (tree / "kiro-log").mkdir()
+    (tree / "kiro-log" / "kiro-chat.log").write_text("log\n")
+    nested_log_dir = tree / "work" / "kiro-log"
+    nested_log_dir.mkdir(parents=True)
+    nested_kiro_log = nested_log_dir / "kiro-chat.log"
+    nested_kiro_log.write_text("nested\n")
+    nested_tool_log = tree / "work" / "mcs-telemetry-l1-0.log"
+    nested_tool_log.write_text("nested\n")
+    bak_log = tree / "mcs-telemetry-l1-0.log.bak"
+    bak_log.write_text("keep\n")
+    (tree / "toolbox-telemetry-emf1").mkdir()
+    (tree / "toolbox-telemetry-emf1" / "m.json").write_text("{}\n")
+    (tree / "aws-handout").mkdir()
+    (tree / "aws-handout" / "cred").write_text("{}\n")
+    for i in range(20):
+        (tree / "work" / f"file_{i}.txt").write_text("")
+    for i in range(5):
+        (tree / f"mcs-telemetry-l1-{i}.log").write_text("")
+
+    expected_loose = {
+        sibling_prefix,
+        nested_kiro_log,
+        nested_tool_log,
+        bak_log,
+        *(tree / "work" / f"file_{i}.txt" for i in range(20)),
+    }
+    expected_repos = {(tree / "clone", False), (tree / "toolbox-telemetry-parser", False)}
+
+    few_loose: list[Path] = []
+    few_repos = sc._repositories(tree, few_loose)
+    few_reads = reads
+    assert set(few_repos) == expected_repos
+    assert set(few_loose) == expected_loose
+
+    for i in range(5, 300):
+        (tree / f"mcs-telemetry-l1-{i}.log").write_text("")
+    for i in range(5):
+        extra = tree / f"extra_clone_{i}"
+        extra.mkdir()
+        (extra / ".git").write_text("gitdir: /nowhere\n")
+
+    reads = 0
+    many_loose: list[Path] = []
+    many_repos = sc._repositories(tree, many_loose)
+    many_reads = reads
+    assert set(many_repos) == expected_repos | {
+        (tree / f"extra_clone_{i}", False) for i in range(5)
+    }
+    assert set(many_loose) == expected_loose
+    assert many_reads == few_reads
+
+
 @pytest.mark.parametrize(
     ("tier", "masks", "confined"),
     [("standard", False, True), (None, True, True), (None, False, False)],
