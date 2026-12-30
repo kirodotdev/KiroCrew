@@ -757,7 +757,16 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
     await run_admission.attach_child(
         str(task_id), session_key=origin, also=(f"taskrunner:{task_id}",)
     )
-    return web.json_response({"ok": True, "spec": spec_path, "task_id": task_id})
+    started = state.task_runner._runs.get(task_id)
+    return web.json_response(
+        {
+            "ok": True,
+            "spec": spec_path,
+            "task_id": task_id,
+            # Where the steps work, which is seldom the folder the spec is in.
+            **({"work_dir": started.work_dir} if started is not None else {}),
+        }
+    )
 
 
 async def api_taskrunner_cancel(request: web.Request) -> web.Response:

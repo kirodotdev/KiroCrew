@@ -309,6 +309,9 @@ async def _execute_single_task(
     session_key: str = "",
 ) -> bool:
     if run.branch_name and not await git_coord.mark_step_start(run, task, self._stopping):
+        if run.status == "failed":
+            # The step never ran, so no step notice says why the run ended.
+            await self._notify("Error: Task failed", run.error, run=run)
         return False
     service = self._workflow_service
     # Admission FIRST: the step holds no session and no slot until the

@@ -100,7 +100,19 @@ def task_run(name: str, args: dict[str, Any]) -> str:
         safe_label, _ = redact_credentials(safe_label)
     else:
         safe_label = redact_and_truncate(spec, 80)
-    return f"Task runner started: {safe_label}"
+    reply = f"Task runner started: {safe_label}"
+    folder = d.get("work_dir")
+    if isinstance(folder, str) and folder:
+        safe_folder, _ = redact_exfiltration_urls(folder)
+        safe_folder, _ = redact_credentials(safe_folder)
+        reply += (
+            f"\nIts steps work in this folder: {safe_folder}\n"
+            "Files they write by a relative path go there, not to the spec's folder or this "
+            "chat's project, unless it is the same folder. In a git repository they go to "
+            "a new branch when one can be made for the run, and else straight into this folder. "
+            "Tell the user this folder."
+        )
+    return reply
 
 
 def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
