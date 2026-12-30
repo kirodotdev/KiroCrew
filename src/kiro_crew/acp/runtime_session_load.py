@@ -1017,12 +1017,11 @@ async def load_session(
     except Exception:
         await self.terminate_session(resume_sid)
         raise
-    refs = (handle, ref_spec, active_agent, wire_servers, mcp_json)
-    if runtime_fabric_on():
-        scope = getattr(mirrored, "ref_scope", (None, False))
-        self._guard_unresolved_mcp_refs(*refs, ref_scope=scope)
+    if not runtime_fabric_on():
+        self._guard_unresolved_mcp_refs(handle, ref_spec, active_agent, wire_servers, mcp_json)
     else:
-        self._guard_unresolved_mcp_refs(*refs)
+        refs = (handle, ref_spec, active_agent, wire_servers, mcp_json)
+        self._guard_unresolved_mcp_refs(*refs, getattr(mirrored, "ref_scope", (None, False)))
     # Mirrors create_session: load re-declares the servers, so re-record them.
     handle.record_mcp_launches(ref_spec, wire_servers)
     await self._harness.note_mcp_servers(handle, active_agent, ref_spec, wire_servers, kas_agents)
