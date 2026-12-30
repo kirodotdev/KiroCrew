@@ -166,10 +166,12 @@ def test_restart_reap_rejects_an_unconfirmed_tree_stop(tmp_path, monkeypatch):
         server = host.ServerProcess(_spec(), tmp_path, lambda env: {})
         child = _Child()
 
-        async def unconfirmed(proc, grace):
-            return False
+        async def reap(proc, grace):
+            return None
 
-        monkeypatch.setattr(pck, "terminate_and_reap", unconfirmed)
+        monkeypatch.setattr(pck, "IS_WINDOWS", True)
+        monkeypatch.setattr(pck, "_end_tree_job", lambda pid: False)
+        monkeypatch.setattr(pck, "terminate_and_reap", reap)
         assert await asyncio.wait_for(server._reap(child), FALLBACK_TIMEOUT_SECS) is False
         with pytest.raises(OSError, match="not confirmed"):
             await asyncio.wait_for(server._reap_for_restart(child), FALLBACK_TIMEOUT_SECS)
@@ -225,8 +227,8 @@ def test_live_windows_child_uses_its_retained_job_when_the_tree_kill_fails(tmp_p
         monkeypatch.setattr(pck, "IS_WINDOWS", True)
         monkeypatch.setattr(pck, "_TREE_JOBS", {child.pid: (11, 12)})
 
-        async def unconfirmed(proc, grace):
-            return False
+        async def reap(proc, grace):
+            return None
 
         ended: list[int] = []
 
@@ -234,7 +236,7 @@ def test_live_windows_child_uses_its_retained_job_when_the_tree_kill_fails(tmp_p
             ended.append(pid)
             return True
 
-        monkeypatch.setattr(pck, "terminate_and_reap", unconfirmed)
+        monkeypatch.setattr(pck, "terminate_and_reap", reap)
         monkeypatch.setattr(pck, "_end_tree_job", end)
         assert await asyncio.wait_for(server._reap(child), FALLBACK_TIMEOUT_SECS) is True
         assert ended == [child.pid]
@@ -437,12 +439,13 @@ def test_assign_tree_job_finishes_before_cancellation_returns(tmp_path, monkeypa
 
     async def scenario() -> None:
         server = host.ServerProcess(_spec(), tmp_path, lambda env: {})
-        entered = threading.Event()
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
         release = threading.Event()
         finished: list[bool] = []
 
         def start_job(proc: object) -> None:
-            entered.set()
+            loop.call_soon_threadsafe(entered.set)
             release.wait(FALLBACK_TIMEOUT_SECS)
             finished.append(True)
 
@@ -450,9 +453,7 @@ def test_assign_tree_job_finishes_before_cancellation_returns(tmp_path, monkeypa
 
         monkeypatch.setattr(pck, "start_in_tree_job", start_job)
         task = asyncio.create_task(server._assign_tree_job(object()))
-        await asyncio.wait_for(
-            asyncio.to_thread(entered.wait, FALLBACK_TIMEOUT_SECS), FALLBACK_TIMEOUT_SECS
-        )
+        await asyncio.wait_for(entered.wait(), FALLBACK_TIMEOUT_SECS)
         task.cancel()
         await asyncio.sleep(0)
         assert not task.done()

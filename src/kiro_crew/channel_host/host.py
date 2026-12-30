@@ -313,7 +313,7 @@ class ServerProcess:
         keys and key file, and restart the server without them."""
         event_key = self.event_keys.get(name)
         retry = event_key is None
-        if retry:
+        if event_key is None:
             event_key = self._pending_retirements.get(name)
             if event_key is None:
                 return
@@ -705,12 +705,7 @@ class ServerProcess:
 
         self._retire()
         if proc.returncode is None:
-            confirmed = await terminate_and_reap(proc, grace=STOP_GRACE_SECS)
-            if confirmed is not False:
-                return True
-            if IS_WINDOWS:
-                return await self._end_retained_tree_job(proc)
-            return False
+            await terminate_and_reap(proc, grace=STOP_GRACE_SECS)
         if IS_WINDOWS:
             # Launcher exit alone does not prove the Windows tree stopped; only
             # ending its retained tree Job does.
