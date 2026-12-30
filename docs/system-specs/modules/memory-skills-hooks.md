@@ -8899,7 +8899,8 @@ restore's live comparison uses too). A page is handed to the step only after its
 partway (a `stopped` answer such as a 429, a killed step, a caller that does not ask
 again) leaves the records it had not deleted in the account; running the erase again
 deletes them. A home whose instance record
-is missing beside its claim or sync state answers `stopped` (`local`), and one loaded
+is missing beside its claim, namespace sync state, or status naming the instance answers
+`stopped` (`local`). A home loaded
 from another home that has not registered yet answers `done`: it sent nothing. To report
 completion the final step must see an empty live listing; later writes are still possible.
 

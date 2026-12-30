@@ -156,16 +156,24 @@ def recorded(directory: Path) -> Instance | None:
 
 
 def claimed(directory: Path) -> bool:
-    """Whether *directory* holds what only a minted instance leaves: its claim or a sync state.
-
-    With no instance record beside it, the home is not one that never registered.
-    """
+    """Whether the home has a claim or surviving evidence of registration."""
     try:
-        return (directory / _CLAIM_FILE).exists() or any(
-            directory.glob(f"{INSTANCE_NAMESPACE_PREFIX}*.json")
-        )
-    except OSError:
+        return (directory / _CLAIM_FILE).exists() or _has_registration_state(directory)
+    except (OSError, ValueError):
         return True
+
+
+def _has_registration_state(directory: Path) -> bool:
+    if any(directory.glob(f"{INSTANCE_NAMESPACE_PREFIX}*.json")):
+        return True
+    # An older home may retain only the status naming its instance.
+    try:
+        status = json.loads((directory / STATUS_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    return not isinstance(status, dict) or any(
+        key in status for key in ("instance", "instance_record_at", "instance_record_name")
+    )
 
 
 def _read(directory: Path, credential_pin: str | None) -> Instance | None:
@@ -254,17 +262,7 @@ def _create(
         (path.parent / _CLAIM_FILE).touch(mode=0o600, exist_ok=False)
     except FileExistsError:
         raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED) from None
-    if any(directory.glob(f"{INSTANCE_NAMESPACE_PREFIX}*.json")):
-        raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED)
-    # Old homes did not have a claim. An old status naming an instance is binding
-    # evidence even if both its instance file and namespace state were lost.
-    try:
-        status = json.loads((path.parent / STATUS_FILE).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        status = {}
-    if not isinstance(status, dict) or any(
-        key in status for key in ("instance", "instance_record_at", "instance_record_name")
-    ):
+    if _has_registration_state(directory):
         raise CloudError("BindUpload", KIND_ACCOUNT_UNVERIFIED)
     instance = Instance(
         secrets.token_hex(16),

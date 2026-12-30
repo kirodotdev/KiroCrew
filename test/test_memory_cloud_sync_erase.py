@@ -516,6 +516,20 @@ def test_a_home_that_never_registered_has_nothing_in_the_account(home, monkeypat
     assert not (home / "memory_cloud_sync").exists()
 
 
+@pytest.mark.parametrize("field", ["instance", "instance_record_at", "instance_record_name"])
+def test_status_alone_can_prove_a_missing_registration(home, monkeypatch, field) -> None:
+    import json
+
+    directory = home / "memory_cloud_sync"
+    directory.mkdir()
+    (directory / "status.json").write_text(json.dumps({field: None}), encoding="utf-8")
+    bff = FakeBff()
+    signed_login(monkeypatch, bff)
+
+    assert asyncio.run(erase.erase_step()) == _answer(erase.STOPPED, reason=erase.REASON_LOCAL)
+    assert bff.calls == []
+
+
 def test_a_registration_the_service_never_confirmed_sent_no_memory(home, monkeypatch) -> None:
     bff = FakeBff()
     signed_login(monkeypatch, bff)
