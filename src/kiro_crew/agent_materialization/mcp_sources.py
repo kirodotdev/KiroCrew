@@ -333,7 +333,7 @@ def _load_scope(path: Path) -> tuple[dict[str, Any], bool]:
 def unmerged(path: str) -> bool:
     """Whether *path*, which gave :func:`_load_scope` no answer, cannot be read or has one now."""
     try:
-        skip = os.path.exists(path) and not os.path.isfile(path)  # a FIFO, say: never opened
+        skip = Path(path).is_fifo()  # never opened: the reader does not, and an open can wait
         data = None if skip else user_json.loads_user_jsonc(Path(path).read_bytes().decode("utf-8"))
     except OSError:
         return True

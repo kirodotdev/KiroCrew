@@ -829,6 +829,34 @@ class TestASourceEditReachesTheNextSession:
             assert b"" not in dict(agent_mod._mcp_sources_read[1]).values()
             assert kiro_mcp.read_bytes() == b"{}"  # that writer still waits: nothing opened it
 
+    def test_a_directory_in_the_files_place_for_one_rebuild_is_retried(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        """A directory at the path through the merge and the second look: one more rebuild."""
+        import kiro_crew.agent as agent_mod
+        from kiro_crew.agent_materialization import mcp_sources
+
+        cfg_dir = _bundled_defaults(tmp_path)
+        managed = Path(agent_mod.AGENT_FILENAME).stem
+        merge = mcp_sources.merge_mcp_sources
+        with mcp_merge_env(tmp_path, cfg_dir, cc_servers={}, kiro_servers={}) as kiro_mcp:
+            spec_path = agent_mod.install_agent()
+            kiro_mcp.write_text(json.dumps({"mcpServers": {"probe": {"command": "probe-mcp"}}}))
+            aside = tmp_path / "aside.json"
+
+            def merge_beside_a_directory(config: dict):
+                kiro_mcp.rename(aside)  # rename-ok: stands in for a foreign writer
+                kiro_mcp.mkdir()
+                return merge(config)
+
+            monkeypatch.setattr(mcp_sources, "merge_mcp_sources", merge_beside_a_directory)
+            agent_mod.rebuild_agent_config()
+            monkeypatch.setattr(mcp_sources, "merge_mcp_sources", merge)
+            kiro_mcp.rmdir()
+            aside.rename(kiro_mcp)  # rename-ok: stands in for a foreign writer
+            assert agent_mod.ensure_agent_materialized(managed) is True
+            assert "probe" in json.loads(spec_path.read_text())["mcpServers"]
+
     def test_a_file_digest_leaves_out_the_nonce_value_and_nothing_else(self) -> None:
         import hashlib
 
