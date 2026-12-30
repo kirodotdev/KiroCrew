@@ -283,11 +283,12 @@ def test_a_text_read_under_another_reading_is_not_served_the_old_answer(reading:
     var = getattr(importlib.import_module(module_name), name)
     memo, passes = save_mask_memo.SaveMaskMemo(), _Passes()
     memo.mask("t", passes)
-    token = var.set(not var.get())
+    before = var.get()
+    var.set(not before)
     try:
         memo.mask("t", passes)
     finally:
-        var.reset(token)
+        var.set(before)
     assert passes.calls == 2
 
 
