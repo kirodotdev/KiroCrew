@@ -24,6 +24,7 @@ from test_kas_login_loopback import loopback_shape  # noqa: F401 - a fixture
 from kiro_crew.auth.login import portal
 from kiro_crew.auth.service import KasLoginService
 from kiro_crew.auth.store import TokenStore
+from kiro_crew.testing.wait import await_until
 
 LISTENERS = ("external_idp", "google")
 
@@ -323,13 +324,13 @@ async def test_a_hand_off_still_running_when_the_listener_stops_is_stopped(stop)
     )
     task = asyncio.create_task(listener)
     tab = asyncio.create_task(_get(port, "/signin/callback", _choice(state, "internal")))
-    await asyncio.wait_for(entered.wait(), timeout=10)
+    await await_until(entered, what="the hand-off started")
     if stop == "cancel":
         task.cancel()
     with pytest.raises(asyncio.CancelledError if stop == "cancel" else portal.PortalTimeoutError):
-        await asyncio.wait_for(task, timeout=10)
+        await await_until(task, what="the listener stopped")
     assert stopped.is_set()
-    status, page = await asyncio.wait_for(tab, timeout=10)
+    status, page = await await_until(tab, what="the tab got its page")
     assert status == 200 and "already finished" in page
 
 
