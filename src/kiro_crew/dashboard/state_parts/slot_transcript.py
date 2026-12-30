@@ -318,6 +318,10 @@ def init_transcript_fields(self: _ChatSlot) -> None:
 
     # The saved tool rows whose calls had not ended, and what the file still lacks of them.
     self._late_results = SlotResults()
+    from kiro_crew.dashboard.save_mask_memo import SaveMaskMemo
+
+    # The texts this slot's saves masked, so an unchanged row is not masked again.
+    self._save_mask_memo = SaveMaskMemo()
     # Hashes of kept foreign lines already logged, so a re-scan stays quiet.
     self._foreign_reported = frozenset()
     # Set by rewind/regenerate after they TRUNCATE the window. While set,

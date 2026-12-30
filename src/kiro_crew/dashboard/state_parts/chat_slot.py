@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.git_repo_touches import TouchCandidates
     from kiro_crew.dashboard.late_results import SlotResults
     from kiro_crew.dashboard.live_thinking import LiveThinking
+    from kiro_crew.dashboard.save_mask_memo import SaveMaskMemo
     from kiro_crew.dashboard.steer_retract import SteerClear, SteerRetract
     from kiro_crew.dashboard.transcript_binding import TranscriptBinding
     from kiro_crew.subagent import SubagentDelivery
@@ -383,6 +384,7 @@ class _ChatSlot:
         "_frozen_prefix_cache",
         "_append_basis",
         "_late_results",
+        "_save_mask_memo",
         "_foreign_reported",
         "_pending_rewrite",
         "_file_changes",
@@ -1036,6 +1038,7 @@ class _ChatSlot:
     _frozen_prefix_cache: tuple[float, int, int, str | tuple[int | None, ...], list[str]] | None
     _append_basis: tuple[str, tuple[int, int, int, int], int, str, list[bytes], int] | None
     _late_results: SlotResults
+    _save_mask_memo: SaveMaskMemo
     _foreign_reported: frozenset[int]
     _pending_rewrite: bool
 

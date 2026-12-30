@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import redaction_seams
 from kiro_crew.chat_attachments import ImageBudget
+from kiro_crew.dashboard import save_mask_memo
 from kiro_crew.dashboard.chat_utils import (
     REDACTION_RECORD_FIELDS,
     RETIRED_RECORD_KEYS,
@@ -279,6 +280,15 @@ def _keep_records_a_remask_left(container: dict, before: str, after: str) -> Non
             container.pop(key)
 
 
+def _url_and_credential_passes(text: str) -> str:
+    """The two passes every saved text of a row goes through, in this order."""
+    from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
+
+    text, _ = cp.redact_exfiltration_urls(text)
+    text, _ = cp.redact_credentials(text)
+    return text
+
+
 @redaction_seams.in_seam(redaction_seams.TRANSCRIPT)
 def _build_message_entry_uncached(
     m: dict, *, attachments: tuple[Path, str] | None = None
@@ -352,8 +362,7 @@ def _build_message_entry_uncached(
                     _note_text_as_written(cp.row_mid(m), written=content, saved=rewritten)
                 content = rewritten
         before_mask = content
-        content, _ = cp.redact_exfiltration_urls(content)
-        content, _ = cp.redact_credentials(content)
+        content = save_mask_memo.mask(content, _url_and_credential_passes)
     entry: dict = {
         "role": role,
         "content": content,
@@ -390,8 +399,7 @@ def _build_message_entry_uncached(
                     if v.get("content") == vc:  # compare-and-set, as for the primary
                         v["content"] = rewritten
                     vc = rewritten
-            v_masked, _ = cp.redact_exfiltration_urls(vc)
-            v_masked, _ = cp.redact_credentials(v_masked)
+            v_masked = save_mask_memo.mask(vc, _url_and_credential_passes)
             v_entry = {**v, "content": v_masked}
             # A variant's records are ITS OWN, under the same rule the row obeys:
             # they ride with its text, go through their bounded constructors, lose

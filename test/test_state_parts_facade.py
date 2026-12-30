@@ -558,6 +558,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_frozen_prefix_cache": ("value", "None"),
     "_append_basis": ("value", "None"),
     "_late_results": ("type", "kiro_crew.dashboard.late_results.SlotResults"),
+    "_save_mask_memo": ("type", "kiro_crew.dashboard.save_mask_memo.SaveMaskMemo"),
     "_git_repo_touch_overflow": ("value", "False"),
     "_git_repo_touch_pending": ("value", "{}"),
     "_git_repo_touch_terminal": ("value", "{}"),

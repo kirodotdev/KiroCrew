@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 from kiro_crew import history_line_writes, history_turn_state
 from kiro_crew.chat_attachments import same_text_modulo_images
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.dashboard import display_verdicts, late_results
+from kiro_crew.dashboard import display_verdicts, late_results, save_mask_memo
 from kiro_crew.dashboard.row_digests import is_written, of_written_row, row_digests
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES, row_mid
 from kiro_crew.history import (
@@ -1379,6 +1379,9 @@ def appendable_tail(
     ):
         return None
     changed = {i: h for i, h in zip(now, held[trimmed:]) if digests[i] != h}
+    attachments = (path.parent, path.stem)
+    # ``late_results`` builds a running tool row, whose text grows from save to save,
+    # without the memo: an append sweeps nothing, so each save would keep one more copy.
     ride = late_results.ride(
         slot, path, identity[3], window, digests, changed, has_new_row=kept < len(now)
     )
@@ -1390,8 +1393,9 @@ def appendable_tail(
         slot._frozen_prefix_cache = None
     from kiro_crew.dashboard import chat_persistence as cp  # circular import: facade imports owners
 
-    attachments = (path.parent, path.stem)
-    new = (cp._build_message_entry(window[i], attachments=attachments) for i in now[kept:])
+    # The new rows read the slot's own masked texts (save_mask_memo).
+    with save_mask_memo.using(slot, attachments):
+        new = [cp._build_message_entry(window[i], attachments=attachments) for i in now[kept:]]
     entries = late_results.settle(slot, ride, [e for e in new if e is not None], digests)
     if entries is None:
         return None
@@ -1503,26 +1507,31 @@ def compose_payload(
             break
     window_entries: list[dict] = []
     window_lines: list[str] = []
-    for i, (m, digest) in enumerate(zip(window, digests)):
-        if i >= start and digest:
-            e, line = cp._build_message_line(m, attachments=attachments, digest=digest)
-        else:
-            e = cp._build_message_entry_uncached(m, attachments=attachments)
-            line = "" if e is None else json.dumps(e) + "\n"
-        if e is not None:
-            window_entries.append(e)
-            window_lines.append(line)
+    # A row the entry cache misses (too large for it, or evicted by other slots'
+    # windows) reads the texts this slot's earlier saves masked (save_mask_memo).
+    with save_mask_memo.using(slot, attachments) as memo:
+        for i, (m, digest) in enumerate(zip(window, digests)):
+            if i >= start and digest:
+                e, line = cp._build_message_line(m, attachments=attachments, digest=digest)
+            else:
+                e = cp._build_message_entry_uncached(m, attachments=attachments)
+                line = "" if e is None else json.dumps(e) + "\n"
+            if e is not None:
+                window_entries.append(e)
+                window_lines.append(line)
+        # A rewrite archives every old line its payload does not repeat, so a bound
+        # applied on that save would archive the rewritten rows a second time; the
+        # next ordinary save applies it instead.
+        retired_entries = (
+            [e for m in retired_rows if (e := build_entry(m, attachments=attachments)) is not None]
+            if retired_rows is not None
+            else None
+        )
+    if memo is not None:
+        memo.sweep()
     # Rows this transcript has not had its display verdicts recorded for; the
     # save projects them once its write commits (display_verdicts).
     display_verdicts.note_written_lines(history_key, window_lines)
-    # A rewrite archives every old line its payload does not repeat, so a bound
-    # applied on that save would archive the rewritten rows a second time; the
-    # next ordinary save applies it instead.
-    retired_entries = (
-        [e for m in retired_rows if (e := build_entry(m, attachments=attachments)) is not None]
-        if retired_rows is not None
-        else None
-    )
     frozen_prefix, foreign_lines, _dedup_archived = _frozen_prefix_and_foreign_appends(
         slot,
         path,
