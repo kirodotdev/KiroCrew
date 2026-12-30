@@ -166,6 +166,10 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("POST", crew_api_chat_names.REOPEN_PATH): _pub(),
     # No scope yet: the machine owner alone stops a chat's turn.
     ("POST", crew_api_chat_names.CANCEL_PATH): _pub(),
+    # No scope yet: the machine owner alone reads and changes what waits in a chat.
+    ("GET", crew_api_chat_names.QUEUE_PATH): _pub(),
+    ("DELETE", crew_api_chat_names.QUEUED_PATH): _pub(),
+    ("POST", crew_api_chat_names.RUN_QUEUED_PATH): _pub(),
     # Bot messaging (crew_api_bot_messaging): owner only today, so no app reaches these.
     ("GET", "/v1/crew/bot-messaging/users"): _pub("bots:chat"),
     ("GET", "/v1/crew/bot-messaging/conversations"): _pub("bots:chat"),

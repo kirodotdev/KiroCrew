@@ -1517,6 +1517,13 @@ pub struct CapabilitiesFeatures {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub chat_message_files: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: whether when_busy of POST /v1/crew/chats/{chat_id}/messages and the operations of /v1/crew/chats/{chat_id}/queue can be used. False to an app credential."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub chat_queue: ::std::option::Option<bool>,
     #[serde(
         default,
         deserialize_with = "::json_serde::deserialize_some",
@@ -2051,6 +2058,127 @@ pub struct ChatMessageRequest {
     pub files: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[doc = "The message, as typed in the dashboard. Not empty and not only white space, unless files is given."]
     pub text: ::std::string::String,
+    #[doc = "What the message does while a turn runs. steer, also when the field is absent, it joins that turn as the dashboard's default does. queue, it waits for a later turn and leaves the running one alone; 409 chat_busy when a scheduled job holds the chat's session as the gateway takes the send."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub when_busy: ::std::option::Option<ChatMessageRequestWhenBusy>,
+}
+#[doc = "What the message does while a turn runs. steer, also when the field is absent, it joins that turn as the dashboard's default does. queue, it waits for a later turn and leaves the running one alone; 409 chat_busy when a scheduled job holds the chat's session as the gateway takes the send."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ChatMessageRequestWhenBusy {
+    #[serde(rename = "steer")]
+    Steer,
+    #[serde(rename = "queue")]
+    Queue,
+}
+impl ::std::convert::TryFrom<&str> for ChatMessageRequestWhenBusy {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ChatMessageRequestWhenBusy {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for ChatMessageRequestWhenBusy {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Steer => f.write_str("steer"),
+            Self::Queue => f.write_str("queue"),
+        }
+    }
+}
+impl ::std::str::FromStr for ChatMessageRequestWhenBusy {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "steer" => Ok(Self::Steer),
+            "queue" => Ok(Self::Queue),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "The messages that wait in a chat for a later turn. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct ChatQueue {
+    #[doc = "The waiting messages sent with POST /v1/crew/chats/{chat_id}/messages, in the order of the queue."]
+    pub data: ::std::vec::Vec<QueuedChatMessage>,
+    pub object: ChatQueueObject,
+    #[doc = "How many other entries wait in the same queue. They are not described."]
+    pub other_waiting: u64,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`ChatQueueObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum ChatQueueObject {
+    #[serde(rename = "list")]
+    List,
+}
+impl ::std::convert::TryFrom<&str> for ChatQueueObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ChatQueueObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for ChatQueueObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::List => f.write_str("list"),
+        }
+    }
+}
+impl ::std::str::FromStr for ChatQueueObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "list" => Ok(Self::List),
+            _ => Err("invalid value".into()),
+        }
+    }
 }
 #[doc = "What a reopen did. Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545."]
 #[derive(
@@ -11443,6 +11571,75 @@ impl<'de> ::serde::Deserialize<'de> for OwnerSettingsUpdateVersion {
             .map_err(|e: self::error::ConversionError| {
                 <D::Error as ::serde::de::Error>::custom(e.to_string())
             })
+    }
+}
+#[doc = "One waiting message. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct QueuedChatMessage {
+    #[doc = "Whether it can be taken back. False when the chat already shows it, as far as the gateway holds the chat's messages in memory, and while POST /v1/crew/chats/{chat_id}/queue/{message_id}/run runs it."]
+    pub deletable: bool,
+    #[doc = "Whether the message waits for the owner. The gateway restarted while it waited, and no turn takes it now; it runs when the owner runs it. Resume all or Continue also runs the first one, when Pause all had stopped the chat's turn and nothing newer waits. On a Shared Crew gateway with Fair Admission on, a message that waited normally runs by itself after the restart."]
+    pub held: bool,
+    #[doc = "The id the send answered; crew.message_ids of the turn that takes the message holds it."]
+    pub id: ::std::string::String,
+    pub object: QueuedChatMessageObject,
+    #[doc = "The message as the dashboard's queue shows it, with each attached file given by its name, never by its path. After a restart of the gateway, secrets in it are redacted here; the agent still gets the message as sent."]
+    pub text: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`QueuedChatMessageObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum QueuedChatMessageObject {
+    #[serde(rename = "chat.queued_message")]
+    ChatQueuedMessage,
+}
+impl ::std::convert::TryFrom<&str> for QueuedChatMessageObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for QueuedChatMessageObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for QueuedChatMessageObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::ChatQueuedMessage => f.write_str("chat.queued_message"),
+        }
+    }
+}
+impl ::std::str::FromStr for QueuedChatMessageObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "chat.queued_message" => Ok(Self::ChatQueuedMessage),
+            _ => Err("invalid value".into()),
+        }
     }
 }
 #[doc = "This grant's quota and usage."]

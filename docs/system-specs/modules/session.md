@@ -7422,7 +7422,7 @@ first waits until the gateway takes its listener over
 | session control, the work ledger, the crew board, session reads across crews, the desktop agent's session tools (`/api/desktop-agent-sessions/`) | the same | `tab_waits.EVERY_CHAT_FAMILIES` |
 | `GET /api/chat/slots` | an agent: the same, 8 s. A person's or an app's client: until the restore is over, however long that takes ("The session list and the clients out there" below). None for a person's `?partial=1`, which only our own page sends (`chatSlots()`): it keeps the rows it has, and the socket brings the others | `tab_waits` |
 | `GET /v1/crew/chats` | 8 s, then `503 instance_unavailable` with `Retry-After` | `tab_waits.crew_api_hold` |
-| a chat's id on the Crew API: its items, its stream, its events, a rename or a change of its language model, a message and the retry of one | none for a chat that is open, so the id a create just answered works at once; any other id could be a saved chat that is not back, so it waits for all of them as the list does | `tab_waits.crew_api_find` |
+| a chat's id on the Crew API: its items, its stream, its events, a rename or a change of its language model, a message and the retry of one, the list, delete and run of its waiting messages | none for a chat that is open, so the id a create just answered works at once; any other id could be a saved chat that is not back, so it waits for all of them as the list does | `tab_waits.crew_api_find` |
 | `POST /api/chat/manual-order` and the pinned order | never: they store keys, and a key that may still come (`owed_tabs.may_come`) is stored like a live one | `chat_manual_order.py`, `chat_folders.py` |
 
 `POST /api/chat/all-chats-mode` waits for no chat ("An All chats press never waits for the

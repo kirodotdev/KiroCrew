@@ -221,6 +221,10 @@ class Features(BaseModel):
     """
     Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: whether POST /v1/crew/chats/{chat_id}/messages takes files. False to an app credential: only the machine owner sends to a chat.
     """
+    chat_queue: bool | None = None
+    """
+    Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: whether when_busy of POST /v1/crew/chats/{chat_id}/messages and the operations of /v1/crew/chats/{chat_id}/queue can be used. False to an app credential.
+    """
     client_tools: bool | None = None
     file_uploads: bool | None = None
     """
@@ -382,6 +386,10 @@ class ChatMessageRequest(BaseModel):
     text: str
     """
     The message, as typed in the dashboard. Not empty and not only white space, unless files is given.
+    """
+    when_busy: Literal["steer", "queue"] | None = None
+    """
+    What the message does while a turn runs. steer, also when the field is absent, it joins that turn as the dashboard's default does. queue, it waits for a later turn and leaves the running one alone; 409 chat_busy when a scheduled job holds the chat's session as the gateway takes the send.
     """
 
 
@@ -1927,6 +1935,30 @@ class OwnerSettingsUpdate(BaseModel):
     """
 
 
+class QueuedChatMessage(BaseModel):
+    """
+    One waiting message. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+    """
+
+    deletable: bool
+    """
+    Whether it can be taken back. False when the chat already shows it, as far as the gateway holds the chat's messages in memory, and while POST /v1/crew/chats/{chat_id}/queue/{message_id}/run runs it.
+    """
+    held: bool
+    """
+    Whether the message waits for the owner. The gateway restarted while it waited, and no turn takes it now; it runs when the owner runs it. Resume all or Continue also runs the first one, when Pause all had stopped the chat's turn and nothing newer waits. On a Shared Crew gateway with Fair Admission on, a message that waited normally runs by itself after the restart.
+    """
+    id: Annotated[str, Field(pattern="^msg_[0-9a-f]{32}$")]
+    """
+    The id the send answered; crew.message_ids of the turn that takes the message holds it.
+    """
+    object: Literal["chat.queued_message"]
+    text: str
+    """
+    The message as the dashboard's queue shows it, with each attached file given by its name, never by its path. After a restart of the gateway, secrets in it are redacted here; the agent still gets the message as sent.
+    """
+
+
 class SummaryItem(BaseModel):
     text: str
     type: Literal["summary_text"]
@@ -2405,6 +2437,22 @@ class BotWake(BaseModel):
     usage: BotWakeUsage
 
 
+class ChatQueue(BaseModel):
+    """
+    The messages that wait in a chat for a later turn. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.
+    """
+
+    data: list[QueuedChatMessage]
+    """
+    The waiting messages sent with POST /v1/crew/chats/{chat_id}/messages, in the order of the queue.
+    """
+    object: Literal["list"]
+    other_waiting: Annotated[int, Field(ge=0)]
+    """
+    How many other entries wait in the same queue. They are not described.
+    """
+
+
 class ChatSummary(BaseModel):
     """
     One of the user's chats, metadata only: never a message, a preview, an option, a tool's label or input, a path or a file (amendment, 2026-12-06, proposed).
@@ -2557,6 +2605,8 @@ class Error1(BaseModel):
                 "response_in_progress",
                 "chat_busy",
                 "chat_read_only",
+                "message_not_waiting",
+                "message_already_in_chat",
                 "approval_already_resolved",
                 "question_already_resolved",
                 "grant_request_already_resolved",
