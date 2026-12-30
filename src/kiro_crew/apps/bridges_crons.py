@@ -1315,15 +1315,15 @@ async def reconcile_app_crons_for_execution(cron_service: Any) -> list[str]:
     )
 
     def _has_record(name: str) -> bool:
-        from kiro_crew.apps.manager import INSTALLED_META_FILENAME, app_enabled_state
+        from kiro_crew.apps.manager import app_enabled_state
 
         if Path(name).name != name or name.startswith("."):
             return False
-        if app_enabled_state(name) is None:
+        enabled = app_enabled_state(name)
+        if enabled is None:
             return True
-        # Written after the listing: an installed app, unless it may not run.
-        written = (app_dir(name) / INSTALLED_META_FILENAME).is_file()
-        return written and not _cron_restore_denied(name)
+        # Written after the listing: judged as a listed app is (``_judge_job_owners``).
+        return enabled and not _cron_restore_denied(name)
 
     def _not_orphaned(names: list[str]) -> set[str]:
         """Those with a record after all, or whose cut update is still open.
@@ -1363,7 +1363,7 @@ async def reconcile_app_crons_for_execution(cron_service: Any) -> list[str]:
     # record, so a denied owner's jobs are paused rather than removed: nothing
     # fires (the timer runs enabled jobs only, and a repaired record re-enables
     # nothing) and the person's job settings survive. A readable record of an app
-    # that may not run is an ordinary owner below.
+    # that is off or may not run is an ordinary owner below.
     # So is one whose killed update could not be undone yet (``apps.interrupted_updates``).
     candidates = sorted(cron_owner_names - installed_names)
     unreadable = await asyncio.to_thread(_not_orphaned, candidates)

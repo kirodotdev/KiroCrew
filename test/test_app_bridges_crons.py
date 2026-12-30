@@ -513,8 +513,9 @@ class TestCronServiceBridge:
         assert service.enable_job_async.await_count == (0 if allowed else 1)
 
     @pytest.mark.asyncio
-    async def test_boot_keeps_crons_of_app_whose_update_ended_after_the_listing(
-        self, app_env, monkeypatch
+    @pytest.mark.parametrize("on", [True, False])
+    async def test_boot_judges_an_app_whose_update_ended_after_the_listing(
+        self, app_env, monkeypatch, on
     ):
         import kiro_crew.apps.bridges as bridges_mod
         import kiro_crew.apps.execution as execution_mod
@@ -523,7 +524,7 @@ class TestCronServiceBridge:
         app_root.mkdir(parents=True, exist_ok=True)
 
         def _list(**_kw: object) -> list[dict[str, object]]:
-            record = {"name": "late-app", "enabled": True}
+            record = {"name": "late-app", "enabled": on}
             (app_root / "installed.json").write_text(json.dumps(record), encoding="utf-8")
             return []  # listed just before the record was there
 
@@ -533,11 +534,12 @@ class TestCronServiceBridge:
         service.list_jobs_async = AsyncMock(
             return_value=[SimpleNamespace(id="j1", created_by="app:late-app", enabled=True)]
         )
-        service.remove_jobs_by_owner = AsyncMock()
+        service.remove_jobs_by_owner = AsyncMock(return_value=["j1"])
 
-        assert await bridges_mod.reconcile_app_crons_for_execution(service) == []
+        disarmed = await bridges_mod.reconcile_app_crons_for_execution(service)
 
-        service.remove_jobs_by_owner.assert_not_awaited()
+        # An app the update turned off keeps no armed job.
+        assert disarmed == ([] if on else ["late-app"])
 
     @pytest.mark.asyncio
     async def test_boot_reads_no_update_record_when_every_owner_is_listed(
