@@ -885,6 +885,8 @@ async def _mirrored_session_mcp(
     # mounts the unprojected broker stubs this whole method exists to withhold.
     # There is no degraded-but-running option worth having for that class, so the
     # state is made unrepresentable instead of handled.
+    from kiro_crew.mcp_file_save import HalfSaved
+
     mirror = mirror_for(self.acp_backend)
     if mirror is None:
         return None
@@ -899,6 +901,8 @@ async def _mirrored_session_mcp(
             # one agent file rather than two.
             **overlay_project_scope(self.acp_backend, work_dir),
         )
+    except (HalfSaved, BlockingIOError):
+        raise
     except Exception:
         # Same direction as the AcpClient path: an empty set re-declares a stubbed
         # server, where the session-level injection still outranks it, rather than

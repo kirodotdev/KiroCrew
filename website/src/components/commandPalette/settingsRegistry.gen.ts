@@ -3090,6 +3090,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.file-and-page-updates-wait-safely-for-a-busy-chat",
+    "label": "File and page updates wait safely for a busy chat",
+    "labelKey": "pages.settings.devSwitchesSection.event_service",
+    "hint": "A file or page update for a busy chat waits until the chat can take it, whether this is on or off.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "mcp_gateway.resource_subscriptions.event_service"
+  },
+  {
     "id": "developer.folder-conductor",
     "label": "Folder conductor",
     "labelKey": "pages.developer.featurePreviewsTab.folder_conductor",
@@ -3202,6 +3215,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "developer.let-tools-on-this-computer-message-a-chat-on-their-own",
+    "label": "Let tools on this computer message a chat on their own",
+    "labelKey": "pages.settings.devSwitchesSection.event_subscriptions",
+    "hint": "The message comes from a tool on this computer that the chat's agent asked to report back to it. Turned off, what chats asked for is kept for when you turn this back on.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "mcp_gateway.event_subscriptions.enabled"
+  },
+  {
     "id": "developer.link-peeks",
     "label": "Link peeks",
     "labelKey": "pages.developer.featurePreviewsTab.link_peeks",
@@ -3238,6 +3264,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     }
+  },
+  {
+    "id": "developer.messages-from-other-programs-wait-safely-for-a-busy-chat",
+    "label": "Messages from other programs wait safely for a busy chat",
+    "labelKey": "pages.settings.devSwitchesSection.webhook_inbox",
+    "hint": "A webhook message is a message another program sends to Kiro Crew. One for a busy chat or Bot waits until it can be answered, whether this is on or off.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "channel_servers.webhook_inbox"
   },
   {
     "id": "developer.model-for-the-small-model-judge",
@@ -3351,6 +3390,20 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "feature-previews"
     }
+  },
+  {
+    "id": "developer.tell-a-chat-when-a-file-or-page-it-follows-changes",
+    "label": "Tell a chat when a file or page it follows changes",
+    "labelKey": "pages.settings.devSwitchesSection.resource_subscriptions",
+    "description": "On, a chat finds out as soon as a file or page it follows changes, without you checking. It then acts on it with no one watching. Off, nothing new is followed, and current follows stop at the next restart.",
+    "hint": "A chat's agent can follow a file or a page and hear when it changes. What chats follow is kept, and it starts again when you turn this back on.",
+    "tab": "developer",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "feature-previews"
+    },
+    "configKey": "mcp_gateway.resource_subscriptions.enabled"
   },
   {
     "id": "developer.three-starter-cards-on-a-new-chat",

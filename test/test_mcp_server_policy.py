@@ -35,6 +35,7 @@ from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.hook_runtime.governance_gate import _governance_denial
 from kiro_crew.mcp_cleanup import mcp_server_muted_in_any_store
 from kiro_crew.mcp_discovery import McpServerInfo
+from kiro_crew.mcp_file_save import HalfSaved
 from kiro_crew.mcp_gateway import rewriter
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.platform import context as ctx_mod
@@ -634,6 +635,24 @@ def test_a_call_to_a_server_that_cannot_be_read_is_denied_alone(
     assert not record.cut
     process = mcp_server_policy.shared_server("odd", ODD["command"], ODD["args"], {})
     assert CANNOT_READ in _ask_app("odd", process)
+
+
+@pytest.mark.parametrize("error", [HalfSaved(Path("mcp.json")), BlockingIOError()])
+def test_a_call_is_denied_while_the_settings_that_may_hold_its_server_are_unfinished(
+    running: Path, unreadable: None, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    monkeypatch.setattr(
+        "kiro_crew.mcp_discovery._load_mcp_json_by_source", MagicMock(side_effect=error)
+    )
+    assert _call("shared") is None  # nothing names the scope
+    _policy(DENY)
+    assert CANNOT_READ in (_call("shared") or "")
+    assert CANNOT_READ in _ask_app("shared")
+    # A server the agent's own file holds is judged by that entry.
+    assert BAD_REASON in (_call("docs") or "") and _call("files") is None
+    # The shared process of a refused server stays refused.
+    process = mcp_server_policy.shared_server("gone", ODD["command"], ODD["args"], {})
+    assert CANNOT_READ in _ask_app("gone", process)
 
 
 def test_a_packaged_agent_is_found_by_the_name_it_declares(running: Path) -> None:

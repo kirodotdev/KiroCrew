@@ -660,8 +660,9 @@ Kiro Crew's own store, `<data home>/mcp.json` (the MCP page's servers), is on th
 file-tool write tier (`paths_lists._CREW_MCP_REGISTRY_ROWS`) and mounted read-only in
 every sandbox (`_CREW_READONLY_LEAVES`, pre-created as `{}` so an absent store cannot
 be created from inside one). Its gateway saves go through
-`mcp_config_files._atomic_write`, which records each one in `config.write_provenance`
-like a `config.json` save, so a page save landing between a spawn's pre-pass and its
+`mcp_config_files._atomic_write`. On Linux they write the file in place (see "Saves of the
+two MCP registries" below); a save by rename is recorded in `config.write_provenance`
+like a `config.json` save, so one landing between a spawn's pre-pass and its
 pin is not refused. kiro-cli's `~/.kiro/settings/mcp.json` is on the file-tool tier
 too, and read-only on both of Kiro Crew's launchers
 ([decision](../../decisions/2026-11-23-agents-ask-before-changing-kiro-cli-project-and-app-mcp-files.md)):
@@ -1394,10 +1395,36 @@ start leaves both files alone even when the rebuild it would have run had new co
 `oauth.clientSecret`). On POSIX both writers leave them owner-only by mode. On Windows the spec
 writer (`agent_parts/spec_files._atomic_json_write_unguarded`) applies
 `platform_compat.restrict_to_owner` to its temp file before any content, and
-`mcp_cleanup._replace_mcp_json` writes through `atomic_write(restrict_to_owner=True)`, so
+`mcp_cleanup._replace_mcp_json` writes through `atomic_write(restrict_to_owner=True)` there, so
 neither file takes the inherited DACL of a `KIRO_HOME` with broad grants. A lockdown failure
 refuses the write. `already_holds` never skips a write on Windows, so every rebuild rewrites
 and re-locks each spec. Pinned by `test/test_windows_secret_spec_dacl.py`.
+
+**Saves of the two MCP registries.** On Linux, a running sandbox holds the inode of
+each registry read-only. The MCP page, onboarding and cleanup update an owned regular
+file with one link in place, under the writers' lock. If the file cannot be opened for
+writing, the save fails on that inode. An editor that saves by rename puts a new file at the path.
+
+Before changing any data, the writer syncs an owner-only note containing the old bytes
+and their CRC32. The note of a registry inside the data home lives in that data home's
+`config-provenance` directory. For a kiro-cli registry anywhere else, every gateway uses
+`~/.kiro/crew/config-provenance`. Startup creates the note directories of the two
+registries this gateway saves, with owner-only permissions, before opening a sandbox. An
+instance whose `KIRO_HOME` is inside its own data home (a pod, a harness gateway) therefore
+creates nothing in `~/.kiro/crew`.
+The writer syncs a zero byte at the beginning, syncs the body and its length, then
+publishes the first byte and syncs again. Startup, setup, snapshot creation and restore
+application check the note under the writers' lock. They write the old bytes back to a marked
+file, preserve a complete file and keep a damaged note for the owner to inspect.
+
+A Linux write lease delays new readers when available. When a program keeps the file
+open or the filesystem lacks leases, other programs can briefly see an unfinished file.
+Kiro Crew readers require two matching, unmarked reads. While a file stays unfinished, an
+`mcp_servers` rule refuses calls to a server that the agent's own file does not hold, unless
+the session recorded what it runs. Snapshot creation compares
+the staged bytes of pinned copies and keeps earlier archives if it cannot obtain a
+whole registry. Listing or previewing backups leaves pending saves for recovery.
+If one gateway stops during a shared save, another gateway can recover it on restart.
 
 **The gateway's own config save, admitted on its publication record.** The two runtime-config
 files are sealed as files (they sit at the data-home root and cannot move into a directory),

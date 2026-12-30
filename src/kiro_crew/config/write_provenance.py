@@ -193,7 +193,7 @@ def _record_staged(leaf: str, fd: int, prev: int | None) -> None:
     else:
         pinfo = os.fstat(prev)
         replaced = (pinfo.st_dev, pinfo.st_ino)
-    held = (os.dup(fd),) if prev is None else (os.dup(fd), os.dup(prev))
+    held = (_hold(fd),) if prev is None else (_hold(fd), _hold(prev))
     entry_new = (replaced, ident, held)
     # The run continues only when this save replaces the file the previous one published.
     run = [*current, entry_new] if current and current[-1][1] == replaced else [entry_new]
@@ -217,6 +217,17 @@ def _record_staged(leaf: str, fd: int, prev: int | None) -> None:
     for dropped in current:
         if dropped not in run:
             _close(dropped[2])
+
+
+def _hold(fd: int) -> int:
+    """Another descriptor on the file open at *fd*, to keep its inode allocated.
+
+    A path-only one where there is such a thing: it does not count as an open file, so a
+    later save in place (:mod:`kiro_crew.mcp_file_save`) can still get its write lease.
+    """
+    with contextlib.suppress(AttributeError, OSError):
+        return os.open(f"/proc/self/fd/{fd}", os.O_PATH | os.O_CLOEXEC)
+    return os.dup(fd)
 
 
 def _close(fds: tuple[int, ...]) -> None:
