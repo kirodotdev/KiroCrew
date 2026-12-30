@@ -179,7 +179,7 @@ export interface RemoteControlState {
   cannot_host_yet?: boolean
   relayed?: boolean
   /** This edition composed its own tunnel, so the Kiro relay never runs here and no restart
-   *  connects it. The card shows the edition's notice, or reads as `locked` without one. */
+   *  connects it. The card reads as `locked`. */
   edition_tunnel?: boolean
   /** Why config keeps a requested relay from starting, in plain words; absent otherwise. */
   problem?: string

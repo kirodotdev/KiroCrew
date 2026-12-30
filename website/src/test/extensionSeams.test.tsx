@@ -52,7 +52,6 @@ import {
   registerRegistryFetchNoticeFooter,
   getRegistryFetchNoticeFooter,
 } from '../components/appstore/registryFetchNoticeFooter'
-import { registerRemoteControlNotice, getRemoteControlNotice } from '../components/remoteControlNotice'
 import {
   suppressOverviewBuiltin,
   isOverviewBuiltinSuppressed,
@@ -406,28 +405,6 @@ describe('registryFetchNoticeFooter — App Store fetch notice single-owner slot
   })
 })
 
-describe('remoteControlNotice — Remote Control card single-owner slot', () => {
-  // Each test starts from an empty slot: the module registers its reset with
-  // moduleStateReset, which the vitest setup runs before every test.
-  it('is empty in the stock build until something claims it', () => {
-    expect(getRemoteControlNotice()).toBeNull()
-  })
-
-  it('registers a notice and returns it', () => {
-    const Comp = () => null
-    registerRemoteControlNotice({ id: 'testnotice:a', component: Comp })
-    expect(getRemoteControlNotice()).toEqual({ id: 'testnotice:a', component: Comp })
-  })
-
-  it('throws on a second claim in dev/test; the first owner keeps the slot', () => {
-    registerRemoteControlNotice({ id: 'testnotice:a', component: () => null })
-    expect(() =>
-      registerRemoteControlNotice({ id: 'testnotice:b', component: () => null }),
-    ).toThrow(/already owns the Remote Control notice/)
-    expect(getRemoteControlNotice()?.id).toBe('testnotice:a')
-  })
-})
-
 describe('overviewBuiltins — built-in suppression seam', () => {
   it('suppresses nothing in the stock build', () => {
     expect(isOverviewBuiltinSuppressed('tailnet-mobile')).toBe(false)
@@ -761,7 +738,6 @@ describe('composition root — stock extensions.ts is empty', () => {
     expect(getOverviewStatCards().every(c => !c.id.startsWith('edition:'))).toBe(true)
     expect(getOverviewPanel()?.id.startsWith('edition:') ?? false).toBe(false)
     expect(getRegistryFetchNoticeFooter()?.id.startsWith('edition:') ?? false).toBe(false)
-    expect(getRemoteControlNotice()?.id.startsWith('edition:') ?? false).toBe(false)
   })
 
   it('importing it adds no registrations beyond the seeded core state', async () => {

@@ -9,10 +9,10 @@ The backend has the sibling mechanism, Composed Platform Providers: see
 [`docs/system-specs/modules/platform-context.md`](../../docs/system-specs/modules/platform-context.md).
 The two are independent. Nothing here reads `CONTRACT_VERSION`.
 
-## The twenty-three registry seams
+## The twenty-two registry seams
 
 Each entry is one registrar the edition may call, paired with the reader the core
-already calls. `src/extensions.ts` names exactly these twenty-three in its header.
+already calls. `src/extensions.ts` names exactly these twenty-two in its header.
 `src/test/extensionSeams.test.tsx` exercises each one except the source-provider
 seam (`src/test/sourceProviderSeam.test.ts`), the Feature Preview row seam
 (`src/pages/settings/FeaturePreviewsEditionRows.test.tsx`), the document-tab
@@ -41,7 +41,6 @@ core POSTs `{ item_id }` to the app's endpoint and creates the session on the
 | Feature Preview rows | `pages/settings/featurePreviewRows.ts` | `registerFeaturePreviewRows()` to `getFeaturePreviewRows()` (duplicate id refused through `reportSeamCollision`) |
 | Overview lower panel (single owner), shown on Settings > About | `pages/overviewPanel.tsx` | `registerOverviewPanel()` to `getOverviewPanel()` |
 | App Store registry fetch notice footer (single owner) | `components/appstore/registryFetchNoticeFooter.ts` | `registerRegistryFetchNoticeFooter()` to `getRegistryFetchNoticeFooter()`, rendered inside the Discover page's registry fetch notice |
-| Remote Control card notice for an edition with its own tunnel (single owner) | `components/remoteControlNotice.ts` | `registerRemoteControlNotice()` to `getRemoteControlNotice()`, rendered by `pages/settings/RemoteControlCard.tsx` when the route says `edition_tunnel` |
 | Overview built-in suppression (subtractive) | `pages/overviewBuiltins.ts` | `suppressOverviewBuiltin()` to `isOverviewBuiltinSuppressed()` |
 | Panel-navigation chords | `hooks/useKeyboardShortcuts.ts` | `registerPanelShortcut()`, read by the shortcut handler and `DEFAULT_SHORTCUTS` |
 | Non-app route prefixes | `components/MigrationCheck.tsx` | `registerNonAppPrefix()`, read by `MigrationCheck` |
@@ -63,9 +62,9 @@ methods" and "Highlighting languages" below.
 
 Other `register*()` functions in `src/` (built-in surfaces, command-palette
 providers, tool pills, terminal sockets) are core-internal wiring, not edition
-seams. Only the twenty-three above are called from the composition root.
+seams. Only the twenty-two above are called from the composition root.
 
-Twenty-two of the twenty-three are **additive** — the edition contributes a surface. The
+Twenty-one of the twenty-two are **additive** — the edition contributes a surface. The
 remaining one is **subtractive**: `suppressOverviewBuiltin()` removes a built-in
 Overview surface for a distribution whose environment makes it permanently
 inapplicable, which no additive seam can express. It is named `suppress*` rather
@@ -599,20 +598,6 @@ notice, so it closes and comes back with it, and inside its own `ErrorBoundary`,
 so a throwing footer leaves the notice as it was. One owner: a second
 registration is a collision, as with the Overview lower panel below. The stock
 build registers none and the notice is unchanged.
-
-**Remote Control card notice.** `registerRemoteControlNotice({ id, component })`
-claims the body of the Remote Control card in Settings > Remote Crew on an edition
-with its own tunnel. The card is about the Kiro relay, which such an edition never
-runs; `GET /api/remote-control` says so with `edition_tunnel: true`, and then
-`restart_needed` stays false. The setting does nothing there, so the card offers
-no restart and no Turn off, and it shows only while the setting is on or a relay
-runs, as everywhere. With a notice registered, the card draws it in place of the
-relay lines. The component receives no props: it reads what it needs itself, so
-the route returns no more than the flag. It sits inside its own `ErrorBoundary`,
-whose fallback is the locked line. With no notice, the card reads as on a locked
-build ("managed by this build"). One owner: a second
-registration is a collision. The stock build registers none and never sets the
-flag, so the card is unchanged.
 
 **Overview lower panel.** `registerOverviewPanel({ id, component })` claims the
 region below the status tiles on Settings > About (Overview's status moved
