@@ -1896,8 +1896,8 @@ listed sender's own turn (`_queue_recovery`) that replays its message unchanged,
 gateway run, keeps the right: the requeue stamps `slot_queue_repository.LISTED_SENDER_KEY` on
 its entry while `turn_is_listed_senders` still holds, and the drain passes `_listed_sender`
 when every consumed entry carries it. The mark is in memory only, so a restart or an edit of the
-queued retry drops it; a runner-written prompt (a continuation) and a turn someone else's text
-entered get none (`test_channel_host_retry_listed.py`).
+queued retry drops it; a runner-written prompt (a continuation), a turn someone else's text
+entered, and a retry carrying a drained note's words get none (`test_channel_host_retry_listed.py`).
 
 **Signed events of other types.** The receiver takes any signed `kiro.*` event the same way
 (its id names its turn, no outside-inbox policy is asked). Only one whose whole signed text is

@@ -450,9 +450,13 @@ def _queue_recovery(
     stamp_source_channels(slot, _recovery_qid, getattr(turn, "_directive_source_channels", ()))
     # And a retry of the creator's send is still the creator's.
     stamp_live_sender(slot, _recovery_qid, turn._vouched_sender)
-    if _replays_this_turn and turn._listed_sender is True and turn_is_listed_senders(slot):
-        # And a retry of a listed sender's own turn, unchanged, is still that turn: a
-        # wake-up it sets gets what the first try's would have, and no more.
+    if (
+        _replays_this_turn
+        and content == (_current_replay_message or {}).get("content")
+        and turn._listed_sender is True
+        and turn_is_listed_senders(slot)
+    ):
+        # Only the sender's own text keeps the right; prepended context gets none.
         stamp_listed_sender(slot, _recovery_qid)
     if _replays_this_turn:
         # The same message again: it may still be answered where it came from, as the

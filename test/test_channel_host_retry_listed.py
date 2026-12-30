@@ -5,8 +5,8 @@ on the chat's Trust, and a wake-up that turn sets follows that Trust too (the re
 decision on a listed Slack sender's wake-up, under ``docs/decisions/``).
 When the turn is retried before it lands (a throttle, a Stop hook's block), the retry
 replays the same message in the same gateway run, so it gets the same right and no more:
-text that is not that message, someone else's words in the turn, and an edit of the
-queued retry each leave its wake-ups asking.
+text that is not that message, someone else's words in the turn (including a drained
+context note), and an edit of the queued retry each leave its wake-ups asking.
 
 The harness is ``test_channel_host_owner_turn.py``'s. Every name and id below is made up.
 """
@@ -31,6 +31,7 @@ from test_channel_host_owner_turn import (
 
 from kiro_crew.channel_host import wake_rights
 from kiro_crew.dashboard import chat_runner, deny_override
+from kiro_crew.dashboard.chat_api.pending_context import _enqueue_pending_context
 from kiro_crew.dashboard.chat_turn import turn_ledgers
 from kiro_crew.testing.wait import async_wait_until
 
@@ -39,11 +40,23 @@ async def _first_try_retried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, how: str
 ) -> tuple[Any, list[tuple[object, bool]]]:
     """A listed sender's message on Trust whose first try queues one retry, *how*:
-    ``"replay"`` its own text, ``"other text"`` a runner-written prompt, or ``"steered"``
-    its own text after someone else's words entered the turn. What each try's tool call
-    may give a wake-up, and whether it followed the chat's mode."""
+    ``"replay"`` its own text, ``"other text"`` a runner-written prompt, ``"steered"``
+    its own text after someone else's words entered the turn, or ``"a note drained"``
+    its own text with queued context prepended. What each try's tool call may give
+    a wake-up, and whether it followed the chat's mode."""
     state, client = _runner_state(tmp_path)
     slot = _granting(state, "trust", monkeypatch)
+    note = "An app wrote this note for the next turn."
+    if how == "a note drained":
+        from kiro_crew.context import ContextBuilder
+        from kiro_crew.memory import MemoryStore
+        from kiro_crew.skills import SkillsLoader
+
+        state.context_builder = ContextBuilder(
+            memory=MemoryStore(workspace=tmp_path / "ws"),
+            skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
+        )
+        assert _enqueue_pending_context(slot, note, "test-app", True, None) is None
     _script_turns(client, [_permission(tool_input=_LS), _complete()], turns=2)
     rights: list[tuple[object, bool]] = []
 
@@ -60,6 +73,10 @@ async def _first_try_retried(
             return
         retried.append(True)
         text = turn._message_without_merge_cards
+        if how == "a note drained":
+            assert note in text
+            assert note not in turn._current_replay_message["content"]
+            assert not slot._pending_context
         if how == "other text":
             text = "Continue where you stopped."
         if how == "steered":
@@ -86,7 +103,7 @@ async def test_a_retry_of_a_listed_sender_s_turn_sets_wake_ups_as_its_first_try_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("how", ["other text", "steered"])
+@pytest.mark.parametrize("how", ["other text", "steered", "a note drained"])
 async def test_a_retry_that_is_not_the_sender_s_own_turn_sets_wake_ups_that_ask(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
