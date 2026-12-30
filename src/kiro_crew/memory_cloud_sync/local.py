@@ -39,10 +39,8 @@ _PAGES_PER_STORE = 8
 _TOMBSTONES = kinds.handlers(
     "tombstone",
     {
-        kinds.TOMBSTONE_SEMANTIC: "SELECT 1 FROM semantic_memory WHERE key = ? AND is_deleted = 1",
-        kinds.TOMBSTONE_EPISODIC: (
-            "SELECT 1 FROM episodic_memories WHERE id = ? AND is_deleted = 1"
-        ),
+        kinds.TOMBSTONE_SEMANTIC: "SELECT is_deleted FROM semantic_memory WHERE key = probe.k",
+        kinds.TOMBSTONE_EPISODIC: ("SELECT is_deleted FROM episodic_memories WHERE id = probe.k"),
     },
 )
 
@@ -186,14 +184,22 @@ class StoreLocal:
     def confirmed_deletions(self, item_ids: set[str]) -> set[str]:
         """The missing items whose kind keeps a tombstone, and whose tombstone is there."""
         vectors = self._vectors()
-        deleted: set[str] = set()
+        by_table: dict[str, dict[str, str]] = defaultdict(dict)
         for item_id in item_ids:
             kind = kinds.of_id(item_id)
             if kind is None or kind.tombstone is None:
                 continue  # A missing file or an empty document is not proof of a deletion.
-            row = vectors._fetch_one_locked(_TOMBSTONES[kind.tombstone], (kind.key(item_id),))
-            if row is not None:
-                deleted.add(item_id)
+            by_table[kind.tombstone][kind.key(item_id)] = item_id
+        deleted: set[str] = set()
+        for table, ids in by_table.items():
+            # Probe the unique key for each candidate; never scan the deleted index.
+            values = ",".join("(?)" for _ in ids)
+            rows = vectors._fetch_all_locked(
+                f"WITH probe(k) AS (VALUES {values}) "
+                f"SELECT k FROM probe WHERE ({_TOMBSTONES[table]}) = 1",
+                tuple(ids),
+            )
+            deleted.update(ids[row["k"]] for row in rows)
         return deleted
 
     async def items(self, cursor: str | None = None) -> list[LocalItem]:

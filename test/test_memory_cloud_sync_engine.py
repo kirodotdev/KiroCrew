@@ -263,7 +263,21 @@ def test_real_tombstones_are_store_scoped(env, monkeypatch) -> None:  # noqa: F8
             missing.add(f"{store.label}|{unsupported}")
     missing.update(("global|fact:user.never_saved", "member:bob|fact:user.timezone"))
 
+    # Count database calls, not elapsed time. A per-id probe on either lineage
+    # breaks the per-store, per-table bound even if it finds the right tombstones.
+    statements = []
+    for vectors in (env.tiers[""], env.tiers["member-alice"]):
+        for method in ("_fetch_one_locked", "_fetch_all_locked"):
+            fetch = getattr(vectors, method)
+
+            def counted(sql, params, fetch=fetch):
+                statements.append(tuple(params))
+                return fetch(sql, params)
+
+            monkeypatch.setattr(vectors, method, counted)
+
     assert asyncio.run(local.confirmed_deletions(missing)) == expected
+    assert len(statements) == 4 and max(map(len, statements)) > 1
 
 
 def test_a_record_a_listing_from_the_start_does_not_name_yet_is_not_read_as_deleted(
@@ -635,6 +649,33 @@ def test_an_instance_that_lost_most_of_its_items_does_not_delete_them_from_the_a
 
     assert result.deletions_held == engine.MASS_DELETE_MIN + 1 and result.pushed_removed == 0
     assert len(bff.live(NAMESPACE)) == engine.MASS_DELETE_MIN + 2
+
+
+def test_small_deletion_pages_cannot_bypass_the_mass_delete_brake(a, bff, monkeypatch) -> None:
+    monkeypatch.setattr(engine, "DELETE_CHECK_BATCH", 4)
+    saved = _facts(a, engine.MASS_DELETE_MIN + 2)
+    a.sync()
+    for item in saved[1:]:
+        a.memory.forget(item)
+
+    results = [a.sync() for _ in range(6)]
+
+    assert results[-1].deletions_held == len(saved) - 1
+    assert len(bff.live(NAMESPACE)) == len(saved)
+
+
+def test_a_candidate_restored_between_deletion_pages_stays_in_the_account(
+    a, bff, monkeypatch
+) -> None:
+    monkeypatch.setattr(engine, "DELETE_CHECK_BATCH", 1)
+    saved = _facts(a, 3)
+    a.sync()
+    a.memory.forget(saved[0])
+    assert a.sync().pushed_removed == 0
+    a.memory.save(NewItem(kind="fact", text="restored", title="user.fact0"))
+
+    assert a.sync().pushed_removed == a.sync().pushed_removed == 0
+    assert "restored" in bff.contents(NAMESPACE)
 
 
 def test_a_few_removals_among_many_items_are_sent(a, bff) -> None:

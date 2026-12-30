@@ -186,6 +186,42 @@ def test_large_inventory_resumes_without_blocking_other_stores(home, monkeypatch
     assert _by_store(home)["global"] == sorted(f"fact {number}" for number in range(12))
 
 
+def test_deletion_checks_are_bounded_and_reach_both_stores(home, monkeypatch) -> None:
+    from dataclasses import replace
+
+    from kiro_crew.memory_cloud_sync import local
+    from kiro_crew.memory_provider import builtin
+
+    ids = {}
+    for store in ("default", "member-alice"):
+        for n in range(12):
+            ids[store, n] = _put(store, NewItem(kind="fact", text=f"v{n}", title=f"user.f{n}"))
+    assert home.run()["pushed"] == 24
+    for store in ("default", "member-alice"):
+        assert BUILTIN.blocking_delete(_scope(store), ids[store, 9]).outcome == "deleted"
+
+    monkeypatch.setattr(builtin, "CAPABILITIES", replace(builtin.CAPABILITIES, max_page=1))
+    monkeypatch.setattr(local, "_PAGES_PER_STORE", 1)
+    monkeypatch.setattr(engine, "DELETE_CHECK_BATCH", 4)
+    checked = []
+    confirm = local.InstanceLocal.confirmed_deletions
+
+    async def counted(reader, missing):
+        checked.extend(missing)
+        return await confirm(reader, missing)
+
+    monkeypatch.setattr(local.InstanceLocal, "confirmed_deletions", counted)
+    for _ in range(8):
+        checked.clear()
+        home.run()
+        # A checkpoint page plus at most one page of candidates to revalidate.
+        assert len(checked) <= 8
+        if len(home.bff.live(home.namespace)) == 22:
+            break
+    kept = sorted(f"v{n}" for n in range(12) if n != 9)
+    assert _by_store(home) == {"global": kept, "member:alice": kept}
+
+
 def test_unreadable_member_store_never_deletes_a_previously_uploaded_item(
     home, monkeypatch
 ) -> None:

@@ -63,9 +63,11 @@ from kiro_crew.memory_cloud_sync.cloud import (
 from kiro_crew.memory_cloud_sync.local import LocalItem, LocalMemory
 from kiro_crew.memory_cloud_sync.state import (
     DEAD,
+    DELETE_CHECK_BATCH,
     HELD,
     LIVE,
     REMOVED_IN_ACCOUNT,
+    DeletionCheck,
     ListingCheck,
     Row,
     SyncState,
@@ -149,7 +151,9 @@ class _Pass:
         self.result = PassResult()
         self.entries: dict[str, LocalItem] = {}
         self.digests: dict[str, str] = {}
-        self.tombstones: set[str] = set()
+        self.intents: list[Row] = []
+        self.deletions: list[Row] = []
+        self.gone = 0
         self._unsaved = 0
 
     async def _save(self, *, force: bool = False) -> None:
@@ -242,20 +246,53 @@ class _Pass:
             await self._push_item(local_id)
         await self._save(force=True)
 
+    async def check_deletions(self) -> None:
+        check = self.state.deletion_check or DeletionCheck(len(self.state.rows))
+        stop = min(check.end, check.offset + DELETE_CHECK_BATCH)
+        page = self.state.record_page(check.offset, stop)
+        live = [row for row in page if row.status == LIVE]
+        missing = {row.local_id for row in live if row.local_id not in self.entries}
+        confirmed = await self.local.confirmed_deletions(missing)
+        candidates = [row.record_id for row in live if row.local_id in confirmed]
+        self.intents = [row for row in page if row.reason == _OUTBOUND_DELETE]
+        check.gone += len(candidates)
+        check.candidates.extend(candidates[: DELETE_CHECK_BATCH - len(check.candidates)])
+        if stop < check.end:
+            check.offset = stop
+            self.state.deletion_check = check
+            return
+
+        self.state.deletion_check = None
+        self.gone = check.gone
+        rows = [self.state.rows[key] for key in check.candidates]
+        if check.offset:
+            # Earlier pages may have been restored or their stores excluded since.
+            confirmed = await self.local.confirmed_deletions(
+                {
+                    row.local_id
+                    for row in rows
+                    if row.status == LIVE and row.local_id not in self.entries
+                }
+            )
+        self.deletions = [row for row in rows if row.local_id in confirmed and row.status == LIVE]
+        self.gone -= len(rows) - len(self.deletions)
+
     async def _push_deletions(self) -> None:
-        live = self.state.live_rows()
-        gone = [row for row in live if row.local_id in self.tombstones]
-        if over_brake(len(gone), len(live)):
-            self.result.deletions_held = len(gone)
+        # Pull may have acknowledged a removal since the local read.
+        intents = [
+            row for row in self.intents if self.state.rows[row.record_id].reason == _OUTBOUND_DELETE
+        ]
+        gone = [row for row in self.deletions if self.state.rows[row.record_id].status == LIVE]
+        count = self.gone - (len(self.deletions) - len(gone))
+        if over_brake(count, self.state.live_count):
+            self.result.deletions_held = count
             logger.warning(
-                "cloud sync %s: %d of %d sent items are gone from this instance; "
-                "their cloud records are kept",
+                "cloud sync %s: holding %d deletions among %d live records",
                 self.cloud.namespace,
-                len(gone),
-                len(live),
+                count,
+                self.state.live_count,
             )
             gone = []
-        intents = [row for row in self.state.rows.values() if row.reason == _OUTBOUND_DELETE]
         for row in intents + gone:
             if not await self._spend_write():
                 continue
@@ -379,12 +416,7 @@ async def sync_instance(
     for entry in await local.items():
         run.hold(entry)
     run.result.items = len(run.entries)
-    missing = {
-        row.local_id
-        for row in state.rows.values()
-        if row.status == LIVE and row.local_id not in run.entries
-    }
-    run.tombstones = await local.confirmed_deletions(missing)
+    await run.check_deletions()
     try:
         await run.pull()
         await run.push()

@@ -8785,6 +8785,14 @@ checkpoints the next cursor for each unfinished store. A later round resumes the
 status counts these stores as `stores_with_more_inventory`. Absence from a page never
 deletes a record without a tombstone in its own store.
 
+Deletion checks have their own cursor in the namespace checkpoint. A round checks up to
+500 record slots in append order, using a batch of indexed lookups per store and tombstone
+kind. A sweep stops at the record count it started with, so new uploads cannot postpone its
+end. It counts every confirmed deletion for the mass-delete brake but retains at most 500
+candidate record IDs. Only a finished sweep can start cloud deletes. If it spans rounds,
+the last round rechecks the retained candidates against their included stores first. Later
+sweeps pick up remaining deletions. The checkpoint itself is still loaded and saved whole.
+
 **When a round runs** (`service.gateway_visit`, called from the gateway's memory repair
 loop after Dreaming). A round runs every 300 s, 900 s after `throttled` or
 `unavailable`, and 3,600 s after `sign_in`, `disabled` or `forbidden` (a sign-in made

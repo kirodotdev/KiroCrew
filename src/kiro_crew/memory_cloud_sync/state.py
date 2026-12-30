@@ -83,6 +83,37 @@ class ListingCheck:
     remaining: list[str]
 
 
+#: Paired-record checkpoints examined per round, below SQLite's bind limit.
+DELETE_CHECK_BATCH = 500
+
+
+@dataclass
+class DeletionCheck:
+    """A sweep of the append-only record order. Keep only one batch of candidates."""
+
+    end: int
+    offset: int = 0
+    gone: int = 0
+    candidates: list[str] = field(default_factory=list)
+
+    @classmethod
+    def read(cls, raw: Any, rows: dict[str, Row]) -> DeletionCheck:
+        if isinstance(raw, dict):
+            end, offset, gone = (raw.get(k) for k in ("end", "offset", "gone"))
+            candidates = raw.get("candidates")
+            if (
+                type(end) is int
+                and type(offset) is int
+                and type(gone) is int
+                and 0 <= gone <= offset <= end <= len(rows)
+                and isinstance(candidates, list)
+                and len(candidates) <= min(gone, DELETE_CHECK_BATCH)
+                and all(isinstance(key, str) and key in rows for key in candidates)
+            ):
+                return cls(end, offset, gone, candidates)
+        raise ValueError("the sync state holds an invalid deletion check")
+
+
 @dataclass
 class SyncState:
     """One namespace's state. Use :func:`load` and :meth:`save`."""
@@ -96,17 +127,24 @@ class SyncState:
 
     listing_check: ListingCheck | None = None
 
+    deletion_check: DeletionCheck | None = None
+    live_count: int = field(default=0, init=False)
+    _order: list[str] = field(default_factory=list, init=False, repr=False)
+
     inventory_cursors: dict[str, str] = field(default_factory=dict)
 
     #: Labels reserved before their first possible cloud write in this namespace.
     private_stores: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
-        self._by_local = {
-            row.local_id: row.record_id
-            for row in self.rows.values()
-            if row.local_id and row.status in (LIVE, HELD)
-        }
+        for row in self.rows.values():
+            self._order.append(row.record_id)
+            self.live_count += row.status == LIVE
+            if row.local_id and row.status in (LIVE, HELD):
+                self._by_local[row.local_id] = row.record_id
+
+    def record_page(self, start: int, stop: int) -> list[Row]:
+        return [self.rows[key] for key in self._order[start:stop]]
 
     def get(self, record_id: str) -> Row | None:
         return self.rows.get(record_id)
@@ -121,6 +159,11 @@ class SyncState:
         previous = self.rows.get(row.record_id)
         if previous is not None and self._by_local.get(previous.local_id) == row.record_id:
             del self._by_local[previous.local_id]
+        if previous is None:
+            self._order.append(row.record_id)
+        self.live_count += int(row.status == LIVE) - int(
+            previous is not None and previous.status == LIVE
+        )
         self.rows[row.record_id] = row
         if row.local_id and row.status in (LIVE, HELD):
             other = self._by_local.get(row.local_id)
@@ -128,6 +171,7 @@ class SyncState:
                 # One local item holds one record: the older pairing is let go.
                 self.rows[other].local_id = ""
                 if self.rows[other].status in (LIVE, HELD):
+                    self.live_count -= self.rows[other].status == LIVE
                     self.rows[other].status = UNPAIRED
                     self.rows[other].reason = "repaired"
             self._by_local[row.local_id] = row.record_id
@@ -161,6 +205,9 @@ class SyncState:
         self.private_stores.clear()
         self.cursor = None
         self.listing_check = None
+        self.deletion_check = None
+        self._order.clear()
+        self.live_count = 0
         self.rows = {}
         self._by_local = {}
 
@@ -177,6 +224,8 @@ class SyncState:
         body["private_stores"] = sorted(self.private_stores)
         if self.inventory_cursors:
             body["inventory_cursors"] = self.inventory_cursors
+        if self.deletion_check is not None:
+            body["deletion_check"] = asdict(self.deletion_check)
         if self.listing_check is not None:
             body["listing_check"] = asdict(self.listing_check)
         from kiro_crew import platform_compat
@@ -289,6 +338,9 @@ def load(path: Path) -> SyncState:
         cursor=cursor if isinstance(cursor, str) and cursor else None,
         rows=rows,
         listing_check=check,
+        deletion_check=(
+            DeletionCheck.read(raw["deletion_check"], rows) if "deletion_check" in raw else None
+        ),
         inventory_cursors=inventory,
         private_stores=private_stores,
     )
