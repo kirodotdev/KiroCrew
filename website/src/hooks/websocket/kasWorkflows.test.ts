@@ -46,18 +46,22 @@ describe('refreshKasWorkflowState', () => {
     await vi.waitFor(() => expect(client.getQueryData(KAS_STATE_KEY)).toEqual({ runs: ['after'] }))
   })
 
-  it('a revision frame while a read with data is out replaces it with one read, not two', async () => {
+  it('revision frames while a read with data is out let it answer, then read the state once more', async () => {
     // Given: a cached live state, and a read of it out
     const out = held({ runs: ['before'] })
-    const queryFn = vi.fn().mockReturnValueOnce(out.promise).mockResolvedValue({ runs: ['after'] })
+    const after = held({ runs: ['after'] })
+    const queryFn = vi.fn().mockReturnValueOnce(out.promise).mockReturnValue(after.promise)
     const client = watched(KAS_STATE_KEY, queryFn, { runs: ['cached'] })
     await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(1))
-    // When: a frame arrives, and the read it replaced answers late
+    // When: two frames arrive, and the read answers after them
+    refreshKasWorkflowState(client)
     refreshKasWorkflowState(client)
     out.answer()
+    // Then: its answer is kept until the one read the frames made answers
+    await vi.waitFor(() => expect(client.getQueryData(KAS_STATE_KEY)).toEqual({ runs: ['before'] }))
+    after.answer()
     await vi.waitFor(() => expect(client.getQueryData(KAS_STATE_KEY)).toEqual({ runs: ['after'] }))
     await vi.waitFor(() => expect(client.isFetching()).toBe(0))
-    // Then: the frame made one read in all
     expect(queryFn).toHaveBeenCalledTimes(2)
   })
 })

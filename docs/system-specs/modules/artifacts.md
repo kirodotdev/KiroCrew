@@ -3240,6 +3240,8 @@ and opens no other session in place of the active one it discards: the user is o
 another page, so a landing would open, and mark read, a session they never chose.
 That route refuses with 409 `turn_in_flight` when the slot holds a reservation,
 `slot_not_empty` when it has a transcript row or a queued prompt,
+`workflow_run_held` when a Kiro Workflows run belongs to it, finished ones included,
+or the gateway's runs cannot be read ([kas-workflows](kas-workflows.md#the-dashboard)),
 `automation_active` when a goal loop or monitor is bound to it, paused included as
 the idle sweep counts it (another window can arm one the page has not seen yet, and
 the close would retire it), `automation_unknown` when the auto-nudge service is

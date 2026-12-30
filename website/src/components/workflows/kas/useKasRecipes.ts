@@ -42,7 +42,7 @@ export function useKasRecipesList(cwd: string, enabled: boolean): KasRecipesResu
 
   // Follow KAS's `recipes_changed` push: the shared live state surfaces the
   // revision, so a change to the recipe set on disk re-reads the list here,
-  // once more after a first read that was out when the revision moved.
+  // once more after a read that was out when the revision moved.
   const state = useKasState(enabled && !!cwd)
   const revision = state.data?.recipesRevision
   const lastRevision = useRef<number | undefined>(undefined)

@@ -85,6 +85,29 @@ describe('useKasWorkflowLaunch', () => {
     expect(result.current.setting?.value).toBe('delegate-all')
     expect(result.current.shownValue).toBe('delegate-all')
     expect(result.current.errorMessage).toBeNull()
+    expect(result.current.notSaved).toBe(false)
+  })
+
+  it('shows a pick the session took but the gateway could not save as taken and not saved, until the next pick', async () => {
+    // Given: a gateway that cannot save the person's pick
+    readCapabilities.mockResolvedValue(capabilities('when-asked'))
+    writeLaunch.mockResolvedValueOnce({ ok: true, workflow_launch: { value: 'delegate-all', options: OPTIONS }, not_saved: true })
+    const { result } = renderHook(() => useKasWorkflowLaunch('chat-1'), { wrapper })
+    await waitFor(() => expect(result.current.setting?.value).toBe('when-asked'))
+
+    // When: the person picks a value the live session takes
+    act(() => { result.current.choose('delegate-all') })
+
+    // Then: the chat shows it with no refusal, and the hook says it was not saved
+    await waitFor(() => expect(result.current.notSaved).toBe(true))
+    expect(result.current.shownValue).toBe('delegate-all')
+    expect(result.current.errorMessage).toBeNull()
+
+    // And: a later pick that is saved clears it
+    writeLaunch.mockResolvedValueOnce({ ok: true, workflow_launch: { value: 'large-tasks', options: OPTIONS } })
+    act(() => { result.current.choose('large-tasks') })
+    await waitFor(() => expect(result.current.setting?.value).toBe('large-tasks'))
+    expect(result.current.notSaved).toBe(false)
   })
 
   it('keeps the earlier value and says why when the agent refuses the pick', async () => {

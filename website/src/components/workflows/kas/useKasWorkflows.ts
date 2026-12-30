@@ -331,12 +331,15 @@ const followedReads = new WeakSet<Promise<unknown>>()
  * `hooks/websocket/kasWorkflows.ts`, and a recipe list's `recipesRevision` in
  * `useKasRecipes.ts`); a query no view reads is only marked stale.
  *
- * React Query replaces a read that is out only when a view reads the query and
- * it has an answer. Any other read goes on, and its answer, which may be from
- * before the change, clears the mark. So each such read gets one follow-up,
- * however many changes arrive during it: once that read itself answers or
- * fails, the query is marked again, and read again if a view reads it. A read
- * that a newer one replaced, or whose query left the cache, gets none.
+ * A read that is already out goes on (`cancelRefetch: false`), and its answer
+ * shows: a running step can send a frame each second, so replacing the read on
+ * each one would show nothing of a slower read until the step stops. That
+ * answer may be from before the change, and it clears the mark. So the read
+ * gets one follow-up, however many changes arrive during it: once it answers or
+ * fails, the query is marked again, and read again if a view reads it. A change
+ * during the follow-up gets it a follow-up of its own, so the last answer is
+ * from after the last change. A read that a newer one replaced (a Refresh, a
+ * control), or whose query left the cache, gets none.
  *
  * A follow-up that fails leaves an answer that was shown without an error as
  * it was, still marked stale, so the next change or the next view reads again.
@@ -344,8 +347,7 @@ const followedReads = new WeakSet<Promise<unknown>>()
 export function readKasAgain(client: QueryClient, queryKey: readonly unknown[]): void {
   for (const query of client.getQueryCache().findAll({ queryKey })) {
     const read = query.promise
-    const replaced = query.state.data !== undefined && query.isActive()
-    if (!read || query.state.fetchStatus !== 'fetching' || replaced || followedReads.has(read)) continue
+    if (!read || query.state.fetchStatus !== 'fetching' || followedReads.has(read)) continue
     followedReads.add(read)
     const followUp = () => {
       const answered = query.state.status === 'success'
@@ -360,7 +362,7 @@ export function readKasAgain(client: QueryClient, queryKey: readonly unknown[]):
       if (!(error instanceof CancelledError)) followUp()
     })
   }
-  void client.invalidateQueries({ queryKey })
+  void client.invalidateQueries({ queryKey }, { cancelRefetch: false })
 }
 
 /**

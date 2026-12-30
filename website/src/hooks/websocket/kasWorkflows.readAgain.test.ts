@@ -237,24 +237,50 @@ describe('a change after the view closed', () => {
 })
 
 describe('a change or a refresh during a re-read', () => {
-  it("a change during the follow-up replaces it, and the follow-up's older answer does not stay", async () => {
-    // Given: a first read answered after a change, and its follow-up out
+  it.each([1, 3])('%i change(s) during a re-read of a shown answer let it show, then lead to one more read', async changes => {
+    // Given: a step shown with an answer, and the re-read for a change to it out
     const client = newClient()
     const plan = heldQuery(client, PLAN)
-    plan.open()
-    readKasAgain(client, PLAN)
+    const view = plan.open()
     plan.reads[0].answer('v1')
-    await sent(plan, 2)
-    // When: the step changes again, and the follow-up answers late
+    await cached(plan, 'v1')
     readKasAgain(client, PLAN)
+    await sent(plan, 2)
+    // When: the step changes that many times, then the re-read answers
+    for (let i = 0; i < changes; i++) readKasAgain(client, PLAN)
+    plan.reads[1].answer('v2')
+    // Then: its answer shows, and one read follows it
+    await vi.waitFor(() => expect(view.shown().data).toBe('v2'))
     await sent(plan, 3)
     plan.reads[2].answer('v3')
-    plan.reads[1].answer('v2')
-    // Then: the newest answer is kept, with no read on top of it
-    await cached(plan, 'v3')
+    await vi.waitFor(() => expect(view.shown()).toMatchObject({ data: 'v3', isStale: false }))
     await settled(client)
-    expect(plan.cached()).toBe('v3')
     expect(plan.reads.length).toBe(3)
+  })
+
+  it('changes that keep arriving faster than a read answers still show each answer', async () => {
+    // Given: a step shown with an answer
+    const client = newClient()
+    const plan = heldQuery(client, PLAN)
+    const view = plan.open()
+    plan.reads[0].answer('v0')
+    await cached(plan, 'v0')
+    readKasAgain(client, PLAN)
+    for (let n = 1; n <= 3; n++) {
+      // When: the step changes twice more while each read is out, then that read answers
+      await sent(plan, n + 1)
+      readKasAgain(client, PLAN)
+      readKasAgain(client, PLAN)
+      plan.reads[n].answer(`v${n}`)
+      // Then: the answer shows while the changes go on
+      await vi.waitFor(() => expect(view.shown().data).toBe(`v${n}`))
+    }
+    // And: the last change is read once, with one read out at a time throughout
+    await sent(plan, 5)
+    plan.reads[4].answer('last')
+    await vi.waitFor(() => expect(view.shown()).toMatchObject({ data: 'last', isStale: false }))
+    await settled(client)
+    expect(plan.reads.length).toBe(5)
   })
 
   it('Refresh after the change replaces the read, and no follow-up goes out on top of it', async () => {
@@ -333,6 +359,29 @@ describe('a read that fails over an answer', () => {
     await settled(client)
     // Then: the view keeps the answer and shows the error
     expect(view.shown()).toMatchObject({ data: 'v1', isError: true })
+  })
+
+  it("a re-read's answer stays without an error when the follow-ups of later changes fail", async () => {
+    // Given: a step shown with an answer, its re-read out, and a change during that read
+    const client = newClient()
+    const plan = heldQuery(client, PLAN)
+    const view = plan.open()
+    plan.reads[0].answer('v1')
+    await cached(plan, 'v1')
+    readKasAgain(client, PLAN)
+    await sent(plan, 2)
+    readKasAgain(client, PLAN)
+    // When: the re-read answers, its follow-up fails after one more change, and so does the read for that one
+    plan.reads[1].answer('v2')
+    await sent(plan, 3)
+    readKasAgain(client, PLAN)
+    plan.reads[2].fail()
+    await sent(plan, 4)
+    plan.reads[3].fail()
+    await settled(client)
+    // Then: the answer is shown with no error, and is still marked out of date
+    expect(view.shown()).toMatchObject({ data: 'v2', isError: false, error: null, isStale: true })
+    expect(plan.reads.length).toBe(4)
   })
 
   it("an ordinary re-read's error stays when its follow-up fails too", async () => {

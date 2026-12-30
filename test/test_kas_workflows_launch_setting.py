@@ -218,6 +218,36 @@ async def test_a_refused_write_keeps_the_value_and_remembers_nothing(owner, live
 
 
 @pytest.mark.asyncio
+async def test_a_live_pick_that_could_not_be_saved_says_so_beside_the_read_back(
+    owner, live_reads, monkeypatch
+):
+    # Given: a chat whose earlier pick was kept, and a data home that takes no write now
+    await launch_setting.record_pick("dashboard:test", "when-asked")
+    monkeypatch.setattr(
+        launch_setting, "_save_remembered", MagicMock(side_effect=OSError("disk full"))
+    )
+    app = _app(_provider(ACP_BACKEND_KAS, [_option("when-asked")]))
+    async with TestClient(TestServer(app)) as client:
+        # When: the person picks a value the live session takes
+        resp = await client.post(
+            "/api/chat/slots/test/workflow-launch", json={"value": "delegate-all"}
+        )
+
+        # Then: the answer is the session's new value, and says the pick was not saved
+        assert resp.status == 200
+        assert await resp.json() == {
+            "ok": True,
+            "workflow_launch": _answer("delegate-all"),
+            "not_saved": True,
+        }
+        caps = await (await client.get("/api/chat/slots/test/selection-capabilities")).json()
+        assert caps["workflow_launch"] == _answer("delegate-all")
+    # And: a later new session of this chat, and every new chat, still start on the earlier pick
+    assert await launch_setting.pick_for("dashboard:test") == "when-asked"
+    assert launch_setting.load_remembered() == "when-asked"
+
+
+@pytest.mark.asyncio
 async def test_an_agent_reported_value_is_never_remembered(owner, live_reads, workflows_on):
     # Given: a chat whose loaded session restored a value nobody picked here
     provider = _provider(ACP_BACKEND_KAS, [_option("large-tasks")])
