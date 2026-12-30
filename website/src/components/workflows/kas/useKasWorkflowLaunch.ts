@@ -51,12 +51,14 @@ export function useKasWorkflowLaunch(slot: string | null): KasWorkflowLaunch {
     // whichever observer fetches decides how a gateway restart is ridden out.
     retry: retryThroughRestart,
   })
+  // The pick names its chat: the surface can move to another chat before the answer.
   const write = useMutation({
-    mutationFn: (value: string) => api.chatSlotWorkflowLaunch(slot as string, value),
-    onSuccess: async answer => {
+    mutationFn: (pick: { slot: string; value: string }) => api.chatSlotWorkflowLaunch(pick.slot, pick.value),
+    onSuccess: async (answer, pick) => {
+      const queryKey = selectionCapabilitiesKey(pick.slot)
       // A read that started before the write must not land on top of the read-back.
-      await queryClient.cancelQueries({ queryKey: selectionCapabilitiesKey(slot) })
-      queryClient.setQueryData<SelectionCapabilities>(selectionCapabilitiesKey(slot), prev => {
+      await queryClient.cancelQueries({ queryKey })
+      queryClient.setQueryData<SelectionCapabilities>(queryKey, prev => {
         if (!prev) return prev
         const next = { ...prev }
         delete next.workflow_launch
@@ -66,12 +68,13 @@ export function useKasWorkflowLaunch(slot: string | null): KasWorkflowLaunch {
     },
   })
   const setting = read.data?.workflow_launch ?? null
+  const own = write.variables?.slot === slot
   return {
     setting,
-    shownValue: write.isPending ? (write.variables ?? null) : (setting?.value ?? null),
-    choose: value => { write.mutate(value) },
-    pending: write.isPending,
-    errorMessage: write.isError ? agentSwitchFailureMessage(write.error) : null,
-    notSaved: write.data?.not_saved === true,
+    shownValue: own && write.isPending ? write.variables.value : (setting?.value ?? null),
+    choose: value => { if (slot) write.mutate({ slot, value }) },
+    pending: own && write.isPending,
+    errorMessage: own && write.isError ? agentSwitchFailureMessage(write.error) : null,
+    notSaved: own && write.data?.not_saved === true,
   }
 }

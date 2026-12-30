@@ -110,6 +110,30 @@ describe('useKasWorkflowLaunch', () => {
     expect(result.current.notSaved).toBe(false)
   })
 
+  it('keeps a pick with the chat it was made in when the surface moves to another chat', async () => {
+    // Given: two chats on different values, and a pick for the first still on its way
+    readCapabilities.mockImplementation(async slot => capabilities(slot === 'chat-1' ? 'when-asked' : 'large-tasks'))
+    let answer: (body: Awaited<ReturnType<typeof api.chatSlotWorkflowLaunch>>) => void = () => {}
+    writeLaunch.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const { result, rerender } = renderHook(({ slot }) => useKasWorkflowLaunch(slot), { wrapper, initialProps: { slot: 'chat-1' } })
+    await waitFor(() => expect(result.current.shownValue).toBe('when-asked'))
+    act(() => result.current.choose('delegate-all'))
+    await waitFor(() => expect(result.current.pending).toBe(true))
+
+    // When: the surface shows the second chat, then the first chat's pick is answered, unsaved
+    rerender({ slot: 'chat-2' })
+    await waitFor(() => expect(result.current.shownValue).toBe('large-tasks'))
+    expect(result.current.pending).toBe(false)
+    await act(async () => answer({ ok: true, not_saved: true, workflow_launch: { value: 'delegate-all', options: OPTIONS } }))
+
+    // Then: the second chat keeps its value and says nothing of the pick; the first took it
+    expect(result.current.shownValue).toBe('large-tasks')
+    expect(result.current.notSaved).toBe(false)
+    expect(qc.getQueryData(['slot-selection-capabilities', 'chat-1'])).toMatchObject({ workflow_launch: { value: 'delegate-all' } })
+    rerender({ slot: 'chat-1' })
+    expect(result.current.notSaved).toBe(true)
+  })
+
   it('keeps the earlier value and says why when the agent refuses the pick', async () => {
     // Given: a chat whose agent refuses the change
     readCapabilities.mockResolvedValue(capabilities('when-asked'))
