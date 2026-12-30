@@ -39,7 +39,9 @@ from test_computer_use_macos_press_timeout import (
 from kiro_crew.computer_use import (
     backend,
     effect,
+    lookup_drift,
     macos_driver,
+    macos_ffi,
     macos_skylight,
     snapshot_macos,
     structured,
@@ -106,21 +108,210 @@ def test_a_control_with_another_description_is_not_pressed(fakes: _Fakes) -> Non
 
 
 @pytest.mark.parametrize("turned", [False, True])
-def test_a_switch_that_turned_over_while_input_settled_is_not_pressed(
-    fakes: _Fakes, turned: bool
+def test_a_switch_that_turned_over_before_the_press_is_not_pressed(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, turned: bool
 ) -> None:
-    """The driver found it off, and it went on while the person's last input was decided."""
+    """The driver found it off, and it went on before the press."""
     rec, handle = _button(fakes, _PRESS_LADDER)
     values = [fakes.new_number(number) for number in (0, 1)]
     fakes.ax.attrs[(handle, "AXRole")] = fakes.new_string("AXCheckBox")
     fakes.ax.attrs[(handle, "AXValue")] = values[0]
-    leave = structured.Leave(
-        lambda: True, lambda: fakes.ax.attrs.update({(handle, "AXValue"): values[turned]})
-    )
+    turn = {(handle, "AXValue"): values[turned]}
+    monkeypatch.setattr(macos_driver.served_call, "check", lambda: fakes.ax.attrs.update(turn))
+    leave = structured.Leave(lambda: True)
     with structured._collecting(None, leave) as call:
         result = DRIVER.click(_APP, replace(rec, role="AXCheckBox", on=False), _LEFT)
     assert (result.ok, len(_sent(fakes)), leave.close()) == (not turned, not turned, not turned)
     assert call.refusal == (structured.OTHER_CONTROL if turned else "")
+
+
+@pytest.mark.parametrize(
+    ("waits", "now"),
+    # 2: some of what a group's box stands for is on, and it was off.
+    [(True, 1), (True, 0), (False, 1), (True, 2)],
+)
+def test_a_switch_the_person_flipped_during_the_wait_is_not_flipped_back(
+    fakes: _Fakes, waits: bool, now: int
+) -> None:
+    """An ordinary call: only one that can have waited for the person is held to what was read."""
+    rec, handle = _button(fakes, _PRESS_LADDER)
+    fakes.ax.attrs[(handle, "AXRole")] = fakes.new_string("AXCheckBox")
+    fakes.ax.attrs[(handle, "AXValue")] = fakes.new_number(now)
+    with macos_driver.served_call.serving(macos_driver.served_call.ServedCall(waits=waits)):
+        result = DRIVER.click(_APP, replace(rec, role="AXCheckBox", on=False), _LEFT)
+    pressed = not (waits and now)
+    assert (result.ok, len(_sent(fakes))) == (pressed, int(pressed))
+
+
+@pytest.mark.parametrize(
+    ("role", "waits", "read", "written"),
+    [
+        ("AXTextField", True, {"value": "Dear An"}, False),
+        ("AXTextField", True, {"value": "Dear Ann, see you"}, True),
+        # It was empty, and the read shows its description there.
+        ("AXTextField", True, {"value": "Dear Ann, see you", "described": True}, False),
+        ("AXTextField", False, {"value": "Dear An"}, True),
+        ("AXCell", True, {"value": "Dear An"}, False),
+        ("AXCell", True, {"value": "Dear Ann, see you"}, True),
+    ],
+)
+def test_what_the_person_typed_since_the_read_is_not_overwritten(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+    waits: bool,
+    read: "dict[str, Any]",
+    written: bool,
+) -> None:
+    rec, handle = _button(fakes, _PRESS_LADDER)
+    fakes.ax.attrs[(handle, "AXRole")] = fakes.new_string(role)
+    fakes.ax.attrs[(handle, "AXValue")] = fakes.new_string("Dear Ann, see you")
+    wrote: "list[str]" = []
+
+    def write(_element: object, _attribute: str, value: str) -> int:
+        wrote.append(value)
+        return 0
+
+    monkeypatch.setattr(macos_driver.macos_ffi, "ax_set_str", write)
+    clock = ManualClock()
+    clock.install(monkeypatch, effect)
+    clock.install(monkeypatch, macos_driver.set_value_macos)
+    with macos_driver.served_call.serving(macos_driver.served_call.ServedCall(waits=waits)):
+        result = DRIVER.set_value(_APP, replace(rec, role=role, **read), "Dear Ann")
+    assert wrote == (["Dear Ann"] if written else [])
+    # The field keeps its text here, so a write that was sent reads back as one that did nothing.
+    assert (lookup_drift.fact_of(result) is None) is written
+
+
+def test_a_text_that_is_not_surely_the_one_that_was_read_is_not_overwritten(fakes: _Fakes) -> None:
+    """A text ends at a NUL for the read, so what the person typed behind it is not seen, and an
+    app that gives no answer says nothing of an empty field."""
+    rec, handle = _button(fakes, _PRESS_LADDER)
+    fakes.ax.attrs[(handle, "AXRole")] = fakes.new_string("AXTextField")
+    ann, nul = fakes.new_string("Dear Ann"), fakes.new_string("Dear Ann\0, see you")
+    with macos_driver.served_call.serving(macos_driver.served_call.ServedCall(waits=True)):
+        for value, held, same in (
+            ("Dear Ann", ann, True),
+            ("Dear Ann", nul, False),
+            ("", fakes.new_string(""), True),
+            ("", macos_ffi.AX_ERR_NO_VALUE, True),
+            ("", macos_ffi.AX_ERR_CANNOT_COMPLETE, False),
+            ("", macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED, False),
+            ("", fakes.new_number(3), False),
+        ):
+            fakes.ax.attrs[(handle, "AXValue")] = held
+            read = replace(rec, role="AXTextField", value=value)
+            assert macos_driver._holds_what_was_read(handle, read) is same, (value, held)
+        # What a slider shows moves by itself, and nobody's words are in it.
+        fakes.ax.attrs[(handle, "AXRole")] = fakes.new_string("AXSlider")
+        slider = replace(rec, role="AXSlider", value="Volume", described=True)
+        assert macos_driver._holds_what_was_read(handle, slider) is True
+        fakes.ax.attrs[(handle, "AXValue")] = macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED
+        assert macos_driver._holds_what_was_read(handle, slider) is True, "the write says it"
+        fakes.ax.attrs[(handle, "AXRole")] = fakes.new_string("AXCell")
+        for held in (nul, macos_ffi.AX_ERR_CANNOT_COMPLETE):
+            fakes.ax.attrs[(handle, "AXValue")] = held
+            cell = replace(rec, role="AXCell", value="")
+            assert macos_driver._holds_what_was_read(handle, cell) is False, held
+        for role in ("AXCell", "AXTextField", "AXLayoutItem"):
+            fakes.ax.attrs[(handle, "AXRole")] = fakes.new_string(role)
+            for number, value, held, same in (
+                (7.0, "", fakes.new_number(7), True),
+                (7.0, "", fakes.new_number(8), False),
+                (None, "", fakes.new_number(7), False),
+                (None, "n/a", fakes.new_number(7), False),
+                (7.0, "", fakes.new_string("7"), False),
+                (7.0, "", macos_ffi.AX_ERR_NO_VALUE, False),
+                (None, "", fakes.new_bool(True), False),
+            ):
+                fakes.ax.attrs[(handle, "AXValue")] = held
+                read = replace(rec, role=role, value=value, number=number)
+                assert macos_driver._holds_what_was_read(handle, read) is same, (role, read)
+
+
+@pytest.mark.parametrize(
+    "read, held, waits, written",
+    [
+        (None, 7, True, False),
+        (7, 7, True, True),
+        (7, 8, True, False),
+        (None, None, True, True),
+        (None, 7, False, True),
+    ],
+    ids=["entered", "untouched", "another", "empty", "no wait"],
+)
+def test_a_number_in_a_cell_is_told_by_the_one_that_the_agent_read(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    read: "int | None",
+    held: "int | None",
+    waits: bool,
+    written: bool,
+) -> None:
+    rec, handle = _button(fakes, _PRESS_LADDER)
+
+    def shows(number: "int | None") -> None:
+        value = macos_ffi.AX_ERR_NO_VALUE if number is None else fakes.new_number(number)
+        fakes.ax.attrs[(handle, "AXValue")] = value
+
+    fakes.ax.attrs[(handle, "AXRole")] = fakes.new_string("AXCell")
+    shows(read)
+    cell = macos_driver.snapshot_macos.read_again(handle, replace(rec, role="AXCell"))
+    assert (cell.value, cell.number) == ("", read), "the number is kept and not shown"
+    shows(held)
+    wrote: "list[str]" = []
+    monkeypatch.setattr(
+        macos_driver.macos_ffi,
+        "ax_set_str",
+        lambda _element, _name, value: wrote.append(value) or 0,
+    )
+    clock = ManualClock()
+    clock.install(monkeypatch, effect)
+    clock.install(monkeypatch, macos_driver.set_value_macos)
+    with macos_driver.served_call.serving(macos_driver.served_call.ServedCall(waits=waits)):
+        result = DRIVER.set_value(_APP, cell, "12")
+    assert wrote == (["12"] if written else [])
+    assert (lookup_drift.fact_of(result) is None) is written
+
+
+def test_a_field_that_hides_its_password_again_is_not_written(fakes: _Fakes) -> None:
+    rec, handle = _button(fakes, _PRESS_LADDER)
+    fakes.ax.attrs[(handle, "AXRole")] = fakes.new_string("AXTextField")
+    fakes.ax.attrs[(handle, "AXValue")] = fakes.new_string("")
+    shown = replace(rec, role="AXTextField", value="")
+    with macos_driver.served_call.serving(macos_driver.served_call.ServedCall(waits=True)):
+        assert macos_driver._holds_what_was_read(handle, shown) is True
+        fakes.ax.attrs[(handle, "AXSubrole")] = fakes.new_string("AXSecureTextField")
+        assert macos_driver._holds_what_was_read(handle, shown) is False
+
+
+def test_what_can_wait_for_the_app_comes_before_the_last_look_at_the_control(
+    fakes: _Fakes,
+) -> None:
+    """A song that ends while the app says whether it is in front makes Pause a Play."""
+    rec, _handle = _button(fakes, _PRESS_LADDER)
+    shown = [replace(rec, title="", value="Pause")]
+    call = macos_driver.served_call.ServedCall(
+        refusal=lambda: shown.append(replace(rec, title="", value="Play"))
+    )
+    with structured._collecting(None, structured.Leave(lambda: True)) as ran:
+        with macos_driver.served_call.serving(call), _aimed(shown[0], lambda: shown[-1]):
+            with pytest.raises(Exception, match="another one now"):
+                structured.gate()
+    assert ran.refusal == structured.OTHER_CONTROL
+
+
+def test_nothing_asks_the_app_between_its_focus_and_a_character(fakes: _Fakes) -> None:
+    rec, _handle = _button(fakes, _PRESS_LADDER)
+    asked: "list[str]" = []
+    call = macos_driver.served_call.ServedCall(
+        refusal=lambda: asked.append("the app"), over=lambda: asked.append("the run")
+    )
+    aim = structured.Aimed(rec, lambda: rec, lambda: not asked.append("the focus"))
+    with structured._collecting(None, structured.Leave(lambda: True)):
+        with macos_driver.served_call.serving(call), structured.aimed(aim):
+            assert structured.may_type()
+    assert asked == ["the focus", "the run"]
 
 
 def _focuses(
@@ -252,10 +443,10 @@ def test_text_for_an_app_behind_another_one_asks_before_each_character_of_each_p
 def test_a_stop_while_the_app_answers_about_its_focus_sends_no_more(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """And input that came since the last character is decided before the next one."""
+    """And whether the call may still act is asked again before each character."""
     rec, handle = _button(fakes, _PRESS_LADDER)
     _focuses(fakes, monkeypatch, handle)
-    held, may, settled = snapshot_macos.holds_focus, [True], []
+    held, may, asked = snapshot_macos.holds_focus, [True], []
 
     def look(app: AppRef, element: object) -> bool:
         answer = held(app, element)
@@ -263,11 +454,12 @@ def test_a_stop_while_the_app_answers_about_its_focus_sends_no_more(
         return answer
 
     monkeypatch.setattr(snapshot_macos, "holds_focus", look)
-    leave = structured.Leave(lambda: may[0], lambda: settled.append(len(_posts(fakes))))
-    with structured._collecting(None, leave):
+    call = macos_driver.served_call.ServedCall(refusal=lambda: asked.append(len(_posts(fakes))))
+    leave = structured.Leave(lambda: may[0])
+    with structured._collecting(None, leave), macos_driver.served_call.serving(call):
         assert not DRIVER.type_text(_APP, rec, "hello").ok
     assert len(_posts(fakes)) == 4
-    assert sorted(set(settled)) == [0, 2, 4]
+    assert sorted(set(asked)) == [0, 2, 4]
 
 
 def test_a_character_that_could_not_be_built_was_not_typed(
@@ -308,8 +500,10 @@ def test_the_focus_is_on_a_field_by_what_the_app_says(fakes: _Fakes) -> None:
     assert not snapshot_macos.holds_focus(_APP, handle)
 
 
-def test_the_driver_looks_at_the_element_itself_before_it_presses(fakes: _Fakes) -> None:
-    """The name, the kind and the switch are read after the person's last input settled."""
+def test_the_driver_looks_at_the_element_itself_before_it_presses(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The name, the kind and the switch are read right before the press."""
     for attribute, value, why in (
         ("AXTitle", "Play", structured.OTHER_CONTROL),
         ("AXRole", "AXLink", structured.OTHER_CONTROL),
@@ -317,10 +511,11 @@ def test_the_driver_looks_at_the_element_itself_before_it_presses(fakes: _Fakes)
         ("AXSubrole", "AXSecureTextField", structured.PASSWORD),
     ):
         rec, handle = _button(fakes, _PRESS_LADDER)
-        key, then = (handle, attribute), fakes.new_string(value)
-        leave = structured.Leave(
-            lambda: True, lambda key=key, then=then: fakes.ax.attrs.update({key: then})
+        turn = {(handle, attribute): fakes.new_string(value)}
+        monkeypatch.setattr(
+            macos_driver.served_call, "check", lambda turn=turn: fakes.ax.attrs.update(turn)
         )
+        leave = structured.Leave(lambda: True)
         with structured._collecting(None, leave) as call:
             assert not DRIVER.click(_APP, rec, _LEFT).ok
         assert (call.refusal, leave.close()) == (why, False)
@@ -365,27 +560,27 @@ def test_an_app_is_started_only_past_the_gate(running: bool, may: bool, spawned:
 
 @_BOTH
 def test_the_last_look_comes_after_the_wait_for_a_web_page(
-    fakes: _Fakes, page_clock: Any, app: AppRef
+    fakes: _Fakes, page_clock: Any, monkeypatch: pytest.MonkeyPatch, app: AppRef
 ) -> None:
-    """The first press on a page waits some seconds. The person's input since then is decided,
-    and the control read, only after that."""
+    """The first press on a page waits some seconds. Whether the call may still act, also for
+    the person's hands, is asked once more after that."""
     page = _stage(fakes, page_clock, app)
-    settled: "list[bool]" = []
-    leave = structured.Leave(lambda: True, lambda: settled.append(page.on))
+    asked: "list[bool]" = []
+    monkeypatch.setattr(macos_driver.served_call, "check", lambda: asked.append(page.on))
+    leave = structured.Leave(lambda: True)
     with structured._collecting(None, leave):
         assert DRIVER.click(app, _rec(app, "Send"), _LEFT).ok
-    assert (page.heard, settled, leave.close()) == ([page.button], [True], True)
+    assert (page.heard, asked[-1], leave.close()) == ([page.button], True, True)
 
 
-def test_a_page_button_that_changed_as_input_settled_is_not_pressed(
-    fakes: _Fakes, page_clock: Any
+def test_a_page_button_that_changed_before_the_press_is_not_pressed(
+    fakes: _Fakes, page_clock: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     page = _stage(fakes, page_clock, _CHROME)
     rec = _rec(_CHROME, "Send")
-    title = fakes.new_string("Delete")
-    leave = structured.Leave(
-        lambda: True, lambda: fakes.ax.attrs.update({(page.button, "AXTitle"): title})
-    )
+    turn = {(page.button, "AXTitle"): fakes.new_string("Delete")}
+    monkeypatch.setattr(macos_driver.served_call, "check", lambda: fakes.ax.attrs.update(turn))
+    leave = structured.Leave(lambda: True)
     with structured._collecting(None, leave) as call:
         assert not DRIVER.click(_CHROME, rec, _LEFT).ok
     assert (page.pressed, call.refusal, leave.close()) == ([], structured.OTHER_CONTROL, False)

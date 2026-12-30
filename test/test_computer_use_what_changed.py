@@ -19,6 +19,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Any
 
 import pytest
 from mcp_computer_helpers import fake_backend_fixture  # noqa: F401
@@ -42,6 +43,7 @@ from kiro_crew.computer_use.types import (
     TRAIT_SELECTED,
     DriverResult,
     ElementRec,
+    ListRows,
     Snapshot,
 )
 from kiro_crew.testing.fake_computer_use import FAKE_FILES_APP, FakeComputerUseBackend, FakeNode
@@ -616,6 +618,296 @@ class TestAFieldIsNotQuoted:
 
 def _snap(*rows: ElementRec) -> Snapshot:
     return Snapshot(app=FAKE_FILES_APP, elements=rows, heading=("", "", ""))
+
+
+_FRAME = ElementRec(0, "AXWindow", title="Home control", frame=(0.0, 0.0, 600.0, 400.0))
+_LAMP = ElementRec(1, "AXButton", title="Lamp", frame=(10.0, 10.0, 80.0, 20.0))
+
+
+class TestTheSameAtAPoint:
+    """Whether a point chosen before the person used the window still means what it did."""
+
+    ON_LAMP = (120.0, 65.0)
+
+    def _shown(self, *rows: ElementRec, x: float = 100.0) -> Snapshot:
+        inside = [replace(rec, depth=rec.depth or 1) for rec in rows]
+        return replace(_snap(_FRAME, *inside), window_bounds=(x, 50.0, 600.0, 400.0))
+
+    @pytest.mark.parametrize(
+        ("rows", "same"),
+        [
+            ((_LAMP,), True),
+            ((replace(_LAMP, index=7),), True),
+            (
+                (_LAMP, ElementRec(2, "AXButton", title="Door", frame=(200.0, 10.0, 80.0, 20.0))),
+                False,
+            ),
+            ((replace(_LAMP, title="Door"),), False),
+            ((replace(_LAMP, value="on"),), False),
+            ((replace(_LAMP, on=True),), False),
+            ((replace(_LAMP, mixed=True),), False),
+            ((replace(_LAMP, traits=(TRAIT_SELECTED,)),), False),
+            ((replace(_LAMP, role="AXLink"),), False),
+            ((replace(_LAMP, frame=(15.0, 10.0, 80.0, 20.0)),), False),
+            ((), False),
+            (
+                (_LAMP, ElementRec(2, "AXSheet", title="Sure?", frame=(0.0, 0.0, 300.0, 200.0))),
+                False,
+            ),
+        ],
+        ids="same renumbered beside renamed changed flipped mixed chosen role moved gone covered".split(),
+    )
+    def test_the_rows_at_the_point_are_compared(self, wc, rows, same):
+        read = self._shown(_LAMP)
+        assert wc.same_at(read, self._shown(*rows), (self.ON_LAMP,), sure=True) is same
+
+    def test_a_window_that_moved_is_another_place(self, wc):
+        read, now = self._shown(_LAMP), self._shown(_LAMP, x=101.0)
+        assert not wc.same_at(read, now, (self.ON_LAMP,), sure=False)
+        nowhere = replace(read, window_bounds=None)
+        assert not wc.same_at(nowhere, nowhere, (self.ON_LAMP,), sure=False)
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            ElementRec(1, "AXImage", title="Plan", frame=_LAMP.frame),
+            ElementRec(1, "AXGroup", frame=_LAMP.frame),
+            replace(_LAMP, title=""),
+            ElementRec(1, "AXTextArea", title="Notes", frame=_LAMP.frame),
+        ],
+        ids=["drawing", "group", "no name", "text"],
+    )
+    def test_what_does_not_say_what_it_is_counts_as_another_when_they_did_something(self, wc, row):
+        read = self._shown(row)
+        assert not wc.same_at(read, read, (self.ON_LAMP,), sure=True)
+        assert wc.same_at(read, read, (self.ON_LAMP,), sure=False)
+
+    def test_with_nothing_done_there_only_the_innermost_row_must_be_the_same(self, wc):
+        """A title that counts up by itself would refuse the point for good."""
+        read, now = self._shown(_LAMP), self._shown(_LAMP)
+        now = replace(now, elements=(replace(_FRAME, title="Home control (3)"), _LAMP))
+        assert wc.same_at(read, now, (self.ON_LAMP,), sure=False)
+        assert not wc.same_at(read, now, (self.ON_LAMP,), sure=True)
+        assert wc.same_at(read, now, ((500.0, 300.0),), sure=False), "on no control at all"
+        log = ElementRec(1, "AXTextArea", title="Log", value="one", frame=_LAMP.frame)
+        more = self._shown(replace(log, value="one two"))
+        assert wc.same_at(self._shown(log), more, (self.ON_LAMP,), sure=False)
+        moved = self._shown(replace(log, frame=(10.0, 14.0, 80.0, 20.0)))
+        assert not wc.same_at(self._shown(log), moved, (self.ON_LAMP,), sure=False)
+        flipped = self._shown(replace(_LAMP, on=True))
+        assert not wc.same_at(read, flipped, (self.ON_LAMP,), sure=False)
+
+    @pytest.mark.parametrize("role", ["AXStaticText", "AXCell"])
+    @pytest.mark.parametrize("sure", [True, False])
+    def test_a_control_is_told_from_the_next_with_its_name_by_what_is_around(self, wc, sure, role):
+        """Remove on each line of a list that was scrolled by one line."""
+
+        def shown(*names: str, clock: str = "10:01", **box: bool) -> Snapshot:
+            rows = [ElementRec(0, "AXTable", title="People", depth=1)]
+            for line, name in enumerate(names):
+                y = 10.0 + 30.0 * line
+                rows += [
+                    ElementRec(0, "AXRow", depth=2),
+                    ElementRec(0, role, value=name, frame=(200.0, y, 80.0, 20.0), depth=3),
+                    ElementRec(0, "AXCheckBox", frame=(300.0, y, 20.0, 20.0), depth=3, **box),
+                    ElementRec(0, "AXButton", title="Remove", frame=(10.0, y, 80.0, 20.0), depth=3),
+                ]
+            beside = (500.0, 10.0, 40.0, 20.0)
+            rows.append(ElementRec(0, "AXStaticText", value=clock, frame=beside, depth=1))
+            return self._shown(*rows)
+
+        def same(read: Snapshot, now: Snapshot) -> bool:
+            return wc.same_at(read, now, (self.ON_LAMP,), sure=sure)
+
+        read = shown("Ana", "Ben", on=True)
+        assert same(read, read)
+        assert not same(read, shown("Ben", "Cem", on=True))
+        # Lines that differ in their boxes alone.
+        assert not same(read, shown("Ana", "Ben", on=False))
+        assert not same(read, shown("Ana", "Ben", on=True, mixed=True))
+        assert not same(shown("", "", on=True), shown("", "", on=False)), "with no words at all"
+        # A clock beside the list goes on by itself, and would refuse the point for good.
+        later = shown("Ana", "Ben", clock="10:02", on=True)
+        assert same(read, later)
+        assert wc.same_at(read, later, ((120.0, 95.0),), sure=sure), "right beside the last line"
+        more = shown("Ana", "Ben", "Cem", on=True)
+        assert same(more, shown("Ana", "Ben", "Dan", on=True)), "a line further on is not its own"
+        # The only one in sight: with nothing done there, a clock can be in its line too.
+        assert same(shown("Ana"), shown("Ana", clock="10:02"))
+        assert same(shown("Ana"), shown("Ben")) is not sure
+
+    @pytest.mark.parametrize("sure", [True, False])
+    @pytest.mark.parametrize("by_column", [True, False])
+    def test_a_page_is_one_flat_row_of_lines(self, wc, sure, by_column):
+        """Groups that say nothing are left out of the tree, so a page has its lines, which
+        touch, and its clock side by side."""
+
+        def shown(*names: str, clock: str = "10:01") -> Snapshot:
+            said = [
+                ElementRec(0, "AXStaticText", value=name, frame=(200.0, 20.0 * line, 80.0, 20.0))
+                for line, name in enumerate(names)
+            ]
+            press = [
+                ElementRec(0, "AXButton", title="Remove", frame=(10.0, 20.0 * line, 80.0, 20.0))
+                for line, _ in enumerate(names)
+            ]
+            lines = [one for pair in zip(said, press) for one in pair]
+            rows = [*said, *press] if by_column else lines
+            return self._shown(ElementRec(0, "AXStaticText", value=clock), *rows)
+
+        second = (120.0, 80.0)
+        read = shown("Ana", "Ben", "Cem")
+        assert wc.same_at(read, read, (second,), sure=sure)
+        assert not wc.same_at(read, shown("Ben", "Cem", "Dan"), (second,), sure=sure)
+        later = shown("Ana", "Ben", "Cem", clock="10:02")
+        first = (120.0, 60.0)
+        assert wc.same_at(read, later, (first,), sure=sure), "the first line, by the clock"
+        assert wc.same_at(read, later, (second,), sure=sure)
+        assert not wc.same_at(read, shown("Ben", "Ana", "Cem"), (first,), sure=sure), "sorted"
+        pair, moved = shown("Ana", "Ben"), shown("Ben", "Cem")
+        assert not wc.same_at(pair, moved, (first,), sure=sure), "the other is no word"
+
+    @pytest.mark.parametrize("sure", [True, False])
+    def test_cards_side_by_side_are_not_told_by_what_is_beside_both(self, wc, sure):
+        """Three names, and under them their buttons with a sum between these."""
+
+        def shown(*names: str) -> Snapshot:
+            across = [10.0 + 200.0 * card for card, _ in enumerate(names)]
+            said = [
+                ElementRec(0, "AXStaticText", value=name, frame=(x, 60.0, 80.0, 20.0))
+                for x, name in zip(across, names)
+            ]
+            press = [replace(_LAMP, title="Remove", frame=(x, 10.0, 80.0, 20.0)) for x in across]
+            both = ElementRec(0, "AXStaticText", value="3 people", frame=(110.0, 10.0, 80.0, 20.0))
+            return self._shown(*said, press[0], both, *press[1:])
+
+        read = shown("Ana", "Ben", "Cem")
+        assert wc.same_at(read, read, (self.ON_LAMP,), sure=sure)
+        assert not wc.same_at(read, shown("Ben", "Ana", "Cem"), (self.ON_LAMP,), sure=sure)
+
+    @pytest.mark.parametrize("sure", [True, False])
+    @pytest.mark.parametrize("above", [True, False])
+    def test_a_card_with_its_name_over_or_under_its_button(self, wc, sure, above):
+        """Only a word of the list at the side is at the height of the first button."""
+
+        def shown(*names: str, clock: str = "10:01") -> Snapshot:
+            side = [
+                ElementRec(0, "AXStaticText", value="Drafts", frame=(200.0, 40.0, 80.0, 20.0)),
+                ElementRec(0, "AXStaticText", value=clock, frame=(500.0, 300.0, 40.0, 20.0)),
+            ]
+            rows = []
+            for card, name in enumerate(names):
+                y = 40.0 + 80.0 * card
+                beside = (10.0, y - 30 if above else y + 30, 80.0, 20.0)
+                said = ElementRec(0, "AXStaticText", value=name, frame=beside)
+                line = ElementRec(0, "AXImage", frame=(100.0, *beside[1:]))
+                press = replace(_LAMP, title="Remove", frame=(10.0, y, 80.0, 20.0))
+                rows += [said, line, press] if above else [press, said, line]
+            return self._shown(*rows, *side)
+
+        first, read = (120.0, 100.0), shown("Ana", "Ben", "Ben")
+        assert wc.same_at(read, read, (first,), sure=sure)
+        assert not wc.same_at(read, shown("Ben", "Ben"), (first,), sure=sure)
+        assert wc.same_at(read, shown("Ana", "Ben", "Ben", clock="10:02"), (first,), sure=sure)
+
+    @pytest.mark.parametrize("sure", [True, False])
+    def test_words_that_stand_on_each_line_tell_nothing(self, wc, sure):
+        def shown(*names: str) -> Snapshot:
+            rows = []
+            for line, name in enumerate(names):
+                y = 10.0 + 60.0 * line
+                rows += [
+                    ElementRec(0, "AXStaticText", value=name, frame=(200.0, y, 80.0, 20.0)),
+                    ElementRec(0, "AXStaticText", value="Email", frame=(300.0, y, 80.0, 20.0)),
+                    ElementRec(0, "AXButton", title="Copy", frame=(10.0, y, 80.0, 20.0)),
+                    ElementRec(0, "AXStaticText", value="Phone", frame=(300.0, y + 30, 80.0, 20.0)),
+                    ElementRec(0, "AXButton", title="Copy", frame=(10.0, y + 30, 80.0, 20.0)),
+                ]
+            return self._shown(*rows)
+
+        read = shown("Ana", "Ben")
+        for y in (65.0, 95.0, 125.0, 155.0):
+            assert wc.same_at(read, read, ((120.0, y),), sure=sure)
+            assert not wc.same_at(read, shown("Ben", "Cem"), ((120.0, y),), sure=sure)
+
+        def alone(name: str) -> Snapshot:
+            return self._shown(
+                ElementRec(0, "AXStaticText", value=name),
+                ElementRec(0, "AXCell", depth=1),
+                ElementRec(0, "AXLink", title="Remove", frame=_LAMP.frame, depth=2),
+                ElementRec(0, "AXStaticText", value="Remove", frame=_LAMP.frame, depth=3),
+            )
+
+        # Its own name on the link around it is no other word.
+        assert wc.same_at(alone("Ana"), alone("Ben"), (self.ON_LAMP,), sure=sure) is not sure
+
+    def _people(self, *names: str, down: float = 0.0, **both: Any) -> "list[ElementRec]":
+        """A line for each of *names*, with Remove, and a scroll bar. *both*: of each name."""
+        rows = [ElementRec(0, "AXScrollBar", number=down)]
+        for line, name in enumerate(names):
+            y = 10.0 + 30.0 * line - down
+            rows += [
+                ElementRec(0, "AXStaticText", value=name, frame=(200.0, y, 80.0, 20.0), **both),
+                ElementRec(0, "AXButton", title="Remove", frame=(10.0, y, 80.0, 20.0)),
+            ]
+        return rows
+
+    def test_a_number_names_what_it_did_while_the_rows_are_the_same(self, wc):
+        rows = self._people("Ana", "Ben")
+        read = self._shown(*rows)
+        assert wc.one_of_several(read, read.elements[3])
+        assert not wc.one_of_several(read, read.elements[2])
+        assert wc.same_rows(read, read)
+        # A scroll moves them, and the scroll bar with it. A click chooses one.
+        chosen = self._people("Ana", "Ben", down=25.0, traits=("selected",), focused=True)
+        assert wc.same_rows(read, self._shown(*chosen))
+        goes_on = [ElementRec(0, "AXProgressIndicator", number=at) for at in (0.1, 0.2)]
+        assert wc.same_rows(*(self._shown(*rows, one) for one in goes_on))
+
+    def test_any_other_row_is_another_window_to_a_number(self, wc):
+        rows = self._people("Ana", "Ben")
+        read = self._shown(*rows)
+        for other in (
+            self._people("Ben", "Ana"),
+            self._people("Ana"),
+            self._people("Ana", "Ben", "Cem"),
+            self._people("Ana", "Ben", on=True),
+            self._people("Ana", "Ben", mixed=True),
+            self._people("Ana", "Ben", depth=3),
+            self._people("Ana", "Ben", subrole="AXOther"),
+            [replace(one, title=one.title and "Delete") for one in rows],
+            [replace(one, role=one.role.replace("Button", "Link")) for one in rows],
+        ):
+            assert not wc.same_rows(read, self._shown(*other)), other
+
+        def orders(*numbers: float) -> Snapshot:
+            """Lines that differ only in the number of a cell."""
+            cells = [(ElementRec(0, "AXCell", number=n), rows[2]) for n in numbers]
+            return self._shown(*(one for line in cells for one in line))
+
+        def groups(*names: str) -> Snapshot:
+            """The same people under each name."""
+            named = [[ElementRec(0, "AXGroup", title=name), *rows] for name in names]
+            return self._shown(*(one for group in named for one in group))
+
+        for made, was, now in ((orders, 101.0, 102.0), (groups, "Work", "Home")):
+            assert wc.same_rows(made(was, now), made(was, now))
+            assert not wc.same_rows(made(was, now), made(now, was)), made
+
+    def test_another_part_of_a_long_list_is_another_window_to_a_number(self, wc):
+        """Rows that read alike, such as notes with one name. The driver looks in the first part."""
+        rows = self._shown(*self._people("Ana", "Ben"))
+        part = ListRows("com.apple.Notes", "notes", 0, 8, 900)
+        read = replace(rows, rows=part)
+        assert wc.same_rows(read, replace(rows, rows=part))
+        for other in (replace(part, start=8, stop=16), replace(part, total=901), None):
+            assert not wc.same_rows(read, replace(rows, rows=other)), other
+
+    def test_each_of_the_points_must_be_the_same(self, wc):
+        read = self._shown(_LAMP)
+        outside = (900.0, 900.0)
+        assert not wc.same_at(read, read, (self.ON_LAMP, outside), sure=True)
+        assert not wc.same_at(read, read, (outside, self.ON_LAMP), sure=True)
 
 
 class TestTheWait:

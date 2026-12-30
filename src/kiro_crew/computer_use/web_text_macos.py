@@ -138,19 +138,22 @@ def _children(element: object) -> "int | None":
         return len(macos_ffi.cf_array_items(raw, limit=1))
 
 
+def whole_text(element: object) -> "str | None":
+    """All the text of *element*, or ``None`` when it did not say it or a part of it cannot be
+    read, which a write would lose."""
+    with macos_ffi.ax_owned_attr(element, AX_VALUE) as (raw, err):
+        if err == macos_ffi.AX_ERR_NO_VALUE:
+            return ""
+        if err != macos_ffi.AX_ERR_SUCCESS or not macos_ffi.cf_is(raw, macos_ffi.type_ids().string):
+            return None
+        text = macos_ffi.cf_string_value(raw)
+        return text if len(_units(text)) == 2 * macos_ffi.cf_string_units(raw) else None
+
+
 def _read(element: object) -> _Reading:
     """All the text of *element* and its caret or selection; ``None`` for what it did not say."""
-    text: "str | None" = None
     with macos_ffi.ax_read_scope():  # a browser that hangs costs one wait for both
-        with macos_ffi.ax_owned_attr(element, AX_VALUE) as (raw, err):
-            if err == macos_ffi.AX_ERR_NO_VALUE:
-                text = ""
-            elif err == macos_ffi.AX_ERR_SUCCESS and macos_ffi.cf_is(
-                raw, macos_ffi.type_ids().string
-            ):
-                text = macos_ffi.cf_string_value(raw)
-                if len(_units(text)) != 2 * macos_ffi.cf_string_units(raw):
-                    text = None  # a part of it cannot be read, and would be lost
+        text = whole_text(element)
         spot = macos_ffi.ax_range(element, AX_SELECTED_TEXT_RANGE)
     if spot is not None and not 0 <= 2 * spot[0] <= 2 * sum(spot) <= len(_units(text or "")):
         spot = None

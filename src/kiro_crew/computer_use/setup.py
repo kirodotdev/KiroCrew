@@ -460,6 +460,15 @@ def _native_check(
     return check_record.lookup(_check_dir(root), identity, _product_version())
 
 
+def macos_check_passed(home: "str | os.PathLike[str] | None" = None) -> bool:
+    """Whether the owner's Run check ever passed for this install and who holds its grants.
+
+    On any version of Kiro Crew: its capture made macOS ask what there is to ask, and an
+    update asks nothing again. A new macOS major or another holder is another identity.
+    """
+    return check_record.ever_passed(_check_dir(_home(home)), desktop_session.macos_check_identity())
+
+
 def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, Any]:
     """The D5 setup document. Never raises; never runs a check."""
     try:
@@ -796,5 +805,6 @@ __all__ = [
     "STATES",
     "build_status",
     "get_setup_status",
+    "macos_check_passed",
     "run_setup_action",
 ]

@@ -231,7 +231,8 @@ The run is a desktop agent run in every respect:
 
 - it runs in the desktop chat (a slot of origin `desktop_agent`), so desktop-session
   identity (§6), the hold and the screenshot withhold apply;
-- the person's input to the target app pauses it (§10);
+- the person's input to the target app pauses it (§10; as built since 2026-12-30 it makes the run wait, and
+  it goes on by itself);
 - the same budgets, closed move set and records apply (§8.3 to §8.7).
 
 The app's backend follows the run through its app-token WebSocket stream. The

@@ -468,6 +468,26 @@ describe('computerUseSetup', () => {
       }
     })
 
+    it('asks for Screen Recording while the gateway may not record the screen, after a passed check too', () => {
+      for (const doc of [atCheck, failedCheck, ready]) {
+        // Allowed, but not for the gateway that runs: it takes a restart.
+        expect(grantStep(doc, grants({ may_record: false }))).toBe('restart')
+        for (const screen_recording of ['missing', 'unknown']) {
+          expect(grantStep(doc, grants({ may_record: false, screen_recording }))).toBe('screen_recording')
+        }
+        expect(readinessFor(doc, grants({ may_record: false }))).toBe('needs_restart')
+        expect(readinessFor(doc, grants({ may_record: false, screen_recording: 'missing' }))).toBe('needs_permission')
+        expect(viewFor(doc, grants({ may_record: false }))).toBe('permission')
+        expect(grantStep(doc, grants({ may_record: true }))).toBe(null)
+      }
+      // The probe's Accessibility stays advice after a passed check.
+      expect(grantStep(atCheck, grants({ may_record: false, accessibility: 'missing' }))).toBe('accessibility')
+      expect(grantStep(ready, grants({ may_record: false, accessibility: 'missing' }))).toBe('restart')
+      expect(grantStep(setupDoc('validating', MAC), grants({ may_record: false }))).toBe(null)
+      expect(sawScreenRecordingTurnOn(openScreenRecordingWatch(1000), grants({ may_record: false }))).toBe(true)
+      expect(sawScreenRecordingTurnOn(openScreenRecordingWatch(1000), grants({ may_record: false, screen_recording: 'missing' }))).toBe(false)
+    })
+
     it('shows the restart step only at the check, after the dialog saw Screen Recording turn on', () => {
       expect(grantStep(atCheck, grants(), true)).toBe('restart')
       expect(grantStep(failedCheck, grants(), true)).toBe('restart')
@@ -507,11 +527,13 @@ describe('computerUseSetup', () => {
         grants({ screen_recording: 'missing' }),
         grants({ accessibility: 'missing', screen_recording: 'missing' }),
         grants({ accessibility: 'unknown', screen_recording: 'unsupported' }),
+        grants({ may_record: false }),
+        grants({ may_record: false, screen_recording: 'missing' }),
       ]
       const docs = [atCheck, failedCheck, ready, ...SETUP_STATES.map(state => setupDoc(state, MAC)), ...SETUP_STATES.map(state => setupDoc(state))]
       for (const doc of docs) {
         for (const permissions of readings) {
-          const asks = readinessFor(doc, permissions) === 'needs_permission'
+          const asks = ['needs_permission', 'needs_restart'].includes(readinessFor(doc, permissions))
           expect(viewFor(doc, permissions) === 'permission').toBe(asks)
           expect(asks).toBe(grantStep(doc, permissions) !== null)
         }

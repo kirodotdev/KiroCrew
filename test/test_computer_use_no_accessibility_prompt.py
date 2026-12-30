@@ -17,7 +17,7 @@ Here: the grant read (in this process every time; on a no, the child's answer, k
 for two seconds, one child at a time, and a child that cannot answer reads as yes), the
 two creators,
 every FFI function against the ungranted element, one read per root element, the Run
-check, the readers nobody asked for with a click (the summon, the takeover poll, the
+check, the readers nobody asked for with a click (the summon, the wait for the person, the
 live stream), and a scan that fails any new creator outside the gate. Each tool path
 answering as a refused request did is pinned in
 ``test_computer_use_no_accessibility_prompt_paths.py``. The fake frameworks of
@@ -603,6 +603,7 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
     "ax_attr": (lambda: macos_ffi.ax_attr(_d(), "AXRole"), (None, _API_DISABLED)),
     "ax_owned_attr": (_owned_attr, (None, _API_DISABLED)),
     "ax_str": (lambda: macos_ffi.ax_str(_d(), "AXTitle"), ""),
+    "ax_text_or_number": (lambda: macos_ffi.ax_text_or_number(_d(), "AXValue"), ("", None)),
     "ax_range": (lambda: macos_ffi.ax_range(_d(), "AXSelectedTextRange"), None),
     "ax_set_range": (
         lambda: macos_ffi.ax_set_range(_d(), "AXSelectedTextRange", 1, 0),
@@ -830,10 +831,10 @@ async def test_the_summon_route_sends_nothing_without_the_grant(
     assert desk.made == []
 
 
-def test_the_takeover_poll_reads_the_target_as_unknown_without_the_grant(
+def test_the_wait_for_the_person_reads_the_target_as_unknown_without_the_grant(
     monkeypatch: pytest.MonkeyPatch, fakes: _Fakes, calls: ElementCalls
 ) -> None:
-    """Unknown is the poll's own answer to a read that fails: input decides a takeover."""
+    """Unknown is its own answer to a read that fails: the app counts as in front."""
     # The app runs: its number is made up, and may be no process or any on this machine.
     monkeypatch.setattr(hold_mod.platform_compat, "pid_exists", lambda _pid: True)
     _stage_front(fakes, calls, {_MAIL_PID: False})

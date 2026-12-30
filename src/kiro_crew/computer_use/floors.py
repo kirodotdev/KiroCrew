@@ -68,6 +68,7 @@ from kiro_crew.computer_use import enable_state, live_source, policy
 from kiro_crew.computer_use.types import (
     OMITTED_BLANK_FRAME,
     OMITTED_MINIMIZED,
+    OMITTED_NO_GRANT,
     OMITTED_WINDOW_CHANGED,
     PAGE_OFF_SCREEN,
     PAGE_PLACE_UNKNOWN,
@@ -174,6 +175,7 @@ _LIVE_WITHHELD_REASONS = {
 _LIVE_OMITTED_REASONS = {
     OMITTED_MINIMIZED: live_source.REASON_MINIMIZED,
     OMITTED_BLANK_FRAME: live_source.REASON_BLANK,
+    OMITTED_NO_GRANT: live_source.REASON_NO_SCREEN_RECORDING,
 }
 #: The JPEG start-of-image marker every frame on the live path begins with.
 _JPEG_SOI = b"\xff\xd8\xff"

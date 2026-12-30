@@ -63,7 +63,9 @@ ORDINARY_ONLY = {"chat-2-100": BOTH["chat-2-100"]}
 
 @pytest.fixture
 def fake(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
-    (home / "computer_use.json").write_text(json.dumps({"enabled": True}), encoding="utf-8")
+    (home / "computer_use.json").write_text(
+        json.dumps({"enabled": True, "desktop_agent_screenshots": False}), encoding="utf-8"
+    )
     shots = tmp_path / "shots"
     shots.mkdir()
     monkeypatch.setattr(cu_service, "_shot_dir", lambda: str(shots))
@@ -90,9 +92,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Iterator[Hold]:
         idle_reader=lambda _type: 3600.0,
         frontmost=lambda _pid: True,
         clock=lambda: 1000.0,
-        settle_wait=lambda _secs: None,
     )
-    monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
     monkeypatch.setattr(hold_mod, "_HOLD", fresh)
     try:
         yield fresh

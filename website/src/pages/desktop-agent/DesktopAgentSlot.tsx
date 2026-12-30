@@ -106,11 +106,12 @@ export function VoiceStop({ panel }: { panel: DesktopAgentPanel }) {
 }
 
 /** Pause for a running run, Resume for a paused one, or nothing once a Stop
- *  is on its way: two buttons, as in `VoiceStop`. */
+ *  is on its way, or while the run waits for the person and goes on by itself:
+ *  two buttons, as in `VoiceStop`. */
 export function PauseControl({ panel }: { panel: DesktopAgentPanel }) {
   if (!panel.live || panel.stopping) return null
   const pauses = panel.run === 'running'
-  if (!pauses && panel.run !== 'paused') return null
+  if (pauses ? panel.state?.run.waits_in : panel.run !== 'paused') return null
   const label = i18nT(pauses ? 'desktopAgent.panel.pause' : 'desktopAgent.panel.resume')
   const Icon = pauses ? Pause : Play
   return (

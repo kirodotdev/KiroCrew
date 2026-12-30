@@ -25,6 +25,7 @@ from kiro_crew.testing.ids import UNALLOCATABLE_PID
 JPEG_A = b"\xff\xd8\xff" + b"a" * 32
 JPEG_B = b"\xff\xd8\xff" + b"b" * 32
 JPEG_C = b"\xff\xd8\xff" + b"c" * 32
+KEPT = [ls.REASON_OBSERVATION_WITHHELD, ls.REASON_CONSENT_PENDING, ls.REASON_NO_SCREEN_RECORDING]
 
 
 class Clock:
@@ -1756,8 +1757,9 @@ class TestWhatKeepsFramesBackWithNoStream:
         assert h.sink.states == [("chat-1", "", ls.STATE_ENDED, ls.REASON_NO_DESKTOP_SESSION)]
         assert (h.sink.audits, h.sink.frames) == ([], [])
 
-    def test_withheld_screenshots_start_no_stream_and_wait_for_no_consent(self, h):
-        h.block = ls.REASON_OBSERVATION_WITHHELD
+    @pytest.mark.parametrize("reason", KEPT)
+    def test_withheld_screenshots_start_no_stream_and_wait_for_no_consent(self, h, reason):
+        h.block = reason
         h.facts.consent_ready = False
         h.drive()
         h.watch()
@@ -1765,7 +1767,7 @@ class TestWhatKeepsFramesBackWithNoStream:
             assert isinstance(h.source.step(), ls.Wait)
             h.clock.advance(ls.LIVE_IDLE_STOP_SECS)
         # Still said long after the last call: the turn goes on, and so does the reason.
-        assert h.sink.states == [("chat-1", "", ls.STATE_ENDED, ls.REASON_OBSERVATION_WITHHELD)]
+        assert h.sink.states == [("chat-1", "", ls.STATE_ENDED, reason)]
         assert h.sink.audits == []
 
     def test_a_running_stream_ends_with_it(self, h):
@@ -1779,9 +1781,10 @@ class TestWhatKeepsFramesBackWithNoStream:
         assert h.sink.last_state("chat-1") == (ls.STATE_ENDED, ls.REASON_OBSERVATION_WITHHELD)
         assert h.sink.audits[-1][1]["reason"] == ls.REASON_OBSERVATION_WITHHELD
 
+    @pytest.mark.parametrize("reason", KEPT)
     @pytest.mark.parametrize("acts", [True, False], ids=["acting", "idle"])
-    def test_once_it_is_over_the_stream_starts_or_the_card_hears_the_agent_is_idle(self, h, acts):
-        h.block = ls.REASON_OBSERVATION_WITHHELD
+    def test_once_over_the_stream_starts_or_the_card_hears_it_is_idle(self, h, acts, reason):
+        h.block = reason
         h.drive()
         h.watch()
         h.source.step()
@@ -1872,10 +1875,11 @@ class TestWhatKeepsFramesBackWithNoStream:
         h.drive()
         assert isinstance(h.source.step(), ls.Tick)
 
+    @pytest.mark.parametrize("reason", KEPT)
     @pytest.mark.parametrize("leaves", ["says-so", "goes-silent"])
-    def test_a_card_that_leaves_takes_the_reason_back(self, h, leaves):
+    def test_a_card_that_leaves_takes_the_reason_back(self, h, leaves, reason):
         # The page keeps the state it was told; it may come back once this is over.
-        h.block = ls.REASON_OBSERVATION_WITHHELD
+        h.block = reason
         h.drive()
         h.watch()
         h.source.step()

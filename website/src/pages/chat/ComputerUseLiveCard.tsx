@@ -10,7 +10,7 @@ import { useComputerUseLive, type ComputerUseLiveView } from '../../hooks/useCom
 import { useShows, useTurnRelayedPicture } from '../../hooks/useComputerUseFrame'
 import { stepFromRow } from '../desktop-agent/desktopAgentSteps'
 import { frameBoxStyle, useFrameFit } from './browserLiveFit'
-import { REFUSED_AS, cardCaption } from './computerUseLiveCaption'
+import { REFUSED_AS, SETUP_STATUS_ID, cardCaption } from './computerUseLiveCaption'
 import { AgentName, AppPill, CaptionLine, ComputerUseLiveSheet, DesktopPicture, EmptyPicture, agentLabel, appLabel } from './ComputerUseLiveParts'
 import type { DrivingRun } from '../../types/drivingRun'
 import { runAnchor, type TurnLive } from './turnLiveCards'
@@ -246,6 +246,7 @@ function ComputerUseLiveCard({ sessionKey, anchorKey, anchorTs, running, run }: 
                 canvasRef={attachInline}
                 canvasTestId="cu-live-canvas"
                 canvas={caption.canvas}
+                old={caption.link === SETUP_STATUS_ID}
                 relayFrame={relay.frame}
                 onRelaySize={setRelaySize}
                 fit={done ? 'cover' : 'contain'}

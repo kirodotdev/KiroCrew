@@ -9,8 +9,9 @@ is made:
   (:func:`names_hard_act`): sending, buying, deleting, signing in or out, granting,
   installing. A request that does goes to the ordinary turn, and a control that does
   stops the run;
-* **a control that only answers a question** ("OK", "Continue"), or starts a call, a print
-  or the like (:func:`control_refused`): what it agrees to stands elsewhere in the window;
+* **a control that only answers a question** ("OK", "Continue"), starts a call, a print or the
+  like, or commits something by its own name ("Push", :func:`commits`), all in
+  :func:`control_refused`: a request may hold those words freely;
 * **a window with a password field** is refused by the loop from the window itself
   (``structured.Window.secure``).
 
@@ -689,6 +690,7 @@ def control_refused(name: str) -> bool:
         _whole(name) in _ANSWERS
         or not _CONTROL_WORDS.isdisjoint(_words(name))
         or names_hard_act(name)
+        or commits(name)
     )
 
 

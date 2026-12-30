@@ -49,7 +49,6 @@ class _Clock:
 def held(monkeypatch: pytest.MonkeyPatch) -> Iterator[Hold]:
     """The gateway's hold, on fakes: no input is ever read and no poll thread starts."""
     fresh = Hold(idle_reader=lambda _type: 3600.0, frontmost=lambda _pid: True, clock=_Clock())
-    monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
     monkeypatch.setattr(hold_mod, "_HOLD", fresh)
     try:
         yield fresh

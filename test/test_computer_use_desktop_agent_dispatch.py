@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import json
 import threading
+import time
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Iterator
@@ -29,38 +32,53 @@ from computer_use_api_helpers import (  # noqa: F401 -- fixtures are requested b
 
 from kiro_crew import mcp_computer
 from kiro_crew.computer_use import backend as cu_backend
-from kiro_crew.computer_use import enable_state, gate
+from kiro_crew.computer_use import commit_rule, desktop_agent, enable_state, gate
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import tools
+from kiro_crew.computer_use.card_control import reading_of
 from kiro_crew.computer_use.desktop_agent import hold as hold_mod
 from kiro_crew.computer_use.desktop_agent import identity
 from kiro_crew.computer_use.desktop_agent.hold import (
     CG_EVENT_KEY_DOWN,
     CG_EVENT_LEFT_MOUSE_DOWN,
+    CG_EVENT_LEFT_MOUSE_UP,
     CG_EVENT_MOUSE_MOVED,
-    PANEL_INPUT_SETTLE_SECS,
-    REASON_TAKEOVER,
+    CG_EVENT_SCROLL_WHEEL,
+    COUNTED_EVENT_TYPES,
+    HANDS_QUIET_SECS,
+    POINT_OLD,
     REFUSAL_NOT_RUNNING,
     REFUSAL_PAUSED,
     REFUSAL_PERSON_ACTIVE,
+    REFUSAL_PERSON_THERE,
+    REFUSAL_POINT_OLD,
     REFUSAL_POINTER_BUSY,
     REFUSAL_STOPPED,
-    RUN_PAUSED,
     RUN_RUNNING,
     Hold,
 )
+from kiro_crew.computer_use.point_click import PointHit
 from kiro_crew.computer_use.types import (
+    CLICK_METHOD_ACCESSIBILITY,
     OBS_SCREENSHOT,
     OBS_SUPPRESSED_DESKTOP_NOTE,
     OBS_SUPPRESSED_NOTE,
+    OBS_UNCHECKED_DESKTOP_NOTE,
     STATE_KEY_DESKTOP_AGENT_SCREENSHOTS,
     ComputerUseError,
     DriverResult,
+    ListRows,
 )
 from kiro_crew.dashboard.handlers import computer_use as cu_api
+from kiro_crew.dashboard.handlers import computer_use_desktop_agent as panel_api
 from kiro_crew.dashboard.handlers.computer_use import KeystoneFieldRefused, keystone_patch
-from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
+from kiro_crew.testing.fake_computer_use import (
+    FAKE_FILES_APP,
+    FAKE_WINDOW_BOUNDS,
+    FakeComputerUseBackend,
+    FakeNode,
+)
 
 PAYLOAD_SCREENSHOT = gate.PAYLOAD_SCREENSHOT
 DESK = "dashboard:chat-1-100"
@@ -76,6 +94,8 @@ DESKTOP_SLOTS = (DESK, DESK_B)
 PARENTS: dict[str, "str | None"] = {CHILD: DESK, CHILD_B: DESK_B, LOST: None}
 FILES = {"app": "Fake Files"}
 DRAW = {"app": "Fake Draw"}
+#: The owner turned the desktop agent's screenshots off.
+OFF = {STATE_KEY_DESKTOP_AGENT_SCREENSHOTS: False}
 
 
 class Clock:
@@ -138,12 +158,13 @@ def clock() -> Clock:
 
 @pytest.fixture
 def held(idle: Idle, clock: Clock, monkeypatch: pytest.MonkeyPatch) -> Iterator[Hold]:
-    def settle(secs: float) -> None:
-        # The settle wait passes the time on the injected clock, not the real one.
+    def passes(secs: float) -> None:
+        # The wait for the person passes the time on the injected clock, not the real one.
         clock.now += secs
+        for event_type in idle.by_type:
+            idle.by_type[event_type] += secs
 
-    fresh = Hold(idle_reader=idle, frontmost=lambda pid: True, clock=clock, settle_wait=settle)
-    monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
+    fresh = Hold(idle_reader=idle, frontmost=lambda pid: True, clock=clock, wait=passes)
     monkeypatch.setattr(hold_mod, "_HOLD", fresh)
     identity.install_lookups(
         slot_origin=lambda key: "desktop_agent" if key in DESKTOP_SLOTS else "",
@@ -188,7 +209,10 @@ def test_the_tool_list_is_still_the_eleven_tools() -> None:
 # ── the screenshot switch ──
 
 
-def test_a_desktop_session_gets_no_image_and_no_file(fake, held) -> None:
+def test_with_the_switch_off_a_desktop_session_gets_no_image_and_no_file(
+    fake, held, keystone
+) -> None:
+    keystone(**OFF)
     text = _get_state(DESK)
     assert _calls(fake, "snapshot")[-1]["want_image"] is False
     assert OBS_SUPPRESSED_DESKTOP_NOTE in text
@@ -205,16 +229,63 @@ def test_another_session_still_gets_its_screenshot(fake, held) -> None:
     assert OBS_SUPPRESSED_DESKTOP_NOTE not in text
 
 
-def test_the_switch_on_gives_the_desktop_session_its_screenshot(fake, held, keystone) -> None:
-    keystone(**{STATE_KEY_DESKTOP_AGENT_SCREENSHOTS: True})
+@pytest.mark.parametrize(
+    ("leaf", "on_a_mac", "passed", "note"),
+    [
+        ({}, False, (), ""),
+        # macOS can ask at the first capture: only the person's own Run check may cause that.
+        ({}, True, (), OBS_UNCHECKED_DESKTOP_NOTE),
+        ({}, True, (False,), OBS_UNCHECKED_DESKTOP_NOTE),
+        ({}, True, (True,), ""),
+        # Run again with no window open: what macOS had to ask is asked.
+        ({}, True, (True, False), ""),
+        ({STATE_KEY_DESKTOP_AGENT_SCREENSHOTS: True}, True, (), ""),
+        (OFF, True, (True,), OBS_SUPPRESSED_DESKTOP_NOTE),
+    ],
+)
+def test_a_switch_nobody_touched_waits_for_the_run_check_on_a_mac(
+    fake, held, keystone, home: Path, monkeypatch, leaf, on_a_mac, passed, note
+) -> None:
+    from kiro_crew.computer_use import check_record, desktop_session
+
+    identity_here = (("host", "desktop"), ("macos", "26"))
+    monkeypatch.setattr("kiro_crew.platform_compat.IS_MACOS", on_a_mac)
+    monkeypatch.setattr(desktop_session, "macos_check_identity", lambda: identity_here)
+    for outcome in passed:
+        # An update asks nothing again, so a check of an older version counts.
+        check_record.record(
+            check_record.leaf_dir(home), identity_here, "0.1", passed=outcome, detail="", at=1.0
+        )
+    keystone(**leaf)
     text = _get_state(DESK)
-    assert _calls(fake, "snapshot")[-1]["want_image"] is True
-    assert len(list(fake.shots.iterdir())) == 1
-    assert OBS_SUPPRESSED_DESKTOP_NOTE not in text
+    assert _calls(fake, "snapshot")[-1]["want_image"] is not bool(note)
+    assert len(list(fake.shots.iterdir())) == (0 if note else 1)
+    notes = {OBS_SUPPRESSED_DESKTOP_NOTE, OBS_UNCHECKED_DESKTOP_NOTE}
+    assert {said for said in notes if said in text} == ({note} if note else set())
+    # The request itself says so too, for an agent that asks for no picture.
+    said = {
+        "": panel_api.SCREEN_SCREENSHOTS_ON,
+        OBS_UNCHECKED_DESKTOP_NOTE: panel_api.SCREEN_NOT_CHECKED,
+        OBS_SUPPRESSED_DESKTOP_NOTE: panel_api.SCREEN_TEXT_ONLY,
+    }
+    assert panel_api.read_facts().screen == said[note]
 
 
-@pytest.mark.parametrize("value", ["true", 1, "yes", None, [True]])
-def test_only_a_literal_true_turns_the_switch_on(fake, held, keystone, value: Any) -> None:
+def test_a_switch_turned_off_during_the_question_permits_no_picture(
+    held, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Untouched waits for the check and off is off, so no mix of the two reads as on."""
+    from kiro_crew.computer_use import setup
+
+    reads = iter([({}, None), (OFF, None)])
+    monkeypatch.setattr("kiro_crew.platform_compat.IS_MACOS", True)
+    monkeypatch.setattr(setup, "macos_check_passed", lambda: False)
+    monkeypatch.setattr(enable_state, "load_state_for_report", lambda: next(reads))
+    assert desktop_agent.screenshots_withheld(DESK, attested=True) is True
+
+
+@pytest.mark.parametrize("value", [False, "true", 1, "yes", None, [True]])
+def test_any_other_value_than_true_keeps_the_switch_off(fake, held, keystone, value: Any) -> None:
     keystone(**{STATE_KEY_DESKTOP_AGENT_SCREENSHOTS: value})
     assert enable_state.desktop_agent_screenshots() is False
     _get_state(DESK)
@@ -225,10 +296,10 @@ def test_only_a_literal_true_turns_the_switch_on(fake, held, keystone, value: An
 def test_the_leaf_reads_off_from_an_unreadable_keystone(home: Path) -> None:
     (home / "computer_use.json").write_text("{not json", encoding="utf-8")
     assert enable_state.desktop_agent_screenshots() is False
-    assert enable_state.desktop_agent_screenshots({"desktop_agent_screenshots": True}) is True
 
 
-def test_the_channels_drop_only_the_screenshot_for_a_desktop_session(fake, held) -> None:
+def test_the_channels_drop_only_the_screenshot_for_a_desktop_session(fake, held, keystone) -> None:
+    keystone(**OFF)
     desk = gate.permitted_observation_channels(session_key=DESK)
     other = gate.permitted_observation_channels(session_key=OTHER)
     assert OBS_SCREENSHOT not in desk
@@ -237,10 +308,9 @@ def test_the_channels_drop_only_the_screenshot_for_a_desktop_session(fake, held)
     assert gate.withheld_screenshot_note(session_key=OTHER) == OBS_SUPPRESSED_NOTE
 
 
-def test_the_ceiling_reads_whether_the_running_call_was_attested(fake, held) -> None:
+def test_the_ceiling_reads_whether_the_running_call_was_attested(fake, held, keystone) -> None:
     """While a desktop turn is live an unattested call is a desktop caller's."""
-    from kiro_crew.computer_use import desktop_agent
-
+    keystone(**OFF)
     held.start_run(DESK)
     assert OBS_SCREENSHOT in gate.permitted_observation_channels(session_key=OTHER)
     with desktop_agent.calling(OTHER, attested=False):
@@ -263,8 +333,6 @@ def test_a_dispatch_that_names_no_attestation_has_no_root(fake, held) -> None:
 
 
 def test_a_check_that_cannot_be_made_withholds_the_screenshot(monkeypatch) -> None:
-    from kiro_crew.computer_use import desktop_agent
-
     def broken(_session_key: str, *, attested: bool) -> bool:
         raise RuntimeError("keystone unreadable")
 
@@ -273,7 +341,8 @@ def test_a_check_that_cannot_be_made_withholds_the_screenshot(monkeypatch) -> No
     assert gate.withheld_screenshot_note(session_key=OTHER) == OBS_SUPPRESSED_DESKTOP_NOTE
 
 
-def test_the_ceiling_drops_an_image_that_reached_a_desktop_reply(fake, held) -> None:
+def test_the_ceiling_drops_an_image_that_reached_a_desktop_reply(fake, held, keystone) -> None:
+    keystone(**OFF)
     payload = {PAYLOAD_SCREENSHOT: "/tmp/shot.jpeg", "tree": "kept", "screenshot_bytes": 9}
     dropped = gate.apply_observation_ceiling(payload, session_key=DESK)
     assert not dropped.get(PAYLOAD_SCREENSHOT)
@@ -284,7 +353,8 @@ def test_the_ceiling_drops_an_image_that_reached_a_desktop_reply(fake, held) -> 
     assert kept[PAYLOAD_SCREENSHOT] == "/tmp/shot.jpeg"
 
 
-def test_a_launch_refresh_takes_no_image_for_a_desktop_session(fake, held) -> None:
+def test_a_launch_refresh_takes_no_image_for_a_desktop_session(fake, held, keystone) -> None:
+    keystone(**OFF)
     held.start_run(DESK)
     out = tools.dispatch_tool(
         "computer_launch_app", {"app": "Fake Draw"}, session_key=DESK, attested=True
@@ -301,6 +371,7 @@ async def test_the_invoke_leg_opens_no_frame_scope_for_a_desktop_session(
 ) -> None:
     from kiro_crew.computer_use import screencast
 
+    keystone(**OFF)
     seen: dict[str, Any] = {}
 
     def _fake_dispatch(tool_name, args, *, session_key, agent="", app="", **_kw):
@@ -343,7 +414,7 @@ def test_a_stopped_or_paused_run_refuses_the_desktop_sessions_clicks(
     assert len(_calls(fake, "click")) == 1
 
 
-def test_a_desktop_sessions_click_names_the_target_for_the_takeover_poll(fake, held) -> None:
+def test_a_desktop_sessions_click_names_the_target(fake, held) -> None:
     _get_state(DESK)
     held.start_run(DESK)
     tools.dispatch_tool(
@@ -394,54 +465,878 @@ def test_a_pointer_click_waits_for_a_second_of_quiet(fake, held, idle: Idle) -> 
     assert len(_calls(fake, "click")) == 1
 
 
+KEYS = ("computer_type_text", {**FILES, "element_index": 4, "text": "hi"}, "type_text")
+PRESS = ("computer_click", {**FILES, "element_index": 4}, "click")
+
+
 @pytest.mark.parametrize("event_type", [CG_EVENT_KEY_DOWN, CG_EVENT_LEFT_MOUSE_DOWN])
-def test_the_person_acting_during_a_typed_text_call_pauses_the_run(
-    fake, held, idle: Idle, clock: Clock, monkeypatch: pytest.MonkeyPatch, event_type: int
+@pytest.mark.parametrize("tool, args, method", [KEYS, PRESS])
+def test_a_verb_waits_while_the_person_works_in_its_window(
+    fake, held, idle: Idle, clock: Clock, tool: str, args: Any, method: str, event_type: int
 ) -> None:
-    """Typed text is posted to the app's pid, so the person's input during it is theirs."""
     _get_state(DESK)
     held.start_run(DESK)
-    polled: list[bool] = []
-    typed = fake.type_text
+    idle.by_type[event_type] = 0.1
+    began = clock.now
+    out = tools.dispatch_tool(tool, args, session_key=DESK, attested=True)
+    assert len(_calls(fake, method)) == 1, out
+    assert clock.now - began >= HANDS_QUIET_SECS - 0.1
+    assert held.snapshot().state == RUN_RUNNING
+    # Another chat's call is none of the desktop agent's.
+    idle.by_type[event_type] = 0.0
+    began = clock.now
+    _get_state(OTHER)
+    tools.dispatch_tool(tool, args, session_key=OTHER, attested=True)
+    assert clock.now == began
 
-    def type_text_while_the_person_acts(*args: Any, **kwargs: Any) -> Any:
-        clock.now += 2
-        idle.by_type[event_type] = 0.1
-        polled.append(held.poll_once())
-        return typed(*args, **kwargs)
 
-    monkeypatch.setattr(fake, "type_text", type_text_while_the_person_acts)
-    tools.dispatch_tool(
-        "computer_type_text",
-        {**FILES, "element_index": 4, "text": "hi"},
-        session_key=DESK,
-        attested=True,
+@pytest.mark.parametrize(
+    "call, waits",
+    [
+        (PRESS, False),
+        (KEYS, True),
+        # A menu takes the keys, whatever window it opens in.
+        (("computer_click", {**PRESS[1], "mouse_button": "right"}, "click"), True),
+        # A click in a field gives it the focus, and a text that is set in it does not.
+        (("computer_click", {**FILES, "element_index": 6}, "click"), True),
+        (("computer_set_value", {**FILES, "element_index": 6, "value": "hi"}, "set_value"), False),
+        (
+            (
+                "computer_perform_action",
+                {**FILES, "element_index": 4, "action": "AXShowMenu"},
+                "perform_action",
+            ),
+            True,
+        ),
+        # So does a window that comes up over the one they type in.
+        (
+            (
+                "computer_perform_action",
+                {**FILES, "element_index": 1, "action": "AXRaise"},
+                "perform_action",
+            ),
+            True,
+        ),
+    ],
+)
+def test_in_another_window_only_a_verb_that_takes_the_keys_waits(
+    fake, held, idle: Idle, clock: Clock, monkeypatch: pytest.MonkeyPatch, call: Any, waits: bool
+) -> None:
+    tool, args, method = call
+    monkeypatch.setattr(fake, "keys_elsewhere", lambda _app: True)
+    _get_state(DESK)
+    held.start_run(DESK)
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
+    began = clock.now
+    tools.dispatch_tool(tool, args, session_key=DESK, attested=True)
+    assert len(_calls(fake, method)) == 1
+    assert (clock.now > began) is waits
+
+
+def test_a_person_who_starts_after_the_wait_is_found_right_before_the_act(
+    fake, held, idle: Idle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.computer_use import served_call
+
+    _get_state(DESK)
+    held.start_run(DESK)
+
+    def types_meanwhile(*_args: Any, **_kwargs: Any) -> Any:
+        idle.by_type[CG_EVENT_KEY_DOWN] = 0.0
+        served_call.check()
+        raise AssertionError("it acted")
+
+    monkeypatch.setattr(fake, "type_text", types_meanwhile)
+    text = tools.dispatch_tool(KEYS[0], KEYS[1], session_key=DESK, attested=True)
+    assert REFUSAL_PERSON_THERE in text
+    assert held.snapshot().state == RUN_RUNNING
+
+
+def test_a_scroll_while_the_driver_checks_the_window_refuses_the_point(
+    fake, held, idle: Idle, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.computer_use import served_call
+
+    _get_state(DESK)
+    held.start_run(DESK)
+    clock.now = time.monotonic() + 10  # the snapshot's own clock
+
+    def scrolled(*_args: Any, **_kwargs: Any) -> Any:
+        idle.by_type[CG_EVENT_SCROLL_WHEEL] = 0.0
+        served_call.check()
+        raise AssertionError("it acted")
+
+    monkeypatch.setattr(fake, "click", scrolled)
+    click = {**FILES, "x": 300, "y": 200, "click_method": "app_post"}
+    out = tools.dispatch_tool("computer_click", click, session_key=DESK, attested=True)
+    assert REFUSAL_POINT_OLD in out, out
+
+
+@pytest.mark.parametrize(
+    ("method", "lasts", "why"),
+    [
+        ("global", 0.1, REFUSAL_PERSON_ACTIVE),
+        ("global", 2.0, REFUSAL_POINT_OLD),
+        ("app_post", 0.1, REFUSAL_POINT_OLD),
+        ("sky_click", 0.1, REFUSAL_POINT_OLD),
+    ],
+)
+def test_a_scroll_during_the_last_look_at_the_screen_keeps_the_click_back(
+    fake,
+    held,
+    idle: Idle,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    lasts: float,
+    why: str,
+) -> None:
+    from kiro_crew.computer_use import served_call
+
+    _get_state(DESK)
+    held.start_run(DESK)
+
+    def scrolled(*_args: Any, **_kwargs: Any) -> Any:
+        clock.now = time.monotonic()  # the call's own clock
+        served_call.check()
+        # While it is asked whose pixel that is, which can take longer than the pointer rule
+        # looks back.
+        clock.now = time.monotonic() + 0.1 + lasts
+        idle.by_type[CG_EVENT_SCROLL_WHEEL] = lasts
+        served_call.check_over()
+        raise AssertionError("it acted")
+
+    monkeypatch.setattr(fake, "click", scrolled)
+    out = _click(click_method=method)
+    assert why in out, out
+    assert held.snapshot().sky_clicked == frozenset(), "kept back is not tried"
+
+
+def test_a_key_during_the_last_read_of_the_field_keeps_the_write_back(
+    fake, held, idle: Idle, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.computer_use import served_call
+
+    _get_state(DESK)
+    held.start_run(DESK)
+
+    def typed(*_args: Any, **_kwargs: Any) -> Any:
+        clock.now = time.monotonic()  # the call's own clock
+        served_call.check()
+        served_call.check_over()
+        clock.now = time.monotonic() + 1
+        idle.by_type[CG_EVENT_KEY_DOWN] = 0.0
+        served_call.check_over()
+        raise AssertionError("it acted")
+
+    monkeypatch.setattr(fake, "set_value", typed)
+    write = {**FILES, "element_index": 4, "value": "hi"}
+    out = tools.dispatch_tool("computer_set_value", write, session_key=DESK, attested=True)
+    assert REFUSAL_PERSON_THERE in out, out
+
+
+def test_a_stop_while_the_app_says_whether_it_is_in_front_keeps_the_click_back(
+    fake, held, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow answer is asked for before the last look at the run, not after it."""
+    from kiro_crew.computer_use import served_call
+
+    monkeypatch.setattr(fake, "frontmost", lambda _app: True)
+    _get_state(DESK)
+    held.start_run(DESK)
+
+    def answers_late(_app: Any) -> bool:
+        held.stop()
+        return True
+
+    def click(*_args: Any, **_kwargs: Any) -> Any:
+        monkeypatch.setattr(fake, "frontmost", answers_late)
+        served_call.check()
+        raise AssertionError("it acted")
+
+    monkeypatch.setattr(fake, "click", click)
+    out = _click(click_method="global")
+    assert REFUSAL_STOPPED in out, out
+
+
+@pytest.mark.parametrize(
+    ("args", "meanwhile"),
+    [
+        (PRESS[1], "it expired"),
+        (PRESS[1], "another control has the number"),
+        # Of a place with no control the rows do not tell what a drawing shows now.
+        ({**FILES, "x": 300, "y": 200}, "another call read the window"),
+        # The point is of no read at all, so that one says nothing of it.
+        ({**FILES, "x": 300, "y": 200}, "the first read of the window"),
+    ],
+)
+def test_a_call_whose_read_is_gone_after_the_wait_does_not_act(
+    fake, held, idle: Idle, monkeypatch: pytest.MonkeyPatch, args: dict, meanwhile: str
+) -> None:
+    if meanwhile != "the first read of the window":
+        _get_state(DESK)
+    held.start_run(DESK)
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
+    index, passes = cu_service.get_shared_service().index, held._wait
+
+    def long_wait(secs: float) -> None:
+        passes(secs)
+        if meanwhile == "it expired":
+            monkeypatch.setattr(index, "_ttl", -1.0)
+            return
+        if meanwhile == "another control has the number":
+            _lists(fake, "Ana", "Ben")
+        _get_state(DESK)
+
+    held._wait = long_wait
+    out = tools.dispatch_tool(PRESS[0], args, session_key=DESK, attested=True)
+    assert _calls(fake, PRESS[2]) == []
+    assert tools.REFUSAL_READ_AGAIN in out and "Fake Files" in out, out
+
+
+@pytest.mark.parametrize("by", ["number", "point"])
+@pytest.mark.parametrize(
+    "found",
+    ["the same", "another", "the same, allowed on a card", "the same, judged", "another, judged"],
+)
+def test_a_call_goes_on_when_another_one_read_the_same_during_the_wait(
+    fake, held, idle: Idle, by: str, found: str
+) -> None:
+    """Two presses of one message: the reply to the first reads the window while the second waits."""
+    shows, args = (_lists, FIRST) if by == "number" else (_shows, {**FILES, **ON_SAVE})
+    names, others = (("Ana", "Ben"), ("Ben", "Ana")) if by == "number" else (("Save",), ("Delete",))
+    if "judged" in found and by == "number":
+        shows = partial(_lists, button="Open")  # a press of Remove would have asked
+    shows(fake, *names)
+    _get_state(DESK)
+    held.start_run(DESK)
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
+    index, passes = cu_service.get_shared_service().index, held._wait
+    read = index.held(FAKE_FILES_APP.window_key, session_key=DESK)
+    allowed: Any = frozenset({reading_of(read)}) if "card" in found else None
+    if "judged" in found:  # as Approve for me lets it through, without a card
+        allowed = commit_rule.judged(DESK, PRESS[0], args)
+        assert allowed is not None
+
+    def long_wait(secs: float) -> None:
+        passes(secs)
+        shows(fake, *(others if "another" in found else names))
+        _get_state(DESK)
+
+    held._wait = long_wait
+    out = tools.dispatch_tool(PRESS[0], args, session_key=DESK, attested=True, allowed=allowed)
+    if found in ("the same", "the same, judged"):
+        assert len(_calls(fake, "click")) == 1, out
+        return
+    assert _calls(fake, "click") == [], out
+    assert tools.REFUSAL_READ_AGAIN in out, out
+
+
+def test_computer_use_turned_off_during_the_wait_ends_the_call(
+    fake, held, idle: Idle, keystone
+) -> None:
+    _get_state(DESK)
+    held.start_run(DESK)
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
+    passes = held._wait
+
+    def turned_off(secs: float) -> None:
+        keystone(enabled=False)  # in the file itself, so no Stop comes with it
+        passes(secs)
+
+    held._wait = turned_off
+    out = tools.dispatch_tool(PRESS[0], PRESS[1], session_key=DESK, attested=True)
+    assert tools.REFUSAL_DISABLED in out, out
+    assert _calls(fake, "click") == []
+
+
+#: On the Save button of Fake Files, and on a part of its window with no control.
+ON_SAVE = {"x": 294, "y": 140}
+ON_NO_CONTROL = {"x": 300, "y": 200}
+
+
+class Person:
+    """The person at this Mac: each thing they do shows in the idle times and in the count of
+    presses, and the reads of the window are on the hold's clock."""
+
+    def __init__(self, fake: Any, held: Hold, idle: Idle, clock: Clock) -> None:
+        self.held, self.idle, self.clock = held, idle, clock
+        self.made = dict.fromkeys(COUNTED_EVENT_TYPES, 7)
+        self.told = self.front = True
+        self.rows: Any = None  # the part of a long list that a read gives
+        self.before = self.meanwhile = lambda: None
+        clock.now = time.monotonic() - 20  # all they do is over before the call
+        held.count_presses = self.count
+        held._frontmost = lambda _pid: self.front
+        self._read, self._send = fake.snapshot, fake.click
+        fake.snapshot, fake.click = self.snapshot, self.sends
+
+    def count(self) -> "tuple[int, ...]":
+        return tuple(self.made.values()) * 2 if self.told else ()
+
+    def snapshot(self, *args: Any) -> DriverResult:
+        out = self._read(*args)
+        rows = tuple(  # "#101" is a cell with that number
+            replace(rec, value="", number=float(rec.value[1:])) if rec.value[:1] == "#" else rec
+            for rec in out.snapshot.elements
+        )
+        at = {"captured_at": self.clock.now, "presses": self.count(), "in_front": self.front}
+        at["rows"] = self.rows
+        return replace(out, snapshot=replace(out.snapshot, elements=rows, **at))
+
+    def sends(self, *args: Any, **kwargs: Any) -> DriverResult:
+        """As a driver does it: with a last look at whether the call may still act."""
+        from kiro_crew.computer_use import served_call
+
+        self.before()  # as the driver finds the control
+        try:
+            served_call.check()
+            self.meanwhile()  # as the driver takes its own last look at the screen
+            served_call.check_over()
+        except ComputerUseError as exc:
+            return DriverResult(ok=False, text=str(exc))
+        return self._send(*args, **kwargs)
+
+    def scrolls(self) -> None:
+        self._does(CG_EVENT_SCROLL_WHEEL)
+
+    def types(self) -> None:
+        self._does(CG_EVENT_KEY_DOWN)
+
+    def clicks(self, *, panel: bool = False) -> None:
+        self._does(CG_EVENT_LEFT_MOUSE_DOWN, CG_EVENT_LEFT_MOUSE_UP)
+        if panel:
+            self.held.note_panel_input()
+
+    def _does(self, *kinds: int) -> None:
+        self.held._wait(2.0)  # the last thing they did is over
+        for kind in kinds:
+            self.idle.by_type[kind] = 0.0
+            if kind in self.made:
+                self.made[kind] += 1
+
+
+@pytest.fixture
+def person(fake, held, idle: Idle, clock: Clock, monkeypatch: pytest.MonkeyPatch) -> Person:
+    for name in ("snapshot", "click"):
+        monkeypatch.setattr(fake, name, getattr(fake, name))  # put back afterwards
+    return Person(fake, held, idle, clock)
+
+
+def _read_and_run(held: Hold) -> None:
+    _get_state(DESK)
+    held.start_run(DESK)
+
+
+def _shows(fake: Any, title: str, *, at: float = 54.0) -> None:
+    """Fake Files with one button, on the place of Save or beside it."""
+    button = FakeNode(role="AXButton", title=title, frame=(at, 12.0, 44.0, 24.0))
+    window = FakeNode(
+        role="AXWindow", title="Documents", frame=(0.0, 0.0, 900.0, 600.0), children=(button,)
     )
-    # Noticed during the call, and decided once it settled: no own-input window
-    # claimed it.
-    assert polled == [False]
-    clock.now += PANEL_INPUT_SETTLE_SECS
-    idle.by_type[event_type] += PANEL_INPUT_SETTLE_SECS
-    assert held.poll_once() is True
-    run = held.snapshot()
-    assert (run.state, run.reason) == (RUN_PAUSED, REASON_TAKEOVER)
+    fake.stage_tree(FAKE_FILES_APP.key, window)
 
 
-def test_a_desktop_launch_names_the_launched_app_for_the_takeover_poll(
+def _looks_before_the_click(fake: Any) -> int:
+    """How often the window was read between the agent's own read and the click."""
+    names = [name for name, _ in fake.calls]
+    return names[: names.index("click")].count("snapshot") - 1
+
+
+@pytest.mark.parametrize("does", ["a scroll", "a click", "a click, then Allow"])
+def test_a_point_on_the_same_control_is_clicked_after_the_person_used_the_window(
+    fake, held, person: Person, does: str
+) -> None:
+    _shows(fake, "Save")
+    _read_and_run(held)
+    person.scrolls() if does == "a scroll" else person.clicks()
+    if does == "a click, then Allow":
+        person.clicks(panel=True)
+    out = _click(**ON_SAVE, click_method="app_post")
+    assert len(_calls(fake, "click")) == 1, out
+    assert _looks_before_the_click(fake) == 1
+    assert _calls(fake, "snapshot")[1]["want_image"] is False
+    assert "person" not in out, "nobody is told of the second look"
+    assert held.snapshot().state == RUN_RUNNING
+
+
+@pytest.mark.parametrize("does", ["a scroll", "a click, then Allow"])
+@pytest.mark.parametrize("found", ["another", "beside", "no control", "no window"])
+def test_a_point_on_something_else_is_refused_with_the_window_as_it_is(
+    fake, held, person: Person, monkeypatch: pytest.MonkeyPatch, does: str, found: str
+) -> None:
+    _shows(fake, "Save")
+    _read_and_run(held)
+    if does == "a scroll":
+        person.scrolls()
+    else:
+        person.clicks()
+        person.clicks(panel=True)
+    if found == "no window":
+        monkeypatch.setattr(cu_service.ComputerUseService, "look_again", lambda *_args: None)
+    elif found == "another":
+        _shows(fake, "Delete")
+    elif found == "beside":
+        _shows(fake, "Save", at=80.0)
+    # Of a place with no control the rows do not tell what a drawing shows now.
+    point = ON_NO_CONTROL if found == "no control" else ON_SAVE
+    out = _click(**point, click_method="app_post")
+    assert _calls(fake, "click") == [], out
+    assert POINT_OLD in out and tools.REFUSAL_READ_AGAIN in out and "Documents" in out, out
+    assert held.snapshot().state == RUN_RUNNING
+    # The window that came with it is a new read, so a point chosen from it is good.
+    out = _click(**point, click_method="app_post")
+    assert len(_calls(fake, "click")) == 1, out
+
+
+@pytest.mark.parametrize("found", ["the same", "another", "switched off", "another by then"])
+def test_a_point_pressed_as_the_control_there_is_held_to_what_the_agent_saw(
+    fake, held, person: Person, monkeypatch: pytest.MonkeyPatch, found: str
+) -> None:
+    """A Mac presses the control at the point. That comes after the look for what the person
+    changed, and what it refuses stays refused."""
+    control = PointHit("AXButton", "Save", (54.0, 12.0, 44.0, 24.0), found != "switched off")
+    monkeypatch.setattr(fake, "point_click_roles", frozenset({"AXButton"}))
+    monkeypatch.setattr(fake, "posts_points", True)
+    monkeypatch.setattr(fake, "window_bounds", lambda _app: FAKE_WINDOW_BOUNDS)
+    monkeypatch.setattr(fake, "point_target", lambda *_args, **_kwargs: control)
+    _shows(fake, "Save")
+    _read_and_run(held)
+    person.clicks()
+    if found == "another":
+        _shows(fake, "Delete")
+    elif found == "another by then":
+        person.before = person.clicks
+    out = _click(**ON_SAVE)
+    if found == "the same":
+        (sent,) = _calls(fake, "click")
+        assert (sent["method"], sent["point"]) == (CLICK_METHOD_ACCESSIBILITY, None), out
+        return
+    assert _calls(fake, "click") == [], out
+    assert ("disabled" if found == "switched off" else POINT_OLD) in out, out
+
+
+@pytest.mark.parametrize("does", ["nothing", "a click", "Stop"])
+def test_what_the_person_does_while_a_judged_point_is_looked_at_keeps_the_press_back(
+    fake, held, person: Person, monkeypatch: pytest.MonkeyPatch, does: str
+) -> None:
+    """A driver looks at what is at the point right before the press, and that takes a moment."""
+    control = PointHit("AXButton", "Save", (54.0, 12.0, 44.0, 24.0), True)
+    acts = {"nothing": lambda: None, "a click": person.clicks, "Stop": held.stop}
+    looks, sends = [], person._send
+
+    def look(*_args: Any, **_kwargs: Any) -> PointHit:
+        looks.append(control)
+        if len(looks) == 2:  # the first one is before the driver's turn
+            acts[does]()
+        return control
+
+    def press(*args: Any, **kwargs: Any) -> DriverResult:
+        may = tools.served_call.current().press
+        if why := may():
+            return DriverResult(ok=False, text=why)
+        # The first press of a double click can show as theirs: only a Stop keeps the second back.
+        person.clicks()
+        assert may() is None
+        held.stop()
+        assert may()
+        return sends(*args, **kwargs)
+
+    monkeypatch.setattr(fake, "point_click_roles", frozenset({"AXButton"}))
+    monkeypatch.setattr(fake, "point_target", look)
+    monkeypatch.setattr(person, "_send", press)
+    _shows(fake, "Save")
+    _read_and_run(held)
+    args = {**FILES, **ON_SAVE, "click_method": "app_post"}
+    allowed = commit_rule.judged(DESK, "computer_click", args)
+    out = tools.dispatch_tool(
+        "computer_click", args, session_key=DESK, attested=True, allowed=allowed
+    )
+    # One look before the driver's turn, and one each time it asks.
+    assert len(looks) == (4 if does == "nothing" else 2), out
+    assert len(_calls(fake, "click")) == (does == "nothing"), out
+
+
+def _lists(fake: Any, *names: str, down: float = 0.0, button: str = "Remove") -> None:
+    """Fake Files with a line for each of *names*: the name, and *button* beside it."""
+    lines = []
+    for line, name in enumerate(names):
+        y = 40.0 + 30.0 * line + down
+        lines += [
+            FakeNode(role="AXStaticText", value=name, frame=(20.0, y, 80.0, 20.0)),
+            FakeNode(role="AXButton", title=button, frame=(200.0, y, 60.0, 20.0)),
+        ]
+    window = FakeNode(
+        role="AXWindow", title="People", frame=(0.0, 0.0, 900.0, 600.0), children=tuple(lines)
+    )
+    fake.stage_tree(FAKE_FILES_APP.key, window)
+
+
+#: The number of the first button of :func:`_lists`.
+FIRST = {**FILES, "element_index": 2}
+
+
+@pytest.mark.parametrize("does", ["a scroll", "a click", "a click, then Allow", "a key"])
+@pytest.mark.parametrize("found", ["the same", "scrolled", "sorted", "one", "no window"])
+def test_a_press_by_number_is_on_the_line_it_was_chosen_on(
+    fake, held, person: Person, monkeypatch: pytest.MonkeyPatch, does: str, found: str
+) -> None:
+    _lists(fake, "Ana", "Ben")
+    _read_and_run(held)
+    {"a scroll": person.scrolls, "a key": person.types}.get(does, person.clicks)()
+    if does == "a click, then Allow":
+        person.clicks(panel=True)
+    if found == "scrolled":
+        _lists(fake, "Ana", "Ben", down=-12.0)
+    elif found == "sorted":
+        _lists(fake, "Ben", "Ana")
+    elif found == "one":
+        _lists(fake, "Ben")
+    elif found == "no window":
+        monkeypatch.setattr(cu_service.ComputerUseService, "look_again", lambda *_args: None)
+    out = tools.dispatch_tool("computer_click", FIRST, session_key=DESK, attested=True)
+    if found in ("the same", "scrolled"):
+        assert len(_calls(fake, "click")) == 1, out
+        assert "person" not in out, "nobody is told of the second look"
+        return
+    assert _calls(fake, "click") == [], out
+    assert POINT_OLD in out and tools.REFUSAL_READ_AGAIN in out and "People" in out, out
+    assert held.snapshot().state == RUN_RUNNING
+    # The window that came with it is a new read, so a number chosen from it is good.
+    out = tools.dispatch_tool("computer_click", FIRST, session_key=DESK, attested=True)
+    assert len(_calls(fake, "click")) == 1, out
+
+
+def _accounts(fake: Any, *names: str) -> None:
+    """Fake Files with a group for each of *names*, and the same people in each."""
+    groups = []
+    for at, name in enumerate(names):
+        top, lines = 40.0 + 120.0 * at, []
+        for y, who in ((top + 30.0, "Ana"), (top + 60.0, "Ben")):
+            lines += [
+                FakeNode(role="AXStaticText", value=who, frame=(20.0, y, 80.0, 20.0)),
+                FakeNode(role="AXButton", title="Remove", frame=(200.0, y, 60.0, 20.0)),
+            ]
+        said = FakeNode(role="AXStaticText", value=name, frame=(20.0, top, 80.0, 20.0))
+        people = FakeNode(role="AXList", children=tuple(lines))
+        groups.append(FakeNode(role="AXGroup", children=(said, people)))
+    fake.stage_tree(
+        FAKE_FILES_APP.key,
+        FakeNode(role="AXWindow", title="Accounts", children=tuple(groups)),
+    )
+
+
+@pytest.mark.parametrize("rows, names, at", [(_lists, "#1 #2", 2), (_accounts, "Work Home", 5)])
+def test_rows_that_differ_only_by_a_number_or_their_group_are_not_taken_for_each_other(
+    fake, held, person: Person, rows: Any, names: str, at: int
+) -> None:
+    rows(fake, *names.split())
+    _read_and_run(held)
+    person.clicks()
+    rows(fake, *reversed(names.split()))
+    press = {**FILES, "element_index": at}
+    out = tools.dispatch_tool("computer_click", press, session_key=DESK, attested=True)
+    assert _calls(fake, "click") == [] and POINT_OLD in out, out
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_a_long_list_that_shows_another_part_hands_back_the_window(
+    fake, held, person: Person, moved: bool
+) -> None:
+    """Its rows can read alike, and the driver would look for the number in the part read before."""
+    _lists(fake, "Ana", "Ana")
+    person.rows = ListRows("com.apple.Notes", "notes", 0, 2, 900)
+    _read_and_run(held)
+    person.scrolls()
+    if moved:
+        person.rows = replace(person.rows, start=2, stop=4)
+    out = tools.dispatch_tool("computer_click", FIRST, session_key=DESK, attested=True)
+    assert len(_calls(fake, "click")) == (0 if moved else 1), out
+    assert (POINT_OLD in out) is moved, out
+
+
+@pytest.mark.parametrize("looked", [True, False])
+@pytest.mark.parametrize("when", ["before", "meanwhile"])
+def test_a_scroll_while_the_driver_finds_the_row_hands_back_the_window(
+    fake, held, person: Person, when: str, looked: bool
+) -> None:
+    """The next row can have the number by then, so the agent is shown the window as it is."""
+    _lists(fake, "Ana", "Ben")
+    _read_and_run(held)
+    if looked:
+        person.clicks()
+
+    def scrolls() -> None:
+        if when == "meanwhile":
+            person.clock.now = time.monotonic() + 1  # after the driver's question
+        person.scrolls()
+        _lists(fake, "Ben", "Cem")
+
+    setattr(person, when, scrolls)
+    out = tools.dispatch_tool("computer_click", FIRST, session_key=DESK, attested=True)
+    assert _calls(fake, "click") == [], out
+    assert POINT_OLD in out and tools.REFUSAL_READ_AGAIN in out and "Cem" in out, out
+    if when == "before":
+        person.before = lambda: None
+        out = tools.dispatch_tool("computer_click", FIRST, session_key=DESK, attested=True)
+        assert len(_calls(fake, "click")) == 1, out
+
+
+@pytest.mark.parametrize("does, goes_on", [("types", True), ("clicks", False), ("scrolls", False)])
+def test_typing_in_another_window_of_the_app_keeps_no_press_by_number_back(
+    fake, held, person: Person, monkeypatch: pytest.MonkeyPatch, does: str, goes_on: bool
+) -> None:
+    monkeypatch.setattr(fake, "keys_elsewhere", lambda _app: True)
+    _lists(fake, "Ana", "Ben")
+    _read_and_run(held)
+    person.types()
+    person.before = getattr(person, does)
+    out = tools.dispatch_tool("computer_click", FIRST, session_key=DESK, attested=True)
+    assert len(_calls(fake, "click")) == (1 if goes_on else 0), out
+
+
+@pytest.mark.parametrize(
+    "tool, args, method, goes_on",
+    [
+        ("computer_type_text", {"text": "Ana"}, "type_text", True),
+        ("computer_press_key", {"key": "return"}, "press_key", False),
+    ],
+)
+def test_a_scroll_cuts_no_text_that_has_its_field(
+    fake,
+    held,
+    person: Person,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    args: Any,
+    method: str,
+    goes_on: bool,
+) -> None:
+    """Once it has the focus, the number of one of several fields means nothing to the rest. A key
+    can be a press first, and look for its control again when that press is not taken."""
+    from kiro_crew.computer_use import served_call
+
+    fields = [FakeNode(role="AXTextField", title="Name", traits=("editable",)) for _ in range(2)]
+    window = FakeNode(role="AXWindow", title="People", children=tuple(fields))
+    fake.stage_tree(FAKE_FILES_APP.key, window)
+    _read_and_run(held)
+    sends = getattr(fake, method)
+
+    def in_parts(*given: Any, **kwargs: Any) -> Any:
+        served_call.check()  # as the field gets the focus, or before the press
+        person.scrolls()
+        try:
+            served_call.check()  # as each part goes out, or before the key
+        except ComputerUseError as exc:
+            return DriverResult(ok=False, text=str(exc))
+        return sends(*given, **kwargs)
+
+    monkeypatch.setattr(fake, method, in_parts)
+    field = {**FILES, "element_index": 2}
+    out = tools.dispatch_tool(tool, {**field, **args}, session_key=DESK, attested=True)
+    assert len(_calls(fake, method)) == (1 if goes_on else 0), out
+    assert (POINT_OLD in out) is not goes_on, out
+
+
+@pytest.mark.parametrize(
+    "tool, args, method, stops",
+    [
+        ("computer_perform_action", {"action": "AXPress"}, "perform_action", True),
+        ("computer_set_value", {"value": "x"}, "set_value", True),
+        ("computer_scroll", {"direction": "down"}, "scroll", False),
+    ],
+)
+def test_every_verb_with_a_number_but_a_scroll_is_held_to_its_line(
+    fake, held, person: Person, tool: str, args: Any, method: str, stops: bool
+) -> None:
+    _lists(fake, "Ana", "Ben")
+    _read_and_run(held)
+    person.clicks()
+    _lists(fake, "Ben", "Ana")
+    out = tools.dispatch_tool(tool, {**FIRST, **args}, session_key=DESK, attested=True)
+    assert (POINT_OLD in out) is stops, out
+    assert len(_calls(fake, method)) == (0 if stops else 1), out
+
+
+@pytest.mark.parametrize("why", ["the only one", "another app", "nothing done"])
+def test_a_press_by_number_costs_a_second_look_only_when_it_can_be_another(
+    fake, held, person: Person, why: str
+) -> None:
+    person.front = why != "another app"
+    _lists(fake, "Ana", *(() if why == "the only one" else ("Ben",)))
+    _read_and_run(held)
+    if why != "nothing done":
+        person.types()
+    walks = []
+    looks = cu_service.ComputerUseService.look_again
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            cu_service.ComputerUseService,
+            "look_again",
+            lambda *args: walks.append(1) or looks(*args),
+        )
+        out = tools.dispatch_tool("computer_click", FIRST, session_key=DESK, attested=True)
+    assert len(_calls(fake, "click")) == 1, out
+    assert walks == []
+
+
+@pytest.mark.parametrize("ends", ["from_x", "to_x"])
+def test_both_ends_of_a_drag_are_looked_at(fake, held, person: Person, ends: str) -> None:
+    _shows(fake, "Save")
+    _read_and_run(held)
+    person.scrolls()
+    drag = {**FILES, "from_x": 280, "from_y": 140, "to_x": 294, "to_y": 140}
+    drag = {**drag, "click_method": "app_post", ends: 700}
+    out = tools.dispatch_tool("computer_drag", drag, session_key=DESK, attested=True)
+    assert _calls(fake, "drag") == [] and POINT_OLD in out, out
+
+
+@pytest.mark.parametrize("found", ["the same", "scrolled", "no control"])
+def test_a_scroll_over_a_window_behind_has_the_point_looked_at_again(
+    fake, held, person: Person, found: str
+) -> None:
+    """It moves the rows there, and says nothing of where it was: they may have read elsewhere."""
+    person.front = False
+    _shows(fake, "Save")
+    _read_and_run(held)
+    person.scrolls()
+    if found == "scrolled":
+        _shows(fake, "Save", at=80.0)
+    out = _click(**ON_NO_CONTROL if found == "no control" else ON_SAVE, click_method="app_post")
+    assert (POINT_OLD in out) is (found == "scrolled"), out
+    assert len(_calls(fake, "click")) == (0 if found == "scrolled" else 1)
+
+
+def test_work_in_another_app_after_the_second_look_keeps_no_click_back(
+    fake, held, person: Person
+) -> None:
+    _shows(fake, "Save")
+    _read_and_run(held)
+    person.front = False  # they went to another app and type there, now and as the click is sent
+    person.types()
+    person.meanwhile = person.types
+    out = _click(**ON_SAVE, click_method="app_post")
+    assert len(_calls(fake, "click")) == 1, out
+
+
+@pytest.mark.parametrize("in_the_app", [True, False])
+def test_a_click_that_one_on_the_panel_hides_right_before_the_act_is_counted(
+    fake, held, person: Person, in_the_app: bool
+) -> None:
+    _shows(fake, "Save")
+    _read_and_run(held)
+
+    def meanwhile() -> None:
+        person.clock.now = time.monotonic() + 1  # after the driver's question
+        if in_the_app:
+            person.clicks()
+        person.clicks(panel=True)
+
+    person.meanwhile = meanwhile
+    out = _click(**ON_SAVE, click_method="app_post")
+    assert (REFUSAL_POINT_OLD in out) is in_the_app, out
+    assert len(_calls(fake, "click")) == (0 if in_the_app else 1)
+
+
+def test_allow_alone_causes_no_second_look(fake, held, person: Person) -> None:
+    _read_and_run(held)
+    person.clicks(panel=True)
+    out = _click(**ON_NO_CONTROL, click_method="app_post")
+    assert len(_calls(fake, "click")) == 1, out
+    assert _looks_before_the_click(fake) == 0
+
+
+def test_a_count_that_cannot_be_told_costs_a_look_and_no_refusal(
+    fake, held, person: Person
+) -> None:
+    person.told = False
+    _read_and_run(held)
+    out = _click(**ON_NO_CONTROL, click_method="app_post")
+    assert len(_calls(fake, "click")) == 1, out
+    assert _looks_before_the_click(fake) == 1
+    # It was there at the read, and is not now.
+    person.told = True
+    _get_state(DESK)
+    person.told = False
+    out = _click(**ON_NO_CONTROL, click_method="app_post")
+    assert len(_calls(fake, "click")) == 2, out
+    # What was looked at then is another thing after all.
+    _shows(fake, "Save")
+    _get_state(DESK)
+    _shows(fake, "Delete")
+    out = _click(**ON_SAVE, click_method="app_post")
+    assert len(_calls(fake, "click")) == 2 and POINT_OLD in out, out
+
+
+def test_an_app_the_owner_took_off_the_list_during_the_wait_is_refused(
+    fake, held, idle: Idle, keystone
+) -> None:
+    _get_state(DESK)
+    held.start_run(DESK)
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
+    passes = held._wait
+
+    def changes(secs: float) -> None:
+        keystone(allowed_apps=["Fake Draw"])
+        passes(secs)
+
+    held._wait = changes
+    tools.dispatch_tool(PRESS[0], PRESS[1], session_key=DESK, attested=True)
+    assert _calls(fake, "click") == []
+
+
+def test_a_mouse_that_moves_during_the_wait_keeps_the_pointer(
     fake, held, idle: Idle, clock: Clock
 ) -> None:
+    _get_state(DESK)
+    held.start_run(DESK)
+    drag = {
+        **FILES,
+        "from_x": 300,
+        "from_y": 200,
+        "to_x": 320,
+        "to_y": 220,
+        "click_method": "global",
+    }
+    # It moves right after the first look at the pointer rule.
+    asked: list[int] = []
+
+    def moves(event_type: int) -> float:
+        asked.append(event_type)
+        return 0.0 if event_type == CG_EVENT_MOUSE_MOVED and asked.count(event_type) > 1 else 9.0
+
+    held._idle_reader = moves
+    out = tools.dispatch_tool("computer_drag", drag, session_key=DESK, attested=True)
+    assert REFUSAL_PERSON_ACTIVE in out, out
+    assert _calls(fake, "drag") == []
+
+
+@pytest.mark.parametrize("ends", ["stop", "shutdown"])
+def test_what_ends_a_wait_ends_the_call(
+    fake, held, idle: Idle, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    _get_state(DESK)
+    held.start_run(DESK)
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.0
+    ended: list[bool] = []
+
+    def end(_secs: float) -> None:
+        held.stop() if ends == "stop" else ended.append(True)
+
+    held._wait = end
+    stopping = SimpleNamespace(is_set=lambda: bool(ended))
+    monkeypatch.setattr("kiro_crew.shutdown_event", stopping)
+    text = tools.dispatch_tool(KEYS[0], KEYS[1], session_key=DESK, attested=True)
+    assert (REFUSAL_STOPPED if ends == "stop" else REFUSAL_NOT_RUNNING) in text
+    assert _calls(fake, "type_text") == []
+
+
+def test_a_desktop_launch_names_the_launched_app(fake, held) -> None:
     held.start_run(DESK)
     out = tools.dispatch_tool("computer_launch_app", DRAW, session_key=DESK, attested=True)
     assert _calls(fake, "launch_app"), out
     run = held.snapshot()
     assert (run.target_app, run.target_pid) == ("Fake Draw", 4104)
-    # The person typing in the app the run launched takes it back.
-    clock.now += 2
-    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
-    assert held.poll_once() is False
-    clock.now += PANEL_INPUT_SETTLE_SECS
-    assert held.poll_once() is True
-    assert held.snapshot().reason == REASON_TAKEOVER
 
 
 @pytest.mark.parametrize(
@@ -477,25 +1372,6 @@ def test_a_launch_that_finds_the_app_running_names_no_target(fake, held) -> None
     out = tools.dispatch_tool("computer_launch_app", FILES, session_key=DESK, attested=True)
     assert "already" in out.lower(), out
     assert (held.snapshot().target_app, held.snapshot().target_pid) == ("", 0)
-
-
-def test_a_click_inside_the_settle_time_after_a_takeover_is_refused(
-    fake, held, idle: Idle, clock: Clock
-) -> None:
-    """The poll noticed the person's key down; the next click waits for its decision."""
-    _get_state(DESK)
-    held.start_run(DESK)
-    click = {**FILES, "element_index": 4}
-    tools.dispatch_tool("computer_click", click, session_key=DESK, attested=True)
-    assert len(_calls(fake, "click")) == 1
-    clock.now += 2
-    idle.by_type[CG_EVENT_KEY_DOWN] = 0.02
-    assert held.poll_once() is False
-    clock.now += PANEL_INPUT_SETTLE_SECS / 3
-    text = tools.dispatch_tool("computer_click", click, session_key=DESK, attested=True)
-    assert REFUSAL_PAUSED in text
-    assert len(_calls(fake, "click")) == 1
-    assert (held.snapshot().state, held.snapshot().reason) == (RUN_PAUSED, REASON_TAKEOVER)
 
 
 def test_a_click_after_the_panels_own_input_goes_through(
@@ -610,6 +1486,25 @@ def test_a_sky_click_that_never_reached_the_driver_does_not_count(
     assert NOT_WITH_THE_MOUSE in _click(click_method="global")
 
 
+def test_a_sky_click_that_the_person_kept_back_does_not_count(
+    behind, idle: Idle, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing was sent, which says nothing about whether the app takes one."""
+    from kiro_crew.computer_use import served_call
+
+    clock.now = time.monotonic() + 10  # the snapshot's own clock
+
+    def scrolled(*_args: Any, **_kwargs: Any) -> DriverResult:
+        idle.by_type[CG_EVENT_SCROLL_WHEEL] = 0.0
+        return DriverResult(ok=False, text=str(served_call.current().refusal()))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(behind, "click", scrolled)
+        assert REFUSAL_POINT_OLD in _click(click_method="sky_click")
+    idle.by_type.clear()
+    assert NOT_WITH_THE_MOUSE in _click(click_method="global")
+
+
 def test_a_triple_sky_click_does_not_count(behind, monkeypatch: pytest.MonkeyPatch) -> None:
     """The driver refuses it before anything is posted, so nothing was tried."""
     refused = DriverResult(ok=False, text="two clicks at most")
@@ -671,9 +1566,10 @@ def _acted(fake: Any) -> int:
     return sum(len(_calls(fake, name)) for name in ("click", "type_text", "launch_app"))
 
 
-def test_a_sub_agent_acting_after_its_parents_turn_ended_is_refused(fake, held) -> None:
+def test_a_sub_agent_acting_after_its_parents_turn_ended_is_refused(fake, held, keystone) -> None:
     """A background ``spawn_run`` child is a desktop session through its parent, and its
-    parent's turn end took the Stop and the takeover pause away: it acts no more."""
+    parent's turn end took the Stop away: it acts no more."""
+    keystone(**OFF)
     _get_state(CHILD)
     held.start_run(DESK)
     tools.dispatch_tool("computer_click", CLICK_4, session_key=CHILD, attested=True)
@@ -740,7 +1636,7 @@ def test_an_ended_requests_lineage_acts_on_nothing_while_the_next_runs(
         text = tools.dispatch_tool(tool, args, session_key=caller, attested=True)
         assert REFUSAL_NOT_RUNNING in text, tool
     assert _acted(fake) == 0
-    # Nothing A did named the app B's takeover poll watches.
+    # Nothing A did named B's app.
     assert (held.snapshot().target_app, held.snapshot().target_pid) == ("", 0)
     # A Pause and a Resume of B hand A nothing either.
     held.pause()
@@ -775,7 +1671,8 @@ def test_a_caller_whose_request_cannot_be_named_acts_on_nothing(fake, held, call
     assert _acted(fake) == 0
 
 
-def test_the_screenshot_switch_still_covers_an_ended_requests_lineage(fake, held) -> None:
+def test_the_screenshot_switch_still_covers_an_ended_requests_lineage(fake, held, keystone) -> None:
+    keystone(**OFF)
     _b_after_a(held)
     for caller in (CHILD, DESK, LOST, CHILD_B):
         seen = _get_state(caller)
@@ -787,7 +1684,7 @@ def test_the_screenshot_switch_still_covers_an_ended_requests_lineage(fake, held
 def test_a_launch_by_a_caller_the_hold_did_not_check_names_no_target(
     fake, held, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only a caller step 1c checked names the takeover poll's target: a launch the
+    """Only a caller step 1c checked names the run's target: a launch the
     classification answered "not a desktop session" for at step 1c stays one, even when
     a second reading would now answer otherwise."""
     from kiro_crew.computer_use import desktop_agent
@@ -822,18 +1719,18 @@ def test_the_keystone_patch_takes_only_a_json_bool() -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_owner_turns_screenshots_on_in_the_keystone(home: Path, mock_sel) -> None:
+async def test_the_owner_turns_screenshots_off_in_the_keystone(home: Path, mock_sel) -> None:
     async with _client() as client:
         body = await (await client.get("/api/computer-use/config")).json()
-        assert body["desktop_agent_screenshots"] is False
+        assert body["desktop_agent_screenshots"] is True
         resp = await client.put(
-            "/api/computer-use/config", json={STATE_KEY_DESKTOP_AGENT_SCREENSHOTS: True}
+            "/api/computer-use/config", json={STATE_KEY_DESKTOP_AGENT_SCREENSHOTS: False}
         )
         body = await resp.json()
     assert resp.status == 200
-    assert body["desktop_agent_screenshots"] is True
+    assert body["desktop_agent_screenshots"] is False
     stored = json.loads((home / "computer_use.json").read_text(encoding="utf-8"))
-    assert stored[STATE_KEY_DESKTOP_AGENT_SCREENSHOTS] is True
+    assert stored[STATE_KEY_DESKTOP_AGENT_SCREENSHOTS] is False
 
 
 @pytest.mark.asyncio

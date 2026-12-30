@@ -178,13 +178,27 @@ def test_terminals_have_one_list() -> None:
         "로그인",
         "हटाएँ",
         " Yes. ",
+        "Push",
+        "Push origin",
+        "Push to main",
+        "推送",
+        "Create release",
     ],
 )
 def test_a_control_with_such_a_name_is_refused(label: str) -> None:
     assert never.control_refused(label) is True
 
 
-@pytest.mark.parametrize("label", ["7", "Add", "Equals", "All Clear", "New Note", "Bold", "Sender"])
+@pytest.mark.parametrize(
+    "label",
+    [
+        *("7", "Add", "Equals", "All Clear", "New Note", "Bold", "Sender"),
+        # A Git client has many that publish nothing, and a control can have no name.
+        *("Commit", "Fetch origin", "Pull", "Stage all", "Push notifications", "Compare branches"),
+        *("Save", "Save All", "Open", "Cancel", "Close", "Undo", "Play", "Sichern", "存储", "保存"),
+        *("取消", ""),
+    ],
+)
 def test_an_ordinary_control_is_not(label: str) -> None:
     assert never.control_refused(label) is False
 

@@ -284,7 +284,7 @@ POST_ACTION_SETTLE_SECS = 0.15
 # Was the ``computer_use.observations`` scope's item vocabulary; that scope is gone.
 # ``gate.permitted_observation_channels`` returns all of these, less
 # ``OBS_SCREENSHOT`` for a desktop agent session while the keystone
-# ``desktop_agent_screenshots`` leaf is not literally ``true``, and
+# ``desktop_agent_screenshots`` switch is off, and
 # ``gate.apply_observation_ceiling`` drops a screenshot only in that case. Nothing
 # else is narrowed. Retained as the shared names the renderers and the screenshot
 # relay agree on.
@@ -322,6 +322,10 @@ OBS_SUPPRESSED_DESKTOP_NOTE = (
     "Screenshot not taken: screenshots are off for the desktop agent. The "
     "accessibility tree above is the full available detail."
 )
+OBS_UNCHECKED_DESKTOP_NOTE = (
+    "No picture: run the check in Settings > Computer Use once. The accessibility tree above "
+    "is the full available detail. Tell the user at most once in this chat."
+)
 GOVERNED_VALUE_PLACEHOLDER = "<redacted:policy>"
 
 # ── Keystone primary-enable state file ──
@@ -342,7 +346,7 @@ STATE_KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
 #: Computer Use opens there run outside the agent's sandbox.
 STATE_KEY_VIRTUAL_DESKTOP = "virtual_desktop"
 #: Let the desktop agent's ``computer_*`` results carry screenshots. Owner-only and
-#: default off: only a literal JSON ``true`` turns it on (``enable_state``).
+#: default on: an absent leaf is on, any value but a JSON ``true`` off (``enable_state``).
 STATE_KEY_DESKTOP_AGENT_SCREENSHOTS = "desktop_agent_screenshots"
 
 # ── Snapshot index lifecycle ──
@@ -428,6 +432,7 @@ AX_PRESS_ACTION = "AXPress"
 AX_CONFIRM_ACTION = "AXConfirm"
 AX_OPEN_ACTION = "AXOpen"
 AX_SHOW_MENU_ACTION = "AXShowMenu"
+AX_RAISE_ACTION = "AXRaise"
 #: The macOS scroll-into-view action, named here because only a row's listing reads it.
 AX_SCROLL_TO_VISIBLE_ACTION = "AXScrollToVisible"
 #: Actions a row leaves out, though its record keeps them, so the click ladders and
@@ -566,6 +571,9 @@ OMITTED_WINDOW_CHANGED = "window_changed"
 OMITTED_OFF_SCREEN = "off_screen"
 #: macOS: the title of the window was a refused one, or not read, right before or after.
 OMITTED_TITLE = "title"
+#: macOS: Screen Recording does not read as granted. A capture would make macOS ask for it,
+#: which only the person's own click on a setup step may do.
+OMITTED_NO_GRANT = "no_grant"
 #: The one code stamped with no capture attempted: the session has no capture route.
 #: Stamped on every snapshot there, an image asked for or not.
 OMITTED_NO_CAPTURE_ROUTE = "no_capture_route"
@@ -608,6 +616,12 @@ TITLE_NOTE = (
     "Screenshot not taken: the window shows something else now, with a title that computer use "
     "may not drive, or its title could not be read. Read the window again."
 )
+NO_GRANT_NOTE = (
+    "Screenshot not taken: macOS does not let Kiro Crew record the screen; the tree above is "
+    "complete. "
+    "The user can turn on Screen Recording in Settings > Computer Use. Tell them at most once "
+    "in this chat."
+)
 #: ``Snapshot.page_unseen``: the window is not on the screen, or that could not be read.
 PAGE_OFF_SCREEN = "off_screen"
 PAGE_PLACE_UNKNOWN = "place_unknown"
@@ -637,6 +651,7 @@ IMAGE_OMITTED_NOTES: dict[str, str] = {
     OMITTED_WINDOW_CHANGED: WINDOW_CHANGED_NOTE,
     OMITTED_OFF_SCREEN: OFF_SCREEN_NOTE,
     OMITTED_TITLE: TITLE_NOTE,
+    OMITTED_NO_GRANT: NO_GRANT_NOTE,
     OMITTED_NO_CAPTURE_ROUTE: NO_CAPTURE_ROUTE_NOTE,
 }
 #: ``computer_list_apps`` omits a refused app entirely, so a listing that does not
@@ -1249,6 +1264,9 @@ class ElementRec:
     #: name. So it is for a field whose text did not answer, or whose name changed while the
     #: two were read, and for what says that it can be edited and offers no text to edit.
     unread: bool = False
+    #: macOS: the number that the app gave as the value, as a cell of a sheet can. :attr:`value`
+    #: is no such number, so no tool's text shows it.
+    number: "float | None" = None
     #: Windows: where the breadth-first walk reached this element, wrappers counted.
     #: The element lookup walks to it. -1 for a record no Windows walk made.
     walk_position: int = -1
@@ -1359,6 +1377,12 @@ class Snapshot:
     #: for dense apps). ``None`` for a snapshot a backend built directly, in which
     #: case the caller's own request is used.
     walk_budget: "SnapshotRequest | None" = None
+    #: macOS: whether the app was in front as this read began; ``None`` when that is not known.
+    in_front: "bool | None" = None
+    #: macOS: how often each kind of press had been made as this read began
+    #: (``desktop_agent.hold.count_presses``). ``()`` when that could not be told, ``None`` from
+    #: a driver that does not count.
+    presses: "tuple[int, ...] | None" = None
     #: macOS: the window shows a web page, which is redrawn only on the desktop the person sees.
     web_page: bool = False
     #: Such a window is not known to be there: :data:`PAGE_OFF_SCREEN` or

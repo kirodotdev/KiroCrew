@@ -119,6 +119,7 @@ class Desk:
         monkeypatch.setattr(session_macos, "dispatch_cause", lambda: None)
         monkeypatch.setattr(snapshot_macos, "build_snapshot", self._walk)
         monkeypatch.setattr(macos_ffi, "window_identity", self._read)
+        monkeypatch.setattr(macos_ffi, "preflight_screen_capture", lambda: True)
         monkeypatch.setattr(macos_ffi, "capture_window_jpeg", self._encode)
         monkeypatch.setattr(macos_ffi, "shots_dir_default", lambda: str(spool))
         monkeypatch.setattr(capture_macos, "persist_jpeg", self._persist)
@@ -1243,11 +1244,15 @@ class TestTheServiceFloors:
     def test_what_keeps_every_frame_back_is_read_without_the_backend(self) -> None:
         svc, backend = _streaming_service(DriverResult(ok=True, snapshot=_streamed()))
         assert svc.live_block(session_key="chat-1") == ""
+        with patch.object(StreamingFake, "may_capture", return_value=False):
+            assert svc.live_block(session_key="chat-1") == ls.REASON_NO_SCREEN_RECORDING
         with patch(
             "kiro_crew.computer_use.gate.permitted_observation_channels",
             return_value=frozenset(),
         ):
             assert svc.live_block(session_key="chat-1") == ls.REASON_OBSERVATION_WITHHELD
+            with patch("kiro_crew.computer_use.gate.screenshots_wait_for_check", return_value=True):
+                assert svc.live_block(session_key="chat-1") == ls.REASON_CONSENT_PENDING
         svc, backend = _streaming_service(
             DriverResult(ok=True, snapshot=_streamed()), refusal="no session"
         )

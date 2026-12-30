@@ -23,7 +23,7 @@ import { useDesktopAgentOffered } from '../hooks/useDesktopAgent'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
 import { settingsRoute } from '../components/commandPalette/settingsRoute'
 import { COMPUTER_USE_SETTING_ID, LIVE_VIEW_SETTING_ID } from '../pages/chat/computerUseLiveCaption'
-import { DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR } from '../hooks/settingHighlightIds'
+import { COMPUTER_USE_STATUS_HIGHLIGHT_ANCHOR, DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR } from '../hooks/settingHighlightIds'
 
 // The desktop agent's setup shows only in its Mac app, which this page is not unless a test says so.
 vi.mock('../hooks/useDesktopAgent', async importOriginal => ({
@@ -332,6 +332,28 @@ describe('the card\'s faces', () => {
     // The setup's own switch, never the page's "Automatic screenshots in chats" (`DesktopAgentCard.test.tsx`
     // holds the anchor to that row, `useSettingHighlight.test.ts` waits for it to mount).
     expect(to.searchParams.get('highlight')).toBe(`key:${DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR}`)
+  })
+
+  it('without Screen Recording the line is the step, and the link to where it is taken', async () => {
+    await show()
+    await act(async () => { computerUseLiveStore.applyBinary(liveFrame(1)) })
+    await settle()
+    expect(inlineCanvas()).not.toHaveClass('opacity-50')
+    await act(async () => {
+      computerUseLiveStore.applyEvent({ session_key: LIVE_KEY, stream: 'st1', state: 'paused', reason: 'no_screen_recording' })
+    })
+    await settle()
+    const link = screen.getByTestId('cu-live-settings')
+    expect(link).toHaveTextContent(/^Allow Screen Recording in Settings$/)
+    // The picture from before is still there, dimmed.
+    expect(inlineCanvas()).toHaveClass('opacity-50')
+    expect(inlineCanvas()).not.toHaveClass('hidden')
+    // Once: the line is not said beside the link too.
+    expect(screen.queryByTestId('cu-live-status')).toBeNull()
+    const to = new URL(link.getAttribute('href')!, 'http://x')
+    expect(to.pathname).toBe('/settings/computer-use')
+    // `ComputerUsePanel.test.tsx` holds the anchor to the setup status, and what it says then.
+    expect(to.searchParams.get('highlight')).toBe(`key:${COMPUTER_USE_STATUS_HIGHLIGHT_ANCHOR}`)
   })
 
   it('waiting with the live view on: the empty picture over a footer that names no screenshot', async () => {

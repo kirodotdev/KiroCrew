@@ -206,17 +206,23 @@ function atGrantCheck(doc: ComputerUseSetupDoc): boolean {
  *  (`readinessFor`) and the dialog's view (`viewFor`) both come from it, so they
  *  cannot disagree. `permissions` is the config payload's out-of-process probe,
  *  which is advisory: the step's view keeps Run check, and a passed check makes
- *  setup Ready whatever the probe reads. `screenRecordingTurnedOn` is true once
- *  the dialog saw Screen Recording read missing and then granted under one
- *  gateway (`watchScreenRecording`); only the dialog knows that, so only its view
- *  shows the restart step. */
+ *  setup Ready whatever the probe reads, but not when the gateway says that it may
+ *  not record the screen (`may_record`): a Mac can take the grant back later. With
+ *  the grant allowed it then waits for a restart. `screenRecordingTurnedOn` is true
+ *  once the dialog saw Screen Recording read missing and then granted under one
+ *  gateway (`watchScreenRecording`), for a gateway that says nothing of the kind. */
 export function grantStep(
   doc: ComputerUseSetupDoc,
   permissions: ComputerUsePermissions | undefined,
   screenRecordingTurnedOn = false,
 ): GrantStep | null {
-  if (!permissions || !atGrantCheck(doc)) return null
-  if (permissions.accessibility === 'missing') return 'accessibility'
+  if (!permissions) return null
+  const atCheck = atGrantCheck(doc)
+  if (atCheck && permissions.accessibility === 'missing') return 'accessibility'
+  if (permissions.may_record === false && (atCheck || macosCheckPassed(doc))) {
+    return permissions.screen_recording === 'granted' ? 'restart' : 'screen_recording'
+  }
+  if (!atCheck) return null
   if (permissions.screen_recording === 'missing') return 'screen_recording'
   if (screenRecordingTurnedOn && permissions.screen_recording === 'granted') return 'restart'
   return null
@@ -262,10 +268,10 @@ export function watchScreenRecording(
   return next
 }
 
-/** Whether Screen Recording turned on after the watch saw it missing, the cue
- *  `grantStep` takes for the restart step. */
+/** Whether Screen Recording turned on after the watch saw it missing, or the gateway
+ *  still may not use it: the cue `grantStep` takes for the restart step. */
 export function sawScreenRecordingTurnOn(watch: ScreenRecordingWatch, permissions: ComputerUsePermissions | undefined): boolean {
-  return watch.sawMissing && permissions?.screen_recording === 'granted'
+  return permissions?.screen_recording === 'granted' && (watch.sawMissing || permissions.may_record === false)
 }
 
 /** How often the dialog re-reads the grants while it shows a missing one, and
@@ -442,6 +448,7 @@ export type Readiness =
   | 'off'
   | 'ready'
   | 'needs_permission'
+  | 'needs_restart'
   | 'needs_setup'
   | 'attention'
   | 'unavailable'
@@ -451,11 +458,13 @@ export type Readiness =
  *  the built-in macOS driver that state is a passed check, so no grant reading
  *  in `permissions` (the config payload's out-of-process probe) turns it into
  *  anything else. A missing grant reads Needs permission wherever the dialog
- *  shows its permission step (`grantStep`). Otherwise the badge names the
+ *  shows its permission step (`grantStep`), and one that waits for Kiro Crew to
+ *  start again Needs restart. Otherwise the badge names the
  *  specific short status, so it never sits above a problem. */
 export function readinessFor(doc: ComputerUseSetupDoc, permissions: ComputerUsePermissions): Readiness {
   if (doc.state !== 'disabled' && namesRetiredDriver(doc)) return 'attention'
-  if (grantStep(doc, permissions) !== null) return 'needs_permission'
+  const step = grantStep(doc, permissions)
+  if (step) return step === 'restart' ? 'needs_restart' : 'needs_permission'
   switch (doc.state) {
     case 'disabled':
       return 'off'

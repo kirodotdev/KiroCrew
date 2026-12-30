@@ -255,7 +255,9 @@ def element(monkeypatch: pytest.MonkeyPatch, mac: _Mac) -> SimpleNamespace:
     monkeypatch.setattr(type_text_macos, "press", lambda *_: mac.did("key"))
     monkeypatch.setattr(macos_ffi, "ax_perform_bounded", pressed)
     monkeypatch.setattr(macos_ffi, "ax_perform", lambda element, action: -25206)
-    monkeypatch.setattr(set_value_macos, "write", lambda *_: (mac.did("value"), (0, None))[1])
+    monkeypatch.setattr(
+        set_value_macos, "write", lambda *_, **_how: (mac.did("value"), (0, None))[1]
+    )
     return found
 
 

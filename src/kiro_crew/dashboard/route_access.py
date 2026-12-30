@@ -988,7 +988,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # teammate and a non-owner; 404 off macOS. Read writes nothing; summon reads the
     # frontmost app; ask makes or reuses the desktop chat and seats its request context;
     # stop, pause and resume move the run; panel-input marks a click or key down on the
-    # panel as its own, so the takeover check passes it over; settings-window reads System
+    # panel as its own, so no run waits for it; settings-window reads System
     # Settings' window frame (bounds, layer and owner pid only) for the permission guide,
     # null unless the keystone is on; addressed asks whether an utterance the voice
     # session heard was meant for the agent, and stores nothing; opened carries the

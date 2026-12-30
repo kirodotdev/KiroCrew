@@ -18,7 +18,9 @@ The version is Kiro Crew's own, so an upgrade asks for the check again. The map 
 bounded: past :data:`MAX_ENTRIES` the oldest entry is dropped. An entry recorded
 before its check ended says so (``waiting``: the macOS check's bound passed, or a
 click found it still running), so setup can tell a check that waits on macOS from
-one that failed.
+one that failed. A failed entry keeps that an earlier check of the same desktop passed
+(``once``): a repeat with no window open takes no pictures from the desktop agent
+(:func:`ever_passed`).
 
 The record is one JSON file, :data:`RECORD_FILE`, in the directory the caller names:
 setup passes :func:`leaf_dir`, the data home's :data:`LEAF`. That leaf is READONLY
@@ -38,7 +40,7 @@ import logging
 import math
 import os
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -86,6 +88,9 @@ class CheckEntry:
     #: The check had not ended when this was recorded: on macOS it may still wait on a
     #: question macOS shows. Stored only when true, so every other entry reads as before.
     waiting: bool = False
+    #: This check failed, and one before it for the same desktop had passed, on any version.
+    #: Stored only when true, as above.
+    once: bool = False
 
 
 def _clip(text: str, limit: int) -> str:
@@ -119,6 +124,7 @@ def _parsed(raw: object) -> CheckEntry | None:
     at = raw.get("at")
     detail = raw.get("detail")
     waiting = raw.get("waiting", False)
+    once = raw.get("once", False)
     if not isinstance(identity, dict) or not 0 < len(identity) <= MAX_IDENTITY_FIELDS:
         return None
     pairs = tuple(identity.items())
@@ -134,6 +140,8 @@ def _parsed(raw: object) -> CheckEntry | None:
         return None
     if not isinstance(passed, bool) or not isinstance(detail, str) or not isinstance(waiting, bool):
         return None
+    if not isinstance(once, bool):
+        return None
     if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
         return None
     if len(detail) > MAX_DETAIL_CHARS:
@@ -145,6 +153,7 @@ def _parsed(raw: object) -> CheckEntry | None:
         at=float(at),
         detail=detail,
         waiting=waiting,
+        once=once,
     )
 
 
@@ -200,6 +209,17 @@ def lookup(directory: Path, identity: Identity, version: str) -> CheckEntry | No
     return found[-1] if found else None
 
 
+def ever_passed(directory: Path, identity: Identity) -> bool:
+    """Whether a check for *identity* passed on any version still recorded, whatever a later one
+    found. Never raises."""
+    key = _identity_key(identity)
+    return bool(key) and _passed_once(read_entries(directory), key)
+
+
+def _passed_once(entries: "tuple[CheckEntry, ...]", key: dict[str, str]) -> bool:
+    return any((e.passed or e.once) and dict(e.identity) == key for e in entries)
+
+
 def _stored(entry: CheckEntry) -> dict[str, Any]:
     stored: dict[str, Any] = {
         "identity": dict(entry.identity),
@@ -210,6 +230,8 @@ def _stored(entry: CheckEntry) -> dict[str, Any]:
     }
     if entry.waiting:
         stored["waiting"] = True
+    if entry.once:
+        stored["once"] = True
     return stored
 
 
@@ -242,7 +264,10 @@ def record(
         waiting=waiting,
     )
     with _lock:
-        kept = [e for e in read_entries(directory) if not _matches(e, key, entry.version)]
+        before = read_entries(directory)
+        if not passed and _passed_once(before, key):
+            entry = replace(entry, once=True)
+        kept = [e for e in before if not _matches(e, key, entry.version)]
         kept = [*kept, entry][-MAX_ENTRIES:]
         # Unsorted, so an identity reads back in the order the platform names it.
         text = json.dumps({_ENTRIES: [_stored(e) for e in kept]}, indent=2)
@@ -274,6 +299,7 @@ __all__ = [
     "CheckEntry",
     "Identity",
     "LEAF",
+    "ever_passed",
     "forget",
     "leaf_dir",
     "lookup",

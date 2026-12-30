@@ -77,6 +77,16 @@ describe('the one line beside the icon', () => {
   })
 })
 
+it('a long status goes on in a second line, and an app name is not cut', () => {
+  const words = 'Wartet, solange du Google Chrome nutzt'
+  renderWithProviders(<><RunLabel words={words} onOpen={() => {}} />{head(panelOf(), { words })}</>)
+  for (const shown of screen.getAllByText(words)) {
+    expect(shown).toHaveClass('line-clamp-2', 'break-words')
+    expect(shown).not.toHaveClass('truncate')
+  }
+  expect(screen.getAllByText(words)).toHaveLength(2)
+})
+
 describe('the head row of a live run', () => {
   it('holds Stop first, then the words, Pause and the button that hides, and no step', () => {
     renderWithProviders(head(panelOf()))

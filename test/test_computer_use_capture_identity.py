@@ -200,6 +200,7 @@ def _the_title_of_the_window_passes(_floor_monkeypatch: pytest.MonkeyPatch) -> N
     """These cases are about the capture; ``test_computer_use_other_space_macos.py`` has the title."""
     elsewhere = capture_macos.other_space_macos
     _floor_monkeypatch.setattr(elsewhere, "target_may_be_driven", lambda *_: True)
+    _floor_monkeypatch.setattr(macos_ffi, "preflight_screen_capture", lambda: True)
 
 
 class TestMacosCapture:

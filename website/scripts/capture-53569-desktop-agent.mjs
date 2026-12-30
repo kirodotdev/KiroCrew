@@ -72,7 +72,7 @@ const chatRow = {
 
 /** `GET /api/computer-use/desktop-agent`, as `readDesktopAgentState` reads it. */
 const agentState = (run = {}, more = {}) => ({
-  available: true, reason: '', screenshots: false, speak_replies: false, preview: true,
+  available: true, reason: '', screenshots: true, speak_replies: false, preview: true,
   slot: SLOT, session_key: 'session-1',
   run: { state: 'idle', reason: '', target_app: '', ...run },
   ...more,
@@ -409,7 +409,7 @@ const cuConfig = (over = {}) => ({
   allowed_apps: [], extra_denied_apps: [],
   permissions: { accessibility: 'missing', screen_recording: 'missing', responsible: { kind: 'app', name: 'Kiro Crew' } },
   limits: { max_tree_nodes: [1, 5000], screenshot_max_px: [320, 4096] },
-  desktop_agent_screenshots: false,
+  desktop_agent_screenshots: true,
   ...over,
 })
 const cuSetup = enabled => ({
@@ -439,7 +439,7 @@ async function settingsFrame(context, base, theme, frame) {
       return false
     },
   })
-  await page.goto(`${base}/settings/${frame.tab}`, { waitUntil: 'domcontentloaded' })
+  await page.goto(`${base}/settings/${frame.tab}${frame.query ?? ''}`, { waitUntil: 'domcontentloaded' })
   await page.getByTestId('desktop-agent-shortcut-row').first().waitFor({ timeout: 20_000 })
   if (frame.act) await frame.act(page)
   await page.waitForTimeout(400)
@@ -450,8 +450,10 @@ async function settingsFrame(context, base, theme, frame) {
   // The card's section with room around it; the Shortcuts row with its group.
   const box = await target.boundingBox()
   const pad = frame.tab === 'computer-use' ? 64 : 120
-  const top = Math.max(0, box.y - pad)
-  await page.screenshot({ path: file, clip: { x: 0, y: top, width: SETTINGS.width, height: Math.min(SETTINGS.height - top, box.height + pad * 2) } })
+  // A frame can begin at a card above it (`from`).
+  const start = frame.from ? await page.getByTestId(frame.from).boundingBox() : box
+  const top = Math.max(0, start.y - pad)
+  await page.screenshot({ path: file, clip: { x: 0, y: top, width: SETTINGS.width, height: Math.min(SETTINGS.height - top, box.y + box.height + pad - top) } })
   results.push(file)
   await page.close()
 }
@@ -620,6 +622,23 @@ const SETTINGS_FRAMES = [
       assert('shortcut on', (await page.getByTestId('desktop-agent-shortcut-row').getAttribute('data-enabled')) === 'true')
     },
   },
+  // Where the chat's live card sends the person while the gateway may not record the screen:
+  // the grant is off, or on and not the running app's yet. The button is on the row below.
+  ...[
+    ['allow', 'missing', 'Needs permission'],
+    ['restart', 'granted', 'Needs restart'],
+  ].map(([view, reading, badge]) => ({
+    name: `setup-status-recording-${view}`, tab: 'computer-use', query: '?highlight=key%3Acomputer-use-status', from: 'cu-main-card',
+    bridge: { config: { enabled: true, hotkey: 'Alt+Space', suggested: 'Alt+Space', offered: true }, grants: { ...GRANTED, screen_recording: reading } },
+    config: { enabled: true, permissions: { ...GRANTED, screen_recording: reading, may_record: false, responsible: { kind: 'this_app', name: 'Kiro Crew' } } },
+    act: async page => { await page.locator(`[data-testid="permissions-row-screen_recording"][data-view="${view}"]`).waitFor({ timeout: 10_000 }) },
+    check: async page => {
+      const status = page.locator('[data-setting-key="computer-use-status"]')
+      const says = (await status.innerText()).split('\n').map(line => line.trim()).filter(Boolean)
+      assert('the status is the badge alone', String(says) === String(['Setup', badge]), String(says))
+      assert('the link outlines it', (await status.evaluate(el => el.style.outlineOffset)) === '4px')
+    },
+  })),
   {
     name: 'setup-card-state-error', tab: 'computer-use',
     config: { enabled: true },

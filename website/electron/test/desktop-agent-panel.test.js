@@ -502,7 +502,7 @@ test("a stop that fails while the state says the run is not going clears Stop", 
 
 test("a paused run, an unknown state, a failed read or no sign-in token keeps Stop", BOUNDED, async () => {
   for (const answer of [
-    { body: { run: { state: "paused", reason: "takeover", target_app: "Notes" } } },
+    { body: { run: { state: "paused", reason: "person", target_app: "Notes" } } },
     { body: { run: { state: "later", reason: "", target_app: "" } } },
     { body: { run: null } },
     { body: null },

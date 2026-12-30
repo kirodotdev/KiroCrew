@@ -891,10 +891,10 @@ def seconds_since_input(event_type: int) -> float:
     """Seconds since the last event of *event_type*, at this Mac or over Screen Sharing.
 
     ``CGEventSourceSecondsSinceLastEventType`` on both tables of
-    :data:`INPUT_SOURCE_STATES`, the newer of the two, for the desktop agent's takeover
-    poll and pointer rule and for a drawing's touch watch. Raises when the frameworks
-    cannot be bound or either answer is not a finite number of seconds, so a caller that
-    cannot read the clock treats the person as active.
+    :data:`INPUT_SOURCE_STATES`, the newer of the two, for the desktop agent's
+    wait for the person and its pointer rule. Raises when the frameworks cannot be bound or
+    either answer is not a finite number of seconds, so a caller that cannot read the clock
+    treats the person as active.
     """
     libs = _frameworks()
     ages = [
@@ -906,16 +906,16 @@ def seconds_since_input(event_type: int) -> float:
     return min(ages)
 
 
-def inputs_so_far(event_type: int) -> int:
-    """How many events of *event_type* this login session has had.
+def inputs_so_far(event_type: int, table: int = K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION) -> int:
+    """How many events of *event_type* there have been, as *table* counts them.
 
-    ``CGEventSourceCounterForEventType`` on the combined session table, which has what is
-    done at this Mac and over Screen Sharing. A key that repeats counts once. What a gateway
-    posted to the HID event tap counts as well, and what it posted to a pid does not
-    (:data:`INPUT_SOURCE_STATES`). Raises when the frameworks cannot be bound.
+    ``CGEventSourceCounterForEventType``. Two readings tell how many came in between; an idle
+    time names the newest alone. The combined session table has what is done at this Mac and
+    over Screen Sharing. A key that repeats counts once. What a gateway posted to the HID event
+    tap counts as well, and what it posted to a pid does not (:data:`INPUT_SOURCE_STATES`).
+    Raises when the frameworks cannot be bound.
     """
-    count = _frameworks().cg.CGEventSourceCounterForEventType
-    return int(count(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, int(event_type)))
+    return int(_frameworks().cg.CGEventSourceCounterForEventType(table, int(event_type)))
 
 
 def post_mouse_drag_global(
@@ -1124,6 +1124,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_str,
         ax_switch_opt,
         ax_system_wide,
+        ax_text_or_number,
         ax_timed_out,
         ax_url,
         ax_visible_run,

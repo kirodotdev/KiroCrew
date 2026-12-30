@@ -316,6 +316,10 @@ describe('the socket store', () => {
   })
 })
 
+/** The line under the picture, which is the link itself where it says what to do. */
+const lineShown = () =>
+  screen.queryByTestId('cu-live-status') ?? document.querySelector('[data-testid="cu-live-settings"][href$="computer-use-status"]')
+
 describe('the desktop card', () => {
   it('says it watches while on screen, beats every heartbeat_s, and stops once scrolled off', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -796,7 +800,8 @@ describe('the desktop card', () => {
       })
       // The card ended that stream itself, so the picture alone speaks.
       if (reason === 'not_watched') { expect(screen.queryByTestId('cu-live-status')).toBeNull(); continue }
-      const text = screen.getByTestId('cu-live-status').textContent ?? ''
+      const text = lineShown()?.textContent ?? ''
+      expect(text, reason).not.toBe('')
       expect(text, reason).not.toBe(reason)
       expect(text, reason).not.toContain('_')
       expect(text, reason).not.toMatch(/^components\./)
@@ -919,6 +924,7 @@ describe('cardCaption', () => {
     blank: 'Live view paused: window looks blank',
     denied_app: 'Live view paused: app not allowed',
     observation_withheld: 'Live view stopped: screenshots denied',
+    no_screen_recording: 'Allow Screen Recording in Settings',
     no_desktop_session: "Live view stopped: can't reach a desktop",
     screen_locked: 'Live view paused: screen locked',
     not_responding: 'Live view paused: window not responding',
@@ -937,9 +943,13 @@ describe('cardCaption', () => {
     expect(Object.keys(WORDS).sort()).toEqual([...COMPUTER_USE_LIVE_REASONS, 'other'].filter(r => r !== 'not_watched').sort())
     for (const [reason, words] of Object.entries(WORDS)) {
       const status = { stream: 'st1', state: 'paused', reason } as ComputerUseLiveStatus
-      const link = { live_off: LIVE_SWITCH, disabled: COMPUTER_USE_SWITCH, observation_withheld: SCREENSHOTS_SWITCH }[reason] ?? null
-      expect(cardCaption(painted(status), RELAY)).toEqual(onCanvas(words, link))
-      expect(cardCaption(unpainted(status), RELAY)).toEqual(onRelay(words, 20, link))
+      const link = {
+        live_off: LIVE_SWITCH, disabled: COMPUTER_USE_SWITCH, observation_withheld: SCREENSHOTS_SWITCH, no_screen_recording: 'key:computer-use-status',
+      }[reason] ?? null
+      // Beside a link that asks for the permission the picture says that it is an old one.
+      const old = (at: number) => reason === 'no_screen_recording' ? { taken: `Last picture ${clock(at)}` } : {}
+      expect(cardCaption(painted(status), RELAY)).toEqual({ ...onCanvas(words, link), ...old(30) })
+      expect(cardCaption(unpainted(status), RELAY)).toEqual({ ...onRelay(words, 20, link), ...old(20) })
       expect(cardCaption(unpainted(status), NO_RELAY)).toEqual(empty(words, link))
     }
   })
@@ -972,7 +982,7 @@ describe('the line across the next heartbeat and a fresh mount', () => {
   const CU = `${SETTINGS}computer-use.enable-computer-use`
   type Seen = [line: string | null, link: string | null]
   const seen = (): Seen => [
-    screen.queryByTestId('cu-live-status')?.textContent ?? null,
+    lineShown()?.textContent ?? null,
     screen.queryByTestId('cu-live-settings')?.getAttribute('href') ?? null,
   ]
   const beat = async () => {

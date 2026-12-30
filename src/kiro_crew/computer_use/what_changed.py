@@ -31,7 +31,7 @@ from difflib import SequenceMatcher
 from itertools import takewhile
 from typing import NamedTuple
 
-from kiro_crew.computer_use import render
+from kiro_crew.computer_use import point_click, render
 from kiro_crew.computer_use.keymap import parse_spec
 from kiro_crew.computer_use.types import (
     AX_PICK_ACTION,
@@ -63,11 +63,14 @@ MAX_COMPARED = 250_000
 #: Compact roles of the three drivers.
 _MENU_ITEM = "menuitem"
 _MENU_ROLES = frozenset({"menu", _MENU_ITEM})
-_BUTTONS = frozenset({"popupbutton", "menubutton"})
-_CHOOSERS = _BUTTONS | {"combobox"}
+#: The controls whose press opens a menu.
+MENU_BUTTONS = frozenset({"popupbutton", "menubutton"})
+_CHOOSERS = MENU_BUTTONS | {"combobox"}
 _TOGGLES = frozenset({"checkbox", "radiobutton", "togglebutton", "switch"})
 #: Controls whose value may be written and is no text that somebody typed.
 _NO_FIELDS = _TOGGLES | {"popupbutton", "menubutton", "slider", "incrementor", "scrollbar"}
+#: What has another value after a scroll, or by itself, and is typed in by nobody.
+_MOVES = frozenset({"scrollbar", "valueindicator", "progressindicator"})
 _FIELDS = frozenset(
     {"textfield", "textarea", "combobox", "edit", "editbar", "autocomplete", "spinbutton"}
 )
@@ -199,7 +202,9 @@ def _in_closed_list(rows: "tuple[ElementRec, ...]", at: int) -> bool:
     """Whether the row at *at* is right inside of a button that does not show its list."""
     around = next((one for one in reversed(rows[:at]) if one.depth < rows[at].depth), None)
     return (
-        around is not None and around.short_role in _BUTTONS and TRAIT_EXPANDED not in around.traits
+        around is not None
+        and around.short_role in MENU_BUTTONS
+        and TRAIT_EXPANDED not in around.traits
     )
 
 
@@ -275,6 +280,116 @@ def _shows_page(snap: Snapshot) -> bool:
 
 def _whole(snap: Snapshot) -> "tuple[ElementRec, ...]":
     return snap.walked or snap.elements
+
+
+def same_at(
+    before: Snapshot, after: Snapshot, points: "tuple[tuple[float, float], ...]", *, sure: bool
+) -> bool:
+    """Whether the window has at each of the screen *points* what it had *before*. *sure*, when
+    the person did something there: the same rows hold the point, and the innermost says what it
+    is, since a drawing is one row whatever it shows. Else the innermost row alone must be the
+    same, and only one that says what it is by its words: a log goes on by itself. A name such as
+    Remove says too little: what stands around it (:func:`_around`) must be the same too."""
+    origin = before.window_bounds
+    if origin is None or origin != after.window_bounds:
+        return False
+
+    def under(snap: Snapshot, x: float, y: float) -> "list[ElementRec]":
+        at = (x - origin[0], y - origin[1])
+        return [rec for rec in _whole(snap) if point_click.holds(rec.frame, at)]
+
+    for x, y in points:
+        was, now = under(before, x, y), under(after, x, y)
+        if not sure:
+            was, now = was[-1:], now[-1:]
+        elif not (was and _says_what_it_is(was[-1])):
+            return False
+        if [_as_seen(rec, sure) for rec in was] != [_as_seen(rec, sure) for rec in now]:
+            return False
+        if was and _says_what_it_is(was[-1]):
+            if _around(before, was[-1], sure) != _around(after, now[-1], sure):
+                return False
+    return True
+
+
+def one_of_several(snap: Snapshot, rec: ElementRec) -> bool:
+    """Whether *snap* has another row with the role and the name of *rec*."""
+    return sum(_identity(one) == _identity(rec) for one in _whole(snap)) > 1
+
+
+def same_control(rec: ElementRec, after: Snapshot) -> bool:
+    """Whether *after* has *rec* at its number: a control of its role and name."""
+    there = (one for one in _whole(after) if one.index == rec.index)
+    return any(render.fingerprint(one) == render.fingerprint(rec) for one in there)
+
+
+def same_rows(before: Snapshot, after: Snapshot) -> bool:
+    """Whether the window has the rows it had *before*, in that order, so that each number names
+    what it did: their roles, names, texts, numbers and states, and how deep each stands. Not
+    where they are, since a scroll moves them all, and not which is selected or has the focus.
+    Of a list read in part it must be the same part, as the driver finds a number in that one."""
+    rows = [*map(_row, _whole(before))]
+    return before.rows == after.rows and rows == [*map(_row, _whole(after))]
+
+
+def _row(rec: ElementRec) -> "tuple[object, ...]":
+    title, value = render.known_by(rec)
+    holds = () if rec.short_role in _MOVES else (value, rec.number, rec.on, rec.mixed)
+    return (rec.role, rec.subrole, rec.depth, title, *holds)
+
+
+def _around(snap: Snapshot, rec: ElementRec, sure: bool) -> "list[tuple[object, ...]]":
+    """What tells *rec* from another with its name: in the nearest thing that holds both, such
+    as a list, what is beside it and not beside the other, when words are there that stand
+    nowhere else, and what is nearer to it in the tree than the other, as the name of a card
+    stands above its button; else all of it. The only one with its name is told, when *sure*, by the
+    nearest thing with such words that it is in: the next entry can be in the place of this one.
+    Else by nothing, as a clock beside it would make it another for good."""
+    rows, name, depth = _whole(snap), _identity(rec), rec.depth
+    said = Counter((_identity(one), one.value) for one in rows)
+
+    def tells(one: ElementRec) -> bool:
+        own = _identity(one)
+        return bool(one.title or one.value) and own[2] != name[2] and said[own, one.value] == 1
+
+    found: "list[ElementRec]" = []
+    for start in range(next(n for n, one in enumerate(rows) if one is rec) - 1, -1, -1):
+        if rows[start].depth >= depth:
+            continue
+        depth, inside = rows[start].depth, list(_below(rows, start))
+        named = [n for n, one in enumerate(inside) if _identity(one) == name]
+        at = next(n for n in named if inside[n] is rec)
+        others = [n for n in named if n != at]
+        if others:
+            line = [one for one in inside if _beside(one, rec)]
+            line = [one for one in line if not any(_beside(one, inside[n]) for n in others)]
+            near = min(abs(n - at) for n in others)
+            close = inside[max(0, at - near + 1) : at + near]
+            found = [*line, *close] if any(map(tells, line)) else inside
+            break
+        if sure and not found and any(map(tells, inside)):
+            found = inside
+    return [(_identity(one), one.value, one.frame, one.on, one.mixed) for one in found]
+
+
+def _beside(one: ElementRec, other: ElementRec) -> bool:
+    """Whether the two are at one height on the screen."""
+    if one.frame is None or other.frame is None:
+        return False
+    (_, top, _, high), (_, other_top, _, other_high) = one.frame, other.frame
+    return max(top, other_top) < min(top + high, other_top + other_high)
+
+
+def _as_seen(rec: ElementRec, words: bool) -> "tuple[object, ...]":
+    """What a row is and where; a switch that was flipped is another. With *words*, and for one
+    that says what it is, also its name and what it shows."""
+    said = (_identity(rec), rec.value) if words or _says_what_it_is(rec) else ()
+    state = (rec.on, rec.mixed, rec.enabled, rec.traits)
+    return (rec.role, rec.subrole, rec.frame, *state, *said)
+
+
+def _says_what_it_is(rec: ElementRec) -> bool:
+    return bool(rec.title or rec.value) and rec.short_role in _SHOWS | _TOGGLES
 
 
 def _plain(snap: Snapshot) -> Snapshot:

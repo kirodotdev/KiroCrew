@@ -57,7 +57,6 @@ NOT_STARTED = "I did not start this. "
 @pytest.fixture
 def held(monkeypatch: pytest.MonkeyPatch) -> Iterator[hold_mod.Hold]:
     fresh = hold_mod.Hold(idle_reader=lambda _t: 3600.0, frontmost=lambda _p: True)
-    monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
     monkeypatch.setattr(hold_mod, "_HOLD", fresh)
     yield fresh
     fresh.reset()
@@ -1113,24 +1112,24 @@ async def test_a_pause_outlives_the_run_before_what_waits(
     await panel.until("one")
     run = held.snapshot()
     await panel.say("two")
-    held.pause(hold_mod.REASON_TAKEOVER)  # the person took an app back
+    held.pause()
     await panel.looks()
     held.turn_ended(run.session_key, reason=hold_mod.REASON_UNREADABLE, run_id=run.run_id)
     assert held.snapshot().state == "idle"
     await panel.end(first["slot"])
     await async_wait_until(lambda: held.snapshot().state == "paused", describe=lambda: "a pause")
     await panel.looks()
-    assert panel.began == ["one"] and held.snapshot().reason == hold_mod.REASON_TAKEOVER
+    assert panel.began == ["one"] and held.snapshot().reason == hold_mod.REASON_PERSON
     await panel.client.post(f"{desk.PATH}/resume")
     await panel.until("one", "two")
 
 
-@pytest.mark.parametrize("taken", [True, False], ids=["taken_over", "left_alone"])
+@pytest.mark.parametrize("taken", [True, False], ids=["paused", "left_alone"])
 @pytest.mark.parametrize("ends", ["with_its_turn", "after_its_helpers"])
-async def test_a_takeover_just_before_an_end_that_cannot_be_read_waits_for_resume(
+async def test_a_pause_just_before_an_end_that_cannot_be_read_waits_for_resume(
     panel: _Panel, held: hold_mod.Hold, monkeypatch: pytest.MonkeyPatch, ends: str, taken: bool
 ) -> None:
-    """The line does not look between the two. Without a takeover the next one starts by itself."""
+    """The line does not look between the two. Without a pause the next one starts by itself."""
     first, _ = await panel.say("one")
     await panel.until("one")
     await panel.say("two")
@@ -1138,7 +1137,7 @@ async def test_a_takeover_just_before_an_end_that_cannot_be_read_waits_for_resum
 
     async def nobody_can_tell(*_args: Any) -> None:
         if taken:
-            held.pause(hold_mod.REASON_TAKEOVER)
+            held.pause()
 
     monkeypatch.setattr(desktop_run_end, "_work_left", nobody_can_tell)
     monkeypatch.setattr(desktop_run_end, "WATCH_SECS", 0.0)
@@ -1154,7 +1153,7 @@ async def test_a_takeover_just_before_an_end_that_cannot_be_read_waits_for_resum
             lambda: held.snapshot().state == "paused", describe=lambda: "a pause"
         )
         await panel.looks()
-        assert panel.began == ["one"] and held.snapshot().reason == hold_mod.REASON_TAKEOVER
+        assert panel.began == ["one"] and held.snapshot().reason == hold_mod.REASON_PERSON
         await panel.client.post(f"{desk.PATH}/resume")
     await panel.until("one", "two")
 

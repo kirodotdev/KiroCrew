@@ -9,7 +9,7 @@ import type { IslandEnding } from './useIslandView'
 export type GhostMood = 'idle' | 'listening' | 'speaking' | 'working' | 'paused' | 'stopped' | 'done' | 'waiting'
 
 /** The `GHOST_POSE_URLS` index (0-based: index 0 is pose-1) each mood shows:
- *  upright at rest (pose-2), attentive while listening (pose-6), holding a
+ *  upright at rest and while a run waits by itself (pose-2), attentive while listening (pose-6), holding a
  *  small ring while it reads a reply aloud (pose-1), leaning in at work
  *  (pose-5), still while paused (pose-4), arms out once stopped (pose-7), arms
  *  wide when done (pose-3), and one arm curled, waving, while a card waits on
@@ -32,6 +32,7 @@ export function ghostMood(statusKey: string | null, live: boolean): GhostMood {
     case 'desktopAgent.panel.status_listening': return 'listening'
     case 'desktopAgent.panel.status_speaking': return 'speaking'
     case 'desktopAgent.panel.status_paused': return 'paused'
+    case 'desktopAgent.panel.status_waiting_in': return 'idle'
     case 'desktopAgent.panel.status_stopping':
     case 'desktopAgent.panel.status_stopped': return 'stopped'
     case 'pages.chat.elicitationCard.sending':

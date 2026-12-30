@@ -321,7 +321,8 @@ least once a second.
 - **The reasons are a closed set:** `secure_field`, `walk_incomplete`, `window_unavailable`,
   `minimized`, `blank`, `denied_app`, `observation_withheld`, `not_driving`, `not_watched`,
   `consent_pending`, `stalled`, `not_responding` (Windows, from part W's pre-check), `busy`,
-  `disabled`, `live_off`, `unsupported`, `no_desktop_session` and `screen_locked`.
+  `disabled`, `live_off`, `unsupported`, `no_desktop_session` and `screen_locked`. As built,
+  2026-12-30: `no_screen_recording` too, when macOS does not let Kiro Crew record the screen.
 
 ### Rate and encoding
 

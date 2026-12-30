@@ -35,7 +35,7 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
 )
 from test_computer_use_ffi import _Fakes
 
-from kiro_crew.computer_use import effect, macos_driver, macos_ffi, snapshot_macos
+from kiro_crew.computer_use import effect, macos_driver, macos_ffi, served_call, snapshot_macos
 from kiro_crew.computer_use.index import SnapshotIndex
 from kiro_crew.computer_use.service import ComputerUseService
 from kiro_crew.computer_use.types import (
@@ -168,6 +168,17 @@ def test_an_unreadable_bar_still_counts_its_press(fakes: _Fakes, monkeypatch: py
     )
     assert len(presses) == 1
     assert not [a for (n, a) in fakes.cg.calls if n == "CGEventPostToPid"]
+
+
+def test_a_scroll_ended_between_two_pages_tells_how_many_it_made(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+):
+    rec, presses = _stage_scroll_bar(fakes, monkeypatch, position=0.0)
+    there = served_call.ServedCall(refusal=lambda: "they are typing there" if presses else None)
+    with served_call.serving(there):
+        result = macos_driver.MacOSBackend().scroll(_APP, rec, "down", 3.0)
+    assert (result.ok, len(presses)) == (True, 1), result.text
+    assert "down 1 of 3 page(s)" in result.text
 
 
 def test_a_page_refused_after_an_accepted_one_ends_on_the_accessibility_route(

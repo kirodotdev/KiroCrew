@@ -28,7 +28,7 @@ const SCENES = [
   ...['light', 'dark'].flatMap(theme => [
     ['stopped-off', 'paused', theme], ['back-on', 'relay', theme], ['stopped-disabled', 'paused', theme], ['unsupported', 'paused', theme],
     ['first-shot', 'paused', theme], ['first-denied', 'paused', theme], ['first-no-desktop', 'paused', theme],
-    ...['screen_locked', 'observation_withheld', 'no_desktop_session', 'not_driving', 'stalled', 'not_allowed'].map(r => [`reason-${r}`, 'paused', theme]),
+    ...['screen_locked', 'observation_withheld', 'no_screen_recording', 'no_desktop_session', 'not_driving', 'stalled', 'not_allowed'].map(r => [`reason-${r}`, 'paused', theme]),
     ['app-screenshots-denied', 'paused', theme], ['full-screen-locked', 'paused', theme], ['narrow-another', 'paused', theme], ['narrow-ended', 'ended', theme],
   ]),
   ['expanded', 'live', 'dark'], ['staged', 'live', 'dark'], ['sticky', 'live', 'dark'],
@@ -43,6 +43,7 @@ const EMPTY_TIP = 'Windows with a password field are never shown.'
 const FOOTER = {
   'stopped-off': 'Live view stopped: turned off in Settings', 'stopped-disabled': 'Live view stopped: Computer Use off',
   'reason-screen_locked': 'Live view paused: screen locked', 'reason-observation_withheld': 'Live view stopped: screenshots denied', 'app-screenshots-denied': 'Live view stopped: screenshots denied',
+  'reason-no_screen_recording': null,
   'reason-no_desktop_session': "Live view stopped: can't reach a desktop", 'reason-not_driving': 'Live view paused: agent idle',
   'reason-stalled': 'Live view paused: capture too slow', 'reason-not_allowed': 'Live view stopped: Computer Use not allowed here',
   'first-denied': 'Live view stopped: screenshots denied', 'first-no-desktop': "Live view stopped: can't reach a desktop",
@@ -54,7 +55,7 @@ const isWaiting = scene => scene.startsWith('waiting') || scene === 'tip' || sce
 const PAGE_OF = { staged: 'expanded', tip: 'waiting-off', narrow: 'off', 'narrow-another': 'another', 'narrow-ended': 'ended', 'full-screen-locked': 'reason-screen_locked&expand=1', 'app-screenshots-denied': 'reason-observation_withheld&app=1', 'first-denied': 'first-denied&app=1' }
 /** The faces whose footer gives the time of the picture it keeps. */
 const TIMED = new Set([
-  'reason-screen_locked', 'reason-observation_withheld', 'app-screenshots-denied', 'reason-no_desktop_session', 'reason-not_driving', 'reason-stalled', 'reason-not_allowed',
+  'reason-screen_locked', 'reason-observation_withheld', 'app-screenshots-denied', 'reason-no_screen_recording', 'reason-no_desktop_session', 'reason-not_driving', 'reason-stalled', 'reason-not_allowed',
   'off', 'narrow', 'relay', 'back-on', 'stale', 'stopped-off', 'stopped-disabled', 'unsupported'])
 /** The header names the window's app alone, or the agent's window when no picture names one. */
 const APP = scene => (isWaiting(scene) || scene === 'busy' ? "Agent's window" : 'TextEdit')
@@ -65,6 +66,7 @@ const LINK = {
   'stopped-disabled': ['Turn on Computer Use in Settings', `${ROW}computer-use.enable-computer-use`],
   'first-denied': ['Allow screenshots in Settings', `${ROW}key%3Adesktop-agent-screenshots`],
   'app-screenshots-denied': ['Allow screenshots in Settings', `${ROW}key%3Adesktop-agent-screenshots`],
+  'reason-no_screen_recording': ['Allow Screen Recording in Settings', `${ROW}key%3Acomputer-use-status`],
 }
 /** The line over a frame whose stream waits for another held window. */
 const ANOTHER_LINE = 'Live view paused: another window is busy. Resumes by itself.'
@@ -118,7 +120,7 @@ try {
       }
       const time = await p.locator('[data-testid="cu-live-time"]').count()
       if (time !== (TIMED.has(scene) ? 1 : 0)) throw new Error(`scene=${scene} shows ${time} picture times`)
-      if (TIMED.has(scene) && !(await p.locator('[data-testid="cu-live-time"]').innerText()).startsWith(scene === 'stale' || scene.startsWith('stopped') || scene.startsWith('reason-') || scene.startsWith('app-') ? 'Last live picture ' : "Agent's screenshot ")) {
+      if (TIMED.has(scene) && !(await p.locator('[data-testid="cu-live-time"]').innerText()).startsWith(scene === 'reason-no_screen_recording' ? 'Last picture ' : scene === 'stale' || scene.startsWith('stopped') || scene.startsWith('reason-') || scene.startsWith('app-') ? 'Last live picture ' : "Agent's screenshot ")) {
         throw new Error(`scene=${scene} time reads ${await p.locator('[data-testid="cu-live-time"]').innerText()}`)
       }
       if (scene === 'stale') {

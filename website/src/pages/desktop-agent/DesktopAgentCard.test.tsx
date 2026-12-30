@@ -212,6 +212,13 @@ describe('DesktopAgentCard: each step', () => {
     expect(screen.getByTestId('permissions-restart-cost-screen_recording')).toHaveTextContent('Your open chats restart. Your messages stay.')
   })
 
+  it('a grant that the gateway may not use yet reads Restart too', async () => {
+    installBridge()
+    installGrantBridge({ accessibility: 'granted', screen_recording: 'granted' })
+    renderCard({ permissions: grants({ may_record: false }) })
+    expect(await screen.findByTestId('permissions-row-screen_recording')).toHaveAttribute('data-view', 'restart')
+  })
+
   it('a grant read that fails says so in the permission step, with no hand-off', async () => {
     installBridge()
     const grant = installGrantBridge()
@@ -231,7 +238,7 @@ describe('DesktopAgentCard: each step', () => {
     expect(screen.queryByTestId('permissions-card')).toBeNull()
   })
 
-  it('Screenshots in Ask Kiro Crew is off by default and writes the keystone leaf, its own switch beside the Screen Recording row', async () => {
+  it('Screenshots in Ask Kiro Crew shows the gateway\'s answer and writes the keystone leaf, its own switch beside the Screen Recording row', async () => {
     installBridge()
     installGrantBridge()
     const { props } = renderCard()
