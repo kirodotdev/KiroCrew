@@ -34,7 +34,7 @@ question, asked before each request a holder sends
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -84,7 +84,8 @@ def offered_names(env: Mapping[str, str] | None = None) -> frozenset[str]:
 
     source = os.environ if env is None else env
     listed = {n.strip() for n in str(source.get(OFFER_ENV, "")).split(",")}
-    user_stems = {stem for key in source if (stem := target_env_stem(key))}
+    # An emptied entry is a server taken off this daemon while it ran.
+    user_stems = {stem for key in source if source[key] and (stem := target_env_stem(key))}
     return frozenset(n for n in listed if n in OWNED_TARGETS and _stem(n) not in user_stems)
 
 
@@ -193,6 +194,22 @@ def owned_env(name: str, env: dict[str, str]) -> dict[str, str]:
     if OWNED_TARGETS[name].gh:
         out.update(prevalidated_monitor_gh_env())
     return out
+
+
+def names_to_offer(cfg_gw: Any, stubs: Collection[str]) -> frozenset[str]:
+    """The owned names a gateway with the ``mcp_gateway`` settings *cfg_gw* offers. BLOCKING.
+
+    Only with MCP event subscriptions on, with backends shared (``enabled``: one owned
+    backend serves every chat), and when neither *stubs* nor a spec or mcp.json of the user
+    takes the name.
+    """
+    if (
+        getattr(getattr(cfg_gw, "event_subscriptions", None), "enabled", False) is not True
+        or getattr(cfg_gw, "enabled", False) is not True
+    ):
+        return frozenset()
+    taken = user_defined_names() | frozenset(stubs)
+    return frozenset(n for n in OWNED_TARGETS if n not in taken)
 
 
 def user_defined_names(names: Iterable[str] = OWNED_TARGETS) -> frozenset[str]:
