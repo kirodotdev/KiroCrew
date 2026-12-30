@@ -252,6 +252,9 @@ async def _read(
     reading["why"] = why
     if changed:
         reading["changed"] = changed
+        # A teammate's card asks again too, so it gives the same reason: paths only.
+        if "shared" in reading:
+            reading["shared"]["changed"] = changed
     return reading
 
 

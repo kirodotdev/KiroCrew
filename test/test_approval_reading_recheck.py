@@ -309,3 +309,16 @@ async def test_no_command_grant_is_saved_from_a_card_whose_script_changed(tmp_pa
         assert response.status == 200
     assert future.result() == "approved"
     assert bool(slot._trusted_patterns) is not changed
+
+
+@pytest.mark.asyncio
+async def test_a_teammates_new_card_gives_the_owners_reason_and_no_script_text(tmp_path):
+    script = tmp_path / "clean.sh"
+    script.write_text("echo host-only-text\n")
+    changed = [{"path": str(script), "how": "changed"}]
+
+    ident = gateway.keep_reading(f"bash {script}", cwd=str(tmp_path), changed=changed)
+    reading = await gateway.kept_reading(ident)
+
+    assert reading["shared"]["changed"] == reading["changed"] == changed
+    assert "host-only-text" not in str(reading["shared"])
