@@ -28,6 +28,8 @@ REOPENS = {
 }
 #: Removes only entries of a kind no answer is queued as.
 NEVER_AN_ANSWER = {
+    # Takes back only the queued copy of a completion the running turn already read.
+    ("dashboard/completion_steer.py", "_consumed"),
     ("dashboard/chat_turn/steer_queue.py", "_drop_stale_resource_wakes"),
     ("dashboard/chat_turn/steer_queue.py", "_drop_stale_health_notices"),
     # A finished sub-agent's queued announcement, taken by the running turn as a steer.
