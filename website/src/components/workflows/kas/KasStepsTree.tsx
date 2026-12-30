@@ -413,7 +413,8 @@ function TreeNode({
         </span>
       ) : null}
       {secondary?.failure ? (
-        <span className="min-w-0 overflow-hidden" data-testid={secondary.testid}>
+        // The reason takes the room the name and the agent leave, and its title stays whole.
+        <span className="flex-1 min-w-[5.5rem] overflow-hidden" data-testid={secondary.testid}>
           {/* No hand-off: every surface that draws this tree holds a draft
               beside it (see KasTreeStepControls). */}
           <ErrorNotice
@@ -421,7 +422,7 @@ function TreeNode({
             message={secondary.text}
             variant="inline"
             impact="minor"
-            className="max-w-full"
+            className="max-w-full [&>strong]:shrink-0"
             messageClassName="truncate"
             messageTooltip={secondary.text}
           />
