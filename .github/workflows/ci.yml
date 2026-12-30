@@ -1148,6 +1148,88 @@ jobs:
           fi
           echo "Releasing the heavy jobs."
 
+  # The first test verdict of a held head. The hold saves the matrix on a commit
+  # that will be replaced, but without this job it also hides that commit's test
+  # failures: the author fixes the review finding, pushes, and only then learns
+  # that a test is red. This is the related set a developer runs before a push
+  # (scripts/local-gate.py), on one runner and inside a CPU budget, so the next
+  # push can fix both.
+  #
+  # It runs only on a hold and it releases nothing. `lint-gate` has failed by
+  # then, so the run is red whatever this job says, and Coverage Gate still fails
+  # closed on the skipped shards.
+  held-head-tests:
+    name: Related tests of a held head
+    needs: [changes, await-fast-gate, lint-gate]
+    if: ${{ !cancelled() && needs.await-fast-gate.result == 'success' && needs.lint-gate.outputs.hold == 'true' }}
+    runs-on: ${{ startsWith(needs.changes.outputs.linux_runner_large, 'codebuild-') && format('codebuild-kirocrew-gha-linux-{0}-{1} instance-size:large', github.run_id, github.run_attempt) || needs.changes.outputs.linux_runner_large || 'ubuntu-latest' }}
+    # Memory backs 2 or 3 workers here (xdist_budget.py), so 40 CPU minutes take 13 to
+    # 20. The rest is install, collection and the error of a predicted time.
+    timeout-minutes: 45
+    # Tests run unprivileged through ci-shell, as in backend-test. The steps
+    # before the hand-over name bash themselves.
+    defaults:
+      run:
+        shell: /usr/local/bin/ci-shell {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The history the selection diffs against, without old blobs (see
+          # new-test-stability).
+          fetch-depth: 0
+          filter: blob:none
+
+      - uses: ./.github/actions/seed-python-tool-cache
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            setup.cfg
+
+      - name: Install dependencies
+        shell: bash
+        run: uv pip install --system -e ".[voice,desktop]" --group dev
+
+      # A backend-only diff leaves the website uninstalled: the gate then says
+      # that it did not run the cross-surface specs, and runs the rest.
+      - uses: ./.github/actions/seed-node-tool-cache
+        if: needs.changes.outputs.only_backend != 'true'
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: needs.changes.outputs.only_backend != 'true'
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install website dependencies
+        if: needs.changes.outputs.only_backend != 'true'
+        shell: bash
+        working-directory: website
+        run: npm ci --no-audit --no-fund
+
+      - uses: ./.github/actions/run-as-runner
+
+      - name: Run the tests this change is most likely to break
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
+        # The checkout is the merge commit, so its first parent is the base it was
+        # merged onto. The event's base sha can be older, and a diff against it
+        # would count main's own commits as this change. The pytest options are the
+        # shards' own: no IPv6 on the fleet, no real venv, and nothing already red on
+        # main (scripts/ci_main_red_skip.py).
+        run: |
+          echo "::remove-matcher owner=python::"
+          I18N_BASE_REF="$(git rev-parse HEAD^1)" \
+            python scripts/local-gate.py --base HEAD^1 --tree-scans --budget-minutes 40 \
+            --pytest-args '-p scripts.ci_main_red_skip -m "not ipv6_required and not real_venv"'
+
   backend-lint:
     name: Backend Lint & Type Check
     # Not behind `await-fast-gate`: the lint jobs run BESIDE the barrier, and
@@ -5750,7 +5832,7 @@ jobs:
           printf 'I18N_BASE_REF=%s\n' "$I18N_BASE_REF" >> "$GITHUB_ENV"
 
       - name: Render every surface under en-XA, head vs base
-        # The same command the `kirocrew-prepare-pr` profile runs locally.
+        # CI only: 9 minutes and 3.5 GB (gate_map.json, `ci_only`).
         # It builds its OWN DEV bundle (website/dist-dev) and a temporary base
         # tree; it reads no production build.
         working-directory: website

@@ -7707,7 +7707,7 @@ The marker: `npm run build` runs the generator first with
 `--auto-out node_modules/.cache/kc-ui-auto/ui-index.auto.json --sites-out
 node_modules/.cache/kc-ui-auto/sites.json`. Every other build that loads the
 plugin writes its own first too: `npm run analyze`, `npm run bench:render:build`,
-the bundle-size build in CI and the prepare-pr profile, and
+the bundle-size build in CI and the pre-push gate, and
 `scripts/capture-overview-builtin-suppression.mjs` run `npm run gen:ui:auto`,
 which writes the same two files and sends the index to a scratch file beside
 them, never the committed one, and the i18n render gate

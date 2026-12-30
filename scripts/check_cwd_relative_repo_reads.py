@@ -70,6 +70,9 @@ from __future__ import annotations
 import argparse
 import ast
 import configparser
+import functools
+import os
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -122,24 +125,30 @@ def _git_names():
 def repo_top_level(root: Path) -> set[str]:
     """The repository's own top-level entries, read from the repository.
 
-    From git when it answers, so an untracked scratch directory in a working
-    checkout cannot widen the rule. From the filesystem otherwise, which is what a
-    checkout without ``.git`` (a source archive) offers.
+    From git's index when it answers, so an untracked scratch directory in a working
+    checkout cannot widen the rule. The pre-push gate names a copy of the index that
+    also holds the new files of an uncommitted change. From the filesystem otherwise,
+    which is what a checkout without ``.git`` (a source archive) offers.
     """
+    env = _git_names().git_env()
+    if os.environ.get("GIT_INDEX_FILE"):
+        env["GIT_INDEX_FILE"] = os.environ["GIT_INDEX_FILE"]
     try:
         # `-z` prints each name verbatim: line output C-quotes a name holding a
         # quote, a backslash, a control character or a non-ASCII byte. Bytes, decoded
         # below: text mode turns a CR inside a name into a newline.
         completed = subprocess.run(
-            _git_names().git_argv("ls-tree", "-z", "--name-only", "HEAD"),
+            _git_names().git_argv("ls-files", "-z"),
             cwd=root,
             capture_output=True,
             check=True,
-            env=_git_names().git_env(),
+            env=env,
         )
     except (OSError, subprocess.CalledProcessError):
         return {entry.name for entry in root.iterdir()} - _EXCLUDED_PARTS
-    entries = {name for name in completed.stdout.decode("utf-8").split("\0") if name}
+    listed = completed.stdout.split(b"\0")
+    # Decoded after the split: a file name below may hold bytes that are not UTF-8.
+    entries = {os.fsdecode(name.partition(b"/")[0]) for name in listed if name}
     return entries - _EXCLUDED_PARTS
 
 
@@ -288,6 +297,29 @@ def is_repo_relative(literal: str, top_level: set[str]) -> bool:
     return first in top_level
 
 
+@functools.lru_cache(maxsize=None)
+def _repo_literal_pattern(top_level: frozenset[str]) -> re.Pattern[str]:
+    """A quote, a top-level entry, then a separator or the closing quote."""
+    names = "|".join(re.escape(name) for name in sorted(top_level, key=len, reverse=True))
+    return re.compile(rf"""["'](?:{names})[/\\"']""")
+
+
+#: A path is rooted at a literal only through ``Path(...)`` or ``open(...)``.
+_PATH_OR_OPEN_CALL = re.compile(r"\b(?:Path|open)[\s\\]*\(")
+
+
+def may_reach_the_repository(source: str, top_level: set[str]) -> bool:
+    """Whether ``source`` spells a repo-relative string literal and a call that roots one.
+
+    :func:`is_repo_relative` and :func:`_rooted_literal` accept nothing else, so a file
+    without both has no violation. Most test files lack one, and walking their trees
+    took most of this gate's two minutes.
+    """
+    if not top_level or not _PATH_OR_OPEN_CALL.search(source):
+        return False
+    return bool(_repo_literal_pattern(frozenset(top_level)).search(source))
+
+
 def changes_directory(tree: ast.AST) -> bool:
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
@@ -310,11 +342,13 @@ def _exempt_lines(source: str) -> set[int]:
 
 def find_violations(source: str, top_level: set[str]) -> list[tuple[int, str, str]]:
     """``(line, literal, verb)`` for every working-directory-rooted access."""
+    if not may_reach_the_repository(source, top_level):
+        return []
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return []
-    if changes_directory(tree):
+    if "chdir" in source and changes_directory(tree):
         return []
     bound = names_bound_to_relative_paths(tree)
     exempt = _exempt_lines(source)

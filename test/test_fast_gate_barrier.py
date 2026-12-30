@@ -1377,8 +1377,10 @@ class TestLintRunsBeforeTheHeavyJobs:
     def test_the_heavy_jobs_do_not_override_the_skip(self, ci: dict) -> None:
         # A heavy job carrying `always()` / `!cancelled()` would run on a skipped
         # gate unless it also requires the gate's success. Only the jobs that fail
-        # closed on skips may omit that, and each is checked.
-        fail_closed = {_LINT_GATE, "coverage-gate", "frontend-coverage-merge"}
+        # closed on skips may omit that, and each is checked. The held-head tests
+        # need the gate's `hold` output instead, which a skipped gate never writes.
+        fail_closed = {_LINT_GATE, "coverage-gate", "frontend-coverage-merge", "held-head-tests"}
+        assert "needs.lint-gate.outputs.hold == 'true'" in ci["jobs"]["held-head-tests"]["if"]
         for job, spec in ci["jobs"].items():
             guard = str(spec.get("if", ""))
             if job in fail_closed or not ("always()" in guard or "!cancelled()" in guard):
