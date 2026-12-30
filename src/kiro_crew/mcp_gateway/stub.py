@@ -169,13 +169,6 @@ def _flag_parser(
              "--env-json so secrets never appear on argv "
              "(/proc/<pid>/cmdline).",
     )
-    p.add_argument(
-        "--later-env-file",
-        default="",
-        dest="later_env_file",
-        help="Where --env-file will be if the server, which declares no env now, "
-             "gets one. Read on a reconnect only.",
-    )
     p.add_argument("--auto-approve", default="", dest="auto_approve")
     p.add_argument(
         "--granted-tools",
@@ -236,6 +229,8 @@ def _flag_parser(
     )
     p.add_argument("--socket", default=None)
     p.add_argument("--real-stub", default=None, dest="real_stub")
+    # Accepted and ignored too: an open chat can hold a schema 23 entry that carries it.
+    p.add_argument("--later-env-file", default="", dest="later_env_file")
     # The read ceiling, pre-resolved from config by the rewriter that wrote this
     # overlay. Taking it on argv is what keeps a running stub out of the config
     # package: see :func:`_adopt_read_ceiling`. Absent on an overlay written
