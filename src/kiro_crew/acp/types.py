@@ -772,20 +772,82 @@ class JsonRpcMessage:
         return self.method == name
 
 
-# The refusal and usage records live in their own module by size; the names stay
-# importable from here.
-from kiro_crew.acp.types_usage import (  # noqa: E402,F401 - re-exported for importers
-    MAX_TURN_REQUEST_IDS,
-    RefusalInfo,
-    TurnUsage,
-    merge_request_ids,
-)
+@dataclass
+class RefusalInfo:
+    """Why the model declined a turn -- one shape for every harness.
+
+    A refusal is DETERMINISTIC (the same prompt hits the same filter), so the
+    thing a user needs is not a retry but the reason. Harnesses report that
+    reason very unevenly: the Kiro service sends a category, a canned
+    explanation and sometimes a model that would accept the request
+    (``ACP_BACKENDS_STRUCTURED_REFUSAL``); Anthropic's adapter sends the word
+    ``refusal`` and nothing else; a harness not yet written will send something
+    in between. Rather than a card per harness, every harness fills whatever
+    fields it has and leaves the rest EMPTY -- never a guessed value -- and the
+    single refusal card renders a line per non-empty field.
+
+    Every field is provider text bound for the dashboard: producers redact all
+    of them before they land here. A harness that reports no reason at all
+    (Anthropic's bare ``refusal`` stop reason) produces no instance -- the
+    stop reason alone drives the dashboard branch.
+    """
+
+    #: Provider's refusal class in its own spelling (``CYBER``). Empty = unknown.
+    category: str = ""
+    #: Provider's own words, already redacted. Empty = none given.
+    explanation: str = ""
+    #: A model the provider says would take the request. Empty = none named.
+    recommended_model: str = ""
+
+
+@dataclass
+class TurnUsage:
+    """Per-turn usage/billing for one completed agent turn.
+
+    Carried on AcpEvent (EVENT_COMPLETE). Each provider fills the dimensions it
+    bills in and leaves the rest at 0: claude_code/bedrock fill token counts +
+    cost_usd, kiro (acp) fills credits. Consumers read whichever is non-zero.
+
+    ``num_turns`` is the number of model calls the turn made and
+    ``context_sum_tokens`` the context-window occupancy reported after each of
+    them, added up: the volume of context the turn's calls carried. kiro-cli
+    fills both from its per-call ``_kiro.dev/metadata`` frames (see
+    ``AcpPromptStats.note_metadata_frame``); they are not billed token counts.
+    """
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_creation_tokens: int = 0
+    cache_read_tokens: int = 0
+    cost_usd: float = 0.0
+    credits: float = 0.0
+    num_turns: int = 0
+    duration_ms: int = 0
+    context_sum_tokens: int = 0
+    #: The backend's own id for each model request the turn made, in the order
+    #: the engine listed them. Only KAS sends them (``kas_wire.turn_request_ids``);
+    #: every other backend leaves the tuple empty. Metadata, not billing.
+    request_ids: tuple[str, ...] = ()
+    #: Entries the engine listed that ``request_ids`` does not carry (malformed,
+    #: or past ``MAX_TURN_REQUEST_IDS``), so a cut list reads as cut.
+    request_ids_dropped: int = 0
+    #: Prompt answers the turn took that gave no token counts
+    #: (``claude_queued_steer``): with one, the counts above are not the whole turn's.
+    unbilled_answers: int = 0
+
 
 # The command a shell tool's params stand for lives in its own module by size; both names
 # stay importable from here.
 from kiro_crew.acp.types_command import (  # noqa: E402,F401 - re-exported for importers
     _command_from_tool_params,
     _normalize_to_kebab,
+)
+
+# The request-id cap and merge live in their own module by size; both names stay
+# importable from here.
+from kiro_crew.acp.types_request_ids import (  # noqa: E402,F401 - re-exported for importers
+    MAX_TURN_REQUEST_IDS,
+    merge_request_ids,
 )
 
 
@@ -1196,6 +1258,8 @@ class AcpEvent:
     #: ``administration`` (``permission_requests.kas_managed_ask``). Engine-written,
     #: like ``harness_tool_id``; False on every other harness.
     kas_managed_ask: bool = False
+    #: KAS's folder round of a shell call, read as a listing (``kas_folder_round``).
+    folder_round: bool = False
     #: The kiro-cli read built-in (``fs_read``, ``web_fetch``, ...) a claude
     #: permission request is for, mapped from the ``_meta.claudeCode.toolName``
     #: claude-agent-acp stamped on the preceding ``tool_call`` frame. Set only on
@@ -1324,6 +1388,7 @@ class AcpEvent:
             and self.mcp_identity_trusted
             and self.shell_classified
             and not self.is_shell
+            and not self.folder_round
             and not self.mcp_server_name
             and isinstance(self.raw_tool_params, dict)
         )
