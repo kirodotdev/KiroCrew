@@ -8337,7 +8337,16 @@ switched-off tools), and the bell names the first five (`+N more`) as inline cod
 backticks and control characters dropped, so the person knows what to turn back on or
 remove; the Inherited option's hint points to the bell. The Agent Harness panel (`GET /api/acp-backends`
 `crewmate_harness`) and the Crew bot's Inherited option (`inherited_source`, which
-reads `worker_spec` for that case) say which of those decided it. The panel's line
+reads `worker_spec` for that case) say which of those decided it. The panel's Bot list
+shows each Bot's own pick (`pins`, `crewmate_harness.crewmate_pins`: owner only, and an
+unknown spelling leaves as `unknown`) and offers `harnesses`
+(`crewmate_harness.crewmate_harnesses`), less the ones known not to start here;
+`inherits_kas` says which Bots "Use default" keeps on KAS, pinned ones too; a pick there is the same
+`PUT /api/agents/{name}` the Bot's own Settings page sends, with the harness alone: the
+gateway judges the stored `model` and `worker_model` on the new harness, on evidence it
+reads first, and the panel clears one only on `invalid_model` or `invalid_worker_model`.
+While that evidence is being re-read the save answers 503 `model_list_revalidating` and
+nothing is cleared. The panel's line
 names the Crew bots with no pin that their own file moves onto KAS (`kept_on_kas`,
 `crewmate_harness.bots_kept_on_kas`; a pinned Bot is never named), and while some Bot,
 pinned or not, runs on KAS (`crewmate_harness.kas_bot_route_pins`) and cannot start for
