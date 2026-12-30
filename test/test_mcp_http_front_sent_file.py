@@ -26,6 +26,7 @@ from mcp_http_front_helpers import (
 )
 
 from kiro_crew import mcp_caller, mcp_sent_file, sandbox
+from kiro_crew.browser_harness import upload_copy
 from kiro_crew.hooks import safe_read_file_bytes
 from kiro_crew.install_liveness import POOLED_BACKEND_ENV, POOLED_BACKEND_VALUE
 from kiro_crew.mcp_gateway import http_front, http_rule, http_sent_file, per_chat_copy, spill
@@ -149,6 +150,39 @@ async def test_the_server_gets_the_file_the_chat_sends(home, calls, tmp_path, mo
     assert _server_reads(missing, gone, monkeypatch) is None
     assert mcp_sent_file.SENT_FILE_META_KEY not in other.get("_meta", {})
     assert list((home / "mcp_spill").iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_gets_the_files_of_an_upload(home, calls, tmp_path):
+    mine = tmp_path / "report.txt"
+    mine.write_bytes(b"the report")
+
+    async def run(chat: _Chat) -> None:
+        await chat.call(2, "browser", op="upload", args={"ref": "e4", "path": str(mine)})
+        await chat.call(3, "browser", op="click", args={"ref": "e4"})
+
+    await _with_chat(calls, run, _engine(tmp_path))
+    sent, other = calls
+    token, taken = sent["_meta"][mcp_sent_file.SENT_FILE_META_KEY], tmp_path / "taken"
+    (group,) = upload_copy.read_list(token)["groups"]
+    assert group["files"] == [[str(mine), ""]]
+    upload_copy.read_files(token, [(taken, group["sizes"][0])])
+    assert taken.read_bytes() == b"the report"
+    assert mcp_sent_file.SENT_FILE_META_KEY not in other.get("_meta", {})
+
+
+@pytest.mark.asyncio
+async def test_a_copy_that_takes_too_long_is_told_as_that(calls, tmp_path, monkeypatch):
+    monkeypatch.setattr(http_sent_file, "_COPY_TIMEOUT_SECS", 0)
+    mine = tmp_path / "report.txt"
+    mine.write_bytes(b"the report")
+
+    async def run(chat: _Chat) -> None:
+        await chat.call(2, "file_send", path=str(mine))
+
+    await _with_chat(calls, run, _engine(tmp_path))
+    with pytest.raises(mcp_sent_file.NotCopiedError, match="took longer than"):
+        _server_reads(calls[0], mine, monkeypatch)
 
 
 @pytest.mark.asyncio

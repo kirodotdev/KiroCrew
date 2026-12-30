@@ -327,3 +327,18 @@ def test_a_failed_watch_is_logged_once_per_off_period_without_a_token(monkeypatc
     lines = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.mcp_ask_watch"]
     assert lines and all("ask watch failed" in line for line in lines)
     assert not any("tok:" in line for line in lines)
+
+
+def test_the_card_of_an_upload_is_watched_too():
+    """The tool wraps an upload's parked call to drop its files' copy at the end."""
+    from kiro_crew.mcp_tools import browser
+
+    card = ask_watch.card_wait_class()(
+        op="upload",
+        op_args={},
+        ask_id="a" * 32,
+        body_key="k",
+        session_header="k",
+        timeout_s=1.0,
+    )
+    assert browser._Uploading(card, "b" * 32).watch() is card

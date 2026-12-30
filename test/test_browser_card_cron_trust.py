@@ -16,6 +16,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from browser_upload_helpers import sent
 from test_browser_card_ask import _State
 from test_browser_ops_route import _install, _no_stream, _Supervisor
 from test_trust_yolo_rule_table_children import _an_owner_alone, fire  # noqa: F401 - fixtures
@@ -107,7 +108,7 @@ async def test_a_trust_job_still_cannot_upload_a_file_the_sandbox_hides(ran, tmp
     hidden.write_bytes(b"{}")
     state = _State()
     run_mode.begin(_KEY, _on("auto"))
-    answer = await _call(_KEY, "upload", {"ref": "e4", "path": str(hidden)}, state)
+    answer = await _call(_KEY, "upload", sent({"ref": "e4", "path": str(hidden)}), state)
     assert answer == {"ok": False, "code": "needs_person", "error": card.CRON_HIDDEN_TEXT}
     assert ran == [("upload", True)] and state.opened == []
 

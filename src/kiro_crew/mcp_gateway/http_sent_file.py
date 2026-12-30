@@ -21,7 +21,12 @@ import secrets
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.mcp_sent_file import _COPY_TIMEOUT_SECS, SENT_FILE_META_KEY, SENT_FILES
+from kiro_crew.mcp_sent_file import (
+    _COPY_TIMEOUT_SECS,
+    SENT_FILE_META_KEY,
+    SENT_FILE_SLOW_META_KEY,
+    SENT_FILES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,24 +50,32 @@ async def naming_sent_file(session: Any, msg: dict[str, Any]) -> dict[str, Any]:
     if msg.get("method") != "tools/call" or not isinstance(params, dict):
         return msg
     args, tool = params.get("arguments"), str(params.get("name"))
-    if session.server != "kirocrew-core" or tool not in SENT_FILES or not isinstance(args, dict):
+    if session.server != "kirocrew-core" or not isinstance(args, dict):
+        return msg
+    if tool not in SENT_FILES and not (tool == "browser" and args.get("op") == "upload"):
         return msg
     if launch is None or not session.sent_key:
         logger.warning("a file to send was not copied (no launch to read it with)")
         return msg
-    args, token = _in_folder(args, launch.work_dir), secrets.token_hex(16)
+    args, token, slow = _in_folder(args, launch.work_dir), secrets.token_hex(16), False
     order = {"key": session.sent_key, "token": token, "tool": tool, "args": args}
     try:
         await _copy_in_sandbox(launch, json.dumps(order).encode())
     except (OSError, RuntimeError, asyncio.TimeoutError) as exc:
+        slow = isinstance(exc, asyncio.TimeoutError)
         logger.warning("a file to send was not copied (%s)", type(exc).__name__)
     meta = params.get("_meta")
     meta = {**(meta if isinstance(meta, dict) else {}), SENT_FILE_META_KEY: token}
+    if slow:
+        meta[SENT_FILE_SLOW_META_KEY] = True
     return {**msg, "params": {**params, "arguments": args, "_meta": meta}}
 
 
 def _in_folder(args: dict[str, Any], folder: str) -> dict[str, Any]:
-    """*args* with a relative ``path`` made one in *folder*: the server runs elsewhere."""
+    """*args* with a relative ``path`` made one in *folder*: the server runs elsewhere.
+
+    An ``upload`` keeps its own: it takes absolute paths only.
+    """
     path = args.get("path")
     if not isinstance(path, str) or not path or os.path.isabs(os.path.expanduser(path)):
         return args
