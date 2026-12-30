@@ -366,6 +366,10 @@ per-store `recall_pool_v2` pools, gated by `memory.recall_pool_processes` like t
 - The explicit `memory_recall` payload's own lesson block stays in the gateway
   (`suppress_v2_context_offload`), because it is part of the recall answer, not a turn's
   context, and must not take a context-pool wait inside the recall route's deadline.
-  Context children use `memory.recall_pool_worker_max_mb` and a context-only concurrency
-  ceiling; the explicit V2 recall pool's ceiling is unchanged.
+  Context children use a context-only concurrency ceiling and the same `CHILD_MAX_RSS_MB`
+  spawn limit as every V2 child, so a context read never sizes a child from
+  `memory.recall_pool_worker_max_mb` and cannot back the shared pool off for explicit
+  recall; the explicit V2 recall pool's ceiling is unchanged. V1 lesson jobs keep the
+  wire fields they had: `lessons_args` sends `vector_meta` only for V2 stores, whose
+  context reads are the `context_v2` job.
 - Rollback: set `memory.recall_pool_processes = 0`; V2 context reads return to the gateway.

@@ -613,8 +613,6 @@ def _eligible(store: Any) -> tuple[str, int | None] | None:
 
     if type(store) is not VectorMemoryStore:
         return None
-    if getattr(store, "algorithm_version", "v1") == "v2":
-        return None
     db_path = getattr(store, "_db_path", None)
     if not isinstance(db_path, Path) or not db_path.exists():
         return None
@@ -748,7 +746,11 @@ def lessons_args(
             "vector": None if recall_query.vector is None else list(recall_query.vector),
             "generation": recall_query.generation,
             "signature": recall_query.signature,
-            "vector_meta": _embedding_vector_meta(recall_query.vector),
+            "vector_meta": (
+                _embedding_vector_meta(recall_query.vector)
+                if store.algorithm_version == "v2"
+                else None
+            ),
         }
     return {
         "query_text": query_text,

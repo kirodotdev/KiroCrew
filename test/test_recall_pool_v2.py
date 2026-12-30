@@ -370,8 +370,33 @@ class TestContextReads:
         monkeypatch.setattr(rp2.StorePool, "acquire_ready", spy)
         assert alice.get_semantic_context(QUERY, 1500)
         assert seen["ceiling"] == 1
-        assert seen["max_rss_mb"] == 3072
+        assert "max_rss_mb" not in seen
         assert pool.ceiling == 8
+
+    def test_context_spawn_uses_the_child_limit_not_the_worker_setting(
+        self, alice, on, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A 3072 MB worker setting does not make a 2500 MB host too small.
+
+        Context spawns use CHILD_MAX_RSS_MB (2048), like every other V2 child, so
+        the configured per-worker limit never fails a spawn into the shared
+        pool's backoff.
+        """
+        monkeypatch.setattr(rp2.recall_pool, "settings", lambda: (1, 3072))
+        monkeypatch.setattr(rp2.recall_pool, "_free_memory_mb", lambda: 2500.0)
+        seen: list[int] = []
+        original = rp2.recall_pool.spawn_child
+
+        def spy(max_rss_mb, **kwargs):
+            seen.append(max_rss_mb)
+            return original(max_rss_mb, **kwargs)
+
+        monkeypatch.setattr(rp2.recall_pool, "spawn_child", spy)
+        assert alice.get_semantic_context(QUERY, 1500)
+        assert seen == [rp2.CHILD_MAX_RSS_MB]
+        pool = rp2.pool_for(alice, "member-alice")
+        assert pool is not None
+        assert pool._failures == 0
 
 
 class TestStoreBinding:

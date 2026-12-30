@@ -264,7 +264,7 @@ class StorePool:
         with self._cond:
             return sum(1 for t in self._recalls if t >= cutoff)
 
-    def grow(self, wanted: int, *, max_rss_mb: int | None = None) -> None:
+    def grow(self, wanted: int) -> None:
         """Start children until *wanted* are live or starting, within this store's
         ceiling and the machine's :data:`MAX_CHILDREN`. A busier store takes an idle
         child from a quieter one when the machine is full."""
@@ -299,12 +299,7 @@ class StorePool:
         if granted > start:
             _budget.give(granted - start)
         for _ in range(start):
-            threading.Thread(
-                target=self._bring_up,
-                args=(max_rss_mb,),
-                name="kc-recall2-spawn",
-                daemon=True,
-            ).start()
+            threading.Thread(target=self._bring_up, name="kc-recall2-spawn", daemon=True).start()
 
     def shed_idle(self) -> bool:
         """Stop this store's longest-idle child for a busier store; ``False`` if none."""
@@ -324,13 +319,13 @@ class StorePool:
             "embedding_dim": self.embedding_dim,
         }
 
-    def _bring_up(self, max_rss_mb: int | None = None) -> None:
+    def _bring_up(self) -> None:
         conn: _Conn | None = None
         closed = False
         refused = False
         try:
             conn = recall_pool.spawn_child(
-                CHILD_MAX_RSS_MB if max_rss_mb is None else max_rss_mb,
+                CHILD_MAX_RSS_MB,
                 argv=self._argv,
                 env=self._env,
                 free_memory_mb=self._free_memory_mb,
@@ -439,7 +434,6 @@ class StorePool:
         *,
         start_children: int = 1,
         ceiling: int | None = None,
-        max_rss_mb: int | None = None,
     ) -> _Child | None:
         """A warm child for a turn-context read, starting one even when cold.
 
@@ -467,7 +461,7 @@ class StorePool:
                 limit, max(start_children, len(self._busy) + self._starting + self._waiting)
             )
         try:
-            self.grow(wanted, max_rss_mb=max_rss_mb)
+            self.grow(wanted)
             with self._cond:
                 while not self._idle and not self._closed:
                     if not self._live() and not self._starting:
@@ -893,7 +887,7 @@ def offload(tier: Any, kind: str, args: dict[str, Any]) -> str | None:
         or kind not in recall_pool.KINDS
     ):
         return None
-    processes, max_mb = recall_pool.settings()
+    processes, _max_mb = recall_pool.settings()
     if processes < 1:
         return None
     store_name = str(getattr(tier, "_memory_store_name", "") or "")
@@ -905,7 +899,6 @@ def offload(tier: Any, kind: str, args: dict[str, Any]) -> str | None:
             recall_pool.QUEUE_WAIT_SECS,
             start_children=min(processes, START_CHILDREN),
             ceiling=max(1, min(processes, CEILING)),
-            max_rss_mb=max_mb,
         )
     except Exception:  # noqa: BLE001 - a pool problem leaves the read in the gateway
         logger.warning("Could not start a V2 context recall child; reading here", exc_info=True)
