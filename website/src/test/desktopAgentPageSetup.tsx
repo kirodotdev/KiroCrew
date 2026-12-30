@@ -59,6 +59,8 @@ const fx = vi.hoisted(() => ({
   sendWaits: false,
   /** The panel opens its chat in the store, as it does in the app; else the chat is there. */
   opensChat: false,
+  /** A model rewrote what the voice writes (`DictationWriteRun.polished`). */
+  polished: false,
 }))
 
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('./__mocks__/@radix-ui/react-dropdown-menu'))
@@ -83,7 +85,7 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
       // The voice's run of writes, as the real hook records it: a test's
       // `fx.host.setInput` is the voice writing the field, at its end, so the
       // recognizer's words a write carries are what follows the run's start.
-      const run = React.useRef<{ value: string; from: string | null; words: string } | null>(null)
+      const run = React.useRef<{ value: string; from: string | null; words: string; polished: boolean } | null>(null)
       fx.host = {
         ...host,
         setInput: (value: string) => {
@@ -91,7 +93,7 @@ vi.mock('../chat-core/composer/useComposerVoice', async () => {
           const last = run.current
           const from = last === null ? before : last.value === before ? last.from : null
           if (from !== null && !value.startsWith(from)) throw new Error(`the fake voice writes only at the field's end, not '${value}' over '${from}'`)
-          run.current = { value, from, words: from === null ? '' : value.slice(from.length).trim() }
+          run.current = { value, from, words: from === null ? '' : value.slice(from.length).trim(), polished: fx.polished }
           host.setInput(value)
         },
       }
@@ -201,6 +203,7 @@ export { fx }
 
 import { api } from '../api/client'
 import type { DesktopAgentState } from '../api/client/browserAndComputerUse'
+import { editField } from './editField'
 import { createTestStore, renderWithProviders } from './helpers'
 import { appendSlotMessage, selectSlotMessages } from '../store/chatSlice'
 import { i18nT } from '../i18n/t'
@@ -288,7 +291,7 @@ export const SLOT = 'desktop-1'
 export const sendFailed = () => i18nT('desktopAgent.panel.send_failed')
 export const panel = () => screen.getByTestId('desktop-agent-panel')
 export const field = () => screen.getByTestId('desktop-agent-field') as HTMLInputElement
-export const type = (text: string) => fireEvent.change(field(), { target: { value: text } })
+export const type = (text: string) => editField(field(), text)
 export const enter = () => fireEvent.keyDown(field(), { key: 'Enter', code: 'Enter' })
 export const press = (init: KeyboardEventInit) => act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) })
 export const escape = () => press({ key: 'Escape', code: 'Escape' })
@@ -346,6 +349,7 @@ export function resetDesktopAgentPageCase() {
   fx.setApprovalNotice.mockReset()
   fx.forwardToMain.mockReset()
   fx.sendWaits = false
+  fx.polished = false
   fx.startVoice.mockReset().mockImplementation(() => { calls.push('startVoice') })
   fx.stopVoice.mockReset()
   fx.cancelVoice.mockReset()

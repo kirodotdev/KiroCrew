@@ -104,6 +104,7 @@ class _ChatSlot:
         "_turn_admission_reserved",
         "_desktop_stopping",
         "_desktop_ask",
+        "_named_origins",
         "_turn_generation",
         "_run_started_at",
         "_run_started_wall",
@@ -703,6 +704,9 @@ class _ChatSlot:
     _desktop_stopping: bool
     #: The desktop panel's newest ask of this chat, until its words' turn (``desktop_run.Ask``).
     _desktop_ask: Any
+    #: The local ``host:port`` the owner named here, each after the session key that the chat
+    #: had then (``named_addresses``).
+    _named_origins: tuple[tuple[str, str], ...]
     _turn_generation: int
     # ``run_clock.now()`` when the first turn of the running run started, or
     # None between runs; the run's final ``chat_done`` reads and clears it.
