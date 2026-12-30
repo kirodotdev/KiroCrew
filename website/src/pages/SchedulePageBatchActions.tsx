@@ -8,6 +8,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogBody, DialogFooter, DialogTitle, DialogDescription,
 } from '../components/ui/dialog'
 import { useMenuOpensDialog } from '../hooks/useMenuOpensDialog'
+import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { batchActionLabel, batchTargets, telegramTargets, type CronBatchAction } from '../components/CronBatchActionsMenu'
 import type { CronJob } from '../types'
 import { i18nT } from '../i18n/t'
@@ -39,13 +40,14 @@ export function useScheduleBatchActions({
   const [runSkipped, setRunSkipped] = useState<SkippedJob[]>([])
   const [telegramResult, setTelegramResult] = useState<TelegramResult>({ updated: 0, destination: '', kept: [] })
   const batchMenuLayer = useMenuOpensDialog()
+  const routinesHeld = useOwnerOnlyAction('routines.start', undefined, selectedJobs.some(j => j.works_in_apps === true))
   // Both confirms hand focus back to the Actions trigger from their dialog's
   // `onCloseAutoFocus` (`batchMenuLayer.onDialogCloseAutoFocus`), once the
   // dialog has unmounted; a close handler runs too early for that.
   const closeRunConfirm = useCallback(() => setRunConfirmIds(null), [])
   const closeBatchConfirm = useCallback(() => setBatchConfirm(false), [setBatchConfirm])
   const applyBatch = useCallback(async (action: CronBatchAction, ids?: string[]) => {
-    const eligible = batchTargets(action, selectedJobs, running).map(j => j.id)
+    const eligible = batchTargets(action, selectedJobs, running, routinesHeld).map(j => j.id)
     // A confirmed id list may be stale: drop jobs paused or started since it was shown.
     const targets = ids ? ids.filter(id => eligible.includes(id)) : eligible
     if (targets.length === 0) {
@@ -86,7 +88,7 @@ export function useScheduleBatchActions({
       setBatchBusy(false)
       if (action === 'run') closeRunConfirm()
     }
-  }, [selectedJobs, running, load, setSelectedIds, setActionError, closeRunConfirm])
+  }, [selectedJobs, running, routinesHeld, load, setSelectedIds, setActionError, closeRunConfirm])
   // A job delivers to a Slack channel or a Telegram destination, never both, so
   // a Slack-pinned job is left as it is. Every job not updated stays checked.
   const sendToTelegram = useCallback(async (targetId: string, destination: string) => {
@@ -113,13 +115,13 @@ export function useScheduleBatchActions({
   }, [selectedJobs, load, setSelectedIds, setActionError])
   const onBatchAction = useCallback((action: CronBatchAction) => {
     if (action === 'run') {
-      const ids = batchTargets('run', selectedJobs, running).map(j => j.id)
-      setRunSkipped(selectedJobs.filter(j => !ids.includes(j.id)).map(j => ({ name: j.name, paused: !j.enabled })))
+      const ids = batchTargets('run', selectedJobs, running, routinesHeld).map(j => j.id)
+      setRunSkipped(selectedJobs.filter(j => !ids.includes(j.id)).map(j => ({ name: j.name, why: routinesHeld && j.works_in_apps ? 'owner' : j.enabled ? 'running' : 'paused' })))
       setRunConfirmIds(ids)
     } else void applyBatch(action)
-  }, [applyBatch, selectedJobs, running])
+  }, [applyBatch, selectedJobs, running, routinesHeld])
   return {
-    batchBusy, runConfirmIds, runSkipped, batchMenuLayer, closeRunConfirm, closeBatchConfirm, applyBatch, onBatchAction,
+    batchBusy, routinesHeld, runConfirmIds, runSkipped, batchMenuLayer, closeRunConfirm, closeBatchConfirm, applyBatch, onBatchAction,
     sendToTelegram, telegramResult,
   }
 }
@@ -128,8 +130,14 @@ export function useScheduleBatchActions({
  *  `destination` (its label), and the names of the Slack-pinned jobs it kept. */
 export interface TelegramResult { updated: number; destination: string; kept: string[] }
 
-/** A checked job Run now leaves out: paused, or else already running. */
-export interface SkippedJob { name: string; paused: boolean }
+/** A checked job Run now leaves out: only the owner starts it, or it is paused or already running. */
+export interface SkippedJob { name: string; why: 'owner' | 'paused' | 'running' }
+
+const SKIPPED_KEY = {
+  owner: 'pages.schedulePage.batchActions.run_skipped_owner',
+  paused: 'pages.schedulePage.batchActions.run_skipped_paused',
+  running: 'pages.schedulePage.batchActions.run_skipped_running',
+} as const
 
 /** How many job lines a skipped list or a failure notice shows before "+N more". */
 const SKIPPED_SHOWN = 5
@@ -210,7 +218,7 @@ export function BatchRunConfirmDialog({ ids, skipped, busy, onClose, onCloseAuto
               className="mt-3"
               testId="schedule-run-skipped"
               heading={i18nT('pages.schedulePage.batchActions.run_skipped_heading')}
-              lines={skipped.map(j => i18nT(j.paused ? 'pages.schedulePage.batchActions.run_skipped_paused' : 'pages.schedulePage.batchActions.run_skipped_running', { name: j.name }))}
+              lines={skipped.map(j => i18nT(SKIPPED_KEY[j.why], { name: j.name }))}
             />
           )}
         </DialogBody>

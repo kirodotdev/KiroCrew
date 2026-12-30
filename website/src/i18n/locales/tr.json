@@ -17657,6 +17657,7 @@
         "run_skipped_more": "+{{n}} tane daha",
         "run_skipped_paused": "{{name}} (duraklatıldı)",
         "run_skipped_running": "{{name}} (zaten çalışıyor)",
+        "run_skipped_owner": "{{name}} (yalnızca sahibi çalıştırabilir)",
         "send_to_telegram": "Telegram hedefini ayarla",
         "strict_off": "Küçük rastgele gecikmeye izin ver",
         "strict_off_hint": "Yükü dağıtmak için biraz geç başlat",
@@ -17775,6 +17776,7 @@
       "render_in": "Şurada görüntüle",
       "resume": "Sürdür",
       "resume_to_run": "Çalıştırmak için sürdür",
+      "routine_ended": "Değiştirildiği için duraklatıldı: artık istediğiniz rutin değil. “{{ask}}” içinde yeniden isteyin veya sıradan bir iş olarak sürdürün.",
       "retried_n_times_one": "{{count}} kez yeniden denendi",
       "retried_n_times_other": "{{count}} kez yeniden denendi",
       "retry": "Yeniden dene",
@@ -23911,7 +23913,8 @@
       "context_leave_out": "{{name}} eklenmesin",
       "live_voice_not_ready": "Canlı konuşma ayarlanmamış. Neyin eksik olduğunu Ayarlar → Bilgisayar Kullanımı gösterir.",
       "live_voice_no_permission": "Bu AWS profilinin Amazon Nova Sonic’i kullanma izni yok. Profile bedrock:InvokeModel iznini ekleyin.",
-      "live_voice_no_answer": "“Yeniden dene” düğmesine basın veya Ayarlar → Bilgisayar Kullanımı’nda canlı konuşmayı kapatın."
+      "live_voice_no_answer": "“Yeniden dene” düğmesine basın veya Ayarlar → Bilgisayar Kullanımı’nda canlı konuşmayı kapatın.",
+      "live_voice_account_waits": "AWS profiliniz henüz yanıt vermedi. Oturum açmanızı isterse oturum açın, sonra “Yeniden dene” düğmesine basın."
     },
     "step": {
       "an_app": "bir uygulama",

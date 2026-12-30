@@ -16391,6 +16391,7 @@
         "run_skipped_more": "+{{n}} de plus",
         "run_skipped_paused": "{{name}} (en pause)",
         "run_skipped_running": "{{name}} (déjà en cours)",
+        "run_skipped_owner": "{{name}} (seul le propriétaire peut l’exécuter)",
         "batch_failed_many": "{{action}} : échec pour {{failed}} sur {{count}} tâches. Les tâches en échec restent cochées.",
         "batch_failed_one": "{{action}} : échec pour {{failed}} tâche sur {{count}}. Les tâches en échec restent cochées.",
         "batch_failed_other": "{{action}} : échec pour {{failed}} sur {{count}} tâches. Les tâches en échec restent cochées.",
@@ -16477,6 +16478,7 @@
       "render_in": "Afficher dans",
       "resume": "Reprendre",
       "resume_to_run": "Reprendre pour exécuter",
+      "routine_ended": "En pause car modifiée : ce n’est plus la routine que tu as demandée. Redemande-la dans « {{ask}} », ou reprends-la comme une tâche ordinaire.",
       "retry": "Réessayer",
       "run": "Exécuter",
       "run_now": "Exécuter",
@@ -24446,7 +24448,8 @@
       "context_leave_out": "Ne pas joindre {{name}}",
       "live_voice_not_ready": "La conversation en direct n’est pas configurée. Paramètres → Computer Use indique ce qui manque.",
       "live_voice_no_permission": "Ce profil AWS n’est pas autorisé à utiliser Amazon Nova Sonic. Ajoute-lui l’autorisation bedrock:InvokeModel.",
-      "live_voice_no_answer": "Appuie sur « Réessayer » ou désactive la conversation en direct dans Paramètres → Computer Use."
+      "live_voice_no_answer": "Appuie sur « Réessayer » ou désactive la conversation en direct dans Paramètres → Computer Use.",
+      "live_voice_account_waits": "Ton profil AWS ne répond pas encore. S’il te demande de te connecter, fais-le, puis appuie sur « Réessayer »."
     },
     "step": {
       "an_app": "une app",
