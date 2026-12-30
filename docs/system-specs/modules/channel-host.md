@@ -1881,6 +1881,21 @@ it keeps; the time lives in cron instead of the inbox store.
   chat's row carries the event id of every signed `kiro.*` event, so a store that hands it over
   again, also after its own 14-day window, starts no second turn. Other senders keep the
   delivery id, as above.
+- **Run now.** A person's Run now of a schedule (the engine's manual run, `run_trigger ==
+  "manual"`, from the nudge popover) is an occurrence of its own: its id ends in the time in
+  milliseconds (`manual_occurrence`, at or above `10**11`), which no scheduled occurrence (a
+  whole second) has, so a one-time schedule still wakes at its time and two presses in one
+  minute are two wakes. A quiet-time one comes at once (`released`), counts as a wake, and its
+  next deadline counts from its end, as a loop's Run now. While another wake of the job is
+  pending, a Run now sends no second event; when that one is a quiet-time wake still held
+  for quiet, the Run now releases it, so it comes at once. A Run now counts toward a
+  quiet-time schedule's wake limit. A one-time schedule's own time that comes while a Run now
+  of it is still pending sends that Run now again (its id, so the same delivery) and counts
+  as a skipped run before its time, so the schedule stays due for its own wake-up. A Run now's end
+  replaces the job's last ended id; a scheduled occurrence fired again after a restart then is
+  taken again by the inbox store's and the chat's dedupe, which keep the event id.
+  `ChatWakes.cancel` takes `actor` and `source` (the tool's are `agent`, `schedule tool`; the
+  popover's are the person and `dashboard`).
 - **Into the chat.** Each conversation (`Conversation`: the tab, its transcript and when that
   began) has an inbox, read by one task while something in it waits; after a start `backlog`
   says which. The reading is the Receiver's (`channel_host/wake_receiver.py`, `WakeReceiver`,

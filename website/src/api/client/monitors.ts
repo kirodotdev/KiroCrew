@@ -40,6 +40,8 @@ export type ChatSchedule = {
   running: boolean
   last_run_ts: number | null
   failed: boolean
+  /** A wake-up of it was sent and has not ended yet. */
+  pending: boolean
 }
 
 export type ChatSchedulesResponse = { enabled: boolean; schedules: ChatSchedule[] }

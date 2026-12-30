@@ -122,6 +122,7 @@ async def test_the_chat_lists_only_its_own_schedules_with_their_kind(
         (row,) = [row for row in rows if row["id"] == once["id"]]
         assert row["text"] == "check the deploy" and row["at_ts"] == 4e9
         assert row["active"] is True and row["failed"] is False and row["running"] is False
+        assert row["pending"] is False
     finally:
         await wakes.stop()
 
@@ -275,3 +276,66 @@ async def test_every_route_needs_the_owner(
         state, method, BASE + suffix, fn, job="j" if suffix else "", body=body
     )
     assert status == 403 and answer["code"] == "dashboard_owner_required"
+
+
+@pytest.mark.asyncio
+async def test_a_busy_store_refuses_a_removal_and_says_so(
+    home: Path, audits: Any, owner: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.cron_service.store import CronStoreBusy
+
+    wakes = await _wakes(monkeypatch)
+    state = _state(wakes)
+    try:
+        made = await wakes.schedule(CHAT, "x", {"at_ts": 4e9}, follows=True)
+        assert wakes.cron is not None
+
+        async def busy(*_args: Any, **_kw: Any) -> bool:
+            raise CronStoreBusy("held")
+
+        monkeypatch.setattr(wakes.cron, "remove_job_async", busy)
+        status, body = await _call(
+            state,
+            "DELETE",
+            f"{BASE}/{made['id']}",
+            handler.api_chat_schedule_delete,
+            job=made["id"],
+        )
+        assert status == 503 and body["code"] == "store_busy"
+        assert any(
+            call.get("tool_name") == "chat_schedule_delete"
+            and call.get("outcome") == "denied"
+            and call["metadata"]["error"] == "store_busy"
+            for call in audits
+        )
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_removal_names_the_person_in_the_job_store(
+    home: Path, audits: Any, owner: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wakes = await _wakes(monkeypatch)
+    state = _state(wakes)
+    try:
+        made = await wakes.schedule(CHAT, "x", {"at_ts": 4e9}, follows=True)
+        assert wakes.cron is not None
+        seen: list[tuple[str, str]] = []
+        remove = wakes.cron.remove_job_async
+
+        async def recorded(job_id: str, *, actor: str, source: str, **kw: Any) -> bool:
+            seen.append((actor, source))
+            return await remove(job_id, actor=actor, source=source, **kw)
+
+        monkeypatch.setattr(wakes.cron, "remove_job_async", recorded)
+        status, _body = await _call(
+            state,
+            "DELETE",
+            f"{BASE}/{made['id']}",
+            handler.api_chat_schedule_delete,
+            job=made["id"],
+        )
+        assert status == 200 and seen == [("owner", "dashboard")]
+    finally:
+        await wakes.stop()

@@ -67,6 +67,8 @@ def _row(wakes: ChatWakes, listed: dict[str, Any]) -> dict[str, Any] | None:
         "last_run_ts": job.last_run_ts,
         # Only whether the last run failed: its error text is the engine's English.
         "failed": job.last_status == "error",
+        # A wake-up of it was sent and has not ended: a removal does not take it back.
+        "pending": bool(wakes.pending.row(job.id).pending) if wakes.pending is not None else False,
     }
 
 
@@ -95,20 +97,38 @@ async def _resolve(
     return wakes, chat, None
 
 
-def _audit(
+async def _audit(
     request: web.Request, operation: str, outcome: str, job_id: str, error: str = ""
 ) -> None:
-    """Best-effort record of an outcome that started no turn."""
-    try:
+    """Best-effort record of an outcome that started no turn. Off the loop: ``sel()`` may
+    set the log up, which reads and writes files."""
+    session_key = request.match_info["slot_key"]
+    source = _loop_source(request)
+    metadata = {"schedule_id": job_id, "caller": request.remote or "", "error": error}
+
+    def write() -> None:
         sel().log_tool_invocation(
-            session_key=request.match_info["slot_key"],
-            source=_loop_source(request),
+            session_key=session_key,
+            source=source,
             tool_name=operation,
             outcome=outcome,
-            metadata={"schedule_id": job_id, "caller": request.remote or "", "error": error},
+            metadata=metadata,
         )
+
+    try:
+        await asyncio.to_thread(write)
     except Exception:  # noqa: BLE001 - an audit must not change the answer
         logger.warning("chat schedules: %s audit failed", operation, exc_info=True)
+
+
+def _actor(request: web.Request) -> str:
+    """Who removed a schedule, for the job store's audit: an app token's ``app:<name>``,
+    else the signed-in person, else the dashboard."""
+    source = _loop_source(request)
+    if source != "dashboard":
+        return source
+    user = request.get("user")
+    return user if isinstance(user, str) and user else "dashboard"
 
 
 async def _owned(
@@ -120,7 +140,7 @@ async def _owned(
         return None, None, None, denied
     job_id = request.match_info["job_id"]
     if wakes is None:
-        _audit(request, operation, "denied", job_id, "chat_schedules_off")
+        await _audit(request, operation, "denied", job_id, "chat_schedules_off")
         return (
             None,
             None,
@@ -131,7 +151,7 @@ async def _owned(
     if chat is not None and wakes.cron is not None:
         row = next((item for item in await _rows(wakes, chat) if item["id"] == job_id), None)
     if row is None:
-        _audit(request, operation, "denied", job_id, "chat_schedule_not_found")
+        await _audit(request, operation, "denied", job_id, "chat_schedule_not_found")
         return None, None, None, _error("schedule not found", "chat_schedule_not_found", 404)
     return wakes, chat, row, None
 
@@ -173,15 +193,15 @@ async def api_chat_schedule_update(request: web.Request) -> web.Response:
     try:
         changed = await wakes.cron.enable_job_async(job_id, active)
     except CronStoreBusy:
-        _audit(request, operation, "denied", job_id, "store_busy")
+        await _audit(request, operation, "denied", job_id, "store_busy")
         return _error("The schedule store is busy. Try again.", "store_busy", 503)
     except CronTurnOnRefused as exc:
-        _audit(request, operation, "denied", job_id, "turn_on_refused")
+        await _audit(request, operation, "denied", job_id, "turn_on_refused")
         return _error(str(exc), "turn_on_refused", 409)
     if not changed:
-        _audit(request, operation, "denied", job_id, "chat_schedule_not_found")
+        await _audit(request, operation, "denied", job_id, "chat_schedule_not_found")
         return _error("schedule not found", "chat_schedule_not_found", 404)
-    _audit(request, operation, "success", job_id, "resumed" if active else "paused")
+    await _audit(request, operation, "success", job_id, "resumed" if active else "paused")
     fresh = next((item for item in await _rows(wakes, chat) if item["id"] == job_id), None)
     return web.json_response({"ok": True, "schedule": fresh})
 
@@ -203,7 +223,7 @@ async def api_chat_schedule_run(request: web.Request) -> web.Response:
     assert wakes is not None and wakes.cron is not None and row is not None
     job_id = row["id"]
     if not row["active"]:
-        _audit(request, operation, "denied", job_id, "chat_schedule_paused")
+        await _audit(request, operation, "denied", job_id, "chat_schedule_paused")
         return _error("This schedule is paused. Resume it first.", "chat_schedule_paused", 409)
     slot_key = request.match_info["slot_key"]
     source = _loop_source(request)
@@ -228,25 +248,32 @@ async def api_chat_schedule_run(request: web.Request) -> web.Response:
     refusal: list[str] = []
     if not wakes.cron.trigger_run(job_id, refusal=refusal):
         reason = refusal[0] if refusal else ""
-        _audit(request, operation, "denied", job_id, reason or "refused")
+        await _audit(request, operation, "denied", job_id, reason or "refused")
         if reason == RUN_REFUSED_RUNNING:
             return _error("This schedule is running now.", "chat_schedule_running", 409)
         return _error("Kiro Crew is restarting. Try again.", "shutting_down", 503)
-    _audit(request, operation, "success", job_id)
+    await _audit(request, operation, "success", job_id)
     return web.json_response({"ok": True})
 
 
 async def api_chat_schedule_delete(request: web.Request) -> web.Response:
     """DELETE /api/chat-schedules/slot/{slot_key}/{job_id}: stop and remove the schedule,
     as the ``cancel`` tool does (``ChatWakes.cancel``)."""
+    from kiro_crew.cron_service.store import CronStoreBusy
+
     operation = "chat_schedule_delete"
     wakes, chat, row, denied = await _owned(request, operation)
     if denied is not None:
         return denied
     assert wakes is not None and chat is not None and row is not None
     job_id = row["id"]
-    if not await wakes.cancel(chat, job_id):
-        _audit(request, operation, "denied", job_id, "chat_schedule_not_found")
+    try:
+        gone = await wakes.cancel(chat, job_id, actor=_actor(request), source="dashboard")
+    except CronStoreBusy:
+        await _audit(request, operation, "denied", job_id, "store_busy")
+        return _error("The schedule store is busy. Try again.", "store_busy", 503)
+    if not gone:
+        await _audit(request, operation, "denied", job_id, "chat_schedule_not_found")
         return _error("schedule not found", "chat_schedule_not_found", 404)
-    _audit(request, operation, "success", job_id)
+    await _audit(request, operation, "success", job_id)
     return web.json_response({"ok": True})

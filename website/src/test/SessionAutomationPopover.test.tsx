@@ -1787,13 +1787,15 @@ describe('SessionAutomationPopover', () => {
     expect(screen.queryByRole('textbox', { name: 'Pull request URL' })).not.toBeInTheDocument()
   })
 
-  it('offers both kinds under Add a wake-up while nothing is set', () => {
+  it('offers only the watch under Add a wake-up in the goal editor, which already is the goal loop', () => {
     renderPopover(null, vi.fn(), true, vi.fn(), '', { enterBounded: false })
 
+    expect(screen.getByRole('textbox', { name: 'Goal description' })).toBeInTheDocument()
     act(() => {
       fireEvent.pointerDown(screen.getByRole('button', { name: 'Add a wake-up' }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
     })
-    expect(screen.getAllByRole('menuitem').map(item => item.textContent?.trim())).toEqual(['Goal loop', 'Pull request watch'])
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1)
+    expect(screen.getByRole('menuitem', { name: 'Pull request watch' })).toBeInTheDocument()
   })
 
   it('shows the goal glyph on the trigger while nothing is armed', () => {

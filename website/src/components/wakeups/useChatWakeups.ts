@@ -8,7 +8,7 @@ import type { ChatSchedule } from '../../api/client/monitors'
 import { i18nT } from '../../i18n/t'
 import { normalizeAutomationRecord, type AutomationRecord } from '../../monitoring/automation'
 import { AUTONUDGE_LOOPS_QUERY_KEY } from '../autoNudgeLoop'
-import type { WakeupKind } from './wakeupRows'
+import type { WakeupKind, WakeupRow } from './wakeupRows'
 import type { WakeupKindActions } from './WakeupsList'
 
 export const chatSchedulesQueryKey = (slotKey: string) => ['chat-schedules', slotKey] as const
@@ -26,6 +26,7 @@ export function useChatSchedules(slotKey: string, open: boolean) {
     retry: 1,
   })
   const schedules: ChatSchedule[] = query.data?.enabled ? query.data.schedules : []
+  // `failed`: the last read failed, with or without rows kept from an earlier one.
   return { schedules, failed: query.isError, refetch: () => { void query.refetch() } }
 }
 
@@ -42,19 +43,24 @@ function refusal(failure: unknown): Error {
   }
   if (code === 'session_busy') return new Error(i18nT('components.wakeupsList.busy'))
   if (code === 'chat_schedule_running') return new Error(i18nT('components.wakeupsList.already_running'))
-  if (code === 'chat_schedule_not_found' || code === 'autonudge_not_found') {
+  if (code === 'chat_schedule_not_found' || code === 'autonudge_not_found' || code === 'monitor_not_found') {
     return new Error(i18nT('components.wakeupsList.gone'))
   }
   return new Error(i18nT('components.wakeupsList.action_failed'))
 }
 
-async function worded<T>(write: Promise<T>): Promise<T> {
+async function worded<T>(write: Promise<T>, onRefused?: () => void): Promise<T> {
   try {
     return await write
   } catch (failure) {
-    throw refusal(failure)
+    // The row may be stale (gone, or changed by another tab): read it again.
+    onRefused?.()
+    throw failure instanceof ChangedMeanwhile ? failure : refusal(failure)
   }
 }
+
+/** A watch whose pull request changed after its Stop and remove was confirmed. */
+class ChangedMeanwhile extends Error {}
 
 /**
  * The writes of each kind of row. `apply` hands a written loop or watch record (or null
@@ -77,39 +83,46 @@ export function useWakeupActions(slotKey: string, apply: (record: AutomationReco
   }
   return {
     goal_loop: {
-      runNow: async id => applied(await worded(api.autonudgeFire(id))),
-      setActive: async (id, active) => applied(await worded(api.autonudgeSetActive(id, active))),
-      remove: async id => {
-        await worded(api.autonudgeClear(id))
+      runNow: async id => applied(await worded(api.autonudgeFire(id), reread)),
+      setActive: async (id, active) => applied(await worded(api.autonudgeSetActive(id, active), reread)),
+      remove: async (row: WakeupRow) => {
+        await worded(api.autonudgeClear(row.id), reread)
         apply(null)
         reread()
       },
     },
     pull_request_watch: {
       // No Run now: the fire route refuses a structured monitor, whose probes run on its own cadence.
-      setActive: async (id, active) => applied(await worded(active ? api.monitorRestart(id) : api.monitorStop(id))),
-      remove: async id => {
-        // A running watch is stopped first: only a stopped one can be cleared.
-        const current = normalizeAutomationRecord((await worded(api.monitorForSlot(slotKey))).monitor)
-        if (current?.kind === 'structured_monitor' && current.id === id && !current.terminal) {
-          await worded(api.monitorStop(id))
+      setActive: async (id, active) => applied(await worded(active ? api.monitorRestart(id) : api.monitorStop(id), reread)),
+      remove: async (row: WakeupRow) => {
+        const removal = async () => {
+          const read = await api.monitorForSlot(slotKey)
+          // The store is still loading: no watch read here proves the watch is gone.
+          if (read.starting) throw new ChangedMeanwhile(i18nT('components.wakeupsList.action_failed'))
+          const current = normalizeAutomationRecord(read.monitor)
+          if (current?.kind !== 'structured_monitor' || current.id !== row.id) return
+          // The one the person confirmed: a watch moved to another pull request is not removed.
+          if (current.target !== row.target) throw new ChangedMeanwhile(i18nT('components.wakeupsList.changed'))
+          // A running watch is stopped first: only a stopped one can be cleared.
+          if (!current.terminal) await api.monitorStop(row.id)
+          await api.monitorClear(row.id)
         }
-        await worded(api.monitorClear(id))
+        await worded(removal(), reread)
         apply(null)
         reread()
       },
     },
     schedule: {
       runNow: async id => {
-        await worded(api.chatScheduleRun(slotKey, id))
+        await worded(api.chatScheduleRun(slotKey, id), rereadSchedules)
         rereadSchedules()
       },
       setActive: async (id, active) => {
-        await worded(api.chatScheduleSetActive(slotKey, id, active))
+        await worded(api.chatScheduleSetActive(slotKey, id, active), rereadSchedules)
         rereadSchedules()
       },
-      remove: async id => {
-        await worded(api.chatScheduleRemove(slotKey, id))
+      remove: async (row: WakeupRow) => {
+        await worded(api.chatScheduleRemove(slotKey, row.id), rereadSchedules)
         rereadSchedules()
       },
     },

@@ -535,5 +535,6 @@
   "pages.mcpServers.own_ignored",
   "pages.connectionsPage.copy_addresses",
   "components.frontmatterCard.heading",
-  "components.wakeupsList.title"
+  "components.wakeupsList.title",
+  "components.wakeupsList.chip_count"
 ]

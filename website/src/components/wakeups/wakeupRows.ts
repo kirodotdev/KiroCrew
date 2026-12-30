@@ -7,7 +7,7 @@
  */
 import type { ChatSchedule } from '../../api/client/monitors'
 import type { AutomationRecord } from '../../monitoring/automation'
-import { fmtDateTime, fmtNumber, fmtTime } from '../../i18n/format'
+import { fmtDateTime, fmtTime } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { cycleText, intervalText, loopFinished, nextCycleText } from '../autoNudgeLoop'
 
@@ -27,10 +27,18 @@ export interface WakeupRow {
   state: WakeupState
   /** Shown in an ErrorNotice under the row when `state` is `failed`. */
   failure?: string
+  /** Why a held row waits, under the row, in the editor's own words. */
+  note?: string
+  /** A watch's pull request: a removal acts only while the watch still names it. */
+  target?: string
+  /** A schedule's wake-up already sent that a removal does not take back. */
+  onItsWay?: boolean
   can: {
     runNow: boolean
     pause: boolean
     resume: boolean
+    /** Resume opens the editor instead, which says what the resume changes or asks. */
+    resumeInEditor?: boolean
     /** Opens the row in today's editor. */
     edit: boolean
   }
@@ -64,7 +72,15 @@ export function loopRow(record: AutomationRecord, nowTs: number): WakeupRow {
       ].join(' · '),
       state: failed ? 'failed' : running ? 'running' : record.terminal?.outcome === 'success' ? 'done' : 'paused',
       failure: failed ? i18nT('components.wakeupsList.watch_failed') : undefined,
-      can: { runNow: false, pause: running, resume: !running && record.actionable, edit: true },
+      target: record.target,
+      can: {
+        runNow: false,
+        pause: running,
+        resume: !running && record.actionable,
+        // A restart drops the extra pull requests; the watch view says so first.
+        resumeInEditor: !!record.alsoWakeOn?.length,
+        edit: true,
+      },
     }
   }
   const kindWord = i18nT('components.wakeupsList.kind_goal_loop')
@@ -72,10 +88,15 @@ export function loopRow(record: AutomationRecord, nowTs: number): WakeupRow {
   const failed = !record.active && FAILED_LOOP_REASONS.has(record.stoppedReason)
   const cycle = cycleText({ cycle_count: record.cycleCount, max_cycles: record.maxCycles })
   const parts = [kindWord]
-  if (record.active) {
+  const held = record.active && record.approvalStalled === true
+  const unverified = !record.active && record.stoppedReason === 'unverified_row'
+  if (held || unverified) {
+    parts.push(i18nT('components.wakeupsList.paused'))
+  } else if (record.active) {
     parts.push(i18nT('components.wakeupsList.every', { interval: intervalText(record.idleSecs) }))
     parts.push(i18nT('components.wakeupsList.cycle', { cycle }))
-    const next = nextCycleText({
+    // While it waits on a person its next check starts no cycle, as the editor says.
+    const next = record.waitingOnPerson ? '' : nextCycleText({
       id: record.id,
       slot_key: record.slotKey,
       message: record.message,
@@ -100,12 +121,22 @@ export function loopRow(record: AutomationRecord, nowTs: number): WakeupRow {
     id: record.id,
     name: firstLine(record.message) || kindWord,
     detail: parts.join(' · '),
-    state: failed ? 'failed' : finished ? 'done' : record.active ? 'running' : 'paused',
+    state: failed ? 'failed' : finished ? 'done' : record.active && !held ? 'running' : 'paused',
     failure: failed ? i18nT('components.wakeupsList.goal_failed') : undefined,
+    note: held
+      ? i18nT('components.autoNudgePopover.paused_approval_hold')
+      : unverified
+        ? i18nT('components.autoNudgePopover.paused_unverified_row')
+        : record.active && record.waitingOnPerson
+          ? i18nT('components.autoNudgePopover.waiting_on_person_hold')
+          : undefined,
     can: {
+      // A held loop's Run now releases its hold first, as the editor's Play does.
       runNow: record.active,
       pause: record.active,
       resume: !record.active && !finished,
+      // A changed record is checked in the editor before it runs again.
+      resumeInEditor: unverified,
       edit: true,
     },
   }
@@ -146,6 +177,8 @@ export function scheduleRow(schedule: ChatSchedule, nowTs: number): WakeupRow {
     detail: `${kindWord} · ${detail}`,
     state: failed ? 'failed' : schedule.active ? 'running' : 'paused',
     failure: failed ? i18nT('components.wakeupsList.schedule_failed') : undefined,
+    // A quiet-time schedule's sent wake-up is dropped with it (ChatWakes.cancel).
+    onItsWay: schedule.pending && schedule.kind !== 'quiet',
     // Edit is left out: a schedule's grant is signed over its text and time.
     can: { runNow: schedule.active && !schedule.running, pause: schedule.active, resume: !schedule.active, edit: false },
   }
@@ -156,7 +189,7 @@ export function wakeupRows(record: AutomationRecord | null, schedules: ChatSched
   return [...(record ? [loopRow(record, nowTs)] : []), ...schedules.map(item => scheduleRow(item, nowTs))]
 }
 
-/** The chip's count, as the composer shows it. */
+/** The chip's count with its unit ("3 wake-ups"), so the chip alone says what it counts. */
 export function wakeupCountText(count: number): string {
-  return fmtNumber(count)
+  return i18nT('components.wakeupsList.chip_count', { count })
 }

@@ -3,9 +3,11 @@
  * possible now (a chat holds one goal loop or one pull request watch), and renders nothing
  * when that is none.
  */
+import { useId } from 'react'
 import { GitPullRequest, Goal, Plus } from 'lucide-react'
 import { Btn } from '../ui'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu'
+import { DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu'
+import { WakeupsMenu } from './WakeupsSurface'
 import { i18nT } from '../../i18n/t'
 
 export type AddWakeupKind = 'goal_loop' | 'pull_request_watch'
@@ -23,9 +25,10 @@ const ITEM_KEY = {
 
 /** `accent` under the list, where adding is a main action; `quiet` under today's editor. */
 export default function AddWakeupMenu({ items, tone = 'quiet' }: { items: AddWakeupItem[]; tone?: 'quiet' | 'accent' }) {
+  const idBase = useId()
   if (items.length === 0) return null
   return (
-    <DropdownMenu modal={false}>
+    <WakeupsMenu modal={false}>
       <DropdownMenuTrigger asChild>
         <Btn
           type="button"
@@ -38,13 +41,28 @@ export default function AddWakeupMenu({ items, tone = 'quiet' }: { items: AddWak
       <DropdownMenuContent align="start" side="top">
         {items.map(item => {
           const Icon = ITEM_ICON[item.kind]
+          const hinted = item.kind === 'pull_request_watch'
           return (
-            <DropdownMenuItem key={item.kind} onSelect={item.onSelect}>
-              <Icon size={14} aria-hidden /> {i18nT(ITEM_KEY[item.kind])}
+            <DropdownMenuItem
+              key={item.kind}
+              onSelect={item.onSelect}
+              className="items-start"
+              {...(hinted ? { 'aria-labelledby': `${idBase}-name`, 'aria-describedby': `${idBase}-hint` } : {})}
+            >
+              <Icon size={14} className="mt-0.5 shrink-0" aria-hidden />
+              {hinted ? (
+                /* The kind's name is the product's term for it; the line says what it does. */
+                <span className="flex min-w-0 flex-col">
+                  <span id={`${idBase}-name`}>{i18nT(ITEM_KEY[item.kind])}</span>
+                  <span id={`${idBase}-hint`} className="max-w-[16rem] whitespace-normal text-[11px] text-muted">
+                    {i18nT('components.wakeupsList.kind_pull_request_watch_hint')}
+                  </span>
+                </span>
+              ) : i18nT(ITEM_KEY[item.kind])}
             </DropdownMenuItem>
           )
         })}
       </DropdownMenuContent>
-    </DropdownMenu>
+    </WakeupsMenu>
   )
 }
