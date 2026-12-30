@@ -21,4 +21,4 @@ These three points are part of the decision:
 
 ## Evidence
 
-- [#54654](https://github.com/kirodotdev/KiroCrew/pull/54654) -- the pull request that builds it. The owner's answers are restated in [this comment](https://github.com/kirodotdev/KiroCrew/pull/54654#issuecomment-8234422352). An AI agent posted that comment from the maintainers' account; the owner typed the answers elsewhere.
+- [#54654](https://github.com/kirodotdev/KiroCrew/pull/54654) -- the pull request that builds it. The owner's answers are restated in [this comment](https://github.com/kirodotdev/KiroCrew/pull/63009#issuecomment-8234622469). An AI agent posted that comment from the maintainers' account; the owner typed the answers elsewhere.
