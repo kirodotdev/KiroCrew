@@ -1183,8 +1183,14 @@ async def api_lessons_delete(request: web.Request) -> web.Response:
         return refusal
     from kiro_crew.memory_provider.chokepoints import session_route
 
+    # Only a workspace's lessons file holds workspace-tier rows: the vector store and a
+    # memory provider carry no tier, so a workspace-tier delete goes to that file alone
+    # and never reaches them (it would remove a global lesson the caller did not name).
+    # A silo has no workspace files (_lesson_jsonl_store ignores the tier for it, as the
+    # create route does), so its deletes keep their one store.
+    workspace_tier = scope == "workspace" and not _lesson_silo
     memory_route = await asyncio.to_thread(session_route, _lesson_silo, sk or None)
-    if memory_route.replaces:
+    if memory_route.replaces and not workspace_tier:
         from kiro_crew.memory_provider import lesson_routes
 
         return await lesson_routes.delete(
@@ -1212,7 +1218,7 @@ async def api_lessons_delete(request: web.Request) -> web.Response:
     # and the store is a real union now that it is resolved per caller instead of
     # arriving untyped from the global getter.
     ok = False
-    if vs and (vs_lessons or vs.algorithm_version == "v2"):
+    if vs and not workspace_tier and (vs_lessons or vs.algorithm_version == "v2"):
         ok = await asyncio.to_thread(
             vs.delete_lesson, rule_sub, repo_scope, exact=exact, keep_one=keep_one
         )
@@ -1220,7 +1226,7 @@ async def api_lessons_delete(request: web.Request) -> web.Response:
     # ``kirocrew learn remove`` does. Injection falls back to that file when every
     # vector row is withheld, so a lesson active in every turn must stay
     # removable. A V2 member's database is its only lesson store, so it stops here.
-    if not ok and not (vs is not None and vs.algorithm_version == "v2"):
+    if not ok and (workspace_tier or not (vs is not None and vs.algorithm_version == "v2")):
         store = _lesson_jsonl_store(state, _lesson_silo, scope, workspace)
         # Off the loop. remove() now takes the store's shared lock, which a worker
         # thread can be holding across file I/O for a concurrent save_or_enrich --
