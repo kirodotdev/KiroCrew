@@ -4378,7 +4378,16 @@ spec the same way kiro-cli v2 does where the wire allows it:
   `kas_subagent_target_denied` security event (source `kas_agent_projection`)
   naming the parent and each denied target in `resources`, and each target's
   reason under `metadata.reasons` (`project_subagent_targets(refused_why=)`), so
-  the clipped `resources` keeps every name; a listed target refused for
+  the clipped `resources` keeps every name. A denied target refused for its own
+  limits, hooks or servers (`spawn_runs_instead`) is also named to the model: when
+  the session agent's finished entry declares `kirocrew-core` and keeps
+  `@kirocrew-core/spawn_sub_agents` (`kas_subagent_targets.note_spawn_instead`,
+  recorded before `with_rendered_prompt`; none for a `subagent:` run, held to its
+  parents' denies, or a remote workspace), the operating contract
+  (`agent_spec._render_contract`, both renders, only for the KAS provider label) ends with one line telling it to
+  start each such agent with `spawn_sub_agents`, a session of its own on that
+  agent. Only names in the agent-name grammar are named; no rule, grant or notice
+  changes. A listed target refused for
   what its own file holds also logs one warning line with its reason (the own-agents
   mount logs it at info, except a file that could not be used or an
   unexpected error, which warns on both mounts). The session-start notice names
