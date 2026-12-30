@@ -154,7 +154,8 @@ API or label strings, not React component names.
 ## Flags and isolated preview
 
 Read [references/isolated-preview.md](references/isolated-preview.md) before you set
-a flag, preview a change or run a pod. Flags go in the running instance's
+a flag, preview a change or run a pod, or when debugging a change that does not show.
+Flags go in the running instance's
 `$KIROCREW_HOME/config.json`, not in code. Never use the live gateway as a preview.
 A preview does not exercise `mcp-core`, `mcp-cron` or `mcp-computer` changes: do not
 bypass that with `KIRO_HOME`, and changing the real spec needs explicit user
