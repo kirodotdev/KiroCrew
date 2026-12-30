@@ -231,6 +231,13 @@ async def test_an_item_id_stays_when_an_earlier_row_leaves_the_window(world) -> 
     assert [i["id"] for i in later["data"]] == [i["id"] for i in first["data"][1:]]
 
 
+def test_the_id_of_a_sent_message_is_not_its_items_id() -> None:
+    """Both read ``msg_`` and 32 hex digits, and the contract says that they differ."""
+    sent = "msg_" + "0" * 32  # what ``POST .../messages`` answers and stores as ``sendId``
+    (item,) = items_mod._items([_msg("user", "hello", "m-01", sendId=sent)], b"k", "h")
+    assert re.fullmatch(r"msg_[0-9a-f]{32}", item["id"]) and item["id"] != sent
+
+
 @pytest.mark.asyncio
 async def test_a_non_ascii_id_is_not_found_and_audited(world) -> None:
     status, body = await _read(world, "chat_" + "\u00e9" * 32)

@@ -2668,12 +2668,14 @@ jobs:
           # 16,111 MiB; at 6 it peaked at 9,858-11,234 MiB (runs 44434126975,
           # 44440752272). At 8, shard 7 on an AWS c6i.2xlarge (8 vCPU,
           # 16 GiB, the fleet runner's size) ran in a median 846 s against
-          # 921 s at 6, 5 rounds each, at a 12,109 MiB median peak. So one
-          # worker per 1.5 GiB after 2 GiB for the host, capped at the core
-          # count: 8 on the 16 GiB fleet runner, 4 on a 4-core hosted runner.
+          # 921 s at 6, 5 rounds each, at a 12,109 MiB median peak. At 8 the
+          # current suite peaks at 14,112-15,543 of 16,095 MiB on every shard,
+          # where git and thread starts fail. So one
+          # worker per 1.75 GiB after 2 GiB for the host, capped at the core
+          # count: 7 on the 16 GiB fleet runner, 4 on a 4-core hosted runner.
           # The step prints its peak memory after the run.
           mem_mib=$(python -c "from kiro_crew.platform_compat import host_total_mib; print(host_total_mib(), end='')")
-          by_mem=$(( (mem_mib - 2048) / 1536 ))
+          by_mem=$(( (mem_mib - 2048) / 1792 ))
           WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
           [ "$WORKERS" -ge 1 ] || WORKERS=1
           echo "pytest workers: $WORKERS"
@@ -3660,6 +3662,7 @@ jobs:
             test/test_sandbox_launcher_ssh_includes_real_sandbox.py \
             test/test_sandbox_session_bus_real_sandbox.py \
             test/test_desktop_peer_real_userns.py \
+            test/test_mcp_sent_file_real_sandbox.py \
             test/test_file_grep.py
 
       - name: Require real V1 vector acceleration regressions

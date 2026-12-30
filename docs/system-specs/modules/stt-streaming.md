@@ -537,6 +537,9 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
 - `{"type":"partial","text":"..."}`: an in-progress hypothesis that replaces the
   previous one.
 - `{"type":"final","text":"..."}`: the committed transcript for the utterance. An empty final explicitly retracts the previous partial, including a hypothesis removed by hallucination filtering or redaction. It contributes no text to semantic endpointing. The client clears that live hypothesis so disconnect recovery cannot restore it.
+- `{"type":"stop","code":...}`: `local` only. The recogniser is slower than the
+  speaker and the server is about to run out of room for audio. The client ends its
+  capture, says why from `code` (`_CODE_MAX_DURATION`), and sends its own `stop`.
 - `{"type":"endpoint","complete":true}`: the utterance ended. On a stream opened
   with `?endpoint=vad`, silence alone ended it, whatever `stt.endpointing` says;
   on any other stream the semantic endpointer judged it a finished request, so the
@@ -755,6 +758,18 @@ path's existing safe error contract; it never routes the audio around that proxy
 `.netrc` is never read, and the credential lookups the SDK's default chain makes itself are not routed. `test/test_transcribe_proxy.py`
 pins each value and both paths.
 
+### A body that waits (`transcribe` only)
+
+`awscrt` asks a request that stays open for more to send without a pause, on its network thread, and
+the SDK's own body answers "nothing yet" at once. A live stream took a whole processor core that way,
+and each step of the event loop waited for that thread. So the live socket calls
+`transcribe.use_waiting_body` after the proxy: that one client's requests get `transcribe.waiting_body`,
+which waits up to 10 ms when it has nothing to send and stops waiting as sound comes in. The SDK's
+classes stay as they are. Amazon Nova Sonic sends through the same body. A voice note
+(`transcribe._transcribe_aws`) does not need it: all its sound is there at once, and then the body
+ends. An SDK that writes its requests another way works as before, with a warning in the log.
+Pinned by `test/test_transcribe_waiting_body.py`.
+
 ### Custom vocabulary (`transcribe` only)
 
 `stt.transcribe_vocabulary` names a custom vocabulary the operator already created
@@ -890,8 +905,10 @@ phrase-commit decodes. This prevents a slow model from repeatedly transcribing
 stale frames while the speaker's latest audio waits unread. A stop preserves
 the entire queued tail for final recognition and signals the session's abort
 predicate to stop an in-flight cosmetic decode. Phrase commits are cosmetic too;
-the final never honors that predicate. Overflow reports a coded error;
-audio is never silently dropped to meet the memory budget. The receiver and
+the final never honors that predicate. A backlog over `_STOP_LOCAL_BUFFER_BYTES`
+asks the client once to stop (`{"type":"stop"}`), and the queued speech is then
+drained as after its own `stop`. Overflow, from a client that goes on, reports a
+coded error; audio is never silently dropped to meet the memory budget. The receiver and
 deadline tasks are joined on teardown.
 
 When an endpointer runs (semantic endpointing enabled, or a stream opened with
@@ -1881,6 +1898,7 @@ restated here, because a copied constant goes stale silently.
 | `_MAX_WS_MSG_SIZE` | `dashboard/stt_stream_wire.py` | One inbound audio frame |
 | `_MAX_TEXT_FRAME_BYTES` | `dashboard/stt_stream_wire.py` | One inbound control frame |
 | `_MAX_LOCAL_BUFFER_BYTES`, `_MAX_LOCAL_BUFFER_FRAMES` | `dashboard/stt_stream_local.py` | PCM awaiting local inference, by bytes and frame count |
+| `_STOP_LOCAL_BUFFER_BYTES` | `dashboard/stt_stream_local.py` | PCM awaiting local inference before the client is asked to stop |
 | `_MAX_MODEL_PREPARE_SECS` | `dashboard/stt_stream_local.py` | The one-time model fetch a first-ever `local` session waits on |
 | `_CAP_READER_GRACE_SECS` | `dashboard/stt_stream_wire.py` | After the cap, how long an `apple` or `transcribe` reader may stay inside the frame it is forwarding before it is cancelled |
 | `heartbeat` on `WebSocketResponse` | `dashboard/stt_stream.py` | Idle liveness ping interval |

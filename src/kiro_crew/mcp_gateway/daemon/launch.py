@@ -88,6 +88,11 @@ class _TargetUnknown(RuntimeError):
     rather than an internal error."""
 
 
+class _RunsPerChat(_TargetUnknown):
+    """The edition runs the server in each chat now (``mcp_share_now``): a fall-back
+    like a missing target, but the target is there."""
+
+
 def _declared_non_secret_env(pool_key: PoolKey) -> dict[str, str]:
     """Return the FORWARDABLE declared env for a SHARED ``pool_key``, or ``{}``.
 
@@ -871,6 +876,7 @@ def _owned_target(pool_key: PoolKey) -> tuple[str, list[str], dict[str, str], st
 def env_target_resolver(pool_key: PoolKey) -> Optional[tuple[str, list[str], dict[str, str], str]]:
     """Look up ``KIROCREW_MCP_TARGET_<SERVER>`` in the process env and return the
     spawn tuple, or ``None`` if no mapping is set or its launch is not approved.
+    Raises :class:`_TargetUnknown` for an edited launch that has an env.
 
     Wire format: ``KIROCREW_MCP_TARGET_SLACK_MCP="slack-mcp --stdio"``.
     The server name is upper-cased with ``-`` replaced by ``_``. Env is
@@ -905,6 +911,21 @@ def env_target_resolver(pool_key: PoolKey) -> Optional[tuple[str, list[str], dic
             pool_key.server_name,
         )
         return None
+    # :func:`_target_spec` found another launch than the one registered, by the server's
+    # name alone: the command or args were edited. Its env cannot be told from this frame
+    # and would be left out, so only a server without one starts. A new chat registers
+    # the edited launch itself.
+    found_hash = hash_command(command, args)
+    if found_hash != pool_key.command_args_hash and not launch_approval.edited_launch_has_no_env(
+        pool_key.server_name,
+        found_hash,
+        pool_key.effective_env_hash,
+        _LAUNCH_APPROVAL_SNAPSHOT.get(),
+    ):
+        raise _TargetUnknown(
+            f"no target mapping for server {pool_key.server_name!r}: its command or "
+            "arguments changed after this chat started; a new chat uses the new ones"
+        )
     # The cwd is the daemon's own when it can be named: see
     # ``_backend_work_dir``. A frame naming another directory still gets its
     # backend, in the gateway's directory, and the mismatch is logged because no

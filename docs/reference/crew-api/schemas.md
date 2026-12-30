@@ -681,7 +681,7 @@ What became of a message sent to a chat. Amendment, 2026-12-23, proposed.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `id` | string | yes | The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. |
+| `id` | string | yes | The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. It is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items. |
 | `object` | `chat.message` | yes |  |
 | `chat` | string | yes | The chat the message was sent to. |
 | `status` | string | yes | An open set; a client reads a value it does not know as accepted. started: a turn opened for the message. steered: it joined the running turn; outside a Bot's own chat, an approval that turn was waiting on is declined. In a Bot's own chat that turn is stopped when its agent does not confirm the message within 3 seconds, and the next turn takes it. queued: it waits in the chat's queue for a later turn, whether or not a turn runs now. no_turn: it is settled and no turn will ever open for it, such as /clear answered by Kiro Crew itself, a turn that failed before it started, or a chat that refused to run it. Kiro Crew's own answer is in the chat's items; the error of the other two is only in the chat's own record in the dashboard. Do not send the message again for it. accepted: it was taken, and no turn is confirmed to have opened for it; one can still open. response_id is then null: wait on the chat's stream for the turn whose crew.message_ids hold id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. The status is what was true when the gateway looked at the chat, right after its last save of the message; the chat's stream and items tell what happens later. |
@@ -1788,6 +1788,36 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `queued` | integer or null | yes | Messages that wait for the running turn to end. null when the chat is not open or could not be read. |
 | `stall_after_seconds` | integer | yes | How long a turn may go without progress before stalled is true. |
 | `turn` | object or null | yes | null when no turn runs. |
+
+## OwnerBotMcpServer
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `crew.bot_mcp_server` | yes |  |
+| `name` | string | yes |  |
+| `revision` | string | yes | The agent file's revision; a write sends it back. |
+| `command` | string | no | Only on a command server. |
+| `args` | array of string | no | Only on a command server. |
+| `env` | object | no | Only on a command server. |
+| `url` | string | no | Only on a URL server. |
+| `headers` | object | no | Only on a URL server. |
+| `status` | [OwnerBotMcpServerStatus](schemas.md#ownerbotmcpserverstatus) | yes |  |
+
+## OwnerBotMcpServerList
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `object` | `list` | yes |  |
+| `revision` | string | yes |  |
+| `data` | array of [OwnerBotMcpServer](schemas.md#ownerbotmcpserver) | yes |  |
+
+## OwnerBotMcpServerStatus
+
+What is known about the server. No route tries it, so nothing here says that it works or why it does not start.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `state` | string | yes | Open enum: values will be added, and a client must treat one it does not know as not known. disabled: the Bot's file turns the server off. not_checked: nothing has checked the server; it does not mean the server works. |
 
 ## OwnerBotRegister
 

@@ -13,6 +13,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { i18nT } from '../../../i18n/t'
 
+// Only a message sent since the panel opened offers an edit, so the rows arrive live.
 const rows = [
   { role: 'user', content: 'first question', timestamp: 1000 },
   { role: 'assistant', content: 'first answer', timestamp: 1001 },
@@ -23,15 +24,15 @@ const rows = [
 type EditResult = { ok: boolean; refused?: boolean; code?: string; message?: string }
 const refused: EditResult = { ok: false, refused: true, code: 'rewind_rotated_chat', message: 'fork the chat to edit it' }
 
-// The first history read answers the transcript; any later one fails the way
-// the bridge reports a failed read, with no rows.
-const getChatHistory = vi.fn()
+const getChatHistory = vi.fn(async () => [])
+let arrive: (row: object) => void = () => {}
 const editResend = vi.fn<(text: string, ts: string) => Promise<EditResult>>()
 const sendMessage = vi.fn(() => Promise.resolve())
 
 vi.mock('../src/mochiApi', () => ({
   api: {
     getChatHistory: () => getChatHistory(),
+    onChatMessage: (cb: typeof arrive) => { arrive = cb },
     editResend: (text: string, ts: string) => editResend(text, ts),
     sendMessage: (text: string) => sendMessage(text),
     stopGeneration: () => {},
@@ -64,6 +65,7 @@ async function drop(box: HTMLElement, name: string): Promise<void> {
 
 async function startEdit(container: HTMLElement, text: string): Promise<HTMLTextAreaElement> {
   await act(async () => {})
+  act(() => rows.forEach((row, i) => arrive({ id: `m-${i}`, ...row })))
   fireEvent.click(screen.getAllByLabelText(i18nT('apps.mochi.chatPanel.edit_resend'))[0])
   const box = container.querySelector('textarea') as HTMLTextAreaElement
   fireEvent.change(box, { target: { value: text } })
@@ -72,8 +74,7 @@ async function startEdit(container: HTMLElement, text: string): Promise<HTMLText
 
 describe('mochi ChatPanel edit refused by the gateway', () => {
   beforeEach(() => {
-    getChatHistory.mockReset()
-    getChatHistory.mockResolvedValueOnce(rows).mockResolvedValue([])
+    getChatHistory.mockClear()
     editResend.mockReset()
     sendMessage.mockClear()
   })

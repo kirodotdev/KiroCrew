@@ -11,11 +11,18 @@ known reset, the run fails on the first call.
 
 from __future__ import annotations
 
+import asyncio
 import time
+from contextlib import ExitStack
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from taskq_runner_adapter_helpers import (  # noqa: F401 -- fixtures are requested by name
+    _admission,
+    clock_fixture,
+    store_fixture,
+)
 from test_runloop_integration import (
     _complete,
     _drain_posted,
@@ -25,17 +32,24 @@ from test_runloop_integration import (
     _row,
     _text,
 )
-from usage_limit_fakes import kas_402_error
+from test_usage_crew_vault import _request, _vault
+from usage_limit_fakes import LIMIT_MESSAGE, kas_402_error
 
 from kiro_crew import usage_limit_pause
 from kiro_crew.acp.client import AcpError, _raise_acp_error
 from kiro_crew.acp.types import STOP_REASON_END_TURN
+from kiro_crew.dashboard.handlers import sessions
+from kiro_crew.dashboard.handlers.kiro_usage_api import AUTH_OK, UsageResult
 from kiro_crew.subagent import SubagentInfo, SubagentManager
 from kiro_crew.subagent_manager import usage_limit_park
 from kiro_crew.subagent_manager.usage_limit_park import resend_after_usage_limit
-from kiro_crew.taskq import WAITING_DEPENDENCY
+from kiro_crew.taskq import RUNNING, WAITING_DEPENDENCY
+from kiro_crew.taskq.adapters import acp_provider
+from kiro_crew.taskq.dependency import DependencyCoordinator, register_coordinator
+from kiro_crew.taskq.model import KIND_TASKRUNNER_STEP
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.usage_limit_contract import UsageWindowReading
 
 pytestmark = pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
 
@@ -120,6 +134,155 @@ async def test_the_run_waits_for_the_reset_then_finishes(monkeypatch):
     from kiro_crew.limit_reset import MAX_RESET_AHEAD_SECS
 
     assert timeouts and timeouts[0] > reset_at - time.time() + MAX_RESET_AHEAD_SECS - 60
+
+
+def _read_usage(user: str, weekly: float, reset_at: float) -> None:
+    """A usage reading for account *user* whose weekly window is *weekly* percent used."""
+    usage_limit_pause.note_account(("", user))
+    usage_limit_pause.note_usage_windows([UsageWindowReading("Weekly limit", weekly, reset_at)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "user, weekly, resumes",
+    [("a", 12.0, True), ("b", 100.0, True), ("a", 100.0, False)],
+    ids=["upgraded", "another-account", "still-spent"],
+)
+async def test_the_wait_ends_early_when_the_account_can_run_again(user, weekly, resumes):
+    reset_at = time.time() + 6 * 86400
+    _read_usage("a", 100.0, reset_at)
+    calls: list[str] = []
+    clock = [time.time()]
+    mgr = await _ready_manager(_mock_sessions(_limited_factory(calls, _limit_error(LIMIT_MESSAGE))))
+    coordinator = _fast_coordinator(mgr, clock=lambda: clock[0])
+
+    with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+        info = mgr.spawn("do work")
+        assert info is not None
+        await async_wait_until(
+            lambda: coordinator.waiters(SCOPE) == [info.id] and mgr._running_count == 0,
+            describe=lambda: f"waiters={coordinator.waiters(SCOPE)}",
+        )
+        # Longer than the scope's one-hour budget: the early end must wake, not fail, the run.
+        clock[0] += 2 * 3600
+        _read_usage(user, weekly, reset_at)
+        mgr._taskq_pump()
+        if resumes:
+            await await_until(mgr._tasks[info.id], what="the run finishes before the reset")
+            assert info.outcome == "completed" and info.result == "done after the reset"
+            assert len(calls) == 2
+        else:
+            await _drain_posted(mgr)
+            assert coordinator.waiters(SCOPE) == [info.id] and len(calls) == 1
+    assert usage_limit_pause.hold_in_force() is not resumes
+
+
+@pytest.fixture
+def poll_usage():
+    """The dashboard's own usage poll, run as an account ("" is signed out) with a spent week."""
+    window = {"name": "Weekly limit", "percent": 100.0, "resets_at": time.time() + 6 * 86400}
+    usage = {"credits_plan": 10.0, "credits_used": 1.0, "windows": [window]}
+    signed_in = [""]
+    fakes = _vault(fps=iter(lambda: signed_in[0], None), result=UsageResult(usage, AUTH_OK))
+    fakes += [patch.object(sessions, "_vault_owns_usage", AsyncMock(return_value=True))]
+
+    async def poll(account: str) -> None:
+        signed_in[0] = account
+        sessions._usage_cache_ts = 0.0
+        request = _request()
+        await sessions.api_sessions_usage(request)
+        await asyncio.gather(*request.app["state"]._background_tasks)
+
+    with ExitStack() as patches:
+        for fake in fakes:
+            patches.enter_context(fake)
+        yield poll
+
+
+_next_sign_in = pytest.mark.parametrize(
+    "back_as", ["fp-a", "fp-b", ""], ids=["same", "another", "never"]
+)
+
+
+@pytest.mark.asyncio
+@_next_sign_in
+async def test_a_sign_out_wakes_nothing_and_the_next_sign_in_wakes_once(poll_usage, back_as):
+    """Through the dashboard's own usage poll: signed out, a woken run would fail for good."""
+    await poll_usage("fp-a")
+    calls: list[str] = []
+    mgr = await _ready_manager(_mock_sessions(_limited_factory(calls, _limit_error(LIMIT_MESSAGE))))
+    coordinator = _fast_coordinator(mgr, clock=time.time)
+    with patch("kiro_crew.subagent.Stats"), patch("kiro_crew.subagent.sel"):
+        info = mgr.spawn("do work")
+        assert info is not None
+        await async_wait_until(
+            lambda: coordinator.waiters(SCOPE) == [info.id] and mgr._running_count == 0
+        )
+        with patch.object(coordinator, "recovered", wraps=coordinator.recovered) as recovered:
+            for account in ("", "", back_as, back_as):
+                await poll_usage(account)
+                assert recovered.call_count == bool(account)
+                mgr._taskq_pump()
+                await _drain_posted(mgr)
+        await async_wait_until(lambda: info.done is bool(back_as))
+        assert len(calls) == 1 + info.done and info.outcome != "failed"
+
+
+@pytest.mark.asyncio
+@_next_sign_in
+async def test_a_parked_step_waits_through_a_sign_out(store, clock, poll_usage, back_as):
+    """The same for a TaskRunner step, parked on the durable queue by the limit's own error."""
+    await poll_usage("fp-a")
+    clock.t = time.time()
+    coordinator = DependencyCoordinator(store, clock=clock)
+    admission, _ = _admission(store, clock, coordinator=coordinator)
+    coordinator._on_wake = admission.on_wake
+    register_coordinator(coordinator)
+    step = await admission.admit(admission.accept(kind=KIND_TASKRUNNER_STEP, task_id="step").id)
+    step.running()
+    signal = acp_provider.classify(_limit_error(LIMIT_MESSAGE))
+    wait = asyncio.create_task(admission.yield_dependency(step, signal))
+    await async_wait_until(lambda: coordinator.waiters(SCOPE) == ["step"])
+    for _ in range(2):
+        await poll_usage("")
+        assert admission.tick() == [] and store.get("step").state == WAITING_DEPENDENCY
+    await poll_usage(back_as)
+    assert admission.tick() == (["step"] if back_as else [])
+    if back_as:
+        assert await await_until(wait, what="the step resumes after the sign-in") is True
+        assert store.get("step").state == RUNNING
+    else:
+        wait.cancel()
+        await asyncio.gather(wait, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_reading_that_lands_while_the_run_parks_ends_the_wait():
+    reset_at = time.time() + 6 * 86400
+    _read_usage("a", 100.0, reset_at)
+    calls: list[str] = []
+    mgr = await _ready_manager(_mock_sessions(_limited_factory(calls, _limit_error(LIMIT_MESSAGE))))
+    coordinator = _fast_coordinator(mgr, clock=time.time)
+    report = coordinator.report
+
+    def upgraded_first(*args, **kwargs):
+        _read_usage("a", 12.0, reset_at)
+        return report(*args, **kwargs)
+
+    def finished():
+        mgr._taskq_pump()
+        return info.done
+
+    with (
+        patch("kiro_crew.subagent.Stats"),
+        patch("kiro_crew.subagent.sel"),
+        patch.object(coordinator, "report", upgraded_first),
+    ):
+        info = mgr.spawn("do work")
+        assert info is not None
+        await async_wait_until(finished)
+    assert info.outcome == "completed" and len(calls) == 2
+    assert not usage_limit_pause.hold_in_force()
 
 
 @pytest.mark.asyncio

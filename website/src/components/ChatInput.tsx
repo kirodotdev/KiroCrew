@@ -103,6 +103,7 @@ import { useTypingLockKeys } from './chat-input/typingLockKeys'
 import { COMPOSER_ONE_ROW_RADIUS, COMPOSER_RIM_FROM_PX, ONE_ROW_CLUSTER_PAD_PX, ONE_ROW_TEXT_PAD } from './chat-input/oneRowLayout'
 import { ComposerAttach } from '../chat-core/composer/Attach'
 import { afterSlide, forgetAfterSlide, slideHeld } from '../utils/panelSlide'
+import { isHiddenBox } from '../utils/hiddenBox'
 
 /* The chat composer. This module is its only import path: the default export
    is the memoized component every host renders, and the named exports below
@@ -866,10 +867,12 @@ function ChatInput({
     // The column changes with the window and the panes beside it.
     if (typeof ResizeObserver === 'undefined') return
     // A side panel sliding resizes the column on every frame: measure once when
-    // it rests (utils/panelSlide), not on every frame.
-    const ro = new ResizeObserver(() => { if (slideHeld()) afterSlide(measure); else measure() })
+    // it rests (utils/panelSlide), not on every frame. Not while the page is
+    // hidden: no text fits a column of no width.
+    const resized = () => { if (!isHiddenBox(wrap)) measure() }
+    const ro = new ResizeObserver(() => { if (slideHeld()) afterSlide(resized); else resized() })
     ro.observe(wrap)
-    return () => { ro.disconnect(); forgetAfterSlide(measure) }
+    return () => { ro.disconnect(); forgetAfterSlide(resized) }
   }, [inlineToolbarWhileFits, value, showGhost, composerCollapsed])
   // Every status line the box draws above or below the text is a strip too:
   // the send-held notice while an upload is in flight, the voice bar's
@@ -927,7 +930,8 @@ function ChatInput({
     }
     measure()
     if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(measure)
+    // A hidden page keeps the box it comes back with.
+    const ro = new ResizeObserver(() => { if (!isHiddenBox(wrap)) measure() })
     ro.observe(wrap)
     return () => ro.disconnect()
   }, [inlineToolbarWhileFits, showGhost, composerCollapsed])

@@ -18,6 +18,7 @@ def _clear_pod_host_lend_cache() -> None:
         module._ready_until = 0.0
         module._refused_until = 0.0
         module._refusal = ""
+        module._blocked_hold = 0.0
         module._lent_identity = ""
 
 

@@ -24,6 +24,7 @@ const launchLog = createLaunchLog({
 
 const { findConfiguredDashboardPort } = require("./data-home");
 const { onQuitForUpdate } = require("./close-action");
+const { createUnsavedEdits, createUnsavedQuit } = require("./unsaved-edits");
 const { defaultedPort } = require("./gateway-auth-hint");
 const {
   appBundlePath,
@@ -72,7 +73,7 @@ const { armCrashCollector, collectCrashReports } = require("./crash-collector");
 const { initGpuPolicy } = require("./disable-gpu");
 const { applyAuthServerAllowlist } = require("./auth-allowlist");
 const { initGpuCrashFallback } = require("./gpu-crash-fallback");
-const { isRelaunching, comesBack, watchRelaunch } = require("./relaunch-intent");
+const { isRelaunching, comesBack, watchRelaunch, relaunchAsChild } = require("./relaunch-intent");
 const { opensBehind, takeOpenedBehind } = require("./opened-behind");
 const { createQuitHold } = require("./quit-hold");
 const { cancelPendingTrayHide } = require("./hide-to-tray");
@@ -269,8 +270,9 @@ function resolvePort() {
 }
 
 // How long the main window may wait for the gateway to be looked for and spawned.
-// With nothing on the port that takes about 40 ms, and the window about 70 ms more.
-const SPAWN_BEFORE_WINDOW_MS = 80;
+// That takes 64 to 80 ms on an M2 Mac, and more on a slower computer. One that is not
+// spawned by then has to wait until the window is built, and the first chat comes 0.3 s later.
+const SPAWN_BEFORE_WINDOW_MS = 250;
 
 const PORT = resolvePort();
 const BACKEND_URL = "http://localhost:" + PORT;
@@ -352,6 +354,8 @@ let isQuitting = false;
 // reads `osSessionEnding` too: a session end's quit runs no update command.
 let quittingForUpdate = false;
 let osSessionEnding = false;
+// First, so that the relaunch noted below is this one.
+if (process.platform === "linux" && resolveLinuxInstall().kind === "package") relaunchAsChild(app);
 // A relaunch (GPU fallback, update Restart now, the dashboard relaunch, a managed
 // apply) is a restart, not a user stop: every `app.relaunch()` is noted.
 watchRelaunch(app);
@@ -468,6 +472,17 @@ const requestQuit = () => {
   isQuitting = true;
   app.quit();
 };
+
+// A Quit a person starts asks first when a window holds an unsaved edit
+// (#59548, unsaved-edits.js). It takes the quit it would run otherwise, so
+// with nothing unsaved each road quits exactly as before.
+const unsavedEdits = createUnsavedEdits({ ipcMain, webContents: electron.webContents });
+const quitAsking = createUnsavedQuit({
+  dialog,
+  countUnsaved: () => unsavedEdits.count(),
+  isQuitting: () => isQuitting,
+  log: (msg) => glog(msg),
+});
 
 // An update install closes every window BEFORE it emits before-quit, so the
 // flag has to be set here as well or the main window hides to tray instead of
@@ -681,6 +696,8 @@ const gateway = createGatewaySupervisor({
   onConnectedComputersState: (state) => {
     windows?.menu.setSharingMenu(menuVisibility(state));
   },
+  // A successor handoff exits with app.exit, which skips `before-quit`.
+  keepRelaunchWindows: () => windows?.connectionWindows.keepForSuccessor() ?? null,
 });
 // No borrowed session cookie goes to a `localhost` port the gateway reports as shared.
 setSharedPortCheck((url) => gateway.loopbackNameUncovered(url));
@@ -768,6 +785,7 @@ windows = createWindowLifecycle({
   fetchRemoteToken: (...args) => gateway.fetchRemoteToken(...args),
   isQuitting: () => isQuitting,
   requestQuit,
+  quitAsking,
   stopsGatewayOnQuit: () => gateway.stopsGatewayOnQuit(),
   connectWindow: (...args) => gateway.connect(...args),
   syncTunnel: () => gateway.syncTunnel(),

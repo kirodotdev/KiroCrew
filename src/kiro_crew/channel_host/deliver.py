@@ -167,7 +167,13 @@ def owner_message(event: dict[str, Any], is_owner: Callable[[str], bool]) -> boo
 
 
 def _role_block(
-    d: dict[str, Any], owner: bool, trusted: bool, member: str, entry_owner: str = ""
+    d: dict[str, Any],
+    owner: bool,
+    trusted: bool,
+    member: str,
+    entry_owner: str = "",
+    *,
+    proven: bool,
 ) -> str:
     """``[role <word>] `` for a Slack sender, with the name the owner gave them, or "".
 
@@ -182,16 +188,20 @@ def _role_block(
     While the built-in Slack is not connected, an entry whose own owner id
     (*entry_owner*) is set reads the record against the workspace its server proved
     (:func:`~kiro_crew.slack.sender_label.role_and_name`).
+    A message the host did not prove (*proven* is false: read back after a restart, or
+    from a server that does not vouch for it), a reaction and a button press read
+    ``not checked``: it may be the owner's own, so no role is claimed for it.
     Every other sender is a guest with no name and the record is not read: a bot or
     an app's post under any id, one ``*`` gives no grant (outside the Bot's listed
-    conversations), a reaction or a button press, a message from another
-    workspace, and every sender while neither workspace is known. So is one the
-    record does not name.
+    conversations), a message from another workspace, and every sender while neither
+    workspace is known. So is one the record does not name.
     """
     if member != "slack":
         return ""
     if owner:
         return "[role owner] "
+    if not proven:
+        return "[role not checked] "
     from kiro_crew.slack.sender_label import role_and_name
 
     person = trusted and d.get("sender_is_bot") == "false"
@@ -403,11 +413,14 @@ def event_text(
         label = "allowed sender"
     else:
         label = "untrusted"
+    # A label only: whoever sent it, was the message itself proven live?
+    proven = trusted or listed_message(event, lambda _id: True)
+    role = _role_block(d, owner, trusted, member, entry_owner, proven=proven)
     return (
         f"[Channel message, {label}] "
         f"[{where}] "
         f"[msg {_token(d['message_id'])}] "
-        f"{_role_block(d, owner, trusted, member, entry_owner)}{who}: {_framed(d['text'])}"
+        f"{role}{who}: {_framed(d['text'])}"
     )
 
 

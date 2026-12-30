@@ -695,10 +695,15 @@ async def remove_jobs_by_owner(
     owner_prefix: str,
     *,
     keep: Callable[[CronJob], bool] | None = None,
+    delete_history: bool = False,
 ) -> list[str]:
     """Remove every job owned by ``owner_prefix`` under ONE lock, off-loop.
 
     Jobs ``keep`` accepts are kept (see :meth:`_remove_jobs_by_owner_locked`).
+    ``delete_history`` also deletes the removed jobs' run history, as a
+    caller-requested removal by id does. An app's disable, uninstall and boot
+    disarm pass it: an app job's id is random, so a re-enabled job never sees
+    the old history and nothing would ever delete it. A reload retire keeps it.
     Selects and removes in a SINGLE :meth:`_remove_jobs_by_owner_locked`
     lock/reload/select/save transaction — the owner scan runs against the
     in-lock reloaded on-disk state, so a job another process created for
@@ -709,12 +714,16 @@ async def remove_jobs_by_owner(
     something was actually removed. Returns the removed ids.
     """
     removed = await asyncio.to_thread(self._remove_jobs_by_owner_locked, owner_prefix, keep=keep)
+    if removed and delete_history:
+        await asyncio.to_thread(self._delete_history_of, removed)
     if removed:
         self._arm_timer()
     return removed
 
 
-def remove_jobs_by_owner_sync(self: CronService, owner_prefix: str) -> list[str]:
+def remove_jobs_by_owner_sync(
+    self: CronService, owner_prefix: str, *, delete_history: bool = False
+) -> list[str]:
     """Synchronous sibling of :meth:`remove_jobs_by_owner` — ONE atomic
     locked select+remove batch.
 
@@ -726,10 +735,12 @@ def remove_jobs_by_owner_sync(self: CronService, owner_prefix: str) -> list[str]
 
     Synchronous: only for loop-less callers / the offloaded ``CronSDK``
     facade (the ``_file_lock`` loop-safety guard rejects it on a running
-    loop). On the loop use :meth:`remove_jobs_by_owner`. Returns the removed
-    ids.
+    loop). On the loop use :meth:`remove_jobs_by_owner`. ``delete_history``
+    is the same as there. Returns the removed ids.
     """
     removed = self._remove_jobs_by_owner_locked(owner_prefix)
+    if removed and delete_history:
+        self._delete_history_of(removed)
     if removed:
         self._arm_timer()
     return removed

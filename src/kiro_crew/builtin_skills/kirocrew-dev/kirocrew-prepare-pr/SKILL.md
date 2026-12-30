@@ -220,25 +220,10 @@ the second push, read *Review rounds* in `references/dispositions.md`.
 
 ### Phase 0 — Preflight (once)
 
-**Settle these before opening a NEW PR** — rounds spent before them are discarded work:
-
-- **Issue and tier**, sign-off for a user-visible or ~1k-line change, and
-  **file overlap** with every open PR: `references/preflight-checks.md`. An
-  overlap that deletes or rewrites one of your files is a STOP.
-
-**Fork clone:** the scripts read the base from `origin`, which is your fork, so sync its `<base>` with upstream before preflight and each Phase 1 fetch (`CONTRIBUTING.md`).
-
-Then `python3 $SKILL_DIR/scripts/preflight.py` → **0** proceed; **30** fix the
-printed blocker (on a protected branch → `git switch -c <type>/<slug>`; gh not
-authed → `gh auth login`); **2** fix env.
-
-Then resolve the profile. **Re-check the base:** if the profile's `base_branch`
-differs from the one preflight used AND the current branch equals that
-`base_branch`, STOP — treat it exactly like the protected-branch blocker.
-
-**The frozen goal** is the first body's `**Goal:**` line, `## Why it matters`
-and `## Not a goal`. Write the goal you would defend on round 12; only the user
-may edit it.
+Before opening a NEW PR, and before Phase 1 on any PR, read
+`references/preflight-checks.md` (*Phase 0 — Preflight*) and follow it: issue,
+tier and file overlap, `preflight.py` and its exit codes, the base re-check and
+the frozen goal.
 
 ### Phase 1 — Sync (top of every iteration)
 
@@ -327,17 +312,9 @@ identical tree. Read `references/rerun-red.md` first.
    **Then report the PR's full `https://.../pull/<n>` URL in your chat message.**
    **Prepare-only stops here** after one `pr_status.py` snapshot.
 
-3. **Record dispositions.** One comment per lane and one rationale per finding,
-   beginning `<!-- ai-review-disposition target=<lane> head=<prior-reviewed-sha> -->`.
-   Read `references/dispositions.md` before you post one.
-
-4. **Answer every open concern.** Enumerate what is outstanding, not just what is red:
-   ```bash
-   gh pr view <pr#> --json comments,reviews \
-     --jq '(.comments[]|"COMMENT \(.author.login): \(.body[0:200])"),(.reviews[]|"REVIEW \(.author.login) [\(.state)]: \(.body[0:200])")'
-   ```
-   plus `pr_findings.py` for unresolved inline threads. Post a disposition for every
-   item that is not a PASS and not already answered; resolve what you addressed.
+3. **Record dispositions, then answer every open concern** (steps 3 and 4). Before
+you post or claim either, read `references/dispositions.md` (*Phase 3 — Push &
+check*) and follow it.
 
 5. **Check the green, then poll.** Each cycle,
    `green_age.py --pr <n>` first, as `references/triage.md` (*green-age*) says.
@@ -351,9 +328,9 @@ identical tree. Read `references/rerun-red.md` first.
    - **20** → run `pr_findings.py` and **TRIAGE before re-pushing**, as
      `references/triage.md` says (read it first). A review finding that needs
      code goes through *Review repair routing*; then loop back to Phase 1 → 2 → 3.
-   - **10** → still running: arm the poll loop as `references/poll-running.md`
-     says (read it first; the call is in
-     `references/monitor-loop.md`), then END THE TURN. Never start a second driver beside
+   - **10** → running: arm the poll loop as `references/poll-running.md`
+     says (read it first; call: `references/monitor-loop.md`), do its "While it
+     runs" work, then END THE TURN. Never start a second driver beside
      a loop that may be active.
 
 ### Phase 4 — Land it
@@ -364,25 +341,9 @@ step 4). Unless the user put a hold on the merge, arm auto-merge:
 (no permission, repo setting, method not allowed) is a note, not a blocker; an
 outside author asks a maintainer to merge.
 
-**Keep the same loop running until the PR merges** (24-hour budget):
-
-- **Conflict** → Phase 1 rebase, related tests, push with the lease, then
-  re-arm auto-merge — a push clears it and may dismiss approvals; check the
-  approval names the new head and say so when it does not.
-- **Behind base, no conflict** → the exit-30 rule: a green re-check pushes nothing.
-- **A new red** after the base moved → triage it as Phase 3 exit 20.
-- **Merge queue ejection** (once the queue is on) → read the group's failing run,
-  fix it, or rerun it once after *Before you rerun a red test*, then re-arm.
-- **Merged** → report and call `autonudge_stop`.
-
-**Report** on the converged turn: the full PR URL, one-line status, commit SHA,
-whether auto-merge armed or why not, **every override** (lane, span, SHA,
-reason), every red-main fix PR opened, and any Low/nit left on purpose **plus
-how each was answered**.
-
-**Escalate** only on the four pause reasons under "Iteration budget", or on a spent
-budget with the PR still open. Hand over: what is red and why, unresolved
-Critical/High, the `pr_status.py` and `--rounds` output, and the PR's full URL.
+**Keep the same loop running until the PR merges.** As soon as you converge, read
+`references/merge-watch.md` and follow it: conflicts, a new red, queue ejection,
+what the report must contain and when to escalate.
 
 Before you narrow or widen a fix, or decline a reviewer's wider scope, read
 `references/phase-4-fixes.md`.

@@ -158,11 +158,13 @@ const NOTICE_FAMILIES = {
   sign_in_renewed_retrying: { role: 'error', card: 'error' },
   signed_in_refused: { role: 'error', card: 'error' },
   sign_in_not_renewed: { role: 'error', card: 'error' },
+  kiro_profile_gone: { role: 'error', card: 'error' },
   windows_spawn_blocked: { role: 'error', card: 'error' },
   install_removed: { role: 'error', card: 'error' },
   tools_not_ready: { role: 'error', card: 'error' },
   credentials_refused: { role: 'error', card: 'error' },
   credentials_reload_failed: { role: 'error', card: 'error' },
+  organization_blocked: { role: 'error', card: 'error' },
   resource_wake_budget_paused: { role: 'notice', card: 'notice', tone: 'info' },
   terminal_output_not_queued_full: { role: 'notice', card: 'notice', tone: 'warn' },
   terminal_output_not_queued_secret: { role: 'notice', card: 'notice', tone: 'warn' },
@@ -291,11 +293,13 @@ const COPY_KEY = {
   sign_in_renewed_retrying: 'pages.chat.gatewayNotice.sign_in_renewed_retrying',
   signed_in_refused: 'pages.chat.gatewayNotice.signed_in_refused',
   sign_in_not_renewed: 'pages.chat.gatewayNotice.sign_in_not_renewed',
+  kiro_profile_gone: 'pages.chat.gatewayNotice.kiro_profile_gone',
   windows_spawn_blocked: 'pages.chat.gatewayNotice.windows_spawn_blocked',
   install_removed: 'pages.chat.gatewayNotice.install_removed',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready',
   credentials_refused: 'pages.chat.gatewayNotice.credentials_refused',
   credentials_reload_failed: 'pages.chat.gatewayNotice.credentials_reload_failed',
+  organization_blocked: 'pages.chat.gatewayNotice.organization_blocked',
   resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
   terminal_output_not_queued_full: 'pages.chat.gatewayNotice.terminal_output_not_queued_full',
   terminal_output_not_queued_secret: 'pages.chat.gatewayNotice.terminal_output_not_queued_secret',
@@ -322,9 +326,11 @@ const COUNTED_KEY = {
 const RESUME_KEY = {
   connection_lost_give_up: 'pages.chat.errorCard.retry_connection_lost',
   session_busy_give_up: 'pages.chat.errorCard.retry_session_busy',
+  signed_in_refused: 'pages.chat.errorCard.retry_signed_in_refused',
   turn_stalled_give_up: 'pages.chat.errorCard.retry_turn_stalled',
   tool_stalled_give_up: 'pages.chat.errorCard.retry_tool_stalled',
   tools_not_ready: 'pages.chat.errorCard.retry_tools_not_ready',
+  kiro_profile_gone: 'pages.chat.errorCard.retry_kiro_profile_gone',
 } as const satisfies Partial<Record<GatewayNoticeToken, string>>
 
 const RESTORED_KEY = 'pages.chat.transientNotice.restored'
@@ -363,6 +369,7 @@ const RECOVERED_KEY = {
   tool_stalled_give_up: 'pages.chat.gatewayNotice.tool_stalled_recovered',
   tools_not_ready: 'pages.chat.gatewayNotice.tools_not_ready_recovered',
   sign_in_not_renewed: 'pages.chat.gatewayNotice.sign_in_not_renewed_recovered',
+  organization_blocked: 'pages.chat.gatewayNotice.organization_blocked_recovered',
 } as const satisfies Partial<Record<GatewayNoticeToken, string>>
 
 /**
@@ -504,6 +511,8 @@ const LEGACY: readonly Legacy[] = [
   { re: /^⟳ Turn stalled — please retry\.$/u, token: 'turn_stalled_give_up' },
   { re: /^⟳ Tool appeared stalled — recovering…$/u, token: 'tool_stalled_recovering' },
   { re: /^⟳ Tool appeared stalled — please retry\.$/u, token: 'tool_stalled_give_up' },
+  // The gateway's fixed sentence for a send it refused before the turn: that row has no token.
+  { re: /^Your organization's security settings are blocking Kiro\. If you're not on your organization's network or VPN, connect and try again\. If that doesn't help, ask your admin to allow Kiro\.$/u, token: 'organization_blocked' },
   { re: /^Session stuck(?<detail> \(exit -?\d+\))? — please start a new chat\.$/u, token: 'session_stuck' },
   {
     re: /^The agent process this chat shares kept restarting(?<detail> \(exit -?\d+\))? — please retry\.$/u,
@@ -1173,6 +1182,11 @@ export function isKasSignedOut(m: ChatMessage): boolean {
   return shapeOf(m)?.token === 'kas_signed_out'
 }
 
+/** True for the row of a chat whose chosen Kiro profile was deleted. */
+export function isKiroProfileGone(m: ChatMessage): boolean {
+  return shapeOf(m)?.token === 'kiro_profile_gone'
+}
+
 /**
  * What makes two red notice rows the SAME failure, so a run of them draws as
  * one card (`errorRuns.ts`): the token and the values its copy reads. `null`
@@ -1201,8 +1215,8 @@ export function errorNoticeRunKey(m: ChatMessage): string | null {
  * "restored". A new user turn stops the scan without settling either way (see
  * `outcomeAfter`). A red row that asks for a resume or a retry
  * (`RECOVERED_KEY`) settles to its muted past-tense line, with no ask, once a
- * Continue below it has answered (`resumedAfter`), and a signed-out row once a
- * later turn has (`modelAnsweredAfter`). Every other family never settles.
+ * Continue below it has answered (`resumedAfter`), and a signed-out or
+ * deleted-profile row once a later turn has (`modelAnsweredAfter`). Every other family never settles.
  */
 export function resolveGatewayNotice(
   m: ChatMessage,
@@ -1219,8 +1233,13 @@ export function resolveGatewayNotice(
     if (shape.token === 'kas_signed_out' && modelAnsweredAfter(messages, index)) {
       return { card: 'notice', text: i18nT('pages.chat.errorCard.signed_out_settled'), tone: 'info' }
     }
+    if (shape.token === 'kiro_profile_gone' && modelAnsweredAfter(messages, index)) {
+      return { card: 'notice', text: i18nT('pages.chat.gatewayNotice.kiro_profile_gone_settled'), tone: 'info' }
+    }
     const recovered = shape.token in RECOVERED_KEY ? RECOVERED_KEY[shape.token as keyof typeof RECOVERED_KEY] : undefined
-    if (recovered && resumedAfter(m, messages, index)) {
+    // Its text says to connect and try again: a new message is a try as well as a Resume.
+    const tried = shape.token === 'organization_blocked' && modelAnsweredAfter(messages, index)
+    if (recovered && (tried || resumedAfter(m, messages, index))) {
       return { card: 'notice', text: i18nT(recovered), tone: 'info' }
     }
     // Worded by token alone: a wording's own Resume copy is for `resumeProseFor`.

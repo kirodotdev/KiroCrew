@@ -3,6 +3,7 @@ import OnboardingFlow from '../../components/OnboardingFlow'
 import AgentImportFlow from '../../components/AgentImportFlow'
 import { OnboardingShellHost } from '../../components/OnboardingChapterShell'
 import ErrorNotice from '../../components/ErrorNotice'
+import { SetupUndecidedContext } from '../../components/KiroPrerequisiteHomeInUse'
 import { LeftForSettingsContext } from '../../components/KiroPrerequisiteSettingsExit'
 import { Btn } from '../../components/ui'
 import { InAppLinksProvider, OutsideAppExit } from '../../components/InAppLinks'
@@ -78,15 +79,17 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
     !!safeGetItem('mc-import-onboarded') || !!safeGetItem('mc-onboarded')
   // Opened from a setup screen's Settings button: no chapter may cover that page.
   const leftForSettings = useContext(LeftForSettingsContext)
+  // The gate may still put a setup screen in place of the app: no chapter opens before it has decided.
+  const setupUndecided = useContext(SetupUndecidedContext)
   const [showAgentImport, setShowAgentImport] = useState(false)
   // Set by a replay of the importer alone, never by first run. First run finishes
   // the chapter by itself when nothing is found to import; a replay shows that
   // result, or the click that asked for it gets no answer.
   const [keepEmptyImport, setKeepEmptyImport] = useState(false)
-  // Never seeded while the host's state is unread or this tab is not yet
-  // confirmed as the owner: the derive below opens it once both answer.
+  // Never seeded while the host's state is unread, this tab is not yet confirmed
+  // as the owner or setup is undecided: the derive below opens it once all answer.
   const [showOnboarding, setShowOnboarding] = useState(
-    () => !leftForSettings && !hostStateUnread && locallyImportOnboarded && !safeGetItem('mc-onboarded'),
+    () => !leftForSettings && !setupUndecided && !hostStateUnread && locallyImportOnboarded && !safeGetItem('mc-onboarded'),
   )
   // Read by the derive effect without being one of its inputs: closing the
   // importer must not re-run the derive (its onComplete/onSkipAll already set
@@ -127,7 +130,7 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
   // every flag change (not just boot) so the hand-offs below and this effect
   // can never disagree about what should be on screen.
   useEffect(() => {
-    if (!themeBootReady || leftForSettings) return
+    if (!themeBootReady || leftForSettings || setupUndecided) return
     // OPEN-ONLY for the import chapter. Deriving `false` here is what made the
     // page close itself: Import is the one chapter with a manual entry point
     // (the `mc-start-import` event below), and for a user who already finished
@@ -145,7 +148,7 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
     if (agentImportOpen.current) return
     const tourOwed = importOnboarded && !onboarded
     if (tourOwed || !tourHandedOff.current) setShowOnboarding(tourOwed)
-  }, [importOnboarded, onboarded, themeBootReady, leftForSettings])
+  }, [importOnboarded, onboarded, themeBootReady, leftForSettings, setupUndecided])
   useEffect(() => {
     const replay = (event: Event) => {
       continueTourAfterImport.current =
@@ -160,16 +163,16 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
     return () => window.removeEventListener('mc-start-import', replay)
   }, [])
   // Declared after the listener and the derive, so a held replay is heard and
-  // has the last word on which chapter is open.
+  // has the last word on which chapter is open. It waits for the gate as they do.
   useEffect(() => {
-    if (!themeBootReady) return
+    if (!themeBootReady || setupUndecided) return
     replayHostReady = true
     if (replayPending) {
       setReplayPending(false)
       requestOnboardingReplay()
     }
     return () => { replayHostReady = false }
-  }, [themeBootReady])
+  }, [themeBootReady, setupUndecided])
   return {
     showAgentImport, setShowAgentImport, keepEmptyImport, showOnboarding, setShowOnboarding,
     continueTourAfterImport, openTour, endFirstRun,
