@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         _reset_segment_text,
         _segment_row_meta,
     )
+    from kiro_crew.dashboard.chat_turn.stream_chunks import _settle_held_notices
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
     from kiro_crew.dashboard.chat_turn.turn_stats import (
@@ -105,6 +106,9 @@ async def _persist_partial_reply(turn, reason: str = "") -> None:
     """
     slot = turn.slot
     state = turn.state
+    # A compaction with no end when the turn dies keeps one line of its
+    # notices, held or dropped (``stream_chunks._settle_held_notices``).
+    await _settle_held_notices(turn, keep=1)
     # Save the interrupted text FIRST, then write the usage row. The text
     # save is synchronous (append + crew-log emit); the usage write awaits a
     # provider call that can be cancelled by a shutdown mid-await. Doing the

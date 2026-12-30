@@ -5104,7 +5104,7 @@ surface. The modules of
 | `turn_marker` | the in-flight turn marker's write, retire and clear |
 | `agent_started` | a turn the agent starts on its own between a chat's prompts (`docs/request-for-change/rfc-agent-started-turns.md`): the watch each turn registers on its session (`_watch_agent_turns`, gated by `agent.agent_started_turns`), the slot claim when it fires (`_on_agent_turn`: skipped for a closed or replaced slot or session, retried when the task holding the slot ends), the turn's `meta.origin` value and the predicate that reads it (`is_agent_started_row`, which `chat_regenerate` refuses on) and the close of its event stream |
 | `directives` | not-applied directive wording and the unclaimed-directive backstop |
-| `stream_chunks` | the stream's text and thinking arms, which hold the live-stream and thinking-stream sinks `security_posture` names: a chunk of the reply's text (`_on_text_chunk`): the segment cut after a tool group, with the tool rows it marks done and the crew log's next model-call step, the drop of text after an applied terminal directive, the per-delta redaction and the segment's raw copy, the turn-emit flag and the consumption report, and the `chat_chunk` frame the live-stream redactor releases, a plain sentence end included (`release_sentence_end`); and a chunk of thinking (`_on_thinking_chunk`) and the `chat_thinking` frame the thinking-stream redactor releases |
+| `stream_chunks` | the stream's text and thinking arms, which hold the live-stream and thinking-stream sinks `security_posture` names: a chunk of the reply's text (`_on_text_chunk`): the segment cut after a tool group, with the tool rows it marks done and the crew log's next model-call step, the drop of text after an applied terminal directive, the per-delta redaction and the segment's raw copy, the turn-emit flag and the consumption report, and the `chat_chunk` frame the live-stream redactor releases, a plain sentence end included (`release_sentence_end`); and a chunk of thinking (`_on_thinking_chunk`) and the `chat_thinking` frame the thinking-stream redactor releases; and what the stream still holds, settled before each event's arm (`_settle_held_before`): the echo hold at a tool call and at the turn's end, and held compaction notices at thinking, a plan update or a compaction's status |
 | `tool_rows` | what a turn's tool rows persist and broadcast: row meta, the WS payload, the refinement rewrite, the tool-call identity key and the rows-only save, and the stream's tool-call and tool-update arms (`_on_tool_call`, `_on_tool_call_update`) |
 | `tool_results` | what a tool's result does to the turn (`_on_tool_result`): its row, its file changes, the session directive it carries (decode, apply, strip), the MCP-app render it claims and the follow-ups it arms |
 | `deny_chokepoints` | answering a permission request with a rejection: redacted deny rows, the security-event audit before the wire (`_reject_attributed`), the bounded in-band steer of the reason and the credential hint it carries (`_credential_tool_hint_for`) |
@@ -6452,8 +6452,10 @@ Contract:
   session-requested end, and
   `Wait ended early after …: a message is queued for this session. It reaches
   you only after this turn ends, so end the turn instead of waiting again. If the
-  user asked for this at a set time and you have 'schedule', first schedule it in
-  the <n>s left: else it is lost. Was waiting for: <reason>` for a queued entry, and `Wait ended early after …: a
+  user asked for this at a set time, first call 'schedule' for the <n>s left, or
+  it is lost. If 'schedule' is missing or refuses, 'wait' <n>s more in the turn
+  that message starts. Was waiting for: <reason>` for a queued entry (the <n> is at
+  least 15 for 'schedule' and at least 60 for 'wait'), and `Wait ended early after …: a
   background job of this session ended, and you read its result next. … Was waiting
   for: <reason>` for a job's end. For a job that still runs, `Wait ended at once, after …: a background job of
   this session still runs, and its end reaches you by itself, …` tells the agent to do
@@ -6461,11 +6463,6 @@ Contract:
   Both send a time the user set to `schedule`, as the tool's own description does, since a
   message of the user ends a sleep and not a schedule, and keep a second `wait` for a session
   whose `schedule` is missing or refused, and for a state nothing checks (`_WAIT_AGAIN`).
-  A conductor's spec approves `wait` in advance and not `schedule`, so these three ends
-  carry `{"end_wait_conductor": true}` for it (`live_turn._end_reason_fields`) and their text
-  sends it back to `wait` alone: a card in a patrol nobody watches is answered by nobody.
-  The agent is the one the provider runs, or the session's own record on a harness whose
-  provider names none.
   A cancelled sleep returns no text.
 - **`until_pid`** (optional int) ends the sleep when that process exits. A
   negative pid is refused; 0 and 1, which agents send when they have no process to

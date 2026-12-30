@@ -3074,7 +3074,8 @@ no longer destroy older turns.
   running drops the target, and the previous reply stays.
   A row made of nothing but backend control notices (the Claude adapter's
   `Compacting...`, streamed as assistant text and flagged
-  `AcpEvent.control_notice`) is not a reply: the target records each notice
+  `AcpEvent.control_notice`; a proven one, `AcpEvent.notice_proven`, is dropped
+  once its compaction reports an end) is not a reply: the target records each notice
   chunk (`note_regenerate_notice`), and a row whose text is blank once they are
   removed (`is_regenerate_answer`) is neither recorded as the reply nor given
   the stashed variants. So a notice-only turn that dies leaves the previous

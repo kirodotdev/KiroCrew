@@ -438,12 +438,11 @@ def _today(agent: str, key: str) -> str:
 
 
 def _with_job_texts(text: str, agent: str) -> str:
-    rule, wait = sections.JOBS_RUNTIME_PROCESS_RULE, sections.JOBS_WAIT_SENTENCE
+    rule = sections.JOBS_RUNTIME_PROCESS_RULE
     if agent == _CONDUCTOR:
         rule = sections.JOBS_CONDUCTOR_PROCESS_RULE
-        wait = sections.JOBS_NO_SCHEDULE_WAIT_SENTENCE
     return text.replace(sections.RUNTIME_PROCESS_RULE, rule).replace(
-        sections.WAIT_UNTIL_PID_SENTENCE, wait
+        sections.WAIT_UNTIL_PID_SENTENCE, sections.JOBS_WAIT_SENTENCE
     )
 
 
@@ -487,15 +486,18 @@ def test_a_conductor_with_no_prompt_of_its_own_still_gets_the_rule(conductors, s
 
 
 def test_a_conductor_is_not_sent_to_a_call_its_spec_does_not_approve(conductors, setting):
-    """Its spec approves ``wait`` in advance, and neither ``schedule`` nor its shell, so the
-    advice on a pause would put an approval card in a patrol nobody watches."""
-    from kiro_crew.agent_parts.spec_grants import _CONDUCTOR_CORE_GRANTS
+    """Its spec approves ``schedule`` in advance and not its shell, so a pause that is a job
+    would put an approval card in a patrol nobody watches."""
+    from kiro_crew.agent_parts import spec_grants
 
-    assert "@kirocrew-core/wait" in _CONDUCTOR_CORE_GRANTS
-    assert "@kirocrew-core/schedule" not in _CONDUCTOR_CORE_GRANTS
+    for grants in (
+        spec_grants._CONDUCTOR_CORE_GRANTS,
+        spec_grants._PIPELINE_CONDUCTOR_CORE_GRANTS,
+    ):
+        assert {f"@kirocrew-core/{v}" for v in ("schedule", "list", "cancel")} <= set(grants)
     rule = sections.JOBS_CONDUCTOR_PROCESS_RULE
-    assert "a job's end, a sub-agent's result or a watch. " in rule
-    assert "`schedule`" not in rule and "sleep 180" not in rule
+    assert "your own `schedule`: for a check at a time the user set, a pause of any" in rule
+    assert "sleep 180" not in rule and "A pause is a job" not in rule
     setting(True)
     assert _start("dashboard:chat-e", _CONDUCTOR) is True
     assert rule in _render(_CONDUCTOR, "dashboard:chat-e")

@@ -1085,7 +1085,12 @@ A pull-request watch normally reaches its end turn-free: a merge classifies to
 close to `BLOCKED`/`pull_request_closed` and `STOP_BLOCKED`, and the owner is
 told only by the terminal notice (`_notify_nudge_expired`): a passive feed note
 with no bell for a merge, a note at the `system.monitor` channel's priority for a
-close (see [app-notifications](app-notifications.md)). The session that
+close (see [app-notifications](app-notifications.md)). A watch that ends as
+`provider_setup` or `provider_authentication` (the provider's tool or sign-in can't be
+used) also leaves the notice's words, without the address, as one line in its chat, when
+that chat is open on the dashboard with its rows loaded. It waits, unsaved, until no reply runs
+there. If the gateway or the watch is restarted meanwhile, only the notice has it. Only a GitHub
+or GitLab watch leaves it, and none set from Slack or Discord, or on MCP events. The session that
 armed the watch gets no turn, even though the merge is often the event an agent
 is waiting for.
 

@@ -198,9 +198,11 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # the answer a backend produced after compacting, and without
         # ``control_notice`` it counts the adapter's "Compacting..." notice
         # as the turn's reply, which shadows the post-compaction
-        # continuation and leaves the request unanswered.
+        # continuation and leaves the request unanswered. Without
+        # ``notice_proven`` the notice text shows beside the compaction card.
         synthesized=e.synthesized,
         control_notice=e.control_notice,
+        notice_proven=e.notice_proven,
         job_notice=e.job_notice,
         # The fork point a later rewind cuts the native conversation at.
         message_id=e.message_id,
