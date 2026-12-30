@@ -530,6 +530,9 @@ KIRO_CLI_CLIENT_APPLICATION = "kirocrew"
 # ``tools`` list, which the engine applies, and Crew's own gate still answers
 # each call.
 #
+# ``settings.knowledge`` creates the ``knowledge`` tool; the spawn sends kiro-cli's
+# ``chat.enableKnowledge`` in its place (acp-client.md, KAS knowledge).
+#
 # ``hooks`` stays undeclared although ``acp/kas_wire.py`` serves all three of its
 # methods. Kiro Crew's own turn loop already fires every hook event this surface
 # can serve for a KAS session, and its PreToolUse can BLOCK a tool on exit 2;
@@ -566,7 +569,7 @@ KAS_CLIENT_CAPABILITIES: dict = {
     **ACP_CLIENT_CAPABILITIES,
     "_meta": {
         "kiro": {
-            "settings": {"codeIntelligence": {"enabled": True}},
+            "settings": {"codeIntelligence": {"enabled": True}, "knowledge": {"enabled": True}},
             "openExternalUrl": True,
             "userInput": True,
             "approveForMeOption": True,

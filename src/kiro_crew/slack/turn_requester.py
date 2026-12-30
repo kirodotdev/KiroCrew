@@ -648,6 +648,67 @@ def note_slack_turn(session_key: str, user_id: str, *, typed: bool = True) -> No
         clear_shared_session(session_key)
 
 
+#: Marks of a turn whose text no person typed: injected or runner-written text, a retry or
+#: continuation, an agent's own turn, a wake, and a button's answer (its label is the
+#: model's; a channel's typed text carries ``_commands_off`` too, but not this one).
+_NOT_TYPED = (
+    "_text_injected",
+    "_synthetic_payload",
+    "_synthetic_recovery_turn",
+    "_agent_started",
+    "_kas_observe",
+    "_router_marker",
+    "_job_wake",
+    "_directive_self_wake",
+    "_expansions_off",
+)
+
+
+def note_dashboard_opener(turn: Any, slot: Any) -> None:
+    """Whose jobs *turn*'s are, noted as its prompt goes out on *slot*'s bound session.
+
+    :func:`note_slack_turn`'s note for a dashboard tab's turn, read from the text the turn
+    runs: its queue entries, else its own row. A Slack sender named there who is not the
+    owner marks the jobs, by a button's press too. Any other turn no person typed
+    (:data:`_NOT_TYPED`) leaves the note as it is. Slack text with no sender to read marks
+    the jobs, and only text that is all the owner's, typed in Slack or in the dashboard,
+    ends the mark. A card's or an app's turn has its own note
+    (``background_tasks.note_jobs_outside``). Never raises.
+    """
+    from kiro_crew.agent_sdk.background_tasks import STORE
+    from kiro_crew.dashboard.background_tasks import wake_withholds_grants
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+    from kiro_crew.slack import handler
+    from kiro_crew.slack.sender_label import label_of
+
+    marks = ("_directive_user_origin", "_directive_channel_origin", "_directive_owner_origin")
+    try:
+        entries = turn._queued_entries or (
+            {**(slot._turn_row or {}), **{mark: getattr(turn, mark) for mark in marks}},
+        )
+        slack = [e for e in entries if e.get("_directive_channel_origin") is True or label_of(e)]
+        senders = [row_sender_id(e) for e in slack]
+        others = any(sender and not handler.is_owner(sender) for sender in senders)
+        if not others and any(getattr(turn, mark, False) is True for mark in _NOT_TYPED):
+            return
+        # A sender line read back from disk is nobody's word.
+        if others or (slack and (turn._turn_provenance_restored or not all(senders))):
+            STORE.note_opener(effective_session_key(slot), owner=False)
+        elif (
+            turn._message_is_typed
+            and not turn._card_origin
+            and all(
+                e in slack
+                or (e.get("_directive_owner_origin") is True and e.get("_directive_user_origin"))
+                for e in entries
+            )
+            and not wake_withholds_grants(slot)
+        ):
+            STORE.note_opener(effective_session_key(slot), owner=True)
+    except Exception:  # noqa: BLE001 -- the turn runs on; the jobs keep the note they had
+        logger.warning("could not note who opened a turn's jobs", exc_info=True)
+
+
 def note_slack_text_for_slot(slot: Any, user_id: str, *, opens_turn: bool) -> None:
     """*user_id*'s Slack text was routed into the linked dashboard *slot*.
 
