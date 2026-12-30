@@ -47,6 +47,25 @@ def keeps_session_on_unhelpful_compaction(provider: Any) -> bool:
     return capabilities_of(provider).keeps_session_on_unhelpful_compaction is True
 
 
+def task_compaction_outcome(provider: Any, result: dict[str, Any], threshold: float) -> str:
+    """What the Task Runner's overflow arm takes a ``/compact`` to have ended as.
+
+    The result's own type, with one exception. The arm tears a step down at
+    *threshold* percent and compacts. A member of the set was reset there before
+    Crew could compact it, and the task went on. A compaction of a member that
+    completes and leaves the reading at or over *threshold* (one that reports no
+    size leaves it where it was) would be torn down again at the step's next tool
+    call, and the task would fail after the arm's last try. Such a compaction is
+    ``completed, context still over``, which is not ``completed``, so the arm
+    resets as it did before. Every other backend's result reads as it is.
+    """
+    kind: str = result.get("type", "unknown")
+    still_over = kind == "completed" and keeps_session_on_unhelpful_compaction(provider)
+    if still_over and provider.context_usage_pct() >= threshold:
+        return "completed, context still over"
+    return kind
+
+
 class CompactTurnStillRunning(Exception):
     """Crew's ``/compact`` turn did not end within the bound after its cancel."""
 
