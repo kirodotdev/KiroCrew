@@ -1297,6 +1297,8 @@ describe('KasLoginGate', () => {
 
   it.each([
     ['a refusal on the AWS page', () => kasLoginPoll.mockResolvedValueOnce({ status: 'error', code: 'loopback_failed' }), true],
+    ['a failed profile lookup', () => kasLoginPoll.mockResolvedValueOnce({ status: 'error', code: 'profile_lookup_failed', refusal: { status: 403 } }), true],
+    ['a rate-limited profile lookup', () => kasLoginPoll.mockResolvedValueOnce({ status: 'error', code: 'profile_lookup_throttled', refusal: { status: 429 } }), true],
     ['a begin AWS did not take', () => kasLoginBeginLoopback.mockRejectedValueOnce(refusedBegin('')), true],
     ['a start URL that always takes a code', () => kasLoginBeginLoopback.mockRejectedValueOnce(refusedBegin('code_only')), false],
     ['a browser on another computer', () => vi.mocked(browserReaches).mockResolvedValueOnce(false), false],
@@ -1318,7 +1320,7 @@ describe('KasLoginGate', () => {
     expect(openSpy).not.toHaveBeenCalled()
   })
 
-  it.each(['no_kiro_profile', 'profile_lookup_failed', 'profile_lookup_throttled', 'organization_blocked'])(
+  it.each(['no_kiro_profile', 'organization_blocked'])(
     'Company SSO in the browser that ends in %s starts no code',
     async code => {
       kasLoginPoll.mockResolvedValue({ status: 'error', code })

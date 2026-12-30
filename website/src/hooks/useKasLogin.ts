@@ -115,10 +115,10 @@ export function isLoopbackUnavailable(err: unknown): boolean {
 
 /** The poll codes of a browser sign-in that a code would not finish either: the token
  *  cannot be saved, the organization's own rule blocks Kiro, Kiro gives this company
- *  sign-in no profile, or the time to pick one ran out. */
+ *  sign-in no profile, or the time to pick one ran out. A failed profile lookup is none:
+ *  Kiro may take the token a code gives. */
 export function isDeadEnd(code: string | undefined): boolean {
   return ['token_store_failed', 'organization_blocked', 'no_kiro_profile', 'profile_choice_expired'].includes(code ?? '')
-    || !!code?.startsWith('profile_lookup_')
 }
 
 /** Open the portal in a new tab. Popup blockers may refuse; the wait screen

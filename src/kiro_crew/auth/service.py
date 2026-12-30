@@ -1688,7 +1688,7 @@ class KasLoginService:
         an error screen. A failure's code names its cause so the code screen can say
         why: ``loopback_wrong_address``, ``loopback_exchange_failed``, else
         ``loopback_failed``. A failed profile lookup, or no profile, answers as on the device
-        flow, where a code would not help.
+        flow; the dashboard goes on to a code after the first only.
         """
         if not pending.task.done():
             # An approved company or organization sign-in still listing its profiles lives by

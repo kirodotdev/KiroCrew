@@ -607,10 +607,11 @@ Company SSO adds:
   says when one must be chosen, or when there is none. The poll then answers
   `choose_profile`, `no_kiro_profile`, `profile_lookup_failed` or
   `profile_lookup_throttled` as on the device flow. A lookup
-  whose host never answers is `profile_lookup_failed` too. No code takes over after
-  those: it would end the same way. The organization's own rule (`organization_blocked`)
-  is named too, whichever step meets it, and no code takes over: the registration and the
-  device code answer a coded 400, the token and the profiles the poll.
+  whose host never answers is `profile_lookup_failed` too. After a failed lookup the
+  device code takes over, because Kiro may take the token a code gives; with no profile,
+  none does. The organization's own rule (`organization_blocked`) is named too, whichever
+  step meets it, and no code takes over: the registration and the device code answer a
+  coded 400, the token and the profiles the poll.
 - **With one profile the tab says the company account is confirmed**, not "Login
   complete", for Work account too: the poll saves it afterwards, unless a newer sign-in or
   a sign-out came first.

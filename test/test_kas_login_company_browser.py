@@ -168,12 +168,12 @@ async def test_several_profiles_ask_which_one(tmp_path, loopback_shape):  # noqa
     ],
 )
 @pytest.mark.asyncio
-async def test_no_profile_ends_it_as_the_code_would(
+async def test_no_profile_and_a_failed_lookup_answer_as_the_code_does(
     tmp_path, loopback_shape, lookup, tab, answer  # noqa: F811
 ):
     service, begin, _, query = await _begin(tmp_path, _Company(lookup=lookup))
     page, result = await _approve(service, begin, query)
-    # No code follows, so the tab names none.
+    # The tab names no code: with no profile none follows.
     assert tab in page and "code shown there" not in page
     assert result == {"status": "error", **answer}
     assert TokenStore(tmp_path).resolve() is None
