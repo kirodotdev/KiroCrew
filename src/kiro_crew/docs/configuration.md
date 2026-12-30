@@ -884,7 +884,8 @@ profile and region in use and the account that profile resolves to. On such a
 host a command that writes the file is an ordinary shell command to Kiro Crew's
 [tool approval](security-model.md#interactive-approval): whether it asks first
 follows the chat's approval settings, and its card shows the command, not that
-it confirms a paid AWS service. The
+it confirms a paid AWS service. For native Windows with `agent.sandbox` at
+`auto` or `strict`, the
 [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)
 has the setting that refuses those chats instead.
 
