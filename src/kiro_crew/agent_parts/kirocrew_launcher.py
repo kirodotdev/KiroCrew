@@ -150,12 +150,13 @@ def _is_bundle_launcher(path: str) -> bool:
     The ``.exe`` is told from a pip console script by sitting in ``bin\\`` beside
     the bundle's ``kirocrew.cmd``.
     """
-    if path.endswith(".cmd"):
+    # Windows names ignore case, and ``shutil.which`` spells the suffix as PATHEXT does.
+    if path.lower().endswith(".cmd"):
         return True
     launcher = Path(path)
     return (
-        launcher.name == "kirocrew.exe"
-        and launcher.parent.name == "bin"
+        launcher.name.lower() == "kirocrew.exe"
+        and launcher.parent.name.lower() == "bin"
         and launcher.with_name("kirocrew.cmd").is_file()
     )
 
@@ -786,7 +787,7 @@ def _refresh_windows_forwarder(directory: Path, target: str | None) -> str | Non
         remove_set_aside(directory)
     body = None
     payload = None
-    if target is not None and target.endswith(".exe") and _is_bundle_launcher(target):
+    if target is not None and target.lower().endswith(".exe") and _is_bundle_launcher(target):
         # The batch entry stands in while no new .exe is run, or where one is
         # blocked, so it never runs the bundle's.
         target = str(Path(target).with_name("kirocrew.cmd"))
