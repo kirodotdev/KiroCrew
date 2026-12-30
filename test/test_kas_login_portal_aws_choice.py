@@ -365,6 +365,7 @@ async def test_a_region_typed_on_the_organization_form_is_kept_to_its_partition(
 
 
 C, G = "us-east-1", "us-gov-west-1"
+LOOK_ALIKE = "https://start.us-gov-home.awsapps.com.example.awsapps.com/start"
 # (typed on the Work account form, the page's idc_region, start URL) -> where AWS is
 # called, or None: refused before AWS. A commercial start URL names no Region, a
 # GovCloud one does; the page's Region wins when it names one.
@@ -382,7 +383,8 @@ _DESTINATIONS = [
     (C, "", GOVCLOUD, None),  # the start URL itself is GovCloud
     (G, C, GOVCLOUD, None),
     (G, G, GOVCLOUD, G),
-    (G, "", GOVCLOUD, G),
+    (G, "", GOVCLOUD, G),  # the page's own GovCloud start URL confirms it
+    (G, "", LOOK_ALIKE, None),  # a host that only contains the GovCloud one does not
 ]
 
 
@@ -402,6 +404,8 @@ async def test_the_aws_choice_signs_in_where_its_partition_check_looked(
         assert aws.calls == []
         result = await _poll_until_terminal(service, begin["login_id"])
         assert (result["status"], result["aws_choice"]) == ("error", True)
+        # Refused by the partition check, not by another check.
+        assert "could not confirm" in result["error"] or "was found in" in result["error"]
         return
     # One destination for the registration, its device request and the sign-in page.
     assert status == 302 and answer.startswith(f"https://oidc.{called}.amazonaws.com/authorize?")
