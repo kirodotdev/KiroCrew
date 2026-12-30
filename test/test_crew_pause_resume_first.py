@@ -784,6 +784,19 @@ async def test_a_stop_while_paused_outlives_a_restart(desk, pressed, gate):
     assert await _settle(desk) == [] and crew_pause.record(ROOT) is None
 
 
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.asyncio
+async def test_only_an_owed_turn_makes_resume_wait_for_memory(desk, monkeypatch, stopped):
+    _pause(desk)
+    if stopped:
+        await _stop(desk)
+    _restart(desk)
+    monkeypatch.setattr(handler, "memory_ready_for_drain", AsyncMock(return_value=False))
+    assert (await _resume(desk)).get("code") == (None if stopped else "memory_preparing")
+    assert (crew_pause.record(ROOT) is None) is stopped
+    assert await _settle(desk) == []
+
+
 @pytest.mark.asyncio
 async def test_a_declined_stop_while_paused_leaves_the_turn_owed(desk):
     _pause(desk)
