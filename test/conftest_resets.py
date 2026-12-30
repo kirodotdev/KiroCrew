@@ -1233,6 +1233,8 @@ def _reset_live_execution_records():
             ("kiro_crew.dashboard.crew_api_response_background", "_RUNNING"),
             ("kiro_crew.dashboard.crew_api_response_background", "_HELD"),
             ("kiro_crew.dashboard.crew_api_response_background", "_TURNS"),
+            # The spawn_sub_agents line each KAS chat start noted for its contract.
+            ("kiro_crew.acp.kas_subagent_targets", "_spawn_instead"),
         ):
             module = sys.modules.get(name)
             if module is not None:
