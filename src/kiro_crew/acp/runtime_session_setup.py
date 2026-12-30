@@ -631,25 +631,31 @@ async def _kas_custom_agents(
     remote: dict[str, Any] = (
         {} if getattr(self, "_remote_workspace", None) is None else {"remote_workspace": True}
     )
-    extras = await self._harness.session_extras(
-        agent,
-        # With the runtime fabric preview on, the session's own folder: a shared KAS
-        # process serves sessions in different folders, and each one's spec, gates and
-        # targets are its own. Off, the runtime's folder, as on main.
-        work_dir=(session_cwd if runtime_fabric_on() else None) or getattr(self, "_work_dir", None),
-        mcp_gateway_overlay=self._mcp_gateway_overlay,
-        member_dispatch=member_dispatch,
-        crew_panel=crew_panel,
-        session_key=session_key,
-        # What the engine announced, and what Crew knows from its version alone.
-        engine_features=kas_engine_features.advertised(getattr(self, "_agent_capabilities", {}))
-        | kas_engine_features.harness_version_features(self._harness),
-        session_cwd=session_cwd,
-        ssh_auth_sock_forwarded=getattr(self, "_ssh_auth_sock_forwarded", False),
-        governance_app=governance_app,
-        **worker,
-        **remote,
-    )
+    from kiro_crew.acp.session_mcp_env_refs import session_env
+
+    # A ${VAR} only this process's own extra env holds is relayed by name, for the
+    # engine to fill from that same env (``kas_agents_mcp_servers``).
+    with session_env(getattr(self, "_extra_env", None)):
+        extras = await self._harness.session_extras(
+            agent,
+            # With the runtime fabric preview on, the session's own folder: a shared KAS
+            # process serves sessions in different folders, and each one's spec, gates and
+            # targets are its own. Off, the runtime's folder, as on main.
+            work_dir=(session_cwd if runtime_fabric_on() else None)
+            or getattr(self, "_work_dir", None),
+            mcp_gateway_overlay=self._mcp_gateway_overlay,
+            member_dispatch=member_dispatch,
+            crew_panel=crew_panel,
+            session_key=session_key,
+            # What the engine announced, and what Crew knows from its version alone.
+            engine_features=kas_engine_features.advertised(getattr(self, "_agent_capabilities", {}))
+            | kas_engine_features.harness_version_features(self._harness),
+            session_cwd=session_cwd,
+            ssh_auth_sock_forwarded=getattr(self, "_ssh_auth_sock_forwarded", False),
+            governance_app=governance_app,
+            **worker,
+            **remote,
+        )
     # Judged HERE, on the payload, so every path that builds one -- session/new
     # and session/load alike -- is covered, and a host that builds none (kiro:
     # ``custom_agents`` is None) never reaches the check.
@@ -991,7 +997,12 @@ async def _mirrored_session_mcp(
             scope = guard_scope(session_key)
         return projection, snapshot, withdrawn, dropped, scope
 
-    projection, ref_spec, withdrawn, spec_dropped, scope = await asyncio.to_thread(_project_all)
+    from kiro_crew.acp.session_mcp_env_refs import session_env
+
+    # A server's ${VAR} also resolves from this process's own extra env, which every
+    # session on it shares (the sharing key holds it); to_thread carries the scope.
+    with session_env(getattr(self, "_extra_env", None)):
+        projection, ref_spec, withdrawn, spec_dropped, scope = await asyncio.to_thread(_project_all)
     if runtime_fabric_on():
         from kiro_crew.acp.fabric_runtime_session_setup import note_ref_scope  # noqa: PLC0415
 
@@ -1635,6 +1646,7 @@ def _guard_unresolved_mcp_refs(
             backend=self.acp_backend,
             agent=agent or "",
             child_env=self._child_env_names,
+            session_env=getattr(self, "_extra_env", None),
         )
         if env_refs:
             handle.mcp_session_report().record_env_placeholder_refs(env_refs, env_omitted)

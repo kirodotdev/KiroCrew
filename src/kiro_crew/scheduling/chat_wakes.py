@@ -764,9 +764,10 @@ class ChatWakes:
             return "unknown"
         job = cron.get_job(job_id)
         if job is not None and loop_jobs.chat_of(job.target_session_key) == chat:
-            # A loop job's wake comes while it runs; a stopped one's is dropped. One an
-            # approval holds waits (:meth:`waits`), and its running turn still counts.
-            return "live" if job.enabled and quiet_every(job) is not None else "gone"
+            # A loop job's wake comes while it runs; a stopped or replaced one's is dropped.
+            # One an approval holds waits (:meth:`waits`), and its running turn still counts.
+            live = job.enabled and quiet_every(job) is not None
+            return "live" if live and not self.loops.retiring(job_id) else "gone"
         if job is None or job.target_session_key != chat.inbox or quiet_every(job) is None:
             return "gone"
         return "live"
@@ -872,7 +873,10 @@ class ChatWakes:
         """A quiet-time job's wake ran: its next deadline counts from now (:mod:`.idle`), and
         its count of wakes moves. Only for an end the Receiver named by the signed id, of a
         job still live in its chat, whose turn was not cut, so an outside event's id never
-        moves it and a cancel or a stop during the turn counts no wake."""
+        moves it and a cancel or a stop during the turn counts no wake. A loop's wake dropped
+        at delivery for an edited text (``no_turn``) counts none either."""
+        if self.loops.superseded(job_id, event_id):
+            outcome = {**outcome, "no_turn": True}
         job = self.cron.get_job(job_id) if self.cron is not None else None
         chat = (
             loop_jobs.chat_of(job.target_session_key) or conversation_in(job.target_session_key)
