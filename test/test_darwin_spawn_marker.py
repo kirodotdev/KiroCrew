@@ -28,8 +28,8 @@ from unittest.mock import patch
 import pytest
 
 from kiro_crew import platform_compat as pc
-from kiro_crew.acp import liveness_proc
 from kiro_crew import session_pid as sp
+from kiro_crew.acp import liveness_proc
 from kiro_crew.constants import KIROCREW_SPAWNED_ENV, KIROCREW_SPAWNED_VALUE
 from kiro_crew.testing.wait import wait_until
 
