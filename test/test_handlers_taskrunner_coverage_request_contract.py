@@ -468,9 +468,9 @@ async def test_a_planned_run_cancelled_while_an_app_execute_waits_is_not_resumed
     req = _execute_on(runner, "planned", "x")
     run, reserve, waiting = runner._runs["p1"], runner._reserve_start, asyncio.Event()
 
-    async def _reserve(task_id: str) -> None:
+    async def _reserve(task_id: str, *args: object, **kwargs: object) -> None:
         waiting.set()
-        await reserve(task_id)
+        await reserve(task_id, *args, **kwargs)
 
     runner._reserve_start = _reserve
     async with runner._start_lock:

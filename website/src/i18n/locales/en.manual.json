@@ -1189,7 +1189,9 @@
     "artifactBody": {
       "artifact": "Artifact: {{slug}}",
       "no_longer_showing": "This artifact is no longer showing",
-      "show_artifact": "Show artifact"
+      "show_artifact": "Show artifact",
+      "widget_action_chat_closed": "This button fills the message box of Agent chat. Open Agent chat at the top of this page, then press the button again.",
+      "widget_action_no_composer": "This button can't fill the message box here. Write to the agent in a chat instead."
     },
     "artifactChatPanel": {
       "agent_chat": "Agent chat",
@@ -2642,6 +2644,9 @@
       "notificationCard": {
         "from_app": "From {{name}}"
       }
+    },
+    "onboardingChapterShell": {
+      "end_not_saved": "Your setup choices are saved, but setup couldn't be marked as done. Reload the page to try again."
     },
     "onboardingFlow": {
       "change_anything_later_in_settings": "Change anything later in Settings.",
@@ -5280,7 +5285,7 @@
       "staged_one": "{{count}} change not applied yet",
       "staged_other": "{{count}} changes not applied yet",
       "saved_not_in_chats": "Saved. New chats have it. An open chat may need a restart to get it.",
-      "change_restarts_chats": "Adding or removing a server, or turning one on or off, can restart your open chats. A busy chat restarts when its reply ends, but its running calls to shared servers can fail.",
+      "change_restarts_chats": "Adding or removing a server, or turning one on or off, can restart your open chats. A busy chat restarts when its reply ends.",
       "later": "Later",
       "restart_hint": "Changed a config file yourself? Restart open chats to use it.",
       "remove_title": "Remove {{name}}?",
@@ -8298,7 +8303,7 @@
       "share_all_list_aria": "Servers to share",
       "share_all_confirm": "Enable these {{count}}",
       "share_all_cancel": "Cancel",
-      "share_restarts_chats": "Turning Share on or off can restart your open chats. A busy chat restarts when its reply ends, but its running calls to shared servers can fail.",
+      "share_restarts_chats": "Turning Share on or off can restart your open chats. A busy chat restarts when its reply ends.",
       "enable_all_review_skipped_names": "Skipped: {{names}}.",
       "approval_not_approvable_here": "This server's command cannot be approved for sharing. It keeps running inside each session.",
       "approval_over_launch_cap": "Too many agents start this server with different settings (the limit is {{cap}}). Take it out of some agents, then press Remove: the server stays, only sharing stops, and its switch comes back so you can share it again.",

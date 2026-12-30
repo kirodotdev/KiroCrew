@@ -117,6 +117,7 @@ class _ChatSlot:
         "_stopped_generation",
         "_stopped_turn_ended",
         "_stopped_on",
+        "_stop_check",
         "_background_waits",
         "_handoff_generation",
         "_handoff_mark",
@@ -288,6 +289,7 @@ class _ChatSlot:
         "_transient_5xx_retries",
         "_owed_cut_turn",
         "_transient_ladder_started",
+        "_transient_ladder_paced",
         "_retry_wait_until",
         "_turn_retries",
         "_infra_retries",
@@ -478,6 +480,8 @@ class _ChatSlot:
         "_steer_audience_fences",
         "_steer_audience_fence_holders",
         "_deferred_steers",
+        "_answers_saving",
+        "_answers_kept",
         "_deferred_steer_receipts",
         "_deferred_steer_delivered",
         "_deferred_steer_injected",
@@ -718,6 +722,7 @@ class _ChatSlot:
     _stopped_generation: int
     _stopped_turn_ended: bool
     _stopped_on: Callable[[], object | None] | None
+    _stop_check: Callable[[], bool] | None
     _background_waits: int
     _handoff_generation: int
     _handoff_mark: asyncio.Future[None] | None
@@ -852,6 +857,7 @@ class _ChatSlot:
     _transient_5xx_retries: int
     _owed_cut_turn: tuple[str, str]
     _transient_ladder_started: float
+    _transient_ladder_paced: bool
     _retry_wait_until: float
     _turn_retries: dict[str, int]
     _infra_retries: int
@@ -984,6 +990,13 @@ class _ChatSlot:
     #: Steers held for the next tool boundary and the receipts of settled ones
     #: (``dashboard.deferred_steer``).
     _deferred_steers: list[Any]
+    #: Decision-card answers being saved before the turn or the queue takes them
+    #: (``dashboard.decision_cards_busy.save_answer``).
+    _answers_saving: list[dict[str, Any]]
+    #: Which place answers for each waiting answer (``dashboard.decision_cards_kept``): the
+    #: card store while its card's record does, so a save leaves it off the first line, and
+    #: ``None`` once this chat's own file does. Replaced whole, never changed while it is read.
+    _answers_kept: dict[tuple[str, Any], Any]
     _deferred_steer_receipts: dict[str, dict[str, Any]]
     #: Ids of held steers marked delivered before their injection; the teardown
     #: requeue skips them, so none runs a second time.
@@ -1425,17 +1438,27 @@ class _ChatSlot:
 
     def durable_source(self) -> list[dict[str, Any]]:
         """The list the durable queue writer persists from: the held peer steers
-        (``deferred_steer.saved_queue_entries``), then ``_queue``.
+        (``deferred_steer.saved_queue_entries``), then ``_queue``. A decision card's
+        answer steered but not read yet goes before ``_queue``, and one being saved
+        goes last (``decision_cards_busy``).
 
         Every check that judges whether a queued prompt is kept
         (``warn_if_not_durable``, ``refused_durable_ids``) reads this rather than
         ``_queue`` alone, so a prompt the held steers push past the count cap or
         the byte budget is reported and marked as one the queue pushes out is.
         """
-        return deferred_steer.saved_queue_entries(self) + self._queue
+        held = deferred_steer.saved_queue_entries(self)
+        if not (self._pending_steers or self._answers_saving):
+            return held + self._queue
+        # circular import: decision_cards_busy reaches the slot's own module.
+        from kiro_crew.dashboard import decision_cards_busy
+
+        source = held + decision_cards_busy.saved_ahead(self) + self._queue
+        return source + decision_cards_busy.saved_behind(self, source)
 
     def durable_queue_entries(self) -> list[dict[str, Any]]:
-        """The queued user prompts a metadata writer may persist right now.
+        """The queued user prompts that are kept through a restart right now, on the
+        chat's first line or (a decision card's answer) on the card's own record.
 
         The held peer steers come first (``deferred_steer.saved_queue_entries``),
         each as the queued peer send the turn's end would make of it, so a restart
@@ -1445,13 +1468,21 @@ class _ChatSlot:
         return durable_queue_entries(self.durable_source())
 
     def durable_queue_view(self) -> tuple[list[dict[str, Any]], int]:
-        """Persistable queued prompts and the candidate count, from one read.
+        """The queued prompts the chat's first line is to hold and the candidate count,
+        from one read. An answer its card keeps is in neither.
 
         Used where the two are SUBTRACTED (the save's over-cap report), so the
         difference describes one observation of the queue rather than two. The
         held peer steers lead, as in :meth:`durable_queue_entries`.
         """
-        return durable_queue_view(self.durable_source())
+        entries, candidates = durable_queue_view(self.durable_source())
+        if not self._answers_kept:
+            return entries, candidates
+        # circular import: decision_cards_kept is read by the slot's own module.
+        from kiro_crew.dashboard.decision_cards_kept import line_entries
+
+        line = line_entries(self, entries)
+        return line, candidates - (len(entries) - len(line))
 
     @property
     def queue_persist_pending(self) -> bool:
@@ -1463,7 +1494,7 @@ class _ChatSlot:
         memory. The periodic flush reads this beside ``_dirty`` so an enqueue
         (or any in-place queue mutation) reaches disk on the next pass.
         """
-        return queue_persist_signature(self.durable_queue_entries()) != self._queue_persisted_sig
+        return queue_persist_signature(self.durable_queue_view()[0]) != self._queue_persisted_sig
 
     @property
     def task(self) -> asyncio.Task[Any] | None:

@@ -349,6 +349,7 @@ def test_every_unresolved_site_has_its_wording_pinned() -> None:
 
 def _run_time_wording() -> dict[str, list[str]]:
     """The wording of each token whose site picks its text at run time."""
+    from kiro_crew.dashboard import gateway_notice as gn
     from kiro_crew.dashboard.chat_runner import (
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_RETRY_TEXT,
@@ -385,6 +386,10 @@ def _run_time_wording() -> dict[str, list[str]]:
             "Resource subscription rsub_0000000000000007 on crux (fake) reached its 48 "
             "wakes for 2026-11-01 (UTC) and is paused until the next UTC day. Updates "
             "meanwhile are folded into one wake after the pause."
+        ],
+        # The row names the card's question at run time.
+        "decision_card_save_failed": [
+            gn.GATEWAY_DECISION_CARD_SAVE_FAILED_TEXT.format(title="Raise the limit?")
         ],
     }
 

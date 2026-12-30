@@ -54,6 +54,43 @@ async def test_the_turn_records_whether_it_takes_a_completion_steer(
     assert slot._turn_takes_completion_steer is False
 
 
+@pytest.mark.asyncio
+async def test_a_completion_turn_after_a_steered_one_starts_with_no_steer_of_its_own(
+    tmp_path, monkeypatch
+) -> None:
+    """What a steered turn left on the slot is not read as the next turn's."""
+    from kiro_crew.dashboard import completion_steer
+    from kiro_crew.dashboard.chat import _run_chat
+
+    state = run_chat_state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+    seen: list[tuple[bool, list]] = []
+
+    async def _stream(_msg):
+        seen.append((slot._turn_took_final_completion_steer, list(slot._completion_steers)))
+        if len(seen) == 1:
+            # The first turn takes the final result by steer, and a ticket stays behind.
+            slot._turn_took_final_completion_steer = True
+            slot._completion_steers.append(
+                completion_steer.CompletionSteer(
+                    text="[Subagent completion event] late", task=None, on_consumed=lambda: None
+                )
+            )
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="answered")
+        yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
+
+    wire_run_chat_sessions(state, run_chat_client(_stream))
+    for report in ("one child finished", "another child finished"):
+        await asyncio.wait_for(
+            _run_chat(state, slot, f"[Subagent completion event] {report}", _turn_actor="subagent"),
+            timeout=30,
+        )
+        await drain_background(state)
+
+    assert seen == [(False, []), (False, [])]
+
+
 @pytest.mark.parametrize(
     "steered,reply,stop_reason,ran",
     [

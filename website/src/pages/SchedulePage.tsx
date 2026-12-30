@@ -1847,8 +1847,6 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
                 <span>{i18nT('pages.schedulePage.writes_notice')}</span>
               </div>
             )}
-            {/* A job changed elsewhere while its form is open counts as typed work here,
-                as it does for leaving the page. Either answer to the question loses nothing. */}
             <JobForm job={job} prefill={prefill} agents={agents} defaultAgent={defaultAgent} rosterFailure={rosterFailure} onSaved={onSaved} layout="vertical" externalSubmit submitRef={submitRef} onSavingChange={setSaving} onSubmitError={onSubmitError} onDirtyChange={d => { dirty.current = d; onDirtyChange(d) }} />
             {/* No hand-off: JobForm draft */}
             <ErrorNotice message={panelError} testId="schedule-job-panel-error" />
