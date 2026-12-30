@@ -82,6 +82,7 @@ _LIVE_TARGET_HANDED_OVER = "KIROCREW_LIVE_EXECED"
 #: (``NSIS_DISTRIBUTION`` there) and the variable the desktop app sets on its
 #: own gateway (``update_boot_apply.DESKTOP_HOSTED_ENV``).
 _INSTALL_RECORD = "desktop_update_result.json"
+_LEFT_STOPPED = "desktop_start_left_stopped.txt"
 _WINDOWS_INSTALLER_DIST = "nsis"
 _DESKTOP_HOSTED = "KIROCREW_DESKTOP_GATEWAY"
 
@@ -128,11 +129,13 @@ def maybe_reexec(argv: list[str]) -> bool:
 
 def end_start_during_install(args: argparse.Namespace) -> None:
     """``desktop_start_after_install.end_start_during_install``, for a start of the
-    Windows desktop install without its app that finds an installer's record. No other start loads the updater.
+    Windows desktop install without its app that finds an installer's record, or the
+    notice of a start that waited for one in vain. No other start loads the updater.
     """
     if not platform_compat.IS_WINDOWS or os.environ.get(_DESKTOP_HOSTED):
         return
-    if not (config_dir() / _INSTALL_RECORD).exists():
+    home = config_dir()
+    if not ((home / _INSTALL_RECORD).exists() or (home / _LEFT_STOPPED).exists()):
         return
     from kiro_crew.beacon import distribution
 
