@@ -567,8 +567,9 @@ async def _resume(request: web.Request) -> web.Response:
     held = crew_pause.record(root)
     if kind not in _PAUSABLE_KINDS and held is None:
         return _not_root()
-    if (held or {}).get("stopped") and not await memory_ready_for_drain(state):
-        # A stopped member's card would only park: the pause stays as it is.
+    owed = set((held or {}).get("stopped") or []) - set((held or {}).get("ended") or [])
+    if owed and not await memory_ready_for_drain(state):
+        # An owed member's card would only park: the pause stays as it is.
         return _bad("memory_preparing", "memory is still being prepared; try again", status=503)
     # Read while the hold stands: once it lifts, a stopped turn's own tail may
     # start the next turn before its hand-back looks. Every session the hold
