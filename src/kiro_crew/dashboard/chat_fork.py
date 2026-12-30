@@ -631,7 +631,8 @@ async def api_chat_slot_fork(
             },
             status=400,
         )
-    dash_cfg = (await asyncio.to_thread(KiroCrewConfig.load)).dashboard
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    dash_cfg = cfg.dashboard
     if direction == _FORK_DIRECTION_TAIL and not dash_cfg.tail_fork_enabled:
         # Server-side gate: tail-fork requested but disabled in config —
         # fall back to a normal head-fork rather than reject the request outright.
@@ -678,6 +679,22 @@ async def api_chat_slot_fork(
     source_creator = str(getattr(source.slot, "_created_by", "") or "")
     cron_creator = source_creator if is_cron_creator(source_creator, state, cron_creator) else ""
     to_template = await conductor_root_fork_template(source.slot, source.execution)
+    seed = None
+    if not (request_app or cron_creator or request.get(_sandboxed.OWN_SESSION_KEY)):
+        # A person's fork is a new chat they open: it starts on their Default Approval
+        # Mode, as New chat does, never on the source chat's own pick. A bot's chat
+        # keeps its Profile's mode (``seed_new_chat`` skips a crewmate's execution).
+        from kiro_crew.dashboard.chat_default_mode import seed_new_chat
+
+        child_execution = (
+            source.execution.with_template(to_template, to_template)
+            if to_template and source.execution is not None
+            else source.execution
+        )
+
+        async def seed(child: "_ChatSlot") -> None:
+            await seed_new_chat(state, request, child, cfg, child_execution)
+
     try:
         result = await fork_slot(
             state,
@@ -717,6 +734,7 @@ async def api_chat_slot_fork(
                 if body.get("worktree") is True
                 else None
             ),
+            seed=seed,
             _promote_from_ephemeral=_promote_from_ephemeral,
         )
     except _sandboxed.SessionRebound:
@@ -885,6 +903,7 @@ async def fork_slot(
     to_template: str = "",
     memory_mode: object = None,
     make_project: "Callable[[], Awaitable[str | web.Response]] | None" = None,
+    seed: "Callable[[_ChatSlot], Awaitable[None]] | None" = None,
     _promote_from_ephemeral: bool = False,
 ) -> "ForkResult | web.Response":
     """Copy *source*'s transcript up to (or after) the fork point into a new slot.
@@ -937,6 +956,11 @@ async def fork_slot(
 
     ``memory_mode`` is the caller's requested mode, unchecked: ``None`` keeps the
     parent's, and ``chat_fork_memory_mode`` refuses a looser one before any read.
+
+    ``seed``, when given, puts the shaped child on its start approval mode before
+    its first ``slots`` frame (the person's route: ``chat_default_mode``). It must
+    not raise. It is never given with ``recheck``: its awaits would sit between
+    the recheck and the copy.
 
     ``make_project``, when given, makes the child's own project folder
     (``chat_fork_worktree``) after the transcript checks and before the mint; the
@@ -1583,6 +1607,8 @@ async def fork_slot(
             if stamp is not None:
                 stamp(new_slot)
             approval_news.tell_fork(slot, new_slot)
+            if seed is not None:
+                await seed(new_slot)
         except Exception:
             await _withdraw_fork_child(state, new_slot, announced=False)
             sel().log_api_access(
