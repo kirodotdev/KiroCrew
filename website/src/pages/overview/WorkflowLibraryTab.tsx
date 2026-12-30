@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bot,
@@ -30,6 +30,7 @@ import {
 } from '../../components/ui'
 import { isNotFoundError } from '../../api/apiError'
 import { useConfirm } from '../../components/ConfirmDialog'
+import { useGuardedLeave } from '../../components/NavigationLeaveGuard'
 import { useSidePanelLeaveGuard } from '../../components/SidePanelLayout'
 import ErrorDetails from '../../components/ErrorDetails'
 import ErrorNotice, { HiddenWhileWaiting } from '../../components/ErrorNotice'
@@ -41,7 +42,7 @@ import WorkflowSourceCode from '../../components/workflows/WorkflowSourceCode'
 import WorkflowsRuns from '../../components/workflows/WorkflowsRuns'
 import { queryReadFailed } from '../../utils/queryReadFailed'
 import KasWorkflowsPanel from '../../components/workflows/kas/KasWorkflowsPanel'
-import { KasEngineGate } from '../../components/workflows/kas/KasEngineGate'
+import { useKasWorkflowsEnabled } from '../../components/workflows/kas/useKasWorkflows'
 
 interface EditorState {
   name: string
@@ -143,13 +144,18 @@ function errorText(error: unknown): string {
  * preview on) it opens in Kiro Agent mode, with the Crew library one segment
  * away as "Crew scripts"; on every other backend it is the Crew library alone,
  * exactly as before.
+ *
+ * Kiro Workflows can be turned on or off elsewhere while this is open. The Crew
+ * library is one element across both answers, and text written in it picks its
+ * side, so neither answer takes that text away.
  */
 export default function WorkflowLibraryTab() {
-  return (
-    <KasEngineGate fallback={<CrewWorkflowLibrary />}>
-      <KasWorkflowLibrary />
-    </KasEngineGate>
-  )
+  const { enabled } = useKasWorkflowsEnabled()
+  /** The side the person picked, or writes on; null until they do. */
+  const [picked, setPicked] = useState<WorkflowEngineView | null>(null)
+  const keepCrew = useCallback(() => setPicked('crew'), [])
+  if (enabled && picked !== 'crew') return <KasWorkflowLibrary onPickEngine={setPicked} takeFocus={picked !== null} />
+  return <CrewWorkflowLibrary onPickEngine={enabled ? setPicked : undefined} onUnsavedText={keepCrew} />
 }
 
 type WorkflowEngineView = 'kas' | 'crew'
@@ -160,7 +166,9 @@ function checkedSegment(group: HTMLElement | null): HTMLElement | null {
 
 /** The switch between the two sides. Each side draws its own, so with
  *  `takeFocus` (the person picked this side) it takes the focus the other
- *  side's switch had. */
+ *  side's switch had, which left the page with it. It never takes the focus
+ *  from a field: the switch also appears beside a script being written, when
+ *  Kiro Workflows is turned on elsewhere. */
 function EngineSwitch({
   value,
   onChange,
@@ -173,7 +181,7 @@ function EngineSwitch({
 }) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (takeFocus) checkedSegment(ref.current)?.focus({ preventScroll: true })
+    if (takeFocus && document.activeElement === document.body) checkedSegment(ref.current)?.focus({ preventScroll: true })
   }, [takeFocus])
   return (
     <div className="mb-4" ref={ref}>
@@ -191,17 +199,29 @@ function EngineSwitch({
   )
 }
 
-function KasWorkflowLibrary() {
-  /** The side the person picked, null until they pick one. */
-  const [picked, setPicked] = useState<WorkflowEngineView | null>(null)
-  if (picked === 'crew') return <CrewWorkflowLibrary onPickEngine={setPicked} />
+function KasWorkflowLibrary({
+  onPickEngine,
+  takeFocus,
+}: {
+  onPickEngine: (view: WorkflowEngineView) => void
+  takeFocus: boolean
+}) {
+  const leave = useGuardedLeave()
+  // The other side takes the launch form's place, so the form is asked first. Its
+  // question hands the focus back to what had it, which Safari does not make the
+  // pressed segment.
+  const pickEngine = (view: WorkflowEngineView, checked: HTMLElement | null) => {
+    if (view === 'kas') return
+    checked?.focus({ preventScroll: true })
+    leave(() => onPickEngine(view))
+  }
   return (
     <Card className="min-h-[520px]">
       <CardTitle className="flex-wrap">
         <Workflow className="lucide-inline" />
         {i18nT('apps.workflows.workflowsPage.workflows')}
       </CardTitle>
-      <EngineSwitch value="kas" onChange={setPicked} takeFocus={picked !== null} />
+      <EngineSwitch value="kas" onChange={pickEngine} takeFocus={takeFocus} />
       <KasWorkflowsPanel />
     </Card>
   )
@@ -209,10 +229,13 @@ function KasWorkflowLibrary() {
 
 function CrewWorkflowLibrary({
   onPickEngine,
+  onUnsavedText,
 }: {
   /** Given on a Kiro Agent backend, where the switch to its side is drawn. */
   onPickEngine?: (view: WorkflowEngineView) => void
-} = {}) {
+  /** Told once the library holds text that leaving it would lose. */
+  onUnsavedText: () => void
+}) {
   const queryClient = useQueryClient()
   const [view, setView] = useState<WorkflowManagementView>('library')
   const [filter, setFilter] = useState('')
@@ -245,6 +268,12 @@ function CrewWorkflowLibrary({
     () => !editorsMatch(editor, selected ? editorFromDefinition(selected) : EMPTY_EDITOR),
     [editor, selected],
   )
+  // Everything here that leaving the tab would lose: a draft being authored
+  // (`creating`), the editor's unsaved edits, and a typed but unsent run input.
+  const holdsText = creating || editorDirty || runInput.trim() !== ''
+  useEffect(() => {
+    if (holdsText) onUnsavedText()
+  }, [holdsText, onUnsavedText])
   // The ref the editor's requests use; null when no ref reaches the workflow.
   const selectedRef = selected ? actionRef(selected) : null
   const visible = useMemo(() => {
@@ -1084,14 +1113,11 @@ function CrewWorkflowLibrary({
             // (`editorDirty`) would otherwise be discarded when the user follows
             // "Ask the agent".
             <div className="mt-3 flex flex-col items-start gap-2">
-              {/* No hand-off while anything unsaved is on screen: navigating to
-                  the agent unmounts this tab and would destroy it. Three such
-                  values: a draft being authored (`creating`), an editor that
-                  diverges from its selected definition (`editorDirty`), and a
-                  typed-but-unsent workflow run payload (`runInput`). */}
+              {/* No hand-off while anything unsaved is on screen (`holdsText`):
+                  navigating to the agent unmounts this tab and would destroy it. */}
               {error ? <ErrorNotice
                 message={errorText(error)}
-                askAgent={!creating && !editorDirty && runInput.trim() === ''}
+                askAgent={!holdsText}
               /> : null}
               <HiddenWhileWaiting message={errorText(error)}>
                 <Btn className="aria-disabled:opacity-30 aria-disabled:cursor-default" aria-disabled={isFetching || undefined} onClick={() => { if (!isFetching) void refetch() }}>

@@ -229,7 +229,8 @@ function NodeChildren({
 }
 
 /** The iteration pager on the selected looped step: `‹ n/m ›`, switching which
- *  instance the chat below shows. Shown only when the step ran more than once. */
+ *  instance the chat below shows. Shown only when the step ran more than once.
+ *  It sits beside the row, whose own button cannot hold buttons. */
 function IterationPager({
   instances,
   index,
@@ -248,10 +249,7 @@ function IterationPager({
       <Btn
         type="button"
         className="items-stretch p-0 border-0 rounded-none bg-transparent hover:bg-transparent text-muted hover:text-text transition-none active:scale-100 disabled:opacity-40 disabled:cursor-default"
-        onClick={e => {
-          e.stopPropagation()
-          go(index - 1)
-        }}
+        onClick={() => go(index - 1)}
         disabled={index <= 0}
         aria-label={i18nT('apps.workflows.kas.iteration_prev')}
       >
@@ -263,10 +261,7 @@ function IterationPager({
       <Btn
         type="button"
         className="items-stretch p-0 border-0 rounded-none bg-transparent hover:bg-transparent text-muted hover:text-text transition-none active:scale-100 disabled:opacity-40 disabled:cursor-default"
-        onClick={e => {
-          e.stopPropagation()
-          go(index + 1)
-        }}
+        onClick={() => go(index + 1)}
         disabled={index >= instances.length - 1}
         aria-label={i18nT('apps.workflows.kas.iteration_next')}
       >
@@ -434,7 +429,6 @@ function TreeNode({
           {secondary.text}
         </span>
       ) : null}
-      {selected && instances.length > 1 ? <IterationPager instances={instances} index={pagerIndex} onSelect={onSelect} /> : null}
       <StepMeta node={shown} isWatch={isWatch} />
     </>
   )
@@ -464,6 +458,7 @@ function TreeNode({
           {content}
         </div>
       )}
+      {selected && instances.length > 1 ? <IterationPager instances={instances} index={pagerIndex} onSelect={onSelect} /> : null}
       {run ? <KasTreeStepControls row={run} node={shown} label={label} /> : null}
     </li>
   )

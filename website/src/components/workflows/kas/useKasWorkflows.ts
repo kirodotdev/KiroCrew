@@ -10,7 +10,7 @@
  * re-reads either on a timer.
  */
 import { useSyncExternalStore } from 'react'
-import { CancelledError, useMutation, useQueries, useQuery, useQueryClient, keepPreviousData, type QueryClient } from '@tanstack/react-query'
+import { CancelledError, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 
 import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot } from '../../../api/client'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
@@ -85,14 +85,16 @@ export function useKasRecipes(cwd: string, enabled: boolean) {
 /**
  * The project's run history from disk. Re-read whenever the live state learns
  * of a run it did not know (`knownIds` changes), so a run launched from here
- * joins the project list without a disk scan on every state read.
+ * joins the project list without a disk scan on every state read. The rows stay
+ * up for that re-read of the same project only: another project's rows would
+ * offer controls that act on that project's runs.
  */
 export function useKasProjectRuns(cwd: string, enabled: boolean, knownIds: string) {
   return useQuery({
     queryKey: [...kasRunsKey(cwd), knownIds],
     queryFn: () => api.kasRuns(cwd),
     enabled: enabled && !!cwd,
-    placeholderData: keepPreviousData,
+    placeholderData: (rows, read) => (read?.queryKey[2] === cwd ? rows : undefined),
   })
 }
 

@@ -37,6 +37,7 @@ vi.mock('../components/workflows/WorkflowsRuns', () => ({ default: () => <div>Un
 
 import WorkflowLibraryTab from '../pages/overview/WorkflowLibraryTab'
 import SidePanelLayout from '../components/SidePanelLayout'
+import { KAS_ENGINE_KEY } from '../components/workflows/kas/useKasWorkflows'
 import { i18nT } from '../i18n/t'
 
 const base = {
@@ -68,11 +69,14 @@ const noDialog = () => expect(screen.queryByRole('dialog')).toBeNull()
 
 function renderTab() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
-    <QueryClientProvider client={client}>
-      <WorkflowLibraryTab />
-    </QueryClientProvider>,
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <WorkflowLibraryTab />
+      </QueryClientProvider>
+    </MemoryRouter>,
   )
+  return client
 }
 
 function renderInRail() {
@@ -295,10 +299,10 @@ describe('WorkflowLibraryTab keeps an edited workflow until the person agrees to
   })
 })
 
-describe('WorkflowLibraryTab asks before the engine switch closes an edited Crew script', () => {
-  const engine = (name: 'kiro_agent' | 'crew_scripts') => screen.getByRole('radio', { name: i18nT(`apps.workflows.kas.${name}`) })
-  const kiroAgentSide = () => screen.queryByTestId('kas-workflows-panel')
+const engine = (name: 'kiro_agent' | 'crew_scripts') => screen.getByRole('radio', { name: i18nT(`apps.workflows.kas.${name}`) })
+const kiroAgentSide = () => screen.queryByTestId('kas-workflows-panel')
 
+describe('WorkflowLibraryTab asks before the engine switch closes an edited Crew script', () => {
   /** The Kiro Agent side first, as it opens, then its Crew scripts side with the first script loaded. */
   async function openCrewScripts(renderIt: () => void = renderTab) {
     mockApi.workflowEngine.mockResolvedValue({ engine: 'kas' })
@@ -588,6 +592,103 @@ describe('WorkflowLibraryTab asks before the engine switch closes an edited Crew
     expect(sourceBox().value).toBe(TYPED)
     fireEvent.click(engine('kiro_agent'))
     await answer(DISCARD_BUTTON)
+    expect(await screen.findByTestId('kas-workflows-panel')).toBeInTheDocument()
+  })
+})
+
+describe('WorkflowLibraryTab keeps Crew text when Kiro Workflows is turned on or off elsewhere', () => {
+  const RUN_INPUT = 'pages.overview.workflowLibrary.run_input'
+
+  /** The tab as it opens while Kiro Workflows is `engine`, the Crew side with the first script loaded. */
+  async function openCrew(engineNow: 'crew' | 'kas') {
+    mockApi.workflowEngine.mockResolvedValue({ engine: engineNow })
+    mockApi.kasState.mockResolvedValue({ runs: [], approvals: [], revision: 0 })
+    const client = renderTab()
+    if (engineNow === 'kas') {
+      await screen.findByTestId('kas-workflows-panel')
+      fireEvent.click(engine('crew_scripts'))
+    }
+    await screen.findByLabelText(i18nT('pages.overview.workflowLibrary.source'))
+    // Both sides draw the switch while it is on, so the switch says the new answer is on screen.
+    return {
+      turn: async (to: 'crew' | 'kas') => {
+        client.setQueryData(KAS_ENGINE_KEY, { engine: to })
+        await waitFor(() => expect(screen.queryAllByRole('radio', { name: i18nT('apps.workflows.kas.crew_scripts') })).toHaveLength(to === 'kas' ? 1 : 0))
+      },
+    }
+  }
+  const type = (value: string) => fireEvent.change(sourceBox(), { target: { value } })
+
+  it('keeps the edited source, the selected script and the focus when it is turned on, and offers the switch', async () => {
+    const { turn } = await openCrew('crew')
+    fireEvent.click(row('Second'))
+    await waitFor(() => expect(sourceBox().value).toBe(SECOND.source))
+    act(() => sourceBox().focus())
+    type(TYPED)
+    await turn('kas')
+    expect(kiroAgentSide()).toBeNull()
+    expect(sourceBox().value).toBe(TYPED)
+    expect(sourceBox()).toHaveFocus()
+    expect(row('Second')).toHaveAttribute('aria-pressed', 'true')
+    expect(engine('crew_scripts')).toBeChecked()
+    // The switch then asks, as it does for any edited script.
+    fireEvent.click(engine('kiro_agent'))
+    await answer(DISCARD_BUTTON)
+    expect(await screen.findByTestId('kas-workflows-panel')).toBeInTheDocument()
+  })
+
+  it('stays on the script once its text is saved or undone', async () => {
+    const { turn } = await openCrew('crew')
+    type(TYPED)
+    await turn('kas')
+    type(FIRST.source)
+    expect(kiroAgentSide()).toBeNull()
+    expect(sourceBox().value).toBe(FIRST.source)
+  })
+
+  it('keeps the edited source when it is turned off on the Crew side, and back on', async () => {
+    const { turn } = await openCrew('kas')
+    type(TYPED)
+    await turn('crew')
+    expect(sourceBox().value).toBe(TYPED)
+    await turn('kas')
+    expect(kiroAgentSide()).toBeNull()
+    expect(sourceBox().value).toBe(TYPED)
+  })
+
+  it('keeps text typed after it was turned off on the Kiro Agent side, when it is turned on again', async () => {
+    const { turn } = await openCrew('kas')
+    fireEvent.click(engine('kiro_agent'))
+    await screen.findByTestId('kas-workflows-panel')
+    await turn('crew')
+    await screen.findByLabelText(i18nT('pages.overview.workflowLibrary.source'))
+    type(TYPED)
+    await turn('kas')
+    expect(kiroAgentSide()).toBeNull()
+    expect(sourceBox().value).toBe(TYPED)
+  })
+
+  it('keeps a typed run input', async () => {
+    const { turn } = await openCrew('crew')
+    fireEvent.change(screen.getByLabelText(i18nT(RUN_INPUT)), { target: { value: '{"pr": 7}' } })
+    await turn('kas')
+    expect(kiroAgentSide()).toBeNull()
+    expect(screen.getByLabelText(i18nT(RUN_INPUT))).toHaveValue('{"pr": 7}')
+  })
+
+  it('keeps a new workflow being described', async () => {
+    const { turn } = await openCrew('crew')
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(i18nT('pages.overview.workflowLibrary.new_workflow')) }))
+    const intent = () => screen.getByLabelText(i18nT('pages.overview.workflowLibrary.intent'))
+    fireEvent.change(intent(), { target: { value: 'make one' } })
+    await turn('kas')
+    expect(kiroAgentSide()).toBeNull()
+    expect(intent()).toHaveValue('make one')
+  })
+
+  it('opens the Kiro Agent side when it is turned on and nothing was typed', async () => {
+    const { turn } = await openCrew('crew')
+    await turn('kas')
     expect(await screen.findByTestId('kas-workflows-panel')).toBeInTheDocument()
   })
 })

@@ -15,6 +15,7 @@ import { AlertTriangle, Ban, CheckCircle2, Loader2, MoreHorizontal, PauseCircle,
 import type { KasApproval, KasRunRow } from '../../../api/client'
 import { Badge, Btn } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
+import { useGuardedLeave } from '../../../components/NavigationLeaveGuard'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
 import { COMMAND_WRAP } from '../../../components/chat-input/commandWrap'
 import { useAppDispatch } from '../../../store'
@@ -41,17 +42,22 @@ import { useKasRunControls } from './KasRunControls'
 import { setKasSelection } from './kasSelection'
 import { useKasRunActions } from './useKasWorkflows'
 
-/** Open a dashboard chat by key, the way every other "Go to chat" does. */
-export function useOpenChat(): (slotKey: string) => void {
+/** Open a dashboard chat by key, the way every other "Go to chat" does. The page
+ *  on screen is asked first, since a launch form on it may hold typed inputs;
+ *  `before` runs only once it agrees. */
+export function useOpenChat(): (slotKey: string, before?: () => void) => void {
   const dispatch = useAppDispatch()
   const navigate = useNavigate()
+  const leave = useGuardedLeave()
   return useCallback(
-    (slotKey: string) => {
-      // A person's click on "Open chat", like every other run card's link.
-      dispatch(switchSlot({ key: slotKey, announceOnMissing: true, gesture: true }))
-      navigate('/chat')
-    },
-    [dispatch, navigate],
+    (slotKey: string, before?: () => void) =>
+      leave(() => {
+        before?.()
+        // A person's click on "Open chat", like every other run card's link.
+        dispatch(switchSlot({ key: slotKey, announceOnMissing: true, gesture: true }))
+        navigate('/chat')
+      }, '/chat'),
+    [dispatch, navigate, leave],
   )
 }
 
@@ -168,10 +174,12 @@ export function KasRunCard({
           row={row}
           onSelect={(nodeId, path) => {
             // Open the run's chat on that step; a run with no chat has inert rows.
-            if (!row.slotKey) return
-            setKasSelection(row.slotKey, { workflowId: row.workflowId, nodeId, path })
-            dispatch(openActivityToTab('workflows'))
-            openChat(row.slotKey)
+            const slotKey = row.slotKey
+            if (!slotKey) return
+            openChat(slotKey, () => {
+              setKasSelection(slotKey, { workflowId: row.workflowId, nodeId, path })
+              dispatch(openActivityToTab('workflows'))
+            })
           }}
         />
       ) : null}

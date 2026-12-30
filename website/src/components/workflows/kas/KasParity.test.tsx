@@ -8,12 +8,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
+import { i18nT } from '../../../i18n/t'
 import { renderWithProviders } from '../../../test/helpers'
 import {
   kasAwaitingRow,
   kasFailedRow,
   kasIncludeRow,
   kasLoopExhaustedRow,
+  kasLoopRow,
   kasPlanApproval,
   kasRow,
 } from '../../../test/kasFixtures'
@@ -118,6 +120,25 @@ describe('3. retry and run again', () => {
     renderWithProviders(<KasRunCard row={kasFailedRow({ actions: ['delete'] })} approvals={[]} />)
     expect(screen.queryByRole('button', { name: /retry failed steps/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /run again/i })).toBeNull()
+  })
+})
+
+describe('the iteration pager of a looped step', () => {
+  it("sits beside the step's row, not inside the row's own button, and moves one iteration at a time", () => {
+    // Given: the second iteration of a looped step is the one selected
+    const row = kasLoopRow()
+    const onSelect = vi.fn()
+    renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath="loop/iter-1/review" onSelect={onSelect} row={row} />)
+    const previous = screen.getByRole('button', { name: i18nT('apps.workflows.kas.iteration_prev') })
+    // Then: no button holds the pager, and it is in the selected step's own list item
+    expect(previous.parentElement?.closest('button')).toBeNull()
+    const step = previous.closest('li') as HTMLElement
+    expect(within(step).getByTestId('kas-tree-step')).toHaveAttribute('aria-current', 'true')
+    expect(within(step).getByTestId('kas-iteration-pager')).toHaveTextContent('2/2')
+    // When: the person presses Previous
+    fireEvent.click(previous)
+    // Then: only the first iteration is selected; the row's own press does not follow
+    expect(onSelect.mock.calls).toEqual([['review', 'loop/iter-0/review']])
   })
 })
 

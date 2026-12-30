@@ -234,6 +234,11 @@ export default function ProjectsPage() {
     if (isMobile) rail.collapse()
     return true
   }, [isMobile, rail, selectedRun?.task_id, confirm])
+  // A run picked in the rail replaces the new-task page, whose Kiro Agent launch form asks first.
+  const pickRun = (run: ProjectRun) => {
+    if (selectedRun) void selectRun(run)
+    else guardedLeave(() => { void selectRun(run) })
+  }
   const selectRunRef = useRef(selectRun)
   selectRunRef.current = selectRun
   // A run that opens with no press on it: one a link leads to, or a plan that is ready.
@@ -542,8 +547,8 @@ export default function ProjectsPage() {
             tabIndex={0}
             aria-label={i18nT('pages.projectsPage.open_project', { name })}
             className={`flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-all ${isActive ? 'bg-accent/15 border border-accent/40' : 'hover:bg-bg-elevated border border-transparent'}`}
-            onClick={() => selectRun(r)}
-            onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); selectRun(r) } }}
+            onClick={() => pickRun(r)}
+            onKeyDown={e => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pickRun(r) } }}
           >
             <span className="text-[14px]">{icon}</span>
             <div className="flex-1 min-w-0">

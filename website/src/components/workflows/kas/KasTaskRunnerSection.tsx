@@ -8,6 +8,7 @@ import { useMemo, useState } from 'react'
 import { Workflow } from 'lucide-react'
 
 import ErrorNotice from '../../../components/ErrorNotice'
+import { useGuardedLeave } from '../../../components/NavigationLeaveGuard'
 import SimpleSelect from '../../../components/SimpleSelect'
 import { PanelSectionHeader } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
@@ -46,13 +47,14 @@ function KasTaskRunnerSectionBody() {
   )
   const [source, setSource] = useState('')
   const recipe = list.find(r => r.source === source) ?? null
+  const leave = useGuardedLeave()
   const state = useKasState(true)
 
   return (
     <section className="mt-6 border-t border-border pt-4 flex flex-col gap-3" data-testid="kas-task-runner-section">
       <PanelSectionHeader label={i18nT('apps.workflows.kas.task_runner_title')} />
       <p className="m-0 text-[13px] text-muted">
-        <Workflow className="lucide-inline" /> {i18nT('apps.workflows.kas.task_runner_description')}
+        <Workflow className="lucide-inline" /> {i18nT('apps.workflows.kas.panel_description')}
       </p>
       <KasProjectDirInput id="kas-task-runner-project" value={draft} onChange={setDraft} onCommit={commit} />
       {project ? (
@@ -67,7 +69,8 @@ function KasTaskRunnerSectionBody() {
             options={list.map(r => r.source)}
             optionLabels={list.map(r => r.name)}
             value={recipe?.source ?? ''}
-            onChange={setSource}
+            // Another recipe takes the launch form's place, so the form is asked first.
+            onChange={next => { if (next !== recipe?.source) leave(() => setSource(next)) }}
             disabled={recipes.isLoading || list.length === 0}
             triggerFallback={
               recipes.isLoading

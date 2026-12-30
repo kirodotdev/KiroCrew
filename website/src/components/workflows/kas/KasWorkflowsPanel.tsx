@@ -11,6 +11,7 @@ import { FilePlus, Loader2, Lock, PenLine, RefreshCw, Trash2, Workflow } from 'l
 import type { KasNodeDescriptor, KasRecipe, KasRunRow } from '../../../api/client'
 import { Badge, Btn, Input } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
+import { useGuardedLeave } from '../../../components/NavigationLeaveGuard'
 import SimpleSelect from '../../../components/SimpleSelect'
 import { useConfirm } from '../../../components/ConfirmDialog'
 import { revealOrOpen, useCanOpenFile, useRevealFailure } from '../../../components/FilePathMenu'
@@ -70,6 +71,11 @@ export default function KasWorkflowsPanel() {
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const selected = list.find(r => recipeKey(r) === selectedKey) ?? list[0] ?? null
   const runs = useProjectRunRows(project)
+  const leave = useGuardedLeave()
+  // Another recipe takes the launch form's place, so the form is asked first.
+  const select = (key: string) => {
+    if (!selected || key !== recipeKey(selected)) leave(() => setSelectedKey(key))
+  }
 
   return (
     <div className="flex flex-col gap-4" data-testid="kas-workflows-panel">
@@ -87,9 +93,9 @@ export default function KasWorkflowsPanel() {
               error={recipes.error}
               project={project}
               selectedKey={selected ? recipeKey(selected) : null}
-              onSelect={setSelectedKey}
+              onSelect={select}
               onRefresh={recipes.refresh}
-              onCreated={source => setSelectedKey(source)}
+              onCreated={select}
             />
           </aside>
           <section className="min-w-0">
@@ -109,7 +115,11 @@ export default function KasWorkflowsPanel() {
           <h4 className="m-0 text-sm font-semibold text-text-strong">{i18nT('apps.workflows.kas.project_runs')}</h4>
           {/* No hand-off: the launch form above holds unsubmitted inputs. */}
           <ErrorNotice title={i18nT('apps.workflows.kas.runs_read_failed')} message={errorText(runs.error)} variant="inline" />
-          <KasRunList runs={runs.rows} approvals={runs.approvals} emptyText={i18nT('apps.workflows.kas.no_runs')} />
+          {runs.loading ? (
+            <p className="text-[12px] text-muted m-0" role="status">{i18nT('pages.hooksPage.loading')}</p>
+          ) : (
+            <KasRunList runs={runs.rows} approvals={runs.approvals} emptyText={i18nT('apps.workflows.kas.no_runs')} />
+          )}
         </section>
       ) : null}
     </div>
@@ -286,6 +296,7 @@ function KasNewRecipe({ project, onCreated }: { project: string; onCreated: (sou
           className="w-full font-mono"
           value={name}
           autoFocus
+          disabled={create.isPending}
           placeholder={i18nT('apps.workflows.kas.new_recipe_name_placeholder')}
           onChange={e => setName(e.target.value)}
         />
@@ -300,6 +311,7 @@ function KasNewRecipe({ project, onCreated }: { project: string; onCreated: (sou
           optionLabels={[i18nT('apps.workflows.kas.scope_workspace'), i18nT('apps.workflows.kas.scope_global')]}
           value={scope}
           onChange={v => setScope(v === 'global' ? 'global' : 'workspace')}
+          disabled={create.isPending}
           aria-label={i18nT('apps.workflows.kas.new_recipe_scope')}
           triggerFallback={
             scope === 'global' ? i18nT('apps.workflows.kas.scope_global') : i18nT('apps.workflows.kas.scope_workspace')
@@ -451,7 +463,7 @@ function KasRecipeFileActions({
       </Btn>
       {confirmDialog}
       {/* No hand-off: the launch form below holds the recipe's unsubmitted inputs. */}
-      <ErrorNotice title={revealError ? undefined : i18nT('pages.overview.workflowLibrary.request_failed')} message={revealError ?? removeError} variant="inline" onDismiss={clear} />
+      <ErrorNotice title={revealError ? undefined : i18nT('pages.overview.workflowLibrary.request_failed')} message={revealError ?? removeError} variant="inline" onDismiss={revealError ? clear : remove.reset} />
     </>
   )
 }

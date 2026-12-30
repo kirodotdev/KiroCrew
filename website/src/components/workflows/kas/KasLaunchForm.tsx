@@ -2,18 +2,20 @@
  * The pieces a KAS launch is built from: the project directory field and the
  * per-recipe input form with its Launch button.
  */
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight, FolderOpen, Loader2, MessageSquare, Play } from 'lucide-react'
 
 import { KAS_EFFORT_LEVELS, type KasRecipe } from '../../../api/client'
 import { Btn, Input } from '../../../components/ui'
+import { useConfirm } from '../../../components/ConfirmDialog'
+import { useSidePanelLeaveGuard } from '../../../components/SidePanelLayout'
 import SimpleSelect from '../../../components/SimpleSelect'
 import { useAvailableModels } from '../../../hooks/useAvailableModels'
 import ErrorNotice from '../../../components/ErrorNotice'
 import ProjectPicker from '../../../components/ProjectPicker'
 import { i18nT } from '../../../i18n/t'
-import { useKasLaunch, type KasLaunchResult } from './launchKasWorkflow'
+import { cleanInputs, useKasLaunch, type KasLaunchResult } from './launchKasWorkflow'
 import { effortLabel, humanizeInputName } from './kasModel'
 import { useOpenChat } from './KasRunView'
 import { useImeGuard } from '../../../hooks/useImeGuard'
@@ -81,10 +83,27 @@ export function KasProjectDirInput({
   )
 }
 
+/** What the launch form holds. */
+interface LaunchDraft {
+  inputs: Record<string, string>
+  options: LaunchOptions
+}
+
+const EMPTY_DRAFT: LaunchDraft = { inputs: {}, options: { name: '', model: '', effort: '' } }
+
+/** The text typed for one input. The recipe names its inputs, so one may be called
+ *  `constructor`: only the form's own keys count, never what an object inherits. */
+const typedInput = (inputs: Record<string, string>, name: string) => (Object.hasOwn(inputs, name) ? inputs[name] : '')
+
+/** Whether two drafts would launch the same thing. */
+const sameDraft = (a: LaunchDraft, b: LaunchDraft) =>
+  JSON.stringify([cleanInputs(a.inputs), a.options]) === JSON.stringify([cleanInputs(b.inputs), b.options])
+
 /**
  * Collect a recipe's inputs and launch it into a new chat in the "Workflows"
  * folder. After a launch it says so and offers Open chat; the run itself shows
- * up in the run list below as soon as KAS reports it.
+ * up in the run list below as soon as KAS reports it. Whatever takes the form
+ * off the screen is asked about first while it holds text no run has taken.
  */
 export function KasLaunchForm({
   recipe,
@@ -99,11 +118,11 @@ export function KasLaunchForm({
 }) {
   const launch = useKasLaunch()
   const openChat = useOpenChat()
-  const [inputs, setInputs] = useState<Record<string, string>>({})
-  const [options, setOptions] = useState<LaunchOptions>({ name: '', model: '', effort: '' })
+  const [draft, setDraft] = useState(EMPTY_DRAFT)
+  const { inputs, options } = draft
   const queryClient = useQueryClient()
   const mutation = useMutation({
-    mutationFn: () => launch({ recipe, project, inputs, ...options }),
+    mutationFn: (sent: LaunchDraft) => launch({ recipe, project, inputs: sent.inputs, ...sent.options }),
     onSuccess: result => {
       void queryClient.invalidateQueries({ queryKey: KAS_QUERY_PREFIX })
       onLaunched?.(result)
@@ -115,9 +134,33 @@ export function KasLaunchForm({
   // Every declared input is required (gap 17): a run must not start missing one,
   // and a blank would otherwise be dropped and the run fail after its chat was
   // already created. Launch stays blocked until each declared input is filled.
-  const missingInputs = recipe.inputs.filter(input => !(inputs[input.name] ?? '').trim())
+  const missingInputs = recipe.inputs.filter(input => !typedInput(inputs, input.name).trim())
   const blocked = !!recipe.validationError || !project.trim() || missingInputs.length > 0 || !recipe.launchable
-  const submit = () => mutation.mutate()
+  const submit = () => mutation.mutate(draft)
+
+  // A launch that is out can still be refused, so its text counts until a run has it.
+  const unsaved = !sameDraft(draft, EMPTY_DRAFT) && !(mutation.isSuccess && sameDraft(draft, mutation.variables))
+  const { confirm, confirmDialog } = useConfirm()
+  // One registration for the Customize tabs and, in the Task Runner, the app shell.
+  useSidePanelLeaveGuard(proceed => {
+    if (!unsaved) return true
+    void confirm({
+      title: i18nT('pages.artifactDetailPage.discard_unsaved_changes'),
+      confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
+    }).then(discard => {
+      if (!discard) return
+      setDraft(EMPTY_DRAFT)
+      proceed?.()
+    })
+    return false
+  }, unsaved, true)
+  // A reload or a tab close never passes the guard above.
+  useEffect(() => {
+    if (!unsaved) return
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [unsaved])
 
   return (
     <form
@@ -130,7 +173,8 @@ export function KasLaunchForm({
     >
       {recipe.inputs.map(input => {
         const fieldId = `${idPrefix}-input-${input.name}`
-        const missing = !(inputs[input.name] ?? '').trim()
+        const typed = typedInput(inputs, input.name)
+        const missing = !typed.trim()
         return (
           <label key={input.name} htmlFor={fieldId} className="block text-[12px] text-muted">
             <span className="block mb-1">
@@ -150,13 +194,13 @@ export function KasLaunchForm({
               required
               aria-required="true"
               aria-invalid={missing || undefined}
-              value={inputs[input.name] ?? ''}
-              onChange={e => setInputs(cur => ({ ...cur, [input.name]: e.target.value }))}
+              value={typed}
+              onChange={e => setDraft(cur => ({ ...cur, inputs: { ...cur.inputs, [input.name]: e.target.value } }))}
             />
           </label>
         )
       })}
-      <KasLaunchOptions idPrefix={idPrefix} recipeName={recipe.name} value={options} onChange={setOptions} disabled={pending} />
+      <KasLaunchOptions idPrefix={idPrefix} recipeName={recipe.name} value={options} onChange={next => setDraft(cur => ({ ...cur, options: next }))} disabled={pending} />
       <div className="flex flex-wrap items-center gap-2">
         <Btn primary type="submit" disabled={blocked || pending}>
           {pending ? <Loader2 className="lucide-inline animate-spin" /> : <Play className="lucide-inline" />}
@@ -184,6 +228,7 @@ export function KasLaunchForm({
       </div>
       {/* No hand-off: the input fields above are an unsaved draft. */}
       <ErrorNotice title={i18nT('apps.workflows.workflowsPage.couldn_t_start_the_run')} message={error} variant="inline" />
+      {confirmDialog}
     </form>
   )
 }

@@ -1342,10 +1342,20 @@ Each draws nothing, or the surface main draws, unless the engine probe answers
   card holds its steps table (`KasStepsTree.tsx`), its step approvals and the
   run and step controls, drawn only from the row's `actions`
   (`KasRunControls.tsx`, `KasParityControls.tsx`); a click on a step opens the
-  run's chat. The switch in Customize > Workflows from Crew scripts to Kiro Agent
-  asks before it closes a script with unsaved text, with the question the page's
-  side menu asks (`WorkflowLibraryTab.tsx`). While a save runs, text that differs
-  from what it stores counts as unsaved too. Cancel puts the focus on the switch.
+  run's chat. Until another project's runs have been read, the list says it is
+  loading; the earlier project's runs never stand in for them.
+- The switch in Customize > Workflows (`WorkflowLibraryTab.tsx`) asks before it
+  closes unsaved text on either side, with the question the page's side menu asks.
+  While a save runs, text that differs from what it stores counts as unsaved too.
+  Cancel puts the focus on the switch. When Kiro Workflows is turned on or off
+  elsewhere, no question is asked and no Crew text is lost: a script, a run input
+  or a new workflow being written stays on screen, and the switch appears or goes
+  around it.
+- The launch form asks before its typed inputs or options are lost: on the switch,
+  another recipe, a click that opens a chat, a run picked in the Task Runner's
+  list, any other in-app navigation, and a reload. Text a run has taken no longer
+  counts, until it is changed. Two losses are not asked about: another project
+  picked above the form, and Kiro Workflows turned off elsewhere.
 
 A row holds at most two controls, its menu's trigger counted as one (`splitRow`
 in `kasModel.ts`): a run's controls, in the order `runControlIds` gives, or an
