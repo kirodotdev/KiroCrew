@@ -1292,7 +1292,8 @@ start whatever was done before. For the run the folder is called `.app`, or macO
 the one program only; after it the folder is called `next`, so that LaunchServices never
 opens the waiting version for a link. Somebody can have changed the program since its check,
 an agent in its sandbox too, so it runs where it can do nothing (`apart()` in
-`mac-switch.py`): in a sandbox (`sandbox-exec`) that lets it read itself and the system and
+`mac-switch.py`): in a sandbox (`sandbox-exec`) that lets it read itself and the system
+(Rosetta's runtime and cache included, or the Intel app cannot start on Apple silicon) and
 denies everything else, without the environment of this app, which can hold a key, and as an
 app of its own (`responsibility_spawnattrs_setdisclaim`),
 because macOS counts any other child as a part of the app that starts it, with the person's

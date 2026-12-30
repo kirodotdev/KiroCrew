@@ -488,6 +488,17 @@ test("the exchange program and its caller are in the app", () => {
   for (const name of ["mac-prepare.js", "mac-switch.py"]) assert.ok(build.files.includes(`runtime/update/${name}`), name);
 });
 
+test("the first run of an update may read Rosetta, so the Intel app starts on Apple silicon, and gets nothing more", { skip: process.platform === "win32" && "a script of macOS" }, () => {
+  const read = childProcess.spawnSync("python3", ["-I", "-S", "-c", "import runpy, sys; print(runpy.run_path(sys.argv[1])['FIRST_RUN'])", SWITCH], { encoding: "utf8" });
+  assert.equal(read.status, 0, read.stderr);
+  const profile = read.stdout.replace(/\s+/g, " ").trim();
+  const reads = profile.match(/\(allow file-read\* (.*)\)$/)[1];
+  for (const folder of ["/Library/Apple/usr/libexec/oah", "/private/var/db/oah"]) assert.ok(reads.includes(`(subpath "${folder}")`), folder);
+  const allowed = [...profile.matchAll(/\(allow ([^\s)]+)/g)].map((match) => match[1]);
+  assert.deepEqual(allowed, ["process-exec*", "sysctl-read", "file-read-metadata", "file-read*"]);
+  assert.match(profile, /^\(version 1\) \(deny default\)/);
+});
+
 // The program itself, with real processes. Only macOS has the rename that exchanges two folders,
 // and the app's own Python is a 3.12. In a macOS job of the CI they are never skipped: there
 // is no other place that runs them (platform-tests.yml and ota-test.yml).
