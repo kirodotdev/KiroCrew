@@ -205,6 +205,14 @@ class TestLocalViews:
 UNREADABLE = "connected computers state is unreadable"
 
 
+def _exit_code(call):
+    """The verb's exit code, or what escaped it: a crash must fail the assertion, not error."""
+    try:
+        return call()
+    except Exception as exc:  # noqa: BLE001 -- the escaped exception IS the bug under test
+        return f"raised {exc!r}"
+
+
 class TestUnreadableState:
     """A damaged state entry is one error and exit 2, as ``forget`` and ``off`` report it."""
 
@@ -225,11 +233,11 @@ class TestUnreadableState:
         monkeypatch.setattr(vault_doc, "open_vault", lambda *a, **k: local_vault)
 
     def test_devices_as_json_is_an_error_object(self, damaged_remote, printed):
-        assert cli._remote_devices(True) == 2
+        assert _exit_code(lambda: cli._remote_devices(True)) == 2
         assert printed == [{"ok": False, "error": UNREADABLE}]
 
     def test_devices_as_text_is_one_error_line(self, damaged_remote, capsys):
-        assert cli._remote_devices(False) == 2
+        assert _exit_code(lambda: cli._remote_devices(False)) == 2
         captured = capsys.readouterr()
         assert captured.out == ""
         assert captured.err == f"could not list the enrolled computers: {UNREADABLE}\n"
@@ -238,18 +246,18 @@ class TestUnreadableState:
     def test_ending_a_computer_is_one_error_line_not_no_such_computer(
         self, damaged_remote, capsys, remove
     ):
-        assert cli._remote_end("d1", remove=remove) == 2
+        assert _exit_code(lambda: cli._remote_end("d1", remove=remove)) == 2
         captured = capsys.readouterr()
         verb = "remove" if remove else "revoke"
         assert captured.out == ""
         assert captured.err == f"could not {verb} 'd1': {UNREADABLE}\n"
 
     def test_status_as_json_is_an_error_object(self, damaged_local, printed):
-        assert cli._local_status(True) == 2
+        assert _exit_code(lambda: cli._local_status(True)) == 2
         assert printed == [{"ok": False, "error": UNREADABLE}]
 
     def test_status_as_text_is_one_error_line(self, damaged_local, capsys):
-        assert cli._local_status(False) == 2
+        assert _exit_code(lambda: cli._local_status(False)) == 2
         captured = capsys.readouterr()
         assert captured.out == ""
         assert captured.err == f"could not list this computer's grants: {UNREADABLE}\n"
