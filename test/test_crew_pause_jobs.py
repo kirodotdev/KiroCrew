@@ -120,6 +120,20 @@ async def test_pause_all_stops_a_background_command_and_resume_continues_its_ses
 
 
 @pytest.mark.asyncio
+async def test_the_note_does_not_say_that_a_command_was_stopped_before_it_was(routes, jobs):
+    """The note goes out before the stop, and the command can end by itself in between."""
+    providers = jobs("w4")
+    # The engine finds it ended already, so no second note corrects the first.
+    providers["w4"].answers[bt.METHOD_JOB_CANCEL] = {
+        "results": [{"jobId": "job-1", "wasRunning": False, "confirmed": True}]
+    }
+    await routes.handler.api_crew_pause(_req(_crew(_TREE, providers)))
+    note = providers["w4"].notes()[0]
+    assert "is stopping" in note and "stopped" not in note
+    assert "If one ended by itself before that, use its result and do not run it again." in note
+
+
+@pytest.mark.asyncio
 async def test_a_command_the_engine_did_not_stop_is_not_reported_as_stopped(routes, jobs):
     providers = jobs("w1", "w4")
     for key in ("w1", "w4"):

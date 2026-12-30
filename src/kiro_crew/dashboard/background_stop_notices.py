@@ -69,7 +69,8 @@ _PERSON_STOP_NOTE = (
     "way, unless they ask. If you mention the stop, say that they stopped {it}."
 )
 _CREW_PAUSED_NOTE = (
-    "A person paused the whole crew, so Kiro Crew stopped {jobs}. Do nothing about it now. "
+    "A person paused the whole crew, so Kiro Crew is stopping {jobs}. If one ended by itself "
+    "before that, use its result and do not run it again. Do nothing about it now. "
     "When you are asked to go on, start {it} again if the work still needs the result. "
     "Do not start again from the beginning a command that changes something outside, as a "
     "deploy, a send or a write that a second run doubles: first find out how far it got, "

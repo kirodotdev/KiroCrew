@@ -2068,8 +2068,9 @@ session can work with no turn at all. `pause_stops` is the one answer to "does P
 this session". The pause asks it, and the worker list carries it on each live row
 (`pause_stops`), so the confirm dialog counts what stops, not every worker that reads as
 Working: one that only waits for its sub-agents is not counted, and those run on. The model
-is told that a pause stopped its command, and to look first how far it got where a second
-run would double a change (a deploy, a send). The session is then among the stopped ones, so
+is told, before the stop, that a pause is stopping its command: to use the result of one that
+ended by itself in that moment, and to look first how far it got where a second run would
+double a change (a deploy, a send). The session is then among the stopped ones, so
 Resume all continues it once, as it does a stopped turn, and the command runs again if the
 work still needs it. A command the engine did not stop, or whose end it could not confirm,
 leaves its session out of the count (`not_stopped`). A person's Stop of the session's last turn still ends what is owed: the
