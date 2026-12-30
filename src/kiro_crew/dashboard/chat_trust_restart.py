@@ -542,6 +542,7 @@ def propose(
     owner_set: bool,
     own_pick: bool | None = None,
     still: Callable[[], bool] | None = None,
+    to_come: bool = False,
 ) -> Callable[[], None] | None:
     """Save a pick that widens a chat's mode before it takes effect.
 
@@ -557,7 +558,8 @@ def propose(
     ``None`` when the record could not be saved (no signing key, a full disk, a boot
     that has not run :func:`arm` yet): the caller then refuses the pick with a
     retryable error and changes nothing. A state no boot keeps a record for (no
-    :func:`expect_record`) has nothing to save first.
+    :func:`expect_record`) has nothing to save first. *to_come* says that *slots* stand for
+    chats about to be made, whose keys the caller holds (``begin_slot_construction``).
     MAY BLOCK (one write and two syncs): call it off the event loop.
     """
     writer = getattr(state, _WRITER_ATTR, None)
@@ -578,7 +580,7 @@ def propose(
         )
         for slot in slots
         if getattr(slot, "memory_mode", "persistent") == "persistent"
-        and slot.key not in building
+        and (to_come or slot.key not in building)
         and not getattr(slot, "_app", "")
     }
     if not entries:

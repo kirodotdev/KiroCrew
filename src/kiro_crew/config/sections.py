@@ -172,6 +172,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     _WARNED_AGENT_FIELDS,
     _YOLO_DURATION_SECS,
     AGENT_STARTED_TURNS_HELP,
+    ASK_PANEL_ROLE,
     BACKGROUND_CC_MODEL,
     BACKGROUND_WORKER_AGENTS,
     BOT_BACKGROUND_ROLE,

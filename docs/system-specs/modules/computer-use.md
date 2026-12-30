@@ -9653,6 +9653,48 @@ never an ordinary message of the chat. The ask of an older panel, whose
 id does not start with `desktop-`, starts the run itself as it did, and that run ends with its
 turn: such a panel shows no Stop for longer.
 
+**What a new chat starts with** (`dashboard/desktop_chat_defaults.py`). The chat that an ask
+opens starts with the model `claude-sonnet-5.6`, low effort and Approve for me. They are values
+of that chat, written once: what the person picks there replaces them, a chat that exists keeps
+what it has, and no other chat's default moves. The person's `agent.role_models.ask_panel` and
+`agent.role_efforts.ask_panel` come before the model and the effort, a chosen `auto` included,
+which is the chat default ([model-selection](../common/model-selection.md#the-one-shipped-preference)
+owns the rule). No setting changes the mode; the Default Model, the default effort and Default
+Approval Mode are for the other chats.
+
+All that takes time comes before the chat exists (`desktop_chat_defaults.opening`): the reads,
+and the save of the mode, which is on record before it takes effect. The chat is then made with
+its mode in one step, so nothing finds it without. The lock of the All chats presses is held for
+all of it: a press is either in the config that was read or finds the chat. The policy, the
+profiles and the config, the harness in it, are stamped before anything is read (`basis`) and
+compared as the chat is made. On a difference all of it, whether Computer Use is on included, is
+read once more, and after a second one the chat starts on today's defaults. A mode set for every
+chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answered 409
+`desktop_agent_stopped`, no chat is made and the words stay in the field.
+
+- *Model and effort.* The model is taken in the spelling the chat's harness lists it in
+  (`resolve_pin_spelling`): on KAS the signed-in account's recorded `model` select alone, elsewhere
+  the newest live session's own list for this account, and no saved list. `<provider>/<model>` counts where one provider
+  alone lists it. Not listed, or no list known: no model and no effort are set, and
+  the chat starts on the default ones. A model that takes no effort
+  gets none, nor does a harness that names a model's levels only as a session starts. A list that was
+  wrong is caught at the session's start, which then leaves the pin unsent
+  (`apply_configured_model`).
+- *Approve for me* (`chat_default_mode.seed_panel_chat`) is on before the chat has a session.
+  Where it cannot run (another engine
+  than KAS, an engine too old, an `approval_modes` policy or an LTS build that does not permit
+  it, a governance profile) the chat is on Normal and asks. So it is when the
+  record of the mode could not be saved.
+  Normal turned on for all chats (`normal_all_chats`) and a default of Reads are stricter
+  choices of the owner and win; Normal picked in the Settings row is stored as `off`, the same as
+  nothing chosen, and does not. A default of Trust gives the panel no Trust. While the config
+  cannot be read the chat is on Normal.
+- *What follows its own rule.* A call of a sub-agent asks as under Normal
+  ([subagent](subagent.md)), except one that the engine runs inside this chat's session, whose
+  calls the engine judges as the chat's. A routine opens its chat in `desktop_routine`, on the default
+  model and on Normal or its own Trust, and a job refuses Approve for me. Pinned by
+  `test_desktop_chat_defaults.py`.
+
 An ask while the desktop chat's turn runs
 answers 409 `desktop_agent_busy`; with Computer Use off, 409 `computer_use_off`. With
 that turn over and sub-agents of the run still at work, an ask joins their run ("The
@@ -9942,7 +9984,7 @@ that is due before that first read is skipped. The panel stays on the screen aft
 chat, as New does, which is
 the panel's chat from then on, recorded as made by `cron:<job id>`, and starts its run as an ask
 does (`DesktopAgent.start`), so Stop, the takeover pause, the sub-agents, the cards and the chat's
-own permission mode are an ask's. A new chat is on Normal,
+own permission mode are an ask's. A routine's new chat is on Normal,
 where every click and keystroke asks, so with nobody there the run is not done.
 
 **Trust is the owner's own switch**, the job's Approval field on the Schedule page (or the CLI), which

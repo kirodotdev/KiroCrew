@@ -924,6 +924,26 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   question or needs a permission, you answer it in the panel, as in the chat.
   Reading a window or the list of apps never asks you. In the Normal approval mode a
   click or a keystroke does.
+  A new chat starts with Claude Sonnet 5.6, low effort and the approval mode
+  **Approve for me**: the engine judges each step, such as a click, a command or a file change.
+  What it finds safe runs without a card, what it is unsure of asks you, and what it finds
+  unsafe is refused. That also holds for what you say in hands-free voice, and for what
+  somebody else says near the microphone. To be asked before the agent clicks, types or changes
+  a file, and before a command that does more than look something up, open the chat in the
+  dashboard and pick **Normal** under the message box; the model and the effort are there too.
+  What you allowed for good still runs. That does not reach the fast short tasks below,
+  which show no permission card in any mode: they are off until you turn them on, and turning
+  off their switch ends them.
+  Your pick stays with that chat, and a chat you already have keeps what it had.
+  To start every new panel chat on another model, run
+  `kirocrew config set agent.role_models.ask_panel <model>`, or with `auto` for your default
+  one, and `kirocrew config set agent.role_efforts.ask_panel <level>` for the effort. With a
+  model of your own and no effort, your default effort applies. Where your
+  account does not offer the model, the chat starts on your default one; if the account lost it
+  a moment ago, the engine picks one, or the first request says so. Where Approve for me
+  is not available, such as with another engine or when a policy forbids it, the chat starts on
+  Normal. It also does when **Apply to open chats** put all chats on Normal, and it starts on
+  Reads when that is your Default Approval Mode.
   Opening the panel wakes the agent of the chat in use when it was idle, so its first step
   comes sooner. Nothing is sent until you send it. When a request opens a new chat, the
   chat you leave frees its memory sooner: its idle timeout is the shorter of
