@@ -455,10 +455,42 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
     return 0
 
 
+#: How long the bench waits for the gateway's first save of its memory index. The
+#: bench store's first build takes about 20 s; a wait past this fails the tool's row.
+INDEX_SAVE_WAIT_S = 300.0
+
+
+def _await_index_saved(index_dir: Path, limit: float) -> None:
+    """Wait until the generation ``current`` names under *index_dir* has its vectors
+    saved: the recall children open that save, and until it is there they wait for it
+    and the gateway answers their recalls. Raises :class:`TimeoutError` after *limit*."""
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        try:
+            name = (index_dir / "current").read_text(encoding="utf-8").strip()
+        except OSError:
+            name = ""
+        if name and (index_dir / name / "vectors.usearch").is_file():
+            return
+        time.sleep(0.5)  # flake-ok: polling a file the gateway writes, bounded
+    raise TimeoutError(f"the gateway saved no memory index in {index_dir} after {limit:.0f} s")
+
+
 def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
     """Warm *tool* once, then time it at each shape and level; one row each."""
     # Warm every session's server and the store once, unmeasured.
     _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
+    if args.index_mode == "on":
+        # Time no call while the gateway still builds its index: the single calls
+        # would be the gateway's own answers, not the recall children's.
+        if report.get("index_wait_error"):
+            raise TimeoutError(report["index_wait_error"])
+        try:
+            index_dir = gateway.home / "memory_stores" / args.store / "memory.db.index"
+            _await_index_saved(index_dir, INDEX_SAVE_WAIT_S)
+        except TimeoutError as exc:
+            report["index_wait_error"] = str(exc)
+            raise
     shapes = args.shapes.split(",")
     for shape in shapes:
         for level in levels:
