@@ -277,7 +277,7 @@ export default function FolderCleanupPanel({ folders, root, closeOnly = false, o
       dismissDisabled={cleanup.isPending}
       maxWidth={520}
       ariaLabel={title}
-      title={<span className="inline-flex items-center gap-1.5">{closeOnly ? <XCircle size={16} aria-hidden="true" /> : <FolderX size={16} aria-hidden="true" />}{title}</span>}
+      title={<>{closeOnly ? <XCircle className="lucide-inline mr-1.5" aria-hidden="true" /> : <FolderX className="lucide-inline mr-1.5" aria-hidden="true" />}{title}</>}
       footer={footer}
     >
       <div className="text-sm" data-testid="folder-cleanup-panel">

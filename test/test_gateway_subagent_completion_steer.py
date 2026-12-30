@@ -162,6 +162,32 @@ async def test_a_consumed_steer_adds_no_turn_and_draws_the_card(
 
 
 @pytest.mark.asyncio
+async def test_a_consumed_steer_settles_the_marks_it_owes(
+    done: _Done, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    slot, _client, end, _rows = _busy_completion_turn(done, monkeypatch, echo=True)
+
+    def _take(contents: list[str]) -> list[Any]:
+        # The tab's own claim: the marks owed under each consumed text, in order.
+        taken = [marks for content, marks in slot.owed if content in contents]
+        slot.owed = [(c, m) for c, m in slot.owed if c not in contents]
+        return [mark for marks in taken for mark in marks]
+
+    slot.take_pending_subagent_deliveries = _take
+    done.mgr.settle_queued_delivery = AsyncMock()
+
+    await asyncio.wait_for(done.done(make_info("a1")), _LOST_RUN_SECS)
+    end.set()
+    await done.drain()
+
+    done.mgr.settle_queued_delivery.assert_awaited_once()
+    assert done.mgr.settle_queued_delivery.await_args.args[0] != []
+    assert slot.owed == []
+
+
+@pytest.mark.asyncio
 async def test_an_unconsumed_steer_keeps_todays_path_once_the_turn_ends(
     done: _Done, monkeypatch: pytest.MonkeyPatch
 ) -> None:

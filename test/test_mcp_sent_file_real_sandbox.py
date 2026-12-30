@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import mcp_caller, mcp_sent_file, sandbox
+from kiro_crew.browser_harness import upload_copy
 from kiro_crew.hooks import safe_read_file_bytes
 from kiro_crew.install_liveness import POOLED_BACKEND_ENV, POOLED_BACKEND_VALUE
 from kiro_crew.sandbox import userns_available
@@ -149,3 +150,33 @@ def test_a_link_the_chat_plants_for_its_copy_is_refused(places, tier):
     _in_sandbox(places, tier, ["-c", plant, str(places["crew"] / "mcp_spill"), str(hidden)])
     with pytest.raises(mcp_sent_file.NotCopiedError):
         mcp_sent_file.read_chat_file(str(path))
+
+
+@pytest.mark.parametrize("tier", ["standard", "strict"])
+@pytest.mark.parametrize(
+    ("case", "sent"),
+    [
+        ("own temp file", True),
+        ("owner's file", True),
+        ("another chat's temp file", False),
+        ("docker folder", False),
+        ("link", False),
+    ],
+)
+def test_an_upload_lists_what_the_chat_can_open(places, tier, case, sent):
+    path = _target(places, case)
+    order = {
+        "key": mcp_sent_file.key_for(_NONCE),
+        "token": _TOKEN,
+        "tool": "browser",
+        "args": {"op": "upload", "args": {"ref": "e4", "path": str(path)}},
+    }
+    _in_sandbox(places, tier, ["-m", "kiro_crew.mcp_sent_file"], json.dumps(order).encode())
+    listed = upload_copy.read_list(_TOKEN)
+    if not sent:
+        assert listed["code"] in ("path_missing", "path_unreadable", "path_symlink")
+        return
+    (group,) = listed["groups"]
+    out = places["crew"] / "staged"
+    upload_copy.read_files(_TOKEN, [(out, group["sizes"][0])])
+    assert out.read_bytes() == case.encode()

@@ -488,7 +488,7 @@ def test_a_copy_of_crew_memory_carries_the_v1_file_lessons_and_documents() -> No
 
     vectors = SimpleNamespace(
         algorithm_version="v1",
-        get_lessons=lambda limit=None, offset=0: [],
+        get_lessons=lambda limit=None, offset=0, after_key=None: [],
         get_all_semantic=lambda **_k: [],
         get_episodic_list=lambda **_k: [],
     )

@@ -55,6 +55,7 @@ READ_ONLY_POST_ROUTES = {
 # internal secret, the owner's own dashboard included, before it reads anything.
 AGENT_ONLY_POST_ROUTES = {
     ("POST", "/api/knowledge/agent-remove-source"),
+    ("POST", "/api/knowledge/agent-search"),
 }
 
 
@@ -114,13 +115,21 @@ def test_route_list_covers_every_mutating_registration():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("user", [OWNER, NON_OWNER], ids=["owner", "non-owner"])
-async def test_the_agent_only_route_refuses_every_dashboard_caller(user):
+@pytest.mark.parametrize(
+    ("path", "handler", "body"),
+    [
+        ("/api/knowledge/agent-remove-source", kh.agent_remove_source, {"source_id": "x"}),
+        ("/api/knowledge/agent-search", kh.agent_search, {"query": "x"}),
+    ],
+    ids=["remove-source", "search"],
+)
+async def test_the_agent_only_route_refuses_every_dashboard_caller(user, path, handler, body):
     store = MagicMock()
     app = web.Application(middlewares=[_caller_middleware({"user": user, "app": ""}, [])])
     app["state"] = MagicMock(knowledge_store=store)
-    app.router.add_post("/api/knowledge/agent-remove-source", kh.agent_remove_source)
+    app.router.add_post(path, handler)
     async with TestClient(TestServer(app)) as client:
-        resp = await client.post("/api/knowledge/agent-remove-source", json={"source_id": "x"})
+        resp = await client.post(path, json=body)
         body = await resp.json()
     assert resp.status == 403
     assert body.get("code") == "internal_only"

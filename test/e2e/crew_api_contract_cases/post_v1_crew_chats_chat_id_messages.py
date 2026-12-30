@@ -23,6 +23,14 @@ CASES = [
         path=_NO_CHAT,
         json={"text": "hello", "agent": "other"},
     ),
+    Case(
+        "files that are not a list of ids are refused",
+        OWNER,
+        400,
+        "invalid_request",
+        path=_NO_CHAT,
+        json={"text": "hello", "files": []},
+    ),
     # The machine owner only: no scope sends to a chat.
     Case(
         "an app credential is refused",

@@ -117,6 +117,7 @@ class _ChatSlot:
         "_stopped_generation",
         "_stopped_turn_ended",
         "_stopped_on",
+        "_stop_check",
         "_background_waits",
         "_handoff_generation",
         "_handoff_mark",
@@ -288,6 +289,7 @@ class _ChatSlot:
         "_transient_5xx_retries",
         "_owed_cut_turn",
         "_transient_ladder_started",
+        "_transient_ladder_paced",
         "_retry_wait_until",
         "_turn_retries",
         "_infra_retries",
@@ -718,6 +720,7 @@ class _ChatSlot:
     _stopped_generation: int
     _stopped_turn_ended: bool
     _stopped_on: Callable[[], object | None] | None
+    _stop_check: Callable[[], bool] | None
     _background_waits: int
     _handoff_generation: int
     _handoff_mark: asyncio.Future[None] | None
@@ -852,6 +855,7 @@ class _ChatSlot:
     _transient_5xx_retries: int
     _owed_cut_turn: tuple[str, str]
     _transient_ladder_started: float
+    _transient_ladder_paced: bool
     _retry_wait_until: float
     _turn_retries: dict[str, int]
     _infra_retries: int

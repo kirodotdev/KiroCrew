@@ -551,6 +551,8 @@ key-based route: see the `agent.strands_provider`, `agent.strands_model` and
 | `agent.max_channel_agents` | Max agents per channel (1-10) | `3` |
 | `agent.log_level` | Persistent log level for the `kiro_crew` logger, applied at startup. The `--verbose` CLI flag overrides it | `"WARNING"` |
 | `agent.soft_stop_budget_secs` | Seconds to wait for a cooperative cancel before hard-killing the session | `10.0` |
+| `agent.request_limit_gate` | Pace every Kiro prompt in the gateway together once Kiro answers with its per-user request limit (`USER_REQUEST_RATE_EXCEEDED`). Every model and session count toward that limit. One throttle opens one cool-down for every session, 30 s at first and doubling to 120 s, or as long as Kiro states when that is longer (up to one hour), and caps the prompts in flight at half of what was in flight. The cap grows by one for each minute without a throttle and is dropped after 15 minutes without one. A turn a person typed in the dashboard waits only for the cool-down. A message from Slack or another chat app, a fleet wake and a cron can wait for the cap too, and they start before sub-agents. `resource_status` shows the gate. Until Kiro answers with that limit, nothing waits. `false` turns the gate off and sends every prompt at once. A change applies without a restart | `true` |
+| `agent.request_limit_wait_secs` | How long a chat turn that Kiro throttled for the per-user request limit keeps re-sending through that gate before it ends on the throttle row with Resume (clamped 0-86400). Resume can send again only a message typed in the dashboard, so any other message that already waits at the gate when this time ends, such as one from Slack or a fleet wake, stays there until it is sent | `900` |
 | `agent.max_subagents` | Max concurrent subagents. `0` = auto: the `agent.subagent_auto_max` ceiling (32), with free memory bounding each start through `agent.spawn_min_memory_gb` long before that on most hosts (sized from host memory when `agent.spawn_min_memory_gb` is `0`, 3 if host memory cannot be read). A pin of 1 or 2 is raised to 3, the floor an explicit cap keeps | `0` |
 | `agent.subagent_timeout_secs` | Wall-clock deadline per subagent run, in seconds. `0` is no deadline. A positive value below 60 is raised to 60 at load. A running subagent keeps the deadline it started with. A stored `1800` or `10800` from an older default is kept on upgrade; `kirocrew config defaults --adopt agent.subagent_timeout_secs` removes it. A blocking `spawn_sub_agents` call collects for at most 2 hours whatever this is | `0` |
 | `agent.subagent_max_credits` | Credits one subagent run may spend before it is stopped with its partial result kept, so the parent can continue it. There is no turn limit setting: a spawn's own `max_turns` is the only turn limit, and a `agent.subagent_max_turns` an older build stored is ignored and dropped on the next save. With no `max_turns` and no deadline this is the one bound on a run that never finishes. `0` turns it off. Only a harness that bills in credits (Kiro) counts toward it. How soon it stops depends on when the harness reports spend: one that reports credits as a prompt runs is stopped at the next tool call that asks for approval, or once the tool calls already running have returned; one that reports them only when a prompt ends (KAS) is checked then, so that prompt runs to its end, a prompt that finished normally is kept as the result, and no further prompt starts. | `5000.0` |
@@ -867,11 +869,27 @@ Three things worth knowing:
   instead of risking an unconfirmed charge.
 
 The record lives in `aws_service_consent.json` in the data home rather than in
-`config.json`, because it is an authorization rather than a preference: it is on
-the read+write keystone floor, so an agent can neither read it nor grant itself
-permission to spend. The authenticated dashboard is the only writer — there is
+`config.json`, because it is an authorization rather than a preference. The
+agent's file tools refuse to read or write it, and Kiro Crew's own
+[sandbox](#sandbox) mounts it read-only for the agent's shell: on the default
+harness a shell there can read the record, and cannot write one through that
+mount. The authenticated dashboard is the only writer — there is
 deliberately no CLI verb, because a terminal command that records a grant on
 request is a grant an automated caller can take.
+
+That mount is only as present as the sandbox. A shell command is not checked by
+the path it names, so where no Kiro Crew sandbox wraps the agent's shell (on
+native Windows, where a chat on the default harness runs unconfined by default,
+and at an effective `agent.sandbox` tier of `off`) the shell can write the file.
+Kiro Crew reads a row written that way as a confirmation when it names the
+profile and region in use and the account that profile resolves to. On such a
+host a command that writes the file is an ordinary shell command to Kiro Crew's
+[tool approval](security-model.md#interactive-approval): whether it asks first
+follows the chat's approval settings, and its card shows the command, not that
+it confirms a paid AWS service. For native Windows with `agent.sandbox` at
+`auto` or `strict`, the
+[Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)
+has the setting that refuses those chats instead.
 
 Both local defaults (`system` for TTS, `local` for STT) need no AWS account and no
 confirmation. `system` additionally needs nothing installed on macOS and Windows,

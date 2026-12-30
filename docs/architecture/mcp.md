@@ -2774,11 +2774,19 @@ start adopted a daemon that lacks a marked server's target, and the page shows i
 restart notice (**Saved. Restart Kiro Crew to use it.**) instead of the
 not-running error it shows when `ping_ok` is false for any other reason.
 
-A per-server share (`POST /api/mcp-gateway/servers/stub`) applies the same way,
-with the configured set: the broker is stopped and started with it
-(`mcp_broker._apply_mcp_stub`), because a routed server's target lives in the
-daemon's environment from spawn (`daemon.launch.env_target_resolver`) and the
-overlays are written with it. The gateway keeps running. Chats attached to the old
+A per-server share (`POST /api/mcp-gateway/servers/stub`) changes just that server
+in the running broker (`mcp_broker._apply_mcp_stub`, `_replace_mcp_targets`; the
+frame is under "Changing one server in place" in
+[mcp-gateway-daemon-lifecycle.md](../system-specs/modules/mcp-gateway-daemon-lifecycle.md)).
+Calls on every other server go on, a server switched off takes no new call and one
+running on it has `DRAIN_DEADLINE_SECS` to end, and only the chats that need the change are reset, a
+busy one when its turn ends. The declaration watch applies a server added to, edited
+in or removed from `mcp.json` the same way.
+
+When the running broker cannot take the change, it is stopped and started with the
+configured set: for the first server and the last, for a changed setting that is
+fixed at the broker's start, for more servers than it has backend slots, and when the
+daemon refuses the frame. The gateway keeps running. Chats attached to the old
 daemon get their in-flight routed calls failed with a retryable error after
 `DRAIN_SECS`. Stubs for retained targets reconnect (`stub.py`) unless they have
 requested resource subscriptions, which the new daemon cannot recover. A stub for
@@ -2802,7 +2810,7 @@ left alone, and the answer carries `apply_deferred: true`. After the last write,
 and only if one landed, the page sends `{"apply": true}` alone to the same route.
 That request writes nothing and runs `_apply_mcp_stub()` under
 `_MCP_GATEWAY_APPLY_LOCK`, with no `launch_approved`: it brings the broker to the
-saved set, so N servers cost one broker restart and one round of chat resets, and
+saved set, so N servers cost one broker change and one round of chat resets, and
 a set the declaration watch already served costs none. If that apply fails, the
 page names every server it covered as failed, as it does for a failed write. The
 Review dialog's **Share across chats** still applies once per press.
@@ -3039,12 +3047,19 @@ note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it
   same descriptor it reads (`PinnedDirectory._read_bytes`).
 - The server removes the copy after reading or refusing it. The daemon's cleanup of
   `mcp_spill/` removes the rest after 24 hours.
-- The stub waits up to 20 seconds for the child, and forwards the call either way. It
+- The stub waits up to 20 seconds for the child (a browser op's own budget,
+  `budgets.OP_TIMEOUT_S`), and forwards the call either way. A child that took longer is
+  stopped, and the call says so (`kirocrew.sent-file-slow`), so the tool can too. It
   notes the request first, so a bridge that ends meanwhile still answers it.
-- A file the chat could not open is refused with the advice to save it in the working
-  folder. With no usable copy (`NotCopiedError`) the tool says the file was not copied.
+- A file the chat could not open is refused with the advice to ask the user to put it in
+  the working folder. With no usable copy (`NotCopiedError`) the tool says the file was not copied.
 - A server the chat runs for itself is not shared, and `read_chat_file` opens the path
   directly.
+- A browser `upload` ends in the gateway, not in the server, so its copy is a kind of its
+  own (`browser_harness/upload_copy.py`): one sealed file with every file the call names,
+  under the same token. The `browser` tool passes the token on and removes the copy when
+  the call ends. See [browser](../system-specs/modules/browser.md), "Who reads an
+  `upload`'s files".
 - This covers a chat whose engine starts its `kirocrew-core` stub.
 
 **Wire.** The `registered` reply carries the daemon's `code_fingerprint`.
@@ -8978,8 +8993,7 @@ session files (kiro-cli's replay transcript under `<kiro home>/sessions/cli`).
 ### The one allowed exception: caller-agnostic process caches
 
 A module-level cache is fine when it is keyed on an **external** signature and is
-identical for every caller. `mcp_core._KNOWLEDGE_CACHE` is keyed on the
-knowledge-DB and config file signature and is shared safely across calls. Never
+identical for every caller, such as a cache keyed on a file's signature. Never
 key a cache, or any retained object, on caller identity, session, or "the last
 request I saw".
 
