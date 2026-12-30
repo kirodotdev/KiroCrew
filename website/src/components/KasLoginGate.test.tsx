@@ -1073,13 +1073,30 @@ describe('KasLoginGate', () => {
     expect(kasLoginBeginDevice).not.toHaveBeenCalled()
   })
 
-  it('loopback shape: Builder ID still uses the device flow', async () => {
+  it('loopback shape: Builder ID opens the AWS page and waits for the browser', async () => {
     loopbackShape()
     renderWithProviders(<KasLoginGate />)
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with AWS Builder ID' }))
+    expect(await screen.findByRole('heading', { name: 'Waiting for your browser' })).toBeInTheDocument()
+    expect(screen.getByText('Signing in with AWS Builder ID')).toBeInTheDocument()
+    expect(kasLoginBeginLoopback).toHaveBeenCalledWith('builder_id')
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    // The person's own way to the code.
+    fireEvent.click(screen.getByRole('button', { name: 'Use a code instead' }))
     expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
-    expect(kasLoginBeginLoopback).not.toHaveBeenCalled()
     expect(kasLoginBeginDevice).toHaveBeenCalledWith('builder_id', undefined)
+  })
+
+  it.each(['Google', 'GitHub', 'AWS Builder ID'])('a sign-out while %s was starting stops it: no code, and it is said', async name => {
+    loopbackShape()
+    kasLoginBeginLoopback.mockRejectedValueOnce(
+      new ApiError(409, 'Signed out while the sign-in was starting.', JSON.stringify({ error: 'x', code: 'signed_out_during_login' })),
+    )
+    renderWithProviders(<KasLoginGate />)
+    fireEvent.click(await screen.findByRole('button', { name: `Continue with ${name}` }))
+    expect(await screen.findByText('Signed out while the sign-in was starting.')).toBeInTheDocument()
+    expect(kasLoginBeginDevice).not.toHaveBeenCalled()
+    expect(openSpy).not.toHaveBeenCalled()
   })
 
   it('loopback begin answering loopback_unavailable falls straight back to the device flow', async () => {
@@ -1098,13 +1115,13 @@ describe('KasLoginGate', () => {
     expect(screen.queryByText(/loopback_unavailable/)).not.toBeInTheDocument()
   })
 
-  it.each(['Google', 'GitHub'])('%s on a browser that cannot reach the gateway gets the code at once: no tab, no extra line', async name => {
+  it.each([['Google', 'google'], ['GitHub', 'github'], ['AWS Builder ID', 'builder_id']])('%s on a browser that cannot reach the gateway gets the code at once: no tab, no extra line', async (name, provider) => {
     loopbackShape()
     vi.mocked(browserReaches).mockResolvedValueOnce(false)
     renderWithProviders(<KasLoginGate />)
     fireEvent.click(await screen.findByRole('button', { name: `Continue with ${name}` }))
     expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
-    expect(kasLoginBeginDevice).toHaveBeenCalledWith(name.toLowerCase(), undefined)
+    expect(kasLoginBeginDevice).toHaveBeenCalledWith(provider, undefined)
     expect(kasLoginCancel).toHaveBeenCalledWith('lb-1')
     expect(openSpy).not.toHaveBeenCalled()
     expect(screen.queryByTestId('kas-login-fell-back')).toBeNull()

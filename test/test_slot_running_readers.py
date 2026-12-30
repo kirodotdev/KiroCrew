@@ -475,6 +475,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # running yet; a running turn is the test.
                 ("worker_recovery.py", "_Recovery._canary_out"),
                 ("session_activity.py", "session_activity_for_key"),
+                # A conductor's close preview asks the same snapshot whether the
+                # workers its close takes still own work.
+                ("chat_api/conductor_close.py", "_workers_busy"),
                 # The desktop agent's report reads the snapshot's workflow, sub-agent and
                 # loop kinds only: a running turn it takes from the row, as the sidebar.
                 ("desktop_agent_sessions_state.py", "session_states"),
