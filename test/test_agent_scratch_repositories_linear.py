@@ -1,11 +1,11 @@
 """``agent_scratch._repositories``: one walk, linear in the entries of the tree.
 
 The quarantine pass asks it, for each young quarantined tree after a gateway
-start, which files sit outside every checkout. It used to compare each file with
-every tool-spool folder and every checkout, through each of the file's parent
-folders. A tree of a million loose files beside a few hundred spool folders then
-held one core for hours, and every other gateway thread waited for the
-interpreter lock. The answers below are the ones the old comparison gave.
+start, which files sit outside every checkout. Comparing each file with every
+tool-spool folder and every checkout, through each of the file's parent folders,
+holds one core for hours on a tree of a million loose files beside a few hundred
+spool folders, and every other gateway thread waits for the interpreter lock.
+The answers below are the ones that comparison gives.
 """
 
 from __future__ import annotations
@@ -40,9 +40,11 @@ def test_path_comparisons_grow_with_entries_not_with_folders(
         _touch(tree / f"toolbox-telemetry-{s}" / "t.log")
     for c in range(10):
         _touch(tree / f"proj{c}" / ".git")
+    work: list[Path] = []
     for d in range(10):
         for f in range(30):
-            _touch(tree / "work" / "a" / "b" / f"d{d}" / f"f{f}.txt")
+            work.append(tree / "work" / "a" / "b" / f"d{d}" / f"f{f}.txt")
+            _touch(work[-1])
     entries = sum(len(dirs) + len(files) for _, dirs, files in os.walk(tree))
 
     compared = [0]
@@ -52,12 +54,12 @@ def test_path_comparisons_grow_with_entries_not_with_folders(
         compared[0] += 1
         return real(self, other)
 
-    monkeypatch.setattr(pathlib.PurePath, "__eq__", counting)
     loose: list[Path] = []
-    sc._repositories(tree, loose)
-    monkeypatch.undo()
+    with monkeypatch.context() as mp:
+        mp.setattr(pathlib.PurePath, "__eq__", counting)
+        sc._repositories(tree, loose)
 
-    assert len(loose) == 300
+    assert sorted(loose) == sorted(work)
     # The old filter made about files x (spools + checkouts) x depth comparisons
     # (300 x 51 x 6 here, over 90,000). One walk makes at most one per entry.
     assert compared[0] <= entries, (compared[0], entries)
