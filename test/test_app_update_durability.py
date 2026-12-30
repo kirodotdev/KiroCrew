@@ -244,3 +244,25 @@ def test_workers_that_cannot_start_are_a_disk_error_the_update_rolls_back(
 
     with pytest.raises(OSError, match="can't start new thread"):
         tree_sync.sync_tree(tmp_path)
+
+
+@pytest.mark.parametrize("name", ["EINVAL", "ENOTSUP", "EOPNOTSUPP", "EIO", "ENOSPC"])
+def test_a_file_system_without_a_sync_is_no_failure_and_a_failing_disk_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    from kiro_crew.apps import tree_sync
+
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "tree" / "file").write_text("x", encoding="utf-8")
+    code = getattr(errno, name)
+
+    def _refuse(_fd: int) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(os, "fsync", _refuse)
+    if name in ("EIO", "ENOSPC"):
+        with pytest.raises(OSError) as caught:
+            tree_sync.sync_tree(tmp_path / "tree")
+        assert caught.value.errno == code
+    else:
+        tree_sync.sync_tree(tmp_path / "tree")
