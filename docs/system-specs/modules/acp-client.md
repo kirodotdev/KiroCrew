@@ -2862,7 +2862,10 @@ place are one server: its name, its timeouts, its other `_meta` and the stub's a
 from the grant for the front. A chat opened before gatewayd was up runs stubs, so its move
 to the front, alone or with a server added, waits for the job too. A chat whose grant was
 lost, or whose front is at another address, waits for none: its servers answer nothing
-until it reloads.
+until it reloads. Two more differences come from Crew alone and end no job: Crew's own
+servers pooled where the session's engine starts them itself (its agent's file was in no
+overlay yet), and a rule that denies the sub-agent tool an agent by name (an agent file
+was added). What a person declares of either is in the agent's spec, compared as it is.
 
 With the runtime fabric on, a session on a shared engine is asked one question before any
 of this: whether its agent now has the engine start MCP servers itself. If so the session

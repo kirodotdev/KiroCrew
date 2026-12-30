@@ -20,6 +20,7 @@ from kiro_crew.acp.mcp_projection_fingerprint import (
     _parts,
     _without_servers,
 )
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.http_session import _stub_argv, grant_lost, granted_frame
 from kiro_crew.mcp_reply_limit import REPLY_LIMIT_ENV
 
@@ -40,6 +41,8 @@ class _FabricDigest(McpProjectionDigest):
 
     #: ``host:port`` of the front, or ``""`` for a session with nothing on it.
     front: str = ""
+    #: Crew's own servers the session's engine starts itself, not pooled.
+    direct: frozenset[str] = frozenset()
 
 
 def digest(text: str, stub_token: str) -> McpProjectionDigest:
@@ -57,6 +60,7 @@ def digest(text: str, stub_token: str) -> McpProjectionDigest:
     carried, on_front = json.loads(text), json.loads(served) if served else {}
     result.parts = _compared(carried, on_front)
     result.front = _front_of(carried.get("mcpServers"), on_front)
+    result.direct = _started_by_the_engine(carried.get("mcpServers"))
     return result
 
 
@@ -65,6 +69,17 @@ def _front_of(servers: Any, served: dict[str, Any]) -> str:
         if isinstance(element, dict) and element.get("name") in served:
             return urlsplit(str(element.get("url") or "")).netloc
     return ""
+
+
+def _started_by_the_engine(servers: Any) -> frozenset[str]:
+    return frozenset(
+        str(element["name"])
+        for element in (servers if isinstance(servers, list) else ())
+        if isinstance(element, dict)
+        and element.get("name") in KIROCREW_BIN_MCP_SERVERS
+        and element.get("command")
+        and _stub_argv(element) is None
+    )
 
 
 def _either_way(servers: Any, served: dict[str, Any]) -> Any:
@@ -117,8 +132,42 @@ def _compared(carried: dict[str, Any], served: dict[str, Any]) -> Any:
         for name, entry in (declared if isinstance(declared, dict) else {}).items()
         if isinstance(entry, dict) and entry.get("disabled") is True
     }
-    servers = _either_way(carried.get("mcpServers"), served)
-    return _without_servers(_parts({**carried, "mcpServers": servers}), off)
+    compared = {
+        **carried,
+        "mcpServers": _either_way(carried.get("mcpServers"), served),
+        "customAgents": _without_listed_denies(carried.get("customAgents")),
+        "projection": _without_listed_denies(carried.get("projection")),
+    }
+    return _without_servers(_parts(compared), off)
+
+
+def _without_listed_denies(agents: Any) -> Any:
+    """*agents* without the rules that deny the sub-agent tool agents by name.
+
+    Crew writes those from the agent files on disk (``kas_subagent_targets``), so a file
+    added since the session started adds a name. The session ran without that rule till
+    now, and the file alone would not reload it.
+    """
+    if not isinstance(agents, list):
+        return agents
+    out: list[Any] = []
+    for entry in agents:
+        block = entry.get("permissions") if isinstance(entry, dict) else None
+        rules = block.get("rules") if isinstance(block, dict) else None
+        if isinstance(block, dict) and isinstance(rules, list):
+            entry = {k: v for k, v in entry.items() if k != "permissions"}
+            kept = {**block, "rules": [r for r in rules if not _denies_by_name(r)]}
+            if kept != {"rules": []}:
+                entry["permissions"] = kept
+        out.append(entry)
+    return out
+
+
+def _denies_by_name(rule: Any) -> bool:
+    if not isinstance(rule, dict) or set(rule) != {"capability", "match", "effect"}:
+        return False
+    named = rule["match"] != ["*"]
+    return named and rule["capability"] == "subagent" and rule["effect"] == "deny"
 
 
 def unless_grant_lost(composed: str, recorded: str, stub_token: str) -> str:
@@ -128,12 +177,34 @@ def unless_grant_lost(composed: str, recorded: str, stub_token: str) -> str:
     one. None of its servers on the front answers till then, so it waits for no background
     job, whatever else the load changes: a digest without parts never reads as servers
     added. A session whose *recorded* set had nothing on the front had no grant to lose, so
-    the first server it gets there may wait.
+    the first server it gets there may wait. What is left is read with Crew's own servers
+    as the session runs them (:func:`_as_it_starts_them`).
     """
     front = getattr(recorded, "front", "")
     if front and (grant_lost(stub_token) or getattr(composed, "front", "") not in ("", front)):
         return "http front grant lost"
-    return composed
+    return _as_it_starts_them(composed, recorded)
+
+
+def _as_it_starts_them(composed: str, recorded: str) -> str:
+    """*composed* with each of Crew's own servers in the form *recorded* has it, where the
+    session's engine starts it and the next load would have it pooled.
+
+    A person's new agent file is in no overlay until gatewayd's next pass writes one, and
+    adding a server runs that pass. No argv compares the two forms. What a person declares
+    of such a server is in the session's spec, which is compared as it is.
+    """
+    if not isinstance(composed, _FabricDigest) or not isinstance(recorded, _FabricDigest):
+        return composed
+    pooled = recorded.direct - composed.direct
+    if not pooled:
+        return composed
+    held = {e["name"]: e for e in recorded.parts["mcpServers"] if e.get("name") in pooled}
+    out = _FabricDigest(composed)
+    out.front, out.direct = composed.front, composed.direct
+    servers = [held.get(e.get("name"), e) for e in composed.parts["mcpServers"] or ()]
+    out.parts = {**composed.parts, "mcpServers": servers}
+    return out
 
 
 __all__ = ["digest", "unless_grant_lost"]

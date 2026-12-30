@@ -61,6 +61,7 @@ def _user_http(url: str = "https://mcp.example.test/a", key: str = "made-up-key"
 class _World:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.pooled: list[dict[str, Any]] = [_stub("docs"), _stub("web"), _user_http()]
+        self.batch: list[dict[str, Any]] = copy.deepcopy(_BATCH)
         self.port = 4321
         self.serve: Callable[[list[str]], list[str]] = lambda names: names
         self.sent: list[str] = []
@@ -120,10 +121,12 @@ class _World:
             return {}
 
         async def agents(agent: str, **_kwargs: object) -> SessionExtras:
-            return SessionExtras(custom_agents=copy.deepcopy(_BATCH), mcp_prereg_clients={})
+            return SessionExtras(custom_agents=copy.deepcopy(self.batch), mcp_prereg_clients={})
 
         monkeypatch.setattr(runtime, "_send_and_await", send)
         monkeypatch.setattr(runtime, "_kas_custom_agents", agents)
+        # The fake engine reports no server, so nothing waits for Crew's own to be up.
+        monkeypatch.setattr(runtime, "_wait_managed_mcp", noop)
         self.provider = AcpSessionProvider(
             _old_handle(),  # type: ignore[arg-type]
             runtime,
@@ -426,6 +429,126 @@ async def test_a_server_back_on_its_stub_waits_for_a_background_job(world, monke
     await world.reinject()
 
     assert world.sent == [] and world.provider._mcp_reinject_pending is True
+
+
+def _crews_own_started_by_the_engine(name: str = "kirocrew-guide") -> dict[str, Any]:
+    """How a session of an agent no overlay holds yet runs one of Crew's own servers."""
+    env = [{"name": "KIROCREW_PORT", "value": "5000"}]
+    return {
+        "type": "stdio",
+        "name": name,
+        "command": "/venv/bin/kirocrew",
+        "args": [name.replace("kirocrew", "mcp")],
+        "env": env,
+    }
+
+
+def _pooled_on_the_front(world: _World) -> None:
+    world.pooled[0] = _stub("kirocrew-guide")
+
+
+def _pooled_on_a_stub(world: _World) -> None:
+    _pooled_on_the_front(world)
+    world.serve = lambda names: []
+
+
+def _pooled_and_a_server_is_added(world: _World) -> None:
+    _pooled_on_the_front(world)
+    _server_added(world)
+
+
+def _pooled_and_a_server_is_removed(world: _World) -> None:
+    _pooled_on_the_front(world)
+    _server_removed(world)
+
+
+def _crews_own_is_gone(world: _World) -> None:
+    del world.pooled[0]
+
+
+def _a_persons_own_is_pooled(world: _World) -> None:
+    """Whether a person's server is pooled is theirs to set, so it is a change to it."""
+    world.pooled[1] = _stub("mine")
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize(
+    "change, waits",
+    [
+        (_pooled_on_the_front, True),
+        (_pooled_on_a_stub, True),
+        (_pooled_and_a_server_is_added, True),
+        (_pooled_and_a_server_is_removed, False),
+        (_crews_own_is_gone, False),
+        (_a_persons_own_is_pooled, False),
+    ],
+)
+async def test_crews_own_servers_of_a_new_agent_file_get_pooled_after_its_job(
+    world, monkeypatch, change, waits
+) -> None:
+    """The session began before gatewayd's pass wrote its agent an overlay."""
+    mine = {**_crews_own_started_by_the_engine("mine"), "env": []}
+    world.pooled = [_crews_own_started_by_the_engine(), mine, _stub("web"), _user_http()]
+    await world.start()
+    recorded = world.provider._handle.mcp_projection_fingerprint
+    assert recorded.direct == {"kirocrew-guide"}
+    _hold_a_job(monkeypatch, world.provider.session_id)
+    change(world)
+
+    await world.reinject()
+
+    assert world.sent == ([] if waits else [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD])
+    assert world.provider._mcp_reinject_pending is waits
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_a_load_that_pools_crews_own_records_them_pooled(world) -> None:
+    """The form the compare lends the next set never reaches the handle's record."""
+    world.pooled = [_crews_own_started_by_the_engine(), _user_http()]
+    await world.start()
+    _pooled_on_the_front(world)
+
+    await world.reinject()
+
+    assert world.sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+    recorded = world.provider._handle.mcp_projection_fingerprint
+    assert recorded.direct == frozenset() and "stub" in recorded.parts["mcpServers"][0]
+
+
+def _rule(**fields: Any) -> dict[str, Any]:
+    return {"capability": "subagent", "effect": "deny", **fields}
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize("held", [[], [_rule(match=["kirocrew"])]], ids=["no rule", "a rule"])
+@pytest.mark.parametrize(
+    "added, waits",
+    [
+        (_rule(match=["written-meanwhile"]), True),
+        (_rule(), False),
+        (_rule(match=["*"], exclude=["reviewer"]), False),
+        (_rule(match=["*"]), False),
+        ({"capability": "shell", "effect": "deny", "match": ["rm"]}, False),
+    ],
+    ids=["an agent by name", "every agent", "all but a list", "a star", "another capability"],
+)
+async def test_an_agent_file_written_meanwhile_ends_no_job(
+    world, monkeypatch, held, added, waits
+) -> None:
+    """Crew denies the sub-agent tool each agent it cannot register, from the files on disk."""
+    if held:
+        world.batch[0]["permissions"] = {"rules": list(held)}
+    await world.start()
+    _hold_a_job(monkeypatch, world.provider.session_id)
+    world.batch[0]["permissions"] = {"rules": [*held, added]}
+    _server_added(world)
+
+    await world.reinject()
+
+    assert world.sent == ([] if waits else [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD])
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
