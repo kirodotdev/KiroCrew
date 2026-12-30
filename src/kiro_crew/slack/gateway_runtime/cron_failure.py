@@ -299,8 +299,11 @@ def _advance_failure_dedup(
     the anchor back, so the next identical failure tries again.
 
     Only the dedup fields move here. ``record_failure()`` has its own owner
-    per run and is deliberately not touched.
+    per run and is deliberately not touched. A run before a one-time job's time
+    (``run_before_due``) leaves no anchor, so a failure at that time is told.
     """
+    if job.run_before_due:
+        return
     if channel_delivered or not slack_failed:
         job.last_failure_hash = failure_hash
         job.last_failure_at = time.time()
@@ -317,6 +320,7 @@ async def _alert_cron_failure(
     pin: tuple[str, str] | None = None,
     uncounted: bool = False,
     changed_script: bool = False,
+    once: bool = False,
 ) -> bool:
     """Tell the user WHY a script/command cron run failed or was denied.
 
@@ -358,6 +362,9 @@ async def _alert_cron_failure(
     *changed_script* is a denial of a script whose bytes differ from the ones the
     owner approved (a page refresh script changed or gone on disk): a sign someone else
     wrote it, so it is told whatever ``silent`` says, once per reminder window.
+
+    *once* is a refusal nothing but the owner's own change can end: it is told once, and
+    a repeat of it adds no bell row and no reminder.
 
     *uncounted* is a run its caller counted no failure for, such as a Crew API
     schedule refused before dispatch: only ``alert_after_failures`` holds it,
@@ -422,6 +429,8 @@ async def _alert_cron_failure(
         # not read as a dup of a same-worded crash (and vice versa); so do exit codes.
         reason = text if exit_code is None else f"{exit_code}:{text}"
         fh = _result_hash(f"{kind}:{reason}")
+        if once and fh == job.last_failure_hash:
+            return False
         # The streak is the counter, floored at 1 as _failure_alert_due floors it:
         # a run its call site did not count (a policy denial, a run that never
         # started) is still one failure toward the threshold, never "failure 0 of N".

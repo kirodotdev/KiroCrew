@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -35,9 +36,11 @@ from kiro_crew.dashboard.approval_opener import OpenerMarks
 from kiro_crew.dashboard.chat_persistence_parts import restore_drivers
 from kiro_crew.dashboard.chat_turn.queue_drain import read_tab_notices
 from kiro_crew.dashboard.chat_utils_injected_rows import APPROVAL_ANSWERED_PROMPT_KIND
+from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.external_message_contract import with_out_of_memory
 from kiro_crew.mcp_gateway import live_manager
+from kiro_crew.owner_actions import notes
 from kiro_crew.subagent import SubagentInfo
 from kiro_crew.testing.wait import async_wait_until, finished
 
@@ -662,6 +665,57 @@ async def test_a_turn_that_leaves_its_card_open_keeps_it(monkeypatch: pytest.Mon
     assert open_then == [1, 0]
 
 
+# ── a chat that is a copy, or was closed ──
+
+
+@pytest.mark.asyncio
+async def test_a_fork_is_told_that_the_open_card_is_not_its_own(home: Path) -> None:
+    first, copy = _ChatSlot("chat-1"), _ChatSlot("chat-2")
+    approval_news.tell_fork(first, copy)
+    assert copy._pending_subagent_failures == [], "no card is open"
+    _open_card(first)
+    approval_news.tell_fork(first, copy)
+    [line] = copy._pending_subagent_failures
+    assert "was not copied" in line and "make deploy" not in line
+    # Read later, when the card can be answered already.
+    assert "still open" not in line
+    assert first._pending_subagent_failures == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("closing", [True, False], ids=["closed", "stopped"])
+async def test_a_chat_opened_again_is_told_that_its_card_closed_with_it(
+    prompts: list, monkeypatch: pytest.MonkeyPatch, closing: bool
+) -> None:
+    held: list[TurnContext] = []
+
+    def close(ctx: TurnContext) -> None:
+        held.append(ctx)
+        if closing:
+            ctx.slot.begin_close()
+        chat_handlers._reject_pending_approvals(ctx.slot)
+
+    await run_turn(
+        _own_turn(
+            events=[_ask(), _click_later(20, Do(close)), _DONE],
+            then=_own_turn(events=[Wait(30), _DONE], user_row=False),
+        )
+    )
+    [ctx] = held
+    again = _ChatSlot(ctx.slot.key)
+    notes.adopt(ctx.state, again, effective_session_key(ctx.slot))
+    assert [approval_news._CHAT_CLOSED] * closing == again._pending_subagent_failures
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_kept_of_a_closed_private_chat(home: Path) -> None:
+    slot = _ChatSlot("chat-1")
+    slot.memory_mode = "incognito"
+    state = _state(home, slot)
+    approval_news.tell_closed_chat(state, slot)
+    assert not getattr(state, "owner_action_held_notes", None)
+
+
 # ── the card that waits to start a sub-agent ──
 #
 # The run behind it started nothing and has no record on disk, so only the stop can tell.
@@ -892,3 +946,118 @@ async def test_a_run_that_started_keeps_the_restarts_own_handling(home: Path) ->
     await approval_news.record_stop(_stopping(home, runs, slot), restart=True)
     assert not runs._tasks[run.id].cancelling() and not run.reaped and _notices(slot) == []
     runs._tasks[run.id].cancel()
+
+
+# ── background jobs across a crash ──
+
+
+def _run_job(state: Any, slot: Any, monkeypatch: pytest.MonkeyPatch) -> Callable[[], object]:
+    """A job of *slot* that runs now, as KAS reports it; the returned call ends it."""
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    monkeypatch.setattr(bt, "provider_session", lambda provider: (provider, bt.BACKEND_KAS))
+    monkeypatch.setattr(bt.STORE, "_global", [dash_bt._on_any_change(state)])
+    state.broadcast_ws = lambda *_args: None
+    sid = f"crash-sid-{slot.key}"
+    dash_bt.watch(state, slot, sid)
+    bt.STORE.upsert(sid, bt.BACKEND_KAS, "j", status=bt.STATUS_RUNNING, description="tests")
+    return lambda: bt.STORE.end_running(sid, bt.STATUS_COMPLETED)
+
+
+async def _written(state: Any) -> None:
+    while tasks := [t for t in state._background_tasks if t.get_name() == "open-cards-record"]:
+        await asyncio.wait_for(asyncio.gather(*tasks), 30)
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_crash_with_a_running_job_leaves_one_row_and_starts_no_turn(
+    home: Path, prompts: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The start of the job alone keeps it: a crash runs no stop."""
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    _conducted(monkeypatch, "chat-1", "chat-c")
+    slot = _ChatSlot("chat-1")
+    state = await _next_start(home, slot, _ChatSlot("chat-2"), _ChatSlot("chat-c"))
+    end = _run_job(state, slot, monkeypatch)
+    await _written(state)
+    bt.STORE._global.clear()  # The process died: nothing hears the job end.
+    end()
+
+    worker, other, conductor = fresh = [_ChatSlot(k) for k in ("chat-1", "chat-2", "chat-c")]
+    await _start_after_crash(home, *fresh)
+    [row] = _notices(worker)
+    assert "how the 1 background job(s) of this chat ended" in row
+    assert not worker._pending_subagent_failures, "KAS tells the chat's own agent"
+    assert not _notices(other) and not other._pending_subagent_failures
+    [row], [note] = _notices(conductor), conductor._pending_subagent_failures
+    assert "had background jobs running" in row and "worker session chat-1" in note
+    assert prompts == [], "after a crash no chat goes on by itself"
+    # A stop before the conductor's next prompt keeps the note.
+    await approval_news.record_stop(_state(home, conductor), restart=False)
+    again = [_ChatSlot(k) for k in ("chat-1", "chat-c")]
+    await _start_after_crash(home, *again)
+    assert not _notices(again[0]) and not _notices(again[1]), "told once"
+    assert again[1]._pending_subagent_failures == [note]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["ended", "incognito", "stop", "crew-stop"])
+async def test_a_job_nobody_is_to_hear_of_after_a_crash_is_not_kept(
+    home: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    slot = _ChatSlot("chat-1")
+    slot.memory_mode = "incognito" if why == "incognito" else "persistent"
+    state = await _next_start(home, slot)
+    end = _run_job(state, slot, monkeypatch)
+    await _written(state)
+    path = kept_grants.kept_dir() / kept_grants.OPEN_CARDS_RECORD
+    assert path.exists() is (why != "incognito")
+    if why == "ended":
+        end()
+    elif why == "stop":
+        await approval_news.record_stop(state, restart=False)
+    elif why == "crew-stop":
+        [job] = bt.STORE.running("crash-sid-chat-1")
+        dash_bt.crew_stopped(state, "crash-sid-chat-1", job, bt.STOP_MEMORY_WATCHDOG, "told")
+    await _written(state)
+    assert not path.exists()
+    end()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("to", ["chat-b", ""])
+async def test_after_a_move_in_the_tree_a_crash_is_not_told_to_the_conductor_before(
+    home: Path, monkeypatch: pytest.MonkeyPatch, to: str
+) -> None:
+    """Every move settles this future: a takeover, a handover, and a worker's own release,
+    which writes no row in its chat."""
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard.session_control_parts import crew_filing, session_tree
+
+    slots = [_ChatSlot(key) for key in ("chat-1", "chat-a", "chat-b")]
+    _conducted(monkeypatch, "chat-1", "chat-a")
+    state = await _next_start(home, *slots)
+    end = _run_job(state, slots[0], monkeypatch)
+    await _written(state)
+    settled, landed = session_tree._tree_append_waiter(state, "chat-1")
+    parents = {"chat-1": {"slot": to, "key": to}} if to else {}
+    monkeypatch.setattr(crew_filing, "_frame_parents", lambda _state: parents)
+    settled(True)
+    await landed
+    await asyncio.sleep(0)
+    await _written(state)
+    bt.STORE._global.clear()
+    end()
+
+    worker, before, now = fresh = [_ChatSlot(slot.key) for slot in slots]
+    await _start_after_crash(home, *fresh)
+    assert len(_notices(worker)) == 1
+    assert not _notices(before) and not before._pending_subagent_failures
+    told = 1 if to else 0
+    assert len(_notices(now)) == told and len(now._pending_subagent_failures) == told

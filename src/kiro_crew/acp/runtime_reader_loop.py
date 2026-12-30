@@ -31,10 +31,18 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import kas_registry_loopback
-from kiro_crew.acp import kas_agent_config_error, kas_background_jobs
+from kiro_crew.acp import (
+    kas_agent_config_error,
+    kas_background_jobs,
+)
 from kiro_crew.acp import kas_mcp_apps as _kas_mcp_apps
 from kiro_crew.acp import kas_mcp_lazy_sign_in as _lazy_sign_in
-from kiro_crew.acp import kas_secret_storage, kas_shared_model_picker
+from kiro_crew.acp import (
+    kas_secret_storage,
+    kas_shared_model_picker,
+    kas_wait_notices,
+    tool_commands,
+)
 from kiro_crew.acp._frame_record import record_frame
 from kiro_crew.acp.client import _loggable_request_id
 from kiro_crew.acp.elicitation import is_elicitation_request
@@ -609,6 +617,8 @@ async def _reader_loop(self: AcpRuntime) -> None:
             if self._launch_cwd_roots:
                 self._map_launch_cwd_paths(data)
             msg = JsonRpcMessage.from_dict(data)
+            if tool_commands.is_tool_call_frame(data):
+                tool_commands.note_tool_call(self)
 
             # Route responses
             if msg.id is not None and (msg.result is not None or msg.error is not None):
@@ -814,6 +824,8 @@ async def _reader_loop(self: AcpRuntime) -> None:
                     # Kept here: these arrive before the session they name is
                     # registered, and its start reads them if its servers fail.
                     kas_registry_loopback.note_sandbox_frame(msg.method, msg.params)
+            # Counted here, once a frame: it names no session, so each session gets it.
+            kas_wait_notices.count_wait(msg)
             if msg.id is None and msg.method == METHOD_KAS_CUSTOM_AGENT_CONFIG_ERROR:
                 # An agent file kiro-cli skipped. It arrives before the
                 # session/new response, while the session it names is not

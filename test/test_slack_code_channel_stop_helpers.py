@@ -126,6 +126,45 @@ async def test_a_running_channel_session_and_its_helpers_all_stop(
     assert _posts(env) == ["Stopped 2: this channel's session and 1 helper agent."]
 
 
+@pytest.mark.parametrize("channel_runs", [True, False])
+async def test_resume_all_does_not_continue_what_a_stop_ended(
+    env: Env, monkeypatch: pytest.MonkeyPatch, channel_runs: bool
+) -> None:
+    from kiro_crew import crew_pause
+
+    w = _world(env, monkeypatch, **{"chat-h1": True, "chat-h2": True, "chat-h3": False})
+    slots = [w["slots"][k] for k in (CHANNEL_SESSION, "chat-h1", "chat-h2", "chat-h3")]
+    for slot in slots:
+        slot._turn_generation = 3
+    slots[0].running = channel_runs
+    w["answers"]["chat-h2"] = {"ok": False}
+    await _bang_stop(env)
+    # The idle ones too: a pause may have stopped their turns before this Stop.
+    assert [crew_pause.stop_pressed(slot) for slot in slots] == [True, True, False, True]
+
+
+async def test_an_idle_channels_stop_counts_from_the_press_not_after_the_sweep(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Resume all pressed while the helpers are being stopped already finds the Stop."""
+    from kiro_crew import crew_pause
+
+    w = _world(env, monkeypatch, **{"chat-h1": True})
+    channel = w["slots"][CHANNEL_SESSION]
+    channel._turn_generation = 3
+    seen: list[bool] = []
+
+    async def cancel_for_parent(parent: str) -> tuple[int, int]:
+        seen.append(crew_pause.stop_pressed(channel))
+        channel._turn_generation = 4  # the person's next message, begun after the press
+        return (0, 0)
+
+    env.state.subagents.cancel_for_parent = cancel_for_parent  # type: ignore[union-attr]
+    await _bang_stop(env)
+    assert seen and seen[0]
+    assert not crew_pause.stop_pressed(channel)
+
+
 async def test_only_the_stores_own_helpers_are_stopped(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -169,6 +169,11 @@ def render_seatbelt_profile(plan: ConfinementPlan) -> str:
         rules.append(f'(deny file-link (subpath "{escaped}"))')
     for target in plan.runtime_ancestor_guards:
         rules.append(f'(deny file-write* (literal "{_quoted(target)}"))')
+    # The project folder's own rename guard denies only the unlink half of a rename or
+    # delete, like a hidden home file below: a full write deny on the folder would make
+    # ``access(W_OK)`` on it fail, and build tools that check it refuse to run.
+    for target in plan.project_root_guards:
+        rules.append(f'(deny file-write-unlink (literal "{_quoted(target)}"))')
     # The crew data home's ceilings: readable but never writable. A ceiling may be a
     # file (``literal``) or a directory (``subpath``), and ``file-link`` stops the agent
     # minting a writable alias to the same inode.

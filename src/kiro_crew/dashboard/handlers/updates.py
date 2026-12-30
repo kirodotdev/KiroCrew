@@ -222,6 +222,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.config.overlay_owners import OverlayPin  # noqa: F401
     from kiro_crew.config.overlay_owners import overlay_pin  # noqa: F401
     from kiro_crew.cron import stop_cron_before_restart  # noqa: F401
+    from kiro_crew.dashboard import background_stop_notices  # noqa: F401
     from kiro_crew.dashboard import interrupted_job_turns  # noqa: F401
     from kiro_crew.dashboard import kept_wake_marks  # noqa: F401
     from kiro_crew.dashboard import restart_resume  # noqa: F401

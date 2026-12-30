@@ -349,6 +349,7 @@ def test_every_unresolved_site_has_its_wording_pinned() -> None:
 
 def _run_time_wording() -> dict[str, list[str]]:
     """The wording of each token whose site picks its text at run time."""
+    from kiro_crew.dashboard import gateway_notice as gn
     from kiro_crew.dashboard.chat_runner import (
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_RETRY_TEXT,
@@ -385,6 +386,10 @@ def _run_time_wording() -> dict[str, list[str]]:
             "Resource subscription rsub_0000000000000007 on crux (fake) reached its 48 "
             "wakes for 2026-11-01 (UTC) and is paused until the next UTC day. Updates "
             "meanwhile are folded into one wake after the pause."
+        ],
+        # The row names the card's question at run time.
+        "decision_card_save_failed": [
+            gn.GATEWAY_DECISION_CARD_SAVE_FAILED_TEXT.format(title="Raise the limit?")
         ],
     }
 
@@ -437,6 +442,26 @@ def test_localized_copy_avoids_internal_vocabulary() -> None:
     for key, text in copy.items():
         lowered = text.lower()
         assert "hiccup" not in lowered and "backend" not in lowered, (key, text)
+
+
+def test_a_refused_message_names_resume_only_where_the_button_is() -> None:
+    from kiro_crew.credential_errors import KIRO_REFUSED_TEXT
+    from kiro_crew.llm_helpers import SIGN_IN_RENEWED_RETRY_NOTICE
+
+    for path in _EN_CATALOG.parent.glob("*.json"):
+        if path.name == "en.manual.json":
+            continue
+        chat = json.loads(path.read_text(encoding="utf-8"))["pages"]["chat"]
+        # The button is named by the word it shows, and only on a card that has it.
+        button = chat["errorCard"]["resume"].strip("[]· ")
+        assert button in chat["errorCard"]["retry_signed_in_refused"], path.name
+        assert button not in chat["gatewayNotice"]["signed_in_refused"], path.name
+    chat = json.loads(_EN_CATALOG.read_text(encoding="utf-8"))["pages"]["chat"]
+    copy = chat["gatewayNotice"]
+    with_button = chat["errorCard"]["retry_signed_in_refused"]
+    assert with_button.replace("press Resume", "send it again") == copy["signed_in_refused"]
+    assert KIRO_REFUSED_TEXT == copy["signed_in_refused"]
+    assert SIGN_IN_RENEWED_RETRY_NOTICE == f"⟳ {copy['sign_in_renewed_retrying']}"
 
 
 def _code_objects(module: types.ModuleType) -> list[types.CodeType]:

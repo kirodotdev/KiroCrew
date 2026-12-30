@@ -28,11 +28,13 @@ if TYPE_CHECKING:
         _HOOK_TRUNCATION_MARKER,
         _HOOKS_FILE,
         HOOK_EVENT_AGENT_SPAWN,
+        HOOK_EVENT_APPROVAL_DECIDED,
         HOOK_EVENT_POST_TOOL_USE,
         HOOK_EVENT_PRE_TOOL_USE,
         HOOK_EVENT_STOP,
         HOOK_EVENT_USER_PROMPT_SUBMIT,
         HOOK_EVENTS_ALL,
+        HOOK_EVENTS_APPROVAL,
         HOOK_EVENTS_KAS_ONLY,
         ScriptHook,
         _audit_governance_hook_decision,
@@ -213,6 +215,12 @@ class ScriptHookResult:
     from_spec: bool = False
     #: The command string this run spawned, set when it ran to an exit; empty otherwise.
     command: str = ""
+    #: For a governance refusal (``refused``): the evaluator layer that refused
+    #: (``policy``, ``profile``, ``both``) and the bind type of the profile active for
+    #: the hook (``surface``, ``app``, ``task``), as ``ToolHookResult`` carries them for
+    #: a refused tool call. ``""`` when the refusal did not say, and for every other result.
+    governance_layer: str = ""
+    governance_bind: str = ""
 
     @property
     def blocked(self) -> bool:
@@ -359,6 +367,9 @@ async def run_script_hook(
             exit_code=2,  # PreToolUse "block tool" convention
             refused=True,
             duration_ms=int((time.monotonic() - start) * 1000),
+            # Who refused, as the refusal names it (``PolicyRefusal``); plain text names no one.
+            governance_layer=str(getattr(gov_denied, "layer", "") or ""),
+            governance_bind=str(getattr(gov_denied, "bind", "") or ""),
         )
     # Shell deny-list: the command runs via ``/bin/sh -c`` (``cmd /c`` on Windows)
     # below, OUTSIDE the ACP tool-permission/hook flow -- the same out-of-band
@@ -421,6 +432,29 @@ async def run_script_hook(
                 # PreToolUse "block tool" convention, as the governance deny above.
                 exit_code=2,
                 refused=True,
+                duration_ms=int((time.monotonic() - start) * 1000),
+            )
+    # A script saved on Windows with a BOM or CRLF would run under /bin/sh as other
+    # bytes than its author wrote, and a BOM guard exits 0: block it with exit 2. Not
+    # ``refused``: that marks a policy refusal, and a file's bytes are not one.
+    if command and not hook.bundled_audit and not platform_compat.IS_WINDOWS:
+        from kiro_crew.script_line_endings import line_ending_refusal
+
+        line_endings = await timing.hop("line_endings", line_ending_refusal, command, cwd)
+        if line_endings:
+            line_endings = redact_via_context(line_endings)
+            hook.last_run = time.time()
+            hook.last_status = "blocked"
+            hook.last_error = line_endings[:500]
+            hook.run_count += 1
+            return ScriptHookResult(
+                hook_id=hook.id,
+                hook_name=hook.name,
+                event=hook.event,
+                error=line_endings,
+                # The deny reason a guard's exit 2 hands the agent is read from stderr.
+                stderr=line_endings,
+                exit_code=2,
                 duration_ms=int((time.monotonic() - start) * 1000),
             )
     # Build hook event JSON for STDIN
@@ -552,6 +586,11 @@ async def run_script_hook(
             # anchor in the group keeps the id from being handed on.
             platform_compat.kill_process_group(proc.pid, platform_compat.SIGKILL)
             return True
+        if platform_compat.IS_WINDOWS:
+            # The shell has exited, so ``taskkill /T`` finds no tree, but a child
+            # it left running (``start /b``) is still in the shell's tree Job,
+            # whose pin keeps the shell's pid from naming another process.
+            return await timing.hop("end_tree_job", platform_compat._end_tree_job, proc.pid)
         return False
 
     try:
@@ -608,6 +647,9 @@ async def run_script_hook(
             tier = _spawn_tier()
             # ``standard`` is the chokepoint's own default, so only a stricter tier is
             # named; that keeps the narrow ``(argv, *, env)`` prepare seam working.
+            # No scratch window is passed: ``hooks.json`` is agent-writable, so a hook
+            # one agent plants fires for other sessions, and a window on the firing
+            # session's tree waits on a security review.
             if tier != "standard":
                 kwargs["mode"] = tier
             return sandboxed_spawn_argv(argv, **kwargs)
@@ -665,7 +707,9 @@ async def run_script_hook(
                 stderr=asyncio.subprocess.PIPE,
                 env=env,
                 cwd=cwd,
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                | no_console_window
+                | platform_compat.CREATE_SUSPENDED,
             )
         else:
             # The anchor keeps the hook's group id from being reissued while the
@@ -685,13 +729,21 @@ async def run_script_hook(
                     env=env,
                     cwd=cwd,
                     start_new_session=platform_compat.IS_POSIX,
-                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP | no_console_window,
+                    creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                    | no_console_window
+                    | platform_compat.CREATE_SUSPENDED,
                     group_anchor_fd=anchor_fd,
                 )
             finally:
                 if anchor_fd is not None:
                     os.close(anchor_fd)
         timing.end(spawn_phase)
+        if platform_compat.IS_WINDOWS:
+            # Both Windows spawns start suspended, so the shell is in its tree Job
+            # before it can start a child. A child whose parent exits first is out
+            # of ``taskkill /T``'s reach; the Job's end on a timeout or a cancel
+            # reaches it. Nothing ends the Job on a clean exit, as on POSIX.
+            await timing.hop("tree_job", platform_compat.start_in_tree_job, proc)
         exit_phase = timing.begin("communicate")
         try:
             (
@@ -1215,11 +1267,17 @@ class ScriptHookStore:
         acp_session_id: str | None = None,
         session_model: str | None = None,
         replay: bool = False,
+        request_id: str | None = None,
+        approval_decision: str | None = None,
         extra_hooks_tool_response: dict | None = None,
         extra_hooks_tool_id: str | None = None,
         turn_transcript: list[dict] | None = None,
     ) -> list[ScriptHookResult]:
         """Fire all enabled hooks matching the given event. Returns results.
+
+        ``request_id`` and ``approval_decision`` belong to the two notify-only approval
+        events: both carry ``request_id`` (with ``session_key`` it names the
+        prompt), and ``ApprovalDecided`` also carries it as ``decision``.
 
         ``extra_hooks`` run after the stored ones, through the same matcher, gate
         and spawn, and are never persisted: they belong to the caller (an agent
@@ -1334,6 +1392,10 @@ class ScriptHookStore:
             hook_event["agent_role"] = agent_role
         if session_key:
             hook_event["session_key"] = session_key
+        if event in HOOK_EVENTS_APPROVAL:
+            hook_event["request_id"] = request_id or ""
+            if event == HOOK_EVENT_APPROVAL_DECIDED:
+                hook_event["decision"] = approval_decision or ""
 
         extra_ids = {id(h) for h in extra_hooks}
         # The extra hooks' own payload: their workspace as ``cwd``, and on a tool
@@ -1431,7 +1493,8 @@ class ScriptHookStore:
                             )
                             results.append(ScriptHookResult(hook.id, hook.name, event, error=error))
                         continue
-                    if event in (HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE):
+                    tool_events = (HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE)
+                    if event in tool_events or event in HOOK_EVENTS_APPROVAL:
                         if (
                             id(hook) in extra_ids
                             and getattr(hook, "matcher_mode", "glob") == "regex"

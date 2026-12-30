@@ -48,6 +48,7 @@ _CODE_INVALID_JSON = "invalid_json"
 _CODE_IDENTITY_UNRESOLVED = "aws_identity_unresolved"
 _CODE_STALE_CONFIRMATION = "aws_consent_stale_confirmation"
 _CODE_OWNER_REQUIRED = "dashboard_owner_required"
+_CODE_INVALID_TARGET = "aws_consent_invalid_target"
 
 
 async def _deny_non_owner(request: web.Request, operation: str) -> web.Response | None:
@@ -129,6 +130,21 @@ async def _effective_target(
     """
     if service == aws_consent.SERVICE_BEDROCK_KB:
         return requested if requested is not None else ("", "")
+
+    if service == aws_consent.SERVICE_BEDROCK_VOICE:
+        # Its target is the grant's own, and the one shown while there is none starts from the
+        # profile the person already uses for Amazon Transcribe.
+        if requested is not None:
+            return requested
+        grant = await asyncio.to_thread(aws_consent.read_grant, service)
+        if grant is not None:
+            return grant.profile, grant.region
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.duplex_nova import REGIONS
+
+        stt = (await asyncio.to_thread(KiroCrewConfig.load)).stt
+        region = stt.transcribe_region
+        return stt.transcribe_profile, region if region in REGIONS else REGIONS[0]
 
     if service == aws_consent.SERVICE_POLLY:
         from kiro_crew.slack.handler import _vc
@@ -233,8 +249,8 @@ def _registered_bedrock_kb_target_mismatch(
 
 
 def _requested_target_from_query(request: web.Request, service: str) -> tuple[str, str] | None:
-    """Explicit (profile, region) query params -- honored for bedrock-kb only."""
-    if service != aws_consent.SERVICE_BEDROCK_KB:
+    """Explicit (profile, region) query params -- honored for the form-targeted services only."""
+    if service not in aws_consent.REQUEST_TARGET_SERVICES:
         return None
     profile = (request.rel_url.query.get("profile") or "").strip()
     region = (request.rel_url.query.get("region") or "").strip()
@@ -244,8 +260,8 @@ def _requested_target_from_query(request: web.Request, service: str) -> tuple[st
 
 
 def _requested_target_from_body(body: dict, service: str) -> tuple[str, str] | None:
-    """Explicit (profile, region) body fields -- honored for bedrock-kb only."""
-    if service != aws_consent.SERVICE_BEDROCK_KB:
+    """Explicit (profile, region) body fields -- honored for the form-targeted services only."""
+    if service not in aws_consent.REQUEST_TARGET_SERVICES:
         return None
     profile = str(body.get("targetProfile") or "").strip()
     region = str(body.get("targetRegion") or "").strip()
@@ -272,7 +288,7 @@ async def api_aws_consent_get(request: web.Request) -> web.Response:
     profile, region = await _effective_target(
         service, requested=_requested_target_from_query(request, service)
     )
-    # bedrock-kb only: capture the grant BEFORE the probe. Its target comes
+    # Form-targeted services: capture the grant BEFORE the probe. Its target comes
     # from the request, so the owner can record a replacement grant while the
     # probe (a multi-second suspension) runs, and drift evidence gathered
     # during it is about the grant that existed when it started.
@@ -281,9 +297,16 @@ async def api_aws_consent_get(request: web.Request) -> web.Response:
     # predecessor's evidence. The other services' targets come from live
     # config, so their drift check is not pinned to a grant.
     pre_probe = None
-    if service == aws_consent.SERVICE_BEDROCK_KB:
+    if service in aws_consent.REQUEST_TARGET_SERVICES:
         pre_probe = await asyncio.to_thread(aws_consent.read_grant, service)
-    identity = await aws_consent.probe_identity(profile, region)
+    # ``fresh``: the person pressed Retry, after a sign-in say, and the last answer is what they
+    # retry. Only the owner gets this far, and only the one free call is made.
+    fresh = request.rel_url.query.get("fresh") == "1"
+    if service == aws_consent.SERVICE_BEDROCK_VOICE and not profile:
+        # It never runs on the ambient sign-in, so whose that is is not asked.
+        identity = aws_consent.Identity(ok=False)
+    else:
+        identity = await aws_consent.probe_identity(profile, region, use_cache=not fresh)
 
     # Drift check BEFORE reading the grant back, so a revoked-as-stale grant is
     # reported as absent in this same response instead of one request later.
@@ -297,7 +320,7 @@ async def api_aws_consent_get(request: web.Request) -> web.Response:
             probed_profile=profile,
             probed_region=region,
         )
-    elif service != aws_consent.SERVICE_BEDROCK_KB:
+    elif service not in aws_consent.REQUEST_TARGET_SERVICES:
         drifted = await asyncio.to_thread(aws_consent.reconcile_drift, service, identity)
     elif pre_probe is not None:
         # The probed target is passed through so reconcile_drift only judges a
@@ -330,6 +353,7 @@ async def api_aws_consent_get(request: web.Request) -> web.Response:
             "arn": identity.arn,
             "identityResolved": identity.ok,
             "identityDetail": identity.detail,
+            "signIn": identity.sign_in,
             "granted": granted,
             "reason": reason,
             "revokedOnAccountChange": drifted,
@@ -383,13 +407,25 @@ async def api_aws_consent_post(request: web.Request) -> web.Response:
     profile, region = await _effective_target(
         service, requested=_requested_target_from_body(body, service)
     )
+    if service == aws_consent.SERVICE_BEDROCK_VOICE:
+        from kiro_crew.duplex_nova import REGIONS
+
+        # Named, never the ambient account; and only where the model is.
+        if not profile or region not in REGIONS:
+            return web.json_response(
+                {
+                    "error": "name an AWS profile and a region that has the model",
+                    "code": _CODE_INVALID_TARGET,
+                },
+                status=400,
+            )
     # Fresh probe, cache bypassed: the operator is agreeing to THIS account, so
     # the value recorded must not be one read from a window that opened earlier.
     identity = await aws_consent.probe_identity(profile, region, use_cache=False)
     if not identity.ok:
         return web.json_response(
             {
-                "error": "could not resolve the AWS account, so nothing was confirmed",
+                "error": "The AWS account could not be resolved. Check the AWS CLI, profile and credentials on the machine running this gateway, then confirm again.",
                 "code": _CODE_IDENTITY_UNRESOLVED,
                 "identityDetail": identity.detail,
             },
@@ -406,8 +442,10 @@ async def api_aws_consent_post(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "the settings changed since they were shown, so nothing was "
-                    "confirmed -- review the account and confirm again"
+                    (
+                        "The settings changed after they were shown. Review the account and "
+                        "confirm again."
+                    )
                 ),
                 "code": _CODE_STALE_CONFIRMATION,
                 "shown": shown,
@@ -486,13 +524,16 @@ async def api_aws_consent_post(request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "error": (
-                    "could not check the existing Bedrock Knowledge Base "
-                    "source, so nothing was confirmed; try again"
+                    (
+                        "The existing Bedrock Knowledge Base source could not be checked. Try "
+                        "again."
+                    )
                 ),
                 "code": "bedrock_kb_conflict_check_failed",
             },
             status=503,
         )
+    _end_voice_sessions(service)
     logger.info(
         "operator confirmed %s use for account %s via %s",
         aws_consent.SERVICE_LABELS[service],
@@ -500,6 +541,14 @@ async def api_aws_consent_post(request: web.Request) -> web.Response:
         aws_consent.credential_source(profile),
     )
     return web.json_response({"ok": True, "grant": grant.to_dict()})
+
+
+def _end_voice_sessions(service: str) -> None:
+    """A changed confirmation of the live conversation service ends what listens under the old one."""
+    if service == aws_consent.SERVICE_BEDROCK_VOICE:
+        from kiro_crew.dashboard.handlers.desktop_agent_voice import end_nova_sessions
+
+        end_nova_sessions()
 
 
 async def api_aws_consent_delete(request: web.Request) -> web.Response:
@@ -513,4 +562,5 @@ async def api_aws_consent_delete(request: web.Request) -> web.Response:
             {"error": "unknown service", "code": _CODE_UNKNOWN_SERVICE}, status=400
         )
     removed = await asyncio.to_thread(aws_consent.revoke, service)
+    _end_voice_sessions(service)
     return web.json_response({"ok": True, "removed": removed})

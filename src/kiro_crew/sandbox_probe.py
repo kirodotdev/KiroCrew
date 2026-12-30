@@ -14,6 +14,7 @@ import errno
 import functools
 import logging
 import os
+import re
 import select
 import subprocess
 import sys
@@ -89,8 +90,8 @@ _PROBE_STEP_NEWNS = "unshare(CLONE_NEWNS)"
 _PROBE_STEP_MOUNT_PRIVATE = "mount(MS_REC|MS_PRIVATE) on /"
 #: Wire step the probe child sends INSTEAD of "U" when its ``CLONE_NEWUSER`` EINVAL
 #: is explained by the child having been multithreaded, carrying the thread count.
-#: The parent classifies it exactly as it classifies a plain EINVAL -- the step
-#: exists to carry the explanation, not to change the verdict. See
+#: The parent keeps the plain EINVAL verdict but omits a kernel remedy: the
+#: extra threads prevent this child from establishing kernel support. See
 #: ``_probe_child_thread_count``.
 _PROBE_STEP_MULTITHREADED = "M"
 
@@ -152,6 +153,9 @@ REMEDY_MAX_USER_NAMESPACES = "max_user_namespaces"  # the cap, or momentary pres
 #: probe parent (``_probe_parent_sequence``), never by ``_remedy_for_step``.
 REMEDY_USERNS_CAP_ZERO = "userns_cap_zero"
 REMEDY_NO_USER_NS = "no_user_ns"  # kernel built without CONFIG_USER_NS
+#: WSL host whose kernel refuses user namespaces: WSL 1 (no real kernel), or a
+#: WSL 2 custom kernel built without CONFIG_USER_NS.
+REMEDY_WSL_NO_USER_NS = "wsl_no_user_ns"
 REMEDY_USERNS_DENIED = "userns_denied"  # userns creation refused outright
 REMEDY_MOUNT_DENIED = "mount_denied"  # namespaces work; mount(2) refused inside them
 
@@ -185,7 +189,9 @@ def _remedy_for_step(label: str, err: int) -> str:
     if err in (errno.ENOSPC, errno.EUSERS):
         return REMEDY_MAX_USER_NAMESPACES
     if err in (errno.EINVAL, errno.ENOSYS):
-        return REMEDY_NO_USER_NS
+        # shortcut: is_wsl() cannot tell WSL 1 from a WSL 2 custom kernel; the
+        # guidance covers both in one clause. Split if a reliable probe appears.
+        return REMEDY_WSL_NO_USER_NS if is_wsl() else REMEDY_NO_USER_NS
     if err == errno.EPERM:
         return REMEDY_USERNS_DENIED
     return ""
@@ -229,6 +235,14 @@ _LINUX_REMEDY_GUIDANCE = {
         "built without CONFIG_USER_NS. There is no host-level fix short of a "
         "different kernel. "
     ),
+    REMEDY_WSL_NO_USER_NS: (
+        "This is WSL and its kernel rejected the user namespace. WSL 1 has no "
+        "user namespace support: switch the distro to WSL 2 by running `wsl "
+        "--set-version <distribution name> 2` in Windows PowerShell, with the "
+        "name `wsl -l -v` lists (back up your files first, as Microsoft "
+        "advises). A WSL 2 distro on a custom kernel built "
+        "without CONFIG_USER_NS needs a kernel that has it. "
+    ),
     REMEDY_USERNS_DENIED: (
         "User namespace creation was refused. On Debian-family hosts check "
         "kernel.unprivileged_userns_clone (it must be 1); inside a container "
@@ -253,9 +267,30 @@ _LINUX_REMEDY_GUIDANCE = {
 }
 
 
+#: A WSL distribution name safe to paste bare into a PowerShell command line.
+_WSL_DISTRO_NAME_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+#: The clause the WSL guidance needs only while the name is a placeholder.
+_WSL_NAME_HINT = ", with the name `wsl -l -v` lists"
+
+
+def wsl_distro_name() -> str:
+    """This WSL distribution's name from ``WSL_DISTRO_NAME``, or ``""``.
+
+    ``""`` when the variable is unset (a service started outside a WSL login)
+    or holds anything but a plain name, so a pasted command never carries
+    shell syntax.
+    """
+    name = os.environ.get("WSL_DISTRO_NAME", "")
+    return name if _WSL_DISTRO_NAME_RE.fullmatch(name) else ""
+
+
 def _linux_remedy_guidance(remedy: str) -> str:
     """Mechanism-specific guidance prefix for a remedy token (``""`` if none)."""
-    return _LINUX_REMEDY_GUIDANCE.get(remedy, "")
+    text = _LINUX_REMEDY_GUIDANCE.get(remedy, "")
+    if remedy == REMEDY_WSL_NO_USER_NS and (name := wsl_distro_name()):
+        # PowerShell reserves `<`, so a known name replaces the placeholder.
+        text = text.replace("<distribution name>", name).replace(_WSL_NAME_HINT, "")
+    return text
 
 
 #: The kernel's per-user-namespace cap, as this process's own user namespace sees it.
@@ -664,17 +699,16 @@ def _probe_parent_sequence(
         return (False, True, f"probe child {death(pid)}; no {_PROBE_STEP_NEWUSER} result", "")
     step, err = report
     if step == _PROBE_STEP_MULTITHREADED:
-        # Same classification and same remedy as a plain EINVAL -- deliberately, see
-        # _probe_child_thread_count. Only the reason gains the thread count, because
-        # that is the one part a reader cannot infer from the errno.
-        ok, transient, reason, remedy = _probe_failure(_PROBE_STEP_NEWUSER, errno.EINVAL)
+        # Keep the plain EINVAL classification and the thread-count diagnostic,
+        # but omit a kernel remedy: the extra threads alone explain the refusal.
+        ok, transient, reason, _remedy = _probe_failure(_PROBE_STEP_NEWUSER, errno.EINVAL)
         return (
             ok,
             transient,
             f"{reason}; the probe child had {err} threads, which alone makes it "
             "return EINVAL (CLONE_NEWUSER implies CLONE_THREAD) -- "
             f"{_PROBE_MULTITHREADED_REASON}",
-            remedy,
+            "",
         )
     if step != "U":
         return (False, True, f"probe child sent unexpected step {step!r}", "")

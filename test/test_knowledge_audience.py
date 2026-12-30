@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from knowledge_agent_search_helpers import gateway_post
 
 from kiro_crew.knowledge import audience
 from kiro_crew.knowledge.agent_source import agent_source_uri, ensure_agent_source
@@ -226,37 +227,47 @@ def _tool(library, name, args, member, *, gateway_up=True):
             raise OSError("gateway down")
         return {"member": member}
 
+    # The search's gateway leg, answering as the reader the gateway names.
+    search = gateway_post(store, reader=audience.for_member(member))
+
+    def fake_post(path, body, *a, **kw):
+        calls.append(path)
+        if not gateway_up:
+            raise OSError("gateway down")
+        return search(path, body)
+
     with (
         patch.object(mcp_core, "config_dir", return_value=home),
-        patch.object(mcp_core, "_get_knowledge_search", return_value=(store, None)),
         patch.object(mcp_core, "_get", side_effect=fake_get),
+        patch.object(mcp_core, "_post", side_effect=fake_post),
     ):
         return mcp_core._call_tool_inner(name, args), calls
 
 
 @pytest.mark.parametrize(
-    ("member", "gateway_up", "allowed"),
+    ("member", "allowed"),
     [
-        ("member-a", True, {"global", "a"}),
-        ("member-b", True, {"global", "b"}),
-        (None, True, {"global"}),
-        ("member-a", False, {"global"}),
+        ("member-a", {"global", "a"}),
+        ("member-b", {"global", "b"}),
+        (None, {"global"}),
     ],
-    ids=["bot A", "bot B", "not a bot", "gateway down"],
+    ids=["bot A", "bot B", "not a bot"],
 )
 def test_local_knowledge_search_returns_only_what_the_gateway_reader_may_read(
-    library, member, gateway_up, allowed
+    library, member, allowed
 ):
-    text, calls = _tool(
-        library,
-        "local_knowledge_search",
-        {"query": WORD, "limit": 5},
-        member,
-        gateway_up=gateway_up,
-    )
-    assert calls == ["/api/knowledge/agent-scope"]
+    text, calls = _tool(library, "local_knowledge_search", {"query": WORD, "limit": 5}, member)
+    assert calls == ["/api/knowledge/agent-search"]
     for key in ("global", "a", "b"):
         assert (f"{key} note" in text) is (key in allowed)
+
+
+def test_local_knowledge_search_with_the_gateway_down_reads_nothing(library):
+    text, _ = _tool(
+        library, "local_knowledge_search", {"query": WORD, "limit": 5}, "member-a", gateway_up=False
+    )
+    assert text.startswith("Could not search the knowledge library:")
+    assert "note" not in text
 
 
 def test_another_bots_source_id_reads_as_absent(library):
@@ -286,9 +297,9 @@ def test_the_gateway_is_not_asked_when_no_source_is_for_one_bot(library):
     store, ids, _ = library
     store.db.execute("UPDATE sources SET audience = NULL")
     store.db.commit()
-    text, calls = _tool(library, "local_knowledge_search", {"query": WORD, "limit": 5}, None)
+    text, calls = _tool(library, "knowledge_list_sources", {}, None)
     assert calls == []
-    assert "b note" in text
+    assert "B docs" in text
 
 
 # ---- the gateway: who the reader is, and the page routes --------------------------------

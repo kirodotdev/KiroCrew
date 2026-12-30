@@ -80,12 +80,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SESSION_NOT_FOUND_GIVE_UP_TEXT,
         SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
         SESSION_NOT_FOUND_RETRY_NOTICE,
+        SIGN_IN_RENEWED_RETRY_NOTICE,
         THROTTLE_RETRY_BASE_DELAY,
         TOOL_ACTIVITY_ATTR,
         TRANSIENT_RETRIES,
         PromptBusyExhaustedError,
         _is_transient_acp_error,
         _kas_gateway_worded,
+        _signed_in_refusal,
         acp_error_after_tool_activity,
         acp_error_is_capacity_or_throttle,
         acp_error_is_connection_failure,
@@ -100,6 +102,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         connection_retry_delay,
         credential_give_up_detail,
         credential_give_up_text,
+        credential_retry_notice,
         is_context_overflow_error,
         is_prompt_busy,
         is_transient_backend_error,
@@ -322,6 +325,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.credential_cut import cut_head  # noqa: F401
     from kiro_crew.credential_errors import (  # noqa: F401
+        KIRO_REFUSED_TEXT,
         is_credential_propagation_delay,
     )
     from kiro_crew.credit_math import add_credits  # noqa: F401
@@ -351,7 +355,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.image_refs import (  # noqa: F401
         strip_image_refs,
     )
-    from kiro_crew.late_approvals import ApprovalDeferred, LateApprovals  # noqa: F401
+    from kiro_crew.late_approvals import (  # noqa: F401
+        ApprovalDeferred,
+        LateApprovals,
+        persons_yes_watch,
+    )
     from kiro_crew.messaging.alternation_echo import (  # noqa: F401
         could_be_echo,
         echo_prefix_len,

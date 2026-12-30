@@ -381,6 +381,31 @@ def _loop_rows(
     return rows
 
 
+def _loop_job_rows(jobs: list[Mapping[str, Any]]) -> list[AutomationRow]:
+    """The plain loops on the quiet-time schedule, as the service reads them (its
+    ``list_all`` views, in the saved row's field names): rows of the same kind as a saved
+    loop's, which they read as on the page."""
+    rows = []
+    for job in jobs:
+        slot = job.get("slot_key") if isinstance(job.get("slot_key"), str) else ""
+        state = _loop_state(job)
+        rows.append(
+            AutomationRow(
+                source="autonudge",
+                id=_row_id(job.get("id")),
+                kind="loop",
+                name=_text(job.get("banner") or ""),
+                owner=_text(slot),
+                target=_text(slot),
+                next_fire=_stamp(job.get("next_due_ts")) if state == "on" else None,
+                last_fire=_stamp(job.get("last_fire_ts")),
+                state=state,
+                open=f"/chat?slot={quote(slot, safe='')}" if slot else None,
+            )
+        )
+    return rows
+
+
 # ── HEARTBEAT.md ──
 
 
@@ -679,6 +704,7 @@ def collect(
     cron_running: bool = True,
     autonudge_running: bool = True,
     autonudge_loaded: Mapping[str, Mapping[str, Any]] | None = None,
+    autonudge_jobs: list[Mapping[str, Any]] | None = None,
     heartbeat_running: bool = True,
     subscriptions_running: bool = True,
     subscriptions_wakes_per_day: int | None = None,
@@ -693,7 +719,9 @@ def collect(
     *cron_running*, *autonudge_running*, *heartbeat_running* and
     *subscriptions_running* say the gateway runs that service: a saved row of a
     service that is not running is listed, as not running. *autonudge_loaded* is
-    what :func:`_loop_rows` takes as *loaded*. *subscriptions_wakes_per_day* is
+    what :func:`_loop_rows` takes as *loaded*, and *autonudge_jobs* every loop it reads:
+    those the AutoNudge store's rows do not hold (the quiet-time schedule's,
+    :func:`_loop_job_rows`) are listed with them, whether or not that file exists. *subscriptions_wakes_per_day* is
     the running service's daily wake limit, *subscriptions_dormant* its unstarted
     records' reasons, as :func:`_resource_rows` takes them.
     The caller reads config and the
@@ -717,6 +745,10 @@ def collect(
         ),
     }
     reports = [_report(source, locators[source], build) for source, build in builders.items()]
+    if autonudge_jobs:
+        loops = next(r for r in reports if r.source == "autonudge")
+        saved = {row.id for row in loops.rows}
+        loops.rows.extend(row for row in _loop_job_rows(autonudge_jobs) if row.id not in saved)
     hooks = next(r for r in reports if r.source == "webhook_source")
     if legacy_webhook_token and hooks.state == STORE_MISSING:
         # No store file: intake still accepts the config token, with the switch on.

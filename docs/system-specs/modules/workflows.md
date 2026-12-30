@@ -1538,7 +1538,9 @@ admission and the key's write) and just after it. An app that lost any of them b
 the run starts is refused as its next start would be: no run starts, the admitted slot is
 given back and the key keeps nothing. When it lost them while the run started, the
 run is cancelled and the start is answered as made, 202 with that run and no error text, so
-its `Idempotency-Key` keeps the answer and starts no second run. The key and the run's id are on
+its `Idempotency-Key` keeps the answer and starts no second run. A cancel is judged again as
+its answer leaves: it always takes effect, and an app that may no longer read the run gets its
+id and status, without its result and error text. The key and the run's id are on
 disk before the run starts (`before_start` of `start_definition`, `crew_api_idempotency.keep_first`),
 and before a saved task plan is registered or stored,
 so a start cut off before its answer is found by that id on a retry, and never started again; a key
@@ -2070,7 +2072,8 @@ caller class:
   call to rerun from with any edited source), followed by ` args=<JSON>` when the
   body carries a non-empty `args` object, since the routes hand it to the run and a
   task plan with no `input` takes `args.input`; the suffix is inside the one
-  `TASK_PREVIEW_CHARS` clip, so a long preview cuts it. `model_start_refusal` reads each
+  `TASK_PREVIEW_CHARS` clip, so a long preview cuts it, and the dashboard card then opens the
+  whole text (`spawn_preview.openable_text`, at most `WHOLE_TEXT_CHARS`, which is all a parked start keeps of it). `model_start_refusal` reads each
   CRLF in that text as a line break before it calls the helper, and a lone carriage
   return still hides the text. A step session (`wf:`, `wf-pool:`,
   `wf-unpooled:`, `wf-worker:`) asks under its run's origin session, so the card

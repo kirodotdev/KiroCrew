@@ -597,7 +597,7 @@ def test_pending_confirm_readds_entry_when_deploy_raises(monkeypatch, tmp_path):
     # A plain sentence for the banner, the exception class behind Details. The
     # sentence must not claim nothing was published: the exception can fire after
     # the S3 sync succeeded, so content may already be live.
-    assert "not known whether anything was published" in body["error"]
+    assert "may have published something" in body["error"]
     assert "nothing was published" not in body["error"]
     assert "TimeoutExpired" in body["details"]
     # And the entry is retryable rather than lost.

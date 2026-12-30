@@ -59,6 +59,12 @@ export function BarsRoom({ children }: { children: ReactNode }) {
   )
 }
 
+/** Words on their way, in plain sight, at the end of the row that shows. The status line says it
+ *  too. As wide as Send and the switch, whose place it takes beside the field. */
+export function SendingWord() {
+  return <span aria-hidden="true" className="min-w-14.5 shrink-0 px-0.5 text-center text-[13px] leading-4.5 font-medium whitespace-nowrap text-accent" data-testid="desktop-agent-sending">{i18nT('pages.chat.elicitationCard.sending')}</span>
+}
+
 /** What a listening face shows in the field's place: the reply being read
  *  aloud. Null when the words heard, which are the field's, show there. */
 export function VoiceWords({ line }: { line: FaceLine }) {

@@ -1757,12 +1757,13 @@ class TestTheReportOnlyFloors:
             return real_wait(pending, timeout=timeout)
 
         monkeypatch.setattr(floor, "futures_wait", wait_after_release)
+        monkeypatch.setattr(floor, "_monotonic", lambda: 100.0)
         try:
             left = pool.submit(release.wait, _JOIN_CEILING_SECS)
             assert calls == [left]
             floor._join_shared_pool_work()
             assert [pending for pending, _timeout in waited] == [[left]]
-            assert 0 < waited[0][1] <= floor._POOL_JOIN_SECS
+            assert waited[0][1] == floor._POOL_JOIN_SECS
             assert left.done() and calls == []
             # Nothing left running: nothing is waited for.
             pool.submit(lambda: None).result(_JOIN_CEILING_SECS)
@@ -1780,8 +1781,9 @@ class TestTheReportOnlyFloors:
         monkeypatch.setattr(floor, "_POOL_CALLS", [wedged])
         bounds: list = []
         monkeypatch.setattr(floor, "futures_wait", lambda _pending, timeout: bounds.append(timeout))
+        monkeypatch.setattr(floor, "_monotonic", lambda: 100.0)
         floor._join_shared_pool_work()
-        assert len(bounds) == 1 and 0 < bounds[0] <= floor._POOL_JOIN_SECS
+        assert bounds == [floor._POOL_JOIN_SECS]
         assert not wedged.done() and floor._POOL_CALLS == []
 
     def test_teardown_also_waits_for_a_call_that_a_waited_call_submits(self, monkeypatch):

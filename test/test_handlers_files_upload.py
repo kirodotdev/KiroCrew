@@ -19,19 +19,23 @@ import logging
 import mimetypes
 import os
 import stat
+import sys
 import threading
 import tracemalloc
 import zipfile
 from pathlib import Path
+from typing import Callable
 from unittest.mock import MagicMock, patch
 
 import aiohttp
 import pytest
+import short_write_fakes
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from kiro_crew import platform_compat
+from kiro_crew import platform_compat, platform_compat_files
 from kiro_crew.dashboard.handlers.files import _write_file_restricted, api_upload_file
+from kiro_crew.testing.links import make_dir_link
 
 
 def _make_app() -> web.Application:
@@ -63,6 +67,17 @@ def upload_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return target
 
 
+def _left_behind(caplog: pytest.LogCaptureFixture, folder: Path) -> list[str]:
+    """The files directly in *folder* that a cleanup logged as left behind."""
+    return [
+        str(r.args[0])
+        for r in caplog.records
+        if r.name == "kiro_crew.dashboard.handlers.files"
+        and r.getMessage().startswith("upload.file cleanup left ")
+        and Path(r.args[0]).parent == folder
+    ]
+
+
 def _minimal_docx_bytes() -> bytes:
     """Produce just-enough valid ZIP bytes for ``zipfile.is_zipfile`` to
     return True. We don't need a parseable docx — the diagnostic block
@@ -89,6 +104,199 @@ def test_write_file_restricted_preserves_binary_bytes_in_windows_text_mode(
 
     assert destination.read_bytes() == payload
     assert state["translated"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", short_write_fakes.KINDS)
+async def test_an_upload_the_disk_cuts_short_is_stored_whole_or_refused(
+    upload_dir: Path, mock_sel, monkeypatch, kind: str
+) -> None:
+    """``write(2)`` may store part of the file and report the count with no error."""
+    payload = b"%PDF-1.7\n" + b"x" * 50_000 + b"\n%%EOF\n"
+    form = aiohttp.FormData()
+    form.add_field("file", payload, filename="report.pdf", content_type="application/pdf")
+    with monkeypatch.context() as patched:
+        short_write_fakes.install(patched, upload_dir, kind)
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.post("/api/upload/file", data=form)
+            status, body = resp.status, await resp.text()
+    if kind == "partial":
+        assert status == 200, body
+        (stored,) = upload_dir.iterdir()
+        assert stored.read_bytes() == payload
+    else:
+        assert status == 500, body
+        assert list(upload_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("kind", short_write_fakes.KINDS)
+def test_a_write_the_disk_cuts_short_leaves_the_whole_file_or_none(
+    tmp_path: Path, monkeypatch, kind: str
+) -> None:
+    """The writer removes its own file: a cancelled upload's worker thread runs on after
+    the request is gone, with no handler left to remove what it wrote."""
+    payload = b"%PDF-1.7\n" + b"x" * 50_000 + b"\n%%EOF\n"
+    destination = tmp_path / "report.pdf"
+    with monkeypatch.context() as patched:
+        short_write_fakes.install(patched, tmp_path, kind)
+        if kind == "partial":
+            _write_file_restricted(destination, payload)
+        else:
+            with pytest.raises(OSError):
+                _write_file_restricted(destination, payload)
+    if kind == "partial":
+        assert destination.read_bytes() == payload
+    else:
+        assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", ["fsync", "close"])
+async def test_an_upload_is_refused_when_the_disk_reports_it_is_full_after_the_write(
+    upload_dir: Path, mock_sel, monkeypatch, call: str
+) -> None:
+    """A disk that takes the bytes late, as NFS does, reports that it is full at the sync or
+    the close, after every ``write(2)`` has succeeded."""
+    form = aiohttp.FormData()
+    form.add_field("file", b"x" * 50_000, filename="notes.txt", content_type="text/plain")
+    with monkeypatch.context() as patched:
+        short_write_fakes.install_late(patched, upload_dir, call)
+        async with TestClient(TestServer(_make_app())) as client:
+            status = (await client.post("/api/upload/file", data=form)).status
+    assert status == 500
+    assert list(upload_dir.iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failures", [1, 2], ids=["once", "both-times"])
+async def test_an_upload_the_disk_cannot_identify_is_removed_or_logged(
+    upload_dir: Path, mock_sel, monkeypatch, caplog, failures: int
+) -> None:
+    """A network disk can make the file and then fail to say which file it is."""
+    upload_dir.mkdir()
+    real_fstat = os.fstat
+    asked = 0
+
+    def fstat(fd: int) -> os.stat_result:
+        nonlocal asked
+        found = real_fstat(fd)
+        if any(os.path.samestat(found, os.stat(entry)) for entry in upload_dir.iterdir()):
+            asked += 1
+            if asked <= failures:
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return found
+
+    monkeypatch.setattr(os, "fstat", fstat)
+    form = aiohttp.FormData()
+    form.add_field("file", b"body\n", filename="notes.txt", content_type="text/plain")
+    async with TestClient(TestServer(_make_app())) as client:
+        assert (await client.post("/api/upload/file", data=form)).status == 500
+    left = [str(path) for path in upload_dir.iterdir()]
+    assert len(left) == failures - 1
+    assert _left_behind(caplog, upload_dir) == left
+
+
+def test_a_write_cut_short_in_a_linked_folder_leaves_no_file(tmp_path: Path, monkeypatch) -> None:
+    """An uploads folder that is a link to another folder is cleaned up as well."""
+    target = tmp_path / "bigger-disk"
+    target.mkdir()
+    make_dir_link(tmp_path / "uploads", target)
+    with monkeypatch.context() as patched:
+        short_write_fakes.install(patched, target, "then_enospc")
+        with pytest.raises(OSError):
+            _write_file_restricted(tmp_path / "uploads" / "report.pdf", b"x" * 50_000)
+    assert list(target.iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows renames no file open for writing")
+@pytest.mark.parametrize("replacement", [b"another writer's file", None], ids=["taken", "gone"])
+async def test_an_upload_cut_short_keeps_the_file_that_took_its_name(
+    upload_dir: Path, mock_sel, monkeypatch, caplog, replacement: bytes | None
+) -> None:
+    """A file that takes the upload's name before the write fails is left whole, and
+    neither it nor a name that is gone is logged as a file left behind."""
+    form = aiohttp.FormData()
+    form.add_field("file", b"x" * 50_000, filename="notes.txt", content_type="text/plain")
+    with monkeypatch.context() as patched:
+        taken = short_write_fakes.install_swap(patched, upload_dir, replacement)
+        async with TestClient(TestServer(_make_app())) as client:
+            status = (await client.post("/api/upload/file", data=form)).status
+    assert status == 500
+    (name,) = taken
+    assert (name.read_bytes() if name.exists() else None) == replacement
+    assert _left_behind(caplog, upload_dir) == []
+
+
+async def _post_an_upload_cut_short(
+    upload_dir: Path, monkeypatch: pytest.MonkeyPatch, held: Callable[[int, str], bool]
+) -> tuple[int, int]:
+    """POST one upload the disk cuts short; the status and the tries to delete it.
+
+    Each try to delete a file in *upload_dir* asks *held* with the try's number and the
+    path, and a true answer refuses it as Windows does for a file a program has open.
+    """
+    real_unlink = os.unlink
+    tries = 0
+
+    def unlink(path, *args, **kwargs):
+        nonlocal tries
+        if Path(path).parent == upload_dir:
+            tries += 1
+            if held(tries, str(path)):
+                exc = PermissionError(errno.EACCES, "in use", str(path))
+                exc.winerror = 32
+                raise exc
+        return real_unlink(path, *args, **kwargs)
+
+    form = aiohttp.FormData()
+    form.add_field("file", b"x" * 50_000, filename="notes.txt", content_type="text/plain")
+    with monkeypatch.context() as patched:
+        short_write_fakes.install(patched, upload_dir, "then_enospc")
+        patched.setattr(platform_compat_files, "_RMTREE_BACKOFF_SECONDS", 0)
+        patched.setattr(os, "unlink", unlink)
+        async with TestClient(TestServer(_make_app())) as client:
+            status = (await client.post("/api/upload/file", data=form)).status
+    return status, tries
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusals", [2, None], ids=["holder-lets-go", "stays-held"])
+async def test_the_removal_of_an_upload_cut_short_waits_for_a_program_that_holds_it(
+    upload_dir: Path, mock_sel, monkeypatch, caplog, refusals: int | None
+) -> None:
+    """Windows refuses to delete a file a scanner has open (WinError 32): the removal
+    retries, and a file that stays held is logged."""
+    status, tries = await _post_an_upload_cut_short(
+        upload_dir, monkeypatch, lambda n, _path: refusals is None or n <= refusals
+    )
+    assert status == 500
+    left = [str(p) for p in upload_dir.iterdir()]
+    assert _left_behind(caplog, upload_dir) == left
+    if refusals is None:
+        assert len(left) == 1
+    else:
+        assert left == []
+        assert tries == refusals + 1
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_takes_the_name_between_two_tries_to_remove_an_upload_is_kept(
+    tmp_path: Path, upload_dir: Path, mock_sel, monkeypatch, caplog
+) -> None:
+    """The removal waits between tries, so it checks whose file the name holds before each."""
+    other = tmp_path / "other.txt"
+    other.write_bytes(b"another writer's file")
+
+    def held_then_taken(n: int, path: str) -> bool:
+        if n == 1:
+            os.replace(other, path)  # rename-ok: the test swap
+        return n == 1
+
+    status, _tries = await _post_an_upload_cut_short(upload_dir, monkeypatch, held_then_taken)
+    assert status == 500
+    assert [p.read_bytes() for p in upload_dir.iterdir()] == [b"another writer's file"]
+    assert _left_behind(caplog, upload_dir) == []
 
 
 @pytest.mark.asyncio

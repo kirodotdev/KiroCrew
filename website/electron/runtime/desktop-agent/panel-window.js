@@ -87,6 +87,10 @@ const PANEL_PATH = "/desktop-agent";
 /** A press this soon, in ms, after the window got its keys is the one that gave
  *  it them. */
 const FIRST_CLICK_MS = 200;
+/** A load that the next one replaced (Chromium). */
+const ERR_ABORTED = -3;
+/** A page that is loaded this long, in ms, and did not report is no working panel. */
+const REPORTS_WITHIN_MS = 10_000;
 /** Electron `screen` events after which a shown panel is placed again. */
 const DISPLAY_EVENTS = Object.freeze(["display-added", "display-removed", "display-metrics-changed"]);
 
@@ -187,6 +191,12 @@ function createPanelWindow({
   const dashboardOrigin = originOf(backendUrl);
   let win = null;
   let loaded = false;
+  /** The last load of the page ended with no page. */
+  let failed = false;
+  /** When the page finished loading. */
+  let loadedAt = 0;
+  /** The document that last reported (`heard`). */
+  let reported = -1;
   /** The page's size in CSS pixels, kept across a hide, a reload and a new window. */
   let size = PANEL_FIRST_SIZE;
   /** Where the panel was last placed: the display's id, its work area, the
@@ -400,6 +410,7 @@ function createPanelWindow({
     });
     wc.on("did-finish-load", () => {
       loaded = true;
+      loadedAt = performance.now();
       flush();
     });
     // A gateway that rotated its secret answers 403: sign in again, as the
@@ -426,8 +437,17 @@ function createPanelWindow({
       pending.clear();
       onGone();
     });
-    load().catch((err) => log(`desktop agent panel: load failed: ${err && err.message}`));
+    wc.on("did-fail-load", (_event, code, _description, _url, isMainFrame) => {
+      if (isMainFrame === true && code !== ERR_ABORTED) failed = true;
+    });
+    start();
     return panel;
+  }
+
+  function start() {
+    // What is sent from here on is for the page that comes.
+    failed = loaded = false;
+    load().catch((err) => log(`desktop agent panel: load failed: ${err && err.message}`));
   }
 
   /** Whether `webContents` is the panel's own document. */
@@ -523,8 +543,13 @@ function createPanelWindow({
     return true;
   }
 
+  /** The panel's window, with its page on the way or there. One that failed to load is tried
+   *  again: loaded for a routine, nobody saw it fail. So is one that loaded and never reported. */
   function ensure() {
-    return alive() ? win : create();
+    if (!alive()) return create();
+    const silent = loaded && reported !== documents && performance.now() - loadedAt > REPORTS_WITHIN_MS;
+    if (failed || silent) start();
+    return win;
   }
 
   return {
@@ -547,6 +572,14 @@ function createPanelWindow({
         panel.focus();
       }
       return panel;
+    },
+    /** The page reported, so it works. */
+    heard() {
+      reported = documents;
+    },
+    /** Have the panel's page loaded, and show nothing. */
+    load() {
+      ensure();
     },
     hide() {
       if (!alive() || !win.isVisible()) return;

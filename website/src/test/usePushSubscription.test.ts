@@ -3,13 +3,26 @@ import { renderHook, act, waitFor } from '@testing-library/react'
 import { usePushSubscription } from '../hooks/usePushSubscription'
 import { api } from '../api/client'
 
+/** Real points on the curve: the hook refuses made-up bytes. */
+const P256_POINTS = vi.hoisted(() => ({
+  G: 'BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU',
+  G2: 'BHzyexiNA09-ilI4AwS1GsPAiWnid_IbNaYLSPxHZpl4B3dVENuO0EApPZrGn3Qw27p9reY86YIpngS3nSJ4c9E',
+  G3: 'BF7L5NGmMwpEyPfvlR1L8WXmxrch762phftBZhvG5_1shzRkDEmY_343SwbOGmSi7NgqsDY4T7g9mnmxJ6J9UDI',
+}))
+
 vi.mock('../api/client', () => ({
   api: {
-    vapidPublicKey: vi.fn(() => Promise.resolve({ publicKey: 'BExamplePublicKeyBase64Url' })),
+    vapidPublicKey: vi.fn(() => Promise.resolve({ publicKey: P256_POINTS.G })),
     subscribePush: vi.fn(() => Promise.resolve({ ok: true, endpoint: 'https://push/x' })),
     unsubscribePush: vi.fn(() => Promise.resolve({ ok: true, removed: true })),
   },
 }))
+
+const pointBytes = (point: string) =>
+  Array.from(atob(point.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0))
+
+/** Watches the real import, so `settle` can wait for it. */
+let importKey: ReturnType<typeof vi.spyOn>
 
 function installPushMocks(existing: { endpoint: string } | null) {
   const subscription = {
@@ -33,9 +46,11 @@ function installPushMocks(existing: { endpoint: string } | null) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  importKey = vi.spyOn(crypto.subtle, 'importKey')
 })
 
 afterEach(() => {
+  importKey.mockRestore()
   vi.useRealTimers()
 })
 
@@ -89,8 +104,7 @@ describe('usePushSubscription', () => {
   it('subscribe() re-subscribes when the existing key no longer matches the server VAPID key', async () => {
     const { subscription, pushManager } = installPushMocks({ endpoint: 'https://push.example.com/x' })
     // Give the existing subscription an applicationServerKey that differs from
-    // the one urlBase64ToArrayBuffer('BExamplePublicKeyBase64Url') produces, so
-    // the rotation-mismatch branch fires.
+    // the gateway's mocked key, so the rotation-mismatch branch fires.
     ;(subscription as unknown as { options: unknown }).options = {
       applicationServerKey: new Uint8Array([1, 2, 3]).buffer,
     }
@@ -230,5 +244,237 @@ describe('usePushSubscription', () => {
     delete (globalThis as unknown as { PushManager?: unknown }).PushManager
     const { result } = renderHook(() => usePushSubscription())
     expect(result.current.supported).toBe(false)
+  })
+})
+
+/** A browser that keeps one subscription: `subscribe()` makes it on the key it is
+ *  given, and `unsubscribe()` removes it. */
+function installDevice(heldKey: number[] | 'hidden' | null) {
+  const pushManager = installPushMocks(null).pushManager as unknown as Record<
+    'getSubscription' | 'subscribe',
+    ReturnType<typeof vi.fn>
+  >
+  let live: { endpoint: string } | null = null
+  const drop = vi.fn(async () => {
+    live = null
+    return true
+  })
+  const make = (endpoint: string, applicationServerKey?: ArrayBuffer) => {
+    const sub = { endpoint, options: { applicationServerKey }, toJSON: () => ({ endpoint }), unsubscribe: drop }
+    live = sub
+    return sub
+  }
+  if (heldKey) make('https://push/old', heldKey === 'hidden' ? undefined : new Uint8Array(heldKey).buffer)
+  pushManager.getSubscription.mockImplementation(async () => live)
+  pushManager.subscribe.mockImplementation(async (o: { applicationServerKey: ArrayBuffer }) =>
+    make('https://push/new', o.applicationServerKey),
+  )
+  return { pushManager, drop, held: () => live?.endpoint }
+}
+
+/** Let everything already under way finish, including Web Crypto work. */
+const settle = () =>
+  act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await Promise.allSettled(importKey.mock.results.map(({ value }) => value))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+
+/** Click the toggle without waiting on the click itself, which may never end. */
+async function click(toggle: () => Promise<void>) {
+  act(() => void toggle())
+  await settle()
+}
+
+async function openSettings() {
+  const { result } = renderHook(() => usePushSubscription())
+  await settle()
+  return result
+}
+
+describe('usePushSubscription after a push key change', () => {
+  const SERVER_KEY = pointBytes(P256_POINTS.G2)
+  const OLD_KEY = pointBytes(P256_POINTS.G3)
+  const ON = { subscribed: true, busy: false, error: null }
+  const OFF = { subscribed: false, busy: false, error: null }
+  const answer = { publicKey: P256_POINTS.G2 }
+  const damagedAnswer = {
+    publicKey: btoa(String.fromCharCode(...SERVER_KEY.map((byte, i) => (i === 40 ? byte ^ 1 : byte)))),
+  }
+  const serverKey = api.vapidPublicKey as ReturnType<typeof vi.fn>
+  const register = api.subscribePush as ReturnType<typeof vi.fn>
+  const remove = api.unsubscribePush as ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    serverKey.mockResolvedValue(answer)
+  })
+
+  afterEach(() => {
+    vi.resetAllMocks() // clearAllMocks keeps a mocked answer
+  })
+
+  /** Hold the next key request open. Call the result to answer it. */
+  function holdKey() {
+    let load = () => {}
+    serverKey.mockReturnValueOnce(new Promise((resolve) => (load = () => resolve(answer))))
+    return load
+  }
+
+  it.each([
+    ['off for a subscription on the old key', OLD_KEY, OFF, () => {}],
+    ['on for a subscription on the current key', SERVER_KEY, ON, () => {}],
+    ['on when the browser hides the key', 'hidden' as const, ON, () => {}],
+    ['on when the gateway cannot be reached', OLD_KEY, ON, () => serverKey.mockRejectedValue(new Error('503'))],
+    ['on when the gateway has no key', OLD_KEY, ON, () => serverKey.mockResolvedValue({ publicKey: '' })],
+    [
+      'on when the gateway key is truncated',
+      OLD_KEY,
+      ON,
+      () => serverKey.mockResolvedValue({ publicKey: answer.publicKey.slice(0, 40) }),
+    ],
+    [
+      'on when the gateway key has a damaged byte',
+      OLD_KEY,
+      ON,
+      () => serverKey.mockResolvedValue(damagedAnswer),
+    ],
+    ['off when this device has no subscription', null, OFF, () => {}],
+  ])('opens as %s, and changes nothing', async (_name, key, shown, arrange) => {
+    const { pushManager, drop } = installDevice(key)
+    arrange()
+    const result = await openSettings()
+    expect(result.current).toMatchObject(shown)
+    for (const change of [drop, pushManager.subscribe, register, remove, Notification.requestPermission]) {
+      expect(change).not.toHaveBeenCalled()
+    }
+  })
+
+  /** Hold the next read of the subscription open. Call the result to answer it
+   *  with what the browser held when it was asked. */
+  function holdRead({ pushManager }: ReturnType<typeof installDevice>) {
+    let end = () => {}
+    const asked = pushManager.getSubscription()
+    pushManager.getSubscription.mockReturnValueOnce(new Promise((resolve) => (end = () => resolve(asked))))
+    return end
+  }
+
+  it('keeps push on when a click turned it on before the first read ended', async () => {
+    const read = holdRead(installDevice(null))
+    const result = await openSettings()
+    await click(result.current.subscribe)
+    read()
+    await settle()
+    expect(result.current).toMatchObject(ON)
+  })
+
+  it('shows a working subscription as on when a click failed before the first read ended', async () => {
+    const read = holdRead(installDevice(SERVER_KEY))
+    const result = await openSettings()
+    serverKey.mockRejectedValueOnce(new Error('503'))
+    await click(result.current.subscribe)
+    expect(result.current.error).toMatch(/turn on notifications/i)
+    read()
+    await settle()
+    expect(result.current).toMatchObject({ subscribed: true, busy: false })
+  })
+
+  it.each([
+    ['on when another tab repairs the device', SERVER_KEY, ON],
+    ['off when another tab turns push off', null, OFF],
+  ])('ends as %s during the key check', async (_name, key, shown) => {
+    const { pushManager, drop } = installDevice(OLD_KEY)
+    const load = holdKey()
+    const result = await openSettings()
+    await drop()
+    if (key) await pushManager.subscribe({ applicationServerKey: new Uint8Array(key).buffer })
+    load()
+    await settle()
+    expect(result.current).toMatchObject(shown)
+  })
+
+  it('keeps push on when clicks repaired it before the key check ended', async () => {
+    installDevice(OLD_KEY)
+    const load = holdKey()
+    const result = await openSettings()
+    await click(result.current.unsubscribe)
+    await click(result.current.subscribe)
+    load()
+    await settle()
+    expect(result.current).toMatchObject(ON)
+  })
+
+  it('still reads as turning off when the key check ends during that click', async () => {
+    const { drop } = installDevice(OLD_KEY)
+    const load = holdKey()
+    const result = await openSettings()
+    drop.mockReturnValueOnce(new Promise(() => {}))
+    await click(result.current.unsubscribe)
+    load()
+    await settle()
+    expect(result.current).toMatchObject({ subscribed: true, busy: true })
+  })
+
+  it.each([
+    ['is removed', () => Promise.resolve({ ok: true })],
+    ['cannot be removed', () => Promise.reject(new Error('503'))],
+    ['removal never answers', () => new Promise(() => {})],
+  ])('one click moves the device to the current key when the old endpoint %s', async (_name, removal) => {
+    const { pushManager, held } = installDevice(OLD_KEY)
+    remove.mockImplementationOnce(removal)
+    const result = await openSettings()
+    await click(result.current.subscribe)
+    expect([...new Uint8Array(pushManager.subscribe.mock.calls[0][0].applicationServerKey)]).toEqual(SERVER_KEY)
+    expect(held()).toBe('https://push/new')
+    expect(register).toHaveBeenCalledExactlyOnceWith({ endpoint: 'https://push/new' })
+    expect(remove).toHaveBeenCalledExactlyOnceWith('https://push/old')
+    expect(remove.mock.invocationCallOrder[0]).toBeGreaterThan(register.mock.invocationCallOrder[0])
+    expect(result.current).toMatchObject(ON)
+  })
+
+  it.each([
+    ['after', () => () => {}],
+    ['before', holdRead],
+  ])('ends off when another tab turns push off during a click made %s the first read', async (_name, hold) => {
+    const device = installDevice(OLD_KEY)
+    const { pushManager, drop } = device
+    const read = hold(device)
+    const result = await openSettings()
+    const load = holdKey()
+    await click(result.current.subscribe)
+    read()
+    await settle()
+    await drop()
+    load()
+    await settle()
+    expect(pushManager.subscribe).not.toHaveBeenCalled()
+    expect(register).not.toHaveBeenCalled()
+    expect(result.current).toMatchObject(OFF)
+  })
+
+  it('keeps the endpoint registered when the browser reuses it', async () => {
+    installDevice(OLD_KEY).pushManager.subscribe.mockResolvedValue({ endpoint: 'https://push/old', toJSON: () => ({}) })
+    const result = await openSettings()
+    await click(result.current.subscribe)
+    expect(register).toHaveBeenCalledOnce()
+    expect(remove).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['has no key', { publicKey: '' }],
+    ['has a truncated key', { publicKey: answer.publicKey.slice(0, 40) }],
+    [
+      'has a key with the wrong point prefix', // the import alone accepts this 7
+      { publicKey: btoa(String.fromCharCode(7, ...SERVER_KEY.slice(1))) },
+    ],
+    ['has a key with a damaged byte', damagedAnswer],
+  ])('leaves the subscription alone when turned on while the gateway %s', async (_name, badAnswer) => {
+    const { drop, held } = installDevice(OLD_KEY)
+    const result = await openSettings()
+    serverKey.mockResolvedValue(badAnswer)
+    await click(result.current.subscribe)
+    expect(drop).not.toHaveBeenCalled()
+    expect(held()).toBe('https://push/old')
+    expect(result.current).toMatchObject({ subscribed: false, busy: false })
+    expect(result.current.error).toMatch(/turn on notifications/i)
   })
 })
