@@ -82,6 +82,7 @@
      `-subtle` companion, so the wash is derived here — `mcpAppTheme.ts` derives
      the MCP-app info wash from the same 12% and a test pins the two equal. */
   --color-bg: var(--bg);
+  --color-app: var(--app-bg);
   --color-bg-accent: var(--bg-accent);
   --color-bg-elevated: var(--bg-elevated);
   --color-bg-hover: var(--bg-hover);

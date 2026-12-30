@@ -246,10 +246,10 @@
    The Bot page docks the same panel inside its own page, so this stays scoped to
    the actbar slot. */
 #activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] {
-  margin: 8px 8px 8px 0; border-width: 1px; border-radius: 0 12px 12px 0; background-color: var(--card);
+  margin: var(--g) var(--g) var(--g) 0; border-width: 1px; border-radius: 0 var(--container-radius) var(--container-radius) 0; background-color: var(--card);
   box-shadow: var(--shadow-sm);
 }
-#activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] [data-testid="side-panel-strip"] { border-top-left-radius: 0; border-top-right-radius: 12px; }
+#activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] [data-testid="side-panel-strip"] { border-top-left-radius: 0; border-top-right-radius: var(--container-radius); }
 [data-testid="dashboard-shell"]:has(#activity-bar-slot [data-panel-docked="right"]) {
   & [data-container-frame] { padding-right: 0; }
   & [data-container="chat"] { border-right-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; box-shadow: none; }

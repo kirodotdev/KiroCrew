@@ -72,7 +72,7 @@ export default function ChatPageFrame({
          attribute carries a guarantee about a case it cannot affect. */
       data-owns-swipe={embedded ? undefined : 'left right'}
       data-container-frame={embedded ? undefined : ''}
-      className={`flex flex-1 min-h-0 h-full overflow-hidden relative${embedded ? '' : ' md:p-2 md:gap-2'}`}
+      className={`flex flex-1 min-h-0 h-full overflow-hidden relative${embedded ? '' : ' md:p-[var(--g)] md:gap-[var(--g)]'}`}
       /* Published here, not on the chat pane, because the side panel (Activity,
          Browser, SideChat's composer and follow-up chips) is this element's
          child and the chat pane's SIBLING. Anything that reads the setting via

@@ -576,6 +576,7 @@
 }
 [data-theme="kiro-light"]{
   --bubble:#dcdadf;
+  --app-bg:#f2f1f4;
   --bg:#ffffff;--bg-accent:#f5f5f5;--bg-elevated:#ffffff;--bg-hover:#f0f0f0;
   --card:#ffffff;--card-fg:#19161d;--card-hl:rgba(0,0,0,.03);
   --panel:#fafafa;--panel-strong:#f5f5f5;

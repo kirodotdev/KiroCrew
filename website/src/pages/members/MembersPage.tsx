@@ -888,7 +888,7 @@ export default function MembersPage() {
       {/* Card columns (roster + thread) keep the page's original insets. The
           right one is a desktop card inset: in the phone layout the thread is
           the page, and the chat column's own px-4 is its whole side inset. */}
-      <div className="flex flex-1 min-w-0 gap-2 md:pl-2 md:pt-2 md:pr-2 pb-2">
+      <div className="flex flex-1 min-w-0 gap-[var(--g)] md:pl-[var(--g)] md:pt-[var(--g)] md:pr-[var(--g)] pb-2 md:pb-[var(--g)]">
       {/* Member list. Below md the page is single-pane: the roster IS the
           page until a member is picked, then the thread takes over and the
           header's back button returns here. Two fixed rails (264+300px)

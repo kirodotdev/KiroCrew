@@ -373,10 +373,9 @@
 
 /* ── Topbar glass ── */
 .topbar-glass{
-  /* The header is always the app background, the same token as the rail: glass and theme
-     chrome never tint it. A hairline sits under it. */
-  background:var(--bg);
-  border-bottom:1px solid var(--border);
+  /* Chrome is flat: the header is always the app background, the same token as the rail, and
+     draws no line. Glass and theme chrome never tint it. */
+  background:var(--app-bg);
   /* Own compositing layer, for the blur above.
 
      The two readout groups inside this header carry `container-type:
