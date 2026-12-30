@@ -4648,13 +4648,15 @@ card is raised is not lost.
 
 `analyzer.py` is pure: command, script texts and a program lookup in; steps,
 irreversible losses and an "unchecked" flag out, as message ids plus arguments that
-the web catalogs word. `rules.json` is the shipped table. It gives up rather than
+the web catalogs word. `rules.json` is the shipped table. `bounds.py` holds how much of
+a command is read in a card's time and where a long one is cut. It gives up rather than
 guess: when the shell reader leaves any text unaccounted for (not a word, redirect,
 here-document, operator or comment) the whole command is shown raw. An unrecognised
 Python call, a `find -exec`, a `git checkout` of a name that may be a branch, and a
 dry run are "not checked". A script's text is shown only while nothing earlier in
 the command may have rewritten it. Interpreter flags outside a short list, and a
-shell script holding a carriage return, leave the script unread. A variable or Python
+shell script holding a carriage return, leave the script unread. A Python script with
+CRLF line endings is read; a lone carriage return leaves any script unread. A variable or Python
 name is written into a target only when its value is certain (for a shell variable, a
 literal assignment at the start of a command with no subshell, pipe or writing builtin);
 otherwise the card shows the name as written. Only a first `cd` moves the folder a

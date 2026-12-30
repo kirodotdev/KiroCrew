@@ -17,6 +17,7 @@ from kiro_crew.security import soft_confirm
 from kiro_crew.security.shell_commands import SUBST, HereDoc, ShellCommand, ShellWord, read_commands
 
 from .also import RUNS_PROGRAM, also, wget_as_curl
+from .bounds import MAX_COMMAND, head_of, too_long
 from .calm import (
     calm_commands,
     look_of,
@@ -58,11 +59,6 @@ from .steps import (
     rules,
 )
 
-#: Past either bound only the start of a command is read, up to ``MAX_SHELL``, and
-#: the rest is said to be unexplained: reading it all takes over 50 ms. Here-document
-#: bodies cost little, so they count only toward ``MAX_COMMAND``.
-MAX_SHELL = 2_500
-MAX_COMMAND = 32_000
 #: More steps than this are shown raw, for the same reason.
 MAX_STEPS = 300
 #: Up to this long, the cloud catalog reads each step with all that came before it.
@@ -1502,60 +1498,13 @@ def _called(
     return found, rest
 
 
-def _too_long(command: str) -> bool:
-    """Whether *command* is past what is read in a card's time."""
-    if len(command) <= MAX_SHELL:
-        return False
-    # Without a here-document every character is shell text: no need to read it.
-    if len(command) > MAX_COMMAND or "<<" not in command:
-        return True
-    parts = read_commands(command, heredocs=True, nested=False)
-    bodies = sum(len(doc.body) for part in parts for doc in part.heredocs)
-    return len(command) - bodies > MAX_SHELL
-
-
-#: Words that open a block, wherever they stand: counting one too many only cuts less.
-_OPENS = frozenset({"if", "for", "while", "until", "case", "select", "{"})
-_CLOSES = frozenset({"fi", "done", "esac", "}"})
-#: Words a closing word may stand after and still close.
-_LEADS = frozenset({"then", "do", "else", "elif", "!", "time"})
-
-
-def _head(command: str) -> str:
-    """The whole top-level commands of *command* that end inside ``MAX_SHELL``; ""
-    when there is none."""
-    parts = list(read_commands(command[:MAX_SHELL], heredocs=True, nested=False))
-    head = blocks = parens = ticks = tests = body = 0
-    # The last part may be cut short, so no cut is made at its end.
-    for part in parts[:-1]:
-        raws = [word.raw for word in part.argv]
-        blocks += sum(raw in _OPENS for raw in raws)
-        for raw in raws:
-            if raw in _CLOSES:
-                blocks -= 1
-            elif raw not in _LEADS:
-                break
-        tests += raws.count("[[") - raws.count("]]")
-        parens += (part.separator == "(") - (part.separator == ")")
-        ticks += part.separator == "`"
-        for doc in part.heredocs:
-            # A body nothing closed reaches past every cut.
-            body = max(body, doc.tail if doc.tail > doc.end else MAX_SHELL + 1)
-        if not part.steps or part.separator not in (";", "\n", "&&", "||"):
-            continue
-        end = part.steps[-1].end
-        if not (blocks or parens or tests or ticks % 2) and end >= body:
-            head = end
-    return command[:head]
-
-
 def _walk(
     command: str,
     files: Mapping[str, Script],
     locate: Callable[[str], str | None] | None,
     folder: str,
 ) -> tuple[_Reading, list[dict[str, Any]]]:
-    source = _head(command) if _too_long(command) else command
+    source = head_of(command) if too_long(command) else command
     if command and not source:
         raise _Too
     reading = _Reading(files=files, locate=locate, folder=folder)
@@ -1600,7 +1549,7 @@ def analyze(
         return {
             "v": 1,
             "ok": True,
-            "raw": command if _too_long(command) else raw_view(command),
+            "raw": command if too_long(command) else raw_view(command),
             "command": command,
             "steps": steps,
             "losses": losses,

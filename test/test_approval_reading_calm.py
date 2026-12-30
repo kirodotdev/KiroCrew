@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from kiro_crew.approval_reading import analyzer, exact
+from kiro_crew.approval_reading import analyzer, bounds, exact
+from kiro_crew.approval_reading.bounds import head_of
 
 CALM = {"s.try_copy", "s.try_delete", "s.try_add", "s.try_push", "s.try_commit", "s.try_cloud",
         "s.help_only", "d.check_id", "d.check_named", "d.cloud_read", "d.github_read",
@@ -222,7 +223,7 @@ def test_a_cut_pattern_is_not_the_file_emptied() -> None:
 
 
 #: Enough to carry a command past the bound.
-LONG = "a" * analyzer.MAX_SHELL
+LONG = "a" * bounds.MAX_SHELL
 
 
 @pytest.mark.parametrize("tail", [LONG, "a" * analyzer.MAX_COMMAND], ids=["shell", "whole"])
@@ -289,7 +290,7 @@ def test_no_cut_is_made_inside_anything_open(command: str) -> None:
 )
 def test_the_cut_keeps_a_closed_block_whole(block: str) -> None:
     command = f"{block}\necho {LONG}"
-    assert analyzer._head(command) == f"{block}"
+    assert head_of(command) == f"{block}"
 
 
 def test_a_long_here_document_is_still_read_whole() -> None:

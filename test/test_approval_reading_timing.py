@@ -10,11 +10,11 @@ import time
 
 import pytest
 
-from kiro_crew.approval_reading import analyzer
+from kiro_crew.approval_reading import analyzer, bounds
 from kiro_crew.approval_reading.analyzer import Script, analyze
 from kiro_crew.approval_reading.gateway import TIMEOUT_SECS
 
-N = analyzer.MAX_SHELL - 100
+N = bounds.MAX_SHELL - 100
 #: A script file is bounded by its bytes, not by the command's bounds.
 SCRIPT_N = 31_900
 
