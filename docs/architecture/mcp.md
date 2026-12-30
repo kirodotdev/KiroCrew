@@ -3057,7 +3057,7 @@ read by the calling chat's stub, not by the server. `mcp_sent_file.SENT_FILES` l
 tools that send a file and where their arguments hold the paths. Before the stub forwards
 such a call it runs a short-lived child beside itself. The child checks the arguments as
 the server does, so both mean the same path, and copies nothing for a call the server will
-refuse. It reads each path with `safe_read_file_bytes` and puts a sealed copy, or a sealed
+refuse. It reads each path as the tool does (`_read`) and puts a sealed copy, or a sealed
 note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it with
 `read_chat_file`.
 
@@ -3081,6 +3081,9 @@ note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it
   the working folder. With no usable copy (`NotCopiedError`) the tool says the file was not copied.
 - A server the chat runs for itself is not shared, and `read_chat_file` opens the path
   directly.
+- `task_run` sends its spec's text to the gateway with the file's real path (`content` on
+  `POST /api/taskrunner`), so the run uses what the chat read. A spec with another hard
+  link is refused, as the Task Runner's own reader does. An inline spec names no file.
 - A browser `upload` ends in the gateway, not in the server, so its copy is a kind of its
   own (`browser_harness/upload_copy.py`): one sealed file with every file the call names,
   under the same token. The `browser` tool passes the token on and removes the copy when
