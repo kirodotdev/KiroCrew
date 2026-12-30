@@ -5381,9 +5381,13 @@ it, and a retry or continuation inherits it.
 
 **Parent work and event delivery.** `POST /api/spawn` returns
 `parent_work_supported=true` only for a parent resolved to a dashboard-owned
-slot (including linked channels). `spawn_run` then allows one short step of
-ready, non-overlapping parent work, at most one minute, before yielding the
-turn. This is model guidance, not a runtime timer. Without that receipt, or
+slot (including linked channels). `spawn_run` then tells the parent to go on with
+its own ready work that no child has, for as long as there is any, and then to
+yield the turn. A completion that arrives meanwhile waits for the running turn to end
+and enters the slot's queue after `INJECTION_TIMEOUT` (15 minutes by default); only
+then does a `wait` in that turn end for it. So the parent reads a child's result, a
+failure too, once its own work is done.
+This is model guidance, not a runtime timer. Without that receipt, or
 without useful parent work, yield immediately. Channel-only, nested and
 background callers retain the immediate-yield boundary. `spawn_continue` also retains its
 immediate-yield guidance. Do not duplicate delegated work or poll to stay busy.

@@ -1589,6 +1589,9 @@ def build_message(
             if _turn.SUGGEST_FOLLOWUP_GUIDANCE in _interactive_guidance:
                 _followup_block = _turn.SUGGEST_FOLLOWUP_GUIDANCE.lstrip("\n") + "\n\n"
                 parts.append(_followup_block)
+        if not interactive:
+            # A run no person reads has no reply rules; it plans its slow work like a chat.
+            parts.append(_turn.SLOW_WORK_GUIDANCE.lstrip("\n") + "\n\n")
         parts.append("[CURRENT USER REQUEST — respond to this]\n")
     # The current turn: a transform hook's output or the user's text, with quick
     # prompts expanded and forged boundaries scrubbed. Where the user's own text
@@ -1606,7 +1609,7 @@ def build_message(
         _user_part_index = len(parts)
     parts.append(_turn_neutralized)
     if not _guidance_precedes_request:
-        parts.extend(_interactive_guidance)
+        parts.extend(_interactive_guidance if interactive else [_turn.SLOW_WORK_GUIDANCE])
 
     # Widget instructions live in the bundled `widgets` skill.
 

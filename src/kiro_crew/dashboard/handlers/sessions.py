@@ -227,6 +227,7 @@ if TYPE_CHECKING:
         _note_tool_heartbeat,
         _forget_wait,
         _own_job_ended,
+        _own_job_reason,
         _provider_steer_stamp,
         _refuse_override_answer,
         _resolve_app_approval,

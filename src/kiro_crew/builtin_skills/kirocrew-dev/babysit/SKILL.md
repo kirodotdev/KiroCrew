@@ -115,7 +115,8 @@ plus `BITBUCKET_API_TOKEN`, or a `BITBUCKET_ACCESS_TOKEN`. A setup or authentica
 do not replace it with a legacy full-turn loop.
 
 The reply is a pending application request, not proof that the monitor armed.
-END THE TURN so the owning session can apply it. The operator can confirm it in
+Do not poll the pull request beside it: go on with work that does not need its
+answer, and with none left end the turn. The operator can confirm it in
 the dashboard; call `monitor_inspect()` at the start of a later user/wake turn,
 not after arming in the same turn. It takes no monitor id, target or session key.
 Its retained session-bound state is authoritative.
@@ -206,7 +207,8 @@ security. Fix, commit and push only within the user's authorization.
    pushes are authorized. Pass positive cycle and runtime bounds. For Kiro Crew
    preparation use kirocrew-prepare-pr's budget; never raise its cap yourself.
 2. Load the MCP tool by its exact id, as the `[TOOL NAMES]` block says, before calling it. Report only
-   that monitoring was REQUESTED and END YOUR TURN immediately. Application
+   that monitoring was REQUESTED, go on with work that does not need the
+   subject's answer, and with none left END YOUR TURN. Application
    happens when the turn's result is processed, not synchronously with the call.
 3. On a later turn, verify the applied transcript notice and session-bound state
    through `monitor_inspect()` where supported, the dashboard monitor/goal-loop

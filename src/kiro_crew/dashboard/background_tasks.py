@@ -1536,6 +1536,25 @@ def thread_wake_past_cap(state: Any, session_key: str) -> tuple[bool, float] | N
     return _past_cap(reg, threads.setdefault(session_key, deque()), count=False)
 
 
+def wake_would_stop(state: Any, slot_key: str, session_key: str) -> bool:
+    """Whether a wake turn that starts now would be past a cap. Counts nothing.
+
+    On the tab *slot_key* (``""``: no tab), or on the native Slack thread *session_key*.
+    """
+    from kiro_crew.constants import SLACK_NAMESPACE
+
+    if session_key.startswith(f"{SLACK_NAMESPACE}:"):
+        if thread_wake_past_cap(state, session_key) is not None:
+            return True
+    if not slot_key:
+        return False
+    reg = _registry(state)
+    return (
+        wake_paused_until(state, slot_key) is not None
+        or _past_cap(reg, reg["wakes"].get(slot_key, deque()), count=False) is not None
+    )
+
+
 def count_thread_wake(state: Any, session_key: str) -> None:
     """Count a thread's wake turn that passed :func:`thread_wake_past_cap` and now runs.
 
@@ -1574,6 +1593,7 @@ __all__ = [
     "uninstall",
     "wake_allowed",
     "wake_paused_until",
+    "wake_would_stop",
     "wake_asks_nobody",
     "running_wake_takes_no_grant",
     "wake_withholds_grants",
