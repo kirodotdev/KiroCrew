@@ -44,24 +44,39 @@ function bareText(node: Node): string {
   return [...node.childNodes].map(bareText).join('')
 }
 
-/** The table, when the HTML is one table and nothing else a reader would see. */
-function htmlTable(html: string): string | null {
+/** The table, when the HTML is one table and nothing else a reader would see,
+ *  and the plain text beside it is the same rows as TSV (a code view laid out
+ *  as a table writes tab-indented lines, not cells). */
+function htmlTable(html: string, text: string): string | null {
   const doc = new DOMParser().parseFromString(html, 'text/html')
   const table = doc.querySelector('table')
   // One cell, one row or one column is copied text, not a table to keep.
   if (table === null || table.rows.length < 2 || table.rows.length > MAX_ROWS) return null
   if (![...table.rows].some(r => r.cells.length > 1)) return null
-  if (bareText(doc.body) !== bareText(table)) return null
+  if (bareText(doc.body) !== bareText(table) || tsvLines(text)?.length !== table.rows.length) return null
+  // A caption, hidden text or two blocks in one cell would not survive one table line.
+  if (table.querySelector('caption, [hidden]') !== null) return null
+  if ([...table.querySelectorAll('[style]')].some(e => /display\s*:\s*none|visibility\s*:\s*hidden/i.test(e.getAttribute('style') ?? ''))) return null
+  if ([...table.querySelectorAll('td, th')].some(c => c.querySelectorAll('p, div, li, pre, blockquote').length > 1)) return null
   return hastTableToMarkdown(domToHast(table) as HastElement) || null
 }
 
-/** Tab-separated text as a spreadsheet writes it: two or more lines with the
- *  same number of tabs, and not every line indented with a tab (code). */
-function tsvTable(text: string): string | null {
+/** The lines of tab-separated text as a spreadsheet writes it: two or more
+ *  lines with the same number of tabs, and not every line indented with a tab
+ *  (code); else null. */
+function tsvLines(text: string): string[] | null {
   const lines = text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n')
   if (lines.length < 2 || lines.length > MAX_ROWS) return null
   const width = lines[0].split('\t').length
   if (width < 2 || lines.some(l => l.split('\t').length !== width) || lines.every(l => l.startsWith('\t'))) return null
+  return lines
+}
+
+/** TSV as a table. A quoted field (it may hold a tab) or a run of spaces,
+ *  which the table would collapse, leaves the text as it is. */
+function tsvTable(text: string): string | null {
+  const lines = tsvLines(text)
+  if (lines === null || lines.some(l => l.split('\t').some(c => c.startsWith('"') || /\s{2,}/.test(c)))) return null
   const row = (line: string) => el('tr', line.split('\t').map(c => el('td', c ? [{ type: 'text', value: c }] : [])))
   return hastTableToMarkdown(el('table', lines.map(row))) || null
 }
@@ -70,16 +85,20 @@ function tsvTable(text: string): string | null {
  *  clipboard with HTML but no lone table (a code editor, a web page) is never
  *  read as TSV: its tabs are indentation, not cell breaks. */
 export function clipboardTableToMarkdown(html: string, text: string): string | null {
-  return html.trim() ? htmlTable(html) : tsvTable(text)
+  return html.trim() ? htmlTable(html, text) : tsvTable(text)
 }
 
 type Position = { line: number; character: number }
 
-/** Whether `line` sits inside a fenced code block, where a paste stays text. */
+/** Whether `line` sits inside a fenced code block or on a fence line, where a
+ *  paste stays text. Any indent or `>` prefix counts: a fence in a list item
+ *  or a quote is still code. */
 function inFence(lines: string[], line: number): boolean {
+  const FENCE = /^[ \t>]*(`{3,}|~{3,})(.*)$/
+  if (FENCE.test(lines[line] ?? '')) return true
   let fence: string | null = null
   for (let i = 0; i < line; i++) {
-    const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(lines[i])
+    const m = FENCE.exec(lines[i])
     if (m === null) continue
     if (fence === null) fence = m[1]
     else if (m[1][0] === fence[0] && m[1].length >= fence.length && !m[2].trim()) fence = null

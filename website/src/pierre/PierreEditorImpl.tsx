@@ -155,8 +155,10 @@ export const PierreEditorImpl = forwardRef<PierreEditorHandle, {
    *  false when it renders the live diff. Called again when the baseline
    *  changes; never in the plain editor, never on unmount. */
   onLiveDiffDegraded?: (degraded: boolean) => void
+  /** A `.md` file: spreadsheet cells pasted in become a GFM table. */
+  tablePaste?: boolean
   className?: string
-}>(function PierreEditorImpl({ file, langHint, options, onChange, onSave, markers, onCursorChange, diffBase, diffSplit, diffExpandUnchanged, onLiveDiffDegraded, className }, ref) {
+}>(function PierreEditorImpl({ file, langHint, options, onChange, onSave, markers, onCursorChange, diffBase, diffSplit, diffExpandUnchanged, onLiveDiffDegraded, tablePaste, className }, ref) {
   const lang = file.lang || (langHint ? fenceLanguage(langHint) : undefined)
   const dark = useIsDark()
   const themes = usePierreThemes()
@@ -420,7 +422,8 @@ export const PierreEditorImpl = forwardRef<PierreEditorHandle, {
   // Spreadsheet cells pasted into a Markdown file become a GFM table. Capture
   // phase on the wrapper runs before Pierre's own paste listener inside its
   // shadow root; anything this does not convert reaches Pierre untouched.
-  const isMarkdown = /\.(md|markdown)$/i.test(file.name)
+  // Callers that edit a file opt in: a chat snippet named `snippet.md` is code.
+  const isMarkdown = tablePaste === true && /\.(md|markdown)$/i.test(file.name)
   useEffect(() => {
     const container = containerRef.current
     if (!isMarkdown || container === null) return

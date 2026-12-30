@@ -6,7 +6,7 @@ describe('clipboardTableToMarkdown', () => {
   it('turns a spreadsheet HTML table into a GFM table, first row as header, ragged rows padded', () => {
     const html = '<meta charset="utf-8"><style>td{color:red}</style><table><tr><td>Name</td><td align="right">Qty</td><td>Note</td></tr>'
       + '<tr><td>a|b</td><td align="right">2</td></tr></table>'
-    expect(clipboardTableToMarkdown(html, '')).toBe(
+    expect(clipboardTableToMarkdown(html, 'Name\tQty\tNote\na|b\t2\t')).toBe(
       '| Name | Qty | Note |\n| --- | ---: | --- |\n| a\\|b | 2 |  |',
     )
   })
@@ -28,6 +28,18 @@ describe('clipboardTableToMarkdown', () => {
     expect(clipboardTableToMarkdown('', 'a\tb\nplain')).toBeNull()
     expect(clipboardTableToMarkdown('', 'a\tb\tc\nd\te')).toBeNull()
     expect(clipboardTableToMarkdown('', '\tfoo()\n\tbar()')).toBeNull()
+    // A quoted field may hold a tab; a run of spaces would collapse in the table.
+    expect(clipboardTableToMarkdown('', '"North\tEast"\t10\n"South\tWest"\t20')).toBeNull()
+    expect(clipboardTableToMarkdown('', 'id\tn\nAB  12\t1')).toBeNull()
+    // A code view laid out as a table: its plain text is tab-indented lines.
+    expect(clipboardTableToMarkdown('<table><tr><td></td><td>def f():</td></tr><tr><td></td><td>  pass</td></tr></table>', '\tdef f():\n\t  pass')).toBeNull()
+    // A caption, hidden text, or two blocks in one cell would be lost or merged.
+    const rows = '<tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr>'
+    expect(clipboardTableToMarkdown(`<table>${rows}</table>`, 'a\tb\nc\td')).not.toBeNull()
+    for (const [extra, text] of [['<caption>Q1</caption>', 'a\tb\nc\td'], ['<tr><td><p>10 Main St</p><p>Boston</p></td><td>e</td></tr>', 'x\te\na\tb\nc\td'],
+      ['<tr><td>f<span style="Visibility: hidden">x</span></td><td>g</td></tr>', 'f\tg\na\tb\nc\td']]) {
+      expect(clipboardTableToMarkdown(`<table>${extra}${rows}</table>`, text)).toBeNull()
+    }
   })
 })
 
@@ -53,6 +65,10 @@ describe('tableEdit', () => {
     expect(tableEdit('```\n```ts\n\n```', { start: at(2, 0), end: at(2, 0) }, T, '\n')).toBeNull()
     // A selection that ends inside a fence.
     expect(tableEdit('x\n```\ny', { start: at(0, 0), end: at(2, 1) }, T, '\n')).toBeNull()
+    // On the opening fence line itself, and in a fence inside a list item or a quote.
+    expect(tableEdit('```text\ndata\n```', { start: at(0, 7), end: at(0, 7) }, T, '\n')).toBeNull()
+    expect(tableEdit('1. Step\n\n    ```sh\n    \n    ```', { start: at(3, 4), end: at(3, 4) }, T, '\n')).toBeNull()
+    expect(tableEdit('> ```\n> \n> ```', { start: at(1, 2), end: at(1, 2) }, T, '\n')).toBeNull()
     expect(tableEdit('```text\n```\n', { start: at(2, 0), end: at(2, 0) }, T, '\n')).not.toBeNull()
   })
 })

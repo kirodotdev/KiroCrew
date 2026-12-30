@@ -59,6 +59,7 @@ vi.mock('../pierre', async () => {
 })
 
 import { CodeEditor } from '../components/CodeEditor'
+import { PierreEditor } from '../pierre'
 
 function paste(target: Element, data: Record<string, string>): Event {
   const event = new Event('paste', { bubbles: true, cancelable: true, composed: true })
@@ -94,6 +95,10 @@ describe('CodeEditor table paste', () => {
     ts.unmount()
     const md = render(<CodeEditor content="" lang="markdown" lineNums wordWrap filePath="notes/readme.md" onChange={() => {}} />)
     expect(paste(md.getByTestId('pierre-deletions'), { 'text/plain': 'a\tb\n1\t2' }).defaultPrevented).toBe(false)
+    md.unmount()
+    // A chat snippet editor does not opt in, even under a Markdown name.
+    const snippet = render(<PierreEditor file={{ name: 'snippet.markdown', contents: '' }} onChange={() => {}} />)
+    expect(paste(snippet.getByTestId('pierre-content'), { 'text/plain': 'a\tb\n1\t2' }).defaultPrevented).toBe(false)
     expect(pierre.edits).toEqual([])
   })
 })

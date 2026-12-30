@@ -87,6 +87,7 @@ export function CodeEditor({
         diffSplit={diffSplit}
         diffExpandUnchanged={diffExpandUnchanged}
         onLiveDiffDegraded={onLiveDiffDegraded}
+        tablePaste
       />
     </div>
   )
