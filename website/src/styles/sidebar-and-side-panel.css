@@ -261,3 +261,8 @@
   [data-container="bot"] [data-testid="side-panel-root"] { margin: 0; border-width: 0 0 0 1px; border-radius: 0; }
   [data-container="bot"] [data-testid="side-panel-strip"] { border-top-left-radius: 0; }
 }
+
+/* Inside the chat box, the Bot box and the side panel the app-background token reads as the card
+   colour, so a title row, a pinned prompt, a fade strip or a panel view never paints an
+   app-background band inside the white box. */
+[data-container="chat"], [data-container="bot"], #activity-bar-slot [data-testid="side-panel-root"] { --bg: var(--card); }

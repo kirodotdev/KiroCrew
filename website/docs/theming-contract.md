@@ -400,11 +400,13 @@ boundary, not a style suggestion: `scopeOverridesCss` in
 `src/hooks/themeCss.ts` DROPS every rule whose selector group does not pass, so a
 rule aimed at anything else never reaches the document.
 
-**Six class hooks** (`_ALLOWED_CLASSES`):
+**Eight class hooks** (`_ALLOWED_CLASSES`):
 
 | Class | Where it is applied |
 |---|---|
 | `topbar` | the header shell (`shell/topbar/shellHeader.tsx`) |
+| `rail` | the left navigation rail (`shell/nav/navRail.tsx`): flat on the app background by default, so a pack may tint it, border it or add a gradient |
+| `chat-box` | the chat card that holds the transcript, composer and the right-docked side panel (`ChatPage.tsx`; the Bot page's box carries `data-container="bot"`, not this class) |
 | `sidebar` | the conversation-list cards: the chat session list (`ChatSidebar.tsx`) and the Crew Members roster (`members/MembersPageRoster.tsx`), both via `LIST_SHELL_CLS` in `components/listShell.ts` |
 | `chat-container` | the chat scroll region (`pages/chat/TranscriptScrollShell.tsx`) |
 | `message-bubble` | a user or assistant turn (`pages/chat/UserMessage.tsx`, `pages/chat/AssistantMessage.tsx`), the pinned card that stands in for a user turn (`pages/chat/PinnedPrompt.tsx`), and a Bot's live typing bubble (`components/chat/CrewmateLiveActivity.tsx`) |

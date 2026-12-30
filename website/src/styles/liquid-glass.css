@@ -432,7 +432,9 @@
   html[data-reduce-transparency="on"] .liquid-glass>[data-liquid-glass-layer]{ display:none !important }
 }
 @media (prefers-contrast: more){
-  .glass-surface,.topbar-glass{ background:var(--bg) !important; border:1px solid var(--text) !important }
+  .glass-surface{ background:var(--bg) !important; border:1px solid var(--text) !important }
+  /* The header is a bar, not a box: contrast mode gives it one line under it, not a frame. */
+  .topbar-glass{ background:var(--bg) !important; border:0 !important; border-bottom:1px solid var(--text) !important }
   .liquid-glass{ background:var(--bg-elevated) !important }
   /* The material draws no edge, so contrast mode gives every pane one (an
      outline: no layout shift). The picked chip and the incognito chip keep their

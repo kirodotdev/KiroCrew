@@ -499,7 +499,7 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
         ) : (
           <nav
             ref={railPeekSurface}
-            className="focus-chrome-rail bg-bg border-r border-border flex flex-col z-50 overflow-hidden"
+            className="rail focus-chrome-rail bg-bg border-r border-border flex flex-col z-50 overflow-hidden"
             // Focus mode: same overlay treatment as the header. Width has to
             // become explicit — out of the grid there is no track to fill — and
             // it is the rail TRACK, so the overlay is exactly as wide as the
@@ -507,12 +507,14 @@ export function ShellNavRail({ shell }: { shell: AppShell }) {
             style={focusActive
               ? {
                 position: 'absolute',
-                left: 0,
-                top: FOCUS_INSET,
-                bottom: 0,
-                width: railWidthFor({ isMobile: false, collapsed: effectiveCollapsed }),
+                left: 8,
+                top: FOCUS_INSET + 8,
+                bottom: 8,
+                width: railWidthFor({ isMobile: false, collapsed: effectiveCollapsed }) - 8,
                 zIndex: 62,
-                transform: railPeek.open ? 'translateX(0)' : 'translateX(calc(-100% - 12px))',
+                border: '1px solid var(--border)',
+                borderRadius: 12,
+                transform: railPeek.open ? 'translateX(0)' : 'translateX(calc(-100% - 8px))',
                 transition: 'transform 200ms cubic-bezier(0.2, 0, 0, 1)',
                 pointerEvents: railPeek.open ? 'auto' : 'none',
               }

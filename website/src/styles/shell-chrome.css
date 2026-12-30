@@ -373,9 +373,9 @@
 
 /* ── Topbar glass ── */
 .topbar-glass{
-  /* Flat on the app background with a hairline under it; no glass, no shade. A theme
-     pack that defines --chrome still sets its own header colour. */
-  background:var(--chrome, var(--bg));
+  /* The header is always the app background, the same token as the rail: glass and theme
+     chrome never tint it. A hairline sits under it. */
+  background:var(--bg);
   border-bottom:1px solid var(--border);
   /* Own compositing layer, for the blur above.
 
