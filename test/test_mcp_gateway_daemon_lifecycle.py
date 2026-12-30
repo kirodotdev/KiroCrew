@@ -241,6 +241,14 @@ class TestCodeFingerprint:
             "kiro_crew.platform.update_governance.repo_exec_driver_reason", lambda *_a, **_k: ""
         )
         assert cf._git_fingerprint(tmp_path) == "abc"
+        # One read sees global and system config: the line-ending setting, by name.
+        probes = [(argv, env) for argv, env in seen if "config" in argv]
+        assert [argv[3:] for argv, _ in probes] == [["config", "--get", "core.autocrlf"]]
+        probe_env = probes[0][1]
+        assert "GIT_CONFIG_GLOBAL" not in probe_env and "GIT_CONFIG_NOSYSTEM" not in probe_env
+        assert "GIT_EXTERNAL_DIFF" not in probe_env and "GIT_CONFIG_PARAMETERS" not in probe_env
+        assert probe_env["GIT_CONFIG_COUNT"]
+        seen[:] = [call for call in seen if call not in probes]
         assert len(seen) == 2
         for argv, env in seen:
             assert argv[0] == "/usr/bin/git"

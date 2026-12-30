@@ -98,10 +98,12 @@ def _autocrlf_pin(git: str, root: Path) -> list[str]:
 
     :func:`hardened_git_env` switches global and system config off, and with them
     the ``core.autocrlf=true`` Git for Windows sets there, so a CRLF checkout the
-    user sees as clean would diff as changed once its stat data moved. Reading one
-    key executes nothing, and only git's own three words are passed back.
+    user sees as clean would diff as changed once its stat data moved. This one
+    read therefore turns those two switches back on and keeps every exec-key pin;
+    ``config --get`` runs no program, and only ``true`` or ``input`` is passed back.
     """
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env = hardened_git_env()
+    del env["GIT_CONFIG_GLOBAL"], env["GIT_CONFIG_NOSYSTEM"]
     found = subprocess.run(
         [git, "-C", str(root), "config", "--get", "core.autocrlf"],
         capture_output=True,
