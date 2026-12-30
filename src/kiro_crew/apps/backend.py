@@ -843,10 +843,6 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         KIROCREW_HOME=str(config_dir()),
         **_platform_extra,
     )
-    # The gateway's own site-packages on an inherited PYTHONPATH would reach
-    # every Python program the backend starts, ahead of that program's own
-    # packages. The backend's interpreter does not need it there.
-    without_gateway_site_pythonpath(env)
     # Identity this backend's whole tree carries, so the startup stale-reap can
     # still find it once the LEADER is gone. The backend is spawned with
     # start_new_session=True, so its group outlives it: when the gateway is
@@ -1177,6 +1173,10 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
             executable=python_bin,
         )
         cwd = str(root)
+
+    # The gateway's own package directories on an inherited PYTHONPATH would
+    # reach every Python program the backend starts ahead of its own packages.
+    without_gateway_site_pythonpath(env, cwd)
 
     # Provisioned-deps launch shim: PYTHONPATH entries are not site dirs, so
     # .pth files in the deps tree (editable installs, namespace shims, import

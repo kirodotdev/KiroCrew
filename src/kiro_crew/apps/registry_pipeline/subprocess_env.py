@@ -435,25 +435,34 @@ def minimal_env(**extra: str) -> dict[str, str]:
 
 
 def _gateway_site_dirs() -> list[str]:
-    """This interpreter's own site-packages directories, resolved."""
-    import site
+    """Existing directories that can supply this interpreter's Kiro Crew packages."""
     import sysconfig
 
+    paths = sysconfig.get_paths()
+    candidates = [
+        paths.get("purelib"),
+        paths.get("platlib"),
+        os.path.dirname(
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+        ),
+    ]
     found: list[str] = []
-    candidates = [sysconfig.get_paths().get("purelib"), sysconfig.get_paths().get("platlib")]
-    with contextlib.suppress(AttributeError):
-        candidates.extend(site.getsitepackages())
     for raw in candidates:
-        if not raw:
+        if not raw or not os.path.isdir(raw):
             continue
-        resolved = os.path.normcase(os.path.realpath(raw))
-        if resolved not in found:
-            found.append(resolved)
+        duplicate = False
+        for existing in found:
+            with contextlib.suppress(OSError):
+                if os.path.samefile(raw, existing):
+                    duplicate = True
+                    break
+        if not duplicate:
+            found.append(raw)
     return found
 
 
-def without_gateway_site_pythonpath(env: dict[str, str]) -> dict[str, str]:
-    """*env* with this interpreter's own site-packages removed from ``PYTHONPATH``.
+def without_gateway_site_pythonpath(env: dict[str, str], cwd: str) -> dict[str, str]:
+    """Remove this interpreter's package directories from *env*'s ``PYTHONPATH``.
 
     An app backend can start a Python program of its own (an MCP server in its
     own virtualenv, for example). Such a child inherits the backend's
@@ -461,22 +470,33 @@ def without_gateway_site_pythonpath(env: dict[str, str]) -> dict[str, str]:
     import the gateway's packages ahead of its own: a different major version of
     a shared dependency then fails at import. The gateway's interpreter already
     has those directories on ``sys.path``, so a backend run on it loses nothing.
-    Other entries (the operator's own, an app's deps dir) are kept in order, and
-    ``PYTHONPATH`` is dropped when nothing is left.
+    Relative and empty entries are interpreted against the backend's *cwd*.
+    Unmatched entries are kept byte-for-byte and in order.
     """
     raw = env.get("PYTHONPATH")
     if not raw:
+        # Python ignores an empty PYTHONPATH, so it names no directory to remove.
         return env
-    site_dirs = set(_gateway_site_dirs())
-    kept = [
-        part
-        for part in raw.split(os.pathsep)
-        if part and os.path.normcase(os.path.realpath(part)) not in site_dirs
-    ]
-    if kept:
-        env["PYTHONPATH"] = os.pathsep.join(kept)
-    else:
+    site_dirs = _gateway_site_dirs()
+    kept: list[str] = []
+    for part in raw.split(os.pathsep):
+        candidate = part or os.curdir
+        if not os.path.isabs(candidate):
+            candidate = os.path.join(cwd, candidate)
+        matches_gateway = False
+        for site_dir in site_dirs:
+            with contextlib.suppress(OSError):
+                if os.path.samefile(candidate, site_dir):
+                    matches_gateway = True
+                    break
+        if not matches_gateway:
+            kept.append(part)
+    if not kept:
         env.pop("PYTHONPATH", None)
+    elif kept == [""]:
+        env["PYTHONPATH"] = os.curdir
+    else:
+        env["PYTHONPATH"] = os.pathsep.join(kept)
     return env
 
 
