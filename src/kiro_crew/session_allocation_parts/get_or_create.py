@@ -98,7 +98,7 @@ from kiro_crew.session_allocation_parts.errors import (
     SpeculativeResumeRefused,
 )
 from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellation
-from kiro_crew.session_allocation_parts.joined_start import _start_is_ending
+from kiro_crew.session_allocation_parts.joined_start import _start_failed, _start_is_ending
 from kiro_crew.session_allocation_parts.pool_claim import (
     _model_is_a_launch_argument,
     _pool_template_pick,
@@ -524,17 +524,6 @@ async def get_or_create(
             self.release(reserved_key)
             raise
         return result
-
-
-def _start_failed(exc: BaseException, speculative: bool) -> bool:
-    """Whether *exc* says that the agent could not start.
-
-    A start ahead of a message that found nothing to load, or that the next click or
-    message cancelled, did not fail: the chat starts with its message.
-    """
-    if isinstance(exc, SpeculativeResumeRefused):
-        return False
-    return not (speculative and isinstance(exc, asyncio.CancelledError))
 
 
 def _remember_capability_failure(
