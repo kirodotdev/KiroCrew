@@ -128,6 +128,12 @@ export function queueEntryRelay(meta: unknown): { relay?: RelaySender } {
   return relay ? { relay } : {}
 }
 
+/** The gateway's mark on a workflow marker's row (`meta.kas_marker`), so the
+ *  `queue_pop` rebuild draws the same workflow notice a reload does. */
+export function queueEntryKasMarker(meta: unknown): { kas_marker?: true } {
+  return meta && typeof meta === 'object' && (meta as Record<string, unknown>).kas_marker === true ? { kas_marker: true } : {}
+}
+
 /** The send's knowledge envelope mark (`meta.knowledgeEnvelope`, bounded by the
  *  gateway's `knowledge_meta`), so the queue card hides exactly that envelope
  *  (`knowledgeEnvelopeEnd` checks it against the entry's text). */

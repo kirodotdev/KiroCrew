@@ -48,6 +48,17 @@ describe('parseKasWorkflowCommand (gap 15)', () => {
     expect(parseKasWorkflowCommand('/workflow-run solo')).toEqual({ verb: 'run', recipe: 'solo', inputs: {} })
   })
 
+  it.each(['constructor', '__proto__', 'toString'])('reads an input named %s only when it was typed', name => {
+    // Given / When: one command that types that input, and one that types another
+    const typed = parseKasWorkflowCommand(`/workflow-run review ${name}=x`)
+    const absent = parseKasWorkflowCommand('/workflow-run review')
+    // Then: the typed one carries the value, and the other carries nothing under that name
+    if (typed?.verb !== 'run' || absent?.verb !== 'run') throw new Error('not a run command')
+    expect(typed.inputs[name]).toBe('x')
+    expect(Object.keys(typed.inputs)).toEqual([name])
+    expect(absent.inputs[name]).toBeUndefined()
+  })
+
   it.each([
     ['a quoted path with spaces, then an input', '/workflow-run "/work/my flows/review.workflow.json" pr=1', '/work/my flows/review.workflow.json', { pr: '1' }],
     ['a quoted name with a space', '/workflow-run "Code Review"', 'Code Review', {}],
@@ -112,6 +123,23 @@ describe('runKasWorkflowCommand (gap 15)', () => {
     expect(launch).toHaveBeenCalledWith('s1', r, { pr: '123' })
     expect(launch.mock.calls[0][1].source).toBe('bundled://code-review')
     expect(openWorkflows).not.toHaveBeenCalled()
+  })
+
+  it.each(['constructor', '__proto__', 'toString'])('run whose workflow needs an input named %s asks for it until it is typed', async name => {
+    // Given: a workflow that declares that input
+    const launch = vi.fn().mockResolvedValue(undefined)
+    const r = recipe({ inputs: [{ name, type: 'string' }] })
+    const ctx = { slot: 's1', listRuns: async () => [], control: vi.fn(), resolveRecipe: async () => ({ recipe: r }), launch, openWorkflows: vi.fn() }
+    const send = (text: string) => {
+      const cmd = parseKasWorkflowCommand(text)
+      if (!cmd) throw new Error('not a workflow command')
+      return runKasWorkflowCommand(cmd, ctx, reasons)
+    }
+    // When / Then: without it the command is refused, and with it the run starts
+    expect(await send('/workflow-run code-review')).toEqual({ failed: true, error: 'INPUTS_REQUIRED' })
+    expect(launch).not.toHaveBeenCalled()
+    expect(await send(`/workflow-run code-review ${name}=x`)).toEqual({})
+    expect(Object.entries(launch.mock.calls[0][2])).toEqual([[name, 'x']])
   })
 
   it('run typed with no chat open is refused with the no-chat reason and launches nothing', async () => {

@@ -21,7 +21,7 @@ import { CheckCircle2, ChevronDown, ChevronRight, FileCog, FileSearch, Workflow,
 import type { ChatMessage } from '../../../types'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
-import { useSlotId } from '../../../providers/SlotContext'
+import { useIsPaneScoped, useSlotId } from '../../../providers/SlotContext'
 import { Btn } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
 import { ToolDetails } from '../../../pages/chat/ToolDetails'
@@ -117,7 +117,9 @@ export function KasWorkflowToolLine({
   const slotId = useSlotId()
   const [localOpen, setLocalOpen] = useState(false)
   const detailsId = useId()
-  const workflowId = workflowIdOf(message)
+  // No Open run in a pane: the side panel shows the main chat's workflows.
+  const paneScoped = useIsPaneScoped()
+  const workflowId = paneScoped ? null : workflowIdOf(message)
   const verdict = kind === 'validate' ? verdictOf(message) : null
   // Nothing to add over the generic pill: no run to open and no verdict.
   if (!workflowId && verdict === null) return <>{fallback}</>

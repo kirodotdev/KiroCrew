@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
 import { SlotProvider } from '../../../providers/SlotContext'
+import { setActiveSlot } from '../../../store/chatSlice'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
 import { kasRow, kasTranscript, mapKasNodes } from '../../../test/kasFixtures'
 import type { ChatMessage } from '../../../types'
@@ -11,6 +12,7 @@ import { parseKasEventMarker } from './kasChatParts'
 import { KasStepChat } from './KasStepChat'
 import { getKasSelection, resetKasSelections } from './kasSelection'
 import { KasRowNeedsYou, kasSessionRowStatus } from './useKasSessionRowStatus'
+import { KAS_ENGINE_KEY } from './useKasWorkflows'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -76,7 +78,7 @@ describe('parent chat — a step note row', () => {
     expect(parseKasEventMarker(note())).toMatchObject({ type: 'note', workflowId: 'wf-9', nodeId: 'review' })
   })
 
-  it('is one line with no avatar: the step, its agent, the first line of the note, and it opens the step', () => {
+  it('is one line with no avatar: the step, its agent, the first line of the note, and it opens the step', async () => {
     // Given: a waiting step's two-line note, in chat-1
     kasOn()
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], questions: [], revision: 1 })
@@ -84,14 +86,11 @@ describe('parent chat — a step note row', () => {
     const marker = parseKasEventMarker(note({ message: '**Pick** red or blue?\nThe file stays empty until you answer.' }))
     if (!marker) throw new Error('no marker')
     const store = createTestStore()
-    renderWithProviders(
-      <SlotProvider slotId="chat-1">
-        <KasEventMarkerRow marker={marker} />
-      </SlotProvider>,
-      { store },
-    )
+    store.dispatch(setActiveSlot('chat-1'))
+    renderWithProviders(<KasEventMarkerRow marker={marker} />, { store })
     // When: the row draws, and the person clicks it
-    const row = screen.getByTestId('kas-event-marker')
+    const row = await screen.findByRole('button')
+    expect(row).toHaveAttribute('data-testid', 'kas-event-marker')
     // Then: one row naming the step and agent with the note's first line only, the pill, no avatar or card
     expect(within(row).queryByTestId('session-seed-sender-avatar')).toBeNull()
     expect(within(row).queryByTestId('session-message-card')).toBeNull()
@@ -106,6 +105,27 @@ describe('parent chat — a step note row', () => {
     expect(getKasSelection('chat-1')).toEqual({ workflowId: 'wf-9', nodeId: 'review' })
     expect(store.getState().chat.activityTab).toBe('workflows')
     expect(store.getState().chat.activityOpen).toBe(true)
+  })
+
+  it.each([
+    ["in a pane, whose side panel shows the main chat's workflows", { engine: 'kas' as const, backend: 'kas' }, true],
+    ['with Kiro Workflows off, when the tab shows no run', { engine: 'crew' as const, backend: 'kas', kas_backend: true }, false],
+  ])('is plain text %s', async (_where, engine, pane) => {
+    // Given: a note with its run and step ids
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue(engine)
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], questions: [], revision: 1 })
+    vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [] })
+    const marker = parseKasEventMarker(note())
+    if (!marker) throw new Error('no marker')
+    const row = <KasEventMarkerRow marker={marker} />
+    // When: it draws and the engine probe has answered
+    const { queryClient, store } = renderWithProviders(pane ? <SlotProvider slotId="chat-1">{row}</SlotProvider> : row)
+    await waitFor(() => expect(queryClient.getQueryData(KAS_ENGINE_KEY)).toEqual(engine))
+    // Then: it still says which step wrote what, and a click opens nothing
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.getByTestId('kas-note-step')).toHaveTextContent('Review')
+    fireEvent.click(screen.getByTestId('kas-event-marker'))
+    expect(store.getState().chat.activityTab).not.toBe('workflows')
   })
 
   it("shows a green check once the step completed, from the run's live state", async () => {

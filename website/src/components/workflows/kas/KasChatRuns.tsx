@@ -2,13 +2,15 @@
  * The KAS runs a chat parents, for that chat's side-panel Workflows tab,
  * shaped like the Kiro IDE's session overview card:
  *
- *   ◌ Implement feature   2m   [⏸] [Stop]
- *   ⚠ Review loop         5m   [▶] [Stop]
- *   ✔ Docs pass           1h
+ *   ◌ Implement feature   2m   [...]
+ *   ⚠ Review loop         5m   [...]
+ *   ✔ Docs pass           1h   [...]
  *
- * Every live run, then the 10 most recent finished ones. Clicking a row opens
- * the run's detail (STEPS tree + the selected step's own chat) in the panel;
- * the in-chat run card opens the same detail through `kasSelection`.
+ * Every live run, then the 10 most recent finished ones. A row holds two
+ * controls: its open target, and "..." with Show or Hide steps and the run's
+ * own controls. Clicking a row opens the run's detail (STEPS tree + the selected
+ * step's own chat) in the panel; the in-chat run card opens the same detail
+ * through `kasSelection`.
  *
  * With no KAS runs it renders only the Crew content it wraps, so a chat
  * without them reads exactly as before.
@@ -56,27 +58,25 @@ export function KasRunRowCompact({
   // Like the IDE's Workflows rail: only the sole unfinished run starts open.
   const [expanded, setExpanded] = useState(() => defaultExpanded ?? !isTerminalRun(row))
   const canExpand = !!onOpenStep && row.nodes.length > 0
-  const { controls, failure: controlFailure } = useKasRunControls(row)
+  // The open target takes one of the row's two places, so the step tree's
+  // toggle and the run's controls sit under "...".
+  const { controls, failure: controlFailure } = useKasRunControls(row, {
+    buttons: 0,
+    menuItem: canExpand
+      ? {
+          label: i18nT(expanded ? 'apps.workflows.kas.hide_steps' : 'apps.workflows.kas.show_steps', { name: title }),
+          Icon: expanded ? ChevronDown : ChevronRight,
+          run: () => setExpanded(v => !v),
+          testId: 'kas-panel-row-toggle',
+        }
+      : null,
+  })
   return (
     <li className="text-text" data-testid="kas-panel-row" data-workflow-id={row.workflowId}>
       <div className="group flex items-center gap-1 rounded hover:bg-bg-hover">
-        {canExpand ? (
-          <Btn
-            type="button"
-            className="shrink-0 w-5 h-6 flex items-center justify-center gap-0 p-0 border-0 rounded text-muted hover:bg-transparent transition-none active:scale-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-            onClick={() => setExpanded(v => !v)}
-            aria-expanded={expanded}
-            aria-label={i18nT(expanded ? 'apps.workflows.kas.hide_steps' : 'apps.workflows.kas.show_steps', { name: title })}
-            data-testid="kas-panel-row-toggle"
-          >
-            {expanded ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
-          </Btn>
-        ) : (
-          <span className="shrink-0 w-5" aria-hidden="true" />
-        )}
         <Btn
           type="button"
-          className="flex-1 min-w-0 flex items-center gap-2 p-0 pr-2 py-1.5 border-0 rounded text-left text-[12.5px] text-text hover:bg-transparent transition-none active:scale-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          className="flex-1 min-w-0 flex items-center gap-2 p-0 pl-1.5 pr-2 py-1.5 border-0 rounded text-left text-[12.5px] text-text hover:bg-transparent transition-none active:scale-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
           onClick={onOpen}
           aria-label={i18nT('apps.workflows.kas.open_run', { name: title })}
         >

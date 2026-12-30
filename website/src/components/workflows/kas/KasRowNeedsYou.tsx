@@ -10,7 +10,7 @@
  */
 import { Workflow } from 'lucide-react'
 
-import { i18nT } from '../../../i18n/t'
+import { kasNeedsYouLabel } from './kasNeedsYouLabel'
 
 export function KasRowNeedsYou({ count, name, className, iconPx }: {
   /** How many of the chat's workflows need the person; more than one names the count. */
@@ -20,9 +20,7 @@ export function KasRowNeedsYou({ count, name, className, iconPx }: {
   className: string
   iconPx: number
 }) {
-  const label = count > 1
-    ? i18nT('pages.chatSidebar.workflows_need_you', { count })
-    : i18nT('pages.chatSidebar.workflow_needs_you', { name })
+  const label = kasNeedsYouLabel(count, name)
   return (
     <div className={className} title={label} data-testid="row-workflow-needs-you">
       <Workflow size={iconPx} className="shrink-0 text-warn" aria-hidden />

@@ -177,6 +177,8 @@ describe('a /workflow-run that cannot launch as typed', () => {
     expect(result).toMatchObject({ intercepted: true, failed: true, stage: 'workflow' })
     const notice = slashRefusal(result as { stage?: 'workflow'; error?: string })
     expect(i18nT(REFUSED_PRESS_TITLE_KEYS[notice.action])).toBe("Couldn't start the run")
+    // And the reason names the proxy in front of the gateway, never a request the server accepted
+    expect(notice.message).toBe(i18nT('api.client.proxy_challenge_reload'))
   })
 
   it('launches the workflow whose quoted full path has spaces in it', async () => {

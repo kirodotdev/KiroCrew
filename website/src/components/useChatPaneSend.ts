@@ -40,9 +40,10 @@ import type { useChatPaneDraft } from './useChatPaneDraft'
  */
 
 /** Client-only commands the pane never runs: it has no knowledge picker,
- *  `/fork` opens its fork in the main chat, and a run `/workflow-run` starts
- *  shows its card only in the main chat's dock, which a pane does not draw. */
-const PANE_REFUSED_COMMANDS: readonly string[] = ['/kb', '/fork', '/workflow-run']
+ *  `/fork` opens its fork in the main chat, a run `/workflow-run` starts shows
+ *  its card only in the main chat's dock, which a pane does not draw, and
+ *  `/workflow-status` opens the side panel, which shows the main chat's runs. */
+const PANE_REFUSED_COMMANDS: readonly string[] = ['/kb', '/fork', '/workflow-run', '/workflow-status']
 
 /** Delay before the post-send bottom pin, so the optimistic bubble's commit has
  *  landed in the tail window the pin mounts (ChatPage uses the same figure). */
@@ -174,9 +175,10 @@ export function useChatPaneSend({ slotKey, crewmate, dispatch, draft, composerRe
   // matchers and the same `interceptSlashCommand` ChatPage.send runs, so the
   // pane never posts them to the agent as text. The pane has no knowledge
   // picker, `/fork` opens its fork in the main chat, `/workflow-run` would start
-  // a run whose card only the main chat's dock draws, and a host may give it no
-  // Side Chat (`openSideChat` omitted); those commands are refused here with
-  // the composer kept. Returns true when
+  // a run whose card only the main chat's dock draws, `/workflow-status` would
+  // open the main chat's runs, and a host may give it no Side Chat
+  // (`openSideChat` omitted); those commands are refused here with the composer
+  // kept. Returns true when
   // the composer text was a command (handled or refused), so the caller must
   // not send it.
   // Commands the pane refuses (see interceptPaneSlash), kept out of its menu

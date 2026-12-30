@@ -5,9 +5,12 @@ import { api } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
 import type { ChatMessage } from '../../../types'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
+import { setActiveSlot } from '../../../store/chatSlice'
 import { kasApproval, kasAwaitingRow, kasControls, kasIncludeRow, kasRow, mapKasNodes } from '../../../test/kasFixtures'
+import { namedCeiling } from '../../../test/namedCeiling'
 import { SlotProvider } from '../../../providers/SlotContext'
 import { i18nT } from '../../../i18n/t'
+import { KasComposerApprovals } from '../../chat-input/KasComposerApprovals'
 import { KasInlineRunCard, KasRunCardCompact, planMetaLine, runFooterLine } from './KasInlineRunCard'
 import { extractKasWorkflowId, isKasRunWorkflowTool, KasInlineRunCard as RunCardPart } from './kasChatParts'
 import { getKasSelection, resetKasSelections } from './kasSelection'
@@ -237,6 +240,30 @@ describe('KasRunCardCompact', () => {
     expect(store.getState().chat.activityTab).toBe('workflows')
   })
 
+  it("in a pane, whose side panel shows the main chat's workflows, nothing on the card opens it", async () => {
+    // Given: the main chat is chat-main, and a pane shows chat-abc with a run that waits for typed input
+    const store = createTestStore()
+    store.dispatch(setActiveSlot('chat-main'))
+    vi.spyOn(api, 'kasStepTranscript').mockReturnValue(new Promise(() => {}))
+    const awaiting = kasAwaitingRow()
+    const waiting = { ...awaiting, nodes: mapKasNodes(awaiting.nodes, n => (n.id === 'review' ? { ...n, waitingFor: 'input' as const } : n)) }
+    // When: the pane draws the run's card
+    renderWithProviders(
+      <SlotProvider slotId="chat-abc">
+        <KasRunCardCompact row={waiting} approvals={[]} />
+      </SlotProvider>,
+      { store },
+    )
+    // Then: the title, the steps and the waiting step's question are text; "..." and the two folds of the steps are the only buttons
+    expect(screen.queryByTestId('kas-inline-open')).toBeNull()
+    expect(screen.queryByTestId('kas-inline-reply')).toBeNull()
+    expect(screen.getByTestId('kas-inline-question')).toBeInTheDocument()
+    expect(screen.getAllByRole('button').map(b => b.getAttribute('data-testid'))).toEqual(['kas-run-more', 'kas-inline-tree-toggle', 'kas-step-group'])
+    fireEvent.click(within(screen.getByTestId('kas-inline-tree')).getByText('Review'))
+    expect(getKasSelection('chat-abc')).toBeNull()
+    expect(store.getState().chat.activityTab).not.toBe('workflows')
+  })
+
   it('a failed control and a failed approval answer each say so in words on the card', async () => {
     // Given: a card whose Pause and approval answer both come back refused
     vi.spyOn(api, 'kasRunControl').mockRejectedValue(new ApiError(409, 'The run is not running.', JSON.stringify({ code: 'kas_workflow_error' })))
@@ -280,12 +307,10 @@ describe('KasInlineRunCard', () => {
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
     const listed = vi.spyOn(api, 'kasChatRuns').mockReturnValue(new Promise(() => {}))
-    // When: the run_workflow call draws its card
-    renderWithProviders(
-      <SlotProvider slotId="chat-6">
-        <KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />
-      </SlotProvider>,
-    )
+    // When: the run_workflow call draws its card in the main chat
+    const store = createTestStore()
+    store.dispatch(setActiveSlot('chat-6'))
+    renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />, { store })
     // Then: the placeholder reads "Starting workflow", not the raw wf_ id, and opens the panel
     const placeholder = await screen.findByTestId('kas-inline-run-placeholder')
     await waitFor(() => expect(listed).toHaveBeenCalledWith('chat-6'))
@@ -293,6 +318,22 @@ describe('KasInlineRunCard', () => {
     expect(placeholder).not.toHaveTextContent(STARTED.workflowId)
     expect(screen.getByRole('button', { name: /open workflows panel/i })).toBeInTheDocument()
     expect(screen.queryByText('generic')).toBeNull()
+  })
+
+  it('in a pane, whose side panel shows the main chat, says Starting workflow with no way to the panel', async () => {
+    // Given: the same run, not read yet, in a pane's chat
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
+    vi.spyOn(api, 'kasChatRuns').mockReturnValue(new Promise(() => {}))
+    // When: the pane draws the run_workflow call
+    renderWithProviders(
+      <SlotProvider slotId="chat-6">
+        <KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />
+      </SlotProvider>,
+    )
+    // Then: the card offers no button
+    const placeholder = await screen.findByTestId('kas-inline-run-placeholder')
+    expect(within(placeholder).queryByRole('button')).toBeNull()
   })
 
   it("draws a run the chat's run history no longer lists as the plain tool line", async () => {
@@ -425,8 +466,9 @@ describe('KasInlineRunCard', () => {
     try {
       // When: the chat draws a run_workflow row
       renderWithProviders(<RunCardPart workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
-      // Then: the failure notice shows and the row keeps its tool line
-      expect(await screen.findByText("Couldn't load the workflow runs")).toBeInTheDocument()
+      // Then: the failure notice shows and the row keeps its tool line. The wait
+      // covers the card's own lazy boundary, whose load has to settle first.
+      expect(await screen.findByText("Couldn't load the workflow runs", undefined, namedCeiling('RUN_CARD_CHUNK', 5000))).toBeInTheDocument()
       expect(screen.getByText('generic')).toBeInTheDocument()
     } finally {
       cardLoad.fails = false
@@ -471,5 +513,53 @@ describe('KasRunCardCompact: each failure under the notice, titled', () => {
     expect(notice).toHaveTextContent("Couldn't load this step's transcript.")
     expect(notice).toHaveTextContent('transcript store unavailable')
     expect(within(question).getByTestId('kas-pause-reason')).toHaveTextContent('Review needs you.')
+  })
+})
+
+describe('a step approval the composer also draws', () => {
+  const approvalsOnCard = () => within(screen.getByTestId('kas-inline-card')).queryAllByTestId('kas-approval')
+
+  beforeEach(() => {
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow()], approvals: [kasApproval()], questions: [], revision: 1 })
+  })
+
+  it('is answered above the composer of its chat, and on the card once that composer is gone', async () => {
+    // Given: chat-abc's transcript and composer on one page, and its run waiting on one approval
+    const page = (composer: boolean) => (
+      <SlotProvider slotId="chat-abc">
+        <KasRunCardCompact row={kasRow()} approvals={[kasApproval()]} />
+        {composer ? <KasComposerApprovals slotId="chat-abc" /> : null}
+      </SlotProvider>
+    )
+    const { rerender } = renderWithProviders(page(true))
+    // When / Then: the request and its Allow once are on screen once, above the composer
+    expect(within(await screen.findByTestId('kas-composer-approvals')).getByTestId('kas-approval')).toBeInTheDocument()
+    expect(approvalsOnCard()).toHaveLength(0)
+    expect(screen.getAllByRole('button', { name: 'Allow once' })).toHaveLength(1)
+    // When the composer no longer draws them (terminal mode), Then: the card does
+    rerender(page(false))
+    expect(approvalsOnCard()).toHaveLength(1)
+  })
+
+  it("stays on the card where another chat's composer is the one on screen", async () => {
+    // Given: a card of chat-abc beside the composer of chat-xyz, whose own run waits on another approval
+    const other = kasApproval({ key: 'ap-9', workflowId: 'wf-9' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({
+      runs: [kasRow(), kasRow({ workflowId: 'wf-9', slotKey: 'chat-xyz' })],
+      approvals: [kasApproval(), other],
+      questions: [],
+      revision: 1,
+    })
+    // When: both draw
+    renderWithProviders(
+      <>
+        <SlotProvider slotId="chat-abc"><KasRunCardCompact row={kasRow()} approvals={[kasApproval()]} /></SlotProvider>
+        <KasComposerApprovals slotId="chat-xyz" />
+      </>,
+    )
+    await screen.findByTestId('kas-composer-approvals')
+    // Then: the card keeps its own request
+    expect(approvalsOnCard()).toHaveLength(1)
   })
 })

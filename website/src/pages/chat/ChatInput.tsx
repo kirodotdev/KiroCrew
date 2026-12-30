@@ -10,6 +10,8 @@ import {
 import { kasLaunchSteps, launchKasWorkflow } from '../../components/workflows/kas/launchKasWorkflow'
 import { KAS_QUERY_PREFIX, kasWorkflowsOnNow } from '../../components/workflows/kas/useKasWorkflows'
 import { AcceptedBodyUnreadable } from '../../api/apiError'
+import { edgeChallengeMessage } from '../../api/edgeAuthChallenge'
+import { isEmbeddedPane } from '../../lib/embedded'
 import { answeredByIntermediary } from '../../utils/sendDelivery'
 import { i18nT } from '../../i18n/t'
 import { sendTurn, SEND_ABORT_MS } from '../../chat-core/transport/sendTurn'
@@ -237,8 +239,12 @@ export async function interceptSlashCommand(
               if (!(e instanceof AcceptedBodyUnreadable)) throw e
               // A 2xx an auth proxy wrote in the gateway's place (its sign-in
               // page) launched nothing: refuse it, so the command stays. The
-              // chat send's rule, `answeredByIntermediary`.
-              if (e.response && answeredByIntermediary(e.response, KAS_LAUNCH_PATH)) throw e
+              // chat send's rule, `answeredByIntermediary`. The reason names the
+              // proxy, as a refusal it writes with a 401 or 403 does, and not
+              // `e.message`, which says the server accepted the request.
+              if (e.response && answeredByIntermediary(e.response, KAS_LAUNCH_PATH)) {
+                throw new Error(edgeChallengeMessage(isEmbeddedPane() ? 'framed' : 'challenged') ?? '')
+              }
               // A 2xx whose body was lost: the run started. Read the chat's runs
               // again so the dock shows it, and treat the command as done, since
               // sending it again would start a second run.

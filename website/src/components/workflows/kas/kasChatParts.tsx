@@ -1,14 +1,15 @@
 /**
  * Kiro Workflows as the chat page imports it: the tests the transcript runs on
  * every row, and the parts it draws, each loaded the first time it draws so the
- * dashboard's first load carries none of them. The dock, the composer's
- * approvals and the runs tab draw only while the gateway reports Kiro Workflows
- * on, and a run card also on a Kiro Agent backend with the switch off, so their
- * code is fetched only then; a marker row or a workflow tool line loads when
- * the transcript holds one. While its code loads a part shows what it shows
- * while its reads are in flight, or the panel's skeleton in the runs tab of a
- * chat with runs; a part whose code fails to load shows the lazy part notice,
- * with Try Again, under what the host still draws there.
+ * dashboard's first load carries none of them. The composer's approvals, the
+ * runs tab and a workflow tool line draw only while the gateway reports Kiro
+ * Workflows on, the dock also while it holds an unfinished run with the switch
+ * off, and a run card also on a Kiro Agent backend with the switch off, so their
+ * code is fetched only then; a marker row loads when the transcript holds one.
+ * While its code loads a part shows what it shows while its reads are in flight,
+ * or the panel's skeleton in the runs tab of a chat with runs; a part whose code
+ * fails to load shows the lazy part notice, with Try Again, under what the host
+ * still draws there.
  */
 import type { ComponentProps, ReactNode } from 'react'
 
@@ -20,7 +21,7 @@ import { ContentSkeleton } from '../../ui'
 import { KasEngineGate } from './KasEngineGate'
 import { servedByMcp } from './kasModel'
 import { useKasSelection } from './kasSelection'
-import { useKasChatHasRuns, useKasChatRuns, useKasWorkflowsEnabled, useKasWorkflowsSetting } from './useKasWorkflows'
+import { useKasChatHasRuns, useKasChatRuns, useKasLiveRuns, useKasWorkflowsEnabled, useKasWorkflowsSetting } from './useKasWorkflows'
 
 const KAS_WORKFLOW_ID_RE = /^wf_[0-9a-f]{8,64}$/
 /** The opening of Kiro Agent's `run_workflow` result (`startedSummary` in kiro-agent
@@ -70,8 +71,23 @@ export type KasTurnMarker =
   | { kind: 'reconnect' }
   | { kind: 'observe'; name: string; status: string }
 
-export function parseKasTurnMarker(message: Pick<ChatMessage, 'role' | 'content'>): KasTurnMarker | null {
-  if (message.role !== 'user' || typeof message.content !== 'string') return null
+/** Whether the gateway wrote this `user` row, rather than a person who typed or
+ *  pasted the same text. The gateway marks the row of every marker it sends
+ *  (`meta.kas_marker`, `KAS_MARKER_META_KEY` in `chat_utils_injected_rows.py`),
+ *  and no client can: `/api/chat` drops the key. A stored marker row with no such
+ *  key is told by the marks its turn left on it instead: `drains_alone` when it
+ *  waited in the queue, else `personAuthorityWithheld`, which a person's own send
+ *  in the dashboard never gets. A row that says it holds a person's words
+ *  (`human`), came through a channel, or is a queued message a restart handed back
+ *  is not one. */
+function writtenByGateway(meta: ChatMessage['meta']): boolean {
+  if (!meta || meta.human === true) return false
+  if (meta.kas_marker === true || meta.drains_alone === true) return true
+  return meta.personAuthorityWithheld === true && meta.channelOrigin !== true && meta.turnProvenanceRestored !== true
+}
+
+export function parseKasTurnMarker(message: Pick<ChatMessage, 'role' | 'content' | 'meta'>): KasTurnMarker | null {
+  if (message.role !== 'user' || typeof message.content !== 'string' || !writtenByGateway(message.meta)) return null
   const text = message.content
   let m = OBSERVE_RE.exec(text)
   if (m) return { kind: 'observe', name: m[1] || 'workflow', status: m[2] }
@@ -200,9 +216,11 @@ export const KasEventMarkerRow = lazyRetry(async () => ({ default: (await import
   scope: 'kas-event-marker',
 })
 
-/** The dock above `slotKey`'s composer (`KasChatDock.tsx`). */
+/** The dock above `slotKey`'s composer (`KasChatDock.tsx`), also with the switch
+ *  off while a run started before that goes on, so its Stop stays in reach. */
 export function KasChatDock({ slotKey }: { slotKey: string | null | undefined }) {
-  return slotKey ? <KasEngineGate><Dock slotKey={slotKey} /></KasEngineGate> : null
+  const { shown } = useKasLiveRuns()
+  return slotKey && shown ? <Dock slotKey={slotKey} /> : null
 }
 
 /** The chat's held approvals in its composer (`KasComposerApprovals.tsx`). */
@@ -235,7 +253,11 @@ export function KasInlineRunCard({ workflowId, fallback }: { workflowId: string;
   return <RunCard workflowId={workflowId} fallback={fallback} loading={fallback} keepOnFailure={fallback} />
 }
 
-/** A workflow tool's line, the generic `fallback` line until it loads (`KasWorkflowToolLine.tsx`). */
+/** A workflow tool's line, the generic `fallback` line until it loads
+ *  (`KasWorkflowToolLine.tsx`) and while Kiro Workflows is off, when its Open run
+ *  would lead to a tab that shows no run. */
 export function KasWorkflowToolLine(props: ComponentProps<typeof ToolLine>) {
+  const { enabled } = useKasWorkflowsEnabled()
+  if (!enabled) return <>{props.fallback}</>
   return <ToolLine {...props} loading={props.fallback} keepOnFailure={props.fallback} />
 }

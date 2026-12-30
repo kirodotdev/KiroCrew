@@ -8,8 +8,9 @@
  *
  * They are machinery, not something the person typed, so they render as one
  * quiet notice line instead of a user bubble with a token in it. The shapes are
- * the router's own regexes, so nothing a person types can pass for one unless it
- * carries a 32-hex token too (and even then it only changes how the row looks).
+ * the router's own regexes, and the row must also carry a mark the gateway wrote
+ * (`parseKasTurnMarker`): a message in which a person pastes such a line stays
+ * their bubble.
  */
 import { Workflow, XCircle } from 'lucide-react'
 
@@ -17,13 +18,13 @@ import ErrorNotice from '../../../components/ErrorNotice'
 import { fmtElapsed } from '../../../i18n/format'
 import { Btn } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
-import { useSlotId } from '../../../providers/SlotContext'
+import { useIsPaneScoped, useSlotId } from '../../../providers/SlotContext'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
 import { noteFirstLine, noteStepStatus } from './kasModel'
 import { KasStepGlyph, stepStatusLabel } from './KasRunBits'
 import { setKasSelection } from './kasSelection'
-import { useKasStepStatus } from './useKasWorkflows'
+import { useKasStepStatus, useKasWorkflowsEnabled } from './useKasWorkflows'
 import type { KasEventMarker, KasEventNote, KasEventOutcome, KasTurnMarker } from './kasChatParts'
 
 function markerText(marker: KasTurnMarker): string {
@@ -102,15 +103,19 @@ export function KasNeedsYouPill() {
  * steps tree draws it (a green check once the step completed), the step's
  * name, which opens the step in the run view, its agent, the note's first line
  * cut to the row's width, and "Needs you" while a waiting note's step is still
- * parked on the person. The whole note is the row's tooltip.
+ * parked on the person. The whole note is the row's tooltip. The row opens
+ * nothing in a pane, where the side panel shows the main chat's workflows, nor
+ * with Kiro Workflows off, when that tab shows no run.
  */
 function KasStepNoteRow({ marker }: { marker: KasEventNote }) {
   const dispatch = useAppDispatch()
   const slotId = useSlotId()
+  const paneScoped = useIsPaneScoped()
+  const { enabled } = useKasWorkflowsEnabled()
   const step = marker.step || marker.name
   const { workflowId, nodeId } = marker
   const status = noteStepStatus(useKasStepStatus(slotId, workflowId, nodeId), marker.severity)
-  const openStep = workflowId && nodeId
+  const openStep = workflowId && nodeId && enabled && !paneScoped
     ? () => {
         setKasSelection(slotId, { workflowId, nodeId })
         dispatch(openActivityToTab('workflows'))

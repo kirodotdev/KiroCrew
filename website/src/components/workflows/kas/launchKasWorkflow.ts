@@ -80,7 +80,8 @@ export interface KasLaunchResult {
 /** Drop blank inputs so an untouched field is "not given" rather than "". */
 export function cleanInputs(inputs: Record<string, string> | undefined): Record<string, string> | undefined {
   if (!inputs) return undefined
-  const out: Record<string, string> = {}
+  // No prototype: an input named `__proto__` is kept as one.
+  const out: Record<string, string> = Object.create(null)
   for (const [name, value] of Object.entries(inputs)) {
     if (value.trim()) out[name] = value
   }

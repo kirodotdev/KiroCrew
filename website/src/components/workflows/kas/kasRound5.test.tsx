@@ -156,17 +156,23 @@ describe("Stop's words", () => {
     expect(control).not.toHaveBeenCalled()
   })
 
-  it('each row of the open dock has its own Stop run', () => {
+  it('each row of the open dock has its own Stop run, under its "..."', async () => {
     // Given: two live runs in one chat's dock
     renderWithProviders(
       <KasChatDockView runs={[kasRow(), kasRow({ workflowId: 'wf-2', name: 'Docs pass' })]} slotKey="chat-abc" mode="combined" />,
     )
     // When: the person opens the dock
     fireEvent.click(screen.getByTestId('kas-dock-toggle'))
-    // Then: every row carries a Stop that reads "Stop run"
+    // Then: every row's menu carries a Stop that reads "Stop run"
     const rows = screen.getAllByTestId('kas-dock-row')
     expect(rows).toHaveLength(2)
-    for (const row of rows) expect(within(row).getByRole('button', { name: 'Stop run' })).toHaveTextContent(/^\s*Stop run$/)
+    for (const row of rows) {
+      fireEvent.pointerDown(within(row).getByTestId('kas-run-more'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+      const menu = await screen.findByRole('menu')
+      expect(within(menu).getByRole('menuitem', { name: 'Stop run' })).toHaveTextContent(/^\s*Stop run$/)
+      fireEvent.keyDown(menu, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    }
   })
 })
 

@@ -54,8 +54,10 @@ vi.mock('framer-motion', async () => {
 })
 
 vi.mock('../components/ProjectPicker', () => ({ default: () => null }))
+// The sidebar's card setting: full cards, or titles only.
+const card = vi.hoisted(() => ({ compact: false }))
 vi.mock('../pages/chat/ChatSettings', () => ({
-  loadChatConfig: () => ({ tagColumnsEnabled: false, confirmCloseSession: false }),
+  loadChatConfig: () => ({ tagColumnsEnabled: false, confirmCloseSession: false, compactSessionCards: card.compact }),
   saveChatConfig: vi.fn(),
 }))
 
@@ -120,7 +122,10 @@ function renderSidebar(slots: ChatSlot[], unread: string[] = []) {
   )
 }
 
-beforeEach(() => localStorage.clear())
+beforeEach(() => {
+  localStorage.clear()
+  card.compact = false
+})
 afterEach(() => vi.clearAllMocks())
 
 describe('chat sidebar — a workflow needs you (gap 8)', () => {
@@ -129,6 +134,20 @@ describe('chat sidebar — a workflow needs you (gap 8)', () => {
     const { findByTestId } = renderSidebar(slots)
     expect(await findByTestId('row-workflow-needs-you')).toBeTruthy()
     // Let the shared KAS reads settle so no update lands after the test ends.
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+  })
+
+  it('marks the title of a titles-only row, in the words of the full card', async () => {
+    // Given a sidebar set to titles only, whose rows draw no status line
+    card.compact = true
+    const slots: ChatSlot[] = [{ key: 'k-wf', title: 'has-a-workflow', running: true, messages: 2 }]
+    // When the chat's run waits for the person
+    const { findByTestId, queryByTestId } = renderSidebar(slots)
+    // Then the title line carries the mark, named as the full card's line is
+    const mark = await findByTestId('session-compact-attention')
+    expect(mark.getAttribute('data-state')).toBe('workflow_needs_you')
+    expect(mark.getAttribute('aria-label')).toContain('My Run')
+    expect(queryByTestId('row-workflow-needs-you')).toBeNull()
     await act(async () => { await new Promise(r => setTimeout(r, 0)) })
   })
 

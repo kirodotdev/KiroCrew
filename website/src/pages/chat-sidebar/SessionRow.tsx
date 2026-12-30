@@ -31,7 +31,7 @@ import { RemoteCrewChip } from '../../components/RemoteCrewChip'
 import { DndDraggable, DndDroppable } from '../../components/dnd'
 import { RowInsertionLine } from './dnd/targets'
 import { normalizeRunSessionKey } from '../../components/workflows/runModel'
-import { KasRowNeedsYou, useKasSessionRowStatus } from '../../components/workflows/kas/useKasSessionRowStatus'
+import { KasRowNeedsYou, kasNeedsYouLabel, useKasSessionRowStatus } from '../../components/workflows/kas/useKasSessionRowStatus'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import type { ChatTag } from '../../types'
 import { hasLiveSessionWork, hasRunningWork } from '../chat/sessionLane'
@@ -1093,6 +1093,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       switch (key) {
         case 'pending_approval': return i18nT('pages.chatSidebar.needs_approval')
         case 'subagent_awaiting': return subagentApprovalLabel
+        case 'workflow_needs_you': return kasNeedsYouLabel(wfNeedsYou, wfName)
         case 'crew_approval': return i18nT('components.crewMode.summary_approval', { n: crewWaiting })
         case 'needs_input': return needsInputLabel
         case 'loop_waiting': return !goalLoop && !monitorOwnsRunning ? i18nT('pages.chatSidebar.loop_waiting_on_you') : `${i18nT('pages.chatSidebar.loop_waiting_on_you')} · ${goalLoop

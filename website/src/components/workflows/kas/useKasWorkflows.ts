@@ -12,6 +12,7 @@
 import { useSyncExternalStore } from 'react'
 import { CancelledError, useMutation, useQueries, useQuery, useQueryClient, keepPreviousData, type QueryClient } from '@tanstack/react-query'
 
+import { apiErrorCode } from '../../../api/apiError'
 import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot, type WorkflowEngineInfo } from '../../../api/client'
 import { queryClient } from '../../../api/queryClient'
 import { safeGetItem } from '../../../utils/safeStorage'
@@ -45,16 +46,38 @@ export const kasRunsKey = (cwd: string) => [...KAS_QUERY_PREFIX, 'runs', cwd] as
  * surfaces stay exactly as they are.
  */
 export function useKasWorkflowsEnabled(): { enabled: boolean; loading: boolean } {
-  const engine = useQuery({
+  const engine = useKasEngine()
+  return {
+    enabled: engine.data?.engine === 'kas',
+    loading: engine.isLoading,
+  }
+}
+
+/** The engine probe, one cached request for every reader of it. */
+function useKasEngine() {
+  return useQuery({
     queryKey: KAS_ENGINE_KEY,
     queryFn: () => api.workflowEngine(),
     staleTime: 60_000,
     retry: false,
   })
-  return {
-    enabled: engine.data?.engine === 'kas',
-    loading: engine.isLoading,
-  }
+}
+
+/**
+ * Whether a chat's live runs are shown and guarded, and how much of a run the
+ * gateway still serves. `shown` holds with Kiro Workflows on, and also with the
+ * switch off while the gateway holds a run that has not ended (the probe's
+ * `kas_held_runs`): that run keeps going, so its chat keeps showing it, with
+ * Stop, until it ends. `stopOnly` is that second case, where the gateway
+ * serves the state read and Stop and refuses everything else. False on a
+ * gateway that holds no such run, so a person who never ran a workflow sends no
+ * request beyond the probe.
+ */
+export function useKasLiveRuns(): { shown: boolean; stopOnly: boolean } {
+  const engine = useKasEngine()
+  const on = engine.data?.engine === 'kas'
+  const stopOnly = !on && engine.data?.kas_held_runs === true
+  return { shown: on || stopOnly, stopOnly }
 }
 
 /**
@@ -69,6 +92,21 @@ export function kasWorkflowsOnNow(client: QueryClient = queryClient): boolean {
 }
 
 /**
+ * The live state as every reader of `KAS_STATE_KEY` asks for it. A gateway that
+ * refuses it with `engine_not_kas` serves no run (Kiro Workflows went off and it
+ * holds none, as after a restart), so that is an answer with no runs, not a
+ * failed read that would leave the last runs on screen.
+ */
+async function readKasState(): Promise<KasRunsSnapshot> {
+  try {
+    return await api.kasState()
+  } catch (error) {
+    if (apiErrorCode(error) === 'engine_not_kas') return { runs: [], approvals: [], revision: 0 }
+    throw error
+  }
+}
+
+/**
  * The router's live runs and approvals, re-read on each revision frame.
  *
  * Every read of `KAS_STATE_KEY` keeps React Query's default structural
@@ -80,7 +118,7 @@ export function kasWorkflowsOnNow(client: QueryClient = queryClient): boolean {
 export function useKasState(enabled: boolean) {
   return useQuery({
     queryKey: KAS_STATE_KEY,
-    queryFn: () => api.kasState(),
+    queryFn: readKasState,
     enabled,
   })
 }
@@ -231,12 +269,7 @@ export const KAS_WORKFLOWS_CONFIG_KEY = 'agent.kas_workflows'
  */
 export function useKasWorkflowsSetting() {
   const queryClient = useQueryClient()
-  const engine = useQuery({
-    queryKey: KAS_ENGINE_KEY,
-    queryFn: () => api.workflowEngine(),
-    staleTime: 60_000,
-    retry: false,
-  })
+  const engine = useKasEngine()
   const save = useMutation({
     mutationFn: (on: boolean) => api.patchConfig(KAS_WORKFLOWS_CONFIG_KEY, on),
     onSettled: () => queryClient.invalidateQueries({ queryKey: KAS_ENGINE_KEY }),
@@ -440,7 +473,7 @@ export function useKasSidebarActivity(slotKey: string): KasSidebarActivity | und
   const { enabled } = useKasWorkflowsEnabled()
   const { data } = useQuery({
     queryKey: KAS_STATE_KEY,
-    queryFn: () => api.kasState(),
+    queryFn: readKasState,
     enabled: enabled && !!slotKey,
     select: (snap: KasRunsSnapshot) => summarizeSidebarActivity(snap.runs ?? [], slotKey),
   })
@@ -456,7 +489,7 @@ export function useKasChatHasRuns(slotKey: string): boolean {
   const { enabled } = useKasWorkflowsEnabled()
   const { data } = useQuery({
     queryKey: KAS_STATE_KEY,
-    queryFn: () => api.kasState(),
+    queryFn: readKasState,
     enabled: enabled && !!slotKey,
     select: (snap: KasRunsSnapshot) => (snap.runs ?? []).some(r => r.slotKey === slotKey),
   })
@@ -485,7 +518,7 @@ export function useKasComposerApprovals(slotKey: string | null | undefined): Kas
   const { enabled } = useKasWorkflowsEnabled()
   const { data } = useQuery({
     queryKey: KAS_STATE_KEY,
-    queryFn: () => api.kasState(),
+    queryFn: readKasState,
     enabled: enabled && !!slotKey,
     select: (snap: KasRunsSnapshot) => approvalsForSlot(snap, slotKey as string),
   })
@@ -510,7 +543,7 @@ export function useKasStepStatus(
   const on = enabled && !!workflowId && !!nodeId
   const { data: live } = useQuery({
     queryKey: KAS_STATE_KEY,
-    queryFn: () => api.kasState(),
+    queryFn: readKasState,
     enabled: on,
     select: (snap: KasRunsSnapshot) => stepStatusIn(snap.runs ?? [], workflowId as string, nodeId as string),
   })

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../api/client'
 import { renderWithProviders } from '../../test/helpers'
@@ -34,5 +34,17 @@ describe('KasComposerApprovals', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reject' }))
     // Then: the approval is answered with the reject option
     await waitFor(() => expect(answer).toHaveBeenCalledWith('ap-1', 'o-reject'))
+  })
+
+  it('names the file a Read File request asks for', async () => {
+    // Given: a step's read request, whose title does not name the file
+    const approval = kasApproval({ title: 'Read File', command: null, path: 'docs/note.txt' })
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas', kas_workflows: true, kas_backend: true })
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow()], approvals: [approval], questions: [], revision: 1 })
+    // When: it waits above the composer
+    renderWithProviders(<KasComposerApprovals slotId="chat-abc" />)
+    // Then: the card names the file beside the title
+    const card = await screen.findByRole('region', { name: 'Read File' })
+    expect(within(card).getByTestId('kas-approval-subject')).toHaveTextContent('docs/note.txt')
   })
 })

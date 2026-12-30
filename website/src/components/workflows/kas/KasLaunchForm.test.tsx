@@ -45,6 +45,18 @@ describe('KasLaunchForm — required inputs (gap 17)', () => {
     expect(screen.queryByTestId('kas-input-required-task')).toBeNull()
   })
 
+  it.each(['constructor', '__proto__', 'toString'])('asks for an input named %s like any other', name => {
+    // Given / When: the form of a recipe that declares that input
+    renderWithProviders(<KasLaunchForm recipe={recipe({ inputs: [{ name, type: 'string' }] })} project="/p" idPrefix="t" />)
+    // Then: its field starts empty and Launch waits for it, then the typed value counts
+    const field = screen.getByRole('textbox')
+    expect(field).toHaveValue('')
+    expect(launchBtn()).toBeDisabled()
+    fireEvent.change(field, { target: { value: 'x' } })
+    expect(field).toHaveValue('x')
+    expect(launchBtn()).toBeEnabled()
+  })
+
   it('blocks Launch for a recipe KAS listed without a source (gap 18)', async () => {
     renderWithProviders(
       <KasLaunchForm recipe={recipe({ source: null, launchable: false, inputs: [] })} project="/p" idPrefix="t" />,

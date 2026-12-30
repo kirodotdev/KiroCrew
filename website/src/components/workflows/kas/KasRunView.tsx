@@ -240,6 +240,9 @@ export function KasApprovalCard({
   // A plan handoff titles itself and shows KAS's plain-text plan verbatim; the
   // offered buttons stay as KAS sent them (a plan is never auto-approved).
   const title = approval.isPlan ? i18nT('apps.workflows.kas.approve_plan_title') : approval.title
+  // What the step would act on: its command, else the file it reads or writes,
+  // which the title ("Read File") does not name.
+  const subject = approval.command || approval.path
   return (
     <section
       className="rounded-md border border-warn/50 bg-warn-subtle px-3 py-2 flex flex-col gap-2"
@@ -251,9 +254,12 @@ export function KasApprovalCard({
         <ShieldQuestion className="lucide-inline text-warn" />
         <span className="min-w-0 break-words">{title}</span>
       </div>
-      {approval.command ? (
-        <pre className="m-0 rounded bg-bg border border-border px-2 py-1.5 text-[12px] font-mono whitespace-pre-wrap break-all max-h-48 overflow-auto">
-          <code>{approval.command}</code>
+      {subject ? (
+        <pre
+          className="m-0 rounded bg-bg border border-border px-2 py-1.5 text-[12px] font-mono whitespace-pre-wrap break-all max-h-48 overflow-auto"
+          data-testid="kas-approval-subject"
+        >
+          <code>{subject}</code>
         </pre>
       ) : null}
       {planNodes.length > 0 ? (

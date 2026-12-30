@@ -821,7 +821,6 @@ class KasWorkflowRouter:
         if len(self._pending) >= self._max_pending:
             await self._reject_unheld(claim, params, owner, "too many asks waiting", command)
             return
-        plan_text = _tool_call_text(tool_call) if is_plan else None
         approval = PendingApproval(
             key=uuid.uuid4().hex,
             request_id=request_id,
@@ -830,6 +829,7 @@ class KasWorkflowRouter:
             node_id=owner[1],
             title=_redact(full_title),
             command=_redact(command) if command else None,
+            path=_redact(path) if (path := policy.request_path(params)) else None,
             options=options,
             plan=_plan_meta(params),
             created_at=self._clock(),
@@ -838,7 +838,7 @@ class KasWorkflowRouter:
             raw_title=title,
             is_plan=is_plan,
             command_unreadable=resolved.unreadable,
-            plan_text=_redact_plan(plan_text) if plan_text else None,
+            plan_text=_redact_plan(t) if is_plan and (t := _tool_call_text(tool_call)) else None,
             grant_key=grant_key,
             raw_params=None if is_plan else policy.screen_snapshot(params),
             gate_event=_r_gate._retained_event(gate_event),

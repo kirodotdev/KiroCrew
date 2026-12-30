@@ -10,8 +10,9 @@ import { useMemo } from 'react'
 
 import { useKasSidebarActivity, type KasSidebarActivity } from './useKasWorkflows'
 
-/** The row's "needs you" line, beside the rule that decides it (one import for `SessionRow`). */
+/** The row's "needs you" line and its words, beside the rule that decides it (one import for `SessionRow`). */
 export { KasRowNeedsYou } from './KasRowNeedsYou'
+export { kasNeedsYouLabel } from './kasNeedsYouLabel'
 
 /** `{count, name, phase}` of a row's running workflow fan-out. */
 export interface SessionRowWorkflow {

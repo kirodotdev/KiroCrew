@@ -949,14 +949,15 @@ def enqueue_or_run_prompt(
     ADMISSION for the drain to read later -- ``session_control.send_to_target``
     stamps the sending session there (``send_origin_meta``) so a drop can be
     reported back to it. Ignored on the run arm: a prompt that starts its turn
-    immediately has no queue entry and no later drain to tell anything to. The five
+    immediately has no queue entry and no later drain to tell anything to. The six
     exceptions are the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
     row carries it on either arm, so a regenerate or continue of that row stays
     an untrusted turn; the delivery id
     (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for;
     the mark of a wake-up (``session_deliver.WAKE_META_KEY``), which draws its row as a note;
     the out-of-memory mark of a *gateway_prompt_kind* prompt, which its row carries on
-    either arm; and a channel server's Slack sender (``slack_sender`` and
+    either arm; the mark of a workflow marker (``KAS_MARKER_META_KEY``), which draws its
+    row as a workflow notice; and a channel server's Slack sender (``slack_sender`` and
     ``sender_label.SENDER_META_KEY``), which the turn reads off its row. The
     containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
@@ -997,6 +998,7 @@ def enqueue_or_run_prompt(
     # circular import: chat_utils_injected_rows imports through state.
     from kiro_crew.dashboard.chat_utils_injected_rows import (
         GATEWAY_PROMPT_INJECT_KINDS,
+        KAS_MARKER_META_KEY,
         TEXT_INJECTED_META_KEY,
     )
     from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
@@ -1089,6 +1091,8 @@ def enqueue_or_run_prompt(
             row_meta[DELIVERY_ID_META_KEY] = delivery_id
         if wake := (extra_meta or {}).get(WAKE_META_KEY):
             row_meta[WAKE_META_KEY] = wake
+        if (extra_meta or {}).get(KAS_MARKER_META_KEY) is True:
+            row_meta[KAS_MARKER_META_KEY] = True
         # So does a channel server's Slack sender (``channel_host.deliver.sender_meta``):
         # the turn reads it off the row, as a queued entry's drain puts it there.
         from kiro_crew.slack.sender_label import SENDER_META_KEY

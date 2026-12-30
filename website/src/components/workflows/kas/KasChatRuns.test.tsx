@@ -4,6 +4,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../../../api/client'
 import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasRow, kasTranscript } from '../../../test/kasFixtures'
+import { namedCeiling } from '../../../test/namedCeiling'
 import { KasChatRuns, runsOfChat } from './KasChatRuns'
 import { KasChatRuns as RunsPart } from './kasChatParts'
 import { getKasSelection, resetKasSelections, setKasSelection } from './kasSelection'
@@ -39,6 +40,12 @@ describe('runsOfChat', () => {
   })
 })
 
+/** Open the run row's "..." menu; it holds the step tree's toggle and the run's own controls. */
+async function openRowMenu(): Promise<HTMLElement> {
+  fireEvent.pointerDown(screen.getByTestId('kas-run-more'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+  return screen.findByRole('menu')
+}
+
 describe('KasChatRuns — list', () => {
   it('expands a live run to its steps with agent and model · effort, and opens a step chat', async () => {
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
@@ -53,13 +60,16 @@ describe('KasChatRuns — list', () => {
       revision: 1,
     })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    const toggle = await screen.findByTestId('kas-panel-row-toggle')
-    expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByTestId('kas-step-meta')).toHaveTextContent('wf-planner')
+    expect(await screen.findByTestId('kas-step-meta')).toHaveTextContent('wf-planner')
     expect(screen.getByTestId('kas-step-meta')).toHaveTextContent('claude-opus-5 · high')
-    fireEvent.click(toggle)
+    const toggle = async () => within(await openRowMenu()).getByTestId('kas-panel-row-toggle')
+    const hide = await toggle()
+    expect(hide).toHaveTextContent('Hide the steps of investigate')
+    fireEvent.click(hide)
     expect(screen.queryByTestId('kas-tree-step')).toBeNull()
-    fireEvent.click(toggle)
+    const show = await toggle()
+    expect(show).toHaveTextContent('Show the steps of investigate')
+    fireEvent.click(show)
     fireEvent.click(screen.getByTestId('kas-tree-step'))
     expect(getKasSelection('chat-1')).toEqual({ workflowId: 'live', nodeId: 'investigate' })
   })
@@ -82,10 +92,12 @@ describe('KasChatRuns — list', () => {
     await waitFor(() => expect(screen.getByTestId('kas-chat-runs')).toBeInTheDocument())
     const row = screen.getByTestId('kas-panel-row')
     expect(row).toHaveTextContent('Mine')
-    expect(within(row).getByRole('button', { name: /^pause$/i })).toBeInTheDocument()
-    expect(within(row).getByRole('button', { name: /^stop run$/i })).toBeInTheDocument()
     expect(screen.queryByText('Other')).toBeNull()
     expect(screen.getByTestId('crew')).toHaveTextContent('crew-with-kas')
+    // The row holds two controls, its open target and "...", which holds the rest.
+    const line = row.firstElementChild as HTMLElement
+    expect(within(line).getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual(['Open Mine', 'More actions for Mine'])
+    expect(within(await openRowMenu()).getAllByRole('menuitem').map(i => i.textContent?.trim())).toEqual(['Hide the steps of Mine', 'Pause', 'Stop run'])
   })
 
   it('lists every live run, then only the 10 newest finished ones; attention shows a warning, not a spinner', async () => {
@@ -168,9 +180,9 @@ describe('KasChatRuns: a refused control', () => {
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1' })], approvals: [], revision: 1 })
     vi.spyOn(api, 'kasRunControl').mockRejectedValue(new Error('The run is not running.'))
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
-    const row = await screen.findByTestId('kas-panel-row')
-    // When: the person presses the row's Pause
-    fireEvent.click(within(row).getByRole('button', { name: /^pause$/i }))
+    await screen.findByTestId('kas-panel-row')
+    // When: the person picks Pause from the row's "..." menu
+    fireEvent.click(within(await openRowMenu()).getByRole('menuitem', { name: 'Pause' }))
     // Then: the notice under the row carries the title and the refusal
     const notice = await screen.findByTestId('kas-control-error')
     expect(notice).toHaveTextContent('Workflow request failed')
@@ -189,8 +201,9 @@ describe("KasChatRuns: the tab's first open", () => {
     await screen.findByTestId('has-runs')
     // When: the chat's Workflows tab draws for the first time
     rerender(<><HasRuns /><RunsPart slotKey="chat-1">{crew}</RunsPart></>)
-    // Then: no Crew content shows while its code loads, then the runs show
+    // Then: no Crew content shows while its code loads (the tab's lazy boundary,
+    // which the wait covers), then the runs show
     expect(screen.queryByTestId('crew')).toBeNull()
-    expect(await screen.findByTestId('kas-chat-runs')).toBeInTheDocument()
+    expect(await screen.findByTestId('kas-chat-runs', undefined, namedCeiling('RUNS_CHUNK', 5000))).toBeInTheDocument()
   })
 })

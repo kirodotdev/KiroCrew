@@ -115,7 +115,9 @@ export function KasLaunchForm({
   // Every declared input is required (gap 17): a run must not start missing one,
   // and a blank would otherwise be dropped and the run fail after its chat was
   // already created. Launch stays blocked until each declared input is filled.
-  const missingInputs = recipe.inputs.filter(input => !(inputs[input.name] ?? '').trim())
+  // An own property only: an input may be named `constructor`.
+  const typed = (name: string) => (Object.hasOwn(inputs, name) ? inputs[name] : '')
+  const missingInputs = recipe.inputs.filter(input => !typed(input.name).trim())
   const blocked = !!recipe.validationError || !project.trim() || missingInputs.length > 0 || !recipe.launchable
   const submit = () => mutation.mutate()
 
@@ -130,7 +132,7 @@ export function KasLaunchForm({
     >
       {recipe.inputs.map(input => {
         const fieldId = `${idPrefix}-input-${input.name}`
-        const missing = !(inputs[input.name] ?? '').trim()
+        const missing = !typed(input.name).trim()
         return (
           <label key={input.name} htmlFor={fieldId} className="block text-[12px] text-muted">
             <span className="block mb-1">
@@ -150,7 +152,7 @@ export function KasLaunchForm({
               required
               aria-required="true"
               aria-invalid={missing || undefined}
-              value={inputs[input.name] ?? ''}
+              value={typed(input.name)}
               onChange={e => setInputs(cur => ({ ...cur, [input.name]: e.target.value }))}
             />
           </label>

@@ -6,11 +6,12 @@
  * `splitRow`). Which controls exist, and in which order, is `runControlIds` in
  * `kasModel.ts`; a row with a button of its own gives the group fewer places
  * (`buttons`; with 0 every control sits under the menu, whose trigger is then
- * the group's one place), and can keep some controls in the menu only
- * (`menuOnly`). Stop, Delete and Run again are confirmed first, from a button
- * or a menu item alike, and an open Stop confirm is withdrawn once the run can
- * no longer stop. A confirm a menu item opens takes focus once the menu has
- * closed and hands it back to the menu's trigger (`useMenuOpensDialog`).
+ * the group's one place), can keep some controls in the menu only
+ * (`menuOnly`), and can put its own item there above them (`menuItem`). Stop,
+ * Delete and Run again are confirmed first, from a button or a menu item alike,
+ * and an open Stop confirm is withdrawn once the run can no longer stop. A
+ * confirm a menu item opens takes focus once the menu has closed and hands it
+ * back to the menu's trigger (`useMenuOpensDialog`).
  *
  * The hook hands back the group and the last failed control's message
  * separately, so each surface places the failure where its layout has room.
@@ -48,6 +49,16 @@ export interface KasRunControlsOptions {
   buttons?: number
   /** Controls that are never buttons, only menu items. */
   menuOnly?: readonly KasRunControlId[]
+  /** The row's own action with no place left for a button: the menu's first item. */
+  menuItem?: KasRunMenuItem | null
+}
+
+/** A row's own item in the "..." menu, above the run's controls. */
+interface KasRunMenuItem {
+  label: string
+  Icon: LucideIcon
+  run: () => void
+  testId: string
 }
 
 /** The group, and the message of the last control that failed (null when none did). */
@@ -76,7 +87,7 @@ function errorText(error: unknown): string | null {
 const QUIET_STOP = 'hover:text-danger-text hover:border-danger hover:bg-danger-subtle'
 
 export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions = {}): KasRunControls {
-  const { look = 'icon', onOpenChat, recovery = true, withDelete = false, stopOnly = false, buttons = ROW_BUTTONS, menuOnly = [] } = options
+  const { look = 'icon', onOpenChat, recovery = true, withDelete = false, stopOnly = false, buttons = ROW_BUTTONS, menuOnly = [], menuItem = null } = options
   const { control, reconnect } = useKasRunActions()
   const { retry, restart } = useKasParityActions()
   const { confirm, confirmDialog, cancel: withdraw } = useConfirm()
@@ -238,7 +249,7 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
   const more = ids.filter(id => !shown.includes(id) && id !== 'pausing')
   const moreLabel = i18nT('apps.workflows.kas.run_more_actions', { name: title })
   const menu =
-    more.length > 0 ? (
+    more.length > 0 || menuItem ? (
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           {look === 'icon' ? (
@@ -252,6 +263,12 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
           )}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" onCloseAutoFocus={layer.onCloseAutoFocus}>
+          {menuItem ? (
+            <DropdownMenuItem onSelect={menuItem.run} data-testid={menuItem.testId}>
+              <menuItem.Icon size={13} className="shrink-0 text-muted" aria-hidden="true" />
+              <span>{menuItem.label}</span>
+            </DropdownMenuItem>
+          ) : null}
           {more.map(id => {
             const spec = specs[id]
             if (!spec) return null
@@ -269,7 +286,7 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
 
   const failure = errorText(control.error ?? reconnect.error ?? retry.error ?? restart.error)
   const controls =
-    ids.length > 0 ? (
+    ids.length > 0 || menuItem ? (
       <span className={`inline-flex items-center shrink-0 ${look === 'icon' ? 'gap-0.5' : 'gap-1.5'}`} data-testid="kas-run-controls">
         {shown.map(button)}
         {menu}

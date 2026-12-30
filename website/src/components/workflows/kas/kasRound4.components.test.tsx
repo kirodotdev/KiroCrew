@@ -1,18 +1,26 @@
 import type { ReactNode } from 'react'
-import { describe, expect, it } from 'vitest'
-import { fireEvent, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 
+import { api } from '../../../api/client'
+import { SlotProvider } from '../../../providers/SlotContext'
 import { renderWithProviders } from '../../../test/helpers'
+import { namedCeiling } from '../../../test/namedCeiling'
 import { kasControls, kasRow } from '../../../test/kasFixtures'
 import type { ChatMessage } from '../../../types'
 import type { KasRunNode as ClientNode } from '../../../api/client'
 import { KasEventMarkerRow } from './KasTurnMarker'
 import { KasWorkflowToolLine } from './KasWorkflowToolLine'
-import { kasWorkflowToolKind, parseKasEventMarker } from './kasChatParts'
+import { kasWorkflowToolKind, parseKasEventMarker, KasWorkflowToolLine as ToolLinePart } from './kasChatParts'
 import { KasStepsTree } from './KasStepsTree'
 import { KasRunCardCompact } from './KasInlineRunCard'
 import { isTerminalRun } from './kasModel'
+import { KAS_ENGINE_KEY } from './useKasWorkflows'
 import { createTranscriptRenderers } from '../../../pages/chat/transcriptRenderers'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 const msg = (over: Partial<ChatMessage>): ChatMessage => ({ role: 'tool', content: '', cls: '', ...over }) as ChatMessage
 
@@ -194,14 +202,44 @@ describe('gap 26 — workflow tool line', () => {
       const ctx = { index: 0, messages: [invalidResult], running: false, key: 'row-1', row: (node: ReactNode) => node } as unknown as Parameters<typeof entry.render>[1]
       return entry.render(invalidResult, ctx)
     }
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
     const first = renderWithProviders(<>{draw()}</>)
-    // When: the person opens the line, and the transcript unmounts the row and draws it again
-    fireEvent.click(await screen.findByRole('button', { name: /invalid/i }))
+    // When: the person opens the line (once its lazy boundary has loaded), and the transcript unmounts the row and draws it again
+    fireEvent.click(await screen.findByRole('button', { name: /invalid/i }, namedCeiling('TOOL_LINE_CHUNK', 5000)))
     first.unmount()
     renderWithProviders(<>{draw()}</>)
     // Then: the line is still open on its errors
-    expect(screen.getByRole('button', { name: /invalid/i })).toHaveAttribute('aria-expanded', 'true')
+    expect(await screen.findByRole('button', { name: /invalid/i })).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('kas-tool-errors')).toHaveTextContent('Step "build" names no agent.')
+  })
+
+  const inspected = msg({ content: 'Tool: Inspect Workflow', meta: { input: '{"workflowId": "wf_da58766a3e2f4f6d"}' } })
+
+  it('with Kiro Workflows off, an Inspect Workflow call is the plain tool line, with no Open run', async () => {
+    // Given: an older chat's call, read with the switch off
+    const off = { engine: 'crew' as const, backend: 'kas', kas_backend: true, kas_workflows: false }
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue(off)
+    // When: the chat draws it and the engine probe has answered
+    const { queryClient } = renderWithProviders(<ToolLinePart message={inspected} kind="inspect" fallback={<p>generic</p>} />)
+    await waitFor(() => expect(queryClient.getQueryData(KAS_ENGINE_KEY)).toEqual(off))
+    // Then: the generic line shows, and no button leads to a tab that shows no run
+    expect(screen.getByText('generic')).toBeInTheDocument()
+    expect(screen.queryByTestId('kas-tool-open-run')).toBeNull()
+  })
+
+  it("in a pane, whose side panel shows the main chat's workflows, the call has no Open run", () => {
+    // Given / When: a pane draws an Inspect Workflow call, and an invalid Validate Workflow one that names a run
+    const validated = msg({ content: 'Tool: Validate Workflow', meta: { output: JSON.stringify({ valid: false, errors: ['bad'], workflowId: 'wf_abc123de' }) } })
+    renderWithProviders(
+      <SlotProvider slotId="chat-1">
+        <KasWorkflowToolLine message={inspected} kind="inspect" fallback={<p>generic</p>} />
+        <KasWorkflowToolLine message={validated} kind="validate" fallback={null} />
+      </SlotProvider>,
+    )
+    // Then: the first is the generic line, and the second keeps its verdict alone
+    expect(screen.getByText('generic')).toBeInTheDocument()
+    expect(screen.getByTestId('kas-tool-invalid')).toBeInTheDocument()
+    expect(screen.queryByTestId('kas-tool-open-run')).toBeNull()
   })
 })
 

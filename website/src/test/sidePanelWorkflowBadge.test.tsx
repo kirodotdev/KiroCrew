@@ -77,6 +77,8 @@ beforeEach(() => {
   __resetPanelTabs()
   // Back to the mock's own answer (no runs), so no test's answer reaches the next.
   vi.mocked(useKasChatHasRuns).mockReset()
+  // Off, not failed: the launcher grid offers a view whose read failed.
+  vi.spyOn(api, 'backgroundTasks').mockResolvedValue({ enabled: false } as never)
 })
 afterEach(() => vi.clearAllMocks())
 

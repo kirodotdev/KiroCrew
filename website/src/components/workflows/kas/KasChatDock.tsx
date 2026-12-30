@@ -20,13 +20,20 @@
  * `/workflow-run` or a launch form started has only its Started row, so the
  * dock shows it as one card with its line and controls. Each row opens that
  * run in the side panel, where its approvals, questions and step chats are
- * answered.
+ * answered. A row holds two controls, that open target and "...", which holds
+ * the run's own; the stack's toggle has its own line under the front card's row.
+ *
+ * With Kiro Workflows turned off while a run goes on, the dock keeps the run
+ * with Stop alone until it ends (`useKasLiveRuns`); its row opens nothing, as
+ * the Workflows tab shows no run then.
  */
 import { useMemo, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion, type Transition } from 'framer-motion'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 
+import { isPermissionRefusal } from '../../../api/apiError'
 import type { KasRunRow } from '../../../api/client'
+import { useAnsweredReadError } from '../../../app-sdk/useEmbedStatus'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { Btn } from '../../../components/ui'
 import { COMPOSER_ROW_SPRING } from '../../../components/chat-input/ComposerSizer'
@@ -38,11 +45,10 @@ import { i18nT } from '../../../i18n/t'
 import { dockRuns, dockSummary, liveStatusLine, liveStepProgress, needsAttention, runBadge, runElapsedMs, runStartedAt, runTitle } from './kasModel'
 import { runsOfChat } from './KasChatRuns'
 import { extractKasWorkflowId } from './kasChatParts'
-import { KasEngineGate } from './KasEngineGate'
 import { KasRunStatusIcon, useNow } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
 import { setKasSelection } from './kasSelection'
-import { mergeRuns, useKasChatRuns, useKasDockMode, useKasState, type KasDockMode } from './useKasWorkflows'
+import { mergeRuns, useKasChatRuns, useKasDockMode, useKasLiveRuns, useKasState, KAS_STATE_KEY, type KasDockMode } from './useKasWorkflows'
 
 /** How many card edges peek out above the front card of a collapsed stack. */
 const STACK_PEEK = 2
@@ -88,46 +94,60 @@ function Unfold({ open, reduced, children }: { open: boolean; reduced: boolean; 
   )
 }
 
+const ROW_LINE = 'flex-1 min-w-0 flex items-center gap-2 p-0 border-0 rounded text-left text-[length:inherit] text-text'
+
 /**
- * One run's line in the dock. `buttons` is how many of the run's controls may
- * be buttons (`useKasRunControls`): the stack's front card and the single
- * run's card give 0, so the run's controls sit under its "..." menu.
+ * One run's line in the dock. Its open target takes one of the row's two
+ * places, so all the run's controls sit under its "..." menu. With `stopOnly`
+ * (the switch is off) that menu holds Stop, and the line opens nothing: its
+ * tooltip says why.
  */
-function DockRow({ row, slotKey, now, buttons }: { row: KasRunRow; slotKey: string; now: number; buttons?: number }) {
+function DockRow({ row, slotKey, now, stopOnly }: { row: KasRunRow; slotKey: string; now: number; stopOnly: boolean }) {
   const dispatch = useAppDispatch()
   const title = runTitle(row)
   const badge = runBadge(row)
   const live = liveStatusLine(row)
   const progress = liveStepProgress(row)
   const elapsed = runElapsedMs(row, now)
-  const { controls, failure: controlFailure } = useKasRunControls(row, { buttons })
+  const { controls, failure: controlFailure } = useKasRunControls(row, { buttons: 0, stopOnly })
   const open = () => {
     setKasSelection(slotKey, { workflowId: row.workflowId })
     dispatch(openActivityToTab('workflows'))
   }
+  const line = (
+    <>
+      <KasRunStatusIcon display={row.controls.display} attention={needsAttention(row)} size={13} />
+      <span className="font-medium text-[12.5px] text-text-strong truncate min-w-0 max-w-[40%]">{title}</span>
+      <span className="sr-only">{badge.label}</span>
+      {live ? (
+        <span className={`text-[12px] truncate min-w-0 ${live.kind === 'blocking' ? 'text-warn' : 'text-muted'}`}>{live.text}</span>
+      ) : null}
+      <span className="ml-auto shrink-0 text-[11px] text-muted tabular-nums">
+        {[
+          progress ? i18nT('apps.workflows.kas.step_progress', { done: progress.done, total: progress.total }) : null,
+          elapsed != null ? fmtElapsed(elapsed, { wholeSeconds: true }) : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+      </span>
+    </>
+  )
   return (
     <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 min-w-0" data-testid="kas-dock-row" data-workflow-id={row.workflowId}>
-      <Btn
-        type="button"
-        className="flex-1 min-w-0 flex items-center gap-2 p-0 border-0 rounded text-left text-[length:inherit] text-text hover:bg-transparent transition-none active:scale-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-        onClick={open}
-        aria-label={i18nT('apps.workflows.kas.open_run_in_panel', { name: title })}
-      >
-        <KasRunStatusIcon display={row.controls.display} attention={needsAttention(row)} size={13} />
-        <span className="font-medium text-[12.5px] text-text-strong truncate min-w-0 max-w-[40%]">{title}</span>
-        <span className="sr-only">{badge.label}</span>
-        {live ? (
-          <span className={`text-[12px] truncate min-w-0 ${live.kind === 'blocking' ? 'text-warn' : 'text-muted'}`}>{live.text}</span>
-        ) : null}
-        <span className="ml-auto shrink-0 text-[11px] text-muted tabular-nums">
-          {[
-            progress ? i18nT('apps.workflows.kas.step_progress', { done: progress.done, total: progress.total }) : null,
-            elapsed != null ? fmtElapsed(elapsed, { wholeSeconds: true }) : null,
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </span>
-      </Btn>
+      {stopOnly ? (
+        <div className={ROW_LINE} title={i18nT('apps.workflows.kas.workflows_off_note')}>
+          {line}
+        </div>
+      ) : (
+        <Btn
+          type="button"
+          className={`${ROW_LINE} hover:bg-transparent transition-none active:scale-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent`}
+          onClick={open}
+          aria-label={i18nT('apps.workflows.kas.open_run_in_panel', { name: title })}
+        >
+          {line}
+        </Btn>
+      )}
       {controls}
       {/* Hand-off on: the composer beneath persists its draft per chat, and
           the dock holds none. */}
@@ -152,12 +172,15 @@ export function KasChatDockView({
   slotKey,
   mode,
   carded = new Set<string>(),
+  stopOnly = false,
   defaultExpanded = false,
 }: {
   runs: readonly KasRunRow[]
   slotKey: string
   mode: KasDockMode
   carded?: ReadonlySet<string>
+  /** Workflows off, runs still going: Stop alone, and no row opens its run. */
+  stopOnly?: boolean
   defaultExpanded?: boolean
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded)
@@ -170,9 +193,7 @@ export function KasChatDockView({
     return (
       <section className="flex flex-col" aria-label={i18nT('apps.workflows.kas.dock_label')} data-testid="kas-dock" data-mode="single">
         <div className="rounded-lg border border-border bg-bg-elevated shadow-sm min-w-0" data-testid="kas-dock-holder">
-          {/* Its open target takes one of the row's two places, so the run's
-              controls sit under "...", as on the stack's front card. */}
-          <DockRow row={live[0]} slotKey={slotKey} now={now} buttons={0} />
+          <DockRow row={live[0]} slotKey={slotKey} now={now} stopOnly={stopOnly} />
         </div>
       </section>
     )
@@ -201,7 +222,7 @@ export function KasChatDockView({
         <Unfold open={expanded} reduced={reduced}>
           <div className="flex flex-col divide-y divide-border border-b border-border" data-testid="kas-dock-rows">
             {[...live].reverse().map(row => (
-              <DockRow key={row.workflowId} row={row} slotKey={slotKey} now={now} />
+              <DockRow key={row.workflowId} row={row} slotKey={slotKey} now={now} stopOnly={stopOnly} />
             ))}
           </div>
         </Unfold>
@@ -269,7 +290,7 @@ export function KasChatDockView({
           </div>
           {[...rest].reverse().map(row => (
             <div key={row.workflowId} className="rounded-lg border border-border bg-bg-elevated">
-              <DockRow row={row} slotKey={slotKey} now={now} />
+              <DockRow row={row} slotKey={slotKey} now={now} stopOnly={stopOnly} />
             </div>
           ))}
         </div>
@@ -298,21 +319,20 @@ export function KasChatDockView({
           </motion.div>
         ) : null}
       </AnimatePresence>
-      <div className="relative rounded-lg border border-border bg-bg-elevated shadow-sm flex items-center min-w-0" style={{ zIndex: STACK_PEEK + 1 }} data-testid="kas-dock-holder">
-        <div className="flex-1 min-w-0">
-          <DockRow row={top} slotKey={slotKey} now={now} buttons={0} />
-        </div>
+      <div className="relative rounded-lg border border-border bg-bg-elevated shadow-sm min-w-0" style={{ zIndex: STACK_PEEK + 1 }} data-testid="kas-dock-holder">
+        <DockRow row={top} slotKey={slotKey} now={now} stopOnly={stopOnly} />
+        {/* On its own line: the row above already holds its two controls. */}
         <Btn
           type="button"
-          className="shrink-0 mr-2 inline-grid items-stretch gap-0 rounded-full border border-border bg-bg hover:border-border hover:bg-bg px-2 py-0.5 text-[11px] text-muted hover:text-text-strong transition-none active:scale-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          className="w-full grid justify-items-center items-stretch gap-0 rounded-t-none rounded-b-lg border-0 border-t border-border hover:border-border hover:bg-bg-hover px-2 py-0.5 text-[11px] text-muted hover:text-text-strong transition-none active:scale-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
           onClick={toggleExpanded}
           aria-expanded={expanded}
           aria-label={toggleLabel}
           title={toggleLabel}
           data-testid="kas-dock-toggle"
         >
-          {/* Both faces share one grid cell, so the pill keeps its width when it
-              flips and the front card's own controls do not slide under the pointer. */}
+          {/* Both faces share one grid cell, so the line keeps its height when it
+              flips and the toggle stays under the pointer. */}
           <span
             className={`col-start-1 row-start-1 inline-flex items-center gap-1 transition-opacity motion-reduce:transition-none ${expanded ? 'opacity-0' : 'opacity-100'}`}
             aria-hidden="true"
@@ -332,6 +352,7 @@ export function KasChatDockView({
     </section>
   )
 }
+
 /**
  * The ids of the runs whose card `slotKey`'s transcript draws (its
  * `run_workflow` rows, as `transcriptRenderers` reads them), from the
@@ -345,25 +366,43 @@ export function useTranscriptRunCards(slotKey: string): ReadonlySet<string> {
   )
 }
 
-function KasChatDockInner({ slotKey }: { slotKey: string }) {
+function KasChatDockInner({ slotKey, stopOnly }: { slotKey: string; stopOnly: boolean }) {
   const state = useKasState(true)
-  const listed = useKasChatRuns(slotKey, true)
+  // With the switch off only the live state is read: the listing asks Kiro
+  // Agent for the chat's earlier runs, and only a run still going shows here.
+  const listed = useKasChatRuns(slotKey, !stopOnly)
   const [mode] = useKasDockMode()
   const runs = runsOfChat(mergeRuns(state.data?.runs ?? [], listed.data?.runs), slotKey)
   const carded = useTranscriptRunCards(slotKey)
+  // A state read that failed after an answer keeps that answer's rows. One that
+  // never answered leaves the chat's runs unknown, and Stop with them, so the
+  // dock says so. A refusal of this viewer (not the owner) is no failure.
+  const readError = useAnsweredReadError(KAS_STATE_KEY.join('/'), state)
+  if (readError && state.data === undefined && !isPermissionRefusal(readError) && dockRuns(runs).length === 0) {
+    return (
+      <ErrorNotice
+        title={i18nT('apps.workflows.kas.runs_read_failed')}
+        message={readError instanceof Error ? readError.message : String(readError)}
+        impact="partial"
+        read
+        // Hand-off on: the composer beneath persists its draft per chat.
+        askAgent
+        actions={<button type="button" onClick={() => void state.refetch()}>{i18nT('pages.overview.workflowLibrary.retry')}</button>}
+        testId="kas-dock-read-error"
+      />
+    )
+  }
   // Keyed by chat: switching chats starts collapsed again.
-  return <KasChatDockView key={slotKey} runs={runs} slotKey={slotKey} mode={mode} carded={carded} />
+  return <KasChatDockView key={slotKey} runs={runs} slotKey={slotKey} mode={mode} carded={carded} stopOnly={stopOnly} />
 }
 
 /**
- * Above the composer of `slotKey`'s chat; draws nothing off KAS, with no live
- * run, or with one live run whose card the transcript draws.
+ * Above the composer of `slotKey`'s chat; draws nothing when no run is shown
+ * (`useKasLiveRuns`), with no live run, or with one live run whose card the
+ * transcript draws.
  */
 export function KasChatDock({ slotKey }: { slotKey: string | null | undefined }) {
-  if (!slotKey) return null
-  return (
-    <KasEngineGate fallback={null}>
-      <KasChatDockInner slotKey={slotKey} />
-    </KasEngineGate>
-  )
+  const { shown, stopOnly } = useKasLiveRuns()
+  if (!slotKey || !shown) return null
+  return <KasChatDockInner slotKey={slotKey} stopOnly={stopOnly} />
 }

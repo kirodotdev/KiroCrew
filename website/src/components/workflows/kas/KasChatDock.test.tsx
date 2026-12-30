@@ -6,7 +6,7 @@
  * The test DOM has no layout, so "what sits under the pointer after the click"
  * is checked through what decides it: the dock is anchored at its bottom edge,
  * so the toggle keeps its spot when it stays the same node, in the same card,
- * that card stays the dock's last element, and no Stop comes after it.
+ * that card stays the dock's last element, and no run's "..." comes after it.
  *
  * The test DOM cannot run Framer's height animations either (an exit from
  * `height: auto` never settles there), so each motion element is drawn as a
@@ -15,7 +15,7 @@
  */
 import { forwardRef, type HTMLAttributes } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 vi.mock('framer-motion', async importOriginal => {
   const actual = await importOriginal<typeof import('framer-motion')>()
@@ -38,13 +38,17 @@ vi.mock('framer-motion', async importOriginal => {
   return { ...actual, motion: { ...actual.motion, div: RecordingDiv } }
 })
 
-import { api } from '../../../api/client'
+import { ApiError } from '../../../api/apiError'
+import { api, type WorkflowEngineInfo } from '../../../api/client'
 import { i18nT } from '../../../i18n/t'
 import { appendMessage, setActiveSlot } from '../../../store/chatSlice'
 import { createTestStore, renderHookWithProviders, renderWithProviders } from '../../../test/helpers'
 import { kasAwaitingRow, kasIncludeRow, kasRow } from '../../../test/kasFixtures'
+import { namedCeiling } from '../../../test/namedCeiling'
 import type { ChatMessage } from '../../../types'
 import { KasChatDockView, useTranscriptRunCards } from './KasChatDock'
+import { KasChatDock as DockPart } from './kasChatParts'
+import { KAS_ENGINE_KEY, KAS_STATE_KEY } from './useKasWorkflows'
 
 const runs = () => [kasAwaitingRow(), kasIncludeRow(), kasRow({ workflowId: 'wf-3', name: 'Docs pass' })]
 const FOLDED = JSON.stringify({ height: 0, opacity: 0 })
@@ -69,8 +73,20 @@ function precedes(a: Element, b: Element): boolean {
   return (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
 }
 
-function stops(dock: HTMLElement): HTMLElement[] {
-  return Array.from(dock.querySelectorAll<HTMLElement>('[data-control="stop"]'))
+/** Each drawn run's controls: its open target, then "...", which holds the rest. */
+function expectTwoControlsPerRow(dock: HTMLElement): void {
+  for (const row of within(dock).getAllByTestId('kas-dock-row')) {
+    const [line, more, ...others] = within(row).getAllByRole('button')
+    expect(line).toHaveAccessibleName(/^Open .+ in the Workflows panel$/)
+    expect(more).toHaveAttribute('data-testid', 'kas-run-more')
+    expect(others).toEqual([])
+  }
+}
+
+/** Open *root*'s "..." menu and pick the item named *name*. */
+async function pickFromMore(root: HTMLElement, name: string): Promise<void> {
+  fireEvent.pointerDown(within(root).getByTestId('kas-run-more'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+  fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name }))
 }
 
 /** What the dock draws, in order: each part by its test id and run, and whether it is open. */
@@ -104,7 +120,7 @@ afterEach(() => {
 })
 
 describe('stack', () => {
-  it('after "+2 more" the toggle is still what sits at its spot, and no Stop takes it', () => {
+  it('after "+2 more" the toggle is still what sits at its spot, and each row holds its line and "..."', () => {
     // Given: three live runs in the stacked dock, collapsed
     renderWithProviders(<KasChatDockView runs={runs()} slotKey="chat-abc" mode="stack" />)
     const dock = screen.getByTestId('kas-dock')
@@ -115,18 +131,18 @@ describe('stack', () => {
     // When: the person clicks "+2 more"
     fireEvent.click(toggle)
     // Then: the same toggle, in the same front card, is the dock's last control,
-    // the front card's "..." stays where it was, and every unfolded row's Stop comes before it
+    // the front card's "..." stays where it was, and every row's controls come before it
     expect(screen.getByTestId('kas-dock-toggle')).toBe(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('kas-dock-holder')).toBe(holder)
     expect(dock.lastElementChild).toBe(holder)
     expect(within(dock).getAllByRole('button').at(-1)).toBe(toggle)
     expect(within(holder).getByTestId('kas-run-more')).toBe(frontMore)
-    expect(stops(dock)).toHaveLength(2)
-    for (const stop of stops(dock)) expect(precedes(stop, toggle)).toBe(true)
+    expect(within(dock).getAllByTestId('kas-dock-row')).toHaveLength(3)
+    expectTwoControlsPerRow(dock)
   })
 
-  it('the front card holds two controls, its run\'s "..." and "+2 more", and its run controls open from "..."', async () => {
+  it('the front card\'s row holds two controls, its line and "...", with "+2 more" on its own line, and its run controls open from "..."', async () => {
     // Given: three live runs in the stacked dock, collapsed, the paused one that needs the person in front
     renderWithProviders(<KasChatDockView runs={runs()} slotKey="chat-abc" mode="stack" />)
     const holder = screen.getByTestId('kas-dock-holder')
@@ -134,10 +150,13 @@ describe('stack', () => {
     // When: the person opens the front card's "..." menu
     fireEvent.pointerDown(within(holder).getByRole('button', { name: moreLabel }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
     const menu = await screen.findByRole('menu')
-    // Then: beside the run's own line the card holds "..." and "+2 more", the menu holds Resume and Stop run, and Stop run asks first
-    const [line, ...controls] = within(holder).getAllByRole('button', { hidden: true })
-    expect(line).toHaveAccessibleName(i18nT('apps.workflows.kas.open_run_in_panel', { name: 'Review and fix' }))
-    expect(controls.map(c => c.getAttribute('aria-label'))).toEqual([moreLabel, i18nT('apps.workflows.kas.dock_expand')])
+    // Then: the row holds the run's line and "...", "+2 more" stands outside it, the menu holds Resume and Stop run, and Stop run asks first
+    const row = within(holder).getByTestId('kas-dock-row')
+    expect(within(row).getAllByRole('button', { hidden: true }).map(b => b.getAttribute('aria-label'))).toEqual([
+      i18nT('apps.workflows.kas.open_run_in_panel', { name: 'Review and fix' }),
+      moreLabel,
+    ])
+    expect(row).not.toContainElement(within(holder).getByTestId('kas-dock-toggle'))
     expect(within(menu).getAllByRole('menuitem').map(item => item.textContent?.trim())).toEqual(['Resume', 'Stop run'])
     fireEvent.click(within(menu).getByRole('menuitem', { name: 'Stop run' }))
     const dialog = await screen.findByRole('dialog')
@@ -210,7 +229,7 @@ describe('stack', () => {
 })
 
 describe('combined', () => {
-  it('the summary line stays at the bottom and the runs unfold above it, so no Stop lands on the toggle', () => {
+  it('the summary line stays at the bottom and the runs unfold above it, each with its line and "..."', () => {
     // Given: three live runs in the combined dock, collapsed
     renderWithProviders(<KasChatDockView runs={runs()} slotKey="chat-abc" mode="combined" />)
     const dock = screen.getByTestId('kas-dock')
@@ -224,8 +243,7 @@ describe('combined', () => {
     expect(screen.getByTestId('kas-dock-holder')).toBe(holder)
     expect(precedes(rows, holder)).toBe(true)
     expect(within(dock).getAllByRole('button').at(-1)).toBe(toggle)
-    expect(stops(dock)).toHaveLength(3)
-    for (const stop of stops(dock)) expect(precedes(stop, toggle)).toBe(true)
+    expectTwoControlsPerRow(dock)
   })
 
   it('opened, the run that needs the person most sits nearest the summary line', () => {
@@ -310,10 +328,98 @@ describe('a refused control', () => {
     const row = screen.getAllByTestId('kas-dock-row').find(r => r.dataset.workflowId === 'wf-3')
     if (!row) throw new Error('no Docs pass row')
     // When: the person pauses the Docs pass run
-    fireEvent.click(within(row).getByRole('button', { name: /^pause$/i }))
+    await pickFromMore(row, 'Pause')
     // Then: the row's notice says a workflow request failed, then why
     const notice = await within(row).findByTestId('kas-control-error')
     expect(notice).toHaveTextContent('Workflow request failed')
     expect(notice).toHaveTextContent('The run is not running.')
+  })
+})
+
+const ON: WorkflowEngineInfo = { engine: 'kas', backend: 'kas', kas_backend: true, kas_workflows: true, kas_held_runs: false }
+const OFF: WorkflowEngineInfo = { engine: 'crew', backend: 'kas', kas_backend: true, kas_workflows: false, kas_held_runs: false }
+const docsPass = () => ({ runs: [kasRow({ workflowId: 'wf-3', name: 'Docs pass', slotKey: 'chat-abc' })], approvals: [], revision: 1 })
+/** The dock's code is a lazy boundary, so its first draw also waits for that load. */
+const dockLoad = () => namedCeiling('DOCK_CHUNK', 5000)
+
+describe('Kiro Workflows turned off', () => {
+  it('while a run of the chat goes on, the dock keeps it with Stop alone, and nothing on it opens the tab', async () => {
+    // Given: the switch off, and a gateway that still holds this chat's running run
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ ...OFF, kas_held_runs: true })
+    vi.spyOn(api, 'kasState').mockResolvedValue(docsPass())
+    const listed = vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
+    // When: the chat page draws its dock
+    renderWithProviders(<DockPart slotKey="chat-abc" />)
+    const row = await screen.findByTestId('kas-dock-row', undefined, dockLoad())
+    // Then: the row's one control is "...", which holds Stop run alone, and Stop run stops the run
+    expect(row).toHaveTextContent('Docs pass')
+    expect(within(row).getAllByRole('button').map(b => b.getAttribute('data-testid'))).toEqual(['kas-run-more'])
+    fireEvent.pointerDown(within(row).getByTestId('kas-run-more'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    const items = within(await screen.findByRole('menu')).getAllByRole('menuitem')
+    expect(items.map(item => item.textContent?.trim())).toEqual(['Stop run'])
+    fireEvent.click(items[0])
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Stop run' }))
+    await waitFor(() => expect(api.kasRunControl).toHaveBeenCalledWith('wf-3', 'cancel'))
+    // And: the chat's run history, which the gateway refuses with the switch off, is not asked for
+    expect(listed).not.toHaveBeenCalled()
+  })
+
+  it('with no run going on, the dock asks the gateway for none', async () => {
+    // Given: the switch off, and a gateway that holds no unfinished run
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue(OFF)
+    const state = vi.spyOn(api, 'kasState').mockResolvedValue(docsPass())
+    // When: the chat page draws its dock and the engine probe has answered
+    const { queryClient } = renderWithProviders(<DockPart slotKey="chat-abc" />)
+    await waitFor(() => expect(queryClient.getQueryData(KAS_ENGINE_KEY)).toEqual(OFF))
+    // Then: no run is read
+    expect(state).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('kas-dock')).toBeNull()
+  })
+})
+
+describe("a failed read of the chat's runs", () => {
+  beforeEach(() => {
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue(ON)
+    vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
+  })
+
+  it('that never answered is named in the dock, and Retry reads them again', async () => {
+    // Given: a gateway whose first answer to the live state is a failure
+    vi.spyOn(api, 'kasState').mockRejectedValueOnce(new ApiError(500, 'Kiro Workflows request failed', '{}')).mockResolvedValue(docsPass())
+    renderWithProviders(<DockPart slotKey="chat-abc" />)
+    const notice = await screen.findByTestId('kas-dock-read-error', undefined, dockLoad())
+    expect(notice).toHaveTextContent("Couldn't load the workflow runs")
+    expect(notice).toHaveTextContent('Kiro Workflows request failed')
+    // When: the person presses Retry
+    fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
+    // Then: the run is back, with its controls, and the notice is gone
+    expect(within(await screen.findByTestId('kas-dock-row')).getByTestId('kas-run-more')).toBeInTheDocument()
+    expect(screen.queryByTestId('kas-dock-read-error')).toBeNull()
+  })
+
+  it('after an answer keeps the runs that answer held', async () => {
+    // Given: the dock, drawn from a live state that was read
+    vi.spyOn(api, 'kasState').mockResolvedValueOnce(docsPass()).mockRejectedValue(new ApiError(500, 'Kiro Workflows request failed', '{}'))
+    const { queryClient } = renderWithProviders(<DockPart slotKey="chat-abc" />)
+    await screen.findByTestId('kas-dock-row', undefined, dockLoad())
+    // When: the next read fails
+    await act(() => queryClient.invalidateQueries({ queryKey: KAS_STATE_KEY }))
+    expect(queryClient.getQueryState(KAS_STATE_KEY)?.status).toBe('error')
+    // Then: the run and its controls stay
+    expect(within(screen.getByTestId('kas-dock-row')).getByTestId('kas-run-more')).toBeInTheDocument()
+    expect(screen.queryByTestId('kas-dock-read-error')).toBeNull()
+  })
+
+  it.each([
+    ['a viewer the gateway does not show runs to', new ApiError(403, 'Owner only', JSON.stringify({ code: 'owner_only' })), 'error'],
+    ['a gateway that serves no run, its switch off', new ApiError(409, 'Kiro Workflows is off', JSON.stringify({ code: 'engine_not_kas' })), 'success'],
+  ])('is not named to %s', async (_who, refusal, settled) => {
+    // Given / When: the live state read comes back refused
+    vi.spyOn(api, 'kasState').mockRejectedValue(refusal)
+    const { queryClient } = renderWithProviders(<DockPart slotKey="chat-abc" />)
+    await waitFor(() => expect(queryClient.getQueryState(KAS_STATE_KEY)?.status).toBe(settled), dockLoad())
+    // Then: the dock draws nothing
+    expect(screen.queryByTestId('kas-dock-read-error')).toBeNull()
+    expect(screen.queryByTestId('kas-dock')).toBeNull()
   })
 })

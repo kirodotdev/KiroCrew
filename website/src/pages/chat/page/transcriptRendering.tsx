@@ -68,7 +68,7 @@ import { useEditRuleViewer } from '../../../hooks/sharedCrew/useSharedCrew'
 import type { SteerRetractAction, SteerRetractRefusalNotice } from '../../../hooks/useSteerRetract'
 import { isToolCallRow } from '../../../lib/toolRowContract'
 import { kasRewindGuard, type KasRewindRun } from '../../../components/workflows/kas/kasRewindGuard'
-import { mergeRuns, useKasChatRuns, useKasState, useKasWorkflowsEnabled } from '../../../components/workflows/kas/useKasWorkflows'
+import { mergeRuns, useKasChatRuns, useKasLiveRuns, useKasState } from '../../../components/workflows/kas/useKasWorkflows'
 import { isMarkedReply, type ReplyUnreadMark } from './replyUnreadMark'
 
 /** ChatPage's tool rows derive their auto-denied state inside ToolCallLine;
@@ -397,19 +397,21 @@ export function useTranscriptRendering({
   )
   // Kiro Workflows runs this chat started, for the Edit & resend guard (gap 3):
   // an edit is refused while a run started from that message or after it is
-  // live, and carries a note once they have all ended. Narrowed to a string key
+  // live, and carries a note once they have all ended. With the switch off it
+  // holds while a run goes on (`useKasLiveRuns`), as the gateway refuses the
+  // edit then too; only the live state is read there. Narrowed to a string key
   // of (start, ended) pairs so a state re-read that changes nothing else does
   // not re-render every message row.
-  const { enabled: kasWorkflowsOn } = useKasWorkflowsEnabled()
-  const kasState = useKasState(kasWorkflowsOn)
-  const kasListed = useKasChatRuns(activeSlot, kasWorkflowsOn)
+  const { shown: kasRunsShown, stopOnly: kasStopOnly } = useKasLiveRuns()
+  const kasState = useKasState(kasRunsShown)
+  const kasListed = useKasChatRuns(activeSlot, kasRunsShown && !kasStopOnly)
   const kasRewindKey = useMemo(() => {
-    if (!kasWorkflowsOn || !activeSlot) return '[]'
+    if (!kasRunsShown || !activeSlot) return '[]'
     const rows = mergeRuns(kasState.data?.runs ?? [], kasListed.data?.runs)
       .filter(r => r.slotKey === activeSlot)
       .map(r => ({ slotKey: r.slotKey, createdAt: r.createdAt, status: r.status }))
     return JSON.stringify(rows)
-  }, [kasWorkflowsOn, activeSlot, kasState.data, kasListed.data])
+  }, [kasRunsShown, activeSlot, kasState.data, kasListed.data])
   const kasRewindRuns = useMemo(() => JSON.parse(kasRewindKey) as KasRewindRun[], [kasRewindKey])
 
   // Row action handlers that never change identity. Their sources are rebuilt on

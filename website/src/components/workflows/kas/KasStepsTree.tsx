@@ -126,7 +126,9 @@ export function KasStepsTree({
 }: {
   nodes: readonly KasRunNode[]
   selectedPath: string | null
-  onSelect: (nodeId: string, path: string) => void
+  /** Opens a step's own chat; null on a surface with nowhere to open it, where
+   *  no row is a button. */
+  onSelect: ((nodeId: string, path: string) => void) | null
   /** The live run: enables its per-step controls. Omit for a plan preview. */
   row?: KasRunRow | null
   /** The list's accessible name; "Steps" by default. */
@@ -198,7 +200,7 @@ function NodeChildren({
   prefix: readonly boolean[]
   isLast: boolean
   selectedPath: string | null
-  onSelect: (nodeId: string, path: string) => void
+  onSelect: ((nodeId: string, path: string) => void) | null
 }) {
   const kids = node.type === 'repeat' ? loopBodyChildren(node) : node.children
   if (kids.length === 0) return null
@@ -291,7 +293,7 @@ function TreeNode({
   prefix: readonly boolean[]
   isLast: boolean
   selectedPath: string | null
-  onSelect: (nodeId: string, path: string) => void
+  onSelect: ((nodeId: string, path: string) => void) | null
   /** The enclosing include group's id, whose `id/` prefix the label drops. */
   includeId?: string | null
   /** The enclosing repeat, when this is a loop-body node: enables the pager. */
@@ -434,7 +436,7 @@ function TreeNode({
           {secondary.text}
         </span>
       ) : null}
-      {selected && instances.length > 1 ? <IterationPager instances={instances} index={pagerIndex} onSelect={onSelect} /> : null}
+      {selected && onSelect && instances.length > 1 ? <IterationPager instances={instances} index={pagerIndex} onSelect={onSelect} /> : null}
       <StepMeta node={shown} isWatch={isWatch} />
     </>
   )
@@ -446,7 +448,7 @@ function TreeNode({
   return (
     <li className="flex flex-wrap items-stretch gap-0.5 min-w-0">
       <TreeGuides depth={depth} prefix={prefix} isLast={isLast} />
-      {shown.sessionId ? (
+      {shown.sessionId && onSelect ? (
         // Btn's own border is zeroed under the row's left bar, and its hover
         // border colour is the bar's, so the bar looks the same under the pointer.
         <Btn
