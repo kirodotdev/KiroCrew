@@ -850,6 +850,10 @@ def test_an_entry_no_edition_serves_keeps_its_own_bridge(home, monkeypatch):
     assert docs[0]["url"] == "https://other.example/mcp"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX only: on Windows the bridge reaches the gateway over loopback TCP",
+)
 def test_a_gateway_without_its_unix_socket_keeps_each_runtime_on_its_own_bridge(home, monkeypatch):
     """A share bridge reaches the gateway only over its Unix socket on POSIX; a gateway
     serving TCP alone (its socket path was too long) shares nothing."""
