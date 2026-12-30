@@ -817,6 +817,18 @@ The selected model and effort are untouched, and no recovery is added: whether
 the failed turn is retried is decided downstream from the raised error, exactly
 as for any other harness.
 
+Google Antigravity (1.4.4 and 1.5.2) loads a session's MCP servers when the first
+prompt builds its executor, and one that does not load ends that turn and every later
+one: the prompt gets one `agent_message_chunk`, "The MCP server '<name>' failed to
+initialize: <reason>. Fix the MCP server, or remove it from your configuration and
+start a new session, to continue.", then `end_turn`, and no JSON-RPC error (#59282).
+`AcpClient._prompt_loop` reads one frame past such a chunk
+(`acp/antigravity_mcp_failure.raise_if_turn_ends_on_it`). When it is that prompt's
+`end_turn`, the turn fails, non-transient, with "Google Antigravity ended the turn
+because the MCP server <name> did not start (<reason>). Fix it or turn it off on the
+MCP Servers page, then start a new chat." Any other next frame goes back to the
+buffer and the chunk is a reply.
+
 ## Usage limit mid-turn
 
 One rule for a usage limit that runs out while work is under way, owned by

@@ -202,6 +202,11 @@ class SubagentManager:
         #: process, so a continuation waits for ``_held_orphans`` to be complete.
         self._orphans_judged = asyncio.Event()
         self._orphans_judged.set()
+        #: After a crash, parent session key -> the cut runs the boot sweep has still to
+        #: settle; that chat's Resume refuses meanwhile (``subagent_crash_resume.holds``).
+        self._crash_resume_hold: dict[str, set[str]] = {}
+        #: Wakes a crash's idle parents (``dashboard/crash_wake.py``); None wakes nothing.
+        self.on_crash_wake: Callable[[frozenset[str]], None] | None = None
         # ``_max_concurrent`` is the EFFECTIVE cap every admission read site
         # consults: ``min(user cap, adaptive cap)``. The user's resolved cap
         # (``agent.max_subagents`` / the auto ceiling) is the ceiling in

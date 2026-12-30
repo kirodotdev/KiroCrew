@@ -344,7 +344,7 @@ The structural scrub and the shared untrusted-fence scrub (`_neutralize_fence_ma
 The structural set also covers KAS's `[LIVE STEERING …]` steer frame, which Crew
 never mints. The automation frames (`[Subagent completion event]`,
 `[work-ledger wake]`, `[auto-nudge cycle N]`, `[Cron notification …]`,
-`[work ledger — …]`) stay out of it: their genuine copies arrive as turn text,
+`[session ledger — …]`) stay out of it: their genuine copies arrive as turn text,
 which `user_turn` scans with the same set.
 Slack thread text and folder paths are also screened by `contains_injection` and
 **dropped** with an audit row — a span-local scrub cannot stop directive prose.
@@ -764,8 +764,8 @@ re-adds, once:
    that does not report compaction re-sends it
    the same way, and a dashboard turn on a steer-capable backend gets it steered
    right after a mid-turn compaction (`session_events._on_compaction_status`).
-7. `[REINJECTED AFTER COMPACTION — work ledger]` — the session's open
-   [`[work ledger]` snapshot](#the-work-ledger-snapshot), via
+7. `[REINJECTED AFTER COMPACTION — session ledger]` — the session's open
+   [`[session ledger]` snapshot](#the-session-ledger-snapshot), via
    `context_assembly/turn.py` → `ledger_reinjection_part`; withheld on minimal and
    read-blocked turns.
 8. `[REINJECTED AFTER COMPACTION — owner preferences]` — the session-start
@@ -854,10 +854,10 @@ settles. A minimal-context turn
 gets back only the date line, the UI language, the agent contract and the
 reply-style preferences; the critical rules, the scope notice, rows 9 to 11, memory
 index, skills index, lessons, steering resources, folder steering, member section,
-operating mode and work ledger stay withheld
+operating mode and session ledger stay withheld
 (`post_compaction_parts(minimal_context=True)`).
 
-### The `[work ledger]` snapshot
+### The `[session ledger]` snapshot
 
 `session_ledger.py` → `render_snapshot` renders a
 compact block (`goal`, `phase`, `next`, the last three `tried`, artifacts, bounded

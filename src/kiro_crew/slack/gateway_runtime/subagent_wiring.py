@@ -854,4 +854,12 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
     self.subagent_mgr.spawn_place = lambda parent, root: spawn_place(
         self.dashboard_state, parent, root
     )
+
+    def _crash_wake(parents: frozenset[str]) -> None:
+        # After a crash, the boot sweep's idle dashboard parents get one turn each.
+        from kiro_crew.dashboard.crash_wake import schedule_crash_wakes  # not on a clean boot
+
+        schedule_crash_wakes(self.dashboard_state, parents)
+
+    self.subagent_mgr.on_crash_wake = _crash_wake
     self.subagent_mgr.start_reaper()

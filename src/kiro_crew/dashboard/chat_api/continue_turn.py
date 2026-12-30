@@ -415,11 +415,32 @@ async def continue_slot_turn(
         # `f"dashboard:{slot.key}"`: a channel-born slot's children register
         # under the channel key, and the dashboard-prefixed form silently
         # matches nothing — `_history_key_for`'s own docstring says as much.
+        # After a crash, until the boot registers or refuses this chat's cut runs, a
+        # Resume would repeat their spawn: refused as if they ran. Read before the probe
+        # too: a hold released while it awaits is a run registered after its snapshot.
+        from kiro_crew import subagent_crash_resume
+
+        subs = getattr(state, "subagents", None)
+        held = subagent_crash_resume.holds(subs, effective_session_key(slot))
         subagents_denied = await _subagents_attached_response(
             state, slot, effective_session_key(slot), "continue"
         )
         if replaced is not None and replaced():
             raise SlotContinueRefusal("not found", "slot_not_found", status=404)
+        if subagents_denied is None and (
+            held or subagent_crash_resume.holds(subs, effective_session_key(slot))
+        ):
+            subagents_denied = web.json_response(
+                {
+                    "error": "sub-agents are running",
+                    "code": "slot_subagents_running",
+                    "runs": [],
+                    "queued": [],
+                    "queued_partial": False,
+                    "deliveries_inflight": 0,
+                },
+                status=409,
+            )
         if subagents_denied is not None:
             raise SlotContinueRefusal(
                 "sub-agents are running", "slot_subagents_running", response=subagents_denied
