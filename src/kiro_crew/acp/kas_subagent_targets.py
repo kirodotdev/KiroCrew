@@ -863,7 +863,11 @@ _spawn_instead_lock = threading.Lock()
 
 
 def note_spawn_instead(
-    session_key: str, agent: str, custom_agents: list[dict[str, Any]], refused: Mapping[str, str]
+    session_key: str,
+    agent: str,
+    custom_agents: list[dict[str, Any]],
+    refused: Mapping[str, str],
+    session_servers: frozenset[str] = frozenset(),
 ) -> None:
     """Record, for *session_key*'s contract, the *refused* agents ``spawn_sub_agents`` runs.
 
@@ -871,10 +875,12 @@ def note_spawn_instead(
     for a top-level chat (a sub-agent run is held to its parents' denies) whose
     finished entry keeps ``spawn_sub_agents``, and only names in the agent-name
     grammar (plain text in a prompt) whose reason a session of their own keeps.
+    *session_servers* are the servers the session-level array carries (the shared
+    gateway's stubs), which the entry does not declare again.
     """
     entry = next((a for a in custom_agents if isinstance(a, dict) and a.get("id") == agent), None)
     names: tuple[str, ...] = ()
-    if not session_key.startswith("subagent:") and _keeps_spawn_tool(entry):
+    if not session_key.startswith("subagent:") and _keeps_spawn_tool(entry, session_servers):
         names = tuple(
             sorted(
                 n
@@ -890,14 +896,19 @@ def note_spawn_instead(
                 _spawn_instead.popitem(last=False)
 
 
-def _keeps_spawn_tool(entry: Any) -> bool:
-    """Whether finished *entry* declares Kiro Crew's core server and keeps ``spawn_sub_agents``.
+def _keeps_spawn_tool(entry: Any, session_servers: frozenset[str] = frozenset()) -> bool:
+    """Whether finished *entry* reaches Kiro Crew's core server, declared or on the
+    session-level array (*session_servers*), and keeps ``spawn_sub_agents``.
 
     Strict on ``tools`` (a sure grant mounts it) and broad on ``excludedTools`` (any
     entry that may reach it takes it away), so a doubt reads as no tool.
     """
-    servers = entry.get("mcpServers") if isinstance(entry, dict) else None
-    if not isinstance(servers, dict) or _CORE_SERVER not in servers:
+    if not isinstance(entry, dict):
+        return False
+    servers = entry.get("mcpServers")
+    if _CORE_SERVER not in session_servers and not (
+        isinstance(servers, dict) and _CORE_SERVER in servers
+    ):
         return False
     tools, excluded = entry.get("tools"), entry.get("excludedTools")
     if isinstance(excluded, list) and any(
