@@ -27,10 +27,22 @@ from __future__ import annotations
 import re
 from time import monotonic
 
+from kiro_crew.metrics.events import (
+    KIRO_LIMIT_CAUSE_MODEL_LOAD,
+    KIRO_LIMIT_CAUSE_USER_LIMIT,
+    KIRO_LIMIT_OUTCOME_FAILED,
+)
+
 #: The reason token, or the engine's own sentence (any apostrophe before it).
 _RE_USER_RATE_LIMIT = re.compile(
     r"\bUSER_REQUEST_RATE_EXCEEDED\b|sending requests faster than your rate limit allows",
     re.IGNORECASE,
+)
+
+#: A model short of capacity: Kiro's reason token, the engine's error type, or its sentence.
+_RE_MODEL_LOAD = re.compile(
+    r"\bINSUFFICIENT_MODEL_CAPACITY\b|\bModelThrottleError\b"
+    r"|\bis experiencing high (?:traffic|load)\b"
 )
 
 #: What the user is told: which limit, that a model switch will not help, and to wait.
@@ -75,11 +87,20 @@ def pace_user_rate_limit(throttle: bool, text: str, backend: str = "") -> bool:
     harness's 429 says nothing about Kiro's limit. The minute the background
     one-liners pause is separate: ``_raise_acp_error`` starts it with
     :func:`note_user_rate_limit`, on Kiro CLI and KAS only.
+
+    A gated backend's frame is also counted (``request_limit_gate.count_limited``),
+    and so is one that says the model is short of capacity, which the gate does not
+    pace.
     """
     hit = bool(throttle) and is_user_rate_limit(text)
-    if hit:
-        from kiro_crew.acp.request_limit_gate import GATED_BACKENDS, note_throttle
+    if hit or (throttle and _RE_MODEL_LOAD.search(text)):
+        from kiro_crew.acp.request_limit_gate import GATED_BACKENDS, count_limited, note_throttle
 
         if (backend or "") in GATED_BACKENDS:
-            note_throttle()
+            count_limited(
+                KIRO_LIMIT_CAUSE_USER_LIMIT if hit else KIRO_LIMIT_CAUSE_MODEL_LOAD,
+                KIRO_LIMIT_OUTCOME_FAILED,
+            )
+            if hit:
+                note_throttle()
     return hit

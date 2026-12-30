@@ -311,6 +311,7 @@ from kiro_crew.dashboard.chat_turn.regenerate_swap import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_turn.request_limit_notice import (
     _bind_request_limit,
+    _on_engine_wait,
     _unbind_request_limit,
 )
 from kiro_crew.dashboard.chat_turn.segment_flush import (  # noqa: F401
@@ -1504,6 +1505,8 @@ async def _run_chat(
             if event.kind == EVENT_COMPLETE:
                 # Before any await: a cancel in one of them must not lose what it says.
                 note_engine_end(turn, event)
+            if _on_engine_wait(turn, event):
+                continue
             if _recorded:
                 turn_timing.mark("first_event")
             turn._first_event.mark("event")

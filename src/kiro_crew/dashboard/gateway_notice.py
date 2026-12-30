@@ -256,6 +256,15 @@ GATEWAY_NOTICE_HARNESS_TASK_STOPPED = "harness_task_stopped"
 # ``status``, the HTTP status (int), absent for a request that got no response.
 GATEWAY_NOTICE_HARNESS_API_RETRY = "harness_api_retry"
 
+# Kiro's engine waiting to send a limited request again, once per turn and token
+# (``harness_notice_rows``). The per-user limit's ``notice_args`` holds ``seconds`` (int),
+# the wait the engine announced. A busy model's holds ``model``, its name as the engine
+# words it; the row that names none is its own token. The gateway's has no args.
+GATEWAY_NOTICE_ENGINE_WAIT_USER_LIMIT = "engine_wait_user_limit"
+GATEWAY_NOTICE_ENGINE_WAIT_MODEL_LOAD = "engine_wait_model_load"
+GATEWAY_NOTICE_ENGINE_WAIT_MODEL_LOAD_UNNAMED = "engine_wait_model_load_unnamed"
+GATEWAY_NOTICE_ENGINE_WAIT_GATEWAY = "engine_wait_gateway"
+
 # A harness behind the Windows harness mask asks to run something that can write, once
 # per chat (``harness_notice_rows.note_write_limit``). ``notice_args["harness"]`` is
 # the harness's name.

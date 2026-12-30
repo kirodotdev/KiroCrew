@@ -145,6 +145,7 @@ permission deferral).
 | `acp/read_path_arg.py` | not a member owner: on a backend in `ACP_BACKENDS_READ_PATH_ARG` (claude, antigravity: its `view_file` is a `read` call with `rawInput.file_path`), the argument a `read` call names its file in (`file_path`, set as `AcpEvent.read_path_arg`), for the row's image thumbnails (see claude-code-provider, *Images Claude reads*) |
 | `acp/relaunch_reload.py` | not a member owner: relaunching a live client's process and loading the same session in it, and the MCP mark a relaunch-reload harness applies at its next turn boundary (see *An MCP change applied by relaunch*) |
 | `acp/request_limit_admission.py` | not a member owner: the decorators `send_message` and `stream_events` take to hold each prompt at the Kiro request limit gate (`gated_send`, `gated_stream`); an aborted wait sends nothing; see "Kiro request limit gate" |
+| `acp/kas_wait_notices.py` | not a member owner: the engine's `_kiro/system/notify` line that says it waits to send a limited request again (`read_wait_notice`), counted once a frame by the reader loop (`count_wait`) and yielded to a turn as a notice event (`wait_event`); see "Kiro request limit gate" |
 | `acp/client_class.py` | the class statement: the constructor, the properties, the class defaults, the member table that binds every owner's members, and the members that stay class-resident |
 | `acp/client_lifecycle.py` | the child after it is spawned: the stderr drain, process-tree tracking, kill, failed-start classification, state reset, the workspace and sandbox discards, re-binding a live process, and shutdown |
 
@@ -6400,13 +6401,33 @@ The rules below apply while it is on.
   takes the scope `provider:kiro-user` whatever model it names
   (`taskq/adapters/acp_provider.scope_for`), and its `retry_at` is no earlier than the
   gate's cool-down end, so a parked sub-agent wakes when its prompt can be admitted.
+- **Engine waits.** The engine retries a limited request itself before its prompt fails,
+  and once a wait passes 2 s it says so in a `_kiro/system/notify` notification.
+  `acp/kas_wait_notices.py` reads three of that method's sentences: the user's own limit
+  (with the seconds), a model under high load (with its name), and the organization's
+  gateway. Any other sentence stays unread. The frame names no session, so the runtime
+  hands it to every session on that engine, and its event is always `runtime_global`: a
+  refused request is no answer to a prompt, and no consumer counts it as the session's
+  own. A chat turn shows it as a warning notice row (`_on_engine_wait` in
+  `chat_turn/request_limit_notice.py`, worded by `dashboard/harness_notice_rows.py`), with
+  the gate on or off. It shows each cause once per turn, and shows none while its reply
+  streams or under a pending `transient_throttle_retrying` row. The row states a fact
+  about the account, the model or the gateway, never about the chat. It does not disarm
+  the first-event notice, and it never feeds the gate.
+- **Measurement.** `kirocrew.acp.kiro_limited_requests` (`count_limited`, see
+  [metrics](metrics.md)) counts each engine wait (`outcome=retrying`) and each Kiro prompt
+  that fails on a limit (`outcome=failed`, from `pace_user_rate_limit`), by cause and by
+  the prompts in flight then, with the gate on or off. A prompt that fails because the
+  model is short of capacity is counted here and still not paced by the gate, because
+  the limit is that model's and not the user's.
 - **Status.** `resource_status` renders `request_limit_summary_lines(snapshot())`
   (`resource_status.py`) in the gateway, where the gate's module is loaded; a tool server
   never loads it and renders the same snapshot from `GET /api/spawn/adaptive`
   (`request_limit`) with the same helper. One GET there serves this block and the
   adaptive block (`_gateway_adaptive_payload`, cached per call), so a gateway that
   never answers costs one 5 s timeout. The block and the throttle log call the cap a
-  soft cap, because typed turns and long-held prompts go over it.
+  soft cap, because typed turns and long-held prompts go over it. With the switch off the
+  block still says how many throttles the gate has seen.
 - `agent.request_limit_gate = false`, the default, admits every prompt at once, and the
   ladder, the sub-agent scope and its `retry_at`, and the chat rows are as they were
   without the gate. A throttle while it is off is only counted, so a gate turned on

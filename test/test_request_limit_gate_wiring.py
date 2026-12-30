@@ -626,7 +626,12 @@ def test_status_lines_name_the_state():
     assert "Soft cap of 2 prompts in flight" in capped[1] and "Typed turns" in capped[1]
     assert "In flight: 3" in capped[2]
     off = request_limit_summary_lines({"enabled": False})
-    assert "Off" in off[1]
+    assert "Off" in off[1] and len(off) == 2
+    # The gate counts throttles while it is off, so the line that says so stays.
+    counted = request_limit_summary_lines(
+        {"enabled": False, "throttles_total": 4, "last_throttle_age_secs": 7}
+    )
+    assert counted[2:] == ["  Throttles: 4 since start; the last 7 s ago"]
 
 
 @pytest.mark.parametrize("answers", [True, False])

@@ -1101,6 +1101,14 @@ def adaptive_summary_lines(state: dict | None = None) -> list[str]:
     return lines
 
 
+def _throttle_lines(state: dict) -> list[str]:
+    """How many throttles the gate has seen, which it counts with its switch off too."""
+    age = state.get("last_throttle_age_secs")
+    if age is None:
+        return []
+    return [f"  Throttles: {state.get('throttles_total', 0)} since start; the last {age} s ago"]
+
+
 def request_limit_summary_lines(state: dict | None) -> list[str]:
     """The Kiro request limit gate's ``resource_status`` lines for one snapshot.
 
@@ -1112,7 +1120,8 @@ def request_limit_summary_lines(state: dict | None) -> list[str]:
         return []
     head = "Kiro request limit (one gate for every Kiro prompt in the gateway):"
     if not state.get("enabled", True):
-        return [head, "  Off (agent.request_limit_gate=false): every prompt is sent at once"]
+        off = "  Off (agent.request_limit_gate=false): every prompt is sent at once"
+        return [head, off, *_throttle_lines(state)]
     waiting = state.get("waiting") or {}
     queued = sum(int(v) for v in waiting.values() if isinstance(v, int))
     in_flight = state.get("in_flight", 0)
@@ -1134,12 +1143,7 @@ def request_limit_summary_lines(state: dict | None) -> list[str]:
             f" (typed {waiting.get('interactive', 0)}, other {waiting.get('normal', 0)}, "
             f"sub-agents {waiting.get('background', 0)})"
         )
-    age = state.get("last_throttle_age_secs")
-    if age is not None:
-        lines.append(
-            f"  Throttles: {state.get('throttles_total', 0)} since start; the last {age} s ago"
-        )
-    return lines
+    return lines + _throttle_lines(state)
 
 
 def _health_reading(value: object, digits: int | None = None) -> str:

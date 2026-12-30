@@ -3,8 +3,8 @@
 Kiro answers HTTP 429 with the reason ``USER_REQUEST_RATE_EXCEEDED`` when one user
 sends requests faster than the limit allows (``user_rate_limit_errors``). The limit
 counts every model and every session of that user, and Kiro publishes no number for
-it. A session that re-sends on its own clock spends the same allowance every other
-session waits for, so the pacing is one decision for the whole process.
+it. A session that re-sends on its own clock competes with every other session for
+the same limit, so the pacing is one decision for the whole process.
 
 Every ``session/prompt`` to a Kiro backend (``kas`` and the kiro-cli harness) asks
 :func:`admit` before it is written. Until Kiro throttles, the gate only counts the
@@ -57,6 +57,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
+from kiro_crew.metrics.events import KIRO_LIMITED_REQUESTS, emit_counter, in_flight_bucket
 from kiro_crew.recovery.policy import LayerPolicy
 
 logger = logging.getLogger(__name__)
@@ -698,6 +699,21 @@ def note_throttle() -> None:
         logger.warning("request limit gate: throttle report failed", exc_info=True)
 
 
+def count_limited(cause: str, outcome: str) -> None:
+    """Count one request Kiro limited, with the prompts in flight when it did.
+
+    *cause* and *outcome* are ``KIRO_LIMIT_CAUSE_*`` and ``KIRO_LIMIT_OUTCOME_*`` of
+    ``metrics.events``. The installed gate counts prompts in flight whether its switch
+    is on or off. This only measures: it changes no pacing.
+    """
+    current = _gate
+    in_flight = None if current is None else current.in_flight
+    emit_counter(
+        KIRO_LIMITED_REQUESTS,
+        {"cause": cause, "outcome": outcome, "in_flight": in_flight_bucket(in_flight)},
+    )
+
+
 def abort_waiting(owner: object) -> bool:
     """End *owner*'s wait at the gate; True when it was waiting."""
     current = _gate
@@ -788,6 +804,7 @@ __all__ = [
     "admitted",
     "bind",
     "cool_until_wall",
+    "count_limited",
     "current_priority",
     "gate_enabled",
     "install",

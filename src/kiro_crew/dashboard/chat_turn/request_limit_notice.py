@@ -16,6 +16,10 @@ The re-send of a ladder that the gate paced (a Kiro per-user throttle) binds the
 of ``agent.request_limit_wait_secs`` as its wait expiry. When the hold reaches it, the
 gate ends the prompt with nothing sent, and the turn settles the same way as after a
 Stop.
+
+A prompt that Kiro limits can also wait inside the engine, with the gate on or off. The
+engine says so (``acp.kas_wait_notices``), and the turn shows that as a notice row of its
+own, unless it would add nothing (:func:`_on_engine_wait`).
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk import request_limit as request_limit_gate
+from kiro_crew.agent_sdk.drivers.acp_vocab import NOTICE_KIND_ENGINE_WAIT
 from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_NOTICE_META_KEY,
     TRANSIENT_NOTICE_THROTTLE_RETRYING,
@@ -42,6 +47,8 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.session_events import (
         _arm_first_event_notice,
         _disarm_first_event_notice,
+        _on_harness_notice,
+        _segment_open,
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
@@ -80,6 +87,29 @@ def _pending_notice_tail(slot: Any, notice: str) -> dict | None:
             return row
         return None
     return None
+
+
+def _on_engine_wait(turn: _ChatTurn, event: Any) -> bool:
+    """Whether *event* is an engine wait, shown as a notice row when that is news.
+
+    True tells the stream loop to read nothing more into the event: the engine's request
+    was refused, so the model has not answered, and the wait can be another chat's.
+
+    No row when this turn already showed one for the same cause, when the newest row is
+    the pending throttle row, which says the same, or while a reply is streaming, because
+    that chat is not the one that waits.
+    """
+    notice = getattr(event, "harness_notice", None)
+    if notice is None or notice.kind != NOTICE_KIND_ENGINE_WAIT:
+        return False
+    if (
+        notice.cause not in turn._engine_waits_shown
+        and not _segment_open(turn)
+        and _pending_notice_tail(turn.slot, TRANSIENT_NOTICE_THROTTLE_RETRYING) is None
+    ):
+        turn._engine_waits_shown.add(notice.cause)
+        _on_harness_notice(turn, event)
+    return True
 
 
 def _show_request_limit_hold(turn: _ChatTurn, expected_secs: float) -> dict | None:
