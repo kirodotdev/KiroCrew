@@ -50,6 +50,7 @@ from .steps import (
     _Step,
     _value,
     _variable_path,
+    full_path,
     rules,
 )
 
@@ -1284,9 +1285,7 @@ class _Shell(_Destroys):
         elif joined in reading.written:
             text = reading.written[joined]
             reason = "" if text is not None else "written_unknown"
-        elif not joined.startswith(("/", "~")) or (
-            not path.startswith(("/", "~")) and not self._folder_kept(word)
-        ):
+        elif not full_path(joined) or (not full_path(path) and not self._folder_kept(word)):
             # A shell that kept a folder from an earlier call runs another file.
             reason = "unresolved"
         else:
@@ -1296,8 +1295,8 @@ class _Shell(_Destroys):
         # A relative name from a folder that is not certain gets its own words.
         if (
             reason == "unresolved"
-            and not (path.startswith(("/", "~")) or "$" in path or SUBST in path)
-            and not (joined.startswith(("/", "~")) and self._folder_kept(word))
+            and not (full_path(path) or "$" in path or SUBST in path)
+            and not (full_path(joined) and self._folder_kept(word))
         ):
             reason = "folder"
         if text is None:

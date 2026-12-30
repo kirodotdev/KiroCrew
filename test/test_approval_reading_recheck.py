@@ -73,7 +73,7 @@ def _ask(state, tmp_path) -> "asyncio.Task[bool]":
             "spawn:r1",
             "subagent",
             "shell",
-            shell_command=f"bash {tmp_path / 'clean.sh'}",
+            shell_command=f"bash {(tmp_path / 'clean.sh').as_posix()}",
             shell_cwd=str(tmp_path),
         )
     )
@@ -157,12 +157,12 @@ async def test_a_stop_during_the_second_read_still_closes_the_card(tmp_path):
     slot = _make_slot("chat-1")
     event = LLMEvent(
         kind=EVENT_PERMISSION_REQUEST,
-        title=f"bash {script}",
+        title=f"bash {script.as_posix()}",
         tool_kind="execute",
-        tool_input=f'{{"command": "bash {script}"}}',
+        tool_input=f'{{"command": "bash {script.as_posix()}"}}',
         request_id="req-1",
         is_shell=True,
-        raw_tool_params={"command": f"bash {script}"},
+        raw_tool_params={"command": f"bash {script.as_posix()}"},
     )
     _set_stream(client, [event, _complete_event()])
 
@@ -199,12 +199,12 @@ async def test_a_chat_card_asks_again_and_runs_nothing_first(tmp_path):
     slot = _make_slot("chat-1")
     event = LLMEvent(
         kind=EVENT_PERMISSION_REQUEST,
-        title=f"bash {script}",
+        title=f"bash {script.as_posix()}",
         tool_kind="execute",
-        tool_input=f'{{"command": "bash {script}"}}',
+        tool_input=f'{{"command": "bash {script.as_posix()}"}}',
         request_id="req-1",
         is_shell=True,
-        raw_tool_params={"command": f"bash {script}"},
+        raw_tool_params={"command": f"bash {script.as_posix()}"},
     )
     _set_stream(client, [event, _complete_event()])
 
@@ -264,7 +264,7 @@ async def test_a_kept_yes_holds_only_while_the_script_reads_the_same(tmp_path):
 async def test_no_command_grant_is_saved_from_a_card_whose_script_changed(tmp_path, changed):
     script = tmp_path / "clean.sh"
     script.write_text("echo one\n")
-    command = f"bash {script}"
+    command = f"bash {script.as_posix()}"
     state = _make_state(tmp_path)[0]
     state.broadcast_ws = MagicMock()
     state.push_slots_update = MagicMock()
@@ -317,7 +317,7 @@ async def test_a_teammates_new_card_gives_the_owners_reason_and_no_script_text(t
     script.write_text("echo host-only-text\n")
     changed = [{"path": str(script), "how": "changed"}]
 
-    ident = gateway.keep_reading(f"bash {script}", cwd=str(tmp_path), changed=changed)
+    ident = gateway.keep_reading(f"bash {script.as_posix()}", cwd=str(tmp_path), changed=changed)
     reading = await gateway.kept_reading(ident)
 
     assert reading["shared"]["changed"] == reading["changed"] == changed

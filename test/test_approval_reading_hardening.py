@@ -247,7 +247,7 @@ def test_a_shell_script_with_a_carriage_return_is_not_shown(tmp_path) -> None:
 def test_a_teammates_copy_holds_nothing_read_from_this_host(tmp_path) -> None:
     (tmp_path / "task.sh").write_bytes(b"echo host-only-text\n")
 
-    reading = gateway.build(f"bash {tmp_path}/task.sh", str(tmp_path))
+    reading = gateway.build(f"bash {tmp_path.as_posix()}/task.sh", str(tmp_path))
 
     assert "host-only-text" in str(reading["steps"])
     assert "host-only-text" not in str(reading["shared"])

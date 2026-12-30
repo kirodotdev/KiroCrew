@@ -130,7 +130,7 @@ async def test_a_card_is_answerable_while_its_command_is_still_being_read(tmp_pa
 def test_a_teammate_gets_the_loss_lines_of_a_script_without_its_text(tmp_path):
     script = tmp_path / "clean.sh"
     script.write_text("echo cleaning-marker\nrm -rf build\n")
-    reading = gateway.build(f"bash {script}", str(tmp_path))
+    reading = gateway.build(f"bash {script.as_posix()}", str(tmp_path))
     shared = reading["shared"]
     assert [w["k"] for w in shared["steps"][0]["warnings"]]
     assert shared["steps"][0]["bad"] and shared["losses"] == reading["losses"]
@@ -144,6 +144,9 @@ def test_a_teammate_gets_the_loss_lines_of_a_script_without_its_text(tmp_path):
         ("tar xzf out.tgz", "d.unpack"),
         ("tar -tzf out.tgz", "d.pack_list"),
     ],
+)
+@pytest.mark.skipif(
+    os.name == "nt", reason="on Windows tar is found as a local program, and the card says so"
 )
 def test_tar_says_which_way_it_goes(command, key):
     assert gateway.build(command, "")["steps"][0]["title"]["k"] == key

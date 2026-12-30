@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import posixpath
 import re
 import shlex
@@ -129,14 +130,24 @@ class _Reading:
 
     def join(self, path: str) -> str:
         """*path* from the folder the command is in by now; "" when that is unknown."""
-        if ".." in PurePosixPath(path).parts:
+        parts = path.replace("\\", "/") if _DRIVES else path
+        if ".." in PurePosixPath(parts).parts:
             # After a link, ".." is not the folder written before it.
             return ""
-        if path.startswith(("/", "~")):
+        if full_path(path):
             return posixpath.normpath(path)
         if self.folder is None:
             return ""
         return posixpath.normpath(posixpath.join(self.folder, path))
+
+
+#: On Windows a drive letter starts a full path, written with "/" or quoted with "\\".
+_DRIVES = os.name == "nt"
+
+
+def full_path(path: str) -> bool:
+    """Whether *path* names one place whatever folder the shell is in."""
+    return path.startswith(("/", "~")) or (_DRIVES and bool(re.match(r"[A-Za-z]:[\\/]", path)))
 
 
 def _name_end(text: str, at: int) -> int:
