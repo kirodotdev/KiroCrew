@@ -113,9 +113,11 @@ class _EraseMemory(CloudMemory):
             async for rows in pages:
                 for row in rows:
                     rid = row.get("memoryId") if isinstance(row, dict) else None
+                    # A listed row names no namespace: the listing is of the one asked
+                    # for. A row that does name one must name this one.
                     if (
                         not records.is_remote_id(rid)
-                        or row.get("namespace") != self.namespace
+                        or row.get("namespace", self.namespace) != self.namespace
                         or row.get("status") != "active"
                         or rid in ids
                     ):

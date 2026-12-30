@@ -130,7 +130,12 @@ class FakeBff:
         if operation == "ListMemories":
             start = int(payload.get("nextToken", "0"))
             end = start + payload["maxResults"]
-            live = list(self.live(namespace).values())
+            # A listed row is a summary, as the service answers it: it carries no
+            # ``namespace`` and no ``content`` (seen on the service, 2026-12-30).
+            live = [
+                {k: v for k, v in entry.items() if k not in ("namespace", "content")}
+                for entry in self.live(namespace).values()
+            ]
             return {
                 "memories": live[start:end],
                 **({"nextToken": str(end)} if end < len(live) else {}),
