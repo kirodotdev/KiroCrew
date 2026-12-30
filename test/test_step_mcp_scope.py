@@ -190,7 +190,7 @@ def test_workflow_run_and_task_run_say_to_name_servers():
     ] == ["a"]
 
 
-def test_task_run_forwards_the_list(monkeypatch):
+def test_task_run_forwards_the_list(monkeypatch, tmp_path):
     from kiro_crew import mcp_core
     from kiro_crew.mcp_tools import control
 
@@ -200,8 +200,10 @@ def test_task_run_forwards_the_list(monkeypatch):
         mcp_core, "_post", lambda path, body, **_: posted.append(body) or {"task_id": "t1"}
     )
 
-    control.task_run("task_run", {"spec": "s.md", "mcp_servers": ["slack"]})
-    control.task_run("task_run", {"spec": "s.md"})
+    spec = tmp_path / "s.md"
+    spec.write_text("- [ ] one step")
+    control.task_run("task_run", {"spec": str(spec), "mcp_servers": ["slack"]})
+    control.task_run("task_run", {"spec": str(spec)})
 
     assert posted[0]["mcp_servers"] == ["slack"] and "mcp_servers" not in posted[1]
 

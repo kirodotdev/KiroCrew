@@ -166,7 +166,7 @@ async def api_taskrunner_start_call(runner, body):
 
 
 @pytest.mark.parametrize("tool", ["task_run", "workflow_run"])
-def test_the_tools_print_the_receipt(monkeypatch, tool):
+def test_the_tools_print_the_receipt(monkeypatch, tool, tmp_path):
     from kiro_crew import mcp_core
     from kiro_crew.mcp_tools import control, workflows
 
@@ -175,7 +175,9 @@ def test_the_tools_print_the_receipt(monkeypatch, tool):
     monkeypatch.setattr(mcp_core, "_resolve_session_key", lambda: "dashboard:c")
     monkeypatch.setattr(workflows, "_workflow_identity", lambda: ("dashboard:c", ""))
     if tool == "task_run":
-        text = control.task_run("task_run", {"spec": "do it", "name": "n"})
+        spec = tmp_path / "plan.md"
+        spec.write_text("do it")
+        text = control.task_run("task_run", {"spec": str(spec), "name": "n"})
     else:
         text = workflows.workflow_run("workflow_run", {"source": "async def main(ctx): pass"})
 

@@ -7,6 +7,7 @@ Each test runs with ``KIROCREW_RUNTIME_FABRIC=0`` and pins the value main
 from __future__ import annotations
 
 import asyncio
+import os
 
 import pytest
 
@@ -121,7 +122,7 @@ def test_off_a_parked_browser_call_waits_as_mains_class():
     assert type(wait) is browser._CardWait
 
 
-def test_off_task_run_sends_and_answers_as_main(monkeypatch):
+def test_off_task_run_sends_and_answers_as_main(monkeypatch, tmp_path):
     """Main's body has no ``mcp_servers`` and main's reply no left-out line."""
     from kiro_crew import mcp_core
     from kiro_crew.mcp_tools import control
@@ -133,6 +134,9 @@ def test_off_task_run_sends_and_answers_as_main(monkeypatch):
         "_post",
         lambda path, body: sent.append(body) or {"mcp_servers_left_out": ["slack"]},
     )
-    out = control.task_run("task_run", {"spec": "do x", "name": "job"})
+    spec = tmp_path / "plan.md"
+    spec.write_text("do x")
+    out = control.task_run("task_run", {"spec": str(spec), "name": "job"})
     assert out == "Task runner started: job"
-    assert sent == [{"spec": "do x", "name": "job", "source": "mcp", "memory_default": True}]
+    named = {"spec": os.path.realpath(spec), "content": "do x"}
+    assert sent == [{**named, "name": "job", "source": "mcp", "memory_default": True}]
