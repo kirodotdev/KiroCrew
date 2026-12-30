@@ -43,6 +43,17 @@ reviewed; with no `--allow` the bundle carries the crew's persona and tools only
 | `kirocrew crew-bundle build --crew NAME --out DIR --allow PLAN` | Write the bundle into DIR from the signed plan (`build` is the default verb; `--allow` repeats); the last line is `SMC_BUNDLE_JSON=<report>` |
 | `kirocrew crew-bundle --help` | The builder's own options (`--source DIR` reads the crew from another crew home) |
 
+## Remote Crew
+
+The terminal side of **Settings → Remote Crew**. Host, port, transport, SSM user, remote path and removal stay in the panel, because changing them tears a live tunnel down.
+
+| Command | Description |
+|---------|-------------|
+| `kirocrew remote-crew` | List the remote crews this Crew can open (same as `list`) |
+| `kirocrew remote-crew list` | List the remote crews this Crew can open (`--json` prints JSON) |
+| `kirocrew remote-crew add` | Add a remote crew reached over SSH or AWS SSM (`--name N` with `--ssh-host H` or `--ssm-target T`; SSM takes `--aws-profile`, `--aws-region`, `--run-as`; also `--remote-port`, `--ttl`, `--remote-bin`, `--json`) |
+| `kirocrew remote-crew update` | Rename a remote crew, or change its token TTL (`<id> --name N`, `--ttl 20h`) |
+
 ## Tailnet (Tailscale)
 
 Publishes this dashboard on your tailnet and trusts its origin, so a device on the

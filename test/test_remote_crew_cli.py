@@ -396,6 +396,14 @@ class TestLockPeer:
         (run_dir / "gateway-5476.registry-lock").write_text(f"{os.getpid()} older-start\n")
         assert registry_lock_peer.gateways_without_lock() == [os.getpid()]
 
+    def test_a_record_with_windows_line_endings_vouches(self, run_dir) -> None:
+        from kiro_crew.instances import registry_lock_peer, run_marker
+
+        token = run_marker.pid_start_token(os.getpid())
+        self._gateway(run_dir, 5476, token)
+        (run_dir / "gateway-5476.registry-lock").write_bytes(f"{os.getpid()} {token}\r\n".encode())
+        assert registry_lock_peer.gateways_without_lock() == []
+
     def test_a_live_pid_with_no_start_identity_counts(self, run_dir, monkeypatch) -> None:
         from kiro_crew.instances import registry_lock_peer
 
