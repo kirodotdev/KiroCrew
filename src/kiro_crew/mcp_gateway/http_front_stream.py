@@ -59,7 +59,7 @@ def cut_answer(event_id: str) -> Optional[dict[str, Any]]:
         return None
     try:
         req_id = json.loads(event_id[len(_CALL_EVENT) :])
-    except ValueError:
+    except (ValueError, RecursionError):  # nested past what the parser follows
         return None
     if isinstance(req_id, bool) or not isinstance(req_id, (int, str)):
         return None

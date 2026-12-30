@@ -89,6 +89,9 @@ class _Refusal(threading.Thread):
     #: How long a client has to send its request's head, and the longest head read.
     HEAD_SECS = 2.0
     HEAD_BYTES = 64 * 1024
+    #: Most connections whose head is awaited at once: Windows' ``select`` takes 512
+    #: sockets and raises past that. One more is closed unread.
+    MAX_HEADS = 256
 
     def __init__(self, sock: socket.socket) -> None:
         super().__init__(name="mc-mcp-refuse", daemon=True)
@@ -133,6 +136,9 @@ class _Refusal(threading.Thread):
             return True
         except OSError:
             return False
+        if len(self._heads) >= self.MAX_HEADS:
+            conn.close()
+            return True
         conn.setblocking(False)
         waits.register(conn, selectors.EVENT_READ)
         self._heads[conn] = (bytearray(), time.monotonic() + self.HEAD_SECS)

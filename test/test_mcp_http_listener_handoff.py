@@ -238,8 +238,9 @@ _RESUME = "GET /mcp/kirocrew-core HTTP/1.1\r\nHost: x\r\n{}\r\n"
         ([_RESUME.format("")], ""),
         (["POST /mcp/x HTTP/1.1\r\nLast-Event-ID: call:7\r\nContent-Length: 0\r\n\r\n"], ""),
         (["GET / HTTP/1.1\r\n" + "x" * 70_000], ""),
+        ([_RESUME.format("Last-Event-ID: call:" + "[" * 60_000 + "\r\n")], ""),
     ],
-    ids=["resumed", "in-two-parts", "another-stream", "a-session", "a-call", "endless"],
+    ids=["resumed", "in-two-parts", "another-stream", "a-session", "a-call", "endless", "deep"],
 )
 def test_with_no_daemon_to_come_a_call_already_running_gets_its_error(
     asks: list[str | None], answered: str
@@ -259,6 +260,9 @@ def test_with_no_daemon_to_come_a_call_already_running_gets_its_error(
         with contextlib.suppress(ConnectionError):
             while data := client.recv(65536):
                 said += data
+    refusal = http_listener._HELD[SOCK].refusal
+    assert refusal is not None and refusal.is_alive()
+    http_listener.spawn_args(SOCK)
     if not answered:
         assert said == b""
         return
@@ -285,6 +289,22 @@ def test_a_client_that_sends_nothing_holds_up_neither_the_others_nor_the_end(
             assert client.recv(12) == b"HTTP/1.1 200"
         http_listener.spawn_args(SOCK)  # the next daemon's spawn ends the thread
         assert silent.recv(1) == b""
+
+
+def test_one_connection_too_many_is_closed_unread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows' ``select`` takes 512 sockets, and past that ends the thread."""
+    monkeypatch.setattr(http_listener._Refusal, "MAX_HEADS", 1)
+    monkeypatch.setattr(http_listener._Refusal, "HEAD_SECS", 3600.0)  # flake-ok: never reached
+    hold(SOCK)
+    http_listener.refuse(SOCK)
+    where = ("127.0.0.1", http_listener.held_port(SOCK))
+    with socket.create_connection(where, default_timeout()) as first:
+        with socket.create_connection(where, default_timeout()) as second:
+            assert second.recv(1) == b""
+        first.settimeout(default_timeout())
+        first.sendall(_RESUME.format("Last-Event-ID: call:7\r\n").encode())
+        assert first.recv(12) == b"HTTP/1.1 200"
+    http_listener.spawn_args(SOCK)
 
 
 def test_a_refused_accept_does_not_end_the_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
