@@ -564,3 +564,23 @@ def test_a_queued_message_leaves_the_rest_of_a_set_time_a_way_on(waited, schedul
         f"If `schedule` is missing or refuses, `wait` {wait_for}s more in the turn that "
         "message starts. " in text
     )
+
+
+def test_a_conductor_whose_pause_is_kept_is_told_to_end_the_turn(monkeypatch):
+    from kiro_crew.mcp_tools import control
+
+    def _reply(_path, body, **_kw):
+        if body.get("wait_done"):
+            return {"ok": True}
+        end = {"end_wait": body["wait_id"], "end_wait_reason": "queued"}
+        return {"ok": True, **end, "end_wait_kept": True}
+
+    now = [1000.0]
+    monkeypatch.setattr(control.mcp_core, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(control.mcp_core, "_post", _reply)
+    step = _WaitStep(seconds=300, reason_safe="the pump", identified=True)
+    now[0] += 20
+    text = step.step()
+    assert text is not None and "in 280s a new turn starts here by itself" in text
+    assert "do not wait, sleep or schedule for it again" in text
+    assert text.endswith("Was waiting for: the pump")

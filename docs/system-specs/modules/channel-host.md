@@ -1665,6 +1665,12 @@ it keeps; the time lives in cron instead of the inbox store.
   because `schedule` starts the session's next turn in that chat, while an agent job's
   results go to the bell or its own tab. The gateway's own
   name check of the cron tools (`_list_tool_names`) skips the config read this needs.
+- **A kept pause.** The gateway sets one such one-time schedule itself: the rest of a
+  conductor's `wait` that a queued message ended (`dashboard/kept_pause.py`,
+  [learn-cron-dashboard](learn-cron-dashboard.md), "A conductor's kept pause"). Its job is
+  named `pause …`, it is signed, sent, listed and cancelled as any other, and it counts to the
+  chat's 20. `ChatWakes.call_off` ends it for good: `quiet_state` then answers `gone`
+  for its event, so one that waits in the inbox is dropped too.
 - **When.** `scheduling/chat_wakes.py` runs a second cron engine (`CronService`) on a store of
   its own, `<data home>/channel-host/scheduling-store/`. Today's `<data home>/cron-store/crons.json` and
   its jobs are not read or written, an older build never opens the new store, and its jobs are

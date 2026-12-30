@@ -226,7 +226,9 @@ What <author> asked for when this arrives: <instruction>
 
 ## Chat wake-up
 
-A chat's own `schedule` or `subscribe` came due (`channel_host/wake_receiver.py`, `wake_line`):
+A chat's own `schedule` or `subscribe` came due (`channel_host/wake_receiver.py`, `wake_line`).
+The rest of a conductor's `wait` that a queued message ended comes back the same way
+(`dashboard/kept_pause.py`):
 
 ```
 [Wake-up this chat scheduled for itself, due 2026-12-28 20:01:54 UTC] <text>
