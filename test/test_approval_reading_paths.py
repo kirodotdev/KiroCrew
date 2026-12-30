@@ -11,9 +11,6 @@ from kiro_crew.acp.types import AcpEvent
 from kiro_crew.approval_reading import gateway
 from kiro_crew.approval_reading.analyzer import Script, analyze
 
-# Words inside the commands being read.
-TMP = "/tmp"
-
 #: No path is marked on Windows: which shell runs the command is not known.
 posix_only = pytest.mark.skipif(os.name == "nt", reason="no previews on Windows")
 
@@ -199,7 +196,7 @@ def test_no_script_is_read_from_an_uncertain_folder(command):
 
 @pytest.mark.parametrize("command", ["bash /tmp/demo/run.sh", "cd /tmp/demo && bash run.sh"])
 def test_a_script_is_read_from_a_certain_folder(command):
-    assert gateway.files_run(command) == [f"{TMP}/demo/run.sh"]
+    assert gateway.files_run(command) == ["/tmp/demo/run.sh"]
 
 
 @posix_only
@@ -207,11 +204,11 @@ def test_a_folder_named_by_the_request_is_the_base(work):
     (Path(work) / "run.sh").write_text("rm -rf /tmp/demo/build\n")
     reading = gateway.build("bash run.sh && cat notes.txt", "/nowhere", work)
 
-    assert f"{TMP}/demo/build" in str(reading["steps"][0]["scripts"][0]["blocks"])
+    assert "/tmp/demo/build" in str(reading["steps"][0]["scripts"][0]["blocks"])
     assert os.path.join(work, "notes.txt") in [s.get("p") for s in _segs(reading)]
     shared = reading["shared"]["steps"][0]
     assert "blocks" not in str(shared["scripts"])
-    assert [w["a"]["path"] for w in shared["warnings"]] == [f"{TMP}/demo/build"]
+    assert [w["a"]["path"] for w in shared["warnings"]] == ["/tmp/demo/build"]
 
 
 @pytest.mark.parametrize(

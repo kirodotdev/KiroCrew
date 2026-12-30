@@ -4,9 +4,6 @@ import pytest
 
 from kiro_crew.approval_reading.analyzer import Script, analyze
 
-# Words inside the commands being read.
-TMP = "/tmp"
-
 QUIET = 'quiet() { "$@" >/dev/null 2>&1; }\n'
 
 
@@ -17,7 +14,7 @@ def _titles(reading):
 def test_a_definition_says_what_it_does_and_comes_last():
     steps = analyze(QUIET + "quiet ls /tmp/demo/build")["steps"]
 
-    assert steps[0]["title"] == {"k": "d.list", "a": {"path": f"{TMP}/demo/build"}, "q": "all"}
+    assert steps[0]["title"] == {"k": "d.list", "a": {"path": "/tmp/demo/build"}, "q": "all"}
     assert steps[1]["title"] == {"k": "s.function_all"}
     assert not any(step.get("warn") or step.get("notes") for step in steps)
 
@@ -41,7 +38,7 @@ def test_a_delete_through_a_function_is_a_delete():
     reading = analyze(QUIET + "quiet ls a; quiet rm -rf /tmp/x")
 
     assert reading["steps"][-2]["bad"] is True
-    assert reading["steps"][-2]["title"] == {"k": "s.delete_tree", "a": {"path": f"{TMP}/x"}}
+    assert reading["steps"][-2]["title"] == {"k": "s.delete_tree", "a": {"path": "/tmp/x"}}
     assert [loss["noun"] for loss in reading["losses"]] == ["files"]
 
 
