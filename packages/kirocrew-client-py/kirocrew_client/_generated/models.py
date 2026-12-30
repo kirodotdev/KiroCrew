@@ -231,6 +231,10 @@ class Features(BaseModel):
     """
     Proposed amendment, 2026-12-23: whether GET /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it.
     """
+    gateway_settings_change: bool | None = None
+    """
+    Accepted amendment, 2026-12-29: whether PATCH /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it.
+    """
     inbound_webhooks: bool | None = None
     """
     Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be used. False to an app credential: only the machine owner manages them.
@@ -1734,6 +1738,10 @@ class OwnerSetting(BaseModel):
     One gateway-wide setting.
     """
 
+    choices: list[str] | None = None
+    """
+    On agent.acp_backend only, the harnesses this machine's policy allows.
+    """
     restart_pending: bool
     """
     True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart.
@@ -1746,9 +1754,17 @@ class OwnerSetting(BaseModel):
     """
     Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does. Known values: default, config, local_override. Open set: a later server may send others.
     """
+    takes_effect: str | None = None
+    """
+    When a change reaches the running gateway. new_sessions is for new chats; an open chat that has no pick of its own can move to it later. Known values: now, new_sessions, restart. Open set: a later server may send others.
+    """
     value: str | int | None
     """
     The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override.
+    """
+    writable: bool | None = None
+    """
+    False when a change is refused whatever its value, because config.local.json decides the setting, this build fixes it, or config.json cannot take a change now (an edit waits for review, a value is nested too deeply, or its section is not an object). For the harness, also when no allowed one can start on this machine.
     """
 
 
@@ -1760,6 +1776,28 @@ class OwnerSettings(BaseModel):
     settings: dict[str, OwnerSetting]
     """
     One entry per setting on the list, by its key, such as agent.model.
+    """
+    version: str | None = None
+    """
+    Send it with a change. It moves when config.json or config.local.json holds another value for a setting on the list, and only then.
+    """
+
+
+class OwnerSettingsUpdate(BaseModel):
+    """
+    A change to one or more gateway-wide settings.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    settings: Annotated[dict[str, str | int], Field(min_length=1)]
+    """
+    The new value of each setting to change, by its key.
+    """
+    version: Annotated[str, Field(min_length=1)]
+    """
+    The version of the last read.
     """
 
 
