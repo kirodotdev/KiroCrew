@@ -1393,8 +1393,9 @@ draws as the plain tool line with the switch off, since the tab its Open run
 leads to shows no run then.
 
 - Settings > Developer > Feature previews carries the switch
-  (`FeaturePreviewsSection.tsx`, `useKasWorkflowsSetting`). When the saved value
-  cannot be read the row draws the failure and no switch. An LTS build has no row
+  (`FeaturePreviewsSection.tsx`, `useKasWorkflowsSetting`). When the last read
+  of the saved value failed, also the one after a save, the row draws the failure
+  and no switch. An LTS build has no row
   and reads the setting as off (`platform-context.md`, `feature_previews`).
 - Customize > Workflows (`KasWorkflowsPanel.tsx`) and the Projects page's Task
   Runner (`KasTaskRunnerSection.tsx`) list a project's recipes with a launch form
@@ -1421,9 +1422,13 @@ leads to shows no run then.
   same way (`useDiscardGuard.ts`), but not when another recipe is picked, which
   leaves it in its field. Two losses are not asked about: another project picked
   above the form, and Kiro Workflows turned off elsewhere.
+  When one leave would lose both a form's text and a typed name, each asks its
+  own question, and a Cancel on either keeps both texts.
 - While the form holds such text its recipe stays on screen (`useRecipePick.ts`),
   also when the list is read again without it: its file was renamed or deleted
-  elsewhere, so Run is off. A launch sends only the inputs the recipe has now.
+  elsewhere, so Run is off. A recipe the page opened by itself counts as picked
+  once it is typed in or run, so a list that changes order does not replace it.
+  A launch sends only the inputs the recipe has now.
 - In a chat: a `run_workflow` call draws its run's card across the chat column,
   like the chat's other cards (`KasInlineRunCard.tsx`;
   the run id is read from Kiro Agent's "Workflow 'wf_…' started successfully." or

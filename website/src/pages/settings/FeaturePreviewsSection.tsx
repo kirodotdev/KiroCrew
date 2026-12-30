@@ -925,8 +925,9 @@ export function FeaturePreviewsSection() {
             each chat picks it up on its next session) but says it has no effect
             until the backend is Kiro Agent.
 
-            A failed read draws no switch: Off would say the saved value is Off. */}
-        {!previewsOff && (kasWorkflows.readError && !kasWorkflows.known ? (
+            A failed read draws no switch, also after an earlier one was read: the
+            value on screen would be the one from before a change that was saved. */}
+        {!previewsOff && (kasWorkflows.readError ? (
           <SettingsField label={i18nT('pages.developer.featurePreviewsTab.kas_workflows')} configKey={KAS_WORKFLOWS_CONFIG_KEY}>
             <ErrorNotice title={i18nT('settings.advanced.load_error')} message={kasWorkflows.readError} askAgent />
           </SettingsField>

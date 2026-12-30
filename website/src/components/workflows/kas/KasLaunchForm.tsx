@@ -96,8 +96,11 @@ const EMPTY_DRAFT: LaunchDraft = { inputs: {}, options: { name: '', model: '', e
 const typedInput = (inputs: Record<string, string>, name: string) => (Object.hasOwn(inputs, name) ? inputs[name] : '')
 
 /** Whether two drafts would launch the same thing. */
-const sameDraft = (a: LaunchDraft, b: LaunchDraft) =>
-  JSON.stringify([cleanInputs(a.inputs), a.options]) === JSON.stringify([cleanInputs(b.inputs), b.options])
+const sameDraft = (a: LaunchDraft, b: LaunchDraft) => {
+  // By name: the recipe's file may list its inputs in another order now.
+  const said = (d: LaunchDraft) => JSON.stringify([Object.entries(cleanInputs(d.inputs) ?? {}).sort(), d.options])
+  return said(a) === said(b)
+}
 
 /**
  * Collect a recipe's inputs and launch it into a new chat in the "Workflows"
@@ -152,7 +155,10 @@ export function KasLaunchForm({
   const missingInputs = recipe.inputs.filter(input => !typedInput(inputs, input.name).trim())
   const launchable = recipe.launchable && !gone
   const blocked = !!recipe.validationError || !project.trim() || missingInputs.length > 0 || !launchable
-  const submit = () => mutation.mutate(draft)
+  const submit = () => {
+    hold?.onLaunch()
+    mutation.mutate(draft)
+  }
 
   // A launch that is out can still be refused, so its text counts until a run has it.
   const unsaved = !sameDraft(draft, EMPTY_DRAFT) && !(mutation.isSuccess && sameDraft(draft, mutation.variables))

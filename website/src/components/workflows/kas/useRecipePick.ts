@@ -15,6 +15,8 @@ export interface LaunchFormHold {
   ask: MutableRefObject<AskDiscard | null>
   /** Told whether the form holds typed text no run has taken. */
   onUnsaved: (unsaved: boolean) => void
+  /** Told of a launch, whose answer the form shows. */
+  onLaunch: () => void
 }
 
 /**
@@ -24,7 +26,8 @@ export interface LaunchFormHold {
  * The launch form holds typed text, so the recipe under it stays put while it
  * does: another pick asks the form first, and a list read again without that
  * recipe (its file was renamed or deleted elsewhere) or in another order leaves
- * it on screen. `gone` then says there is no file to run.
+ * it on screen. `gone` then says there is no file to run. A recipe that opened
+ * by itself counts as picked once its form is typed in or launched.
  */
 export function useRecipePick<R extends KasRecipe>(list: readonly R[], { openFirst = false } = {}) {
   const [picked, setPicked] = useState<string | null>(null)
@@ -37,7 +40,14 @@ export function useRecipePick<R extends KasRecipe>(list: readonly R[], { openFir
   const recipe = listed ?? held ?? (openFirst ? (list[0] ?? null) : null)
   const gone = held !== null && listed === null
 
-  const onUnsaved = useCallback((unsaved: boolean) => setHeld(unsaved ? recipe : null), [recipe])
+  const onLaunch = useCallback(() => { if (recipe) setPicked(recipeKey(recipe)) }, [recipe])
+  const onUnsaved = useCallback(
+    (unsaved: boolean) => {
+      setHeld(unsaved ? recipe : null)
+      if (unsaved) onLaunch()
+    },
+    [recipe, onLaunch],
+  )
   const pick = (next: string) => {
     if (recipe && next === recipeKey(recipe)) return
     const show = () => {
@@ -53,6 +63,6 @@ export function useRecipePick<R extends KasRecipe>(list: readonly R[], { openFir
   }
   /** Another project's list comes: its own first recipe opens, or none. */
   const release = () => setHeld(null)
-  const hold: LaunchFormHold = { ask, onUnsaved }
+  const hold: LaunchFormHold = { ask, onUnsaved, onLaunch }
   return { recipe, gone, pick, drop, release, hold }
 }
