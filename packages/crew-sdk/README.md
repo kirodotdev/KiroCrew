@@ -143,6 +143,14 @@ hours does not send it twice. When a retry answers `404 idempotency_result_gone`
 can still wait in the chat, where the chat's items do not show it: within the 24 hours retry
 with the same key, not with a new one. After them the same key sends the message again.
 
+A message sent while a turn runs joins that turn. With `when_busy: 'queue'` in the body it waits
+for a later turn instead. `listQueuedChatMessages` shows what waits, `deleteQueuedChatMessage`
+takes one message back, and `runQueuedChatMessage` runs one now, which stops the running turn.
+After a restart of the gateway a waiting message is `held`: it runs once you run it.
+Resume all or Continue also runs the first one, when Pause all had stopped the chat's turn and
+nothing newer waits. On a Shared Crew gateway with Fair Admission on, a message
+that waited normally runs by itself after the restart.
+
 To stop the running turn, use `cancelChatTurn` (`cancel_chat_turn` in Python and Rust) with
 `{ response_id }`; the chat's stream says how the turn ended.
 
