@@ -964,6 +964,7 @@ function createWindowLifecycle(options) {
       get retireLegacyEmptyPortHost() { return retireLegacyEmptyPortHost; },
       get saveRemoteCrewConfig() { return saveRemoteCrewConfig; },
       get setRemoteHostConfig() { return setRemoteHostConfig; },
+      get stopsGatewayOnQuit() { return stopsGatewayOnQuit; },
       get store() { return store; },
       get syncTunnel() { return syncTunnel; },
       get onConnectionEdited() { return onConnectionEdited; },
