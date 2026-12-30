@@ -20316,6 +20316,7 @@
         "default_tag": "Padrão",
         "delete": "Excluir…",
         "delete_crew": "Excluir {{name}}",
+        "delete_memory_delete_note": "Excluir esta crew destrói permanentemente a crew, sua máquina e sua memória local. Você escolhe apenas se os registros de memória da crew também serão excluídos da sua conta do Kiro. Se você optar por excluí-los, a máquina só será destruída após o término dessa exclusão.",
         "delete_warning": "Excluir encerra a instância EC2 e remove o disco, a função do IAM e o grupo de segurança, o que acaba com as cobranças. Os chats, a memória, os arquivos e as configurações da crew estão nesse disco e não podem ser recuperados.",
         "deleting": "Excluindo…",
         "doesnt_manage": "O {{productName}} não gerencia esta crew",

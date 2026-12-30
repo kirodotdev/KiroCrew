@@ -357,8 +357,9 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
   'RemoteCrewPanelRemoveMemory.tsx': {
     counts: { input: 1 },
     reason:
-      'Remove\'s keep-or-delete choice about a crew\'s memory in the Kiro account: one radio ' +
-      'rendered per option, an argument of that one Remove, not a persistent setting',
+      'the keep-or-delete choice Remove, and Delete on a launched crew, ask about a crew\'s ' +
+      'memory in the Kiro account: one radio rendered per option, an argument of that one ' +
+      'Remove or Delete, not a persistent setting',
   },
   'RemoteCrewPanelCrewRow.tsx': {
     counts: { Toggle: 1 },

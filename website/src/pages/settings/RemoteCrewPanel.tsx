@@ -334,6 +334,9 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
   // What Remove does with the crew's memory in the Kiro account.
   const removeMemory = useRemoveMemory()
+  // The same choice for Delete on a crew Kiro Crew launched. Its own state: a
+  // Remove and a Delete can be waiting for confirmation on two rows at once.
+  const deleteMemory = useRemoveMemory()
   // Only one crew is editable at a time: two open forms on the same list would
   // let the user save conflicting ports without ever seeing the clash.
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -935,13 +938,22 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     onSettled: () => { reloadInstances(); reloadLaunches() },
   })
   const deleteMutation = useMutation({
-    mutationFn: (v: { tag: string; coords: CloudCoords }) => api.cloudDestroy(v.tag, v.coords),
-    onMutate: () => { setActionErr(null); setConfirmDeleteTag(null) },
+    // Only the crew can delete its memory from the account, so the erase runs to
+    // its end before the machine is destroyed. An erase that stops throws: nothing
+    // is destroyed and the confirm step stays open with the failure.
+    mutationFn: async (v: { tag: string; coords: CloudCoords; id: string }) => {
+      await deleteMemory.run(v.id)
+      setConfirmDeleteTag(null)
+      return api.cloudDestroy(v.tag, v.coords)
+    },
+    onMutate: () => setActionErr(null),
     // The request only *starts* the teardown (the gateway returns cleanup: "pending");
     // remember the tag so its row shows "Deleting…" and the list polls until the
     // background watcher drops the row once AWS confirms.
     onSuccess: (_r, v) => setDeletingTags(prev => new Set(prev).add(v.tag)),
-    onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error'))),
+    onError: e => {
+      if (!deleteMemory.stopped(e)) setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error')))
+    },
     onSettled: () => { reloadInstances(); reloadLaunches() },
   })
   // Fetches the pending device-code prompt for a job that is already awaiting
@@ -1659,10 +1671,17 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
                   onRemove={id => removeMutation.mutate(id)}
                   onStop={(tag, coords) => stopMutation.mutate({ tag, coords })}
                   onStart={(tag, coords) => startMutation.mutate({ tag, coords })}
-                  onDelete={(tag, coords) => deleteMutation.mutate({ tag, coords })}
-                  onRequestDelete={tag => setConfirmDeleteTag(tag)}
+                  onDelete={(tag, coords) => deleteMutation.mutate({ tag, coords, id: inst.id })}
+                  onRequestDelete={tag => { deleteMemory.reset(); setConfirmDeleteTag(tag) }}
                   onRequestRemove={id => { removeMemory.reset(); setConfirmRemoveId(id) }}
-                  removeMemory={confirmRemoveId === inst.id ? <RemoveMemoryChoiceField crewId={inst.id} {...removeMemory.field} /> : null}
+                  removeMemory={
+                    confirmRemoveId === inst.id
+                      ? <RemoveMemoryChoiceField crewId={inst.id} {...removeMemory.field} />
+                      : confirmDeleteTag !== null
+                        // Passed to every row; a row shows it only while its own Delete asks.
+                        ? <RemoveMemoryChoiceField crewId={inst.id} crewDeleted {...deleteMemory.field} />
+                        : null
+                  }
                   editing={editingId === inst.id}
                   blocked={editBlockedId === inst.id}
                   onEdit={id => {

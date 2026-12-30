@@ -276,7 +276,8 @@ export function CrewRow({
   onDelete: (tag: string, coords: CloudCoords) => void
   onRequestDelete: (tag: string | null) => void
   onRequestRemove: (id: string | null) => void
-  /** The choice about this crew's memory in the Kiro account, while Remove asks. */
+  /** The choice about this crew's memory in the Kiro account, while Remove or
+   *  a launched crew's Delete asks. */
   removeMemory?: ReactNode
   onEdit: (id: string | null) => void
   onEditSaved: (updated: InstanceView) => void
@@ -583,7 +584,7 @@ export function CrewRow({
         ) : null}
       </div>
     </div>
-    {!isCloud && confirmRemove && removeMemory}
+    {(isCloud ? confirmDelete : confirmRemove) && removeMemory}
     {/* Below the row header, and shown collapsed too: why the gateway could not
         ask this crew's box whether it is signed in. Not a badge: nobody checked
         that its chats fail. */}

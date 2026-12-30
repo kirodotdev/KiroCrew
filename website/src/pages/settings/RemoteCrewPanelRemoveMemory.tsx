@@ -8,6 +8,11 @@
  * stays on deleting, so another Remove click asks the crew again. Removing
  * without deleting is the owner's own move to the keep option.
  *
+ * Delete on a crew Kiro Crew launched asks the same thing, and there the order
+ * is the whole point: only the crew can delete its account memory, so the erase
+ * finishes before the machine is destroyed, and an erase that stops destroys
+ * nothing.
+ *
  * Deleting is the Crew owner's (`account_memory.manage`). A Shared Crew
  * teammate sees the choice held at keeping with the reason, and no erase is
  * asked for: the gateway would refuse it.
@@ -123,6 +128,7 @@ export function RemoveMemoryChoiceField({
   erasing,
   failure,
   held = false,
+  crewDeleted = false,
 }: {
   crewId: string
   choice: RemoveMemoryChoice
@@ -132,6 +138,8 @@ export function RemoveMemoryChoiceField({
   failure: EraseFailure | null
   /** Deleting is the Crew owner's and this viewer is not the owner. */
   held?: boolean
+  /** The confirm step is Delete on a launched crew: its machine goes too. */
+  crewDeleted?: boolean
 }) {
   const option = (value: RemoveMemoryChoice, label: string) => (
     <label className="flex items-center gap-2 text-[13px] text-text cursor-pointer">
@@ -161,7 +169,11 @@ export function RemoveMemoryChoiceField({
         <p className="mt-1.5 text-[12px] text-muted" data-testid="remove-memory-owner-only">{i18nT('sharedCrew.owner_only')}</p>
       )}
       {choice === 'delete' && !erasing && (
-        <p className="mt-1.5 text-[12px] text-warn">{i18nT('pages.settings.remoteCrewPanel.remove_memory_delete_note')}</p>
+        <p className="mt-1.5 text-[12px] text-warn">
+          {crewDeleted
+            ? i18nT('pages.settings.remoteCrewPanel.delete_memory_delete_note')
+            : i18nT('pages.settings.remoteCrewPanel.remove_memory_delete_note')}
+        </p>
       )}
       {erasing && (
         <p className="mt-1.5 text-[12px] text-muted" role="status">{i18nT('pages.settings.remoteCrewPanel.remove_memory_deleting')}</p>
