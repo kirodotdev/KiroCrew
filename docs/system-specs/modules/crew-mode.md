@@ -3017,7 +3017,8 @@ by the dotted key or inside an `agents.<name>` object, refuses a value outside
 stored value outside them (a hand edit, `config set --file`) still loads as `""`,
 so the thread opens in `trust` as before, and the loader logs one warning naming
 the Bot and the value on each disk read (#53340). A stored choice is applied as stored, a grant already on the slot is
-kept, and the seed runs once per in-memory slot (`_member_approval_seeded`).
+kept, and the seed runs once per in-memory slot (`_member_approval_seeded`), and not after a mode the
+owner picked in the chat.
 YOLO is never a Bot setting: it is process-global.
 The **Summarize old messages at** row is the Bot's `autocompact_pct`
 (`agents.<name>.autocompact_pct`, #37072): how full each of its chats may get,
@@ -3058,7 +3059,9 @@ once per live slot and before the provider is claimed
 the conductor) and each worker (a `template` record on `kirocrew-mate-worker`
 carrying the Bot's `member_id`), so a session restored, revived or resumed
 after a restart runs under the Bot's Permissions instead of asking for
-every tool. A session that belongs to a local grant
+every tool. A mode the owner picked in one of these chats comes back over a restart instead,
+while the Bot's Permissions are what they were ([session](session.md), "A chat's Trust or Read
+mode is kept"). A session that belongs to a local grant
 (`crew_api_app_turn.grant_of`) is not seeded. A worker opened by the conductor takes the record's mode at birth,
 not the thread's live grant, read once its own record is on disk
 (`crewmate_approval.seed_new_worker`), so a Profile change saved while the
@@ -3077,9 +3080,11 @@ stays the same. One picked before the first turn after a restart is compared fro
 last (`crewmate_approval.value_at_seed`). The value is the one the two files give together, so after a Profile save the
 slot keeps the mode `config.local.json` names, where it names one (`crewmate_approval.taken_by_save`).
 A mode cleared or misspelt changes no open chat, nor does a file that cannot be
-read; a chat opened again, or restored after a restart, starts from the record as before. A mode the owner picked in a chat that a
-restart gives back (`chat_trust_restart.py`) is not compared with an edit made while the gateway was
-down (#61951).
+read; a chat opened again, or restored after a restart with no mode the owner picked in it, starts
+from the record as before. A mode the owner picked in a chat that a restart gives back
+(`chat_trust_restart.py`) is compared with an edit made while the gateway was down: one that changed the
+value ends the pick. A pick made before the chat's first turn is compared the same way: the
+pick first seeds the chat as that turn would (`crewmate_approval.seed_before_pick`).
 A YOLO turned on in one chat stays on whatever the mode becomes. A hand edit does not end YOLO for
 the whole gateway, which a Profile save of Normal does, and sessions a chat created are lowered with it, never
 raised. Where hand edits wait for the owner's Apply, all this starts once it is applied. The
