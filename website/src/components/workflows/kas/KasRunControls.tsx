@@ -2,8 +2,7 @@
  * A run's controls as one group: when they all fit the row they are all
  * buttons, else the first (the primary) is a button and the rest sit under one
  * "More actions" menu, so a row never holds more than two controls, the menu's
- * trigger counted (`website/AUTOSDE.yaml`, `max-two-buttons-per-row`;
- * `splitRow`). Which controls exist, and in which order, is `runControlIds` in
+ * trigger counted (`website/AUTOSDE.yaml`, `max-two-buttons-per-row`). Which controls exist, and in which order, is `runControlIds` in
  * `kasModel.ts`; a row with a button of its own gives the group fewer places
  * (`buttons`; with 0 every control sits under the menu, whose trigger is then
  * the group's one place), can keep some controls in the menu only
@@ -264,10 +263,9 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
     )
   }
 
-  // `splitRow`'s rule over the places this surface gives the group: all are
-  // buttons when they fit and none is menu-only, else the first that is not
-  // menu-only is the one button beside the menu, or, with no place, none. The
-  // inert Pausing mark is no control, so it keeps its spot beside the menu.
+  // Over the places this surface gives the group: all are buttons when they fit
+  // and none is menu-only, else the first that is not menu-only is the one
+  // button beside the menu, or, with no place, none. The inert Pausing mark is no control, so it keeps its spot beside the menu.
   const buttonable = ids.filter(id => !menuOnly.includes(id))
   const lead = buttons > 0 ? buttonable.slice(0, 1) : buttonable.filter(id => id === 'pausing')
   const shown = buttonable.length === ids.length && ids.length <= buttons ? ids : lead

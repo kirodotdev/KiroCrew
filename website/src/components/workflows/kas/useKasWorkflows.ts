@@ -17,7 +17,7 @@ import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type
 import { queryClient } from '../../../api/queryClient'
 import { safeGetItem } from '../../../utils/safeStorage'
 import { savePrefExplicitly } from '../../../lib/uiPrefs'
-import { isTerminalRun, liveStatusLine, needsAttention, runTitle, stepStatusIn } from './kasModel'
+import { approvalAsker, dockRuns, isTerminalRun, liveStatusLine, needsAttention, runTitle, stepStatusIn, twinMarks } from './kasModel'
 
 /**
  * The prefix of every Kiro Workflows query but the engine probe. No app owns
@@ -516,6 +516,19 @@ export function approvalsForSlot(snap: KasRunsSnapshot, slotKey: string): KasApp
   return (snap.approvals ?? []).filter(a => ids.has(a.workflowId))
 }
 
+/** An approval above the composer, with the run and step that ask: a chat can have several of both. */
+export type KasComposerApproval = KasApproval & { asker: string | null }
+
+/** `approvalsForSlot`, each with its asker, whose run is named as its dock row names it. */
+export function composerApprovals(snap: KasRunsSnapshot, slotKey: string): KasComposerApproval[] {
+  const runs = (snap.runs ?? []).filter(r => r.slotKey === slotKey)
+  const marks = twinMarks(dockRuns(runs))
+  return approvalsForSlot(snap, slotKey).map(approval => ({
+    ...approval,
+    asker: approvalAsker(approval, runs.find(r => r.workflowId === approval.workflowId), { mark: marks.get(approval.workflowId) }),
+  }))
+}
+
 /**
  * Gap 9: this chat's held KAS approvals, for a nested card ABOVE the composer,
  * so a step waiting on a person can be answered without hunting for the run
@@ -523,13 +536,13 @@ export function approvalsForSlot(snap: KasRunsSnapshot, slotKey: string): KasApp
  * on `KAS_STATE_KEY`), narrowed to this slot's runs. Inert — no request, no
  * approvals — unless the KAS preview is on and this chat has a slot key.
  */
-export function useKasComposerApprovals(slotKey: string | null | undefined): KasApproval[] {
+export function useKasComposerApprovals(slotKey: string | null | undefined): KasComposerApproval[] {
   const { enabled } = useKasWorkflowsEnabled()
   const { data } = useQuery({
     queryKey: KAS_STATE_KEY,
     queryFn: readKasState,
     enabled: enabled && !!slotKey,
-    select: (snap: KasRunsSnapshot) => approvalsForSlot(snap, slotKey as string),
+    select: (snap: KasRunsSnapshot) => composerApprovals(snap, slotKey as string),
   })
   return enabled ? (data ?? []) : []
 }

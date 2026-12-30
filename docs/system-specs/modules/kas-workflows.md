@@ -1544,12 +1544,13 @@ leads to shows no run then.
   the same way and clears it at the next command, and an app's embedded chat, which does not run these
   commands, leaves them out of its `/` menu (`EMBED_HIDDEN_COMMANDS`).
 
-A row holds at most two controls, its menu's trigger counted as one (`splitRow`
+A row holds at most two controls, its menu's trigger counted as one (`ROW_BUTTONS`
 in `kasModel.ts`): a run's controls, in the order `runControlIds` gives, or an
-approval's answers are all buttons when there are two or fewer; otherwise the
-first of them, for an approval its first allow (`approvalButtonOptions`), is the
-row's one button and the rest sit under its menu. A row with a control of its
-own gives the run's controls fewer places (`buttons` in `KasRunControls.tsx`):
+approval's answers are all buttons when there are two or fewer. Otherwise a run's
+or a step's first control is the row's one button and the rest sit under its
+menu, while an approval keeps its first allow and its first reject as buttons and
+the rest sit under "More answers" in its title row (`approvalButtonOptions`). A
+row with a control of its own gives the run's controls fewer places (`buttons` in `KasRunControls.tsx`):
 a row that opens its run (the run's card in the chat, every row of the dock, and
 a row of the Workflows tab) counts that open target as one of its two places and
 gives the run's controls none, so they sit, Stop run included, under the run's
@@ -1559,7 +1560,14 @@ The stacked dock's "+2 more" has a line of its own under the front card's row.
 A step's approval shows its buttons once in a chat: while the composer's stack
 draws it, the run's card leaves it out (`kasComposerCopy.ts`, keyed by chat), and
 a chat whose composer draws none, as in a crew window or a composer in terminal
-mode, keeps it on the card. An approval names what the step would act on: its
+mode, keeps it on the card. An approval's title says who asks, "Needs your
+approval: {{step}}", with the run's title before the step above the composer, and
+the time the run began when another live run of the chat has the same title
+(`approvalAsker`); the line under it says what kind of request it is, "Shell
+command" where Kiro Agent titled the request with the command itself
+(`titleRepeatsCommand`), else Kiro Agent's own title, and a plan's run above the
+composer. While a request is drawn, its run's card or view leaves out its own
+"Needs your approval" line. An approval names what the step would act on: its
 command, or the file or folder a read or write asks for (the payload's `path`,
 from the consent Kiro Agent attaches, `policy.request_path`).
 Each approval of a run has an answer call of its own (`KasRunApproval`), so its

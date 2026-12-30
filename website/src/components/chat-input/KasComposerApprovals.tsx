@@ -21,7 +21,7 @@ export function KasComposerApprovals({ slotId }: { slotId: string | null }) {
   return (
     <div className="px-4 mb-1 flex flex-col gap-2" data-testid="kas-composer-approvals">
       {approvals.map(approval => (
-        <KasRunApproval key={approval.key} approval={approval} />
+        <KasRunApproval key={approval.key} approval={approval} asker={approval.asker} />
       ))}
     </div>
   )

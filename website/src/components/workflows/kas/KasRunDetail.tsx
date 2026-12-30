@@ -15,6 +15,7 @@ import { requestSlotReveal, setActiveSlot } from '../../../store/chatSlice'
 import { fmtElapsed } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import {
+  approvalAsker,
   defaultStep,
   findNode,
   findNodeByPath,
@@ -74,6 +75,7 @@ export function KasRunDetail({
   // On a phone this view covers that composer, so the request is answered here.
   const coversComposer = useIsMobile()
   const aboveComposer = useApprovalsAboveComposer(parentSlot)
+  const asks = approvals.filter(approval => coversComposer || !aboveComposer.has(approval.key))
   const chatTitle = useAppSelector(s => {
     const slot = s.dashboard.slots.find(x => x.key === parentSlot)
     return slot?.title && slot.title !== slot.key ? slot.title : null
@@ -154,7 +156,8 @@ export function KasRunDetail({
       {/* No hand-off: this view holds the step's reply draft and any question card's picked answers. */}
       <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={controlFailure} variant="inline" testId="kas-control-error" />
 
-      {live?.kind === 'blocking' ? (
+      {/* A request drawn below says who asks in its own title. */}
+      {live?.kind === 'blocking' && !(row.blocking?.kind === 'permission' && asks.length > 0) ? (
         <p className="m-0 text-[12px] text-warn flex items-center gap-1.5" data-testid="kas-detail-blocking">
           <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />
           <span className="min-w-0">{live.text}</span>
@@ -173,8 +176,8 @@ export function KasRunDetail({
         <KasQuestionCard key={q.key} question={q} stepLabel={findNode(row.nodes, q.nodeId)?.label ?? null} />
       ))}
 
-      {approvals.filter(approval => coversComposer || !aboveComposer.has(approval.key)).map(approval => (
-        <KasRunApproval key={approval.key} approval={approval} />
+      {asks.map(approval => (
+        <KasRunApproval key={approval.key} approval={approval} asker={approvalAsker(approval, row)} />
       ))}
 
       {/* Tree table on top, full width; the selected step's chat below it. */}

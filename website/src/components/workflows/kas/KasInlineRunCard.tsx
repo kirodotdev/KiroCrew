@@ -35,6 +35,7 @@ import { fmtElapsed } from '../../../i18n/format'
 import { fmtDateTime } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import {
+  approvalAsker,
   approvalsFor,
   findNode,
   inputWaitNode,
@@ -257,7 +258,7 @@ export function KasRunCardCompact({
       {ownApprovals.length > 0 ? (
         <div className="flex flex-col gap-2 px-3 pb-3">
           {ownApprovals.map(approval => (
-            <KasRunApproval key={approval.key} approval={approval} />
+            <KasRunApproval key={approval.key} approval={approval} asker={approvalAsker(approval, row)} />
           ))}
         </div>
       ) : null}

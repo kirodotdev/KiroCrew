@@ -153,18 +153,6 @@ export interface KasRunControlOffer {
 export const ROW_BUTTONS = 2
 
 /**
- * A row's controls split into its buttons and the rest, which go under the
- * row's one menu: every control when they all fit the row's places, else only
- * `primary` (the first control when not given), so the row holds that button
- * and the menu's trigger. Each list keeps the given order.
- */
-export function splitRow<T>(items: readonly T[], primary: T | undefined = items[0]): { shown: T[]; more: T[] } {
-  if (items.length <= ROW_BUTTONS) return { shown: [...items], more: [] }
-  const lead = primary !== undefined && items.includes(primary) ? primary : items[0]
-  return { shown: [lead], more: items.filter(item => item !== lead) }
-}
-
-/**
  * The controls `row` offers on a surface, in the order they take the row's
  * button places: the primary (Pause, Resume, the inert Pausing, or Respond in
  * chat), Reconnect, Stop, Retry failed steps, Run again, Open chat, Delete.
@@ -218,12 +206,38 @@ export function isRejectOption(option: Pick<KasApprovalOption, 'kind'>): boolean
 }
 
 /**
- * An approval's options split into its buttons and the rest, which go under a
- * "More answers" menu (`splitRow`): both of two options, else the first allow
- * (the option drawn primary) alone, each list in the offered order.
+ * An approval's options split into its row of buttons and the rest, which go
+ * under the "More answers" menu in the card's title row: both of two options,
+ * else the first allow (the option drawn primary) and the first reject, each
+ * list in the offered order.
  */
 export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind'>>(options: readonly T[]): { shown: T[]; more: T[] } {
-  return splitRow(options, options.find(o => !isRejectOption(o)))
+  if (options.length <= ROW_BUTTONS) return { shown: [...options], more: [] }
+  const pair = [options.find(o => !isRejectOption(o)), options.find(isRejectOption)]
+  return { shown: options.filter(o => pair.includes(o)), more: options.filter(o => !pair.includes(o)) }
+}
+
+/**
+ * Who asks, for an approval card's title: the step, after its run's title (and
+ * what tells that run from its twin) where the card stands outside the run's
+ * own view. A plan has no step, so inside its run it needs no name. Null when
+ * the run is not known yet.
+ */
+export function approvalAsker(
+  approval: Pick<KasApproval, 'isPlan' | 'nodeId'>,
+  row: KasRunRow | undefined,
+  outside: { mark?: string } | null = null,
+): string | null {
+  if (!row) return null
+  const run = outside ? [runTitle(row), outside.mark] : []
+  return [...run, approval.isPlan ? null : stepName(row.nodes, approval.nodeId)].filter(Boolean).join(' · ') || null
+}
+
+/** True when the request's title only repeats its command, whole or cut short, as Kiro Agent titles a shell call. */
+export function titleRepeatsCommand(approval: Pick<KasApproval, 'title' | 'command'>): boolean {
+  const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
+  const title = flat(approval.title).replace(/\s*(…|\.\.\.)$/, '')
+  return !!title && !!approval.command && flat(approval.command).startsWith(title)
 }
 
 /**
