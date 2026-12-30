@@ -34,6 +34,7 @@ import logging
 import socket
 import subprocess
 import sys
+import time
 from typing import Any, Optional
 
 from kiro_crew import platform_compat
@@ -59,6 +60,8 @@ class _Held:
         self.port = int(sock.getsockname()[1])
         #: The gatewayd pid this gateway spawned serving this socket, 0 before one.
         self.daemon_pid = 0
+        #: When that daemon was last stopped for a restart or replaced (:func:`note_cut`).
+        self.cut_at: float | None = None
 
 
 #: gatewayd socket path -> the listener this gateway holds for it.
@@ -172,7 +175,27 @@ def note_spawned(socket_path: str, daemon_pid: int) -> None:
     """Record that *daemon_pid* was spawned serving this gateway's socket."""
     held = _HELD.get(socket_path)
     if held is not None:
+        if held.daemon_pid:
+            note_cut(socket_path)
         held.daemon_pid = int(daemon_pid)
+
+
+def note_cut(socket_path: str) -> None:
+    """Record that the daemon on *socket_path* stops now for a restart, or was replaced."""
+    if (held := _HELD.get(socket_path)) is not None:
+        held.cut_at = time.monotonic()
+
+
+def cut_ago(socket_path: str) -> float:
+    """Seconds since that daemon was last stopped for a restart or replaced; inf for never.
+
+    0 while it is gone: one that died is replaced only some seconds later."""
+    held = _HELD.get(socket_path)
+    if held is None:
+        return float("inf")
+    if held.daemon_pid and not platform_compat.pid_exists(held.daemon_pid):
+        return 0.0
+    return float("inf") if held.cut_at is None else time.monotonic() - held.cut_at
 
 
 def held_port(socket_path: str) -> int:

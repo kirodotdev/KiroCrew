@@ -27,11 +27,13 @@ class Before(NamedTuple):
 async def keep_handshakes(manager: Any) -> None:
     """Ask *manager*'s daemon, which stops now, for each engine's handshake: the re-grant to
     the next daemon carries it (``http_session.keep_handshakes``). Only the HTTP front holds
-    any, and it runs only with the fabric on."""
+    any, and it runs only with the fabric on. The stop is noted for the turns that wait for
+    a server it cuts (``acp.mcp_front_hold_fabric``)."""
     if manager is not None:
-        from kiro_crew.mcp_gateway import http_session
+        from kiro_crew.mcp_gateway import http_listener, http_session
 
         await http_session.keep_handshakes(str(manager.socket_path))
+        http_listener.note_cut(str(manager.socket_path))
 
 
 def serving_after_switch(

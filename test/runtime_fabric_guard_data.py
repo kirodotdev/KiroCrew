@@ -627,8 +627,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.session_handle_native_children", "_note_native_child"),
         ("kiro_crew.acp.session_handle_native_children", "kas_asking_subagent"),
         ("kiro_crew.acp.session_handle_turn", "_run_turn"),
-        ("kiro_crew.acp.session_handle_turn", "prompt"),
-        ("kiro_crew.acp.session_handle_turn", "stream_command"),
         ("kiro_crew.acp.session_provider", "AcpSessionProvider._work_dir"),
         ("kiro_crew.acp.session_provider_shared", "shutdown_shared"),
         ("kiro_crew.acp.session_start_withheld", "withheld_for_scope"),

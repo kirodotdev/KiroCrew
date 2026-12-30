@@ -365,6 +365,23 @@ def kept_stubs_of(runtime: Any, session_id: Any) -> Optional[KeptStubs]:
     return _KEPT_STUBS.get(tokens.get(session_id, ""))
 
 
+def servers_cut_lately(runtime: Any, session_id: str, within: float) -> frozenset[str]:
+    """The servers gatewayd serves that session, when it was cut in the last *within* seconds.
+
+    On the front or through a stub the session kept; none when no restart is that recent
+    (``http_listener.cut_ago``).
+    """
+    tokens = getattr(runtime, "__dict__", {}).get(_SESSION_STUB_TOKENS) or {}
+    stub = tokens.get(session_id, "")
+    granted, kept = _GRANTED.get(stub), _KEPT_STUBS.get(stub)
+    names: set[str] = set()
+    if granted is not None and http_listener.cut_ago(granted.socket_path) < within:
+        names.update(granted.frame.get("servers", ()))
+    if kept is not None and http_listener.cut_ago(kept.socket_path) < within:
+        names.update(kept.servers)
+    return frozenset(names)
+
+
 def kept_stubs_called(runtime: Any, session_id: str) -> list[KeptStubs]:
     """The kept stubs a server call of *session_id* counts for: its own session's and those
     of the chat on *runtime* whose copies of the servers it uses."""

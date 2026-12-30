@@ -398,10 +398,6 @@ async def prompt(
     # The servers this session's start left to its first turn: a prompt that
     # does not carry them waits briefly here, before any turn state is touched.
     await hold_untold_first_turn(self, message)
-    if runtime_fabric_on():
-        from kiro_crew.acp.mcp_front_hold_fabric import hold_front_reconnects
-
-        await hold_front_reconnects(self)
     if getattr(self._runtime, "acp_backend", "") in ACP_BACKENDS_APPROVE_FOR_ME:
         # A trust or YOLO grant, or a policy deny, made since the last turn takes
         # approve-for-me off before this prompt runs under it.
@@ -484,10 +480,6 @@ async def stream_command(
 
     # A command carries no context block, so it is never told (see prompt()).
     await hold_untold_first_turn(self)
-    if runtime_fabric_on():
-        from kiro_crew.acp.mcp_front_hold_fabric import hold_front_reconnects
-
-        await hold_front_reconnects(self)
     # Same deterministic finalization as prompt(): see the comment there.
     turn = self._run_turn(
         _build,
@@ -1146,6 +1138,11 @@ async def _run_turn(
         # offer takes the runtime's one consent-URL slot first, and a
         # re-attempt never needs it.
         self._reattempt_failed_mcp_servers()
+        if runtime_fabric_on():
+            from kiro_crew.acp.mcp_front_hold_fabric import hold_front_reconnects
+
+            if observe_idle is None and not agent_started:
+                await hold_front_reconnects(self)
         # Build the request FIRST (for prompts, the slow, cancellable
         # image-encoding part — see prompt()'s _build), then mark the turn
         # active immediately before the write: a child permission frame
