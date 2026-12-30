@@ -4486,7 +4486,8 @@ newest turn opener before the resume row (a user, nudge or sub-agent row, or an
 `inject` whose kind is in `dashboard.state.TURN_OPENING_INJECT_KINDS` -- a cron,
 app, workflow, heartbeat, synthesis or automation-notice delivery; a recovery inject such as an earlier Resume press is
 walked past) plus the assistant text it had streamed, bracketed `[INTERRUPTED TURN …]` / `[END INTERRUPTED TURN]`.
-A mid-turn steer (a `user` row, or a monitor wake's `nudge` row, whose `meta.steer` is
+A mid-turn steer (a `user` row, a monitor wake's `nudge` row, or a sub-agent result's
+`subagent` row steered into a completion turn, whose `meta.steer` is
 true, `replay._is_steer_row`)
 never opens the turn: the walk passes it on the way to the opener, and each steer
 is carried in the partial output, in the order it was sent, prefixed
@@ -4561,6 +4562,20 @@ the same code: `slot_subagents_running` (409) via the shared
 before its children do. The predicate fails closed on an unreadable probe: unknown
 children are not zero children. `skip_if_busy=True` on the discard remains the
 atomic backstop for a turn admitted after these guards answered False.
+
+**After an unplanned exit, Resume waits for the cut runs.** The boot continues the
+sub-agent runs a crash cut, including those under a chat whose own turn it cut, but it
+resumes no chat: such a chat keeps its Resume button until a continued run reports
+back ([subagent](subagent.md), "After an unplanned exit the cut runs continue too").
+Until the boot sweep has registered or
+refused each of that chat's runs, `continue_slot_turn` answers the same
+`slot_subagents_running` 409 (empty `runs` and `queued`), so a press cannot repeat their
+spawn. Neither the hold nor the wake acts unless the start that crashed had ended its own
+restore and began no planned exit. A chat whose
+turn had ended (not one the exit cut) gets one system turn instead, through the wake entry
+of Resume all (`chat_resume_all.start_resume_all(wakes=...)`, dispatching
+`crash_wake.wake_for_notices` in place of `continue_slot_turn`), so its boot notices are
+read without the person typing.
 
 The `slot_subagents_running` 409 (`chat_api/slot_guards._subagents_attached_response`,
 and Continue's `SlotContinueRefusal`) keeps `error` and `code` and names what keeps
@@ -6564,6 +6579,14 @@ so absence clears it.
   in `session_run_queued`'s running path, goes out to every tab as a
   `queue_reorder` frame (`announce_queue_order`) before the stop waits on the
   turn, so a reorder arrow pressed afterwards PUTs the promoted order.
+  A Run now on a running parent is no Stop of an engine retry that waits in the queue
+  (`ReplayFamily.ENGINE_RETRY`: the retry of a turn whose engine died, or one behind a
+  background job's turn). It moves the slot's and the session's Stop counts, so both doors
+  claim through `_claim_run_now`, which moves the waiting records along
+  (`RecoveryReplays.let_run_now_pass`), and `_interrupt_claimed_turn` does the same for the
+  session's count before it sends the stop (`expect_run_now_stop`), because the ended turn
+  can drain the queue while that is still awaited. A Stop before or after the Run now still
+  cancels the retry, and every other replay is cancelled by a Run now as by a Stop.
   This explicit action bypasses only the background-subagent user-message hold;
   an active stage, a stop in progress, or a relay archive still refuses it.
   Attached subagents keep running, and their later completion injections use the
@@ -6590,8 +6613,11 @@ so absence clears it.
   send; the composer's starts a turn at once, whatever the busy-send mode. On a running slot, every composer send that reaches the queue carries
   `meta.composer_send`: a Queue choice or an `auto` send Jev decided to queue
   (`queue_for_next_turn(composer_send=True)`), a steer that was unavailable
-  (the same fall-through), or a steer the turn ended before consuming
-  (`_requeue_unconsumed_steers`, from the slot's `_steer_act_now` set).
+  (the same fall-through), a send with `steer` whose first word is a typed command
+  (`is_harness_slash_command`: `/goal`, `/compact`; a command runs only at the
+  start of a turn, so it is queued and never steered; text marked
+  `launch_origin: "software"` is not one and steers), or a steer the turn ended
+  before consuming (`_requeue_unconsumed_steers`, from the slot's `_steer_act_now` set).
   `releases_past_subagent_hold` lets it drain at that turn's end like an
   injection, because Queue means after this turn, not after the background
   work. A card the turn-end read hands the floor (`required_queue_id`) runs

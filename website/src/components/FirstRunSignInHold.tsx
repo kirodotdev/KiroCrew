@@ -7,6 +7,7 @@ import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import { reportOnboardingStep, type OnboardingStartAction } from '../lib/onboardingTelemetry'
 import FirstRunHarnessSetup from './FirstRunHarnessSetup'
 import KasLoginGate from './KasLoginGate'
+import { SetupUndecidedContext, useHomeInUse } from './KiroPrerequisiteHomeInUse'
 
 const KAS_BUNDLE_QUERY_KEY = ['kas-bundle'] as const
 // Its own key: an answer read before setup admits must never stand in for the hold's own read.
@@ -19,6 +20,10 @@ const HeldContext = createContext(false)
 export function useFirstRunSignInHeld(): boolean {
   return useContext(HeldContext)
 }
+
+/** How the first setup step ended on this page load: not yet, passed (or never asked), or left with its Skip or by a read that failed. */
+const StartContext = createContext<'open' | 'passed' | 'skipped'>('passed')
+export const useFirstRunStart = () => useContext(StartContext)
 
 /** Whether this page load may still hold the app behind the Kiro sign-in, and how it lets go. */
 export interface SignInHold {
@@ -88,10 +93,14 @@ export function builtInEngineOn(bundle: KasBundleStatus): boolean {
  * Until the hold has decided (`undecided`: the status or agent not known yet on
  * a browser that never finished setup, or the first-run read in flight) the app
  * is hidden too, once an early read of the same field says the built-in engine
- * is on, for at most `PAINT_WAIT_MS`. Otherwise the screen the app opens on
- * (settings import) paints for that wait and then vanishes under the setup
- * step. The early read only decides that paint, under its own key, never the
- * hold; with the engine off, or before it answers, the app paints as on main.
+ * is on, for at most `PAINT_WAIT_MS`. The early read only decides that paint,
+ * under its own key, never the hold; with the engine off, or before it answers,
+ * the app paints as on main. For the whole wait, from the page's first render,
+ * no chapter of first run opens (`SetupUndecidedContext`): the settings import
+ * would paint before that answer and then vanish under the setup step.
+ * A home with a chat in it (`useHomeInUse`) is not hidden for that wait: its
+ * chat is on screen by then and would vanish and come back, for a setup such a
+ * home has behind it. Should the gateway still ask for a step, it shows then.
  */
 export default function FirstRunSignInHold({ hold, status, resolved, undecided = false, children }: {
   hold: SignInHold
@@ -128,7 +137,9 @@ export default function FirstRunSignInHold({ hold, status, resolved, undecided =
   // first way past it is the answer ("Start chatting" after a saved pick is not
   // a second one). An admission the person did not choose reports nothing.
   const reported = useRef(false)
+  const skipped = useRef(false)
   const answer = useCallback((action: OnboardingStartAction) => {
+    if (action === 'skip') skipped.current = true
     if (reported.current) return
     reported.current = true
     reportOnboardingStep({ step: 'start', action })
@@ -142,6 +153,9 @@ export default function FirstRunSignInHold({ hold, status, resolved, undecided =
     if (signedInHere) answer('sign_in')
     if ((answered && !held) || (held && through)) admit()
   }, [answered, held, through, signedInHere, answer, admit])
+  // A read that failed lets the app go as a Skip does: nobody chose a harness or signed in.
+  // The setup step reads the same sign-in status, but no failure there lets the app go.
+  if ((answered && !bundle.isSuccess) || (held && needed.current === 'sign-in' && signIn.isError && !signIn.data)) skipped.current = true
   const waiting = undecided || (reading && !answered)
   const early = useQuery<KasBundleStatus>({
     queryKey: EARLY_BUNDLE_QUERY_KEY,
@@ -162,11 +176,16 @@ export default function FirstRunSignInHold({ hold, status, resolved, undecided =
     const timer = setTimeout(() => setWaitedOut(true), PAINT_WAIT_MS)
     return () => clearTimeout(timer)
   }, [waiting, waitedOut])
-  const shown = through && !(waiting && !engineOff && !waitedOut)
+  const homeInUse = useHomeInUse()
+  const shown = through && !(waiting && !homeInUse && !engineOff && !waitedOut)
   return (
     <>
       <HeldContext.Provider value={!shown}>
-        <div style={{ display: shown ? 'contents' : 'none' }}>{children}</div>
+        <StartContext.Provider value={skipped.current ? 'skipped' : asking || !resolved ? 'open' : 'passed'}>
+          <SetupUndecidedContext.Provider value={waiting && !waitedOut}>
+            <div style={{ display: shown ? 'contents' : 'none' }}>{children}</div>
+          </SetupUndecidedContext.Provider>
+        </StartContext.Provider>
       </HeldContext.Provider>
       {through ? null : needed.current === 'setup'
         ? <FirstRunHarnessSetup status={status} onDone={admit} onAnswer={answer} />

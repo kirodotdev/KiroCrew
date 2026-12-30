@@ -138,6 +138,11 @@ files, bar its specs, imports an owner.
 | `ChatPanelMarkdown.tsx` | message markdown: the remark and rehype chains, the element overrides (inline file chips, local images) and the streaming renderer (`StreamingMarkdown`, `fixStreamingFences`) |
 | `ChatPanelBubble.tsx` | one transcript message (`Bubble`): the approval card and its scoped-trust rows, `parseApproval`, `externalApprovalApproved` and the relative timestamp |
 
+A row that the panel loads from the slot shows the time of the row's `ts`, and an
+answer has Copy, in sight under the pointer or with keyboard focus. The row offers
+no Edit: an edit names a row by its `ts`, which the panel doesn't keep. A message
+sent since the panel opened offers one.
+
 New work for a responsibility in the table goes to its owner; anything else starts
 in `ChatPanel.tsx`. A fix ported from upstream Mochi's `ChatPanel.tsx` lands in
 whichever of the four files holds that code. `ChatPanel.owners.test.tsx` pins the

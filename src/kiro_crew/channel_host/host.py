@@ -35,7 +35,7 @@ from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.routing import Delivery, Routes
 from kiro_crew.channel_host.settings import BotSpec, ServerSpec
-from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim
+from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim, Joined
 from kiro_crew.http_proxy import _PROXY_ENV_VARS
 from kiro_crew.owner_only_files import ensure_directory
 
@@ -772,6 +772,10 @@ class ChannelHost:
         builtin: bool = False,
         bot_id_outside: Callable[[str], str] | None = None,
         may_stop: Callable[[str, str, str], Awaitable[bool]] | None = None,
+        deliver_group: (
+            Callable[[str, str, str, list[dict[str, Any]]], Awaitable[Joined]] | None
+        ) = None,
+        join: Callable[[str], int] | None = None,
     ):
         """*routed* names the servers whose events are routed per session, each with its routes.
 
@@ -793,6 +797,11 @@ class ChannelHost:
 
         *may_stop(server, bot, conversation)* answers whether *stop* would act on a Stop
         from there, for the one that takes a waiting message off the queue instead.
+
+        *deliver_group(server, bot, session, events)* starts one turn with the front of
+        the messages that waited (``boot.deliver_group``), and *join(server)* is how
+        many one turn may take now (1 or less: one per turn). A routed server's
+        events are never joined.
         """
         self.state_root = state_root
         self.deliver = deliver
@@ -801,6 +810,8 @@ class ChannelHost:
         #: Cancels the turn running in a session, for a chat app's Stop press.
         self.stop = stop
         self.may_stop = may_stop
+        self.deliver_group = deliver_group
+        self.join = join
         self._server = lambda spec: ServerProcess(
             spec,
             state_root,
@@ -932,6 +943,16 @@ class ChannelHost:
             conversation = str(event["data"].get("conversation_id") or "")
             return self.may_stop is None or await self.may_stop(server.spec.name, bot, conversation)
 
+        async def take_group(events: list[dict[str, Any]]) -> Joined:
+            if not server.ready.is_set() or self.deliver_group is None:
+                return Joined(0, (), True)
+            try:
+                return await self.deliver_group(server.spec.name, bot, session_key, events)
+            except Exception:  # noqa: BLE001 - the messages stay unacked and are tried again
+                logger.exception("channel host: delivery to %r failed", session_key)
+                return Joined(0, (), True)
+
+        join = self.join if routes is None and self.deliver_group is not None else None
         return EventsShim(
             server.spec.name,
             bot,
@@ -943,6 +964,8 @@ class ChannelHost:
             turn=lambda: self.turn(session_key) if self.turn is not None else None,
             stops=server.spec.stops,
             may_stop=may_stop,
+            join=(lambda: join(server.spec.name)) if join is not None else None,
+            deliver_group=take_group if join is not None else None,
         )
 
     def _cursor_store(self, server: str) -> CursorStore:

@@ -716,6 +716,14 @@ same way). Key details:
   (`Scripts\kirocrew.cmd` is the `bin\` shim's copy). Native executables such as
   `uv.exe` stay as they are; a frozen launcher with no script payload fails the
   build. `test/test_build_desktop_windows_launcher.py` pins both writers.
+- **Windows `bin\kirocrew.exe`** — the same script also writes this launcher
+  from pip's own distlib stub (`pip/_vendor/distlib/t64.exe`; nothing new is
+  compiled). It starts the bundled `python.exe` by full path with
+  `-s -P -m kiro_crew`, the command line the `.cmd` beside it produces, so
+  `kirocrew stop` and the desktop app recognise the gateway either way. cmd.exe
+  reads the arguments of the `.cmd` first, so a caller with free text runs the
+  `.exe`. `kirocrew.cmd` stays: the app finds the bundle by that name, and the
+  agent shells' `.cmd` forwarder runs it.
 - **macOS/Linux `bin/` console scripts are relocatable** — pip writes every
   console script in `bin/` (`httpx`, `tqdm`, `f2py`, ...) with a `#!` naming the
   build machine's absolute `bin/python3.12` (or distlib's `/bin/sh` +
@@ -1976,7 +1984,8 @@ proven Windows home-gateway check in `holder-decision.js` and the manual-quit
 takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
 through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
 or failed run does not decide; a run that names no listener is not retried, and
-two failed runs still give `null`. The Windows owner probe
+two failed runs still give `null`. A row is the listener's when its foreign port is
+0, whatever host stands before it. The Windows owner probe
 (`probeGatewayPortOwner`) reads the listener the same way
 (`winListenPidsRetrying`), because the restart hand-over's successor check and
 the host-capability IPC gate refuse when it answers `unknown`; two failed runs

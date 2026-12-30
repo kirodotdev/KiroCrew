@@ -962,11 +962,13 @@ def _reset_home_bound_globals() -> None:
     # The kept-grant boot state (verdict, recorders, the chats prompt writer): a
     # second boot reads its own home's records, as a fresh process would.
     from kiro_crew import kept_grants, kept_yolo
-    from kiro_crew.dashboard import chat_trust_restart
+    from kiro_crew.dashboard import chat_trust_restart, dev_switches_at_start
 
     kept_grants._reset_for_tests()
     kept_yolo._reset_for_tests()
     chat_trust_restart._reset_for_tests()
+    # The switch values the last boot started with, read from its home's config.
+    dev_switches_at_start._at_start = None
     dashboard_updates._auto_effect = None
     dashboard_updates._auto_effect_task = None
     dashboard_updates._shape_effect = None

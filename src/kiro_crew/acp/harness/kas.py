@@ -221,6 +221,9 @@ def _with_reply_limit(element: Any) -> Any:
 class KasHarness(MembershipHarness):
     """The KAS host: Kiro Crew's own engine."""
 
+    #: ``session_extras`` takes the running process's ``sandbox_tier`` (the share scope).
+    takes_sandbox_tier = True
+
     backend = ACP_BACKEND_KAS
 
     #: Whether a spawn declares ``_meta.kiro.mcpApps`` (:mod:`kiro_crew.acp.kas_mcp_apps`),
@@ -613,6 +616,7 @@ class KasHarness(MembershipHarness):
         ssh_auth_sock_forwarded: bool = False,
         governance_app: str | None = None,
         remote_workspace: bool = False,
+        sandbox_tier: str = "",
     ) -> SessionExtras:
         """Project the agent spec onto KAS, for both session start paths.
 
@@ -668,6 +672,19 @@ class KasHarness(MembershipHarness):
         from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
 
         marks_pointers = loopback.harness_marks_pointers(self)
+
+        def _build_in_scope() -> Any:
+            # A session confined beyond the standard tier keeps every remote server's
+            # own bridge: the gateway's shared session is fenced less than it is.
+            from kiro_crew.acp import kas_env_launch
+            from kiro_crew.mcp_gateway.runtime_confinement import runtime_confined
+
+            # The tier the RUNNING process was wrapped at (the runtime's, as
+            # ``uses_shared_backends`` judges the live session), not the one asked for.
+            mode = sandbox_tier or self.spawn_sandbox_mode
+            allowed = mode is not None and not runtime_confined(ACP_BACKEND_KAS, mode)
+            with kas_env_launch.share_scope(allowed):
+                return _build()
 
         def _build() -> tuple[
             list[dict[str, Any]],
@@ -1080,6 +1097,7 @@ class KasHarness(MembershipHarness):
             # that enables that server keeps its own declaration of it.
             gated: set[str] = set()
             refused: set[str] = set()
+            refused_why: dict[str, str] = {}
             project_targets = partial(
                 project_subagent_targets,
                 agent,
@@ -1095,13 +1113,14 @@ class KasHarness(MembershipHarness):
                 scope_muted=scope_muted,
                 folder_gated_out=gated,
                 refused_out=refused,
+                refused_why=refused_why,
             )
             targets, targets_notice = project_targets()
             # A refused target the engine could still load from disk is denied, so
             # the refusal the notice names holds.
             listed = frozenset(refused)
             custom_agents = native_batch(
-                deny_refused_targets(custom_agents, agent, listed),
+                deny_refused_targets(custom_agents, agent, listed, refused_why),
                 targets,
                 agent=agent,
                 session_key=session_key,
@@ -1143,7 +1162,7 @@ class KasHarness(MembershipHarness):
             )
             # The own agents the mount left out, denied by name before its deny on
             # every name: the engine's refusal quotes the first deny that matches.
-            custom_agents = name_left_out(custom_agents, agent, refused - listed)
+            custom_agents = name_left_out(custom_agents, agent, refused - listed, refused_why)
             custom_agents = with_managed_stub(custom_agents, agent, spec, prompt_unread)
             custom_agents = with_rendered_prompt(
                 custom_agents, agent, session_key, PROVIDER_LABEL_KAS
@@ -1171,7 +1190,9 @@ class KasHarness(MembershipHarness):
                 if n
             )
             names_refusal = (
-                any(shell_refused)
+                # A listed sub-agent the tool is denied, which the notice names, stays in view.
+                bool(listed and targets_notice)
+                or any(shell_refused)
                 or "mcpServers" in keys_dropped
                 or names_withheld_server(
                     withheld, own_registry=not marks_pointers, from_file=registry_files
@@ -1259,7 +1280,7 @@ class KasHarness(MembershipHarness):
                 # The session's agent and each of its sub-agent targets read the same
                 # app manifests, skill files and agent specs: one start reads each once.
                 build_reuse.in_one_build,
-                _build,
+                _build_in_scope,
             )
             return SessionExtras(
                 custom_agents=built,

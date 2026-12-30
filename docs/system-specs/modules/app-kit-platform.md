@@ -474,7 +474,9 @@ renderer, ChatPage's override and the crew window's sent-file row all call it.
 It accepts a JSON record with a non-empty string `filename`. Optional
 `content_type` and `description` fields must be strings when present, and
 `size` must be a number. Omitted optional fields remain valid; other fields are
-dropped. Anything else (invalid JSON, `null`, a non-object, a missing or empty
+dropped. The record's `path` (the outbox file's absolute path, as the gateway
+wrote it) is kept when it is an absolute path and dropped otherwise, without
+rejecting the record: it only decides whether the card can open the file. Anything else (invalid JSON, `null`, a non-object, a missing or empty
 `filename`, malformed metadata) is rejected, so malformed metadata never
 reaches `FileCard`. The surfaces differ only in what they draw: the crew window
 names the peer's file in a line of text rather than a card, and for a rejected
@@ -509,8 +511,23 @@ Every Save on a `FileCard` links to `/api/outbox/<filename>?download=1`, which
 the gateway answers with `Content-Disposition: attachment`. The `download`
 attribute alone is not enough: a browser that ignores it follows the header,
 and the outbox serves a PDF `inline`, so Save would open a viewer instead of
-saving. Players and previews keep the plain URL. A non-media file, a PDF
-included, keeps the whole card as its Save link.
+saving. Players and previews keep the plain URL.
+
+A non-media file (any type other than audio, video and a raster image, so an
+SVG and a PDF included) opens in the side panel. The card hands the record's
+`path` to the host's `onFileOpen`, the same callback a file-path link in a reply
+calls, so the panel picks the viewer and shows its own "can't be previewed"
+page for a type it cannot draw; the card never branches on the type. The
+card-wide Open control is a button laid under the header, and Save is a
+separate link above it, never nested in it. A host with no `onFileOpen` (an
+embed without a side panel), or a record with no `path`, keeps the whole card as
+its Save link.
+
+Every card draws its type glyph with `FileGlyphBox`
+(`components/chat-input/AttachmentTile.tsx`), the same 40 px box a composer
+tile and a sent message's attachment card use. The icon and its colour come
+from `fileTypeIcon` (`lib/fileTypeIcon.ts`), which every file icon in the
+dashboard resolves through, so one file looks the same wherever it appears.
 
 ## Host-mediated chat launch and cron toggles
 
@@ -622,6 +639,18 @@ the cache first (`PermissionError`, SEL-audited), then, as `set_enabled` does,
 against the store: the run does not start for a job gone or owned by another app
 by then. Like the Run button it runs a paused job, and the fire-time vet still
 applies. There is no sync form: the run starts as a task on the running loop.
+
+An app's cron run history goes with its jobs. Disable and uninstall
+(`CronSDK.remove_all` and `remove_all_async`) and the boot disarm
+(`disarm_app_crons_for_execution`) call `CronService.remove_jobs_by_owner` with
+`delete_history=True`, so each removed job's `cron-history/<id>.jsonl` and index
+rows are deleted, as for any removal a caller asks for by id. Only the removed
+app's own jobs are touched. An app job's id is random, so a re-enabled job could
+never show the old history and nothing else would ever delete it. The other
+by-owner removals leave `delete_history` off and keep the history: a reload retire
+(`retire_app_crons_for_reload`), whose app stays installed, and a revoked Crew API
+grant's schedules (`remove_grant_schedules`). Pinned by
+`test/test_cron_remove_deletes_history.py`.
 
 `CronSDK.list_jobs_async(include_disabled=False)` (seam level 27) is the service's own
 fresh read, `CronService.list_jobs_async` (the store re-read under its lock on a worker
@@ -14971,7 +15000,9 @@ a program that keeps running while the app reads its output, and hands back a
   `redaction_switch.always_scan` (an app is never the owner alone, so no owner view or
   seam the start ran in can stand the credential pass down), and cut into `ChildLine`s
   of at most `max_line_chars` (the rest of a longer line is dropped and the line marked
-  `truncated`). The CPU work runs off the event loop. Output the pass cannot redact (a
+  `truncated`; the carriage return of a CRLF break takes no room, so a line of exactly
+  `max_line_chars` is whole with either ending, even when the pair arrives in two
+  reads). The CPU work runs off the event loop. Output the pass cannot redact (a
   companion that cannot compose raises) never reaches the app: the child is stopped
   (`redaction_failed`) and the rest of the pipe is read and dropped, and a reader that
   fails for any other reason stops the child too. At most `max_buffered_lines` lines
@@ -15754,7 +15785,8 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   same way and matched the same way, pane reads or not (`APP_REFUSED_READS`): a listing
   and a search of the files of the computer the pod runs on (`/api/browse-files`,
   `/api/file-search`), the audit rows (`/api/sel/events`), the memory history
-  (`/api/memory/history`), a chat's export (`/api/chat/slots/{slot}/export`), the
+  (`/api/memory/history`), a chat's export (`/api/chat/slots/{slot}/export`), a picture an
+  answered decision card left in its chat (`/api/chat/slots/{slot}/card-picture/{name}`), the
   knowledge export (`/api/knowledge/export`) and a prompt as it was sent
   (`/api/telemetry/prompt-as-sent`). A pod runs with its owner's home, so the list also
   holds the reads that answer from that home or for a folder the caller names

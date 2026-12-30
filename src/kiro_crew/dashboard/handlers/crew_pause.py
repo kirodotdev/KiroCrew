@@ -132,10 +132,18 @@ def _job_wakes(state: Any, keys: list[str]) -> set[str]:
 
 
 def _already_stopped(state: Any, keys: list[str]) -> set[str]:
-    """Of *keys*, those whose turn a person's own Stop is ending: held, but owed no Continue."""
-    return {
-        k for k in keys if (slot := state.get_slot(k)) is not None and crew_pause.stopping(slot)
-    }
+    """Of *keys*, those whose turn a person's own Stop is ending: held, but owed no Continue.
+
+    On the others a Stop's mark names an earlier turn, so it is dropped before the record."""
+    ended = set()
+    for key in keys:
+        if (slot := state.get_slot(key)) is None:
+            continue
+        if crew_pause.stopping(slot):
+            ended.add(key)
+        else:
+            crew_pause.forget_stop(slot)
+    return ended
 
 
 async def _stop_reading_wake(state: Any, key: str) -> tuple[bool, bool]:
@@ -218,6 +226,8 @@ async def _pause(request: web.Request) -> web.Response:
     #: Typed turns whose early write failed: written again once the stops settled.
     unwritten: list[str] = []
 
+    from kiro_crew.dashboard.chat_runner import _keep_retry_past_pause
+
     async def _stop_and_record(key: str) -> tuple[bool, bool]:
         # Read again with no await before the stop: the turn a person's Stop was ending
         # may have made way for a queued one, which that Stop did not name.
@@ -226,7 +236,8 @@ async def _pause(request: web.Request) -> web.Response:
         if slot is not None and not named:
             crew_pause.forget_stop(slot)
         ok, wake = await _stop_reading_wake(state, key)
-        if ok and not wake and not named and key in wakes | ended:
+        stopped_since = (crew_pause.record(root) or {}).get("ended") or []
+        if ok and not wake and not named and key in {*wakes, *ended, *stopped_since}:
             # A Bot's typed turn that stopped, and was not a job wake nor read one, or
             # the queued turn above: continued. Recorded as soon as its own stop returns,
             # not after every other stop, and shielded so a cancelled request still
@@ -238,6 +249,8 @@ async def _pause(request: web.Request) -> web.Response:
             except OSError:
                 # Tried again below, once ``settle_stopped`` may have freed room.
                 unwritten.append(key)
+        elif ok and wake and not named and not crew_pause.stop_pressed(slot):
+            _keep_retry_past_pause(state, slot)
         return ok, wake
 
     results = await asyncio.gather(*(_stop_and_record(key) for key in asked))
@@ -554,8 +567,9 @@ async def _resume(request: web.Request) -> web.Response:
     held = crew_pause.record(root)
     if kind not in _PAUSABLE_KINDS and held is None:
         return _not_root()
-    if (held or {}).get("stopped") and not await memory_ready_for_drain(state):
-        # A stopped member's card would only park: the pause stays as it is.
+    owed = set((held or {}).get("stopped") or []) - set((held or {}).get("ended") or [])
+    if owed and not await memory_ready_for_drain(state):
+        # An owed member's card would only park: the pause stays as it is.
         return _bad("memory_preparing", "memory is still being prepared; try again", status=503)
     # Read while the hold stands: once it lifts, a stopped turn's own tail may
     # start the next turn before its hand-back looks. Every session the hold
@@ -578,10 +592,11 @@ async def _resume(request: web.Request) -> web.Response:
     # the record itself: after a restart with the root's tab closed, or once a
     # member left the tree, the live stamps do not name them, and their held
     # queues must still drain.
-    stopped = set(record.get("stopped") or [])
+    named = set(record.get("stopped") or [])
+    stopped = named - set(record.get("ended") or [])  # a person stopped those since
     keys = sorted(
         key
-        for key in set(record.get("tree") or []) | stopped
+        for key in set(record.get("tree") or []) | named
         if key != root and state.get_slot(key) is not None
     )
     done: set[str] = set()

@@ -18,6 +18,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable
+from kiro_crew.dashboard import decision_cards_kept
 from kiro_crew.dashboard.handlers._shared import guard_owner_surface_routes
 from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
     _NOT_TRANSCRIPT_OWNER,
@@ -245,6 +246,7 @@ async def _delete_claimed_session(
             logger.warning("cleanup failed for session %s", key, exc_info=True)
         state.release_deleted_slot_keys(_history_delete_candidate_keys(key))
         await _forget_saved_copies(state, (key,))
+        await decision_cards_kept.chat_deleted(state, _history_delete_candidate_keys(key))
     # Also for a row that is already gone: that is the retry of a delete whose save failed.
     saved = await _session_map_saved(state, (key, delete_claim))
     if ok:
@@ -463,12 +465,14 @@ async def _clear_history_rows(
             for cleanup_key, delete_claim in cleanup_claims
         ]
         await asyncio.gather(*cleanup_tasks, return_exceptions=True)
-        state.release_deleted_slot_keys(
+        gone = [
             candidate
             for cleanup_key, _claim in cleanup_claims
             for candidate in _history_delete_candidate_keys(cleanup_key)
-        )
+        ]
+        state.release_deleted_slot_keys(gone)
         await _forget_saved_copies(state, [cleanup_key for cleanup_key, _claim in cleanup_claims])
+        await decision_cards_kept.chat_deleted(state, gone)
     saved = await _session_map_saved(state, *cleanup_claims)
     if count:
         # Also unsaved, as in the single delete.

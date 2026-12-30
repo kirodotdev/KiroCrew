@@ -602,6 +602,9 @@ export function useDesktopAgentPanel() {
   /** A reply is being read aloud: from its first sentence's synthesis to its
    *  end or a stop, also while its next sentence loads between two. */
   const speaking = useAppSelector(s => s.chat.voicePlaying || s.chat.voicePreparing)
+  /** Words the shortcut sent that still wait for the end of their transcript: on their way too. */
+  const lastWrite = sendsHeard && !live && !listening && voice.voice.streamEnabled && !voice.editedDuringCapture ? voice.lastWrite() : null
+  const waitingWords = lastWrite?.value === text ? lastWrite.words.trim() : ''
   const liveRef = useRef(live)
   liveRef.current = live
   /** The field's next words are a request, also one that joins sub-agents at work, and no steer. */
@@ -1223,11 +1226,11 @@ export function useDesktopAgentPanel() {
       // The press also ends a reply being read, as it does in every mode.
       stopSpeaking()
       closeSession({ keepCapture: true })
-      if (capturingRef.current) stopVoice('send')
-      return
+      if (!capturingRef.current) return
     }
     if (capturingRef.current) {
       stopVoice('send')
+      setSendsHeard(sendWaits())
       return
     }
     stopSpeaking()
@@ -1236,7 +1239,7 @@ export function useDesktopAgentPanel() {
     void summonNow()
     setSummons(n => n + 1)
     startInput()
-  }, [stop, stopVoice, startInput, summonNow, sessionOpen, closeSession, fieldInView])
+  }, [stop, stopVoice, sendWaits, startInput, summonNow, sessionOpen, closeSession, fieldInView])
 
   // The Ask app's click (`kirocrew://ask`, which the shell sends on its own
   // channel, never as the shortcut). Any program on the Mac can open that
@@ -1375,7 +1378,9 @@ export function useDesktopAgentPanel() {
     sendsHeard,
     speaking,
     sending,
-    sendingWords,
+    sendingWords: sendingWords || waitingWords,
+    /** They wait for the end of their transcript, before the send itself. */
+    wordsWait: waitingWords !== '',
     stopping,
     cardsOpen,
     summons,

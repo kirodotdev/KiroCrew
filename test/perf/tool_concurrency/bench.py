@@ -1,6 +1,7 @@
 """Time Kiro Crew agent tools with 1, 5 and 20 callers at once, the way workers call them.
 
-Opt-in, like the other scripts in ``test/perf``: nothing runs it in CI. It starts an
+Opt-in, like the other scripts in ``test/perf``; the ``tool-concurrency.yml`` workflow
+runs it nightly on a synthetic store built by ``make_store.py``. It starts an
 isolated gateway from this checkout (``kiro_crew.testing.harness.spawn_feature_gateway``)
 whose stand-in model is ``bench_agent.py``. Each caller is a real chat session; its
 stand-in launches the session's own projected MCP server and calls the tool through it,
@@ -17,6 +18,16 @@ Two shapes, named in every row:
 Every caller of a round signals ready and starts on one shared instant; each row
 reports the latest start (``late_ms_max``). Searches draw from a small pool of real
 questions, so callers can repeat one; a cache that answers repeats is measured too.
+
+A ``knowledge.db`` beside ``--store-copy`` becomes the gateway's Knowledge Library.
+``memory_recall`` rows also say which path answered: the gateway's recall children
+alive before and after (``recall_children``), the CPU seconds they spent
+(``recall_child_cpu_s``), and the recalls the gateway log says it answered for a
+failed child (``recall_gateway_fallbacks``).
+
+Not measured: ``memory_list`` answers only a Bot's own chat, and the bench's chats
+are plain ones, so its rows time the refusal. ``work_brief`` is served only to a
+session bound to a work item, which the bench's sessions are not.
 
 Usage (every path a scratch path; ``KIROCREW_SCRATCH`` must be set):
 
@@ -165,6 +176,11 @@ def _seed(
             ("projects.md", "Member Projects"),
         ):
             (target / "memory" / name).write_text(f"# {heading}\n", encoding="utf-8")
+        # The Knowledge Library make_store.py writes beside the store, when it is there.
+        library = store_copy.with_name("knowledge.db")
+        if library.is_file():
+            (home / "workspace" / "knowledge").mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(library, home / "workspace" / "knowledge" / "knowledge.db")
         if models.is_dir() and not (home / "models").exists():
             shutil.copytree(models, home / "models")
         subprocess.run(
@@ -259,7 +275,9 @@ def _round(client, slots, tool, shape, level, work: Path, tag: str) -> list[dict
             ):
                 go = work / f"{tag}.go"
                 go.write_text(str(time.time()), encoding="utf-8")  # release, then fail
-                raise RuntimeError(f"round {tag} did not start together: {broken[:2]}")
+                # The failed caller's own error, so the row says why it broke.
+                detail = Path(broken[0]).read_text(encoding="utf-8")[:1000] if broken else ""
+                raise RuntimeError(f"round {tag} did not start together: {broken[:2]} {detail}")
             time.sleep(0.01)  # flake-ok: polling files the stand-ins write, bounded
         go_temp = work / f"{tag}.go.tmp"
         go_temp.write_text(str(time.time() + 0.2), encoding="utf-8")
@@ -286,6 +304,43 @@ def _round(client, slots, tool, shape, level, work: Path, tag: str) -> list[dict
 
 
 _SEEN_COMMANDS: set[str] = set()
+
+
+#: The gateway's log lines for a memory recall that a recall child did not answer.
+_GATEWAY_ANSWERED = ("answering in the gateway", "recalls run in the gateway")
+
+
+def _recall_children(gateway_pid: int) -> tuple[int, float]:
+    """The gateway's live recall children and the CPU seconds they have used (Linux).
+
+    shortcut: CPU time, not a count per call; a child that exits within a round
+    takes its seconds with it. Upgrade to a per-call count if the product logs one.
+    """
+    tick, count, cpu = os.sysconf("SC_CLK_TCK"), 0, 0.0
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if b"kiro_crew.recall_pool" not in (proc / "cmdline").read_bytes().split(b"\0"):
+                continue
+            fields = (proc / "stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()
+            parent = int(fields[1])
+            while parent > 1 and parent != gateway_pid:
+                stat = Path(f"/proc/{parent}/stat").read_text(encoding="utf-8")
+                parent = int(stat.rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        if parent == gateway_pid:
+            count += 1
+            cpu += (int(fields[11]) + int(fields[12])) / tick
+    return count, cpu
+
+
+def _gateway_answered(log: Path) -> int:
+    """How many recalls the gateway log says a child failed to answer, so far."""
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 0
+    return sum(text.count(words) for words in _GATEWAY_ANSWERED)
 
 
 def _pct(values: list[float], q: float) -> float:
@@ -322,6 +377,10 @@ def main() -> int:
     scratch = os.environ.get("KIROCREW_SCRATCH", "")
     if not scratch:
         raise SystemExit("set KIROCREW_SCRATCH: the bench keeps its files there")
+    # A bench started from inside a Kiro Crew chat inherits that chat's session key,
+    # and every MCP server the gateway launches would then claim to act for it.
+    for name in ("KIROCREW_SESSION_KEY", "KIROCREW_PORT"):
+        os.environ.pop(name, None)  # flake-ok: the bench's own process, before any child
 
     # Every program a run launches must come from this checkout or the scratch
     # directory: the gateway writes its own launcher into each MCP server's spec,
@@ -352,11 +411,19 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
     stand_in = _launcher(work)
     check_command([str(stand_in)])
     levels = [int(level) for level in args.levels.split(",")]
-    report: dict[str, Any] = {"rows": _REPORT_ROWS, "index_mode": args.index_mode}
+    report: dict[str, Any] = {
+        "rows": _REPORT_ROWS,
+        "index_mode": args.index_mode,
+        "cpus": os.cpu_count(),
+        "load_at_start": [round(value, 1) for value in os.getloadavg()],
+    }
     with spawn_feature_gateway(
         "minimal",
         "yolo",
         kiro_bin=stand_in,
+        # Every chat runs on the KAS engine: the harness's fake engine
+        # starts the stand-in; kiro_bin alone is never launched.
+        kas_backend=stand_in,
         before_spawn=_seed(
             args.store_copy,
             args.models,
@@ -379,7 +446,7 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
             return 0
         for tool in args.tools.split(","):
             try:
-                _measure(client, slots, tool, args, levels, work, report)
+                _measure(client, slots, tool, args, levels, work, report, gateway)
             except Exception as exc:  # noqa: BLE001 - one tool's failure is its row
                 line = {"tool": tool, "harness_error": f"{type(exc).__name__}: {exc}"[:300]}
                 report["rows"].append(line)
@@ -388,7 +455,7 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
     return 0
 
 
-def _measure(client, slots, tool, args, levels, work, report) -> None:
+def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
     """Warm *tool* once, then time it at each shape and level; one row each."""
     # Warm every session's server and the store once, unmeasured.
     _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
@@ -400,6 +467,8 @@ def _measure(client, slots, tool, args, levels, work, report) -> None:
             if shape == "one-server" and level == 1 and "per-session" in shapes:
                 continue
             rows: list[dict[str, Any]] = []
+            children_before = _recall_children(gateway.proc.pid)
+            fallbacks_before = _gateway_answered(gateway.home / "gateway.log")
             # At least 20 single calls, so the single-call p95 the ratios divide by
             # is not the maximum of a handful.
             rounds = max(args.rounds, -(-20 // level)) if level == 1 else args.rounds
@@ -420,6 +489,15 @@ def _measure(client, slots, tool, args, levels, work, report) -> None:
                 "late_ms_max": round(max(row.get("late_ms", 0.0) for row in rows)),
                 "load1": round(os.getloadavg()[0], 1),
             }
+            if tool == "memory_recall":
+                # Which path answered: CPU the recall children spent in these rounds,
+                # and the recalls the gateway log says it answered for a failed child.
+                children, cpu = _recall_children(gateway.proc.pid)
+                line["recall_children"] = [children_before[0], children]
+                line["recall_child_cpu_s"] = round(cpu - children_before[1], 2)
+                line["recall_gateway_fallbacks"] = (
+                    _gateway_answered(gateway.home / "gateway.log") - fallbacks_before
+                )
             report["rows"].append(line)
             print(json.dumps(line), flush=True)
 

@@ -940,6 +940,7 @@ class TestSetupChannelGating:
         argv=None,
         install_wrote: bool = True,
         sandbox_blocks: bool = False,
+        stale_mcp=lambda: [],
         **kwargs,
     ):
         import kiro_crew.cli_setup as cs
@@ -958,7 +959,7 @@ class TestSetupChannelGating:
         # passes claim_existing=True, and a stub that refused it would fail here
         # for a reason that has nothing to do with channel gating.
         monkeypatch.setattr("kiro_crew.agent.ensure_kirocrew_on_path", lambda *a, **k: None)
-        monkeypatch.setattr("kiro_crew.mcp_cleanup.clean_stale_managed_mcp", lambda: [])
+        monkeypatch.setattr("kiro_crew.mcp_cleanup.clean_stale_managed_mcp", stale_mcp)
         # Neutralize every unrelated wizard step so only the gating is under test.
         for name in (
             "_ensure_prerequisites",
@@ -989,6 +990,19 @@ class TestSetupChannelGating:
             monkeypatch.setattr("sys.argv", argv)
             main()
         return calls
+
+    @pytest.mark.parametrize("kind", ["locked folder", "unfinished save"])
+    def test_setup_goes_on_when_the_stale_mcp_check_cannot_run(
+        self, tmp_path, monkeypatch, capsys, kind
+    ):
+        from kiro_crew.mcp_file_save import HalfSaved
+
+        path = tmp_path / "mcp.json"
+        error = HalfSaved(path) if kind == "unfinished save" else PermissionError(13, "denied")
+        self._run_setup(monkeypatch, tmp_path, stale_mcp=MagicMock(side_effect=error))
+        out = capsys.readouterr().out
+        assert f"Skipped the check for stale MCP entries: {error}" in out
+        assert "Messaging Channels" in out
 
     def test_default_setup_skips_slack_steps(self, tmp_path, monkeypatch, capsys):
         """Default wizard: no Slack prompts, prints the channels pointer instead."""

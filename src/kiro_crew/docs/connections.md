@@ -132,8 +132,11 @@ entry fails the whole paste rather than half-applying it. A name already configu
 anywhere is refused rather than overwritten.
 
 Adding, removing or switching a server can restart your open chats, as sharing one
-does. A busy chat restarts when its reply ends, but its running calls to shared servers
-can fail before that. The page says so above the list.
+does. A busy chat restarts when its reply ends. The page says so above the list. Calls
+running on other servers go on. A server you turn off or remove takes no new calls, and
+a call running on it has a minute to end. Some changes still restart every shared server,
+for example sharing the first one or turning off the last: then every running call to a
+shared server has 10 seconds to end, and every open chat restarts.
 
 **MCP Servers** is the place to add or turn on a server. The default agent's spec,
 `~/.kiro/agents/kirocrew.json`, is rebuilt on every gateway start from this list,
@@ -654,8 +657,8 @@ the **Share** column, named **Enable MCP sharing** (`mcp_gateway.stub_servers`,
 which [MCP Apps](mcp-apps.md) calls routing). Turning it on reads the command the
 server runs and approves exactly that launch; the row's **Details** shows it, with
 env names only, never a secret value. A row's switch takes effect at once and can
-restart your open chats. A busy chat restarts when its reply ends, but its running
-calls to shared servers can fail before that. The page says so above the rows. If
+restart your open chats. A busy chat restarts when its reply ends, and calls running on
+other servers go on. The page says so above the rows. If
 the change cannot go live, the page asks you to restart Kiro Crew. When a server's PATH
 changes, Details names the folders added and removed. A row's state is one of:
 

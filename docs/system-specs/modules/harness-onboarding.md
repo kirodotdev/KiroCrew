@@ -100,6 +100,7 @@ vocabulary.
 | `ACP_BACKENDS_ACP_RUNTIME` | Driven through `AcpRuntime` — one process demultiplexing N sessions — rather than its own per-session `AcpClient` spawn branch. Every reader takes the frozenset itself: `AcpProvider.is_acp_runtime_backend` for the FOREGROUND start path, and `session._bg_runtime_backends`, which intersects it with the set below and with selectability. Membership states the TRANSPORT and nothing more — the `cli.json` effort and Tool Search overlay is gated on its readers' own sets (`ACP_BACKENDS_EFFORT_OVERLAY`, `ACP_BACKENDS_TOOL_SEARCH_OVERLAY`) at every site that writes, reads or clears it, so a member reading no such file never collects one. |
 | `ACP_BACKENDS_SESSION_EVICTION` | The teardown verb Crew SENDS this harness evicts the session from the adapter's own session map, freeing what it held. Multiplexing is not that claim: a harness can serve N sessions perfectly and still have no verb that disposes one, and the gap shows only on a process that outlives many sessions, where every non-evicting teardown leaves its session addressable with its context resident. Every path that creates and destroys sessions on a shared process reads this set — `session._bg_runtime_backends` (title generation, suggestions, folders and nav each take their own ephemeral `sessionId`, many per conversation, at a rate the operator never controls), `AcpSessionProvider.new_conversation` (warm pooled reuse) and the runtime's entitlement probe — so a harness that has not declared eviction reaches none of them and leaks on none of them. Declare it from the verb Crew SENDS, measured, rather than from what the adapter advertises, and mind the delivery: codex-acp advertises `session/close` and `session/delete`, and for as long as Crew sent it `session/cancel` the same sessionId kept serving a prompt whose `cachedReadTokens` showed the context survived, so codex was out. Crew now sends `session/close` as a request, after which the sessionId stops answering (measured live against codex-acp 1.11.0; the same verb as a notification is ignored and evicts nothing), so codex is in. A gated live test re-runs that measurement on every install with the adapter, which is what lets the membership stand on a fact rather than a memory. |
 | `ACP_BACKENDS_CLIENT_NEW_CONVERSATION` | A harness on its own `AcpClient` starts a fresh conversation on its live process: `AcpClient.new_conversation` opens and sets up a new session as a cold start does and ends the old one with the harness's teardown verb (`session/close` on claude, `_kiro.dev/session/terminate` on kiro), so a reused workflow worker, a consolidation pass or a knowledge pool worker skips the spawn and `initialize`, and the shared background session starts a new conversation every few prompts. A non-member is reset by kill and respawn, which gives the same empty conversation; its background session keeps one conversation until it is recycled. Declare it from a live capture showing two sessions on one process and the ended id no longer answering, and bring your harness's own session-setup steps into the method (`ClaudeAcpClient` runs claude's; the base client runs the cold start's without `initialize`); a wrong membership leaves an old session resident or a new one set up without your harness's posture. |
+| `ACP_BACKENDS_SUBAGENT_CONTINUATION` | A finished subagent run was shown to go on with its context after `spawn_continue`: a driven restore of a finished session. It is the set behind the card's "A subagent chat can be picked up later" line. Every member must also be one whose restore Crew sends (the kiro family or `ACP_BACKENDS_HARNESS_OWNED_SESSIONS`); a harness Crew sends the restore to without a driven capture is declared not measured on the card instead. |
 | `ACP_BACKENDS_HARNESS_OWNED_SESSIONS` | The harness owns persisted session records and can restore from a `sessionId` without a Crew-side transcript or `_kiro.dev/session_file`. |
 | `ACP_BACKENDS_LOAD_WITHOUT_MODES` | A successful restore response may omit `modes`; membership prevents that valid load from being mistaken for a failed restore and replaced by a fresh session. |
 | `ACP_BACKENDS_RESUME_WITHOUT_LOAD` | The harness restores with standard ACP `session/resume` and advertises `sessionCapabilities.resume`, rather than using `session/load`. Membership selects both the capability key and verb. |
@@ -150,6 +151,7 @@ vocabulary.
 | `ACP_BACKENDS_MCP_SSE_RELAY` | A server on the older `sse` transport starts through Crew's relay as a stdio one, because the harness has no `sse` client: it starts without the server, or refuses the whole `session/new`. Give a new harness an element typed `sse` and read which it does (providers.md, "The MCP relay in a session's array"). |
 | `ACP_BACKENDS_MCP_SSE_BY_TYPE` | The harness speaks `sse` and only needs the element's `type` to say so. Disjoint from the relay set. In neither: the harness, or the adapter in front of it, finds the transport itself. |
 | `ACP_BACKENDS_MCP_FAILURE_ENDS_START` | One element that fails to connect fails the whole `session/new`, so every third-party server starts through the relay, which answers in its place. Measured with a refused, a crashing, a missing and a silent server. |
+| `ACP_BACKENDS_MCP_FAILURE_ENDS_TURN` | The session starts, but one element that does not load ends every turn. A server whose last status check failed starts through the relay. Measured with a server that answers 401 and a process that exits at once. |
 | `ACP_BACKENDS_MCP_SILENCE_HOLDS_START` | A server that accepts the connection and never answers holds `session/new`, or the first turn, past Crew's limit. A server whose last status check failed, and a local one with no check yet, start through the relay. |
 | `ACP_BACKENDS_STRUCTURED_REFUSAL` | The harness reports a model-side refusal with a **reason** — on the Kiro path a `_kiro.dev/metadata` frame with `stopReason: CONTENT_FILTERED` and a `refusal {category, explanation, recommendedModel}` object — and `acp/_dispatch.parse_refusal` is consulted on that frame. Every harness still lands on the same `RefusalInfo` and the same dashboard card; a non-member's card just has no category line. A harness whose refusal wire carries a reason in a different shape adds a parser and joins here — it must not widen the metadata reader to guess. |
 | `ACP_BACKENDS_REPORT_USAGE` | Every turn lands its billing or token counts in `TurnUsage`, so a turn that reports none billed none (agent-host-contract.md §6). Read through `AcpProvider.reports_turn_usage`; memory consolidation takes an empty, unbilled reply as free only on a member. A harness joins once a captured turn, or its driver's tested accounting (KAS's `turn_completion` credits), shows its spend reaching `TurnUsage`; context occupancy alone (`usage_update` `used` / `size`) is not that evidence. |
@@ -182,30 +184,33 @@ channel none of them describes, add a set — do not widen an existing one.
 ### And this appears on the card
 
 Every decision in this stage is READ BACK to the operator. Settings > Agent
-Harness is a LIST of harnesses — radio rows built from the same pieces as first-run
-setup's "Use other coding agents" picker (`website/src/components/agentHarness/`:
-row, status badge, install block, Use / Check again actions; the ids, order and
-names come from `harnessList.ts` and the rows from `HarnessPickerList.tsx`, which
-the built-in engine's first-run harness step uses too) — and a DETAIL that
-opens directly under whichever row is checked, and the detail carries that
-harness's capability card — each line projected from these memberships by
+Harness has a **Default harness** menu, a **Bot harnesses** list and **Set up
+harnesses**: a LIST of rows that open and close, built from the same pieces as
+first-run setup's "Use other coding agents" picker
+(`website/src/components/agentHarness/`: status badge, install block, Check again;
+the ids and names come from `harnessList.ts`) — and a DETAIL that opens directly
+under the row, and the detail carries that harness's capability card — each line projected from these memberships by
 `agent_sdk/backend_cards.py`. So a membership is not only what the code branches
 on, it is what an operator comparing two harnesses is shown before they pick one.
 
 Exactly one card is ever on screen, so the capability list is not split behind a
-disclosure of its own. The whole card sits in one closed **About \<name\>** fold under
-the Use button, whose always-visible summary carries the `N of M features` count and
-the safety-note count, so the picker and the switch come first. Checking a row shows its
-card and never switches the backend — the one **Use \<name\>** button does that —
-so a harness this machine cannot run still gets a row and a full card. Under the
+disclosure of its own. The whole card sits in one closed **About \<name\>** fold at
+the foot of the detail, whose always-visible summary carries the `N of M features`
+count and the safety-note count. Opening a row shows its card and never switches the
+backend — the Default harness menu does that — so a harness this machine cannot run
+still gets a row and a full card. Under the
 old control an unselectable harness had no chip at all, which meant the harnesses
 an operator most needed to read about were the ones the page had least room for.
 
-For Kiro Agent, Claude Code and Codex the detail opens with one translated line
-that names the account the harness uses (`description` in `AgentBackendTab.tsx`).
-It sits above the install state and outside the **About** fold, so it is read
-before the harness is installed or picked. The line is optional: a harness without
-one still states its sign-in through `sign_in_remedy`, inside the fold.
+The detail opens with one translated line that names the account the harness uses
+(`description` in `AgentBackendTab.tsx`): its own for Kiro Agent, Claude Code and
+Codex, a shared one for any other harness that signs in separately. It sits above
+the install state and outside the **About** fold, so it is read before the harness is
+installed or picked. Once installed, the next line says what to run to sign in, on
+the gateway host, and that its owner can open a terminal there in the Terminal panel.
+The commands come from the declaration's `sign_in_steps` (`agent_sdk/host_auth.py`), so
+a new harness needs no locale edit. A harness that signs in separately reads "\<name\> is
+installed.", never "ready to use", because nobody checked that sign-in.
 
 Check again re-probes one row and puts the answer in place. When a finished
 Check again leaves that row missing (`installed: 'missing'`), one status line
@@ -214,7 +219,7 @@ host."), in Settings, in the setup gate's picker and Kiro Agent card, and in
 the first-run harness step, so a check that changed nothing still shows that
 it ran.
 
-The row that is in use and a harness this build never offers carry no Use button.
+A harness this build never offers is not in the default menu.
 Kiro CLI gets no row of its own: the Kiro CLI harness is removed, a saved Kiro CLI
 pick loads as Kiro Agent, and `GET /api/acp-backends` carries no kiro-cli probe
 answer. There is no case where it comes back, whatever kiro-cli or the
@@ -286,7 +291,7 @@ cell with its reason. If it declines because the harness cannot, leave the cross
 telling those two apart is the entire reason the third level exists.
 
 The one genuinely graded fact is Stage 4's routing, rendered from `Routing`'s own six
-mechanisms. It sits first inside the card's About fold with the security notes; the fold's always-visible summary counts the safety lines, and an `unverified` mechanism or Claude's own pre-approved tools also set the written warning **Some tools may run without asking**, so a closed fold still says a safety fact is there.
+mechanisms. It sits first inside the card's About fold with the security notes; the fold's always-visible summary counts the safety lines (on Claude Code, all but its ignored preToolUse hooks, which the fold lists), and an `unverified` mechanism or Claude's own pre-approved tools also set the written warning **Some tools may run without asking**, so a closed fold still says a safety fact is there.
 
 **Some lines are gated on an advertised field, not membership alone.** The runtime refuses claude's steer without `_meta.steering.supported`, KAS's `/compact` without `_kiro/session/compact` in its extension methods, and an effort or model picker with no advertised option. `ADVERTISED_FIELD_BY_LINE` in `backend_cards.py` names those lines and their fields. `test_backend_cards_advertised.py` counts the runtime sites that gate one of them on a deciding `ACP_BACKENDS_*` set, against a shrink-only allowlist: if your harness gates such a line, read the advertised field rather than adding a set test.
 

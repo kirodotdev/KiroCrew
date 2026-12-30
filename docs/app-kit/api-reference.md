@@ -849,8 +849,10 @@ read; a send that is refused or unconfirmed hands its text back to the composer
 as usual.
 
 A file the agent sends with `file_send` appears in the transcript as the same
-card the main chat shows: a download card, or an inline player or image for
-audio, video and pictures. The card links to `/api/outbox/<filename>` (its
+card the main chat shows: a file card, or an inline player or image for
+audio, video and pictures. A non-media file card opens the file through the
+renderer context's `onFileOpen` when the host supplies one, and is otherwise
+the download link. The card links to `/api/outbox/<filename>` (its
 Save adds `?download=1`, which the gateway answers as an attachment) as an
 ordinary same-origin URL, so the browser fetches it with the viewer's dashboard
 sign-in and the gateway's own download checks apply. It does not go through
@@ -3349,8 +3351,8 @@ is not text, among them), `"write_not_allowed"` (any method but exactly one of t
 above, no case folding; or a write that does not only drive the pod's chats),
 `"credential_route"` (the route mints, returns or manages a credential, or reads a file,
 a stored credential or the config's env maps, or lists or searches the files of the pod's
-computer, or reads the audit rows, the memory history, a chat's export, the knowledge
-export or a prompt as it was sent, or reads the prompts, the steering files, the agent
+computer, or reads the audit rows, the memory history, a chat's export, a picture
+an answered decision card left in its chat, the knowledge export or a prompt as it was sent, or reads the prompts, the steering files, the agent
 catalog, a project folder's tree or git state or anything under `/api/skills`, or a
 cloud launch job or the decision model presets, or looks something up outside the pod
 (an app store, MCP server or update check, a Discord or Slack app's status), which only

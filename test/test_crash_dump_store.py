@@ -239,6 +239,20 @@ def test_open_dump_file_does_not_inherit_a_clean_exit_marker(
         assert not stale.exists()
 
 
+def test_a_start_in_the_same_second_takes_a_dump_of_its_own(
+    dumps_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Another start of the same second keeps its dump: this one takes a name of its own.
+    real_datetime = crash_dump_store.datetime
+    fixed = real_datetime(2026, 7, 17, 1, 0, 0, tzinfo=crash_dump_store.timezone.utc)
+    monkeypatch.setattr(crash_dump_store, "datetime", SimpleNamespace(now=lambda tz: fixed))
+    first = dumps_dir / f"{DUMP_PREFIX}20260717T010000Z{DUMP_SUFFIX}"
+    first.write_bytes(b"the other start's dump\n")
+    with opened_dump_file(dumps_dir) as dump_file:
+        assert dump_file.path != first and dump_file.path.name.endswith(DUMP_SUFFIX)
+        assert first.read_bytes() == b"the other start's dump\n"
+
+
 # ── Newest dump detection ──
 
 

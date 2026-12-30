@@ -402,7 +402,7 @@ app HTML is **server-controlled code running in your dashboard**.
 | **MCP Apps in Side Panel** missing from Settings → Chat | stale frontend bundle — hard-refresh the dashboard |
 | A new render appears inline despite `mcp_app_panel: true` | the flag is read at render time; diagrams already in scrollback do not move |
 | Panel shows "This app render is no longer available" | the payload was evicted (bounded per slot) — ask the agent to render it again |
-| Agent sessions all restarted unexpectedly | expected: routing a server, or flipping backend sharing, re-routes MCP and interrupts in-flight work |
+| Agent sessions all restarted unexpectedly | expected: flipping backend sharing re-routes MCP and interrupts in-flight work. Routing one server restarts a chat only when its reply has ended |
 
 For **which** iframe host a new dashboard feature should use, and why an iframe
 can never be moved in the DOM without reloading it, see

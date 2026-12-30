@@ -869,6 +869,9 @@ SITES = {
     ],
     # A steer; the run's next prompt is sent as injected context, like its others.
     "late_approvals.py": ["_tell -> steer_notice_into_refused_turn"],
+    # A steer of a sub-agent completion: one text block, never built into an image;
+    # the completion it stands in for is queued as injected text when it is not taken.
+    "dashboard/completion_steer.py": ["steer_completion -> steer_notice_into_refused_turn"],
     "deny_notice.py": [
         "build_refused_turn_resume_prompt -> build_refusal_steer_notice",
         "steer_refusal_notice -> build_refusal_steer_notice",

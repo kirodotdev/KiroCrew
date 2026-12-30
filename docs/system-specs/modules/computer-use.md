@@ -4588,7 +4588,7 @@ the gateway puts the mark on the newest row as a turn ends, but not while the
 turn's own recovery heads the queue, also when it is held there for a sign-in: the mark then
 comes with the turn that takes over. A turn that lands is marked before its closing save
 (`turn_marker.land_turn_end`), and the mark is taken back when a Stop hook then continues the
-turn (`reopen_turn_end`); any other end is marked by `queue_drain._mark_turn_end`. An open page reads it in the refresh that `chat_done`
+turn (`reopen_turn_end`); any other end is marked by `turn_end_row._mark_turn_end`. An open page reads it in the refresh that `chat_done`
 starts; when another turn follows with no `chat_done` (a waiting queue, the sub-agents'
 synthesis), the gateway sends it as a `chat_message_update`. A reply the page built from
 chunks has no id until a refresh, so such a patch that finds no row goes to the page's
@@ -10264,6 +10264,11 @@ are on it (`useFirstClick`), on the still copy too while that covers a face that
 so there such a click only activates the panel. While a recording the shortcut sent is still
 written down its request goes by itself, so the panel counts as live to the shell, has no
 button (`sendsHeard`) and stays at an Escape, and a Stop from the menu bar takes the send back.
+Words a stream already wrote into the field read as a send on its way in that time (`wordsWait`), on every
+face: `Sending…` on the status line, the sending ring and the working ghost, and the words with
+`Sending…` in the place of Send and the switch, or of the chevron on a run's row, and no `Stopped` of the run before. Another ending keeps its row, since it may not be read yet.
+The send itself reads so too until the State knows of the new run. With no such words it says at
+once how that run ended.
 What it does and one way back stand in one line (`DesktopAgentHide.tsx`): `Hide.`, or `Stop and
 hide.` while the panel listens or reads aloud, then `Open it again with` the shortcut the app
 holds now, else `Open it again from the menu bar.` while its icon is shown, else no second

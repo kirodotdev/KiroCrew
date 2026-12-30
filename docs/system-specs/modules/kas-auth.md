@@ -448,8 +448,9 @@ and port the sign-in returns to (`localhost` and `127.0.0.1` can lead to differe
 the `Origin` the begin request came from (`auth/login/reach.py`); any other caller gets
 "Not found.". The value is no credential, and shares nothing with the sign-in's `state`,
 PKCE pair or code. On a wrong or missing answer no tab opens and the listener is
-released: Google and GitHub take the device code, with no "couldn't come back" line, and
-the organization sign-in says to open the dashboard on the machine that runs it.
+released: the sign-in takes the device code, with no "couldn't come back" line. Only the
+organization sign-in has none: it says to sign in another way, and names a Kiro API key
+only while "Use a Kiro API key" shows under the choices (`ApiKeyOfferedContext`).
 A begin with neither field (an older gateway) asks nothing, and the tab opens unchecked.
 
 Fallback rule: if the loopback bind fails or the shape is remote/headless, use device
@@ -473,7 +474,17 @@ by-flavor are not.
 | no answer at all (dropped connection, DNS blip, connect timeout), up to `MAX_POLL_TRANSPORT_FAILURES` in a row | `pending` | says nothing about the login — the device authorization is still valid at the issuer |
 | no answer at all, past that budget | raise → coded 502 | a sustained outage is real and is reported as such |
 | `expired_token` | `expired` | terminal |
+| a refusal that names the organization's own rule (below) | `error`, code `organization_blocked` | terminal; an admin can fix it, a new sign-in can't |
 | anything else | `error` | terminal |
+
+An organization's own network or key rule can refuse Kiro. `auth/organization_block`
+tells it by the typed `reason` beside the error code, in an SSO-OIDC or a profile list
+answer, and never reads the message. A declined sign-in, an expired code and a revoked
+grant name no such reason and keep their answers. The text shows
+everywhere (`ORGANIZATION_BLOCKED_TEXT`): connect to the organization's network or VPN and
+try again, else ask the admin.
+Limit: a rule first met by a chat, with a token that needs no renewal, has no typed reason
+here and keeps its own error.
 
 Two rows differ **by flavor**, so read them per poll rather than as one rule:
 
@@ -530,7 +541,7 @@ Endpoints (host: `https://prod.us-east-1.auth.desktop.kiro.dev`, portal:
   (`_PORTAL_ERROR_REASONS`); nothing the request carries, `error_description`
   included, reaches the page. Every page the tab can land on (signed in, failed,
   already finished, replaced, wrong address) is one titled HTML page, "Kiro Crew
-  sign-in", whose line sends the user back to the Kiro Crew dashboard (`_page`); a
+  sign-in", whose line sends the user back to Kiro Crew (`_page`); a
   stray hit without this sign-in's `state` gets a plain-text "Not found.". A callback with no
   `state`, or another's, never ends or changes a sign-in: any page in the browser can send one.
 - **Device code:** `POST {host}/oauth/device/authorization`
@@ -559,7 +570,55 @@ port (or device code via `StartDeviceAuthorization`); `CreateToken`. Endpoints:
 `codewhisperer:completions|analysis|conversations`. Start URLs: Builder ID
 `https://view.awsapps.com/start`; internal `https://amzn.awsapps.com/start`.
 
-A sign-in reuses the registration its own slot's stored token carries, as kiro-cli
+On a local install the dashboard signs in to **AWS Builder ID and Company SSO in the
+browser** (`auth/login/oidc_browser.py`, `POST /api/kas-login/loopback` with `provider`
+`builder_id`, or `idc` with `start_url` and an optional `region`):
+
+```
+RegisterClient: grantTypes authorization_code, refresh_token, device_code;
+                redirectUris http://127.0.0.1/oauth/callback; issuerUrl <start URL>
+-> https://oidc.<region>.amazonaws.com/authorize?response_type=code&client_id
+        &redirect_uri=http://127.0.0.1:<port>/oauth/callback&scopes&state
+        &code_challenge&code_challenge_method=S256
+-> http://127.0.0.1:<port>/oauth/callback?code&state
+-> CreateToken: grantType authorization_code, code, codeVerifier, redirectUri
+```
+
+`scopes` are joined with a space, written `%20`. A sign-out while AWS registers the client
+answers 409 `signed_out_during_login`, and nothing else starts.
+
+It goes straight to AWS, not through Kiro's page, and uses the same listener, ports and
+state rules as Google and GitHub. Each browser sign-in registers its own client, before a
+port is held; AWS not doing so answers 409 `loopback_unavailable`, and the device code
+takes over, as for any other failure. The stored token is the device flow's, so it renews
+the same way. No sign-in with a real account has been completed this way.
+
+Company SSO adds:
+
+- **A device code is asked for first, and thrown away.** AWS registers a client for some
+  portals that do not exist, and then says so only on its own page. A refused start URL or
+  Region, malformed ones included, answers the same 409; the device sign-in the page then
+  begins, with the same start URL and Region, says what is wrong in the form. Any other
+  failure of that question (a 429, a 5xx, a timeout, a dropped line) says nothing about
+  the start URL: its status and error name are logged, and the page opens.
+- **The Region is the device flow's**, for every AWS host of the sign-in, and the profiles
+  are read from that Region's partition only.
+- **Profiles are read in the listener task** (`auth/login/profile_listing.py`), so the tab
+  says when one must be chosen, or when there is none. The poll then answers
+  `choose_profile`, `no_kiro_profile`, `profile_lookup_failed` or
+  `profile_lookup_throttled` as on the device flow. A lookup
+  whose host never answers is `profile_lookup_failed` too. After a failed lookup the
+  device code takes over, because Kiro may take the token a code gives; with no profile,
+  none does. The organization's own rule (`organization_blocked`) is named too, whichever
+  step meets it, and no code takes over: the registration and the device code answer a
+  coded 400, the token and the profiles the poll.
+- **With one profile the tab says the company account is confirmed**, not "Login
+  complete", for Work account too: the poll saves it afterwards, unless a newer sign-in or
+  a sign-out came first.
+- **A start URL with a registered profile** (`idc_profile`) always takes a code. Its 409
+  has `reason` `code_only`, so the code screen explains no switch.
+
+A device sign-in reuses the registration its own slot's stored token carries, as kiro-cli
 does, instead of calling `RegisterClient` again (`builder_id.stored_client`): only
 one from the same region whose `client_secret_expires_at` is more than
 `REUSE_MARGIN_SECS` (a week) away, because the new sign-in keeps that lapse and every
@@ -587,7 +646,7 @@ other host in `us-east-1`. The company SSO form's Region is a list that also tak
 typed name. While no Region is chosen it shows the one the host names
 (`website/src/utils/portalRegion.ts`; `test/fixtures/sso_portal_regions.json` is run
 against both), with a line saying it came from the URL, or, for
-`start.us-gov-home.awsapps.com`, that it was chosen for a GovCloud URL. The shown Region
+`start.us-gov-home.awsapps.com`, that it is a default and which one to try next. The shown Region
 is not sent, so the gateway still picks it, and a chosen one is never replaced. A path the user typed is kept. A URL it cannot
 canonicalize (`http://`, a port, shell characters, which include a query's `?`) is
 refused with `invalid_start_url`
@@ -765,7 +824,9 @@ sign-out generation; a moved one stores and removes nothing and answers
 `PROFILE_CHOICE_WAIT` (10 minutes) from approval, never past the held token's
 `expires_at`, and replaces the device code's deadline for that login, so the poll's
 expiry check and the stale-login sweep in `_register_pending` read it: a login nobody
-picks for is forgotten on its next poll or the next begin, with no timer. The dashboard
+picks for is forgotten on its next poll or the next begin, with no timer. That poll
+answers `expired` with `code` `profile_choice_expired`: the approval was in time, so the
+dashboard offers to start over and no code takes over a browser sign-in. The dashboard
 shows the profiles as a step of the sign-in (`components/KasProfileChoice.tsx`);
 `kirocrew kas login` never prompts and polls once more with `selected`, then names the
 profile it used. On an LTS build, picking a profile other than the one a running
@@ -983,7 +1044,16 @@ SSO-OIDC and an external IdP that is a 4xx (not 429) naming `access_denied`,
 `unauthorized_client`, `expired_token`, `invalid_grant` or `invalid_client`, read
 from the OAuth `error`, the `__type` or the `x-amzn-ErrorType` header, the five
 kiro-cli treats as a refused login; a proxy's 403, `invalid_request` or
-`invalid_scope` keeps the login. The social service names no OAuth error, so
+`invalid_scope` keeps the login. One that names the organization's own rule
+(`RefreshBlockedByOrganization`) keeps it too, whatever its code: the same grant renews
+once the rule allows Kiro. It is held for `BLOCKED_HOLD_SECS` (2 s), so a
+try right after connecting asks the issuer. The verdict belongs to that answer, fresh or
+held, and a later renewal has its own: the callback's `HostSignInNotRenewed.organization_blocked`,
+and for a pod on its host's sign-in the `organization_blocked` field of the host's `refused` answer
+or that code on its `token` refusal. The pod repeats that refusal for 2, 4, 8, then 15 s while one
+block follows another (`create_rate_limit` allows a pod 30 requests in 300 s). A turn that
+such a renewal ends then carries `AcpError.organization_blocked` in place of the sign-in tags, and
+its row (notice `organization_blocked`) offers no sign-in. The social service names no OAuth error, so
 there a 400/401 is refused only if its body is readable and does not ask the client
 to wait. A 403 is kept: that service answers 401 for a refresh token it does not know.
 
@@ -995,7 +1065,9 @@ error as `host_auth.KAS_SIGN_IN_NOT_RENEWED`, tagged `sign_in_not_renewed` and w
 sign-in tag. A start that fail-closed its governance read for the same reason
 (`KasGovernanceOffError`) carries that text and tag too, and so does the refusal of
 an edit or rewind (`kiro_readiness.kas_turn_verdict`). The chat row carries the
-`sign_in_not_renewed` notice and no sign-in button. Known limit: a pod on its host's
+`sign_in_not_renewed` notice and no sign-in button. Each of these places says
+`organization_blocked` instead when the last renewal met the organization's own rule
+(`host_auth.renewal_failure`). Known limit: a pod on its host's
 lent sign-in still reads the host's failed renewal as signed out.
 
 The engine caches the token it was served until that token's expiry. After
@@ -1040,7 +1112,7 @@ and an LTS build are not checked: nothing can be chosen there.
 |---|---|
 | Refused, or nothing stored | Ends signed out, with the sign-in card |
 | Crew holds another token than the engine was served | Runs once more on a new engine (session.md, the lost-session path) |
-| No newer token (the issuer was not reached) | Ends with `KIRO_REFUSED_TEXT`, which says the person is signed in |
+| No newer token (the issuer was not reached) | Ends with `KIRO_REFUSED_TEXT`, which never says to sign in |
 
 The token a refusal led to is not renewed again for `RENEWED_TOKEN_SECS` (120 s): refused
 too, it ends the turn with `KIRO_REFUSED_TEXT`. That holds whoever asked for the renewal.
@@ -1049,8 +1121,10 @@ When the engine did (`forceRefresh` above), the callback records the new token
 for a recorded token is answered with the stored one, so other engines refused with it,
 a chat title's included, make no renewal. Both read the vault, so a new sign-in is
 served at once. The error then carries
-`AcpError.signed_in_refused` and none of the sign-in tags. On the dashboard, Resume on
-that row sends the refused message again, attachments included
+`AcpError.signed_in_refused` and none of the sign-in tags. The text says to send
+the message again; a dashboard row with a Resume button says to press it instead
+(`RESUME_KEY` in `gatewayNotice.ts`). On the dashboard, Resume on that row sends the
+refused message again, attachments included
 (`turn_failures._unsent_resend`), because nothing shows whether the engine kept it; a
 turn that had already streamed an answer keeps the usual Resume body. Readers that act on a refused
 account rather than offer a sign-in (the `auth` trigger of `agent.acp_failover`, the cron
@@ -1168,6 +1242,8 @@ auth/
     portal.py        # loopback callback flow (PKCE + allowlisted-port listener)
     device.py        # social device-code flow (no callback)
     builder_id.py    # AWS SSO-OIDC RegisterClient + device-code
+    oidc_browser.py  # AWS SSO-OIDC in the browser (authorization code + PKCE)
+    profile_listing.py # the profiles an approved company or organization sign-in offers
     external_idp.py  # customer IdP authorization-code
     control_plane.py # ListAvailableProfiles: resolves the profile ARN for IdC sign-in
 ```
@@ -1437,7 +1513,7 @@ started in a new process, runs on whatever account the vault holds then.
   portal URL plus the polling handle. A coded 409 `loopback_unavailable` (the install
   shape does not support loopback, or every allowlisted port is busy) sends the client
   to the device flow, and so does a timeout or a failure poll answer other than
-  `token_store_failed`. The code screen then says why in one line chosen by the
+  `token_store_failed` and Company SSO's profile answers. The code screen then says why in one line chosen by the
   poll's code: `loopback_wrong_address` (the browser came back with this sign-in's
   state to a path the listener does not serve), `loopback_exchange_failed` (the code
   exchange failed, an unreachable auth service included), `account_refused` (a 401 on
@@ -1857,8 +1933,17 @@ started in a new process, runs on whatever account the vault holds then.
   the sign-in above. Until the hold has decided (status or agent unknown on a
   browser that never finished setup, or the read in flight) the app stays hidden
   once an early read, under its own query key, says the engine is on, for at
-  most 4 s, so the settings import screen never paints and vanishes under the
-  step; off, unreadable or not answered yet, the app paints as on main.
+  most 4 s; off, unreadable or not answered yet, the app paints as on main. Nor is it
+  hidden for that wait once the session list names a chat that holds a message
+  (`useHomeInUse` in `KiroPrerequisiteHomeInUse.ts`): the gateway counts such a home
+  as set up when it starts, and its chat is on screen by then. A setup screen the
+  gateway still asks for replaces the app as before (the chat was written on a host
+  whose setup never finished, and the gateway has not started again since).
+  In every home first run's own chapters wait from the page's first render until the
+  hold has decided, for at most the same 4 s (`SetupUndecidedContext`, read by
+  `shell/boot/firstRun.tsx`). Their flags come with `/api/theme/boot`, which the page
+  asks for before its code loads, so they are there before any of the hold's reads: the
+  settings import opened on them would paint and then vanish under the step.
   Decisions:
   [2026-11-24](../../decisions/2026-11-24-first-run-asks-for-a-harness-when-the-built-in-engine-is-on.md),
   [2026-11-25](../../decisions/2026-11-25-first-run-offers-the-kiro-sign-in-or-bring-your-harness-when-the-built-in-engine-is-on.md),

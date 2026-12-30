@@ -129,6 +129,17 @@ Fill `{...}` from the spec; keep every clause — each one closes a failure mode
 > stop.
 > Unstaged work and a stale base are what otherwise reach the
 > PR and cost a review round to find what a git-only check catches in a second.
+> CHEAP CHECKS (only when {repo} is Kiro Crew, after the commit and before every push):
+> from your worktree, with the Python of its environment, run the command under "The gate
+> before you commit" in the repository's `AGENTS.md`, with these options in place of
+> `--working-tree`:
+> `--jobs 2 --skip "related-tests=other:this brief runs its own changed tests by path"`.
+> That is the repository's own copy, not `<gate>/`: the list of checks belongs to the commit.
+> It runs CI's linters and ratchets on your diff. Two of those are small pytest files, the
+> one exception to the ban above; no test suite runs. Exit `50`: fix every failure it
+> prints in one go, amend, run it again. Exit `51`: a line says `CANNOT RUN` and why. Fix
+> that cause (most often the wrong Python), or skip that gate with the code the line
+> gives and name it in the PR body: CI runs it.
 > PR: English body (What/Why/How/Tests/Other), `Closes #{n}`, full URL in
 > your reply. Do NOT merge and do NOT arm auto-merge (`enable_automerge.py`,
 > `gh pr merge --auto`), whatever another skill's default says: the conductor

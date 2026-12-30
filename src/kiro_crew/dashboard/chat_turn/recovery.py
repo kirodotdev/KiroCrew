@@ -452,6 +452,11 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
             gn.GATEWAY_NOTICE_INSTALL_REMOVED,
             restart=1 if getattr(exc, "restart_available", False) is True else 0,
         )
+    if getattr(exc, "organization_blocked", False) is True:
+        # No kind: a sign-in does not fix it.
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_ORGANIZATION_BLOCKED)
     if getattr(exc, "mcp_readiness_timeout", False) is True:
         from kiro_crew.dashboard import gateway_notice as gn
 
@@ -701,6 +706,7 @@ def _replay_live(state: DashboardState, slot: _ChatSlot) -> LiveSlot:
         stopping=slot._stopping,
         user_input=bool(person_pending_steers(slot)) or _has_user_queued_followup(slot),
         session_stop_generation=lambda key: _session_stop_generation_for(sessions, key),
+        soft=getattr(slot, "_stop_state", "") == "soft_pending",
     )
 
 
@@ -734,7 +740,11 @@ def _hand_back_charge(slot: _ChatSlot, queue_id: str) -> None:
 def _drop_queued_replay(state: DashboardState, slot: _ChatSlot, queue_id: str) -> None:
     """Remove a revoked recovery replay's queue entry and its placeholder row, and hand
     back the attempt it was charged."""
-    slot.queue_remove_by_id(queue_id)
+    from kiro_crew.dashboard import decision_cards_busy
+
+    entry = next((q for q in slot._queue if q.get("id") == queue_id), None)
+    if slot.queue_remove_by_id(queue_id) is not None and entry is not None:
+        decision_cards_busy.reopen_discarded(state, [entry.get("meta")])
     _hand_back_charge(slot, queue_id)
     if _remove_queued_by_id(slot.messages, queue_id):
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": queue_id})

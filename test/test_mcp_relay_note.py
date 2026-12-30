@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from kiro_crew import mcp_discovery_probe_state
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.harness import strands
 from kiro_crew.acp.mcp_relay_launch import relay_elements
@@ -29,6 +30,7 @@ from kiro_crew.acp.mcp_relay_note import (
 from kiro_crew.acp.mcp_tool_relay import RELAY_OPTIONS_ENV
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, EVENT_TODO_UPDATE, AcpEvent
 from kiro_crew.acp_backends import (
+    ACP_BACKEND_ANTIGRAVITY,
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_COPILOT,
     ACP_BACKEND_STRANDS,
@@ -92,6 +94,22 @@ async def test_the_chat_is_told_which_server_is_missing_and_why(tmp_path, backen
     row = _crew_left_out_notice(SimpleNamespace(mcp_session_report=lambda: report))
     assert f"started without MCP server notes: {WHY}. Its tools are missing here" in row
     assert list(tmp_path.glob("kirocrew_mcp*")) == [], "read once, for this start"
+
+
+@pytest.mark.asyncio
+async def test_antigravity_tells_the_chat_which_failed_server_it_started_without(
+    tmp_path, monkeypatch
+):
+    """Only a server whose last check failed starts behind the relay there."""
+    for name in ("notes", "docs"):
+        monkeypatch.setitem(
+            mcp_discovery_probe_state._probe_cache, name, SimpleNamespace(status="error")
+        )
+    client = _starting(tmp_path, ACP_BACKEND_ANTIGRAVITY)
+    await client._initialize_session()
+    report = client.mcp_session_report()
+    assert report.not_ready()["failed"] == ("notes",)
+    assert report.payload()["failures"] == {"notes": WHY}
 
 
 @pytest.mark.asyncio

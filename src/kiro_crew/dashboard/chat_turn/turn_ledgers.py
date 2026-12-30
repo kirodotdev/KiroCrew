@@ -17,6 +17,7 @@ from kiro_crew.dashboard.chat_delivery import (
 )
 from kiro_crew.dashboard.chat_utils import (
     RECOVERY_PROVENANCE_META_KEY,
+    STEER_POSSIBLY_DELIVERED_META,
     RecoveryPayload,
     RecoveryProvenance,
 )
@@ -317,6 +318,9 @@ def _queue_recovery(
         # is the person's: the retry of an API request reads only its last user
         # message for `$skill` and skill triggers, as the first attempt did.
         _recovery_meta[CARRIED_USER_SEGMENT_META_KEY] = _carried
+    if _replays_this_turn and turn._steer_possibly_delivered:
+        # The agent may have acted on this text before the turn that failed now: say so again.
+        _recovery_meta[STEER_POSSIBLY_DELIVERED_META] = True
     if _replays_this_turn and _router_sent(turn):
         # A retry of a reconnect or observe marker the workflow router sent is still
         # the router's, so on a chat now on another harness the router answers it
