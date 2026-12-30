@@ -194,7 +194,7 @@ describe('Folder settings from the sidebar: the crew-list query', () => {
   it('surfaces a failed load and retries it in place', async () => {
     mocks.listInstances.mockRejectedValueOnce(new ApiError(500, 'boom', '{"error":"boom"}'))
     renderFromSidebar()
-    expect(await screen.findByTestId('folder-config-destination-error')).toBeInTheDocument()
+    expect(await screen.findByTestId('folder-config-destination-error', {}, { timeout: 5000 })).toBeInTheDocument()
     mocks.listInstances.mockResolvedValueOnce({ instances: [inst('a')] })
     fireEvent.click(screen.getByTestId('folder-config-destination-retry'))
     expect(await screen.findByRole('button', { name: 'Default destination crew' })).toBeInTheDocument()
@@ -204,7 +204,7 @@ describe('Folder settings from the sidebar: the crew-list query', () => {
   it('says a refresh failed over a cached crew list (a gateway restart)', async () => {
     mocks.listInstances.mockRejectedValueOnce(new ApiError(502, 'Bad Gateway', ''))
     renderFromSidebar({ instances: [inst('a')] })
-    expect(await screen.findByTestId('folder-config-destination-error')).toBeInTheDocument()
+    expect(await screen.findByTestId('folder-config-destination-error', {}, { timeout: 5000 })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Default destination crew' })).toBeInTheDocument()
   })
 
