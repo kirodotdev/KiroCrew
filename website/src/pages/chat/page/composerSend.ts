@@ -503,8 +503,10 @@ export function useComposerSend({
           // and a slot switch: newer text in this composer, or another chat's
           // draft now on screen, is not the command and stays. "On screen" is
           // composerSlotRef, as the steer hand-back reads it.
+          // The pastes are compared by what they hold: a visit to another chat and
+          // back restores the same ones as new objects.
           if (composerMountedRef.current && composerSlotRef.current === uiSlot) {
-            if (inputRef.current.trim() === raw && pasteBlocksRef.current === slashPastes) { setInput(''); setPasteBlocks([]); noteComposerInput(true) }
+            if (inputRef.current.trim() === raw && expandPasteTokens(raw, pasteBlocksRef.current) === slashTxt) { setInput(''); setPasteBlocks([]); noteComposerInput(true) }
           } else if (uiSlot && (drafts.current[uiSlot] ?? '').trim() === raw) {
             // The parked draft held the command's words, and no composer commit
             // will see it emptied, so its dictation mark goes with it here.

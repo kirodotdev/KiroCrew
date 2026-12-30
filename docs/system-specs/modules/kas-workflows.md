@@ -1510,7 +1510,9 @@ leads to shows no run then.
   a sign-in proxy in front of the gateway answered (`edgeChallengeMessage`).
   While a chat's `/workflow-run` has not answered, the command stays in the
   composer and a second Send or Enter there does nothing (`launching` in
-  `ChatInput.tsx`, as a second `/fork` does), so one command starts one run. When it cannot launch as typed (no chat, no name, no project, no
+  `ChatInput.tsx`, as a second `/fork` does), so one command starts one run. Once
+  the run has started the command leaves the chat that sent it, also when the person
+  opened another chat meanwhile and came back. When it cannot launch as typed (no chat, no name, no project, no
   workflow or several of that name, an invalid workflow, an input left out, a
   launch that fails) the command stays in the composer under the notice
   "Couldn't start the run" with the reason (`slashRefusal`, stage `workflow`, in

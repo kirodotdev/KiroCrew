@@ -222,6 +222,36 @@ describe('a launch refused after the person opened another chat', { timeout: 20_
   })
 })
 
+describe('a launch that starts its run after the person opened another chat', { timeout: 20_000 }, () => {
+  it.each([
+    ['while that chat is still open', false],
+    ['once they are back', true],
+  ])('takes its command out of the chat that sent it, %s', async (_when, backFirst) => {
+    // Given: a launch from slot-a that has not answered, and slot-b opened meanwhile
+    const answer = heldLaunch()
+    const input = await renderPage()
+    fireEvent.change(input, { target: { value: COMMAND } })
+    await pressSend()
+    await waitFor(() => expect(launch).toHaveBeenCalledTimes(1))
+    const open = (slot: string) => act(async () => { pageStore.dispatch(setActiveSlot(slot)) })
+    const typed = () => (screen.getByLabelText('Message input') as HTMLTextAreaElement).value
+    await open('slot-b')
+    expect(typed()).toBe('')
+    // When: the launch answers before or after they go back to slot-a
+    if (backFirst) {
+      await open('slot-a')
+      expect(typed()).toBe(COMMAND)
+      await act(async () => { answer() })
+    } else {
+      await act(async () => { answer() })
+      await open('slot-a')
+    }
+    // Then: the command is gone, so one more Send cannot start a second run
+    await waitFor(() => expect(typed()).toBe(''))
+    expect(sendChat).not.toHaveBeenCalled()
+  })
+})
+
 describe('pressing Send twice on an ordinary message', { timeout: 20_000 }, () => {
   it('sends it once, as before', async () => {
     // Given: an idle chat and an ordinary message in the composer
