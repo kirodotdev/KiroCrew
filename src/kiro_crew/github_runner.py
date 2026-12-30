@@ -436,6 +436,40 @@ def agent_writable_roots() -> tuple[Path, ...]:
     return tuple(roots)
 
 
+_UID_MAP = "/proc/self/uid_map"
+_OVERFLOW_UID_FILE = "/proc/sys/kernel/overflowuid"
+
+
+def _single_id_userns_root() -> bool:
+    """True when uid 0 is a user-namespace alias for one unprivileged outside uid.
+
+    ``/proc/self/uid_map`` holds one line, ``0 <outside> 1``. That root owns
+    nothing outside its single id, so it cannot rewrite a system binary. The
+    identity map, a multi-id map and an unreadable or unparsable map are not
+    this case.
+    """
+    try:
+        with open(_UID_MAP, encoding="ascii") as handle:
+            lines = handle.read().splitlines()
+        if len(lines) != 1:
+            return False
+        inside, outside, count = (int(field) for field in lines[0].split())
+    except (OSError, ValueError):
+        return False
+    return inside == 0 and outside != 0 and count == 1
+
+
+def _is_unmapped_owner(st_uid: int) -> bool:
+    """True for a file owned by an id the user namespace cannot name."""
+    if not _single_id_userns_root():
+        return False
+    try:
+        with open(_OVERFLOW_UID_FILE, encoding="ascii") as handle:
+            return st_uid == int(handle.read().strip())
+    except (OSError, ValueError):
+        return False
+
+
 def check_provider_path_component(path: Path, *, label: str, uid: int, strict: bool) -> None:
     """Apply the POSIX ownership/permission policy to one path component."""
     try:
@@ -443,14 +477,14 @@ def check_provider_path_component(path: Path, *, label: str, uid: int, strict: b
     except OSError as exc:
         raise ValueError("executable hierarchy is not accessible") from exc
     if strict:
-        if path_stat.st_uid != 0:
+        if path_stat.st_uid != 0 and not _is_unmapped_owner(path_stat.st_uid):
             raise ValueError(f"{label} is not root-owned")
         if path_stat.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or os.access(path, os.W_OK):
             raise ValueError(f"{label} is writable by the gateway user")
         return
     # Relaxed policy: the gateway user's own installs are fine; a binary owned
     # by a third account or writable by the whole host is not.
-    if path_stat.st_uid not in (0, uid):
+    if path_stat.st_uid not in (0, uid) and not _is_unmapped_owner(path_stat.st_uid):
         raise ValueError(f"{label} is owned by another user (uid {path_stat.st_uid})")
     if path_stat.st_mode & stat.S_IWOTH:
         # A world-writable DIRECTORY is tolerated when it is sticky (`/tmp`,
@@ -847,7 +881,7 @@ def validate_provider_directory(candidate: str) -> str:
         geteuid = getattr(os, "geteuid", getuid)
         if getuid is None or geteuid is None:
             raise ValueError("filesystem ownership checks are unavailable")
-        if geteuid() == 0:
+        if geteuid() == 0 and not _single_id_userns_root():
             raise ValueError("provider execution is disabled for a root gateway")
         uid = geteuid()
     strict = strict_provider_bins()
@@ -1009,7 +1043,7 @@ def validate_provider_executable(candidate: str, *, require_protected: bool = Fa
         geteuid = getattr(os, "geteuid", getuid)
         if getuid is None or geteuid is None:
             raise ValueError("filesystem ownership checks are unavailable")
-        if geteuid() == 0:
+        if geteuid() == 0 and not _single_id_userns_root():
             raise ValueError("provider execution is disabled for a root gateway")
         uid = geteuid()
     strict = require_protected or strict_provider_bins()
