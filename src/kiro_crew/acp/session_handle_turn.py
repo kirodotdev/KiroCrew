@@ -398,6 +398,10 @@ async def prompt(
     # The servers this session's start left to its first turn: a prompt that
     # does not carry them waits briefly here, before any turn state is touched.
     await hold_untold_first_turn(self, message)
+    if runtime_fabric_on():
+        from kiro_crew.acp.mcp_front_hold_fabric import hold_front_reconnects
+
+        await hold_front_reconnects(self)
     if getattr(self._runtime, "acp_backend", "") in ACP_BACKENDS_APPROVE_FOR_ME:
         # A trust or YOLO grant, or a policy deny, made since the last turn takes
         # approve-for-me off before this prompt runs under it.
@@ -480,6 +484,10 @@ async def stream_command(
 
     # A command carries no context block, so it is never told (see prompt()).
     await hold_untold_first_turn(self)
+    if runtime_fabric_on():
+        from kiro_crew.acp.mcp_front_hold_fabric import hold_front_reconnects
+
+        await hold_front_reconnects(self)
     # Same deterministic finalization as prompt(): see the comment there.
     turn = self._run_turn(
         _build,
