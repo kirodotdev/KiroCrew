@@ -318,6 +318,146 @@ async def test_the_first_server_on_the_front_waits_for_a_background_job(world, m
     assert world.sent == [] and world.provider._mcp_reinject_pending is True
 
 
+def _front_comes_up(world: _World) -> None:
+    world.serve = lambda names: names
+
+
+def _front_comes_up_and_a_server_is_added(world: _World) -> None:
+    _front_comes_up(world)
+    _server_added(world)
+
+
+def _front_comes_up_and_a_server_is_removed(world: _World) -> None:
+    _front_comes_up(world)
+    _server_removed(world)
+
+
+def _front_comes_up_and_a_server_is_edited(world: _World) -> None:
+    _front_comes_up(world)
+    _other_argv(world)
+
+
+def _front_comes_up_and_a_bearer_changes(world: _World) -> None:
+    _front_comes_up(world)
+    _user_bearer(world)
+
+
+def _front_comes_up_and_an_env_entry_goes(world: _World) -> None:
+    """The front carries no env, so an entry that is not Crew's own is not on it."""
+    world.pooled[0]["env"] = []
+    _front_comes_up(world)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize(
+    "change, waits",
+    [
+        (_front_comes_up, True),
+        (_front_comes_up_and_a_server_is_added, True),
+        (_front_comes_up_and_a_server_is_removed, False),
+        (_front_comes_up_and_a_server_is_edited, False),
+        (_front_comes_up_and_a_bearer_changes, False),
+        (_front_comes_up_and_an_env_entry_goes, False),
+    ],
+)
+async def test_the_move_of_a_chat_opened_before_the_front_was_up_waits_for_its_job(
+    world, monkeypatch, change, waits
+) -> None:
+    """Its servers are the same ones, so the move by itself is no change to end a job for."""
+    if change is _front_comes_up_and_an_env_entry_goes:
+        world.pooled[0]["env"] = [{"name": "DOCS_ROOT", "value": "/srv/docs"}]
+    world.serve = lambda names: []
+    await world.start()
+    assert _front_elements(world.last_servers) == []
+    _hold_a_job(monkeypatch, world.provider.session_id)
+    change(world)
+
+    await world.reinject()
+
+    assert world.sent == ([] if waits else [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD])
+    assert world.provider._mcp_reinject_pending is waits
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_the_move_is_made_once_the_job_has_ended(world, monkeypatch) -> None:
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    world.serve = lambda names: []
+    await world.start()
+    sid = world.provider.session_id
+    store = _hold_a_job(monkeypatch, sid)
+    _front_comes_up_and_a_server_is_added(world)
+    await world.reinject()
+    assert world.sent == []
+
+    monkeypatch.setattr(bt, "WAKE_GRACE_SECS", 0)
+    store.upsert(sid, bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+    await world.provider.apply_pending_mcp_reinjection()
+
+    assert world.sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+    assert _front_elements(world.last_servers) == ["docs", "extra", "web"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize("added", [False, True], ids=["alone", "with an added server"])
+async def test_a_front_at_another_address_waits_for_no_job(world, monkeypatch, added) -> None:
+    """The session's elements name the address nothing answers on any more."""
+    await world.start()
+    _hold_a_job(monkeypatch, world.provider.session_id)
+    _port_moved(world)
+    if added:
+        _server_added(world)
+
+    await world.reinject()
+
+    assert world.sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")
+async def test_a_server_back_on_its_stub_waits_for_a_background_job(world, monkeypatch) -> None:
+    await world.start()
+    _hold_a_job(monkeypatch, world.provider.session_id)
+    _moved_to_a_stub(world)
+
+    await world.reinject()
+
+    assert world.sent == [] and world.provider._mcp_reinject_pending is True
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize("name", ["kirocrew-core", "docs"])
+def test_a_stub_and_its_front_element_compare_equal_as_kas_gets_them(monkeypatch, name) -> None:
+    """Each transport gets keys of its own on the way to the engine: none tells them apart."""
+    from kiro_crew.acp import mcp_projection_fabric
+    from kiro_crew.acp.harness.kas import _with_reply_limit
+    from kiro_crew.acp.kas_legacy_negotiation import _pin_legacy_negotiation
+    from kiro_crew.acp.mcp_projection_fingerprint import only_adds_servers, projection_fingerprint
+    from kiro_crew.providers.mirrors.identity import with_env
+
+    argv = ["--server", name]
+    grant = {"token": "b" * 64, "servers": {name: argv}}
+    granted = MagicMock(frame=grant)
+    stub = {**_stub(name), "autoApprove": ["read"], "disabledTools": ["write"], "timeout": 9000}
+    stub = with_env(stub, {"KIROCREW_STUB_SESSION_TOKEN": "a" * 64})
+    monkeypatch.setattr(http_session, "_GRANTED", {"on-the-front": granted})
+    front = http_session.http_element(stub, 4321, grant["token"])
+
+    def digest(element: dict[str, Any], token: str) -> str:
+        servers = _pin_legacy_negotiation([_with_reply_limit(element)], 60_000)
+        return projection_fingerprint({"mcpServers": servers}, token)
+
+    before, after = digest(stub, "on-a-stub"), digest(front, "on-the-front")
+
+    assert isinstance(after, mcp_projection_fabric._FabricDigest)
+    assert (before.front, after.front) == ("", "127.0.0.1:4321")
+    assert before != after
+    assert only_adds_servers(before, after) and only_adds_servers(after, before)
+
+
 @pytest.mark.asyncio
 async def test_fabric_off_reaches_no_grant_code(world, monkeypatch) -> None:
     # Unset even under a run that forces the fabric on for every test.

@@ -2856,7 +2856,13 @@ adds servers (`only_adds_servers`) while a background job holds the session
 any other difference is sent at once, since it may take access away. With the Runtime
 Fabric on, `acp/mcp_projection_fabric.py` digests: it also leaves out the lazy launcher's
 word for its lists and the HTTP grant token, reads in what the HTTP front serves, and
-counts a server the spec switched off as not there, so switching it on only adds.
+counts a server the spec switched off as not there, so switching it on only adds. Where
+it compares for added servers, a pooled server's stub and the HTTP front's element in its
+place are one server: its name, its timeouts, its other `_meta` and the stub's argv, read
+from the grant for the front. A chat opened before gatewayd was up runs stubs, so its move
+to the front, alone or with a server added, waits for the job too. A chat whose grant was
+lost, or whose front is at another address, waits for none: its servers answer nothing
+until it reloads.
 
 With the runtime fabric on, a session on a shared engine is asked one question before any
 of this: whether its agent now has the engine start MCP servers itself. If so the session
