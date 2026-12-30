@@ -2043,7 +2043,9 @@ pause file reads the Stops accepted so far (`crew_pause._with_stops`), so none u
 undoes one. When the disk or the size cap refuses it, or the file cannot be read, the Stop
 still holds until a restart, the chat says that it is not saved, and another Stop tries
 again. The debt ends with the Resume however that ends; a session whose Continue is refused
-(live sub-agents, say) stays paused with its queue kept.
+(live sub-agents, say) stays paused with its queue kept. While memory is still being prepared,
+Resume all waits for it, and answers `memory_preparing` when it is not ready in time, only if
+a turn is still owed (`stopped` without `ended`); a crew that owes none resumes at once.
 
 **Pause.** A Bot's pause IS conductor mode's Pause all with the Bot's own pinned
 thread as the root: one record in `crew_pause.py`, no store of its own
