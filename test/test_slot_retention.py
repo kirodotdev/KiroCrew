@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -375,6 +376,82 @@ async def test_cleanup_keeps_a_tab_subscribed_after_the_selection(tmp_path, monk
     assert _FREE_TAB in data["keys"]
     assert _SUBSCRIBED_TAB not in data["keys"]
     assert _SUBSCRIBED_TAB in state._slots
+
+
+@pytest.mark.asyncio
+async def test_cleanup_keeps_a_tab_snoozed_after_the_selection(tmp_path, monkeypatch):
+    """A snooze that commits while Clean up archives an earlier tab is read before the pop."""
+    from kiro_crew.dashboard import chat_handlers
+
+    _subscription_world(tmp_path, monkeypatch, enabled=False, store="absent")
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    _idle_tab(state, _FREE_TAB)
+    first_saved = asyncio.Event()
+    real_save = chat_handlers.save_slot_off_loop
+
+    async def _snooze_the_second_tab_during_the_first_archive(slot, *args, **kwargs):
+        if not first_saved.is_set():
+            first_saved.set()
+            # The route's commit hook, run in another request while this save awaits.
+            state._slots[_FREE_TAB].snoozed_until = 4_000_000_000.0
+            await asyncio.sleep(0)
+        return await real_save(slot, *args, **kwargs)
+
+    monkeypatch.setattr(
+        chat_handlers, "save_slot_off_loop", _snooze_the_second_tab_during_the_first_archive
+    )
+    monkeypatch.setattr(
+        chat_handlers,
+        "select_idle_slot_keys",
+        lambda *a, **k: ([_SUBSCRIBED_TAB, _FREE_TAB], False),
+    )
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/cleanup", json={"max_inactive_days": 3})
+        data = await resp.json()
+    never_done.cancel()
+    assert first_saved.is_set()
+    assert _SUBSCRIBED_TAB in data["keys"]
+    assert _FREE_TAB not in data["keys"]
+    assert _FREE_TAB in state._slots
+    assert _SUBSCRIBED_TAB not in state._slots
+
+
+@pytest.mark.asyncio
+async def test_cleanup_keeps_a_tab_woken_after_the_selection(tmp_path, monkeypatch):
+    """A wake that lands while Clean up archives an earlier tab makes the tab active."""
+    from kiro_crew.dashboard import chat_handlers
+
+    _subscription_world(tmp_path, monkeypatch, enabled=False, store="absent")
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    _idle_tab(state, _FREE_TAB)
+    first_saved = asyncio.Event()
+    real_save = chat_handlers.save_slot_off_loop
+
+    async def _wake_the_second_tab_during_the_first_archive(slot, *args, **kwargs):
+        if not first_saved.is_set():
+            first_saved.set()
+            # The wake's commit hook, run while this save awaits.
+            free_tab = state._slots[_FREE_TAB]
+            free_tab.snoozed_until = None
+            free_tab.snooze_woke_at = time.time()
+            await asyncio.sleep(0)
+        return await real_save(slot, *args, **kwargs)
+
+    monkeypatch.setattr(
+        chat_handlers, "save_slot_off_loop", _wake_the_second_tab_during_the_first_archive
+    )
+    monkeypatch.setattr(
+        chat_handlers,
+        "select_idle_slot_keys",
+        lambda *a, **k: ([_SUBSCRIBED_TAB, _FREE_TAB], False),
+    )
+    async with TestClient(TestServer(_make_app(state))) as client:
+        resp = await client.post("/api/chat/slots/cleanup", json={"max_inactive_days": 3})
+        data = await resp.json()
+    never_done.cancel()
+    assert first_saved.is_set()
+    assert _FREE_TAB in state._slots
+    assert _FREE_TAB not in data["keys"]
 
 
 @pytest.mark.asyncio
@@ -938,3 +1015,79 @@ def test_foldered_tab_past_the_budget_is_built_and_not_counted(tmp_path, monkeyp
     assert restore_open_slots(state) == 2
     assert "chat-2-foldered" in state._slots
     _assert_one_history_notice(state, "moved_to_history_startup", count=1, limit=1)
+
+
+# ── A snoozed tab is kept as a pinned one is ──
+
+_SNOOZE_DUE = (_NOW + timedelta(days=3)).timestamp()
+
+
+@pytest.mark.asyncio
+async def test_selection_and_recheck_keep_a_snoozed_slot(tmp_path, monkeypatch):
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    assert "idle" in _select(state) and not _recheck_keeps(state, "idle")
+    state._slots["idle"].snoozed_until = _SNOOZE_DUE
+    assert "idle" not in _select(state)
+    assert _recheck_keeps(state, "idle")
+    never_done.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_snoozed_slot_is_kept_past_its_folders_chat_expiry_time(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.chat_handlers import SlotCloseError
+
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    state._folders = [{"id": "f1", "chat_expiry_hours": 1}]
+    slot = state._slots["idle"]
+    slot.folder_id = "f1"
+    now = _NOW.timestamp()
+    assert slot_retention.folder_expiry_cutoffs(state, state._folders, now) == {"idle": now - 3600}
+
+    def _kept() -> bool:
+        check = slot_retention._still_idle_check(
+            state, slot, "idle", None, subscribed=set(), folder_id="f1", now=now
+        )
+        try:
+            check()
+        except SlotCloseError:
+            return True
+        return False
+
+    assert not _kept()
+    slot.snoozed_until = _SNOOZE_DUE
+    assert _kept()
+    assert "idle" not in _select(state)
+    never_done.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_woken_slot_is_not_idle_until_its_wake_is_older_than_the_cutoff(
+    tmp_path, monkeypatch
+):
+    """The wake clears the keep, so its time is the floor of the slot's activity."""
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    slot = state._slots["idle"]
+    messages_at = slot_retention.slot_last_activity(slot)
+    assert messages_at < _CUTOFF
+    slot.snooze_woke_at = _CUTOFF + 60
+    assert slot_retention.slot_last_activity(slot) == _CUTOFF + 60
+    assert "idle" not in _select(state) and _recheck_keeps(state, "idle")
+    slot.snooze_woke_at = _CUTOFF - 60
+    assert slot_retention.slot_last_activity(slot) == max(messages_at, _CUTOFF - 60)
+    assert "idle" in _select(state) and not _recheck_keeps(state, "idle")
+    never_done.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_future_snooze_wake_does_not_lift_slot_activity(tmp_path, monkeypatch):
+    from kiro_crew.dashboard import snooze_values
+
+    monkeypatch.setattr(snooze_values, "clock", lambda: _NOW.timestamp())
+    state, never_done = _sweep_state(tmp_path, monkeypatch, fill_to=0)
+    try:
+        slot = state._slots["idle"]
+        messages_at = slot_retention.slot_last_activity(slot)
+        slot.snooze_woke_at = _NOW.timestamp() + 3600
+        assert slot_retention.slot_last_activity(slot) == messages_at
+    finally:
+        never_done.cancel()

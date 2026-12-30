@@ -71,6 +71,10 @@ class BootTabs:
     #: Older Sessions. A tab whose line says closed, or that has no transcript, can be
     #: in it: the restore reads the line and then builds nothing.
     kept: tuple[str, ...]
+    #: The entries of ``kept`` the budget had no place for, kept by what
+    #: ``_kept_past_budget`` reads. Before it builds one that only its snooze keeps, the
+    #: restore reads the room again (``channel_slot_eligibility.snooze_room``).
+    past_budget: frozenset[str] = frozenset()
 
     def transcript_key(self, key: str) -> str:
         """The history key of tab *key*'s transcript."""
@@ -261,7 +265,8 @@ async def _read(state: DashboardState, *, ahead: bool = False) -> BootTabs:
         boot.screen_known.set()
         if ahead:
             await boot.wanted.wait()
-        return await files.read(_arrange, log, registry)
+        # Read on the loop. It only filters: the restore reads it again (BootTabs.past_budget).
+        return await files.read(_arrange, log, registry, room=cp.snooze_room(state))
     finally:
         files.close()
 
@@ -287,8 +292,12 @@ def _read_registry() -> _Registry:
     return _Registry(raw, tuple(names), transcripts, known, cp._read_open_slot_focus())
 
 
-def _arrange(log: ConversationLog, registry: _Registry) -> BootTabs:
-    """Stat, order and budget the tabs. BLOCKING: one stat per tab."""
+def _arrange(log: ConversationLog, registry: _Registry, *, room: bool = True) -> BootTabs:
+    """Stat, order and budget the tabs. BLOCKING: one stat per tab.
+
+    *room* is ``channel_slot_eligibility.snooze_room``: without it no tab past the budget
+    is kept by its snooze alone.
+    """
     transcripts = registry.transcripts
     stamps: dict[str, CacheIdentity | None] = dict.fromkeys(registry.names)
     # A pass, so that the limit of one file is each tab's and not all of them together's.
@@ -299,9 +308,16 @@ def _arrange(log: ConversationLog, registry: _Registry) -> BootTabs:
         )
     )
     ordered, looped = cp._open_slot_restore_plan(
-        log, list(registry.names), transcripts, stamps=stamps, focus=registry.focus
+        log,
+        list(registry.names),
+        transcripts,
+        budget_room=cp.RESTORE_SLOT_BUDGET,
+        stamps=stamps,
+        focus=registry.focus,
     )
     keys = tuple(map(str, ordered))
+    past_budget: set[str] = set()
+    kept = _within_budget(log, keys, transcripts, looped, room=room, past_budget=past_budget)
     return BootTabs(
         raw_keys=registry.raw,
         keys=keys,
@@ -309,7 +325,8 @@ def _arrange(log: ConversationLog, registry: _Registry) -> BootTabs:
         known=registry.known,
         looped=None if looped is None else frozenset(looped),
         stamps=stamps,
-        kept=_within_budget(log, keys, transcripts, looped),
+        kept=kept,
+        past_budget=frozenset(past_budget),
     )
 
 
@@ -318,18 +335,23 @@ def _within_budget(
     keys: tuple[str, ...],
     transcripts: dict[str, str],
     looped: set[str] | None,
+    *,
+    room: bool = True,
+    past_budget: set[str] | None = None,
 ) -> tuple[str, ...]:
     """The *keys* the restore builds: open ones up to the budget, then only exempt ones.
 
     BLOCKING, and only past the budget: with no more keys than it, or with the loop store
     unreadable, every key is kept and no transcript is opened. The lines read here stay
     in the log's metadata cache, where the restore finds them. A tab whose file gives no
-    answer is not shown to be an ordinary one: it is kept, and takes no place.
+    answer is not shown to be an ordinary one: it is kept, and takes no place. Each
+    exempt key is added to *past_budget*; *room* is :func:`_arrange`'s.
     """
     budget = cp.RESTORE_SLOT_BUDGET
     if looped is None or len(keys) <= budget:
         return keys
     places = budget
+    exempt: set[str] = set() if past_budget is None else past_budget
 
     def _judge(key: str) -> bool:
         nonlocal places
@@ -337,7 +359,12 @@ def _within_budget(
             if _builds_a_slot(log, cp._open_slot_transcript_key(transcripts, key)):
                 places -= 1
             return True
-        return key in looped or _is_exempt(log, key, transcripts)
+        if key in looped:
+            return True
+        if _is_exempt(log, key, transcripts, room=room):
+            exempt.add(key)
+            return True
+        return False
 
     judged = dict(history_patience.read_each(_judge, keys))
     return tuple(key for key in keys if judged.get(key, True))
@@ -353,9 +380,11 @@ def _builds_a_slot(log: ConversationLog, transcript: str) -> bool:
     return bool(meta) and not meta.get("closed")
 
 
-def _is_exempt(log: ConversationLog, key: str, transcripts: dict[str, str]) -> bool:
+def _is_exempt(
+    log: ConversationLog, key: str, transcripts: dict[str, str], *, room: bool = True
+) -> bool:
     try:
-        return cp._kept_past_budget(log, key, transcripts)
+        return cp._kept_past_budget(log, key, transcripts, room=room)
     except Exception:
         # Not shown to be an ordinary tab, so the restore looks at it.
         logger.debug("Could not read the line of open tab %s", key, exc_info=True)

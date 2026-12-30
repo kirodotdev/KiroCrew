@@ -30,7 +30,7 @@ from redaction_structured_cases import github_classic
 from kiro_crew import remote_dispatch_mailbox as mailbox
 from kiro_crew import work_ledger as wl
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
-from kiro_crew.dashboard import chat_handlers, remote_dispatch_headroom
+from kiro_crew.dashboard import chat_handlers, remote_dispatch_headroom, slot_retention
 from kiro_crew.dashboard.handlers import remote_work_item
 from kiro_crew.dashboard.handlers import work_ledger as routes
 
@@ -924,6 +924,8 @@ async def test_bulk_archival_closes_an_idle_workers_hub_item(state, preview, mon
         "select_idle_slot_keys",
         lambda state, **kwargs: ([slot], False),
     )
+    # The stub selects a tab with fresh rows, and Clean up reads activity again at the pop.
+    monkeypatch.setattr(slot_retention, "slot_last_activity", lambda _slot: 1.0)
     app = web.Application()
     app["state"] = state
     app.router.add_post("/api/chat/slots/cleanup", chat_handlers.api_chat_slots_cleanup)

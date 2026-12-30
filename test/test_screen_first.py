@@ -454,7 +454,9 @@ async def test_the_screen_is_known_before_the_tabs_are_ordered(home, monkeypatch
     _on_screen(home, C, "chat-9-closed-since")
     go = threading.Event()
     real = boot_tabs._arrange
-    monkeypatch.setattr(boot_tabs, "_arrange", lambda *args: (go.wait(), real(*args))[1])
+    monkeypatch.setattr(
+        boot_tabs, "_arrange", lambda *args, **kwargs: (go.wait(), real(*args, **kwargs))[1]
+    )
     state = next_start(home)
     try:
         boot_tabs.kick(state)

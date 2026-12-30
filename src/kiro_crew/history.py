@@ -1128,6 +1128,7 @@ class ConversationLog:
         *,
         require_existing: bool = False,
         require_write: bool = False,
+        durable: bool = False,
         after_commit_under_lock: Callable[[], None] | None = None,
     ) -> bool:
         return self._metadata_projection.update_metadata_if(
@@ -1136,6 +1137,7 @@ class ConversationLog:
             guard,
             require_existing=require_existing,
             require_write=require_write,
+            durable=durable,
             after_commit_under_lock=after_commit_under_lock,
         )
 

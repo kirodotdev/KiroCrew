@@ -19,7 +19,7 @@ from chat_test_helpers import _make_app, _make_state
 from test_deferred_note_persistence import _hold_note, _meta, _persist, _seeded_slot
 
 from kiro_crew import validation
-from kiro_crew.dashboard import chat_handlers
+from kiro_crew.dashboard import chat_handlers, slot_retention
 from kiro_crew.dashboard.chat_handlers import _persist_deferred_note_hold
 from kiro_crew.dashboard.chat_persistence import (
     _rehydrate_slot_from_history,
@@ -559,6 +559,8 @@ class TestRestoreTrustBoundary:
                 "select_idle_slot_keys",
                 lambda *_args, **_kwargs: ([name], False),
             )
+            # The stub selects a tab with fresh rows, and Clean up reads activity again at the pop.
+            monkeypatch.setattr(slot_retention, "slot_last_activity", lambda _slot: 1.0)
             async with TestClient(TestServer(_make_app(state))) as client:
                 response = await client.post(
                     "/api/chat/slots/cleanup", json={"max_inactive_days": 1}
@@ -623,6 +625,8 @@ class TestRestoreTrustBoundary:
                 "select_idle_slot_keys",
                 lambda *_args, **_kwargs: ([name], False),
             )
+            # The stub selects a tab with fresh rows, and Clean up reads activity again at the pop.
+            monkeypatch.setattr(slot_retention, "slot_last_activity", lambda _slot: 1.0)
             async with TestClient(TestServer(_make_app(state))) as client:
                 response = await client.post(
                     "/api/chat/slots/cleanup", json={"max_inactive_days": 1}
