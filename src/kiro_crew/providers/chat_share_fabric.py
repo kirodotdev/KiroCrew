@@ -153,14 +153,14 @@ class ChatSharePlacement:
         tool_surface_pinned: bool = False,
         harness_era: str | None = None,
         sealed_paths: tuple[str, ...] = (),
-        kas_code_intelligence: bool = True,
+        kas_chat_flags: tuple[bool, bool] = (True, True),
         servers: int = 0,
     ) -> None:
         self._provider = provider
         #: How many MCP servers this start connects, 0 where they do not load the engine.
         self._servers = servers
         # KAS takes ``codeIntelligence`` once, at ``initialize``, from the founder's folder.
-        self._kas_code_intelligence = kas_code_intelligence
+        self._kas_chat_flags = kas_chat_flags
         #: The provider's start-queue callbacks, pinned by a test: a lease-table wait is queue time.
         names = ("_on_gate_queued", "_on_gate_acquired")
         self._clock = tuple(getattr(provider, name, None) for name in names)
@@ -258,7 +258,7 @@ class ChatSharePlacement:
             trust_scope=trust_scope_for(p._client.backend, self._principal, self._member_scope),
             tool_surface_pinned=self._tool_surface_pinned,
             sealed_paths=self._sealed_paths,
-            kas_code_intelligence=self._kas_code_intelligence,
+            kas_chat_flags=self._kas_chat_flags,
             mask_tree=mask_tree(_facts_of(p), self.session_key),
         )
 
@@ -422,7 +422,7 @@ class ChatSharePlacement:
                 # release guard.
                 native = not self._keys_spec and await self._spec_needs_own_process_now()
                 turn_timing.lap("place", "_spec_needs_own_process_now")
-                seal, code_intelligence = await asyncio.to_thread(
+                seal, chat_flags = await asyncio.to_thread(
                     _folder_inputs,
                     self._work_dir,
                     self._provider._client.backend,
@@ -470,9 +470,7 @@ class ChatSharePlacement:
                 facts.masks is Tri.YES
             )
             _keep_facts(self._provider, facts)
-            folder_holds = (
-                seal == self._sealed_paths and code_intelligence == self._kas_code_intelligence
-            )
+            folder_holds = seal == self._sealed_paths and chat_flags == self._kas_chat_flags
             if (
                 generation_holds
                 and masks_hold
@@ -529,7 +527,7 @@ class ChatSharePlacement:
             self._kas_telemetry = telemetry
             self._codex_external_sandbox = codex_sandbox
             self._sealed_paths = seal
-            self._kas_code_intelligence = code_intelligence
+            self._kas_chat_flags = chat_flags
             self.key = self._build_key()
         return await self._place_alone(
             spawn, f"keyed inputs kept moving across {_PLACEMENT_ATTEMPTS} placements"
@@ -1005,20 +1003,24 @@ async def _read_facts(
 
 def _folder_inputs(
     work_dir: str | Path, backend: str, sandbox_mode: str
-) -> tuple[tuple[str, ...], bool]:
+) -> tuple[tuple[str, ...], tuple[bool, bool]]:
     """What the home and *work_dir* decide for *backend*'s process as they stand now.
 
-    The paths its spawn hides or seals because they exist, and KAS's
-    ``codeIntelligence``. Read before the acquisition and again after it. Blocking.
+    The paths its spawn hides or seals because they exist, and KAS's ``codeIntelligence``
+    and ``knowledge``. Read before the acquisition and again after it. Blocking.
     """
-    from kiro_crew.acp.kas_cli_settings import kiro_cli_code_intelligence_enabled
+    from kiro_crew.acp import kas_cli_settings
 
+    kas = backend == ACP_BACKEND_KAS
     return (
         (
             *hidden_credential_paths(sandbox_mode, work_dir),
             *(project_seal_of(work_dir) if "work_dir" in per_session_fields(backend) else ()),
         ),
-        kiro_cli_code_intelligence_enabled(work_dir) if backend == ACP_BACKEND_KAS else True,
+        (
+            not kas or kas_cli_settings.kiro_cli_code_intelligence_enabled(work_dir),
+            not kas or kas_cli_settings.kiro_cli_knowledge_enabled(work_dir),
+        ),
     )
 
 
@@ -1264,7 +1266,7 @@ async def resolve_chat_share(
         harness_era,
         codex_external_sandbox,
         sealed_paths,
-        code_intelligence,
+        chat_flags,
         servers,
     ) = await asyncio.to_thread(_read_placement_inputs)
     from kiro_crew.limits_off import arriving
@@ -1294,7 +1296,7 @@ async def resolve_chat_share(
         tool_surface_pinned=pinned,
         harness_era=harness_era,
         sealed_paths=sealed_paths,
-        kas_code_intelligence=code_intelligence,
+        kas_chat_flags=chat_flags,
         servers=servers,
     )
     if goes_back and not table.goes_back(share.key, session_key, cap):

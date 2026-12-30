@@ -203,8 +203,11 @@ async def run(
     await self._grant_run_trust(run, bool(auto_approve))
     self._runs[task_id] = run
     watchdog_task: asyncio.Task | None = None  # type: ignore[type-arg]
-    history_key = await self._bound_history_key(run, f"taskrunner:run:{spec_path.stem}")
+    history_key = ""
     try:
+        # Inside the ``try``: the run already reads ``running``, so a failure here must
+        # end it like any other.
+        history_key = await self._bound_history_key(run)
         await self._workflow_begin(run)
         await self._workflow_rebind(run)
         await self._apersist_runs()  # persist immediately so crash recovery works
@@ -333,7 +336,7 @@ async def run(
                 if run.branch_name:
                     await self._finalize_git(run)
                 await self._workflow_finalize(run)
-                if self._consolidator:
+                if self._consolidator and history_key:
                     self._consolidator.maybe_consolidate(history_key)
         finally:
             if watchdog_task and not watchdog_task.done():

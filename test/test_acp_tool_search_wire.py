@@ -579,6 +579,7 @@ class TestHandshakeCodeIntelligence:
         # The handshake states background jobs on; each session start states its own.
         assert kiro["settings"] == {
             "codeIntelligence": self._ON,
+            "knowledge": self._ON,
             "universalBackgroundTool": {"enabled": True, "autoMoveToBackground": True},
         }
         assert kiro["telemetryEnabled"] is telemetry_on
@@ -590,6 +591,7 @@ class TestHandshakeCodeIntelligence:
         kiro = self._caps(monkeypatch, tool_search=True, telemetry_on=telemetry_on)["_meta"]["kiro"]
         assert set(kiro["settings"]) == {
             "codeIntelligence",
+            "knowledge",
             "toolSearch",
             "universalBackgroundTool",
         }
@@ -617,6 +619,32 @@ class TestHandshakeCodeIntelligence:
         kiro = self._caps(monkeypatch, tool_search=tool_search)["_meta"]["kiro"]
         assert kiro["settings"]["codeIntelligence"] == {"enabled": enabled}
         assert ("toolSearch" in kiro["settings"]) is tool_search
+
+    @pytest.mark.parametrize("tool_search", [False, True])
+    @pytest.mark.parametrize(
+        ("global_value", "workspace_value", "enabled"),
+        [
+            (None, None, True),
+            (False, None, False),
+            (False, True, True),
+            (None, False, False),
+            (False, "no", False),
+        ],
+    )
+    def test_kiro_cli_enable_knowledge_decides_it(
+        self, monkeypatch, tool_search, global_value, workspace_value, enabled
+    ):
+        """kiro-cli's ``chat.enableKnowledge``, the workspace file winning; unset is on."""
+        for path, value in (
+            (self._global_cli, global_value),
+            (self._work / ".kiro" / "settings" / "cli.json", workspace_value),
+        ):
+            if value is not None:
+                path.write_text(json.dumps({"chat.enableKnowledge": value}))
+        kiro = self._caps(monkeypatch, tool_search=tool_search)["_meta"]["kiro"]
+        assert kiro["settings"]["knowledge"] == {"enabled": enabled}
+        # Each setting reads its own key: knowledge off leaves code intelligence on.
+        assert kiro["settings"]["codeIntelligence"] == self._ON
 
 
 class TestKnownServerToolNames:
@@ -662,6 +690,7 @@ class TestWithClientMetaSettings:
         out = with_client_meta_settings(KAS_CLIENT_CAPABILITIES, {"toolSearch": {"enabled": True}})
         assert out["_meta"]["kiro"]["settings"] == {
             "codeIntelligence": {"enabled": True},
+            "knowledge": {"enabled": True},
             "toolSearch": {"enabled": True},
         }
         assert {k: v for k, v in out.items() if k != "_meta"} == {
@@ -673,7 +702,8 @@ class TestWithClientMetaSettings:
         with_client_meta_settings(KAS_CLIENT_CAPABILITIES, {"toolSearch": {"enabled": True}})
         assert json.dumps(KAS_CLIENT_CAPABILITIES, sort_keys=True) == before
         assert KAS_CLIENT_CAPABILITIES["_meta"]["kiro"]["settings"] == {
-            "codeIntelligence": {"enabled": True}
+            "codeIntelligence": {"enabled": True},
+            "knowledge": {"enabled": True},
         }
 
     def test_empty_settings_is_an_equal_copy(self):

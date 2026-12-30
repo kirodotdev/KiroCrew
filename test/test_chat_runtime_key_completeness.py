@@ -185,7 +185,8 @@ _OBSERVED_KEYED = {
 #: joiner cannot shed the founder's value. The key field it produces, or why none.
 _HANDSHAKE_READS = {
     "kiro_cli_telemetry_enabled": "kas_telemetry",
-    "kiro_cli_code_intelligence_enabled": "kas_code_intelligence",
+    "kiro_cli_code_intelligence_enabled": "kas_chat_flags",
+    "kiro_cli_knowledge_enabled": "kas_chat_flags",
 }
 _HANDSHAKE_NOT_KEYED = {
     "with_telemetry_opt_out": (

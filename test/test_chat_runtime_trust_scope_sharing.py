@@ -304,9 +304,9 @@ def test_a_folder_with_sealed_project_mcp_files_keeps_its_own_process(tmp_path):
 
 
 @pytest.mark.skipif(_FOLDER_KEYED, reason="macOS and Windows key the folder itself")
-@pytest.mark.parametrize("moved", ["seal", "code_intelligence"])
+@pytest.mark.parametrize("moved", ["seal", "CodeIntelligence", "Knowledge"])
 def test_a_folder_that_changes_during_placement_does_not_join(tmp_path, moved):
-    """A checkout adds the folder's MCP file, or its ``cli.json`` turns code intelligence
+    """A checkout adds the folder's MCP file, or its ``cli.json`` turns a KAS feature
     off, while the start waits for a place: the engine it was given sealed no such file
     and answered ``initialize`` with the other setting."""
     folder = tmp_path / "work"
@@ -317,7 +317,7 @@ def test_a_folder_that_changes_during_placement_does_not_join(tmp_path, moved):
         if moved == "seal":
             (settings / "mcp.json").write_text("{}", encoding="utf-8")
         else:
-            off = '{"chat.enableCodeIntelligence": false}'
+            off = f'{{"chat.enable{moved}": false}}'
             (settings / "cli.json").write_text(off, encoding="utf-8")
 
     first = _kas_placement(LEAD, POOL, work_dir=str(tmp_path / "other"))
@@ -587,8 +587,9 @@ def _resolve(provider, *, on=True, scopes=None, work_dir="/w"):
     return asyncio.run(scenario())
 
 
-def test_folders_with_opposite_code_intelligence_never_share_a_kas_process(tmp_path, monkeypatch):
-    """KAS takes ``codeIntelligence`` once, at ``initialize``, from the founder's
+@pytest.mark.parametrize("feature", ["CodeIntelligence", "Knowledge"])
+def test_folders_with_an_opposite_kas_feature_never_share_a_process(tmp_path, monkeypatch, feature):
+    """KAS takes ``codeIntelligence`` and ``knowledge`` once, at ``initialize``, from the founder's
     folder: a session whose own folder says otherwise must found its own process."""
     import kiro_crew.acp.kas_cli_settings as kas_cli_settings
 
@@ -597,7 +598,7 @@ def test_folders_with_opposite_code_intelligence_never_share_a_kas_process(tmp_p
     for folder in (on, also_on, off):
         (folder / ".kiro" / "settings").mkdir(parents=True)
     (off / ".kiro" / "settings" / "cli.json").write_text(
-        '{"chat.enableCodeIntelligence": false}', encoding="utf-8"
+        f'{{"chat.enable{feature}": false}}', encoding="utf-8"
     )
     keys = [
         _resolve(_Provider(WORKER_A, member=False), work_dir=str(folder)).key

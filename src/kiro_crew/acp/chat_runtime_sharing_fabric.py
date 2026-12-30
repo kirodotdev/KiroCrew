@@ -561,10 +561,10 @@ class ChatRuntimeKey:
         spawn whether to offer the ``external-sandbox`` mode, so a chat that starts
         after the setting changed must not join a process started before. Always False
         for other backends.
-    ``kas_code_intelligence``
-        kiro-cli's ``chat.enableCodeIntelligence`` for the session's own folder
-        (``kas_cli_settings.kiro_cli_code_intelligence_enabled``). KAS takes it once,
-        in ``initialize``, from the founder's folder, so a session whose folder says
+    ``kas_chat_flags``
+        kiro-cli's ``chat.enableCodeIntelligence`` and ``chat.enableKnowledge`` for the
+        session's own folder (``kas_cli_settings``). KAS takes both once, in
+        ``initialize``, from the founder's folder, so a session whose folder says
         otherwise founds its own process. Always True for other backends.
     ``trust_scope``
         ``(pool, Bot, memory store)``: the pool the session is shared in
@@ -657,7 +657,7 @@ class ChatRuntimeKey:
     trust_scope: tuple[str, str, str] = ("", "", "")
     tool_surface_pinned: bool = False
     sealed_paths: tuple[str, ...] = ()
-    kas_code_intelligence: bool = True
+    kas_chat_flags: tuple[bool, bool] = (True, True)
     mask_tree: str = ""
 
     @classmethod
@@ -687,7 +687,7 @@ class ChatRuntimeKey:
         tool_surface_pinned: bool = False,
         spawn_sandbox_mode: str | None = None,
         sealed_paths: tuple[str, ...] = (),
-        kas_code_intelligence: bool = True,
+        kas_chat_flags: tuple[bool, bool] = (True, True),
         mask_tree: str = "",
     ) -> "ChatRuntimeKey":
         """Build the key from the values a caller is about to spawn with.
@@ -734,7 +734,7 @@ class ChatRuntimeKey:
             codex_external_sandbox=bool(codex_external_sandbox),
             trust_scope=trust_scope or ("", "", ""),
             tool_surface_pinned=bool(tool_surface_pinned),
-            kas_code_intelligence=bool(kas_code_intelligence),
+            kas_chat_flags=kas_chat_flags,
             mask_tree=mask_tree,
         )
 

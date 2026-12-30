@@ -530,13 +530,14 @@ KIRO_CLI_CLIENT_APPLICATION = "kirocrew"
 # ``tools`` list, which the engine applies, and Crew's own gate still answers
 # each call.
 #
+# ``settings.knowledge`` creates the ``knowledge`` tool; the spawn sends kiro-cli's
+# ``chat.enableKnowledge`` in its place (acp-client.md, KAS knowledge).
+#
 # ``hooks`` stays out of this constant, so ``kas_wire.hooks_announced`` keeps
-# ``executeHook`` refused. Kiro Crew's own turn loop fires every hook event this
-# surface can serve for a KAS session, and its PreToolUse can BLOCK a tool on exit
-# 2, so every hooks list is answered empty. The spawn adds ``hooks`` to a copy on an
-# engine no person waits on, while the learned throttle cap is on: its
-# ``postToolUse`` list is the return gate's hold point
-# (``runtime_spawn_launch._with_return_gate``).
+# ``executeHook`` refused and every hooks list is answered empty: Crew's own turn loop
+# fires every hook event this surface can serve, and its PreToolUse can BLOCK on exit 2.
+# While the learned throttle cap is on, ``runtime_spawn_launch._with_return_gate`` adds
+# it to a copy on an engine no person waits on, as the return gate's hold point.
 #
 # ``openExternalUrl`` is declared because it is the only channel an MCP OAuth
 # consent URL reaches the client on: without it the engine has nowhere to send
@@ -568,7 +569,7 @@ KAS_CLIENT_CAPABILITIES: dict = {
     **ACP_CLIENT_CAPABILITIES,
     "_meta": {
         "kiro": {
-            "settings": {"codeIntelligence": {"enabled": True}},
+            "settings": {"codeIntelligence": {"enabled": True}, "knowledge": {"enabled": True}},
             "openExternalUrl": True,
             "userInput": True,
             "approveForMeOption": True,

@@ -6899,10 +6899,14 @@ section's key) fails too.
 
 ### Owner settings over the Crew API
 
-`GET /v1/crew/owner/settings` (`dashboard/crew_api_owner_settings.py`) lets the machine
-owner read the keys in `SETTINGS`, and no others, on a gateway with no dashboard. The list
-is closed. Do not add a key that concerns sign-in, credentials, listeners, sandboxing,
-approval, deny rules, policy, MCP servers or commands.
+`GET` and `PATCH /v1/crew/owner/settings` (`dashboard/crew_api_owner_settings.py`) let the
+machine owner read and change the keys in `SETTINGS`, and no others, on a gateway with no
+dashboard. The list is closed: another key is `400 setting_not_available` and its value is
+never returned. Do not add a key that concerns sign-in, credentials, listeners, sandboxing,
+approval, deny rules, policy, MCP servers or commands, or one that lets an agent do more
+without asking.
+
+The read:
 
 - **What `value` says.** It is the value `KiroCrewConfig.load()` gives, so a value the
   loader does not take as written differs from `saved`. A harness this machine's policy
@@ -6910,16 +6914,16 @@ approval, deny rules, policy, MCP servers or commands.
   harness leaves KAS selectable as a placeholder that starts no session
   (`policy_denied_placeholder`), and `value` is then null. The policy narrows the harnesses
   at start and rules on no other listed setting.
-- **One read, no write.** `value`, `saved` and `source` all come from one read of each file,
-  parsed as the loader parses it, so they cannot disagree. The route calls neither
+- **One read, no write.** `value`, `saved`, `source` and `version` all come from one read of
+  each file, parsed as the loader parses it, so they cannot disagree. The route calls neither
   `KiroCrewConfig.load()`, which saves an old-format file in the new format, nor
   `read_config_document()`, which gives no stored value and can take over an endorsed copy or
   file a security event. It gives the sections it lists to the loader's own merge, validation
   and `build_config`, and `test_the_value_is_the_one_the_loader_gives` compares the answer
   with `KiroCrewConfig.load()`.
 - **Which version of the files.** The one the loader parses: where the sandbox seals the
-  files it is the endorsed copy, so a hand edit that waits for the owner's review is in no
-  field. A save endorses before it publishes, so while one is on its way the answer may show a
+  files it is the endorsed copy, so a hand edit that waits for the owner's review is in no value
+  field (`writable` turns false). A save endorses before it publishes, so while one is on its way the answer may show a
   value that is not saved yet, or one that then fails; read again for the settled one. After a
   save killed in between, the loader and this route both use the copy until the gateway starts
   again. A `config.json` that is no settings file is `500 config_unreadable`; such a
@@ -6935,3 +6939,50 @@ approval, deny rules, policy, MCP servers or commands.
   ceiling follows at a restart.
 - **A replaced section.** A section of `config.local.json` that is not an object replaces the
   whole one of `config.json`, so each setting in it answers `source: local_override`.
+- **What can be changed.** `writable` is false when a change is refused whatever its value:
+  `config.local.json` decides the setting, this build fixes it (`edition_locks`), its
+  section in `config.json` is not an object, an edit of the file waits for review, the file
+  holds a value too deep to encode, or it is the harness and no choice passes the sandbox check. `choices` is `_allowed_backends`, the harnesses this
+  machine's policy allows.
+
+The change:
+
+- **One check.** `core_config_patch._check_config_value` judges one value for this route and
+  for `PATCH /api/config/kirocrew`. `agent.log_level` and `agent.max_subagents` keep the
+  rules of their own dashboard controls, the second through `_persisted_subagent_cap` and
+  `_max_subagents_problem`, here over both files merged.
+- **Policy.** A harness this build has and `_allowed_backends` does not list is `403
+  locked_by_policy`. A name that is no harness of this build, the retired `kiro` included,
+  is `400 invalid_request`. When the policy denies every harness, any value is the 403,
+  since none could be taken.
+- **Sandbox.** `_acp_backend_sandbox_refusal` judges the harness the value makes sessions
+  run on, so `""` (no choice) is judged as the one the policy leaves, here and on the
+  dashboard.
+- **One write.** All keys are saved by one `update_config_locked` call through
+  `run_config_write`, which holds `_get_config_lock()`, or none is. The document that write
+  starts from and one read of `config.local.json`, both inside the lock, give the `version`
+  compared with the caller's, the settings the overlay decides, the sub-agent cap and the
+  value before. A stale version is `409 settings_changed`; a setting the overlay decides is
+  `409 config_overlay_owned`.
+- **After the write.** `_hot_apply_after_write()` runs only once the file is on disk. A
+  change that names `agent.log_level` also sets the logger, since `-v` can have started it
+  at another level than the one stored. Nothing restarts the gateway.
+- **Audit.** Every outcome files a SEL row with the caller and the `version` sent. Each
+  changed key files two, with the value before and after: `requested`, a critical write made
+  inside the lock before the save, and `ok` after it. A `requested` row that cannot be
+  written is `503 audit_unavailable` and nothing is saved. A log level that is stored
+  already and only moves the running logger files the same two rows, with the level the
+  logger ran at as the value before. The keys sent that change nothing file one `ok` row
+  together, `changed: false`. A change that is not made files one row, `denied` for a 4xx
+  and `error` for a 5xx, with the code, the listed settings the request named (`fields`),
+  the number of other keys (`unlisted`) and what refused it (`field`), and no value. A `403
+  owner_only` is the owner gate's own row and names no setting, since the body is not read.
+  A new outcome adds its row to `OUTCOMES` in `test_crew_api_owner_settings_change.py`.
+- **A cancelled request.** Before the body is read, nothing is saved and there is no row.
+  After it, `run_to_completion` carries the change to its end. The save, the move of the
+  logger and every row of a change that reached the lock are one thread's work (`_commit`),
+  which no cancellation stops, and `run_config_write` holds the lock until it is done.
+- **A killed process.** `config.json` is the old file or the new one, never half of one, and
+  the next start takes back a file whose save stopped before its rename
+  (`adopt_interrupted_save`). A kill between the save and its `ok` row leaves a `requested`
+  row with no outcome: a read of the settings tells whether the change is on disk.

@@ -11,8 +11,8 @@ SERVED = {"file_uploads", "background"}
 #: The owner's chat routes also carry what the engine said of each tool call, and the owner
 #: can create a chat (POST /v1/crew/chats), change one (PATCH /v1/crew/chats/{chat_id}),
 #: stop its running turn (POST /v1/crew/chats/{chat_id}/cancel), close one, reopen one,
-#: and answer a question a turn waits on. Only the owner reads a Bot's health, its MCP
-#: servers and the gateway's settings. Only the owner sends files with a message.
+#: and answer a question a turn waits on. Only the owner reads a Bot's health and its MCP
+#: servers, reads and changes the gateway's settings, and sends files with a message.
 OWNER_SERVED = SERVED | {
     "tool_call_details",
     "bot_health",
@@ -22,6 +22,7 @@ OWNER_SERVED = SERVED | {
     "chat_close",
     "chat_message_files",
     "gateway_settings",
+    "gateway_settings_change",
     "inbound_webhooks",
     "mid_turn_question",
     "owner_bot_mcp_servers",

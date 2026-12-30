@@ -411,10 +411,10 @@ process with sharing off. The one per-folder OS rule, the
 read-only seal on the folder's existing project MCP files, is made once at spawn, so the
 key carries those files as `sealed_paths` and a folder holding one shares only with
 folders whose sealed files are the same. KAS also takes kiro-cli's
-`chat.enableCodeIntelligence` once, at `initialize`, from the founder's folder, so the
-key carries the session's own folder's value as `kas_code_intelligence` and a folder
-that turns it off shares only with folders that do too. Known limit: the founder's
-spawn reads its folder's value again instead of taking the keyed one, so a `cli.json`
+`chat.enableCodeIntelligence` and `chat.enableKnowledge` once, at `initialize`, from the
+founder's folder, so the key carries the session's own folder's values as `kas_chat_flags`
+and a folder that turns one off shares only with folders that do too. Known limit: the founder's
+spawn reads its folder's values again instead of taking the keyed ones, so a `cli.json`
 edited between placement and spawn starts the process on the other value, and later
 sessions whose folders match the key join it. macOS keys the folder: a delegated runtime is
 bound to one folder by descriptor, and Seatbelt seals absent names too. Windows keys it as well: an engine shared across

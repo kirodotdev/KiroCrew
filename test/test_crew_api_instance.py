@@ -43,6 +43,7 @@ OWNER_SERVED = {
     "chat_message_files",
     "file_uploads",
     "gateway_settings",
+    "gateway_settings_change",
     "inbound_webhooks",
     "mid_turn_question",
     "owner_bot_mcp_servers",

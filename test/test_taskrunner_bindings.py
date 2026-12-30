@@ -55,7 +55,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_apersist_runs": ("function", True, "b60c5fea256e", "run_registry"),
     "_auto_name": ("staticmethod", False, "e54a7ccb36d7", "plan_mode"),
     "_bind_run_execution": ("function", True, "61edd429c71b", "run_scope"),
-    "_bound_history_key": ("function", True, "ec09f2c0755e", "run_scope"),
+    "_bound_history_key": ("function", True, "02382987d26b", "run_scope"),
     "_build_resume_context": ("function", False, "41bb689ce7c8", "run_registry"),
     "_build_task_prompt": ("function", True, "4c406dd14756", "run_steps"),
     "_call_llm_for_lesson": ("function", True, "402a11554e2b", "run_reporting"),
