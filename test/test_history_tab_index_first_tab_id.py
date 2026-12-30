@@ -188,11 +188,11 @@ def test_a_save_under_the_same_tab_id_heals_an_index_that_missed_a_file(tmp_path
     log = ConversationLog(tmp_path)
     log.append(first, "user", "older", tab_id="tab-t")
     log.append(second, "user", "newer", tab_id="tab-t")
-    real = log._read_metadata_status
+    real = log.first_line_status
     stem = log._path(first).stem  # the spelling the rebuild reads by
     with monkeypatch.context() as patched:
         patched.setattr(
-            log, "_read_metadata_status", lambda k, *a: ({}, False) if k == stem else real(k, *a)
+            log, "first_line_status", lambda k, *a: ({}, False) if k == stem else real(k, *a)
         )
         log._tab_id_by_key.clear()
         with log._lock:
@@ -212,7 +212,7 @@ def test_a_transcript_unreadable_at_the_rebuild_is_not_left_out(
     first, second = "dashboard:chat-t-1", "dashboard:chat-t-2"
     ConversationLog(tmp_path).append(first, "user", "older", tab_id="tab-t")
     log = ConversationLog(tmp_path)
-    real = log._read_metadata_status
+    real = log.first_line_status
     # The rebuild reads by file stem, the spelling the listing caches under.
     stem = log._path(first).stem
 
@@ -224,7 +224,7 @@ def test_a_transcript_unreadable_at_the_rebuild_is_not_left_out(
         return {}, False
 
     with monkeypatch.context() as patched:
-        patched.setattr(log, "_read_metadata_status", held)
+        patched.setattr(log, "first_line_status", held)
         with log._lock:
             log._rebuild_tab_id_index()
         assert log._tab_id_index == {}
