@@ -9473,8 +9473,9 @@ not held by a full budget either, as on main: cron runs get their first `CRON_SE
 (`cron_wake_fabric.take_seat`). Those slots count in `in_use`, so the line waits for
 their room and no holder is ended; with a person's overdraft they are at most
 `RESERVE_MB`. A run past them waits in the ordinary line, at or below the danger line
-a run waits `LOW_HOLD_SECS` like other background work, and a throttle holds it; none
-of that wait counts against its wake deadline
+a run that came due waits `LOW_HOLD_SECS` like other background work, one someone asked for
+now ("Run now", `kirocrew cron trigger`) starts at once, as on main, and a throttle holds
+both; none of that wait counts against its wake deadline
 ([learn-cron-dashboard](learn-cron-dashboard.md), *Queue time and the wake deadline*).
 Background work that has
 waited `BACKGROUND_PROMOTE_SECS` (120 s) is served as a child's, so a stream of

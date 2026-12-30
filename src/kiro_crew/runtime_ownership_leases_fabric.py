@@ -1102,8 +1102,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         again at the next. A message cron run's start may be that floor founding even when its
         key has engines with room. Below main's danger line there is no
         such founding (``AgentBudget.floor_lost``) until the start is *overdue*, and of those
-        :data:`OVERDUE_FOUNDINGS` go at one reading. No reading, or
-        the budget off, holds nothing and records nothing;
+        :data:`OVERDUE_FOUNDINGS` go at one reading; a cron run someone asked for now keeps
+        it. No reading, or the budget off, holds nothing and records nothing;
         a registration lease, keyed by its running runtime, founds nothing.
         """
         if isinstance(key, OwnedRuntime):
@@ -1114,7 +1114,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         short = short or (budget.unread_host and self._at_ceiling(key, person))
         if short and not person:
             # Keys grow with agents, workspaces, models and unique-key starts.
-            spent = self._floor_at == budget.reading_at or budget.floor_lost
+            lost = budget.floor_lost and not cron_wake_fabric.asked_for()
+            spent = self._floor_at == budget.reading_at or lost
             joinable = (
                 self._joinable(key, person, session_key, cap) and not cron_wake_fabric.running()
             )

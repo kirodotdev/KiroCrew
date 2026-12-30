@@ -135,12 +135,12 @@ class _Crons:
         finally:
             agent_budget.AGENT_BUDGET.release(key)
 
-    def fire(self, count: int, allowed: int = 300) -> None:
+    def fire(self, count: int, allowed: int = 300, trigger: str = "scheduled") -> None:
         for _ in range(count):
             n = len(self.jobs)
             job = _job(f"c{n}", allowed)
             claim = _RunClaim(
-                trigger="scheduled",
+                trigger=trigger,
                 claimed_at=time.time(),
                 started_monotonic=platform_compat.awake_now(),
                 job=job,
@@ -264,6 +264,25 @@ async def test_below_the_danger_line_a_cron_waits_its_hold_off_the_clock(
 
 @fabric_on
 @pytest.mark.asyncio
+async def test_below_the_danger_line_a_run_someone_asked_for_starts_at_once(
+    tmp_path, monkeypatch
+) -> None:
+    """Somebody pressed Run now and waits for it: main starts it, and so does the fabric."""
+    world = _World(monkeypatch)
+    await world.fill(SLOTS)
+    world.low = True
+    await world.pass_time(agent_budget.LIMIT_TTL_SECS + 1)
+    world.budget.limit()
+    assert world.budget.floor_lost
+    crons = _Crons(tmp_path)
+    crons.fire(1, trigger="manual")
+    await crons.done()
+    assert crons.started == ["c0"]
+    await world.close()
+
+
+@fabric_on
+@pytest.mark.asyncio
 async def test_a_throttle_holds_a_cron_off_the_clock(tmp_path, world) -> None:
     await world.fill(SLOTS)
     world.budget.note_throttle()
@@ -359,6 +378,41 @@ async def test_a_cron_founds_an_engine_when_its_keys_engines_are_full(
     assert len(made) == 2  # its own floor founding
     await finished(_place("w2"), "a worker joins the engine the cron founded")
     assert len(made) == 2
+
+
+@fabric_on
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger", ["manual", "scheduled"])
+async def test_below_the_danger_line_only_a_run_someone_asked_for_founds_an_engine(
+    tmp_path, monkeypatch, trigger
+) -> None:
+    from kiro_crew import runtime_ownership_leases_fabric as rof
+
+    world = _World(monkeypatch)
+    await world.fill(SLOTS)
+    world.low = True
+    await world.pass_time(agent_budget.LIMIT_TTL_SECS + 1)
+    world.budget.limit()
+    table, made = rof.FabricRuntimeOwnership(), []
+
+    async def _spawn() -> _Engine:
+        made.append(_Engine(len(made)))
+        return made[-1]
+
+    svc = CronService(
+        base_dir=tmp_path, on_job=lambda job: table.acquire("k", f"cron:{job.id}", _spawn, cap=2)
+    )
+    job = _job("e")
+    run = asyncio.ensure_future(
+        svc._execute_with_timeout(job, _RunClaim(trigger=trigger, claimed_at=0.0, job=job))
+    )
+    await async_wait_until(
+        lambda: bool(made or table._place_waiters), describe=lambda: "the start's place"
+    )
+    assert bool(made) is (trigger == "manual")
+    run.cancel()
+    await asyncio.gather(run, return_exceptions=True)
+    await world.close()
 
 
 @fabric_on

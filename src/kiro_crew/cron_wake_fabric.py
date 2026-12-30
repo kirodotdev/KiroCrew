@@ -14,9 +14,10 @@ answer:
 * a budget full of other work does not hold a cron run. :func:`take_seat` gives cron runs
   their first :data:`CRON_SEATS` slots whatever the line holds. Those slots count, so other
   work waits for their room. Past them a cron run waits in the ordinary line. Below main's
-  memory danger line it waits like any background work, and a throttle holds it like any
-  agent turn. Its start may found the engine it needs (at most one a budget reading for
-  the host, ``FabricRuntimeOwnership._price_founding``) when every engine of its key is full.
+  memory danger line a run that came due waits like any background work, one someone asked
+  for now does not (:func:`asked_for`), and a throttle holds both like any agent turn. Its
+  start may found the engine it needs (at most one a budget reading for the host,
+  ``FabricRuntimeOwnership._price_founding``) when every engine of its key is full.
 
 Which work is a cron run's: the claim :data:`~kiro_crew.cron_service.claims.RUN_CLAIM`
 names in the run's own context, and the session keys that context claimed. Command and
@@ -89,6 +90,13 @@ def _run_of(key: str = "") -> _RunClaim | None:
 def running() -> bool:
     """Whether the work asking is a live cron run's own."""
     return _run_of() is not None
+
+
+def asked_for() -> bool:
+    """Whether the work asking is a cron run someone asked for now ("Run now",
+    ``kirocrew cron trigger``), not one that came due."""
+    run = _run_of()
+    return run is not None and run.trigger == "manual"
 
 
 @contextlib.contextmanager
@@ -184,7 +192,8 @@ def take_seat(
 
     *since*: when the claim joined the line, ``None`` for a new one. At or below main's danger
     line no seat is given until the claim has waited out ``LOW_HOLD_SECS``, the hold of
-    every background claim there."""
+    every background claim there. A run someone asked for now is not held: somebody waits
+    for it, and on main it starts at once."""
     from kiro_crew.fabric_engine_capacity import LOW_HOLD_SECS, PRIORITY_PERSON, _is_agent
 
     if key not in _RUN_OF or priority == PRIORITY_PERSON:  # a person's message in its tab
@@ -193,8 +202,9 @@ def take_seat(
     from kiro_crew.agent_budget_records import _Held
 
     budget.limit()  # the reading ``floor_lost`` answers from
-    if budget.floor_lost and (since is None or budget._clock() - since < LOW_HOLD_SECS):
-        return False
+    if budget.floor_lost and _RUN_OF[key].trigger != "manual":
+        if since is None or budget._clock() - since < LOW_HOLD_SECS:
+            return False
     weight = budget._weight(0.0, own_engine)
     runs = (budget._held[run] for run in _RUN_OF if run in budget._held)
     if sum(held.slots * held.weight for held in runs) + weight > CRON_SEATS:
