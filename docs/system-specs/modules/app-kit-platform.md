@@ -8612,9 +8612,10 @@ first old entry out, and syncs the protected UI script copy, the approved permis
 and the new `installed.json` under their final names while the old version can still be
 put back. A disk that refuses one of these syncs rolls the update back. Built-in
 adoption updates through `update_app`, so the first start after an upgrade is covered,
-and `replace_legacy_app_secret` syncs the new secret before it removes the old file. A
-fresh install is not synced: a power cut within the kernel's write-back time (about 30
-seconds) can leave its files empty, and installing it again repairs it.
+and `replace_legacy_app_secret` syncs the new secret before it removes the old file. `install_app`
+syncs the same things before it writes the record, and it stores the app's secret before
+the record too, since nothing gives an installed app a missing one. A refused sync fails
+the install and leaves no record.
 
 **What a killed update leaves.** `update_app` holds a token
 (`<pid>-<8 hex>`) in `.<name>-update-inflight` across the swap and never moves the
