@@ -79,6 +79,13 @@ export type McpManagedServer = {
   agents: string[]         // agent configs that declare this server
   transport: string        // "stdio" (stubbable) or "http" (no stdio pipe to interpose on)
   denylisted: boolean      // in UNPOOLABLE_SERVERS — can never be pooled
+  // A remote (url) server the gateway shares as one upstream session: the same
+  // per-server opt-out as a stub applies (`mcp_gateway.stub_overrides`), though
+  // `can_stub` stays false. `remote_share`: eligible; `remote_shared`: shared now
+  // (false once the operator opted out or sharing is off). Optional: an older
+  // gateway does not send them.
+  remote_share?: boolean
+  remote_shared?: boolean
   // The operator turned this server off by hand. Turning page-wide sharing on
   // enables only servers nobody chose for, so it never re-enables this one.
   // Optional: an older gateway does not send it.

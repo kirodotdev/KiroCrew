@@ -222,6 +222,9 @@ def _with_reply_limit(element: Any) -> Any:
 class KasHarness(MembershipHarness):
     """The KAS host: Kiro Crew's own engine."""
 
+    #: ``session_extras`` takes the running process's ``sandbox_tier`` (the share scope).
+    takes_sandbox_tier = True
+
     backend = ACP_BACKEND_KAS
 
     #: Whether a spawn declares ``_meta.kiro.mcpApps`` (:mod:`kiro_crew.acp.kas_mcp_apps`),
@@ -614,6 +617,7 @@ class KasHarness(MembershipHarness):
         ssh_auth_sock_forwarded: bool = False,
         governance_app: str | None = None,
         remote_workspace: bool = False,
+        sandbox_tier: str = "",
     ) -> SessionExtras:
         """Project the agent spec onto KAS, for both session start paths.
 
@@ -670,6 +674,19 @@ class KasHarness(MembershipHarness):
         from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
 
         marks_pointers = loopback.harness_marks_pointers(self)
+
+        def _build_in_scope() -> Any:
+            # A session confined beyond the standard tier keeps every remote server's
+            # own bridge: the gateway's shared session is fenced less than it is.
+            from kiro_crew.acp import kas_env_launch
+            from kiro_crew.mcp_gateway.runtime_confinement import runtime_confined
+
+            # The tier the RUNNING process was wrapped at (the runtime's, as
+            # ``uses_shared_backends`` judges the live session), not the one asked for.
+            mode = sandbox_tier or self.spawn_sandbox_mode
+            allowed = mode is not None and not runtime_confined(ACP_BACKEND_KAS, mode)
+            with kas_env_launch.share_scope(allowed):
+                return _build()
 
         def _build() -> tuple[
             list[dict[str, Any]],
@@ -1280,7 +1297,7 @@ class KasHarness(MembershipHarness):
                 # The session's agent and each of its sub-agent targets read the same
                 # app manifests, skill files and agent specs: one start reads each once.
                 build_reuse.in_one_build,
-                _build,
+                _build_in_scope,
             )
             return SessionExtras(
                 custom_agents=built,
