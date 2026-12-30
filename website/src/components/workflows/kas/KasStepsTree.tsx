@@ -155,7 +155,7 @@ export function KasStepsTree({
   )
 }
 
-/** The pending replacement plan (gap 11): KAS has a queued `update_workflow`
+/** The pending replacement plan: KAS has a queued `update_workflow`
  *  this run will apply. Drawn as muted "queued" rows after the live tree. */
 function QueuedSteps({ queued }: { queued: readonly KasNodeDescriptor[] }) {
   return (
@@ -306,7 +306,7 @@ function TreeNode({
     const includeSummary = node.include
       ? i18nT('apps.workflows.kas.included_workflow_steps', { n: includeStepCount(node) })
       : null
-    // Collapsed, a plain group still says what is inside (gap 23).
+    // Collapsed, a plain group still says what is inside.
     const summary = open || node.include ? null : groupSummary(node)
     return (
       <li>

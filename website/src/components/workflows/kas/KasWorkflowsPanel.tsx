@@ -117,7 +117,7 @@ export default function KasWorkflowsPanel() {
           <ErrorNotice title={i18nT('apps.workflows.kas.runs_read_failed')} message={errorText(runs.error)} variant="inline" />
           {runs.loading ? (
             <p className="text-[12px] text-muted m-0" role="status">{i18nT('pages.hooksPage.loading')}</p>
-          ) : (
+          ) : runs.error && runs.rows.length === 0 ? null : (
             <KasRunList runs={runs.rows} approvals={runs.approvals} emptyText={i18nT('apps.workflows.kas.no_runs')} />
           )}
         </section>
@@ -128,9 +128,9 @@ export default function KasWorkflowsPanel() {
 
 /**
  * The recipe list: a Refresh and a New-recipe control at the top, then the
- * recipes split into "This project" and "Global" groups (gap 27). The list
+ * recipes split into "This project" and "Global" groups. The list
  * re-reads itself when KAS reports the set on disk changed, and Refresh forces
- * a re-read (gap 16).
+ * a re-read.
  */
 function KasRecipeList({
   recipes,
@@ -244,7 +244,7 @@ function KasRecipeGroup({
 }
 
 /** "New recipe": a name and a scope (this project / global), which writes a
- *  scaffold `<name>.workflow.json` the user can then edit (gap 18). */
+ *  scaffold `<name>.workflow.json` the user can then edit. */
 function KasNewRecipe({ project, onCreated }: { project: string; onCreated: (source: string) => void }) {
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
@@ -392,7 +392,7 @@ function KasRecipeDetail({
         impact="partial"
       />
 
-      {/* Per-step prompt text when the file is readable (gap 27); otherwise the
+      {/* Per-step prompt text when the file is readable; otherwise the
           plan's structure alone, with a note that step descriptions are
           unavailable (bundled / YAML recipes KAS does not expand for us). */}
       {definitionAvailable && steps.length > 0 ? (
@@ -413,7 +413,7 @@ function KasRecipeDetail({
   )
 }
 
-/** Edit (open the recipe file) and Delete, for a file-backed recipe (gap 18). */
+/** Edit (open the recipe file) and Delete, for a file-backed recipe. */
 function KasRecipeFileActions({
   recipe,
   source,

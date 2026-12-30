@@ -53,7 +53,7 @@ describe('KasRunCard — controls', () => {
     expect(await screen.findByRole('menuitem', { name: /^stop run$/i })).not.toHaveAttribute('data-disabled')
     expect(screen.queryByRole('menuitem', { name: /^delete$/i })).toBeNull()
     expect(screen.getByTestId('kas-run-progress')).toHaveTextContent('Step 1/3')
-    // The shared, openable step tree (gap 23) replaces the old inert list.
+    // The shared, openable step tree replaces the old inert list.
     expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
     const steps = screen.getAllByTestId('kas-tree-step').map(el => el.textContent)
     expect(steps.some(t => t?.includes('Review'))).toBe(true)

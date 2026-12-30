@@ -131,7 +131,7 @@ export function KasLaunchForm({
   const pending = mutation.isPending
   const launched = mutation.data ?? null
   const error = mutation.error ? (mutation.error instanceof Error ? mutation.error.message : String(mutation.error)) : null
-  // Every declared input is required (gap 17): a run must not start missing one,
+  // Every declared input is required: a run must not start missing one,
   // and a blank would otherwise be dropped and the run fail after its chat was
   // already created. Launch stays blocked until each declared input is filled.
   const missingInputs = recipe.inputs.filter(input => !typedInput(inputs, input.name).trim())

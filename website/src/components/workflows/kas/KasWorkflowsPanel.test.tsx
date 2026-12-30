@@ -52,7 +52,7 @@ afterEach(() => {
   localStorage.clear()
 })
 
-describe('KasWorkflowsPanel recipes (gaps 16F, 18F, 27F)', () => {
+describe('KasWorkflowsPanel recipes', () => {
   it('groups recipes, shows step prompts, and offers Refresh and New', async () => {
     renderWithProviders(<KasWorkflowsPanel />)
     // Both recipes list under their group headings, in their English text.
@@ -60,15 +60,15 @@ describe('KasWorkflowsPanel recipes (gaps 16F, 18F, 27F)', () => {
     expect(screen.getByText('Global')).toBeTruthy()
     expect(screen.getAllByText('Local').length).toBeGreaterThan(0)
     expect(screen.getByText('Shared')).toBeTruthy()
-    // The selected recipe's detail shows its per-step prompt text (gap 27F).
+    // The selected recipe's detail shows its per-step prompt text.
     expect(await screen.findByTestId('kas-recipe-steps')).toBeTruthy()
     expect(screen.getByText('Do the task.')).toBeTruthy()
-    // Refresh (gap 16F) and New (gap 18F) controls are present.
+    // Refresh and New controls are present.
     expect(screen.getByTestId('kas-recipe-refresh')).toBeTruthy()
     expect(screen.getByTestId('kas-recipe-new')).toBeTruthy()
   })
 
-  it('creates a recipe through the New form (gap 18F)', async () => {
+  it('creates a recipe through the New form', async () => {
     const create = vi.spyOn(api, 'kasCreateRecipe').mockResolvedValue({ name: 'my-wf', source: '/p/.kiro/workflows/my-wf.workflow.json' })
     renderWithProviders(<KasWorkflowsPanel />)
     fireEvent.click(await screen.findByTestId('kas-recipe-new'))
@@ -116,6 +116,7 @@ describe('KasWorkflowsPanel: each failure under the notice, titled', () => {
     renderWithProviders(<KasWorkflowsPanel />)
     // Then: the notice's title names the failed read
     expect(await alertWith('run history unavailable')).toHaveTextContent("Couldn't load the workflow runs")
+    expect(screen.queryByText('No workflow runs yet.')).toBeNull()
   })
 
   it("a failed read of the workflow list is titled Couldn't load saved workflows", async () => {
@@ -253,5 +254,6 @@ describe('KasTaskRunnerSection: each failed read under the notice, titled', () =
     renderWithProviders(<KasTaskRunnerSection />)
     // Then: the notice's title names the failed read
     expect(await alertWith('live state unavailable')).toHaveTextContent("Couldn't load the workflow runs")
+    expect(screen.queryByText('No workflow runs yet.')).toBeNull()
   })
 })

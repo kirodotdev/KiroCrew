@@ -100,12 +100,15 @@ function KasTaskRunnerSectionBody() {
       <h4 className="m-0 mt-2 text-sm font-semibold text-text-strong">{i18nT('apps.workflows.kas.recent_runs')}</h4>
       {/* No hand-off: the Task Runner's compose drafts sit above this section. */}
       <ErrorNotice title={i18nT('apps.workflows.kas.runs_read_failed')} message={errorText(state.error)} variant="inline" />
-      <KasRunList
-        runs={state.data?.runs ?? []}
-        approvals={state.data?.approvals ?? []}
-        emptyText={i18nT('apps.workflows.kas.no_runs')}
-        limit={RECENT_RUNS}
-      />
+      {/* A failed read says nothing about how many runs there are. */}
+      {state.error && !state.data?.runs.length ? null : (
+        <KasRunList
+          runs={state.data?.runs ?? []}
+          approvals={state.data?.approvals ?? []}
+          emptyText={i18nT('apps.workflows.kas.no_runs')}
+          limit={RECENT_RUNS}
+        />
+      )}
     </section>
   )
 }

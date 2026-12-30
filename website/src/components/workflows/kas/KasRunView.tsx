@@ -80,7 +80,7 @@ export function KasRunList({
   /** The list sits in the runs' own chat (see `KasRunCard`). */
   inChat?: boolean
 }) {
-  // The same order as the chat panel (gap 22): live first by creation, so a
+  // The same order as the chat panel: live first by creation, so a
   // step event never moves a row, and a live run never sits below a finished one.
   const ordered = orderRuns(runs)
   const shown = limit ? ordered.slice(0, limit) : ordered

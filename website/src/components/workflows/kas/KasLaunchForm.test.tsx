@@ -32,7 +32,7 @@ const launchBtn = () =>
     .getAllByRole('button')
     .find(b => (b as HTMLButtonElement).type === 'submit') as HTMLButtonElement
 
-describe('KasLaunchForm — required inputs (gap 17)', () => {
+describe('KasLaunchForm — required inputs', () => {
   it('blocks Launch until every declared input is filled', async () => {
     renderWithProviders(<KasLaunchForm recipe={recipe()} project="/p" idPrefix="t" />)
     await screen.findByTestId('kas-launch-form')
@@ -45,7 +45,7 @@ describe('KasLaunchForm — required inputs (gap 17)', () => {
     expect(screen.queryByTestId('kas-input-required-task')).toBeNull()
   })
 
-  it('blocks Launch for a recipe KAS listed without a source (gap 18)', async () => {
+  it('blocks Launch for a recipe KAS listed without a source', async () => {
     renderWithProviders(
       <KasLaunchForm recipe={recipe({ source: null, launchable: false, inputs: [] })} project="/p" idPrefix="t" />,
     )
