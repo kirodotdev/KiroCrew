@@ -31,8 +31,9 @@ _WAIT_SECS = desktop.HELPER_WAIT_EXIT_SECS + desktop.HELPER_INSTALL_SECS + 60
 #: Clock slack between a process's creation time and the record that names it.
 _RECORD_SLACK_SECS = 2.0
 
-#: What a script that gave up on the installer leaves for the next ``kirocrew`` command.
-LEFT_STOPPED_FILE = "desktop_start_left_stopped.txt"
+#: An empty marker a script that gave up on the installer leaves for the next ``kirocrew``
+#: command. Only its presence counts: nothing writes into or reads from a file there.
+LEFT_STOPPED_FILE = "desktop_start_left_stopped"
 
 #: A supervisor that starts the gateway as the parent of the process it starts: the
 #: Service Control Manager, and Task Scheduler (its service, or the older engine).
@@ -57,7 +58,8 @@ try { $r = Get-Content -Raw -LiteralPath $ResultPath | ConvertFrom-Json; if ($r.
 Wait-Install
 if (Get-Process -Id $WaitPids -ErrorAction SilentlyContinue) {
   Log 'the installer is still running; the gateway is not started'
-  try { Set-Content -LiteralPath $LeftStoppedPath -Value $LeftStoppedText -Encoding UTF8 } catch { Log "notice not written: $_" }
+  # Created new or not at all: a file already there is never opened.
+  try { [IO.File]::Open($LeftStoppedPath, 'CreateNew').Close() } catch { Log "notice not left: $_" }
 } else { Restart-Gateway }
 """
 
@@ -105,20 +107,8 @@ def _left_stopped_text() -> str:
 
 
 def left_stopped_notice() -> str | None:
-    """What the last script that gave up on the installer left, or ``None``."""
-    try:
-        text = _left_stopped_path().read_text(encoding="utf-8-sig").strip()
-    except (OSError, ValueError):
-        return None
-    return text or None
-
-
-def clear_left_stopped_notice() -> None:
-    """Forget that notice: the next start has shown it."""
-    try:
-        _left_stopped_path().unlink()
-    except OSError:
-        pass
+    """The line for a script that gave up on the installer since the last start, or ``None``."""
+    return _left_stopped_text() if os.path.lexists(_left_stopped_path()) else None
 
 
 def _supervised() -> bool:
@@ -160,7 +150,6 @@ def _script(wait_pids: tuple[int, ...]) -> str:
             f"$RestartCwd = {desktop._ps_literal(os.getcwd())}",
             f"$GatewayOutput = {desktop._ps_literal(desktop._gateway_output())}",
             f"$LeftStoppedPath = {desktop._ps_literal(str(_left_stopped_path()))}",
-            f"$LeftStoppedText = {desktop._ps_literal(_left_stopped_text())}",
         ]
     )
     return header + "\n" + desktop.START_GATEWAY_BODY + _WAIT_BODY
@@ -192,8 +181,11 @@ def leave_start_to_install(*, spawn: Callable[..., int] = desktop._spawn_detache
     return starter
 
 
-def end_start_during_install(args: argparse.Namespace) -> None:
+def end_start_during_install(args: argparse.Namespace, *, left_stopped: bool = False) -> None:
     """End this gateway start when an install runs, and say when the gateway starts.
+
+    *left_stopped* says this start took the marker of a script that gave up on the
+    installer (``gateway_entry``), so it says that first.
 
     A start whose launcher reads the ready line fails instead: the gateway the script
     starts writes its output to a file, so the launcher would never get that line, and
@@ -201,10 +193,8 @@ def end_start_during_install(args: argparse.Namespace) -> None:
     scheduled task made: the gateway the script starts would run outside of it, where
     it can neither watch nor end it, so it is left to start again by its own rules.
     """
-    notice = left_stopped_notice()
-    if notice:
-        print(f"⚠ {notice}", file=sys.stderr, flush=True)
-        clear_left_stopped_notice()
+    if left_stopped:
+        print(f"⚠ {_left_stopped_text()}", file=sys.stderr, flush=True)
     if not installing_pids() or not desktop.headless_desktop_install():
         return
     if getattr(args, "json_ready", False) or getattr(args, "test_mode", False) or _supervised():

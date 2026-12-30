@@ -1419,9 +1419,11 @@ take the hold in `cli.main` after argument parsing.
   read is not the helper), the start leaves a detached PowerShell script that waits for
   those processes and then runs this start's own command line. A helper that leaves its
   installer running names it (`installer`) in the final record too, and the script starts
-  no gateway while that one runs; it then writes `desktop_start_left_stopped.txt`, a line
-  naming the installer log, which `kirocrew status` with no gateway answering prints and
-  the next start prints on stderr once and removes. The start writes the script's pid as `helper_pid` in `update_applying.json`, says on stdout that
+  no gateway while that one runs; it then creates the empty marker
+  `desktop_start_left_stopped` (create-new only, so a file there is never opened). While it
+  is there `kirocrew status` with no gateway answering prints a line naming the installer
+  log. Every Windows start removes it, the app's own included; the start whose removal
+  worked prints that line on stderr, so two starts at once do not both. The start writes the script's pid as `helper_pid` in `update_applying.json`, says on stdout that
   the gateway starts by itself after the update, and exits 0. A later start during the
   same install finds that script, or a helper that restarts the gateway, and leaves no
   second one. When the script cannot be started, the start goes on as if no install ran.
