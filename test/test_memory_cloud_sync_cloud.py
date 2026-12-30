@@ -469,7 +469,7 @@ async def test_a_listing_follows_every_page_and_ends_at_the_target_version(bff) 
 async def test_a_listing_that_never_ends_is_given_up_not_followed_forever(bff, monkeypatch) -> None:
     fake, origin = bff
     monkeypatch.setattr(cloud, "MAX_LIST_PAGES", 3)
-    fake.replies = [(200, {"namespace": NAMESPACE, "to": "v9", "nextToken": "more", "changes": []})]
+    fake.replies = [(200, {"to": "v9", "nextToken": str(i), "changes": []}) for i in range(3)]
 
     with pytest.raises(cloud.CloudError) as failed:
         await _memory(origin).list_changes(None)
@@ -524,3 +524,35 @@ async def test_oversized_change_page_reduces_limit_without_skipping(bff, monkeyp
     before, after = [call["input"] for call in fake.seen[1:]]
     assert after == {**before, "maxResults": before["maxResults"] // 2}
     assert after["from"] == "v1" and after["nextToken"] == "unread"
+
+
+@pytest.mark.asyncio
+async def test_full_change_listing_keeps_its_record_budget_after_smaller_pages(bff, monkeypatch):
+    fake, origin = bff
+    monkeypatch.setattr(cloud, "LIST_PAGE_SIZE", 4)
+    monkeypatch.setattr(cloud, "MAX_LIST_PAGES", 2)
+    monkeypatch.setattr(cloud, "MAX_LIST_IDS", 8)
+    monkeypatch.setattr(kiro_calls, "MAX_RESPONSE_BYTES", 400)
+    ids = [f"crew-{i:040x}-0" for i in range(5)]
+    rows = [{"type": "ADD", "memoryId": rid} for rid in ids]
+    fake.replies = [
+        (200, {"changes": [{"content": "x" * 401}]}),
+        (200, {"to": "v2", "changes": rows[:2], "nextToken": "two"}),
+        (200, {"to": "v2", "changes": rows[2:4], "nextToken": "four"}),
+        (200, {"to": "v2", "changes": rows[4:]}),
+    ]
+    listing = await _memory(origin).list_changes(None)
+    assert listing.written == tuple(ids) and listing.cursor == "v2"
+    assert [call["input"]["maxResults"] for call in fake.seen] == [4, 2, 2, 2]
+
+
+@pytest.mark.asyncio
+async def test_a_change_listing_refuses_a_repeated_continuation(bff):
+    fake, origin = bff
+    row = {"type": "ADD", "memoryId": "crew-" + "a" * 40 + "-0"}
+    fake.replies = [
+        (200, {"to": "v2", "changes": [row], "nextToken": token}) for token in ("a", "b", "a")
+    ] + [(200, {"to": "v2", "changes": []})]
+    with pytest.raises(cloud.CloudError) as failed:
+        await _memory(origin).list_changes(None)
+    assert failed.value.kind == cloud.KIND_UNAVAILABLE and len(fake.seen) == 3

@@ -8836,7 +8836,11 @@ the owner signs in again, the next round creates the record (expected revision z
 reads it back for its owner. Another account does not pass the source check, and a record
 that was created and then deleted in the account is not created again.
 
-A change listing retains at most 200,000 validated Crew record IDs across writes and removals, with at most 1,000 entries per page. An invalid or oversized page leaves the saved cursor unchanged.
+A change listing retains at most 200,000 validated Crew record IDs across writes and
+removals. It asks for up to 1,000 entries per page and halves that size at the same
+continuation if a reply is too large. Smaller pages keep the same total ID budget.
+A repeated continuation or 200 empty pages that still name a continuation stop the
+listing. Only a complete listing advances the saved cursor.
 
 Structured facts project their text from the scrubbed native value. Their fingerprint includes the projection version, so the next successful upload pass refreshes older records without changing their IDs.
 

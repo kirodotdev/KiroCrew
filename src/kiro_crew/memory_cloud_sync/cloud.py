@@ -41,9 +41,9 @@ AUDIT_ROUND = "memory_cloud_sync_round"
 
 #: Changes one listing page asks for: the most the API takes.
 LIST_PAGE_SIZE = 1000
-#: Pages one listing follows at most, so a backend that keeps answering a
-#: ``nextToken`` cannot keep a pass listing forever.
+#: Page budget for live listings and for change pages that return no IDs.
 MAX_LIST_PAGES = 200
+MAX_PAGE_TOKEN_CHARS = 4096
 # Count both writes and removals, including duplicates, before retaining a page.
 MAX_LIST_IDS = 200_000
 #: Records one ``ListMemories`` page asks for: the most the API takes.
@@ -311,7 +311,9 @@ async def memory_pages(
         last = "nextToken" not in page
         token = "" if last else page["nextToken"]
         if not last and (
-            not isinstance(token, str) or not 0 < len(token) <= 4096 or token in tokens
+            not isinstance(token, str)
+            or not 0 < len(token) <= MAX_PAGE_TOKEN_CHARS
+            or token in tokens
         ):
             raise CloudError("ListMemories", KIND_INVALID)
         yield rows
@@ -404,9 +406,10 @@ class CloudMemory:
         written: list[str] = []
         removed: list[str] = []
         token: str | None = None
-        target: str | None = None
+        token_digests: set[bytes] = set()
+        empty_pages = 0
         size = LIST_PAGE_SIZE
-        for _page in range(MAX_LIST_PAGES):
+        while True:
             payload: dict[str, Any] = {"namespace": self.namespace, "maxResults": size}
             if cursor:
                 payload["from"] = cursor
@@ -439,13 +442,22 @@ class CloudMemory:
                 or not to
             ):
                 raise CloudError("ListMemoryChanges", KIND_UNAVAILABLE)
-            target = to
             for raw in listed:
                 record_id = raw.get("memoryId") if isinstance(raw, dict) else None
                 if not records.is_remote_id(record_id):
                     raise CloudError("ListMemoryChanges", KIND_UNAVAILABLE)
                 (removed if raw.get("type") == "REMOVE" else written).append(record_id)
-            token = answer.get("nextToken") if isinstance(answer.get("nextToken"), str) else None
-            if not token:
-                return Listing(tuple(written), tuple(removed), target)
-        raise CloudError("ListMemoryChanges", KIND_UNAVAILABLE)
+            if "nextToken" not in answer:
+                return Listing(tuple(written), tuple(removed), to)
+            token = answer["nextToken"]
+            if not isinstance(token, str) or not 0 < len(token) <= MAX_PAGE_TOKEN_CHARS:
+                raise CloudError("ListMemoryChanges", KIND_UNAVAILABLE)
+            # Retain a fixed-size fingerprint per continuation, not the full token.
+            digest = hashlib.sha256(token.encode("utf-8")).digest()
+            if digest in token_digests:
+                raise CloudError("ListMemoryChanges", KIND_UNAVAILABLE)
+            token_digests.add(digest)
+            if not listed:
+                empty_pages += 1
+                if empty_pages >= MAX_LIST_PAGES:
+                    raise CloudError("ListMemoryChanges", KIND_UNAVAILABLE)
