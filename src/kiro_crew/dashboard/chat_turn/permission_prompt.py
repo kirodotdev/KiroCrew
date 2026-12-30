@@ -285,7 +285,7 @@ async def _on_permission_prompt(
     _by_session: list[bool] = []
     # Imported here: this body runs on the chat runner module's globals.
     from kiro_crew.agent_sdk.tool_input import stated_reason
-    from kiro_crew.dashboard import chat_tool_data, crew_tool_data
+    from kiro_crew.dashboard import approval_card_wait, chat_tool_data, crew_tool_data
 
     _shown_ask = await chat_tool_data.ask(turn, event)
     perm_meta = {
@@ -676,6 +676,14 @@ async def _on_permission_prompt(
     # The Slack click resolves THIS future on this slot (request ids recur
     # across slots); we remain the sole caller of approve_tool/reject_tool below.
     _slack_approval_ts: str | None = None
+    _hook_requested: asyncio.Task | None = None
+
+    def _answer_by_session() -> None:
+        if state.resolve_slot_approval(
+            slot, str(event.request_id), True, expected_future=fut, by_session=True
+        ):
+            _by_session.append(True)
+
     if (
         # A row pre-declined at its append is not mirrored: the ``finally`` below
         # would delete the card the moment its post returned.
@@ -694,13 +702,11 @@ async def _on_permission_prompt(
         # Nor into a thread an app linked whose rules withhold it (asked above).
         and not _approval_link_withheld
     ):
-        _mirrored_to = (slot._slack_channel, slot._slack_thread_ts)
-
-        def _mirror_left() -> bool:
-            # Asked while the card waits out a 429: the thread was disconnected since.
-            linked = slot._slack_linked and (slot._slack_channel, slot._slack_thread_ts)
-            return linked != _mirrored_to or slack_mirror_is_paused(state, session_key)
-
+        # The post can wait out a 429, with the dashboard's card answerable all along.
+        _mirror_left = approval_card_wait.mirror_left(state, slot, session_key)
+        _hook_requested = approval_card_wait.schedule_requested(
+            state, turn, event, slot_key=slot.key, session_key=session_key
+        )
         try:
             # A Slack Code channel's own session posts top-level,
             # where its replies go (the mirror's own rule, read
@@ -723,41 +729,44 @@ async def _on_permission_prompt(
             # Imported here: this body runs on the chat runner module's globals.
             from kiro_crew.slack.turn_requester import turn_requester as _slack_turn_requester
 
-            _slack_approval_ts = await post_linked_approval(
-                state.slack_client,
-                slot._slack_channel,
-                _approval_thread,
-                event.request_id,
-                session_key,
-                (f"{_slack_lead}{event.title}" if _slack_lead else event.title),
-                event.tool_input or "",
-                # The identity as the event carries it: the Slack card names the
-                # server only when the flag proves the pair.
-                mcp_server_name=event.mcp_server_name,
-                tool_name=event.tool_name,
-                mcp_identity_trusted=event.mcp_identity_trusted,
-                slot_key=slot.key,
-                future=fut,
-                channel_trust=_approval_thread is None or _thread_trust,
-                thread_trust=_thread_trust,
-                # No other grant's button beside a yes that covers the session.
-                offer_trust=not turn._session_kinds,
-                # The shared user whose message alone opened this turn may answer
-                # its own call too. A code channel's own session stays the owner's,
-                # and so does a child's call: a background child can outlive the
-                # turn that started it and ask under a later one. Only a backend
-                # that marks its children's calls can tell them apart
-                # (``child_calls_marked``, as ``deny_override`` requires).
-                requester=(
-                    _slack_turn_requester(slot)
-                    if _approval_thread is not None
-                    and getattr(event, "child_calls_marked", False) is True
-                    and not getattr(event, "sub_session_id", "")
-                    and not getattr(event, "native_child_call", False)
-                    else ""
-                ),
-                withdrawn=_mirror_left,
-            )
+            # As in the wait below: a session's yes given meanwhile answers this card.
+            _shared = turn._session_kinds if takes_answers(slot, turn) else ()
+            with session_approvals.answered_with(slot, _shared, _answer_by_session):
+                _slack_approval_ts = await post_linked_approval(
+                    state.slack_client,
+                    slot._slack_channel,
+                    _approval_thread,
+                    event.request_id,
+                    session_key,
+                    (f"{_slack_lead}{event.title}" if _slack_lead else event.title),
+                    event.tool_input or "",
+                    # The identity as the event carries it: the Slack card names the
+                    # server only when the flag proves the pair.
+                    mcp_server_name=event.mcp_server_name,
+                    tool_name=event.tool_name,
+                    mcp_identity_trusted=event.mcp_identity_trusted,
+                    slot_key=slot.key,
+                    future=fut,
+                    channel_trust=_approval_thread is None or _thread_trust,
+                    thread_trust=_thread_trust,
+                    # No other grant's button beside a yes that covers the session.
+                    offer_trust=not turn._session_kinds,
+                    # The shared user whose message alone opened this turn may answer
+                    # its own call too. A code channel's own session stays the owner's,
+                    # and so does a child's call: a background child can outlive the
+                    # turn that started it and ask under a later one. Only a backend
+                    # that marks its children's calls can tell them apart
+                    # (``child_calls_marked``, as ``deny_override`` requires).
+                    requester=(
+                        _slack_turn_requester(slot)
+                        if _approval_thread is not None
+                        and getattr(event, "child_calls_marked", False) is True
+                        and not getattr(event, "sub_session_id", "")
+                        and not getattr(event, "native_child_call", False)
+                        else ""
+                    ),
+                    withdrawn=_mirror_left,
+                )
             if _slack_approval_ts is None and not fut.done() and not _mirror_left():
                 # Delivery failed: do not park for the whole approval window.
                 # Resolve the future now (reject) and tell the user, so a
@@ -780,7 +789,7 @@ async def _on_permission_prompt(
                 _host_deny_cause = DENY_CAUSE_APPROVAL_UNDELIVERABLE
                 _host_deny_reason = "the approval prompt could not be delivered to Slack"
             elif _slack_approval_ts is None:
-                # The dashboard answered meanwhile, or the thread was disconnected.
+                # Answered meanwhile, or the thread or Slack itself was disconnected.
                 logger.warning(
                     "Linked approval not posted to Slack; the dashboard decides tool %r",
                     _log_title,
@@ -799,6 +808,9 @@ async def _on_permission_prompt(
                     _decision_id,
                     # No request was logged yet, so no decision is either.
                     log_closed=True,
+                    hook_requested=_hook_requested,
+                    hook_event=event,
+                    hook_session_key=session_key,
                 ),
                 "rejected",
                 host_cancelled=True,
@@ -926,6 +938,9 @@ async def _on_permission_prompt(
         slack_channel=slot._slack_channel,
         slack_ts=_slack_approval_ts,
         worker_relay=_worker_relay,
+        hook_requested=_hook_requested,
+        hook_event=event,
+        hook_session_key=session_key,
     )
     # A card that may outlive the wait is waited for briefly, and not at all once this
     # turn went on without an earlier one: the person is away, and each further card
@@ -1018,18 +1033,10 @@ async def _on_permission_prompt(
             # A turn a Slack channel message started tells its thread (one plain call).
             from kiro_crew.channel_host import card_notice
 
-            # Notify-only ``ApprovalRequested``: its own task, never awaited here, so a
-            # hook cannot hold up or answer the card. The card's close fires
-            # ``ApprovalDecided`` after it, on whichever path decides the card. A
-            # turn a messaging channel started fires neither.
-            if not (turn._directive_channel_origin or card_notice.started_turn(slot.key)):
-                from kiro_crew.hook_approval_events import schedule_approval_requested
-
-                _open_card.hook_requested = schedule_approval_requested(
-                    state, event, session_key=session_key
+            if _open_card.hook_requested is None:
+                _open_card.hook_requested = approval_card_wait.schedule_requested(
+                    state, turn, event, slot_key=slot.key, session_key=session_key
                 )
-                _open_card.hook_event = event
-                _open_card.hook_session_key = session_key
 
             # The tool's name, or the harness's own tool id (``claude#Edit``): never
             # the title or input, which carry the call's arguments.
@@ -1052,14 +1059,7 @@ async def _on_permission_prompt(
 
             crew_api_chat_events.approval_raised(state, slot, str(event.request_id), fut)
 
-            def _answer_by_session() -> None:
-                if state.resolve_slot_approval(
-                    slot, str(event.request_id), True, expected_future=fut, by_session=True
-                ):
-                    _by_session.append(True)
-
-            # A yes to the same kinds on a sub-agent's card answers this one, on a turn an
-            # earlier yes may answer.
+            # A yes to the same kinds on a sub-agent's card answers this one.
             _shared = turn._session_kinds if takes_answers(slot, turn) else ()
             turn._card_waited = (str(event.request_id), fut)
             with session_approvals.answered_with(slot, _shared, _answer_by_session):
