@@ -1,0 +1,453 @@
+---
+title: Decision cards, a Bot's question that every dashboard tab shows in one tray
+status: accepted
+author: buluoray
+created: 2026-12-21
+last-audited: 2026-12-28
+audited-at: 8e6e0e5300
+doc-pr: 51247
+implementation-prs: [51247]
+tracking-issues: [51244]
+supersedes: []
+superseded-by: []
+---
+
+# RFC: Decision cards, a Bot's question that every dashboard tab shows in one tray
+
+- Status: accepted. The gateway's code ships in the same PR as this document,
+  [#51247](https://github.com/kirodotdev/KiroCrew/pull/51247), and the dashboard's in a second PR on
+  top of it, behind the `decision_cards` Feature Preview, off by default. Answers
+  [#51244](https://github.com/kirodotdev/KiroCrew/issues/51244). Accepted 2026-12-29 by
+  maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8192371857)).
+- Code facts are measured with both PRs applied, on top of `8e6e0e5300` (main, 2026-12-28).
+
+## Summary
+
+A Bot that needs the person to pick between a few answers opens a **decision card** from its own chat and keeps
+working. A card holds a title, one to four answers and, optionally, a short evidence page the Bot wrote. The
+gateway keeps every open card, so every dashboard tab shows the same list, on every page of its main window, in one tray
+that opens at the bottom and minimizes to a small count. When the person picks an answer, the gateway sends one message into that Bot's own chat. An answer
+is never a tool approval and never reaches another chat.
+
+The whole feature sits behind the `decision_cards` Feature Preview, which is off by default. Off, no card is opened
+or listed and there is no tray; a card answered before still shows in its chat (Rollout).
+
+## Motivation
+
+### Current state
+
+A Bot asks a question of its own wording in two main ways today:
+
+1. It ends a message with an `[OPTIONS: ...]` line.
+2. It raises an `ask_question` card, which blocks its turn until the person answers or dismisses it, or its wait ends.
+
+Both start in that Bot's chat and are answered for that chat alone. The sidebar marks a chat that waits, and the Bot's
+own Dashboard page can list what waits in its chat.
+
+### Problem
+
+A person who runs several Bots has, by default, no one list over the page they are on of every question that waits on
+them. The All Dashboards page has one, on a page of its own. The Command Bar opens over any page and lists question
+cards, but not a chat that waits on an `[OPTIONS: ...]` line. A question also scrolls out of view once the Bot keeps
+working. The gateway holds an open `ask_question` card in memory only, so a restart loses it.
+
+## Goals
+
+- A Bot opens, lists and withdraws its own cards with three tools.
+- The gateway keeps the open cards on disk, so they survive a restart.
+- Every dashboard tab shows the same open cards from every Bot, in one tray, on every page.
+- An answer reaches the card's own Bot exactly once, as one message in that Bot's own chat.
+- An answer is never taken as the answer to a tool approval, a permission prompt or a question card.
+- With the preview off, no card can be opened or answered and no existing behaviour changes; cards kept from when it was on are touched only in the cases that Rollout lists.
+
+## Non-goals
+
+- Approval cards (a pending tool approval shown in the tray). That is later work, under the same switch.
+- Cards from any chat other than a Bot's own chat with the owner: plain sessions, conductor chats, workers,
+  subagents, apps and messaging channels.
+- Answering several cards at once (a list view with one-tap or answer-all controls). That is later work.
+- Listing decision cards on a Bot's Dashboard page (the `waiting` fold) or in the notification drawer.
+- A desktop window for the cards.
+- Moving or resizing the tray.
+
+## Design
+
+### 1. What a card is
+
+A Bot opens a card with these fields. `validate_open` in `src/kiro_crew/dashboard/decision_card_open.py` checks
+every one of them, and refuses a field that is too long with `400 invalid_card`. It never cuts the text.
+
+- `kind`: one of `choose`, `go`, `value`, `confirm` (`KINDS`).
+- `title`: one question, at most 120 characters (`TITLE_MAX_CHARS`).
+- `subtitle`: optional, at most 240 characters (`SUBTITLE_MAX_CHARS`), for what this is about and why it is asked now.
+- `answers`: one to four (`MAX_ANSWERS`). Each answer has:
+  - an `id` that matches `[a-z0-9][a-z0-9_-]{0,31}` (`_ANSWER_ID_RE`), unique on the card; `later` is reserved;
+  - a `label`, the button text, at most 24 display units (`LABEL_MAX_CHARS`). Each code
+    point counts by itself: a wide or full-width character, as Chinese ones are, and most symbols that draw as an emoji
+    count 2, a mark or format character that takes no room of its own 0, any other 1 (`display_width`). So 24 units are 24 Latin letters or 12 Chinese characters. The label is
+    also the reply the answer sends, so what the owner reads on the button is what the Bot reads. No two answers of a
+    card have the same label;
+  - an optional `effect`, one sentence on what happens if the answer is picked, at most 60 display units
+    (`EFFECT_MAX_CHARS`). On an open card with two answers that send at one press it stands in the answer's button,
+    under its label, and nowhere else;
+  - an optional `hint`, a few words shown with its picture, its name or its button, at most 16 display units
+    (`HINT_MAX_CHARS`). An answer has an `effect` or a `hint`, not both. Unless the answers have pictures, every answer
+    has a `hint` or none has;
+  - an optional `picture`, for a choice that is made by looking: an SVG, a small PNG, JPEG or WebP as a `data:` URL,
+    at most 48 KiB as that URL (`PICTURE_MAX_BYTES`), or the absolute path of a picture file, under the same limits as `images`
+    below. Every answer has one, or none has;
+  - an optional `final` flag, for an answer that cannot be taken back: it deletes, publishes, sends to other people
+    or spends money. A card with one never sends at one press and shows no answer as recommended. The Bot sets the
+    flag; no word in a label is read for it;
+  - an optional `recommended` flag. At most one answer may set it. A label that writes "recommended" (or 推荐)
+    into itself is refused, because the flag says so: the dashboard marks that answer itself.
+- A Bot may still send `send` on an answer, or `later` or `later_send` on the card. The open is not refused and they
+  are ignored.
+- `body_html`: optional evidence, at most 128 KiB as UTF-8 (`BODY_MAX_BYTES`), drawn between the title and the
+  answers. The Bot designs it: HTML with a `<style>`, inline SVG, tables and `data:` images. A page of plain text
+  elements alone is drawn by the dashboard itself, which may move a short closing line with the time of the check to the
+  card's top.
+- `images`: optional, one to four real pictures the question is about (`IMAGES_MAX`), each a `path` and a `caption`.
+  The Bot names each by its absolute path: a PNG, JPEG, WebP, GIF or BMP file of at most 15 MB and 16 million pixels, and
+  20 MB for one card's files together (`src/kiro_crew/dashboard/decision_card_images.py`). The Bot's own tool process
+  reads the file, through the gate a chat's own pictures are read by (`safe_read_file_bytes_nolink`): a regular file, no
+  link, nothing sensitive. The gateway opens no path a Bot wrote. It takes the bytes, writes each picture again as a
+  WebP of at most 6 million pixels (1 million for an answer's picture), and keeps that copy. A caption is at most 24
+  display units, and each picture needs one when there are two or more. A card with `images` holds no drawing, no
+  `chart`, no `big` and no answer pictures.
+- `look`: optional, the card's own colours (`surface`, `ink`, `muted`, `accent`), corner `radius` (2 to 20), title type
+  (`title`, `sans` or `serif`) and `art`, an SVG of at most 16 KiB (`ART_MAX_BYTES`) behind the whole card. A look names
+  all four colours, each as `#rgb` or `#rrggbb`, and any other field in it is refused. A card without a look takes the
+  colours of the Bot's own Dashboard page when that page's theme sets them and they pass the contrast below
+  (`panel_look`; a `muted` the theme leaves out is taken from `ink`), and the dashboard's own colours otherwise.
+  Contrast with `surface` is measured at open: at least 7 for `ink`, 4.5 for `muted`, 3 for `accent`. A lower one
+  refuses the open with its number. `art` shows in full only in the card's outer 6 px, where the dashboard writes
+  nothing. Inside, no point of it shows at more than one fifth, and a fainter mark stays as drawn. A look with `art`
+  must keep 4.5 for `ink` and 3 for `muted` over the darkest and the lightest it can be there.
+- `chart`: optional facts the dashboard draws (`src/kiro_crew/dashboard/decision_card_chart.py`): `checks` (rows
+  that each say `ok` or `bad`) or `changes` (rows of what is set now and after). A fault refuses the open and names
+  the field and what to send instead; the chart is never dropped. The gateway also takes `scale` (values against an
+  upper limit), `timeline` (rows of local times) and `big` (one reading before and after), which the tool does not
+  offer: a Bot draws those itself.
+
+The Bot designs the evidence and the look, and writes the words of the title and the answers. The dashboard draws who
+asks, the title, the answers, the reply box and the tray's own buttons, and a Bot cannot change what those do.
+
+A card whose fields are valid is still refused when it would be hard to read
+(`src/kiro_crew/dashboard/decision_card_checks.py`). The refusal tells every one of these faults at once, with what to
+do instead, except the height of a drawing, which is told once the rest is right. The Bot then opens the card again. A
+card already stored is never checked again.
+
+- It shows no evidence: no `images`, no `chart`, no `big`, no `pre`, big number, SVG, picture, table or `<style>` in the
+  page, and the answers do not all have an `effect`, all a `hint` or all a `picture`.
+- The words its page shows count more than 100 (`READING_MAX`): a Chinese, Japanese or Korean character counts 1, any
+  other word 1.5, and a run of more than 20 letters 1.5 for every 6 of them. A `pre` counts nothing, nor does a short
+  closing paragraph of its own that holds a clock time (at most 40 display units, `CHECKED_UNITS_MAX`).
+- Its page stands taller than 300 px on a phone or on a computer (`EVIDENCE_MAX`). A drawing is measured in a picture of
+  the card, before anything is saved, and a few pixels are allowed for the fonts of the person's browser. When no
+  picture can be taken the card opens, and what does not fit scrolls. The height of a plain page is an estimate from
+  its lines, so it is refused only over 340 px, and the refusal says that it is an estimate.
+- Its page is a picture with no words, and no `aria-label`, `alt` or SVG `title` says what it shows.
+- Its plain page has two blocks in a row (paragraphs, list items, or lines parted by a `br`) that open with a bold label
+  and a colon.
+- Its `checks` has more than four rows.
+- It has `images` and also a drawing, a `chart`, a `big` or answer pictures.
+
+The gateway counts the title and the subtitle in code points after redaction, so a Chinese line gets the same room as an
+English one; the Bot's tool holds them to the same limits before redaction too. The label is
+measured in display units, because it must fit a button, and so are `effect`, `hint`, a caption and a chart's words. Each
+of those also holds at most four times as many code points as units, since a combining mark has no width. The tool
+description in `src/kiro_crew/mcp_mate_decision_cards.py` states the limits of the fields a Bot fills most, so a Bot
+that never reads the skill still sees those. A refusal names any other.
+
+`src/kiro_crew/dashboard/decision_card_page.py` checks the page (`check_page`):
+
+- A **plain** page holds only `p`, `br`, `b`, `strong`, `i`, `em`, `ul`, `ol`, `li`, `code`, `pre`, `a`, and `h1` to
+  `h6` (`PAGE_ELEMENTS`), with no `style` and no `class`. Its other attributes are held against no list, only read for
+  credentials and private links: the dashboard draws the elements itself and drops them, but for a link's address, which it shows as text.
+- A **drawn** page may add layout elements, tables, `img` with a `data:` URL, `style` and SVG (`DRAWN_ELEMENTS`). Its
+  elements and the attributes of its SVG are checked against lists of what is allowed, its other attributes and its CSS
+  against lists of what is refused. It holds no script, link, form, event attribute, address that loads something,
+  `@import` or `@keyframes`. Its CSS also holds no `image-set()`, `attr()`, `blur()`, `drop-shadow()`,
+  `stroke-dasharray` or `<`, and one `<style>` or `style` attribute at most 100 `url()`.
+- Neither holds a comment, a declaration, an instruction (`<?`), a control character, an `<mcwidget>` block, or text
+  between a table's cells.
+
+### 2. Who opens a card
+
+Only a Bot, from its own chat with the owner. The Bot has three tools on the `kirocrew-mate` server
+(`src/kiro_crew/mcp_mate_decision_cards.py`):
+
+1. `decision_card` opens a card, or saves a draft of one, and returns without waiting for the person. Checking pictures
+   or a drawing can take some seconds.
+2. `decision_card_list` lists the Bot's own cards, a draft, open or being answered, with age and expiry, so the Bot
+   finds them again after a compaction or a restart. A draft also says in how many seconds it opens by itself.
+3. `decision_card_withdraw` takes one of its cards back, for example when a message the person typed settles it.
+
+A card with a drawn page is a **draft** first, when a picture of it can be taken and saved and the chat has no draft with
+the same title, which the call would open instead. It is saved, only its Bot sees it, and
+the tool's reply names a picture of the card for the Bot to look at. The Bot sends the whole card again with the draft's
+id (`draft`), and that call opens it. A draft the Bot does not send again opens by itself after 300 seconds
+(`DRAFT_SECS`) or at a restart, so the question still reaches the owner. When no picture can be taken the card opens at
+once.
+
+The tools call `POST /api/agent-decision/open`, `POST /api/agent-decision/list` and
+`POST /api/agent-decision/{card_id}/withdraw` (`src/kiro_crew/dashboard/handlers/decision_cards.py`). These are
+strict internal paths. The caller is the session the transport attests, and that session must be a Bot's own chat:
+the chat's agent must equal the Bot the session is bound to (`_caller_thread`). A session that is not attested gets
+`403 session_unattested`, and an attested one that is not a Bot's own chat gets `403 not_a_bot_thread`. A card names no
+target. It always goes to the caller's own chat.
+
+The tool makes the `card_id`. When it cannot tell whether an open went through, it does not send the open again: it tells
+the Bot to look for that id with `decision_card_list` first, so one question does not become two cards. The tools are
+granted by default (`src/kiro_crew/agent_parts/spec_grants.py`, `src/kiro_crew/config/defaults.json`), because a card
+spends nothing and approves nothing by itself. The `decision-cards` skill
+(`src/kiro_crew/builtin_skills/decision-cards/SKILL.md`) tells a Bot that whatever waits on the person gets a card, and
+to ask in chat only when a card cannot be opened at all. It says a card is never for a tool approval, a permission or a
+credential.
+
+### 3. Where the gateway keeps cards
+
+The store (`DecisionCardStore` in `src/kiro_crew/dashboard/decision_cards.py`) keeps
+`decision-cards/decision_cards.json` under the data home. Each change is appended to `decision_cards.log` beside it
+(`src/kiro_crew/dashboard/decision_cards_log.py`), so it costs its own size and not that of every open card. The file is
+written whole when there is none yet, when its log cannot be added to, once the log would be larger than both the file
+and 1 MiB, after a write that failed, when a chat is deleted while the file or its log names a waiting answer, and at a planned stop
+that finds a log. An older gateway reads only the file, so the write at a stop is for it; one that fails leaves
+the last changes in the log, and one that takes over 5 seconds is no longer waited for. A log that does not follow the file on disk is kept aside,
+not applied. A change is on disk before the Bot is told or a tab is pushed; a change whose write failed reaches neither.
+
+Every record carries a keyed MAC under a vault subkey, through the signed-file code the change-card store also uses
+(`src/kiro_crew/dashboard/signed_json_store.py`). On load, a record the gateway did not write, or one edited since,
+is dropped, and the rest load.
+
+There is no limit on the number of cards. Size limits hold instead:
+
+- The whole file is at most 24 MiB (`STORE_FILE_MAX`), the largest a restart takes; the log beside it, which a restart
+  reads too, grows no larger than the file or 1 MiB. An open that would make the file larger is refused with `409 decision_card_limit`, and the one writer refuses any file over it.
+- One chat's open cards may take at most a quarter of that, 6 MiB (`BOT_SHARE_MAX`), so one Bot cannot fill the
+  store for every other Bot. Past it, an open gets `409 decision_card_bot_limit`. A chat's first card is
+  never refused for its share, only when the whole store is full.
+- The picture files of one chat's open cards take at most 100 MiB together (`CHAT_MAX_BYTES`), with the same refusal
+  and the same exception for the first card.
+
+The page, the `art` and the answer pictures are kept in the record apart from the rest (`LONG_PARTS`). The log lines
+of an answer hold none of them, so what an answer adds to the log does not grow with them: under 1.2 KB for the card in
+`test/test_decision_cards_cost.py`. A whole write of the file includes them. The answer's row in the chat keeps the card
+it answered, those parts included; the row of a card the owner declined keeps only its question and its Bot's name.
+
+Pictures a Bot named by path are files in `decision-cards/pictures`; the record holds their names. A file goes once no
+card names it. An answer copies the ones its card shows into the chat's attachments, which are deleted with the chat. A
+declined card copies none, and a copy that fails does not stop the answer.
+
+Every text a Bot writes for a card is redacted at open; an answer's `id` is only held to its pattern. A credential or a private link in an SVG picture, in `art` or in a page's CSS
+refuses the open instead. The page is also checked as the dashboard will read it, decoded
+(`decoded_parts`): a page that still holds a credential or a private link once decoded is refused.
+
+### 4. One tray in every tab
+
+`GET /api/decision-cards` lists the open cards of every Bot for the owner's dashboard. The gateway pushes the
+`decision_cards_changed` event (`WS_EVENT`) over the owner's sockets whenever the list changes. Every tab reads the
+same list in the same order. A list names the gateway run it comes from (`epoch`) and a number that only rises within
+that run (`seq`), so a tab keeps the newest list of a run and takes any list of another run.
+
+The dashboard mounts one tray (`DecisionTrayMount` in `website/src/App.tsx`, code in
+`website/src/decisionCards/tray/`) at the bottom of the window, on every page of the main window; a pop-out or an
+embed has none. It holds the owner's open cards from every Bot. On a computer a count on the left shows how
+many cards wait, with the faces of up to three of their Bots, or the open card's Bot while one is open, and the small
+cards stand in a row beside it. On a page at most 991 px wide an open card hides the count, and the cards stand open side
+by side. A phone has no row of small cards: it shows the pill with the count or, with a card open, that card, the edges
+of the ones beside it and the tray's buttons. There, and on that narrow page, a press on the pill opens the first card.
+
+An open card shows who it is from, the question, the evidence, the answers and "Type a reply" (a box in the card for the
+owner's own words, sent as its answer). One answer that is not `final`, or two answers with no `final` and no picture,
+are buttons that send at one press (`CardActions.tsx`). Any other card's answers are one choice, sent
+with one button (Send below). It names the answer that is picked, or reads Send when none is and on a card whose only
+answer is `final`. A swipe
+on a phone, or the Left and Right keys, goes from an open card to the one beside it; neither ever sends an answer. An
+open card closes with Escape or a press beside it, on a computer with a press on its title, and with Minimize where that
+is drawn, which is not on a narrow page with a card open. A finger that
+pulls it down only scrolls what the card holds and never closes it.
+On a phone an answered card gives up its place in the row the moment it takes off. Every other card goes to its new place
+at once, together, so none leaves the screen and comes back.
+The tray minimizes to a pill with the count in the top bar. On a phone's Bot page the
+pill hangs under the Bot's name. Where the top bar has no room or no place for it, it hangs under the page's title,
+beside a page header's title where it would cover a field or a button and that place is free, or under the bar when the page has no title. Most numbers the tray's layout and motion share are in
+`website/src/decisionCards/tray/constants.ts`; the timing of opening is in `pace.ts` and the limits of a swipe in
+`cardSwipe.ts`.
+
+The tray stands over the page and takes no room from it, on a computer and on a phone. It is minimized until the owner
+opens it or, on a computer, a new card comes while they are not using a chat's input box. On a computer a card that comes
+while they are only raises the count, and brings the tray up once they are done. No card does so twice. On a phone a new
+card only raises the count, and the pill grows a little and goes back unless the owner asked for reduced motion.
+
+The tray has one setting, kept per browser (`traySettings.ts`): which end of the row a new card takes. Its button
+stands under Minimize in the tray. With a card open on a phone or a narrow page it stands at the window's bottom right,
+under the cards, and no card moves it.
+
+A bin stands beside that button, for a question the owner will not answer. It is there only while a card is open, and
+means that card. The first press asks: the key turns red and a red line stands round the card. A second press sends
+it. A press anywhere else, another card or a few seconds take the question back. The card then shrinks and fades
+where it stands, with a grey bin and no tick, because it is not an answer.
+
+`GET /api/decision-cards/{card_id}/frame?open={open_id}` returns the page, `art` and answer pictures of that open of the
+card, as stored; for a card opened again since under the same id it answers 404. The dashboard
+draws a plain page with `CardPageText` and a drawn page in a locked frame, `CardFrame` (Security and privacy).
+`GET /api/decision-cards/{card_id}/picture/{name}` returns one picture file that this stored card names, and no other file. The
+evidence is on the card as it opens. A long one scrolls inside the card, and the title, the answers and Send stay in
+view; in a window too short for that, the evidence and the answers scroll together.
+
+An answered card stays in its chat. A long page is not carried in the chat's own reads:
+`GET /api/chat/slots/{slot}/answered-card/{card_id}/page` returns it when it is shown, and
+`GET /api/chat/slots/{slot}/card-picture/{name}` returns a picture an answer put in that chat's attachments. Both are for
+whoever may read that chat, as its history is.
+
+### 5. What an answer does
+
+An answer is not a route of its own. The browser posts `POST /api/chat` with `origin: "decision_card"`, the card id,
+the answer id and the `open_id` of the card the owner saw, so an answer to a card replaced since is refused. It may also
+send `steer`, the owner's busy-send choice for that chat. The browser sends a `sendId` too; the gateway puts one of its
+own in its place, new for each send it lets through (`answer_send_id`). For an answer of the Bot's it sends no text. For a reply the owner typed
+the answer id is `_typed`, and `message` holds the words. The gateway (`answer_text_or_refusal`)
+does three things, not in this order:
+
+1. takes the answer's label from the card, or the typed words as they are (only blank ones are refused);
+2. checks that the card belongs to the chat the request names (`403 card_target_invalid` if not), and that the chat
+   is the same chat that opened it, not a new chat reopened under its name;
+3. runs the checks a Dashboard card's send gets (`card_send_refusal` in `card_send.py`): the owner's dashboard, an
+   existing Bot chat, the text rules. It skips the per-Bot "one-click sends" switch, because the host draws a
+   decision card's buttons from the card's own answers, and it never refuses a busy chat: while the Bot works, the
+   answer is steered into its turn or queued for a later one, by the owner's busy-send choice for that chat
+   (`decision_cards_busy.py`). It is queued, not steered, while the chat has an open approval, permission prompt or
+   question, while other messages wait, while a stop is under way and while sub-agents run (`may_steer`), and its row
+   retires no question card. A busy chat's answer is
+   on disk before the press is told it was taken: for a chat that is kept for memory on its card's own record
+   (`decision_cards_kept.py`), otherwise, or when the store has no room for it, in that chat's saved queue. When there
+   is no room for it, or the save fails, the answer is refused, and the card opens again in its place once no saved copy
+   of the answer is left.
+
+The turn reads `[Decision card: <title>] <label>` (`decision_turn_tag`). It is one message in that Bot's own chat.
+It is never an approval and never reaches another chat.
+
+A card the owner will not answer goes the same way, with the answer id `_declined` (`DECLINED_ANSWER_ID`). The words
+are the gateway's own (`DECLINED_WORDS`), whatever the send says: not answered, not a yes, not the recommended answer.
+They tell the Bot not to do the step that needed the answer, not to ask it again, and to go on with the rest. A
+question the owner leaves alone is not that: its card stays open until it is answered, withdrawn or expires. The chat
+keeps one line, "Not answered: <title>".
+
+An answer marked as an agent's send is refused
+(`decision_answer_not_person`), and so is one with an `Idempotency-Key` (`decision_answer_idempotency_key`).
+
+Two tabs cannot both answer one card. The first press reserves the card as `sending` on disk before the send runs;
+a second press meanwhile gets `409 decision_card_answering`. The browser sends a press again by itself when no reply
+comes, or one that a later try may get past (a busy or restarting gateway, say), always for the `open_id` that was pressed: a card open again since is answered only by a new press. Once the chat has the answer, a press with the same answer is
+told that it was taken already and sends nothing, and one with another answer gets `409 decision_card_answered`. The
+answer's row names the card. A card goes from `sending` back to open only when no turn read its answer: the chat refused
+it, or it was dropped while it waited (`reopen_discarded`). It is finished once that row is in the chat's transcript on
+disk (`settle_sending`). Its Bot may also withdraw it, and it may expire.
+
+### 6. Restart, withdraw and expiry
+
+- **Restart.** Open cards load back from the file and its log. The gateway settles `sending` cards at startup from the chat's
+  transcript. A restart reopens a `sending` card only when its record says that no turn read its answer. If an
+  old copy of the file brings back a card that was already answered, a press on it sends nothing, by the same rule as a
+  second press, so the Bot gets one answer, not two.
+- **Withdraw.** A Bot withdraws its own card with `decision_card_withdraw`. A message the person types into the
+  chat leaves the cards open; the Bot reads it and withdraws a card the message settles.
+- **Expiry.** A card leaves the list seven days after it is saved, as a draft or open (`CARD_TTL_SECS`,
+  `7 * 24 * 3600` seconds), `sending` cards included. One whose record keeps an answer that still waits stays until the chat's own file has that
+  answer. The number is a proposal.
+
+## Security and privacy
+
+- **Caller check on every route.** The owner's list and page routes (`_owner_refusal`) and the answer
+  (`card_send_refusal`) accept only the owner's dashboard: the machine owner, or a Shared Crew teammate
+  (`is_owner_dashboard_request`). An app token is refused on all of them. The caller is checked first, so a caller
+  that is not let in gets the same `403` for a real card id and an unknown one, and no store, transcript or chat is
+  read for it. The Bot routes accept only an attested Bot chat (`_caller_thread`).
+- **The answer is only a message.** It goes through the one chat send path, into the chat that opened the card.
+  While that chat is busy and has an open approval, permission prompt or question it is queued for a later turn, never
+  steered. In an idle chat it starts a turn of its own, once nothing holds that chat's queue. Either way its row retires no question, so it can never answer
+  one. A steer carries the owner's composer identity and
+  nothing more, so the turn's approvals stay as they were; its row is not marked as typed by a person, and it does not
+  release approvals a loop holds until the person is back. A turn of its own is a card's turn with no directive authority, as when the Bot is idle.
+- **A plain page is drawn from an allow-list.** `CardPageText` (`website/src/decisionCards/CardPageText.tsx`)
+  parses the page with `DOMParser`, whose document has no browsing context, so nothing in it loads or runs. It draws
+  only the allowed elements. Any other node shows as its source text. A link shows its text and address as text,
+  and is not clickable. No button inside the page can send.
+- **A drawn page stands in a locked frame.** `CardFrame` (`website/src/decisionCards/CardFrame.tsx`) uses the sandboxed
+  iframe that chat widgets and Dashboard pages use: its own opaque origin, no form, no popup, no navigation of the
+  dashboard, and a content policy that admits only the frame's own scripts, inline styles, `data:` and `blob:` images and
+  `data:` fonts, so no script of the page runs and nothing is asked of the network. The frame takes no press and no keyboard focus, so a drawn button or link does
+  nothing. The check at open is the second lock and tells the Bot what would not draw.
+- **A picture is an image.** `art` and the answer pictures are drawn as `<img>`, where an SVG runs no script and loads
+  nothing. They are checked at open by stricter rules than a drawn page: no style, no text in `art`, and at
+  most 500 characters of text in an answer's picture. A raster image in a `data:` URL is one still of at most 2 million
+  pixels. A picture file named by path is never shown as it was sent: the gateway draws it again (section 1).
+- **A drawing holds a short list of shapes.** A few hundred bytes of SVG can ask for far more drawing than their size
+  says, with copies of copies or a million dashes on one line. So every SVG, in a page or a picture, holds only plain
+  shapes, text, gradients, at most 20,000 dashes, and one use of a pattern of one box or line, with a tile of at least 8
+  each way (`src/kiro_crew/dashboard/decision_card_shapes.py`). It has at most 60 uses of `opacity` and no `<svg>` inside
+  another; in a page it may also hold styles, and has at most 100 elements inside one another. A pattern that a shape names never names another. As elements,
+  copies (`use`), markers, masks, clips and filters are refused; as attributes of an SVG they are refused too. The limits
+  hold for all the SVG of one page together, and for each picture by itself. They do not bound what a page's own CSS asks
+  of the browser, so they do not promise a page that draws quickly. Whether such a page slows only its frame or the whole
+  tab depends on the browser and was not measured for this document.
+- **A Bot cannot draw over the dashboard's parts.** The evidence stays inside its own box. The Bot's name, the title,
+  the answers and the buttons are the dashboard's own elements. The `art` stands behind them, and inside the card's
+  outer 6 px no point of it shows at more than one fifth, so it can neither hide them nor show words of its own that
+  read as theirs.
+- **What a card says is the Bot's word.** The gateway checks the form of a chart, not whether it is true, and redacts
+  every word in it, and the dashboard draws it with its own components. An `ok` in a `checks` chart, like a tick the Bot
+  draws on its own page, is what the Bot says.
+- **The store is hidden from sandboxed agent code.** The `decision-cards` directory is in
+  `_CREW_HIDDEN_LEAVES` (`src/kiro_crew/sandbox_leaves.py`), in every sandbox mode. A Bot reaches its cards only
+  through its tools. The records are still signed, so a record the gateway did not write is dropped on load.
+- **Redaction.** Every text a Bot writes for a card is redacted at open, or the open is refused where it cannot be cut
+  (section 3).
+
+## Rollout
+
+The feature is the `decision_cards` Feature Preview (Settings > Developer > Feature previews,
+`dashboard.feature_previews.decision_cards`, in `src/kiro_crew/config/sections_dashboard.py`). It is off by default
+and off in an LTS build.
+
+Off means:
+
+- every decision-card route, and a `POST /api/chat` with `origin: "decision_card"`, answers a caller it would let in
+  with `404 decision_cards_preview_off` (`decision_cards_gate.py`) before the store is loaded; the two routes that read
+  an answered card back from its chat are part of the chat's history and still answer;
+- no card is opened, listed, answered or settled, and no store file is created. Cards from a time when the preview was on
+  are touched in six cases only: when a Bot's chat is built late in the same run, its waiting answer goes back in its
+  queue; a waiting answer that was read or dropped is taken off its card, so that no later start
+  sends it again; one that is moved in its chat's queue is written with its new place; an answered card's page is read for its chat; the log is put into the file at a planned stop; and when
+  the owner deletes a chat, its waiting answers are taken off the disk;
+- the store module is not imported at boot, nor by a chat send that is not queued;
+- the Bot's three tools are not listed;
+- the tray loads nothing and draws nothing.
+
+Cards stored before the switch went off stay in the file and show again once it is back on, until they expire. Turning the
+switch on settles at once. The switch does not tell a runtime that is already running that the Bot's tool list has
+changed, so such a chat may see the tools only after its runtime starts again.
+
+## Backward compatibility
+
+Every route, the `decision_card` origin and the three tools are new. All are off by default, except the two routes that
+read an answered card from its chat, which find none until a card was answered. A Dashboard card's
+send (`origin: "dashboard_card"`) is unchanged and still needs the per-Bot switch. `has_open_decision` and the
+`waiting` fold do not count decision cards.
+
+## Alternatives considered
+
+1. **The `[OPTIONS: ...]` line.** It costs nothing to build, but the question is a line of one chat and scrolls
+   away. A person with several Bots goes from one marked chat to the next.
+2. **The `ask_question` card.** It is shown well, but it blocks the Bot's turn until the person answers or its wait
+   ends, and it belongs to that chat. A decision card lets the Bot keep working, and the person answers when they have
+   a moment.
+
+## Open questions
+
+1. **Approval cards.** Should a pending tool approval also show in the tray? This is later work under the same
+   switch. It needs its own design, because an approval is not a message and must keep its own checks.
+2. **Answering several cards at once.** A list view with one-tap or answer-all controls is later work. It must keep
+   the rule that each answer reaches only its own Bot, exactly once.

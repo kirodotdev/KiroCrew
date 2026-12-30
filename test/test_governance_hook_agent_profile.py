@@ -368,7 +368,7 @@ def test_a_parents_entry_covers_a_target_only_where_the_targets_profile_allows_i
     lead = declared_hooks("lead", spec, origin="user", session_key="subagent:run")
     target = declared_hooks(_AGENT, spec, origin="user", session_key="subagent:run")
     assert kth.hooks_left_out(target, lead[0]) == (
-        kth.RUN if target_events is None else kth.NOT_FIRED
+        kth.RUN if target_events is None else kth.POLICY_REFUSED
     )
 
 

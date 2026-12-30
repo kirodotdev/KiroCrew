@@ -16,7 +16,8 @@ own routes do not have (``crew_api_approvals``). Nor have the question routes: t
 a question card or an MCP server's form or link by a ``que_`` id (``crew_api_questions``).
 Nor has a change card's decision: it runs
 the card's plan through the routes the plan names (``crew_api_owner_cards``).
-Nor has the read of the gateway-wide settings, a closed list (``crew_api_owner_settings``).
+Nor have the gateway-wide settings: a closed list, checked and saved as the dashboard's
+config write does (``crew_api_owner_settings``).
 
 ``test/fixtures/crew_api_owner_openapi.json`` describes every Owner route registered
 here, and ``test_crew_api_owner.py`` fails when a route and its description
@@ -188,7 +189,10 @@ from kiro_crew.dashboard.crew_api_owner_cards import (
     owner_cards_route,
 )
 from kiro_crew.dashboard.crew_api_owner_goals import owner_goals_route
-from kiro_crew.dashboard.crew_api_owner_settings import api_owner_settings_read
+from kiro_crew.dashboard.crew_api_owner_settings import (
+    api_owner_settings_read,
+    api_owner_settings_update,
+)
 from kiro_crew.dashboard.crew_api_public_approvals import api_approval_list, api_approval_read
 from kiro_crew.dashboard.crew_api_response_background import lose_running_backgrounds
 from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
@@ -369,6 +373,7 @@ def register(app: web.Application) -> None:
     # A closed list of gateway-wide settings, for the machine owner alone
     # (crew_api_owner_settings).
     app.router.add_get("/v1/crew/owner/settings", api_owner_settings_read)
+    app.router.add_patch("/v1/crew/owner/settings", api_owner_settings_update)
     app.router.add_get("/v1/models", api_models)
     # One store for the Idempotency-Key of every Public POST that reads it.
     app[crew_api_idempotency.STORE_KEY] = crew_api_idempotency.IdempotencyStore()

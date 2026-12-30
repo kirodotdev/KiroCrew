@@ -585,7 +585,7 @@
     "/v1/crew/owner/settings": {
       "get": {
         "operationId": "get_v1_crew_owner_settings",
-        "summary": "The gateway-wide settings on a fixed list",
+        "summary": "The gateway-wide settings on a fixed list, and the version a change must send",
         "x-crew-tier": "owner",
         "parameters": [
           {"$ref": "#/components/parameters/CrewApiVersion"},
@@ -604,6 +604,39 @@
           },
           "401": {"$ref": "#/components/responses/Error"},
           "403": {"$ref": "#/components/responses/Error"},
+          "500": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "patch": {
+        "operationId": "patch_v1_crew_owner_settings",
+        "summary": "Change one or more of those settings in one write: all are saved, or none is",
+        "x-crew-tier": "owner",
+        "parameters": [
+          {"$ref": "#/components/parameters/CrewApiVersion"},
+          {"$ref": "#/components/parameters/RequestId"}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {"schema": {"$ref": "#/components/schemas/OwnerSettingsUpdate"}}
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The settings after the change",
+            "headers": {
+              "X-Request-Id": {"$ref": "#/components/headers/X-Request-Id"},
+              "Crew-API-Version": {"$ref": "#/components/headers/Crew-API-Version"}
+            },
+            "content": {
+              "application/json": {"schema": {"$ref": "#/components/schemas/OwnerSettings"}}
+            }
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "401": {"$ref": "#/components/responses/Error"},
+          "403": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
           "500": {"$ref": "#/components/responses/Error"},
           "503": {"$ref": "#/components/responses/Error"}
         }
@@ -1986,9 +2019,10 @@
       },
       "OwnerSettings": {
         "type": "object",
-        "required": ["settings"],
+        "required": ["version", "settings"],
         "additionalProperties": false,
         "properties": {
+          "version": {"type": "string"},
           "settings": {
             "type": "object",
             "additionalProperties": {"$ref": "#/components/schemas/OwnerSetting"}
@@ -1997,13 +2031,29 @@
       },
       "OwnerSetting": {
         "type": "object",
-        "required": ["value", "saved", "source", "restart_pending"],
+        "required": ["value", "saved", "source", "writable", "takes_effect", "restart_pending"],
         "additionalProperties": false,
         "properties": {
           "value": {"type": ["string", "integer", "null"]},
           "saved": {"description": "What config.json stores, in the version the gateway accepted; null when it stores nothing"},
           "source": {"enum": ["default", "config", "local_override"]},
-          "restart_pending": {"type": "boolean"}
+          "writable": {"type": "boolean"},
+          "takes_effect": {"enum": ["now", "new_sessions", "restart"]},
+          "restart_pending": {"type": "boolean"},
+          "choices": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "OwnerSettingsUpdate": {
+        "type": "object",
+        "required": ["version", "settings"],
+        "additionalProperties": false,
+        "properties": {
+          "version": {"type": "string", "minLength": 1},
+          "settings": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": {"type": ["string", "integer"]}
+          }
         }
       },
       "OwnerCardDecision": {

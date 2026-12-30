@@ -170,6 +170,17 @@ class OwedEnds:
             _tidy_owners, {_owner_of(row) for row in rows.values()} | {self._owner}
         )
 
+    async def owes(self, ids: set[str]) -> bool:
+        """Whether a record, of any owner, names one of *ids*: an end some Receiver reports.
+        A file that cannot be read is a yes."""
+        from kiro_crew.scheduling import pending
+
+        try:
+            rows = await asyncio.to_thread(pending.read_json, _path())
+        except OSError:
+            return True
+        return any(isinstance(rows.get(i), dict) for i in ids)
+
     def cancel(self) -> list[asyncio.Task[None]]:
         tasks = list(self._tasks)
         for task in tasks:

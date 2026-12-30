@@ -1004,7 +1004,7 @@ class Mask:
                 self.grant(os.path.realpath(folder), user)
             for folder in self._state:
                 os.makedirs(folder, exist_ok=True)
-            self._make_kiro_hooks()
+            self._make_kiro_folders()
             for folder in self.write_folders():
                 self.label_writable(folder)
             self.label_kiro_hooks()
@@ -1268,18 +1268,31 @@ class Mask:
         read_only = any(is_inside_entry(path, folder) for folder in self._kiro_read_only)
         return EXPOSE if read_only else WRITABLE
 
-    def _make_kiro_hooks(self):
-        """Create each absent configured hooks folder before anything is labelled, as the
-        Linux and macOS launchers do, so the labels below reach it: one the harness made
-        after the start would inherit a write folder's writable label. A folder that
-        cannot be made is passed by, since nothing here refuses a session."""
-        for hooks in self._kiro_hooks:
-            if any(is_under(hooks, hidden) for hidden in self._hide):
+    def _make_kiro_folders(self):
+        """Create each absent configured hooks folder, and each absent folder Kiro loads
+        hooks, agents and settings from that a write folder holds, before anything is
+        labelled, as the Linux and macOS launchers do for the hooks folders, so the labels
+        below reach it: one the harness made after the start would inherit a write
+        folder's writable label. One a write folder holds that is still absent afterwards
+        raises ``OSError``, which refuses the session (:meth:`apply`), because the harness
+        could create it there and write in it. A configured hooks folder no write folder
+        holds is passed by when it cannot be made."""
+        write = self.write_folders()
+        for folder in self._kiro_read_only:
+            held = any(is_inside_entry(folder, root) for root in write)
+            if folder not in self._kiro_hooks and not held:
                 continue
-            try:
-                self._make_folder(hooks)
-            except OSError:
+            if any(is_under(folder, hidden) for hidden in self._hide):
                 continue
+            if not held:
+                try:
+                    self._make_folder(folder)
+                except OSError:
+                    pass
+                continue
+            self._make_folder(folder)
+            if not os.path.lexists(folder):
+                raise OSError(_ERROR_PATH_NOT_FOUND, "a Kiro folder could not be made")
 
     def _make_folder(self, path):
         """Create *path* and its missing parents without following a link on the way.

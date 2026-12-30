@@ -244,6 +244,14 @@ def test_a_success_body_off_the_spec_is_reported_as_such() -> None:
         api.list_models(crew)
 
 
+def test_settings_from_a_gateway_without_the_change_route_still_read() -> None:
+    row = {"value": "auto", "saved": None, "source": "default", "restart_pending": False}
+    crew = _crew(lambda request: httpx.Response(200, json={"settings": {"agent.model": row}}))
+    read = api.get_owner_settings(crew)
+    assert read.version is None
+    assert read.settings["agent.model"].writable is None
+
+
 def test_stream_response_asks_for_a_stream_and_parses_each_event() -> None:
     sse = (
         ": keep-alive\n\n"
