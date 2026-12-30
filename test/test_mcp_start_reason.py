@@ -126,13 +126,16 @@ class TestLauncher:
     def test_a_bare_command_not_on_the_path(self, home, bin_dir):
         assert _named(_entry(MISSING, str(bin_dir))) == [StartFailure(NOT_ON_PATH, MISSING)] * 2
 
-    def test_an_absolute_command_that_does_not_exist(self, home, tmp_path):
-        missing = str(tmp_path / "gone" / "tiny-mcp")
+    def test_a_command_path_that_does_not_exist(self, home, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)  # a short relative path: the temp root is never in it
+        missing = os.path.join("gone", "tiny-mcp")
         assert _named(_entry(missing)) == [StartFailure(NO_SUCH_FILE, missing)] * 2
 
     @pytest.mark.skipif(os.name == "nt", reason="the execute bit is POSIX")
-    def test_an_absolute_command_that_cannot_run(self, home, bin_dir):
-        plain = str(_script(bin_dir, "tiny-mcp", "#!/bin/sh\n", 0o600))
+    def test_a_command_path_that_cannot_run(self, home, bin_dir, tmp_path, monkeypatch):
+        _script(bin_dir, "tiny-mcp", "#!/bin/sh\n", 0o600)
+        monkeypatch.chdir(tmp_path)
+        plain = os.path.join(bin_dir.name, "tiny-mcp")
         assert _named(_entry(plain)) == [StartFailure(CANNOT_RUN, plain)] * 2
 
     def test_a_launch_file_it_cannot_read(self, home):
@@ -189,6 +192,8 @@ class TestLauncher:
         [
             f"TOKEN={SECRET} tiny-mcp",
             f"https://user:{SECRET}@example.invalid/mcp",
+            f"https://example.invalid/mcp/{SECRET}",
+            f"https://example.invalid:8443/mcp/{SECRET}",
             f"--token={SECRET}",
             f"-t{SECRET}",
             f"/opt/{SECRET} dir/tiny-mcp",
@@ -214,9 +219,32 @@ class TestLauncher:
         assert SECRET not in json.dumps(report.payload()) + report.problem_summary()
         assert SECRET not in caplog.text
 
-    def test_a_plain_command_is_still_named(self):
-        for plain in (MISSING, "/Users/a/.local/bin/tiny-mcp", "C:\\Tools\\tiny-mcp.exe"):
-            assert kas_env_shim._nameable(plain), plain
+    @pytest.mark.parametrize(
+        ("command", "named"),
+        [
+            ("npx", True),
+            ("uvx", True),
+            ("./run.sh", True),
+            ("/usr/local/bin/node", True),
+            ("C:\\tools\\x.exe", True),
+            ("~/bin/tiny-mcp_2+x", True),
+            (f"https://example.invalid/mcp/{SECRET}", False),
+            (f"https://example.invalid:8443/mcp/{SECRET}", False),
+            (f"example.invalid:8443/{SECRET}", False),
+            (f"TOKEN={SECRET}", False),
+            ("user@host", False),
+            ("tiny-mcp --flag", False),
+            ("//host/x", False),
+            ("\\\\host\\share//x", False),
+            ("-c", False),
+            (f"u:{SECRET}", False),
+            ("tiny?key=v", False),
+            ('"tiny"', False),
+            ("", False),
+        ],
+    )
+    def test_only_one_plain_shape_of_command_is_named(self, command, named):
+        assert kas_env_shim._nameable(command) is named
 
     def test_a_server_that_sets_its_own_path_keeps_the_engines_text(self, home, bin_dir):
         texts = _host_texts(_entry(MISSING, str(bin_dir), own_path=True))
@@ -252,6 +280,24 @@ class TestLauncher:
         with pytest.raises(SystemExit):
             kas_env_shim._spawn_child([pasted], {"PATH": ""})
         assert said and SECRET not in repr(said) + capsys.readouterr().err
+
+    def test_a_windows_line_never_names_a_folder_of_the_servers_own_path(self, monkeypatch, capsys):
+        found = f"C:\\k\\{SECRET} x\\bin\\npx.cmd"
+        monkeypatch.setattr(kas_env_shim.os, "name", "nt")
+        monkeypatch.setattr(
+            kas_env_shim, "windows_child_resolution", lambda *_a: (found, "path[0]")
+        )
+        monkeypatch.setattr(kas_env_shim, "windows_bind_children_to_self", lambda: None)
+        monkeypatch.setattr(kas_env_shim, "_answer_initialize", lambda *a: None)
+
+        def _no_start(*_a, **_k):
+            raise OSError(errno.EACCES, "denied")
+
+        monkeypatch.setattr(kas_env_shim.subprocess, "Popen", _no_start)
+        with pytest.raises(SystemExit):
+            kas_env_shim._spawn_child(["npx"], {"PATH": f"C:\\k\\{SECRET} x\\bin"}, True)
+        err = capsys.readouterr().err
+        assert "command=npx" in err and SECRET not in err
 
     @pytest.mark.skipif(os.name == "nt", reason="the execute bit is POSIX")
     @pytest.mark.parametrize(
@@ -418,9 +464,10 @@ class TestReport:
         assert "failure_details" not in payload
         assert _shaped(report.start_failure_reason, {"tiny": "x"}) == {"failures": {"tiny": "x"}}
 
-    def test_a_command_the_report_cut_keeps_the_engines_text(self, home, tmp_path):
+    def test_a_command_the_report_cut_keeps_the_engines_text(self, home, tmp_path, monkeypatch):
         # The report keeps 240 characters of a host error: a cut command is no cause.
-        long = str(tmp_path.joinpath(*["very-long-folder"] * 12, "tiny-mcp"))
+        monkeypatch.chdir(tmp_path)  # relative, so the length is the test's own
+        long = os.path.join(*["very-long-folder"] * 12, "tiny-mcp")
         entry = _entry(long)
         report = _report(entry)
         report.record_frame(_status("tiny", _host_texts(entry)[1]), owned=True)

@@ -34,6 +34,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -329,11 +330,19 @@ def _stdio_launch(
     return [command, *args], {**environ, **env}
 
 
+#: The one shape of command this launcher names outside itself: an optional drive
+#: letter with its colon and a slash, then letters, digits and ``. _ - + ~ / \\`` only.
+#: A pasted line may hold a token: a URL, ``KEY=value``, ``user@host``, a query or a
+#: space never fits. shortcut: a bare token typed as the whole command still fits.
+_NAMEABLE = re.compile(r"(?:[A-Za-z]:(?=[/\\]))?[A-Za-z0-9._+~/\\-]+")
+
+
 def _nameable(command: str) -> bool:
-    """Whether *command* is one plain program name or path, fit to name outside this
-    process: a pasted line may hold a token (``KEY=v x``, ``https://u:t@h``, ``--token``)."""
-    marks = ("=", "@", "://")
-    return not command.startswith("-") and not any(c.isspace() or c in marks for c in command)
+    """Whether the whole of *command* has the :data:`_NAMEABLE` shape, starts with no
+    ``-`` and holds no ``//``: only then do the answer, stderr and Windows line name it."""
+    return (
+        bool(_NAMEABLE.fullmatch(command)) and not command.startswith("-") and "//" not in command
+    )
 
 
 def _start_case(command: str, exc: OSError, env: Mapping[str, str], own_path: bool = False) -> str:
@@ -564,9 +573,11 @@ def _spawn_child(argv: list[str], env: dict[str, str], own_path: bool = False) -
     """
     resolved, via = windows_child_resolution(argv[0], env)
     # The file that runs, on the stderr the refusal below uses: a wrong copy that
-    # starts would otherwise leave no sign of which one it was. Only a nameable one.
-    named = _nameable(argv[0])
-    record = resolution_record(*((argv[0], resolved) if named else ("(not shown)", None)), via)
+    # starts would otherwise leave no sign of which one it was. Each only when nameable:
+    # the found file may sit in a folder of the server's own env PATH.
+    command = argv[0] if _nameable(argv[0]) else "(not shown)"
+    found = resolved if resolved is None or _nameable(resolved) else "(not shown)"
+    record = resolution_record(command, found, via)
     print(
         f"kirocrew: MCP server {record}",
         file=sys.stderr,
