@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, List, Optional
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, on_event_loop
 from kiro_crew.bounded_read import bounded_read
 from kiro_crew.hooks import (
     FileTooLargeError,
@@ -416,7 +416,7 @@ class LocalMemoryFiles:
             mode = _stat.S_IMODE(os.lstat(path).st_mode)
         except OSError:
             pass  # new file: let atomic_write apply the umask default
-        atomic_write(path, content, mode=mode, newline=newline)
+        atomic_write(path, content, mode=mode, newline=newline, fsync=not on_event_loop())
 
     def _audit_read_refusal(self, rule: str, path: Path | str, reason: str) -> None:
         """Best-effort SEL denial record for a refused markdown read.

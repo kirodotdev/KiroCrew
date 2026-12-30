@@ -8,7 +8,7 @@ import { ALL_UNAVAILABLE } from '../../../api/sharedCrewUi'
 import type { ChatMessage } from '../../../types'
 import { __resetGatewayConnectedForTests, attachReport, sendErrorToChat, setGatewayConnected } from '../../../utils/errorReport'
 import { QueuedSendLabel } from './QueuedSendLabel'
-import { queuedAdmissionRow } from './queuedAdmissionRow'
+import { queuedAdmissionRow, queuedLabelRow } from './queuedAdmissionRow'
 
 const held = vi.hoisted(() => ({ actions: new Set<string>() }))
 vi.mock('../../../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: (action: string) => held.actions.has(action) }))
@@ -139,6 +139,30 @@ describe('Start now on the queued line', () => {
     expect(queuedAdmissionRow(messages, true, 'w-merged', ['q-b', 'q-c'])).toBe(2)
     expect(queuedAdmissionRow(messages, true, 'w-merged', [])).toBe(0)
     expect(queuedAdmissionRow([...messages, { role: 'user', content: 'merged row' } as ChatMessage], true, 'w-merged', [])).toBe(4)
+  })
+
+  it('puts the action on a requeued steer that a drain merged after a waiting send', () => {
+    const messages = [
+      { role: 'user', content: 'finished turn' },
+      { role: 'user', content: 'waiting send', meta: { mid: 'm-send', queuedEntryId: 'q-send' } },
+      { role: 'user', content: 'requeued steer', meta: { mid: 'm-steer' } },
+    ] as ChatMessage[]
+    expect(queuedAdmissionRow(messages, true, 'w-merged', ['q-send', 'q-steer'], 'm-steer')).toBe(2)
+    expect(queuedAdmissionRow(messages, true, 'w-merged', ['q-send', 'q-steer'])).toBe(1)
+    expect(queuedAdmissionRow(messages, true, 'w-merged', ['q-send', 'q-steer'], 'm-gone')).toBe(1)
+  })
+
+  it('puts no action on an answered send when the waiting turn runs on a notification row', () => {
+    const messages = [
+      { role: 'user', content: 'answered send', ts: 't1', meta: { mid: 'm-send' } },
+      { role: 'assistant', content: 'reply', ts: 't2' },
+      { role: 'system', content: 'cron notice', ts: 't3', meta: { mid: 'm-cron' } },
+    ] as ChatMessage[]
+    expect(queuedAdmissionRow(messages, true, 'w-cron', [], 'm-cron')).toBe(-1)
+    expect(queuedAdmissionRow(messages, true, 'w-cron', [])).toBe(0)
+    const kept = { slot: 's', ts: 't1', workId: 'w-old' }
+    expect(queuedLabelRow(messages, 's', true, 'w-cron', kept, [], 'm-cron')).toEqual({ row: -1, anchor: null })
+    expect(queuedLabelRow(messages, 's', false, '', kept, [], 'm-cron')).toEqual({ row: 0, anchor: kept })
   })
 
   it('puts no action on a row when the gateway does not say which sends the turn runs', () => {

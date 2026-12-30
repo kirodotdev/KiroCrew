@@ -730,3 +730,27 @@ def test_a_long_message_is_kept_compressed_and_read_back_the_same():
     assert webhook_inbox._text(event["data"]) == quoted
     short = webhook_delivery.Admitted(slot, "CI", "hi", False, {})
     assert webhook_inbox._event("whk_2", short, "tok", 1.0, "", {})["data"]["text"] == "hi"
+
+
+@pytest.mark.asyncio
+async def test_an_open_chats_file_that_cannot_be_read_never_parks_its_message(
+    desk, life, monkeypatch
+):
+    slot, _, _ = await busy_chat(desk, life, "build-8 failed")
+    await life.die(slot)
+    reads = []
+
+    def unreadable(*_args, **_kwargs):
+        reads.append(1)
+        raise PermissionError("the file is held")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(desk.state.conversation_log, "read_newest_first", unreadable)
+        inbox = await life.start()
+        await async_wait_until(lambda: len(reads) > 2 * worker.MAX_TRIES)
+        port = inbox._store.for_account(webhook_inbox.ACCOUNT_PREFIX + slot.key)
+        [box] = port.backlog()["inboxes"]
+        assert (box["waiting"], box["parked"]) == (1, 0)
+
+    await async_wait_until(lambda: len(desk.agent.prompts) == 2 and not waiting(inbox, slot))
+    await desk.quiet(slot)

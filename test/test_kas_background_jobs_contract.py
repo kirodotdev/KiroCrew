@@ -25,6 +25,8 @@ from kiro_crew.acp import kas_background_jobs as jobs
 from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.context_assembly import agent_spec, sections
+from kiro_crew.security.readonly_bash import is_read_only_bash
+from kiro_crew.trust_patterns import matches_trusted_pattern
 
 _PROMPT = (Path(jobs.__file__).parents[1] / "config" / "prompt.md").read_text(encoding="utf-8")
 _CAPS = {"_meta": {"kiro": {"extensionMethods": list(bt.JOB_CLIENT_METHODS)}}}
@@ -150,10 +152,62 @@ def test_both_job_rules_say_what_stops_a_job_and_how_its_notice_reads(rule):
     assert f"may run for at most {hours}: Kiro Crew then stops it, a server too" in rule
     assert '`stopReason="user"` can mean Kiro Crew stopped the job' in rule
     assert f"job: at {hours}, or before that to free memory" in rule
-    assert "or because a time-limited Trust ended" in rule
+    assert "or because the YOLO that approved it ended" in rule
     assert "never say a person did" in rule
     assert "kill signal nobody here sent" in rule and "check free memory" in rule
     assert hours in limits._TIME_LIMIT_NOTICE
+
+
+_NEVER_BY_NAME = "by name or command line (`pkill`, `killall`, `pgrep`): the person's"
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [sections.JOBS_RUNTIME_PROCESS_RULE, sections.JOBS_RUN_RUNTIME_PROCESS_RULE],
+    ids=["chat", "run"],
+)
+def test_an_agent_with_jobs_stops_what_it_started_and_nothing_else(rule):
+    """A kill by name also ends the person's process of the same command, in any folder."""
+    assert "Stop a job with `job_cancel`" in rule
+    assert "Have any other process you start print its PID" in rule
+    assert "stop it with `kill PID`" in rule
+    assert _NEVER_BY_NAME in rule
+
+
+@pytest.mark.parametrize(
+    ("agent", "key"),
+    [
+        ("kirocrew", "dashboard:chat-1"),
+        ("kirocrew", "discord:111"),
+        ("kirocrew", "cron:nightly"),
+        ("kirocrew", "subagent:abc"),
+        ("kirocrew-worker", "dashboard:chat-1"),
+        ("kirocrew-conductor", "dashboard:chat-1"),
+    ],
+)
+def test_an_agent_without_jobs_stops_a_process_by_its_pid(agent, key):
+    """No tool it does not have is named. A worker's and a conductor's own prompts hold
+    no process rule, so theirs is added at the end."""
+    raw = _PROMPT if agent == "kirocrew" else _own_prompts()[agent]
+    text = agent_spec._render_contract(
+        agent,
+        raw,
+        key,
+        cap_figure=lambda: "3",
+        computer_use=lambda: False,
+        browser=lambda: False,
+        substitute_bot_name=lambda s: s,
+    )
+    assert text.count(sections.STOP_OWN_PROCESS_RULE) == 1
+    assert _NEVER_BY_NAME in text and "`job_cancel`" not in text
+
+
+def test_native_windows_names_its_own_way_to_print_a_pid():
+    """Its shell is PowerShell, where ``$!`` is no variable."""
+    for rule in (sections.RUNTIME_PROCESS_RULE, sections.JOBS_RUNTIME_PROCESS_RULE):
+        reworded = sections.windows_cron_section(rule)
+        assert f"print its PID ({sections.WINDOWS_PRINT_PID})" in reworded
+        assert "echo $!" not in reworded and _NEVER_BY_NAME in reworded
 
 
 def test_the_job_text_says_what_still_holds():
@@ -166,9 +220,18 @@ def test_the_job_text_says_what_still_holds():
     ) in rule
     # A daemon a person asks for by name is still theirs to have.
     assert "The one exception is a daemon the task itself asks you to detach" in rule
-    assert "Start independent commands at once" in rule
+    # An engine can run the calls of one step one after the other, so the text says so and
+    # names the way that does run commands at the same time.
+    assert "Commands of one step do not run at the same time" in rule
+    assert (
+        "start independent commands that take more than a few seconds in one step, each as its "
+        "own job, never joined in one command"
+    ) in rule
     assert "between two tool calls of this turn, or in a new turn" in rule
-    assert "say so in one line" in rule
+    assert "say in one line what runs and what you do meanwhile" in rule
+    assert "Once no later step has a part you can do without a result, end your turn" in rule
+    # The agent makes sure each result it still needs has something that brings it.
+    assert "make sure something will wake you with each result you still need" in rule
     assert "not recycled" in rule
     assert "A gateway restart still ends it" in rule and "`outcome_unknown`" in rule
     # A gateway restart stops cron jobs too, so nothing in Kiro Crew is offered as
@@ -177,6 +240,7 @@ def test_the_job_text_says_what_still_holds():
     assert "survive a gateway restart or run longer belongs outside Kiro Crew" in rule
     assert "`until_pid`" not in sections.JOBS_WAIT_SENTENCE
     assert "end your turn" in sections.JOBS_WAIT_SENTENCE
+    assert "then do what later steps allow already" in sections.JOBS_WAIT_SENTENCE
     # An outside system a command can check is watched by one flagged job. It prints a
     # line each round, so KAS starts no check-in turn for it, and its rounds are
     # bounded. It starts with `for`: KAS never moves a command whose first word sleeps.
@@ -201,7 +265,7 @@ def test_a_line_a_running_job_prints_is_watched_by_a_second_job(rule):
     assert "prints a line each minute" in watch and "at most 30 minutes" in watch
     assert "the second job's end brings you the line" in watch
     # The same text is read on native Windows, where the shell is PowerShell.
-    assert "grep" not in watch and "$(seq" not in watch
+    assert "grep " not in watch and "$(seq" not in watch
 
 
 def test_native_windows_puts_each_watch_loop_in_words():
@@ -212,6 +276,25 @@ def test_native_windows_puts_each_watch_loop_in_words():
     assert "$(seq" not in reworded
     assert reworded.count(sections.WINDOWS_JOBS_WATCH_LOOP) == 2
     assert "`start_in_background: true`" in sections.WINDOWS_JOBS_WATCH_LOOP
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [sections.JOBS_RUNTIME_PROCESS_RULE, sections.JOBS_RUN_RUNTIME_PROCESS_RULE],
+    ids=["chat", "run"],
+)
+def test_commands_that_run_together_are_not_joined_in_one_shell_line(rule):
+    """Joined with ``&`` they ask for an approval that each one alone does not need: a
+    remembered grant covers no such line, and the read-only check refuses it. A run with
+    nobody there would lose the call."""
+    assert "each then needs only the approval it needs alone" in rule
+    assert "& wait" not in rule
+    grants = {"npm *", "pytest *"}
+    granted, reads = ("npm test", "pytest -q"), ("du -sh /var/log", "grep -rn ERROR /var/log")
+    assert all(matches_trusted_pattern(command, grants) for command in granted)
+    assert all(is_read_only_bash(command) for command in reads)
+    assert matches_trusted_pattern("{} & {} & wait".format(*granted), grants) is None
+    assert not is_read_only_bash("{} & {} & wait".format(*reads))
 
 
 def test_no_shipped_skill_copies_the_posix_watch_loop():
@@ -241,6 +324,11 @@ def test_a_runs_job_text_speaks_to_no_person():
     assert "time, turn or credit limit is stopped" in rule
     for chat_words in ("this chat", "the user", "`cron_add`"):
         assert chat_words not in rule
+    # Nothing resumes a run for its sub-agent's result, and a run cannot arm a watch.
+    assert "wakes you" not in rule and "{wakes}" not in rule
+    chat = sections.JOBS_RUNTIME_PROCESS_RULE
+    assert "make sure something will wake you with each result you still need" in chat
+    assert "{wakes}" not in chat
     reader = sections.JOBS_RUN_AGENT_READER_WAIT_SENTENCE
     assert sections.JOBS_WATCH_LOOP in reader
     assert "only for a state no command can check" in reader
@@ -280,7 +368,23 @@ def test_preview_on_a_bots_own_thread_states_jobs_and_says_how_they_behave(setti
     setting(True)
     agent = "kirocrew-mate-conductor"
     assert _start("dashboard:member-ada", agent) is True
-    assert _has_job_text(_render(PROVIDER_LABEL_KAS, agent, "dashboard:member-ada"))
+    text = _render(PROVIDER_LABEL_KAS, agent, "dashboard:member-ada")
+    assert _has_job_text(text)
+    # Its workers' jobs are live work, as a conductor's workers' are.
+    assert text.count(sections.JOBS_CONDUCTOR_RULE) == 1
+
+
+def test_preview_on_a_bots_worker_is_told_how_its_jobs_meet_its_reports(setting, monkeypatch):
+    setting(True)
+    monkeypatch.setattr(bt, "_bot_worker_without_trust", lambda key, agent: False)
+    monkeypatch.setattr(bt, "worker_chat_left_trust", lambda key, agent: False)
+    agent, key = "kirocrew-mate-worker", "dashboard:chat-7"
+    assert _start(key, agent) is True
+    text = _render(PROVIDER_LABEL_KAS, agent, key)
+    assert _has_job_text(text)
+    assert text.count(sections.JOBS_WORKER_RULE) == 1
+    # On another engine it reads what it read before.
+    assert _render("claude", agent, key) == _today(agent, key)
 
 
 def test_preview_on_a_conductor_gets_the_job_text(setting, monkeypatch):

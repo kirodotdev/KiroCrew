@@ -17,6 +17,7 @@ from kiro_crew.dashboard.chat_delivery import (
 )
 from kiro_crew.dashboard.chat_utils import (
     RECOVERY_PROVENANCE_META_KEY,
+    STEER_POSSIBLY_DELIVERED_META,
     RecoveryPayload,
     RecoveryProvenance,
 )
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
         COMMANDS_OFF_META_KEY,
         START_BACKGROUND_META_KEY,
         SUBAGENT_COMPLETION_KIND,
+        SYNTHETIC_RECOVERY_KIND,
         KiroCrewConfig,
         ReplayFamily,
         _redact_tool_field,
@@ -168,6 +170,7 @@ def _queue_recovery(
     extra_meta: dict | None = None,
     keep_merge_cards: bool = False,
     provenance: RecoveryProvenance | None = None,
+    charged: str = "",
 ) -> str:
     """Queue a retry without losing a producer's consumption settlement.
 
@@ -202,6 +205,11 @@ def _queue_recovery(
     addresses are read only off that handed row, which this process
     admitted; a row found by scanning the transcript may have been restored
     from disk, and a write target is never taken from there.
+
+    *charged* names the slot's retry counter the caller spent on this retry
+    (``DISCARD_ONE_SHOT`` for the conversation discard, ``SHARED_DEATH`` for the death
+    of a runtime it shared): a Stop that cancels the
+    retry hands that one attempt back.
     """
     if turn._agent_started:
         # Every recovery replays or continues the prompt a turn answered, and a
@@ -310,6 +318,9 @@ def _queue_recovery(
         # is the person's: the retry of an API request reads only its last user
         # message for `$skill` and skill triggers, as the first attempt did.
         _recovery_meta[CARRIED_USER_SEGMENT_META_KEY] = _carried
+    if _replays_this_turn and turn._steer_possibly_delivered:
+        # The agent may have acted on this text before the turn that failed now: say so again.
+        _recovery_meta[STEER_POSSIBLY_DELIVERED_META] = True
     if _replays_this_turn and _router_sent(turn):
         # A retry of a reconnect or observe marker the workflow router sent is still
         # the router's, so on a chat now on another harness the router answers it
@@ -364,6 +375,17 @@ def _queue_recovery(
         # The next attempt is a replay for its prompt hooks only when one of this
         # prompt's attempts ran them; the stamp rides the requeue chain until then.
         _recovery_meta[PROMPT_HOOKS_RAN_META] = True
+    from kiro_crew.dashboard.cut_turn import RETRY_META_KEY, retry_meta
+
+    _recovery_meta.pop(RETRY_META_KEY, None)
+    _recovery_meta.update(
+        retry_meta(
+            slot,
+            _current_replay_message,
+            continuation=turn._synthetic_recovery_turn,
+            carried=bool(turn._interrupted_turn_preamble),
+        )
+    )
     if payload == RecoveryPayload.ORIGINAL and _mirror_echo_owed(turn):
         # The person's own words, replayed because the turn died before its
         # mirror echo point: the replay owes that echo (``_prompt_typed_in_dashboard``).
@@ -462,6 +484,11 @@ def _queue_recovery(
             if _entry.get("id") == _recovery_qid:
                 _entry[_RESTORED_RETRY_KEY] = True
                 break
+    # Before any Stop count is read below. The teardown takes the live session away, and
+    # a linked channel's Stop on a key with no session is otherwise not counted.
+    _keep = getattr(getattr(state, "sessions", None), "keep_stops_recordable", None)
+    if callable(_keep):
+        _keep(session_key)
     if turn._is_refusal_retry_turn and index == 0 and _replays_this_turn:
         # A verbatim requeue of the refusal retry's own message REPLACES
         # the consumed replay, whichever recovery family issued it: carry
@@ -488,6 +515,24 @@ def _queue_recovery(
         # The same for a no-reply continuation put back before the model used it (a
         # signed-out CLI): what the person sends meanwhile still wins over it.
         _arm_no_reply_continuation(turn, _recovery_qid)
+    if (
+        kind == SYNTHETIC_RECOVERY_KIND
+        and _engine_is_gone(turn)
+        and not (_replays_this_turn and _turn_is_completion and not turn._consumed_reported)
+    ):
+        # The teardown in _turn_release_session (chat_turn/session_reset.py) is awaited
+        # before this entry drains, and can wait for the old engine's commands to end.
+        # A Stop landing there keeps the queue, so only these counts can veto the retry.
+        # A sub-agent completion the model has not read is never cancelled, one restored
+        # from disk without its callback included (``stop_report_hold`` sets it aside).
+        replays_of(slot).arm(
+            ReplayFamily.ENGINE_RETRY,
+            entry_id=_recovery_qid,
+            session_key=session_key,
+            stop_gen=getattr(slot, "_stop_generation", 0),
+            session_stop_gen=_session_stop_generation(turn),
+            charged=charged,
+        )
     # A queued continuation means the turn is NOT a terminal dead end: it will
     # run on this same slot. Retract any dead-turn bell a terminal arm set
     # earlier this turn (a refusal arm whose Stop-hook continuation is queued
@@ -495,6 +540,15 @@ def _queue_recovery(
     # choke point does not ring "a chat stopped" while the chat continues.
     turn.died_notice = None
     return _recovery_qid
+
+
+def _engine_is_gone(turn) -> bool:
+    """Whether the engine this turn ran on died, stalled, or is about to be replaced."""
+    if turn.needs_session_reset or turn.needs_conversation_discard:
+        return True
+    # A turn that failed before its stream started has not bound it, and reading it raises.
+    stop_class = vars(turn).get("_stop_class")
+    return stop_class is not None and (stop_class.retryable or stop_class.recoverable)
 
 
 def _arm_no_reply_continuation(turn, queue_id: str) -> None:
@@ -507,6 +561,16 @@ def _arm_no_reply_continuation(turn, queue_id: str) -> None:
         stop_gen=getattr(slot, "_stop_generation", 0),
         session_stop_gen=_session_stop_generation(turn),
     )
+
+
+def _work_landed(turn) -> bool:
+    """Whether this turn's prompt may have been worked on, so its retry is a continuation.
+
+    A backend's own notice ("Compacting...") counts as output, but not for a sub-agent
+    completion the model has not read: a continuation would leave that result out.
+    """
+    _unread = turn._turn_is_completion and not turn._consumed_reported
+    return turn._turn_emitted and not _unread
 
 
 def _replay_owes_delivery(turn) -> bool:

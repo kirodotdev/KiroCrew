@@ -37,7 +37,7 @@ describe('McpTab: a server the agent rebuild dropped', () => {
     const details = await openDetails('example-server')
     const note = within(details).getByTestId('mcp-agent-dropped')
     expect(note).toHaveTextContent(
-      "The program 'example-mcp-program' wasn't found on this computer, so your agent can't use this server's tools.",
+      "The program 'example-mcp-program' was not found on this computer. Your agent can't use this server's tools.",
     )
     expect(note).toHaveTextContent('Install it, then restart open chats at the end of this page. Or edit the setup to give its full path.')
   })

@@ -121,7 +121,7 @@ def _ask(documents: dict[Copy, dict], *, every: bool) -> Copy | None:
     )
     print(f"{'#':>3}  {'In effect from':<19}  {'Bots':>4}  {'Memory stores':>13}  ID")
     for number, copy in enumerate(listed, 1):
-        bots, stores = map(len, holdings(documents[copy]))
+        bots, stores = map(len, holdings(documents[copy])[:2])
         now = "  (in effect now)" if copy == in_effect else ""
         print(f"{number:>3}  {_when(copy)}  {bots:>4}  {stores:>13}  {copy.digest}{now}")
     if len(listed) < len(documents):
@@ -150,6 +150,10 @@ def _when(copy: Copy) -> str:
     return copy.since.astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
 def _restore(copy: Copy, document: dict) -> None:
     from kiro_crew.cli_config import _MISSING, _print_restart_hint, _sandboxed_config_write_hint
     from kiro_crew.config.loader import ConfigReadError, ConfigWriteRefused
@@ -164,9 +168,10 @@ def _restore(copy: Copy, document: dict) -> None:
         print("That version is already in effect, so nothing was changed.")
         return
     _audit("allowed", copy.digest)
-    bots, stores = map(len, holdings(document))
+    bots, stores = map(len, holdings(document)[:2])
     print(
-        f"✅ config.json is back as it was from {_when(copy)}: {bots} Bots, {stores} memory stores."
+        f"✅ config.json is back as it was from {_when(copy)}: "
+        f"{_count(bots, 'Bot')}, {_count(stores, 'memory store')}."
     )
     kept = {kept_copy.digest for kept_copy in _kept()}
     if result.replaced is not None and config_history.digest(result.replaced) != copy.digest:

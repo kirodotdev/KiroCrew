@@ -506,34 +506,74 @@ def _task_dir(tid: int) -> str:
 def _redact_frame(filename: str, lineno: int, funcname: str) -> str:
     """One frame as ``file:line:func``, path-shortened and scrubbed.
 
-    Both passes matter. :func:`~kiro_crew.perf_sampler.shorten_frame_paths`
+    Both passes matter. :func:`~kiro_crew.perf_sampler.path_tail`
     removes the absolute prefix, which carries the operator's home directory and
     therefore their username; :func:`~kiro_crew.perf_sampler.sanitize_profile`
     catches a credential or URL that reached a path or a function name. A frame
     is code, so a hit is unlikely — but this output leaves the process, and the
     cost of scrubbing text this short is nil.
     """
-    raw = f"({filename}:{lineno}):{funcname}"
-    return perf_sampler.sanitize_profile(perf_sampler.shorten_frame_paths(raw))
+    raw = f"({perf_sampler.path_tail(filename)}:{lineno}):{funcname}"
+    return perf_sampler.sanitize_profile(raw)
 
 
-def _top_frames() -> dict[int, str]:
+#: The ``security`` package's folder. A thread busy masking text shows a frame of the
+#: masking engine on top, which names the work but not who asked for it.
+_SECURITY_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "security"
+)
+#: How far :func:`_caller_frame` walks out of that package. Its deepest stack is a few
+#: dozen frames; the bound keeps a sample's cost fixed if a stack is far deeper.
+_CALLER_WALK_MAX = 200
+
+
+def _frame_label(frame: Any) -> str | None:
+    code = getattr(frame, "f_code", None)
+    if code is None:
+        return None
+    return _redact_frame(
+        getattr(code, "co_filename", "<unknown>"),
+        getattr(frame, "f_lineno", 0) or 0,
+        getattr(code, "co_name", "<unknown>"),
+    )
+
+
+def _in_security(frame: Any) -> bool:
+    filename = getattr(getattr(frame, "f_code", None), "co_filename", "") or ""
+    return filename.startswith(_SECURITY_DIR + os.sep)
+
+
+def _caller_frame(frame: Any) -> str | None:
+    """The first frame outside the ``security`` package, redacted, when *frame* (a
+    thread's innermost) is inside it; ``None`` otherwise. A code position only."""
+    if not _in_security(frame):
+        return None
+    current = getattr(frame, "f_back", None)
+    for _ in range(_CALLER_WALK_MAX):
+        if current is None:
+            return None
+        if not _in_security(current):
+            return _frame_label(current)
+        current = getattr(current, "f_back", None)
+    return None
+
+
+def _top_frames(callers: dict[int, str] | None = None) -> dict[int, str]:
     """Thread ident -> its innermost frame, redacted.
 
     Keyed by Python ident because that is what ``sys._current_frames`` returns;
     the ledger joins it to ``native_id`` (the OS tid procfs needs) through the
-    :class:`threading.Thread` objects, which carry both.
+    :class:`threading.Thread` objects, which carry both. *callers*, when given, gets
+    each thread's :func:`_caller_frame` read from the same snapshot.
     """
     out: dict[int, str] = {}
     for ident, frame in sys._current_frames().items():
-        code = getattr(frame, "f_code", None)
-        if code is None:
+        label = _frame_label(frame)
+        if label is None:
             continue
-        out[ident] = _redact_frame(
-            getattr(code, "co_filename", "<unknown>"),
-            getattr(frame, "f_lineno", 0) or 0,
-            getattr(code, "co_name", "<unknown>"),
-        )
+        out[ident] = label
+        if callers is not None and (caller := _caller_frame(frame)) is not None:
+            callers[ident] = caller
     return out
 
 
@@ -644,7 +684,8 @@ def _build_ledger(gil_wait: dict[str, Any], *, on_demand: bool = False) -> dict[
     now = time.time()
     # Deltas are timed on the monotonic clock: a wall-clock step would skew cpu_frac.
     read_at = time.monotonic()
-    frames = _top_frames()
+    callers: dict[int, str] = {}
+    frames = _top_frames(callers)
     threads: list[dict[str, Any]] = []
     have_procfs = platform_compat.IS_LINUX
     total_runqueue_ns = 0
@@ -663,6 +704,7 @@ def _build_ledger(gil_wait: dict[str, Any], *, on_demand: bool = False) -> dict[
             "native_id": tid,
             "daemon": thread.daemon,
             "top_frame": frames.get(thread.ident or -1),
+            "caller_frame": callers.get(thread.ident or -1),
             "state": None,
             "cpu_delta_ms": None,
             "run_delta_ms": None,
@@ -807,6 +849,7 @@ def window_stats() -> dict[str, Any]:
                 key: t.get(key),
                 "state": t.get("state"),
                 "top_frame": t.get("top_frame"),
+                "caller_frame": t.get("caller_frame"),
             }
             for t in scored[:LEDGER_SUMMARY_TOP_N]
             if (t.get(key) or 0.0) > 0.0

@@ -1256,6 +1256,7 @@ describe('CommandBarOverlay rows', () => {
         type: 'switchSlot',
         key: 'slot-new',
         keepTargetOnMissing: true,
+        leaveSplit: true,
       }),
     )
     await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ type: 'setPendingInput', text: 'why did the deploy stall' }))
@@ -1392,6 +1393,7 @@ describe('CommandBarOverlay rows', () => {
         type: 'switchSlot',
         key: 'slot-new',
         keepTargetOnMissing: true,
+        leaveSplit: true,
       }),
     )
     const afterFirst = call

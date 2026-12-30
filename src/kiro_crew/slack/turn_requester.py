@@ -63,6 +63,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.cron_service import run_mode
 from kiro_crew.cron_turn_agents import end_report_note
 
 if TYPE_CHECKING:
@@ -121,8 +122,12 @@ def end_bound_goal_checkin() -> None:
     end_goal_checkin(_TURN_SLOT.get())
 
 
-def forget_turn_requester(slot: Any) -> None:
+def forget_turn_requester(slot: Any, *, queued: bool = False) -> None:
     """Drop the record for *slot*'s running turn: other text reached it.
+
+    What a routine lent the chat ends with it (``run_mode.take_back``). *queued*: the text is
+    what the chat's queue held for the turn, a routine's own request or a sub-agent's result
+    among it; anyone else's took it back as it was queued (``append_pending_context``).
 
     The turn also stops reporting as a sub-agent run's agent
     (``cron_turn_agents.end_report_note``), and stops being one of a Bot's own
@@ -136,6 +141,8 @@ def forget_turn_requester(slot: Any) -> None:
     slot_key = getattr(slot, "key", None)
     if isinstance(slot_key, str):
         end_report_note(slot_key)
+        if not queued:
+            run_mode.take_back(slot_key)
 
 
 def live_card_requester(entry: Any) -> str:
@@ -622,8 +629,14 @@ def note_slack_turn(session_key: str, user_id: str, *, typed: bool = True) -> No
     Anyone else (a trusted bot, an allowed user who is neither) leaves it as it is.
     """
     # circular import: slack.handler imports the modules that call this.
+    from kiro_crew.agent_sdk.background_tasks import STORE
     from kiro_crew.slack import handler
 
+    # Whose jobs this turn's are: their end's turn follows the owner's settings or none.
+    # The owner's press on an agent-posted button leaves it as it is, as it does the mark.
+    _owner = bool(user_id) and handler.is_owner(user_id)
+    if typed or not _owner:
+        STORE.note_opener(session_key, owner=_owner)
     if handler.is_shared_listed(user_id):
         mark_shared_session(session_key, user_id)
     elif (

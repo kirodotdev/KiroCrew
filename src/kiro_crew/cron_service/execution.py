@@ -25,7 +25,7 @@ from kiro_crew.cron_service.model import USAGE_LIMIT_HELD_KIND
 from kiro_crew.executors import _CRON_QUEUE_WAIT_SECS, cron_gate_budget
 
 if TYPE_CHECKING:
-    from kiro_crew.cron_service.model import CronJob
+    from kiro_crew.cron_service.model import CronJob, CronSchedule
 
 # Margin the per-wake budget must leave above a command/script subprocess
 # timeout: the wake deadline cancels only the executor FUTURE (threads are
@@ -149,6 +149,20 @@ def effective_wake_budget(job: CronJob) -> int:
     return int(raw) if 1 <= raw <= 86400 else seams._JOB_TIMEOUT_SECS
 
 
+def starts_before_due(schedule: CronSchedule, trigger: str, started_at: float) -> bool:
+    """Whether a run is a person's Run of an ``at`` job whose time has not come.
+
+    Such a run is an extra one: the job still owes its run at the set time, so it is
+    neither removed nor parked (:func:`one_shot_consume_owed`, :func:`run_parks_one_shot`).
+    """
+    return (
+        trigger == "manual"
+        and schedule.kind == "at"
+        and schedule.at_ts is not None
+        and started_at < schedule.at_ts
+    )
+
+
 def runs_once(job: CronJob) -> bool:
     """Whether ``job`` is a one-shot: a run that succeeds is its last.
 
@@ -171,8 +185,10 @@ def run_parks_one_shot(job: CronJob) -> bool:
     plain one-shot refused for a reason it should not retry on every tick
     (``refusal_cannot_clear``: one in its own configuration, which a retry meets
     again, or a Crew API schedule's refusal other than a busy one), so it is parked.
+    A run before the job's time (``run_before_due``) never parks it, however it ended:
+    the job is not due yet, so left enabled it waits for its time.
     """
-    if job.schedule.kind != "at":
+    if job.schedule.kind != "at" or job.run_before_due:
         return False
     if job.fire_time_denied:
         return True
@@ -186,13 +202,15 @@ def one_shot_consume_owed(record: CronJob, listed: CronJob | None) -> bool:
 
     The one copy of the rule, for the finalizer's early queue and the merge's
     consume. No consume for a fire-time DENIED run (an at-job must resume when
-    policy loosens) or a run that never STARTED (the job stays enabled and
-    retries). A failed run is parked, not consumed: its auto-pause rides the held
+    policy loosens), a run that never STARTED (the job stays enabled and
+    retries) or a run before the job's time (``run_before_due``: it still runs
+    then). A failed run is parked, not consumed: its auto-pause rides the held
     run record. Nor for a ``listed`` row another writer gave a new schedule since
     the fire: the consume was the fired schedule's, as its park is.
     """
     return (
         record.delete_after_run
+        and not record.run_before_due
         and record.last_status != "error"
         and not (record.fire_time_denied or record.run_never_started)
         and (listed is None or listed.schedule == record.schedule)
@@ -206,12 +224,13 @@ def auto_pause_failed_one_shot(job: CronJob, last_status: str | None) -> None:
     ``error``: an error, a timeout, a cancel or a reap) is kept and auto-paused
     instead of consumed. The pause is execution-owned, so ``apply_run_record``
     persists it under the generation fence. A fire-time denial and a run whose
-    payload never started are not failed runs and keep their own handling. A job
+    payload never started are not failed runs and keep their own handling, and a run
+    before the job's time (``run_before_due``) leaves it to run then. A job
     already auto-paused is left alone, so the transition is audited once.
     """
     if not job.delete_after_run or last_status != "error" or job.auto_paused:
         return
-    if job.fire_time_denied or job.run_never_started:
+    if job.fire_time_denied or job.run_never_started or job.run_before_due:
         return
     job.enabled, job.auto_paused = False, True
     job._audit_pause_change("auto_paused")
@@ -292,7 +311,9 @@ def close_run(
         status = "cancelled"
     else:
         # A skipped run keeps the previous run's last_status; its row is the skip's.
-        status = "success" if job.last_status == "ok" or job.run_skipped else "failure"
+        status = "success" if job.last_status == "ok" else "failure"
+        if job.run_skipped:
+            status = job.run_row or "skipped"
         if status == "failure" and job.usage_limit_held_run:
             # This run met a spent usage limit and held the job for its reset
             # (``usage_limit_cron_hold``): a wait, not a failure of the job.
@@ -384,13 +405,18 @@ def apply_run_record(target: CronJob, run: CronJob) -> None:
     # append_if_absent would duplicate the row instead of collapsing it.
     target.last_result_ts = run.last_result_ts
     target.last_result_stamp = run.last_result_stamp
-    target.last_posted_hash = run.last_posted_hash
-    target.consecutive_dupes = run.consecutive_dupes
-    target.last_posted_at = run.last_posted_at
+    # A destination changed while the run was in flight keeps its cleared anchors: the run
+    # posted to the old one (``fields.apply_job_update`` clears them).
+    same_destination = target.destination == run.destination
+    if same_destination:
+        target.last_posted_hash = run.last_posted_hash
+        target.consecutive_dupes = run.consecutive_dupes
+        target.last_posted_at = run.last_posted_at
     if not keep_pause:
         target.consecutive_failures = run.consecutive_failures
-        target.last_failure_hash = run.last_failure_hash
-        target.last_failure_at = run.last_failure_at
+        if same_destination:
+            target.last_failure_hash = run.last_failure_hash
+            target.last_failure_at = run.last_failure_at
     # Same shape as the other runtime->disk copies on this call: a
     # field `_execute` sets on the in-memory `run` is invisible after
     # reload unless copied here explicitly. A cancelled run never

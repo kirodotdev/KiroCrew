@@ -49,11 +49,12 @@ advisory findings, another forge, a deployment, a ticket, or a custom objective.
 
 1. Open the conversation that should own the watch.
 2. Ask Kiro Crew to monitor the full pull-request URL until it is review-ready.
-3. End the turn after the tool reports that application is pending.
+3. Let the turn end: the watch is set up by then. The agent can do other work the
+   request still needs before that.
 4. Confirm the active monitor in the dashboard.
 
 The tool reply is an application request, not proof that the monitor started.
-The owning session applies it only after the turn ends. At the start of a later
+The owning session applies it by the end of the turn. At the start of a later
 user turn or monitor wake, the agent can call `monitor_inspect` to read the
 authoritative retained state.
 

@@ -33,7 +33,8 @@ export function createMonitorsEndpoints({ post, patch, j, jfetch: fetch }: Clien
      *  callers need no flag check. */
     autonudgeList: (): Promise<AutoNudgeListResponse> =>
       fetch('/api/autonudge').then(j),
-    autonudgeForSlot: (slot: string): Promise<{ enabled: boolean; loop: unknown | null }> =>
+    /** `starting`: the loop store is still loading, so `loop: null` proves nothing. */
+    autonudgeForSlot: (slot: string): Promise<{ enabled: boolean; loop: unknown | null; starting?: boolean }> =>
       fetch('/api/autonudge/slot/' + encodeURIComponent(slot)).then(j),
     /** Pause (`active: false`) or resume (`active: true`) a goal loop in place.
      *  The body carries ONLY `active`: a pause is not a save, and the service
@@ -43,7 +44,7 @@ export function createMonitorsEndpoints({ post, patch, j, jfetch: fetch }: Clien
     autonudgeSetActive: (id: string, active: boolean): Promise<{ loop: unknown }> =>
       patch('/api/autonudge/' + encodeURIComponent(id), { active }).then(j) as Promise<{ loop: unknown }>,
     /** Structured monitor records include terminal outcomes for inspection. */
-    monitorsList: (): Promise<{ enabled: boolean; monitors: unknown[] }> =>
+    monitorsList: (): Promise<{ enabled: boolean; monitors: unknown[]; starting?: boolean }> =>
       fetch('/api/monitors').then(j),
     /** `max_runtime_ceiling_secs` is the LIVE operator ceiling
      *  (`monitoring.max_runtime_secs`), which a default install sets far below the
@@ -51,6 +52,7 @@ export function createMonitorsEndpoints({ post, patch, j, jfetch: fetch }: Clien
     monitorForSlot: (slot: string): Promise<{
       enabled: boolean
       monitor: unknown | null
+      starting?: boolean
       max_runtime_ceiling_secs?: number
     }> =>
       fetch('/api/monitors/slot/' + encodeURIComponent(slot)).then(j),

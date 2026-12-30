@@ -34,7 +34,7 @@ import contextlib
 import logging
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -79,6 +79,14 @@ class Row:
     #: Whether its turn is the chat's own (``wake_rights.runs_in_chat_mode``): its trust class.
     trusted: bool = False
     attempt: int = 1
+    #: Whether its turn is one like the listed sender's that set it
+    #: (``wake_rights.runs_as_listed``): a trust class of its own, never with *trusted*.
+    listed: bool = False
+
+    @property
+    def rights(self) -> tuple[bool, bool]:
+        """Its trust class: rows of two never share a turn, nor replace each other."""
+        return (self.trusted, self.listed)
 
     @property
     def id(self) -> str:
@@ -126,15 +134,18 @@ class Row:
         return stem if stem and occurrence else None
 
     @property
-    def kind(self) -> tuple[bool, bool]:
-        """Who a refusal of it holds: unsigned rows, untrusted ones or the chat's own."""
-        return (self.signed is None, self.trusted)
+    def kind(self) -> tuple[bool, bool, bool]:
+        """Who a refusal of it holds: unsigned rows, untrusted ones, a listed sender's or
+        the chat's own."""
+        return (self.signed is None, *self.rights)
 
     def text_bytes(self, now: float) -> int:
         """The UTF-8 size of what the model reads of it in a turn of several."""
         from kiro_crew.channel_host.wake_receiver import wake_line
 
-        line = wake_line(Message(self.id, self.sender, self.event), crew=self.trusted, now=now)
+        line = wake_line(
+            Message(self.id, self.sender, self.event), crew=self.trusted or self.listed, now=now
+        )
         return len(line.encode("utf-8")) + len(_SEPARATOR)
 
 
@@ -149,28 +160,28 @@ class Plan:
 def plan(rows: list[Row], now: float) -> Plan:
     """What to do with *rows*, oldest first. Pure."""
     out = Plan()
-    newest = {(row.trusted, row.key): row for row in rows if row.key is not None}
+    newest = {(row.rights, row.key): row for row in rows if row.key is not None}
     kept = []
     for row in rows:
-        if row.key is not None and newest[(row.trusted, row.key)] is not row:
+        if row.key is not None and newest[(row.rights, row.key)] is not row:
             out.replaced.append(row)
         else:
             kept.append(row)
-    open_turn: dict[bool, list[Row]] = {}
+    open_turn: dict[tuple[bool, bool], list[Row]] = {}
     for row in kept:
         if row.alone:
             # Nothing after it joins a turn before it, of any class.
             open_turn.clear()
             out.turns.append([row])
             continue
-        turn = open_turn.get(row.trusted)
+        turn = open_turn.get(row.rights)
         if turn is None or not _fits(turn, row, now):
             turn = []
-            open_turn[row.trusted] = turn
+            open_turn[row.rights] = turn
             out.turns.append(turn)
         turn.append(row)
-    # Stable: trusted turns first, each class in the order its rows came.
-    out.turns.sort(key=lambda turn: not turn[0].trusted)
+    # Stable: untrusted turns last, each class in the order its rows came.
+    out.turns.sort(key=lambda turn: turn[0].rights == (False, False))
     return out
 
 
@@ -205,6 +216,11 @@ def resource_held(row: Row, session_key: str) -> bool | None:
     return True if subscription is None else subscription_held(session_key, subscription)
 
 
+#: What a :class:`Batcher` tells of a row that left the inbox: the row, and whether the turn
+#: it is part of started.
+Settled = Callable[[Row, bool], Awaitable[None]]
+
+
 class Owner(Protocol):
     """What a reader's :class:`Batcher` asks of the one whose inbox it reads: the chat
     wakes for a chat (``chat_wakes.ChatWakes``), the Bot handler for a Bot
@@ -226,11 +242,11 @@ class Owner(Protocol):
 
     def _retire(self, chat: Any, job_id: str) -> None: ...
 
-    def settle_id(self, address: str, delivery_id: str, signed_id: str | None) -> str: ...
+    def spent(self, job_id: str, now: float) -> bool: ...
 
-    def _end(self, event_id: str, outcome: dict[str, Any]) -> None: ...
+    def released(self, chat: Any, event_id: object) -> bool: ...
 
-    def _taken(self, chat: Any, event_id: str, *, job_event: str | None = None) -> None: ...
+    def waits(self, chat: Any, event_id: object) -> bool: ...
 
 
 class NoQuietTime:
@@ -257,14 +273,14 @@ class NoQuietTime:
     def _retire(self, chat: Any, job_id: str) -> None:
         return None
 
-    def settle_id(self, address: str, delivery_id: str, signed_id: str | None) -> str:
-        return signed_id if signed_id is not None else delivery_id
+    def spent(self, job_id: str, now: float) -> bool:
+        return False
 
-    def _end(self, event_id: str, outcome: dict[str, Any]) -> None:
-        return None
+    def released(self, chat: Any, event_id: object) -> bool:
+        return False
 
-    def _taken(self, chat: Any, event_id: str, *, job_event: str | None = None) -> None:
-        return None
+    def waits(self, chat: Any, event_id: object) -> bool:
+        return False
 
 
 def admits(rows: list[Row], wakes: Owner | None = None, chat: Any = None) -> Any:
@@ -278,7 +294,7 @@ def admits(rows: list[Row], wakes: Owner | None = None, chat: Any = None) -> Any
     def live(row: Row) -> bool:
         if wakes is None or chat is None or row.signed is None:
             return True
-        return wakes.quiet_state(chat, row.id) in (None, "live")
+        return wakes.quiet_state(chat, row.id) in (None, "live") and not wakes.waits(chat, row.id)
 
     def check(taker: Any) -> bool:
         key = effective_session_key(taker)
@@ -291,12 +307,20 @@ class Batcher:
     """The look of one chat's reader: ``dispatch`` in place of ``worker.dispatch_one``."""
 
     def __init__(
-        self, wakes: Owner, chat: Conversation, *, is_for: Callable[[Any], bool] | None = None
+        self,
+        wakes: Owner,
+        chat: Conversation,
+        *,
+        is_for: Callable[[Any], bool] | None = None,
+        settled: Settled | None = None,
     ) -> None:
         from kiro_crew.scheduling.chat_wakes import conversation_of
 
         self._wakes = wakes
         self._chat = chat
+        #: Told of each row that left the inbox, before a row whose turn started is acked:
+        #: the Receiver owes Scheduling its end (``wake_receiver``).
+        self._settled = settled
         #: Whether a tab shows the chat the rows are for: by default, this conversation.
         self._is_for = is_for or (lambda slot: conversation_of(slot) == chat)
         self._restored = False
@@ -407,8 +431,11 @@ class Batcher:
                 trusted = signed is True and await asyncio.to_thread(
                     wake_rights.runs_in_chat_mode, inbox, event
                 )
+                listed = signed is False and await asyncio.to_thread(
+                    wake_rights.runs_as_listed, inbox, event
+                )
             except Exception:  # noqa: BLE001 - a malformed row is its own turn, whose tries count
-                signed, trusted = None, False
+                signed, trusted, listed = None, False, False
             await self._call(
                 port.park, delivery_id=lease["delivery_id"], lease=lease["lease"], reason=HELD
             )
@@ -420,6 +447,7 @@ class Batcher:
                     signed,
                     trusted,
                     lease["attempt"],
+                    listed,
                 )
             )
         return rows, True
@@ -478,7 +506,7 @@ class Batcher:
         await self.restore(port, address)
         held: dict[str, Row] = {}
         self._refused = {}
-        refused: set[tuple[bool, bool]] = set()
+        refused: set[tuple[bool, bool, bool]] = set()
         try:
             for _ in range(PAGES_MAX):
                 rows, more = await self._gather(port, address)
@@ -542,10 +570,12 @@ class Batcher:
         rows = self._wakes.idle
         if len(turn) != 1 or turn[0].signed is None or rows is None:
             return 0.0
+        if self._wakes.waits(self._chat, turn[0].id):
+            return HOLD_LOOK_SECS  # A loop's wake its owner holds: looked at again later.
         job = self._wakes.idle_job(self._chat, turn[0].id)
         every = self._wakes.idle_every(job)
-        if job is None or every is None:
-            return 0.0
+        if job is None or every is None or self._wakes.released(self._chat, turn[0].id):
+            return 0.0  # A loop's Run now is not held either.
         # Before its first wake the engine's fire is the deadline: one that came before the
         # due time its event names (a run asked for early) is not held until then.
         at = idle.deadline(rows.end(job), every, min(due_of(turn[0].event, now), now))
@@ -589,7 +619,7 @@ class Batcher:
             elif state == "live" and counts is not None:
                 job = idle.job_of(row.id)
                 assert job is not None
-                if idle.spent(counts.wakes(job), self._wakes._created(job), now):
+                if self._wakes.spent(job, now):
                     ended.add(row.id)
                     self._wakes._retire(self._chat, job)
         return ended, held
@@ -629,7 +659,7 @@ class Batcher:
         rows: list[Row],
         more: bool,
         held: dict[str, Row],
-        refused: set[tuple[bool, bool]],
+        refused: set[tuple[bool, bool, bool]],
     ) -> Any:
         now = time.time()
         ran = await self._already_ran(rows)
@@ -641,15 +671,12 @@ class Batcher:
         # A wake whose subscription cannot be judged yet stays set aside; the rest go on.
         todo = plan([row for row in rows if row.signed is None or row.id not in ran | unknown], now)
         left = False
-        for row in repeats:
+        for row in [*repeats, *todo.replaced]:
+            # Owed before the ack: a crash between the two loses no end. A row the drop
+            # cannot take now is owed again by the next look.
+            await self._settle(row, turn=False)
             if await self._drop(port, address, row):
                 held.pop(row.delivery_id)
-                self._wakes._end(self._wakes.settle_id(address, row.delivery_id, row.signed_id), {})
-                left = True
-        for row in todo.replaced:
-            if await self._drop(port, address, row):
-                held.pop(row.delivery_id)
-                self._wakes._end(self._wakes.settle_id(address, row.delivery_id, row.signed_id), {})
                 left = True
         if more and left:
             return True  # What waits behind may hold newer ones: look again first.
@@ -741,23 +768,28 @@ class Batcher:
         """Start one turn with every event of *turn*: signed, one trust class, no job's.
         The answer, and the rows it covers."""
         from kiro_crew.channel_host import inbox_worker
-        from kiro_crew.channel_host.wake_receiver import wake_line
+        from kiro_crew.channel_host.wake_receiver import row_meta, wake_line
 
         chat, now = self._chat, time.time()
-        crew = turn[0].trusted
+        crew, listed = turn[0].rights
         ids = tuple(row.id for row in turn)
-        text = _SEPARATOR.join(
-            wake_line(Message(row.id, row.sender, row.event), crew=crew, now=now) for row in turn
-        )
+        lines = [
+            wake_line(Message(row.id, row.sender, row.event), crew=crew or listed, now=now)
+            for row in turn
+        ]
+        header = f"[{len(turn)} events waited for this chat, oldest first]"
+        text = _SEPARATOR.join([header, *lines])
         answer = await inbox_worker._receive(
             self._wakes._orch,
             "wake",
             "",
             {},
             replace(first, delivery_id=ids[0]),
-            own_text=f"[{len(turn)} events waited for this chat, oldest first]\n\n{text}",
+            own_text=text,
+            row_meta=row_meta(text, lines),
             signed=True,
             crew=crew,
+            listed=listed,
             tab=chat.tab,
             is_for=self._is_for,
             turn_ids=ids,
@@ -768,9 +800,10 @@ class Batcher:
             return await receive(first), turn[:1]
         if answer is None:
             for row in turn:
-                self._wakes._taken(
-                    chat,
-                    self._wakes.settle_id(address, row.delivery_id, row.signed_id),
-                    job_event=row.signed_id,
-                )
+                await self._settle(row, turn=True)
         return answer, turn
+
+    async def _settle(self, row: Row, *, turn: bool) -> None:
+        """*row* left the inbox: its turn started (*turn*), or it went with none."""
+        if self._settled is not None:
+            await self._settled(row, turn)

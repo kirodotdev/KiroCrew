@@ -533,6 +533,19 @@ async def approve_for_me_eligible(state: DashboardState, slot: Any) -> bool:
     Asked before a press saves Approve for me for a chat (:func:`save_widening`), so
     the record never keeps it for a chat that would refuse it.
     """
+    from kiro_crew.dashboard.chat_handlers import _switch_target_busy
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    if not await approve_for_me_applies(state, slot):
+        return False
+    session_key = effective_session_key(slot)
+    provider = state.sessions.get_provider(session_key)
+    return not _switch_target_busy(state, slot, session_key, provider)
+
+
+async def approve_for_me_applies(state: DashboardState, slot: Any) -> bool:
+    """Whether Approve for me, picked on *slot*, is in force there: its chat, the policy, the
+    profiles and the engine it runs on all allow it. A turn that runs does not count."""
     from kiro_crew.agent_sdk.kas_approve_for_me import engine_supported
     from kiro_crew.dashboard.approve_for_me import (
         approve_for_me_permitted,
@@ -545,7 +558,6 @@ async def approve_for_me_eligible(state: DashboardState, slot: Any) -> bool:
         ACP_BACKENDS_APPROVE_FOR_ME,
         AcpProvider,
         _configured_backend_for_slot,
-        _switch_target_busy,
     )
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
@@ -559,9 +571,7 @@ async def approve_for_me_eligible(state: DashboardState, slot: Any) -> bool:
         backend = provider.capabilities.backend
     else:
         backend = await _configured_backend_for_slot(slot)
-    if backend not in ACP_BACKENDS_APPROVE_FOR_ME:
-        return False
-    return not _switch_target_busy(state, slot, session_key, provider)
+    return backend in ACP_BACKENDS_APPROVE_FOR_ME
 
 
 async def approve_for_me_on(
@@ -1478,11 +1488,9 @@ async def chat_yolo_pick(
         lambda kept: None if (kept.session, kept.mode) == (session, "approve_for_me") else kept,
     )
     await end_approve_for_me(state, sharing)
-    # Each rule's stop as saved now, read off the loop before the check below: a
-    # YOLO sweep answers an override card by it (``_sweep_pending_approvals``).
-    from kiro_crew.security import deny_scope
-
-    stop_of = await asyncio.to_thread(deny_scope.rule_stops_now)
+    # Each rule's stop as saved now and the override switch, read off the loop before
+    # the check below: a YOLO sweep answers an override card by them.
+    stop_of, deny_enabled = await asyncio.to_thread(_stops_and_override_switch)
     if not chat_yolo.live(session) or not pick.is_newest():
         # A newer pick in this chat (or a deny) ended the grant while this one
         # awaited: its waiting cards are not YOLO's to answer. No await from this
@@ -1515,6 +1523,7 @@ async def chat_yolo_pick(
                 lambda aid: _audit_yolo_override(audit_caller, aid),
                 session=chats_session,
                 stop_of=stop_of,
+                enabled=deny_enabled,
             )
         sweep_subagent_approvals(state, chats_session, audit_caller)
 
@@ -1528,6 +1537,14 @@ async def chat_yolo_pick(
     await record_or_notify(state, yolo_saved.ok)
     await recheck_step_approvals(swept)
     return web.json_response({"ok": True, "mode": "yolo", "scope": chat_yolo.SCOPE_CHAT})
+
+
+def _stops_and_override_switch() -> tuple[Callable[..., str], bool]:
+    """Each deny rule's stop as saved now, and ``agent.deny_override``. Blocking."""
+    from kiro_crew.dashboard.deny_override import deny_override_enabled
+    from kiro_crew.security import deny_scope
+
+    return deny_scope.rule_stops_now(), deny_override_enabled()
 
 
 def _runs_under_follow_chat_mode(state: Any, session: str) -> bool:

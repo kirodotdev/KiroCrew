@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import fnmatch
 import ipaddress
 import logging
 import os
+import re
 import subprocess
 import sys
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -39,34 +39,44 @@ _SCUTIL_TIMEOUT_SECS = 2.0
 _PAC_NOTICE_TASK: asyncio.Task[None] | None = None  # process-cache-ok: notice task ref, never read
 
 
+#: What :func:`proxy_label` says of a value it cannot take a host from.
+_UNPARSEABLE_PROXY = "<unparseable proxy>"
+
+
+def proxy_label(proxy: str) -> str:
+    """*proxy* as its scheme, host and port alone: what an error text or a log may show."""
+    scheme_sep = proxy.find("://")
+    authority_start = scheme_sep + 3 if scheme_sep >= 0 else 0
+    last_at = proxy.rfind("@")
+    if last_at >= authority_start and any(
+        marker in proxy[authority_start:last_at] for marker in ("#", "?", "/")
+    ):
+        return _UNPARSEABLE_PROXY  # where the user name ends is not certain
+    try:
+        parsed = urllib.parse.urlsplit(proxy)
+        host = parsed.hostname or ""
+        port = parsed.port  # validate the lazy port parser
+    except ValueError:
+        return _UNPARSEABLE_PROXY
+    if parsed.geturl() != proxy or not host:
+        return _UNPARSEABLE_PROXY
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc = f"{netloc}:{port}"
+    return f"{parsed.scheme}://{netloc}" if parsed.scheme else netloc
+
+
 class ProxyUnavailable(aiohttp.ClientError):
     """A configured proxy cannot be used by the HTTP clients.
 
     The message names the configured route so an operator can fix it, but keeps
     only its scheme, host and port. The raw value and its userinfo are never
-    retained on the exception.
+    retained on the exception. ``proxy`` is that route, ``""`` when it cannot be parsed.
     """
 
     def __init__(self, proxy: str) -> None:
-        redacted = "<unparseable proxy>"
-        scheme_sep = proxy.find("://")
-        authority_start = scheme_sep + 3 if scheme_sep >= 0 else 0
-        last_at = proxy.rfind("@")
-        ambiguous_userinfo = last_at >= authority_start and any(
-            marker in proxy[authority_start:last_at] for marker in ("#", "?", "/")
-        )
-        if not ambiguous_userinfo:
-            try:
-                parsed = urllib.parse.urlsplit(proxy)
-                host = parsed.hostname or ""
-                port = parsed.port  # validate the lazy port parser
-                if parsed.geturl() == proxy and host:
-                    netloc = f"[{host}]" if ":" in host else host
-                    if port is not None:
-                        netloc = f"{netloc}:{port}"
-                    redacted = f"{parsed.scheme}://{netloc}" if parsed.scheme else netloc
-            except ValueError:
-                pass
+        redacted = proxy_label(proxy)
+        self.proxy = "" if redacted == _UNPARSEABLE_PROXY else redacted
         super().__init__(
             f"Proxy configured but the HTTP clients cannot use it: {redacted}; "
             "set an HTTP or HTTPS proxy"
@@ -183,6 +193,57 @@ def resolve_proxy(url: str, *, for_aiohttp: bool = True) -> str | None:
     return proxy
 
 
+def child_proxy(env: Mapping[str, str]) -> tuple[str, list[dict[str, Any]]] | None:
+    """The proxy a child started with *env* should use, and the hosts it reaches directly.
+
+    The choice is :func:`resolve_proxy`'s (the environment, else the OS settings), made
+    from the child's own environment, which can differ from this process's. ``None`` when
+    no HTTP or HTTPS proxy is configured. Each bypass entry is a :func:`_bypass_rule`, for
+    a program that cannot call :func:`is_bypassed`. Blocking (reads the OS settings).
+    """
+    named: dict[str, str] = {}
+    for lower_case in (False, True):  # the lower-case spelling wins, as in the stdlib
+        for name, value in env.items():
+            if not name.lower().endswith("_proxy") or (lower_case and not name.endswith("_proxy")):
+                continue
+            key = name.lower()[: -len("_proxy")]
+            if value:
+                named[key] = value
+            elif lower_case:  # an empty lower-case value turns the other spelling off
+                named.pop(key, None)
+    try:
+        proxy = _pick(named)
+    except ProxyUnavailable:
+        return None
+    if proxy is None:
+        return None
+    rules = [_no_proxy_rule(name) for name in named.get("no", "").split(",") if name.strip()]
+    if not names_proxy(named):
+        os_rules = _read_os_bypass_rules()
+        patterns = [*os_rules.patterns, *(("<local>",) if os_rules.exclude_simple else ())]
+        rules += [rule for rule in map(_bypass_rule, patterns) if rule]
+    return proxy, rules
+
+
+def _no_proxy_rule(name: str) -> dict[str, Any]:
+    """One ``NO_PROXY`` entry: the host itself and every name under it, as the stdlib reads it.
+
+    An IPv6 address counts without brackets only.
+    """
+    name = name.strip().lstrip(".").lower()
+    if name == "*":
+        return {"host": ".*"}
+    host, colon, port = name.rpartition(":")
+    if colon and port.isdecimal() and ":" not in host:
+        return {"host": rf"(.*\.)?{_literal(host)}", "port": int(port)}
+    return {"host": rf"(.*\.)?{_literal(name)}"}
+
+
+def _literal(text: str) -> str:
+    """*text* as a regular expression Python and JavaScript read alike; ``*`` and ``?`` escaped."""
+    return "".join(c if c.isalnum() or c in "-_:" else f"\\{c}" for c in text if c.isprintable())
+
+
 def usable_proxy(
     proxies: dict[str, str],
     keys: tuple[str, ...] = ("https", "http"),
@@ -203,12 +264,13 @@ def usable_proxy(
     usable = usable_entry(proxies, keys, schemeless=schemeless, for_aiohttp=for_aiohttp)
     if usable is not None:
         return usable
-    configured = next(
-        (proxies.get(key) for key in (*keys, *configured_keys) if proxies.get(key)),
-        None,
-    )
-    if configured is not None:
-        raise ProxyUnavailable(configured)
+    for key in (*keys, *configured_keys):
+        configured = proxies.get(key)
+        if configured:
+            if key == "socks":
+                # macOS writes every setting as http://, the SOCKS one included.
+                configured = re.sub(r"^http://", "socks://", configured)
+            raise ProxyUnavailable(configured)
     return None
 
 
@@ -448,61 +510,94 @@ def _read_os_bypass_rules() -> OsBypassRules:
     return OsBypassRules()
 
 
+def _bypass_rule(raw: str) -> dict[str, Any] | None:
+    """One Windows or macOS bypass pattern as data; ``None`` when it names nothing.
+
+    ``host`` is a regular expression for the whole host name, in the syntax Python and
+    JavaScript share, or ``net`` is ``[address, prefix]`` for an address range. ``port``
+    and ``scheme`` are there when the pattern names one.
+    """
+    pattern = raw.strip().lower()
+    rule: dict[str, Any] = {}
+    if pattern == "<local>":
+        return {"host": "[^.:]*"}
+    if "://" in pattern:
+        scheme, _, pattern = pattern.partition("://")
+        if scheme != "*":
+            rule["scheme"] = scheme
+    if not pattern:
+        return None
+    port_text = ""
+    if pattern.startswith("["):
+        host, end, rest = pattern[1:].partition("]")
+        if not end or (rest and not rest.startswith(":")):
+            return None
+        port_text, has_port = rest[1:], bool(rest)
+    elif pattern.count(":") == 1 and "/" not in pattern:
+        host, _, port_text = pattern.partition(":")
+        has_port = True
+    else:
+        host, has_port = pattern, False
+    if has_port:
+        if not port_text.isdecimal():
+            return None
+        rule["port"] = int(port_text)
+    if "/" in host:
+        address, _, prefix = host.partition("/")
+        if ":" not in address and address.count(".") < 3:
+            octets = address.split(".")
+            if all(octet.isdigit() for octet in octets):
+                address = ".".join(octets + ["0"] * (4 - len(octets)))
+        try:
+            network = ipaddress.ip_network(f"{address}/{prefix}", strict=False)
+        except ValueError:
+            return None
+        return {**rule, "net": [str(network.network_address), network.prefixlen]}
+    if sys.platform == "darwin" and re.fullmatch(r"\d{1,3}(\.\d{1,3}){0,2}", host):
+        # macOS reads ``10.1`` as the network ``10.1.0.0/16``.
+        return _bypass_rule(f"{raw.strip()}/{8 * (host.count('.') + 1)}")
+    if host.startswith("."):
+        return {**rule, "host": rf"(.*\.)?{_literal(host[1:])}"}
+    host = _glob(host)
+    try:
+        re.compile(host)
+    except re.error:  # a character class with no meaning, such as ``[z-a]``
+        return None
+    return {**rule, "host": host}
+
+
+def _glob(pattern: str) -> str:
+    """*pattern* as ``fnmatch`` reads it, as a regular expression."""
+    out = []
+    for token in re.findall(r"\[!?\]?[^\]]*\]|.", pattern):
+        if len(token) > 1:  # a character class, ``[12]`` or ``[!12]``
+            negated = token[1] == "!"
+            chars = re.sub(r"([\\\[\]^&~|])", r"\\\1", token[1 + negated : -1])
+            out.append(f"[{'^' if negated else ''}{chars}]")
+        else:
+            out.append({"*": ".*", "?": "."}.get(token) or _literal(token))
+    return "".join(out)
+
+
+def _rule_matches(rule: Mapping[str, Any], host: str, port: int, scheme: str) -> bool:
+    """Whether one :func:`_bypass_rule` names this destination."""
+    if rule.get("port", port) != port or rule.get("scheme", scheme) != scheme:
+        return False
+    if "net" in rule:
+        address, prefix = rule["net"]
+        network = ipaddress.ip_network(f"{address}/{prefix}")
+        try:
+            target = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        return target.version == network.version and target in network
+    return re.fullmatch(rule["host"], host) is not None
+
+
 def _match_bypass_pattern(host: str, port: int, scheme: str, raw: str) -> bool:
     """Match *host* / *port* against one Windows or macOS bypass pattern in pure Python."""
-    pattern = raw.strip().lower()
-    if not pattern:
-        return False
-    if pattern == "<local>":
-        return "." not in host and ":" not in host
-    if "://" in pattern:
-        pat_scheme, _, pattern = pattern.partition("://")
-        if pat_scheme != "*" and pat_scheme != scheme:
-            return False
-        if not pattern:
-            return False
-    pat_port: int | None = None
-    if pattern.startswith("["):
-        end = pattern.find("]")
-        if end < 0:
-            return False
-        pat_host = pattern[1:end]
-        rest = pattern[end + 1 :]
-        if rest.startswith(":"):
-            if not rest[1:].isdigit():
-                return False
-            pat_port = int(rest[1:])
-        elif rest:
-            return False
-    elif pattern.count(":") == 1 and "/" not in pattern:
-        pat_host, _, port_text = pattern.partition(":")
-        if not port_text.isdigit():
-            return False
-        pat_port = int(port_text)
-    else:
-        pat_host = pattern
-    if pat_port is not None and port != pat_port:
-        return False
-    if "/" in pat_host:
-        try:
-            addr = ipaddress.ip_address(host)
-        except ValueError:
-            return False
-        net_str, _, prefix = pat_host.partition("/")
-        if ":" not in net_str and net_str.count(".") < 3:
-            octets = net_str.split(".")
-            if all(octet.isdigit() for octet in octets):
-                net_str = ".".join(octets + ["0"] * (4 - len(octets)))
-        try:
-            network = ipaddress.ip_network(f"{net_str}/{prefix}", strict=False)
-        except ValueError:
-            return False
-        return addr.version == network.version and addr in network
-    if "*" in pat_host or "?" in pat_host:
-        return fnmatch.fnmatchcase(host, pat_host)
-    if pat_host.startswith("."):
-        return host == pat_host[1:] or host.endswith(pat_host)
-    return host == pat_host
+    rule = _bypass_rule(raw)
+    return rule is not None and _rule_matches(rule, host, port, scheme)
 
 
 def _matches_os_bypass(url: str, rules: OsBypassRules) -> bool:

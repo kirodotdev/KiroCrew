@@ -157,17 +157,12 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         if (approved) {
           dispatch(sseSubagentSpawn({ slot, id: agentId, task: '', agent: '' }))
         } else {
-          // The spawn card renders this value verbatim under its error label,
-          // so both denials have to arrive as a sentence: the raw `expired` or
-          // `rejected` token read as a subagent crash when it was a decision.
-          dispatch(sseSubagentDone({
-            slot,
-            id: agentId,
-            elapsed: 0,
-            error: decision === 'expired'
-              ? i18nT('hooks.useWebSocket.approval_wait_expired')
-              : i18nT('hooks.useWebSocket.approval_rejected'),
-          }))
+          // A person's no is their decision, so the card reads as stopped. An
+          // expiry nobody answered is a failure, and the card renders its value
+          // verbatim under the error label, so it arrives as a sentence.
+          dispatch(sseSubagentDone(decision === 'expired'
+            ? { slot, id: agentId, elapsed: 0, error: i18nT('hooks.useWebSocket.approval_wait_expired') }
+            : { slot, id: agentId, elapsed: 0, outcome: 'stopped', start_rejected: true }))
         }
       }
       if (target.origin === 'coordinator' && id.startsWith('spawn:') && !outcomeKnown) {

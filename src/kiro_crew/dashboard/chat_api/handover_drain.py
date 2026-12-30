@@ -74,6 +74,9 @@ async def _owed_prompts_lost_on_line(
     * no live sharing holder — the line is at rest, so an entry it holds stays
       until an ordinary restore hands it back.
 
+    A decision card's answer is known by its open id, since its queue id changes when it is
+    put back, and it survives too when its card's record gives it back.
+
     A line that cannot be read cannot prove survival, so every owed entry
     counts as lost: over-reporting is recoverable by the reader, while silence
     over a real loss is the failure this count exists to end.
@@ -82,14 +85,24 @@ async def _owed_prompts_lost_on_line(
     ``drained_to_thread`` rather than running on the gateway event loop —
     the same seam every other blocking read this module performs takes.
     """
-    owed = slot.durable_queue_entries()
-    slot._handed_over_ids = frozenset(entry["id"] for entry in owed)
+    from kiro_crew.dashboard.decision_cards_busy import saved_only_ids
+    from kiro_crew.dashboard.decision_cards_kept import comes_back, name_of
+
+    entries = slot.durable_queue_entries()
+    slot._handed_over_ids = frozenset(entry["id"] for entry in entries)
+    # A card's answer its turn has not read yet, or being saved, is no queue card.
+    not_cards = saved_only_ids(slot)
+    owed = [
+        name_of(entry)
+        for entry in entries
+        if entry.get("id") not in not_cards and not comes_back(state, slot, entry)
+    ]
     if not owed:
         return 0
     holder = state._slots.get(name)
     if holder is not None and _replacement_shares_transcript(state, name, slot):
-        surviving = {entry.get("id") for entry in holder.durable_queue_entries()}
-        return sum(1 for entry in owed if entry.get("id") not in surviving)
+        surviving = {name_of(entry) for entry in holder.durable_queue_entries()}
+        return sum(1 for prompt in owed if prompt not in surviving)
     log = state.conversation_log
     if log is None:
         return len(owed)
@@ -99,8 +112,8 @@ async def _owed_prompts_lost_on_line(
     on_line = persisted.get("queued_prompts")
     if not isinstance(on_line, list):
         return len(owed)
-    line_ids = {entry.get("id") for entry in on_line if isinstance(entry, dict)}
-    return sum(1 for entry in owed if entry.get("id") not in line_ids)
+    on_file = {name_of(entry) for entry in on_line if isinstance(entry, dict)}
+    return sum(1 for prompt in owed if prompt not in on_file)
 
 
 def _report_lost_queued_prompts(
@@ -316,6 +329,11 @@ async def _persist_handover_tail(
         from kiro_crew.dashboard.chat_runner import hand_merge_cards_to_open_twin
 
         await hand_merge_cards_to_open_twin(state, slot)
+    from kiro_crew.dashboard.decision_cards_kept import hand_to_line
+
+    # The chat's file takes the waiting answers its decision cards keep: the slot that
+    # holds them goes away, and the replacement reads the file.
+    hand_to_line(slot)
     # ``_disk_window_len`` is how much of the current window the last committed save
     # covered, so the difference is exactly what has never reached disk. ``_dirty``
     # covers the other shape of unsaved state: an in-place edit to a row already

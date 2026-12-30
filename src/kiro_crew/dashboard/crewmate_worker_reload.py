@@ -17,14 +17,21 @@ attached sub-agents) is marked, and reloaded the next time one of its turns
 ends (:func:`note_turn_end`, from ``chat_turn.queue_cycle._end_turn_tail``): a
 few short tries, each re-checking that it is idle, since the turn end itself
 runs while the turn still holds the slot, and that the reload is still owed, so
-one owed reload runs once however many turn ends start a try.
+one owed reload runs once however many turn ends start a try. A queued notice is no
+queued message: it starts no turn, so no turn end would come.
+
+A background job that runs does not make a session busy: a setting its owner changed
+applies now, and the teardown stops the job. The chat then gets a turn that names what
+was stopped (``interrupted_job_turns.wake_after_reload``), since the end it waits for
+never comes. A job that has just ended does, until the turn its end starts has read the
+result, which the teardown would lose.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -32,6 +39,8 @@ logger = logging.getLogger(__name__)
 #: The state attribute holding the slot keys owed a reload once they are idle.
 #: Kept on the state, not the slot: ``_ChatSlot`` declares ``__slots__``.
 OWED_ATTR = "_crewmate_reload_owed"
+#: The slot keys whose owed reload a timer tries again (:func:`_retry_after_result`).
+RESULT_TIMERS_ATTR = "_crewmate_reload_result_timers"
 #: Tries after a turn end before giving up until the next one, and their spacing.
 RETRIES = 6
 RETRY_SECS = 0.5
@@ -84,13 +93,50 @@ def _mark(
 
 def _is_busy(state: Any, slot: Any, session_key: str) -> bool:
     from kiro_crew.dashboard.chat_handlers import _switch_target_busy
+    from kiro_crew.dashboard.slot_queue_repository import without_notices
 
     provider = state.sessions.get_provider(session_key)
     if provider is not None and provider.has_active_turn():
         return True
-    return bool(getattr(slot, "_queue", None)) or bool(
+    return bool(without_notices(getattr(slot, "_queue", None))) or bool(
         _switch_target_busy(state, slot, session_key, provider)
     )
+
+
+def _result_due(state: Any, session_key: str) -> bool:
+    """Whether a job of the session has ended and its result is still to be read: the turn
+    its end starts is to come, at most ``WAKE_GRACE_SECS`` long, or waits unread."""
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard.background_tasks import agent_turn_pending
+
+    provider = state.sessions.get_provider(session_key)
+    session_id, backend = bt.provider_session(provider)
+    if not session_id:
+        return False
+    # The only turn a KAS session starts itself is a job's.
+    waits_unread = backend == bt.BACKEND_KAS and agent_turn_pending(provider)
+    return waits_unread or bt.STORE.wake_may_follow(session_id)
+
+
+def _retry_after_result(state: Any, slot: Any) -> None:
+    """Try the reload *slot* owes when the wait for a due result's turn is over: without
+    such a turn, no turn end would start the try. One timer per slot at a time."""
+    from kiro_crew.agent_sdk.background_tasks import WAKE_GRACE_SECS
+
+    timers = getattr(state, RESULT_TIMERS_ATTR, None)
+    if not isinstance(timers, set):
+        timers = set()
+        setattr(state, RESULT_TIMERS_ATTR, timers)
+    key = getattr(slot, "key", "")
+    if key in timers:
+        return
+    timers.add(key)
+
+    def try_again() -> None:
+        timers.discard(key)
+        note_turn_end(state, slot)
+
+    asyncio.get_running_loop().call_later(WAKE_GRACE_SECS, try_again)
 
 
 async def reload_if_idle(
@@ -111,8 +157,15 @@ async def reload_if_idle(
     """
     from kiro_crew.dashboard.chat_handlers import reload_slot_session
     from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.dashboard.interrupted_job_turns import running_jobs, wake_after_reload
 
     key = getattr(slot, "key", "")
+    jobs: list[tuple[str, str]] = []
+
+    def result_due(session_key: str) -> bool:
+        jobs[:] = running_jobs(state, key)  # the last read before the teardown stops them
+        return _result_due(state, session_key)
+
     try:
         if state._slots.get(key) is not slot:
             return GONE
@@ -120,8 +173,10 @@ async def reload_if_idle(
         # Busy first: a worker still cold-starting has no provider yet, but its
         # turn is in flight (``slot.running``) and spawns on the kit it already
         # projected, so it keeps the reload owed for its turn end.
-        if _is_busy(state, slot, session_key):
+        if _is_busy(state, slot, session_key) or _result_due(state, session_key):
             _mark(state, slot, True, notice, on_reloaded)
+            if _result_due(state, session_key):
+                _retry_after_result(state, slot)
             return BUSY
         if state.sessions.get_provider(session_key) is None:
             _mark(state, slot, False)
@@ -133,7 +188,8 @@ async def reload_if_idle(
             key,
             still_ours=lambda _after: state._slots.get(key) is slot,
             denied=lambda _session_key: None,
-            busy=lambda sk: _is_busy(state, slot, sk),
+            busy=lambda sk: _is_busy(state, slot, sk) or _result_due(state, sk),
+            refuse_if=result_due,  # a job can end while the reset waits for its lock
             notice=notice,
         )
     except Exception:  # noqa: BLE001 - a missed reload leaves the next spawn to read it
@@ -141,12 +197,15 @@ async def reload_if_idle(
         return GONE
     if response.status == 409:
         _mark(state, slot, True, notice, on_reloaded)
+        if _result_due(state, session_key):
+            _retry_after_result(state, slot)
         return BUSY
     if response.status >= 400:
         return GONE
     _mark(state, slot, False)
     logger.info("Bot session %s reloaded onto its updated spec", key)
     _run_on_reloaded(on_reloaded, key)
+    _run_on_reloaded(lambda: wake_after_reload(state, slot, jobs), key)
     return RELOADED
 
 
@@ -277,11 +336,22 @@ def schedule_reload_workers(
     """:func:`reload_workers` as a task, so the route that changed the file answers first."""
     if state is None or not member:
         return None
+    return _spawn(state, reload_workers(state, member, notice=notice))
+
+
+def schedule_reload(state: Any, slot: Any, *, notice: str) -> "asyncio.Task[str] | None":
+    """:func:`reload_if_idle` as a task, for a caller on the loop that does not wait."""
+    return _spawn(state, reload_if_idle(state, slot, notice=notice))
+
+
+def _spawn(state: Any, reload: Coroutine[Any, Any, Any]) -> "asyncio.Task[Any] | None":
+    """*reload* as a task the state holds until it ends; None with no running loop."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
+        reload.close()
         return None
-    task = loop.create_task(reload_workers(state, member, notice=notice))
+    task = loop.create_task(reload)
     tasks = getattr(state, "_crewmate_reload_tasks", None)
     if not isinstance(tasks, set):
         tasks = set()
@@ -311,16 +381,5 @@ async def _retry(state: Any, slot: Any) -> None:
 
 def note_turn_end(state: Any, slot: Any) -> None:
     """At a top-level turn end: run a reload this slot owes once it is idle. Never raises."""
-    if not is_owed(state, slot):
-        return
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    task = loop.create_task(_retry(state, slot))
-    tasks = getattr(state, "_crewmate_reload_tasks", None)
-    if not isinstance(tasks, set):
-        tasks = set()
-        state._crewmate_reload_tasks = tasks
-    tasks.add(task)
-    task.add_done_callback(tasks.discard)
+    if is_owed(state, slot):
+        _spawn(state, _retry(state, slot))

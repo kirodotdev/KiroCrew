@@ -743,6 +743,14 @@ custom-rules:
           test is green on Linux and red on every macOS shard (#60459). Use a
           name no list carries (testing-conventions § A real-sandbox control
           path is one no backend seals).
+      32. (D1) An exact call count on a spy or wrapper, in a test whose app
+          has an `on_startup` step that only schedules its work
+          (`open_chat_event_streams`), with no wait for that work before the
+          test first acts. The task can end later, replay what was held for it
+          and add calls on a slow runner only (`assert 4 == 1` in
+          `test_a_list_reads_each_chat_once`, red on four macOS PRs and once
+          on Linux, #60830). Wait in the fixture for the task's own result
+          (testing-conventions § Startup tasks).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -1412,7 +1420,10 @@ custom-rules:
         docs/decisions/2026-12-23-star-in-a-slack-bots-sender-list-includes-other-bots-and-a-thread-takes-a-bounded-run-of-their-posts.md,
         that "*" is every other bot or app's post there too, and a thread
         takes at most `slack.trusted_bot_turn_limit` posts in a row from
-        bots heard only through "*" until a person writes there. Still findings
+        bots heard only through "*" until a person writes there. By
+        docs/decisions/2026-12-28-a-wake-up-a-listed-slack-senders-turn-sets-follows-the-chats-trust.md,
+        a wake-up such a turn sets for its own chat runs as such a turn
+        (`wake_rights.LISTED`), never with more. Still findings
         there: a deny-rule override card, a
         confirm-only MCP ask or Approve-for-me answered on such a turn; a new
         "Always allow" saved by anything but the owner's own click in the

@@ -101,8 +101,14 @@ export interface CrewmateHarnessReadout {
   settings_harness: string
   /** Bots with no pin that their own settings keep on KAS, by name. Absent from an older gateway. */
   kept_on_kas?: string[]
+  /** The Bots that "Use default" keeps on KAS because of their own settings, pinned ones too, by name. Absent from an older gateway. */
+  inherits_kas?: string[]
   /** Whether the Bots on KAS cannot start for want of Kiro Crew's sign-in, as the gateway decides it: the stored one lapsed, or their route has none; false when unknown. Absent from an older gateway. */
   bots_need_sign_in?: boolean
+  /** Each Bot's own pick by Bot name, in the config spelling; a Bot with none is absent. Absent from an older gateway. */
+  pins?: Record<string, string>
+  /** The harnesses a Bot may be pinned to here, in the config spelling. Absent from an older gateway. */
+  harnesses?: string[]
 }
 
 /**
@@ -146,6 +152,12 @@ export interface AcpBackendProbe {
    * because a gateway that predates this field sends none.
    */
   found_version?: string
+  /**
+   * Set only on an `'installed'` row whose release the gateway could not read, for a
+   * harness that starts on one release line only (OpenCode): that line, `1.x`. The
+   * card then says so instead of "ready to use". OPTIONAL: an older gateway sends none.
+   */
+  required_version?: string
   /**
    * Set only on a `'missing'` row whose ACP adapter is the missing component: the
    * harness's own CLI, which DOES resolve on the gateway host (`codex` beside a
@@ -192,6 +204,8 @@ export interface AcpBackendProbe {
   auth?: {
     sign_in_remedy: string
     signs_in_separately: boolean
+    /** What a person types to sign in: the command, then what to type inside it. Absent from an older gateway. */
+    sign_in_steps?: string[]
   }
   /**
    * The capability card: what this harness can do, projected on the server from

@@ -438,7 +438,8 @@ def _reset_usage_limit_pause():
     background passes, mute the cron bell, or lend its windows' reset to the tests
     after it on the worker. ``reset_state`` clears ``_hold_until``, ``_noticed_reset``,
     ``_windows``, ``_refresh_requested``, ``_limit_met_at``,
-    ``_account``, ``_hold_account``, ``_spent_until`` and ``_refresher``."""
+    ``_account``, ``_hold_account``, ``_spent_until``, ``_usage_hold_until``,
+    ``_wake_owed_until`` and ``_refresher``."""
 
     def clear():
         module = sys.modules.get("kiro_crew.usage_limit_pause")
@@ -548,6 +549,28 @@ def _reset_live_requested_auto_clients():
         module = sys.modules.get("kiro_crew.acp.client_claude_mode")
         if module is not None:
             module._live_requested_auto_clients.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _no_request_limit_gate():
+    """Start and end each test with no Kiro request limit gate installed.
+
+    A test that boots a gateway in-process installs one (``acp.request_limit_gate``),
+    a module global. Left behind, every later Kiro prompt on that xdist worker would
+    pass through it and read the live config on each admission.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.request_limit_gate")
+        if module is not None:
+            module._gate = None
+            module._config_cache.clear()
 
     clear()
     try:

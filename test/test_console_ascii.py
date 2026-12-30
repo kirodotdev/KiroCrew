@@ -66,10 +66,28 @@ def test_the_doctor_lines_a_capture_garbled_are_spelled_in_ascii() -> None:
     )
 
 
-def test_an_emoji_in_a_path_stays() -> None:
-    line = "  config dir:  📁 C:\\Users\\a\\📁 Crew (will be created)"
-    assert console_ascii.to_ascii_symbols(line) == (
-        "  config dir:  C:\\Users\\a\\📁 Crew (will be created)"
+@pytest.mark.parametrize("folder", ["📁 Crew", "My 📁 Crew", "My 📁", "a 👻"])
+def test_an_emoji_in_a_path_stays(folder: str) -> None:
+    path = f"C:\\Users\\a\\{folder}"
+    text = f"  config dir:  📁 {path} (will be created)\n  📂 {path}\n  home: {path}\n{path}\n"
+    assert console_ascii.to_ascii_symbols(text) == (
+        f"  config dir:  {path} (will be created)\n  {path}\n  home: {path}\n{path}\n"
+    )
+
+
+def test_an_emoji_that_starts_a_printed_value_stays() -> None:
+    line = "source: 📁 Crew.json\n"
+    assert console_ascii.to_ascii_symbols(line) == line
+
+
+def test_every_decoration_the_cli_prints_is_dropped() -> None:
+    text = (
+        "Kiro Crew v0.18.0rc3.dev1 👻\n\n🔑 Sign in\n  🛡️  Update blocked\n"
+        "  @srv/tool: 🔒 auto-approve withheld by x\n  janitor:     🧹 3 stale file(s)\nBye! 👻"
+    )
+    assert console_ascii.to_ascii_symbols(text) == (
+        "Kiro Crew v0.18.0rc3.dev1 \n\nSign in\n   Update blocked\n"
+        "  @srv/tool: auto-approve withheld by x\n  janitor:     3 stale file(s)\nBye! "
     )
 
 

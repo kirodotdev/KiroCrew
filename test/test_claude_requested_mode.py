@@ -788,7 +788,9 @@ async def test_a_second_chat_holds_auto_when_either_file_ask_build_fails(
         return ("Edit(//protected)",)
 
     monkeypatch.setattr(session_mod, "_claude_credential_ask_rules", _credential_rules)
-    monkeypatch.setattr(file_asks_mod, "_claude_write_ask_rules", _write_rules)
+    monkeypatch.setattr(
+        file_asks_mod, "_claude_write_ask_rule_sets", lambda: (_write_rules(), frozenset())
+    )
     monkeypatch.setattr(file_asks_mod, "_respelled_home_asks", lambda rules: frozenset())
     await session_mod._prepare_claude_credential_asks(second)
     await file_asks_mod._prepare_claude_write_asks(second)
@@ -875,7 +877,9 @@ async def test_a_fresh_conversation_shows_the_notice_of_its_own_answer(
     monkeypatch.setattr(
         session_mod, "_claude_credential_ask_rules", lambda: ("Read(//credential)",)
     )
-    monkeypatch.setattr(file_asks_mod, "_claude_write_ask_rules", lambda: ("Edit(//protected)",))
+    monkeypatch.setattr(
+        file_asks_mod, "_claude_write_ask_rule_sets", lambda: (("Edit(//protected)",), frozenset())
+    )
     monkeypatch.setattr(file_asks_mod, "_respelled_home_asks", lambda rules: frozenset())
 
     servers = {"foo": {"command": "/bin/foo", "disabledTools": ["wipe"]}}
@@ -1959,3 +1963,11 @@ async def test_only_a_mode_that_approves_on_its_own_is_left_before_a_switch(
     )
     assert client._claude_confirmed_mode == ("default" if moved else confirmed)
     assert killed == []
+
+
+def test_the_pinned_mode_notice_offers_only_a_harness_that_exists() -> None:
+    from kiro_crew.acp import client_claude_session as session_mod
+
+    notice = session_mod._CLAUDE_MODE_PINNED_NOTICE.format(mode="auto")
+    assert "switch to the Kiro Agent harness" in notice
+    assert "Kiro CLI" not in notice
