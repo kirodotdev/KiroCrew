@@ -263,7 +263,7 @@ The check is lock-free, never raises, and answers "desktop" whenever it cannot t
 2. The panel sends the person's words through the chat send route that the composer already uses.
 3. The agent acts with the 11 tools exactly as today. The built-in `computer-use` skill gains a short section for desktop requests.
 4. The panel shows the harness's own permission prompts and answers them through the existing `/api/approvals/{id}/{action}` route.
-5. The panel never changes the session's trust or approval mode. It never infers approval from stored state, matching the stance of `api_computer_use_invoke`, which records `approval_recorded=False`.
+5. The panel never changes the session's trust or approval mode. It never infers approval from stored state, matching the stance of `api_computer_use_invoke`, which records `approval_recorded=False`. **As built since 2026-12-30, on the owner's decision:** the gateway starts a chat that the panel opens on Approve for me, with Claude Sonnet 5.6 and low effort, instead of on Normal with model "auto" (section 5). It is a default of a new chat only; the panel still changes no chat that exists. What wins over it and where it falls back: [`computer-use.md`](../system-specs/modules/computer-use.md#the-desktop-agent-macos), "What a new chat starts with".
 
 ### 8. Realtime mode
 

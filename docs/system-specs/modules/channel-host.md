@@ -1714,6 +1714,9 @@ it keeps; the time lives in cron instead of the inbox store.
   characters each; a time once is 15 seconds to 365 days ahead. `SCHEDULE_SCHEMA` checks the
   arguments of `schedule` in the tool, and the route checks them again. Credentials and links
   that carry data out are redacted from the text before it is signed and stored.
+  The specs of the four crew conductors approve the three tools in advance
+  (`agent_parts/spec_grants.py`): they act on the caller's own chat only, and a patrol that
+  nobody watches must be able to end what it set.
   The answer of `schedule` names `cancel` and the id, because a model that loads tools by name
   has not seen `cancel` yet. For a `cron` rule it also says that the rule has no end date (one
   that names months comes back in later years) and that an end the user gave is a second,

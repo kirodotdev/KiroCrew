@@ -430,7 +430,10 @@ _MEMBER_PANEL_GRANTS: tuple[str, ...] = (
 #: contradicted the charter it shipped with.
 #:
 #: DERIVED, not copied. The set is the union of the prompt's own "Your tools:"
-#: inventory and the ``goal-conductor`` skill's real call sites, filtered to
+#: inventory, the ``goal-conductor`` skill's real call sites, what the jobs
+#: rule and the answers of ``wait`` send it to (``schedule``, with ``list`` and
+#: ``cancel`` to find and end what it set) and the rest of the patrol loop's own
+#: tools (``monitor_stop`` ends the same loop as ``autonudge_stop``), filtered to
 #: the tools that actually register on ``kirocrew-core`` — the ``session_*``
 #: verbs the charter also names are ``@kirocrew-dashboard`` and are granted
 #: by the tuple above, while
@@ -449,6 +452,7 @@ _MEMBER_PANEL_GRANTS: tuple[str, ...] = (
 #:
 #: What is granted: reads (``resource_status``, ``list_sessions``, skills), the
 #: patrol loop's own lifecycle (``monitor_*``, ``autonudge_stop``, ``wait``),
+#: the wake-ups it sets for its OWN chat (``schedule``, ``list``, ``cancel``),
 #: the conductor's OWN durable ledger, routing (``select_crew``), and
 #: reporting to the owner (``send_message``, ``send_notification``,
 #: ``ask_question``), and the quiet end of a patrol cycle with nothing to report
@@ -520,8 +524,14 @@ _WORKER_WORK_GRANTS: tuple[str, ...] = (
 _CONDUCTOR_CORE_GRANTS: tuple[str, ...] = (
     "@kirocrew-core/monitor_start",
     "@kirocrew-core/monitor_update",
+    "@kirocrew-core/monitor_watch",
+    "@kirocrew-core/monitor_inspect",
+    "@kirocrew-core/monitor_stop",
     "@kirocrew-core/autonudge_stop",
     "@kirocrew-core/wait",
+    "@kirocrew-core/schedule",
+    "@kirocrew-core/list",
+    "@kirocrew-core/cancel",
     "@kirocrew-core/resource_status",
     "@kirocrew-core/list_sessions",
     "@kirocrew-core/session_ledger_read",
@@ -577,7 +587,10 @@ _WORKER_EXCLUDED_GRANTS: frozenset[str] = frozenset(
 #: work (``task_run``, ``workflow_run``) or spawn arbitrary
 #: subagents with no human in the loop. What is granted is reads
 #: (``resource_status``, ``list_sessions``, skills), the conductor's OWN
-#: patrol-loop lifecycle (``monitor_*``, ``autonudge_stop``, ``wait``), its
+#: patrol-loop lifecycle (``monitor_*``, ``autonudge_stop``, ``wait``), the
+#: wake-ups it sets for its OWN chat (``schedule``, ``list``, ``cancel``: at most
+#: 20, never another chat's, and one it set in an untrusted turn wakes it with no
+#: more rights than that turn had), its
 #: OWN durable ledger, reporting to the owner (``send_message``,
 #: ``send_notification``, ``ask_question``), and the quiet end of a patrol
 #: cycle with nothing to report (``nothing_to_do``, which mutates nothing). ``spawn_run`` — the intervention
@@ -588,8 +601,14 @@ _WORKER_EXCLUDED_GRANTS: frozenset[str] = frozenset(
 _PIPELINE_CONDUCTOR_CORE_GRANTS: tuple[str, ...] = (
     "@kirocrew-core/monitor_start",
     "@kirocrew-core/monitor_update",
+    "@kirocrew-core/monitor_watch",
+    "@kirocrew-core/monitor_inspect",
+    "@kirocrew-core/monitor_stop",
     "@kirocrew-core/autonudge_stop",
     "@kirocrew-core/wait",
+    "@kirocrew-core/schedule",
+    "@kirocrew-core/list",
+    "@kirocrew-core/cancel",
     "@kirocrew-core/resource_status",
     "@kirocrew-core/list_sessions",
     "@kirocrew-core/session_ledger_read",

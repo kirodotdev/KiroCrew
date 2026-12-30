@@ -480,9 +480,9 @@
   function stateOf(el, role) {
     var st = {};
     if (el.disabled === true || isTrue(el, "aria-disabled")) st.disabled = true;
-    var ac = aria(el, "aria-checked");
-    if (ac === "true") st.checked = true;
-    else if ((role === "checkbox" || role === "radio") && el.checked === true) st.checked = true;
+    // A native box says itself whether it is on; a page may leave aria-checked behind.
+    var own = ["checkbox", "radio", "switch"].includes(role) && ["checkbox", "radio"].includes(el.type);
+    if (own ? el.checked : aria(el, "aria-checked") === "true") st.checked = true;
     var ae = aria(el, "aria-expanded");
     if (ae === "true") st.expanded = true;
     else if (ae === "false") st.expanded = false;
@@ -764,7 +764,7 @@
       var v = aria(el, "aria-" + key);
       if (["true", "false", "mixed"].includes(v)) row[key] = v;
     });
-    if (role === "checkbox" || role === "radio") row.checked = String(!!el.checked);
+    if (["checkbox", "radio", "switch"].includes(role) && ["checkbox", "radio"].includes(el.type)) row.checked = String(el.checked);
     if (tagOf(el) === "select") {
       row.ops.push("select");
       row.options = [];

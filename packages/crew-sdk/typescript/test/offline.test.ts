@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import * as sdk from '../src/index.js';
-import { cancelChatTurn, createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, getConversation, getOwnerBotHealth, listModels, listOwnerBotMcpServers, StreamClosedError, unwrap } from '../src/index.js';
+import { cancelChatTurn, createChat, createChatMessage, createCrew, createInboundWebhook, CrewApiError, deleteQueuedChatMessage, getConversation, getOwnerBotHealth, listModels, listOwnerBotMcpServers, StreamClosedError, unwrap } from '../src/index.js';
 import type { Error as CrewErrorBody, OwnerQuestion } from '../src/index.js';
 
 // Compiled to dist/test/, so the spec is three levels up.
@@ -139,6 +139,21 @@ test('cancelChatTurn names the turn and reads the 200', async () => {
   assert.equal(request.method, 'POST');
   assert.equal(new URL(request.url).pathname, '/v1/crew/chats/chat_1/cancel');
   assert.deepEqual(await request.json(), { response_id: 'resp_1' });
+});
+
+test('a message can wait and be taken back', async () => {
+  const answers = [
+    json(202, { id: 'msg_1', object: 'chat.message', chat: 'chat_1', status: 'queued', response_id: null }),
+    json(200, { id: 'msg_1', object: 'chat.queued_message', deleted: true }),
+  ];
+  const { seen, fetch } = fake(() => answers.shift()!);
+  const { client } = createCrew({ baseUrl: 'http://crew.test', token: 'tok-1', fetch });
+  unwrap(await createChatMessage({ client, path: { chat_id: 'chat_1' }, body: { text: 'hello', when_busy: 'queue' } }));
+  const gone = unwrap(await deleteQueuedChatMessage({ client, path: { chat_id: 'chat_1', message_id: 'msg_1' } }));
+  assert.equal(gone.deleted, true);
+  assert.deepEqual(await seen[0]!.json(), { text: 'hello', when_busy: 'queue' });
+  assert.equal(seen[1]!.method, 'DELETE');
+  assert.equal(new URL(seen[1]!.url).pathname, '/v1/crew/chats/chat_1/queue/msg_1');
 });
 
 test('a refusal is typed, and unwrap throws it', async () => {

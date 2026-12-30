@@ -1112,7 +1112,7 @@ function ChatInput({
       <AnimatePresence key={`approval-card:${activeSlot ?? ''}`}>
         {pendingApproval && approvalId && (
           <ApprovalCardMotion key="approval-card" reduced={reduceMotion} requestKey={approval.approvalKey}>
-          <OfflineInert><ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} onFileOpen={sessionOnPeer ? undefined : onFileOpen} onFolderOpen={onFolderOpen} /></OfflineInert>
+          <OfflineInert><ToolApprovalCard approval={approval} activeSlot={activeSlot} approvalMode={approvalMode} memoryWritable={memoryMode !== 'incognito' && memoryMode !== 'temporary'} onFileOpen={sessionOnPeer ? undefined : onFileOpen} onFolderOpen={onFolderOpen} /></OfflineInert>
           </ApprovalCardMotion>
         )}
       </AnimatePresence>

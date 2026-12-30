@@ -1826,5 +1826,5 @@ def test_the_routes_are_one_row_in_every_table() -> None:
     assert not any(
         "delete" in operations
         for path, operations in _PUBLIC["paths"].items()
-        if path.startswith(names.PATH)
+        if path in (names.PATH, names.PATH + "/{chat_id}", names.CLOSE_PATH, names.REOPEN_PATH)
     ), "a chat is closed, never deleted"
