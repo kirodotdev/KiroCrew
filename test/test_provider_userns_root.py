@@ -22,21 +22,22 @@ linux_only = pytest.mark.skipif(
 
 
 @pytest.fixture
-def proc_files(monkeypatch, tmp_path):
-    """Point the uid map and overflow uid reads at files the test writes."""
-    uid_map = tmp_path / "uid_map"
-    overflow = tmp_path / "overflowuid"
-    overflow.write_text(f"{OVERFLOW}\n")
-    monkeypatch.setattr(github_runner, "_UID_MAP", str(uid_map))
-    monkeypatch.setattr(github_runner, "_OVERFLOW_UID_FILE", str(overflow))
+def proc_files(monkeypatch):
+    """Serve the uid map and overflow uid the test sets through ``platform_compat``."""
+    state: dict[str, object] = {"map": None, "overflow": OVERFLOW}
+    monkeypatch.setattr(
+        github_runner.platform_compat,
+        "_read_uid_map",
+        lambda which: None if state["map"] is None else str(state["map"]).encode(),
+    )
+    monkeypatch.setattr(
+        github_runner.platform_compat, "_linux_overflow_uid", lambda: state["overflow"]
+    )
 
     def set_map(text: str | None) -> None:
-        if text is None:
-            uid_map.unlink(missing_ok=True)
-        else:
-            uid_map.write_text(text)
+        state["map"] = text
 
-    return set_map, overflow
+    return set_map, state
 
 
 @pytest.mark.parametrize(
@@ -57,9 +58,9 @@ def test_overflow_uid_is_read_only_for_a_single_id_map(proc_files, text, expecte
 
 
 def test_unreadable_overflow_uid_is_not_a_namespace(proc_files) -> None:
-    set_map, overflow = proc_files
+    set_map, state = proc_files
     set_map(SINGLE_ID_MAP)
-    overflow.unlink()
+    state["overflow"] = None
     assert github_runner._single_id_userns_overflow_uid() is None
 
 
@@ -230,3 +231,36 @@ def test_multicall_link_keeps_its_name_in_a_namespace(monkeypatch, tmp_path) -> 
     monkeypatch.setattr(github_runner, "_check_single_id_userns_component", lambda *a, **k: None)
     assert github_runner._root_alone_can_change(tmp_path, uid=0, userns_overflow=OVERFLOW)
     assert not github_runner._root_alone_can_change(tmp_path, uid=0)
+
+
+@pytest.mark.parametrize(
+    ("path", "mode"),
+    [("/usr/local/bin/session-manager-plugin", 0o100777), ("/usr/local/bin", 0o40777)],
+)
+def test_world_writable_keeps_its_own_reason(path, mode) -> None:
+    """A world-writable file or non-sticky directory names that, not the namespace."""
+    with pytest.raises(ValueError, match=r"\Aexecutable is world-writable\Z"):
+        _ns_check(path, OVERFLOW, mode=mode)
+    assert ssm._classify_refusal("executable is world-writable") == ("world_writable", None)
+
+
+def test_sticky_world_writable_directory_gets_the_namespace_rule() -> None:
+    with pytest.raises(ValueError, match="in a user namespace"):
+        _ns_check("/tmp", OVERFLOW, mode=0o41777)
+
+
+@linux_only
+def test_strict_mode_keeps_the_root_refusal_in_a_single_id_namespace(
+    root_gateway, monkeypatch
+) -> None:
+    """No owner a single-id namespace shows passes strict, so strict refuses at entry."""
+    executable, set_map, seen = root_gateway
+    set_map(SINGLE_ID_MAP)
+    with pytest.raises(ValueError, match=r"\Aprovider execution is disabled for a root gateway\Z"):
+        github_runner.validate_provider_executable(str(executable), require_protected=True)
+    monkeypatch.setenv("KIROCREW_PROVIDER_BIN_STRICT", "1")
+    with pytest.raises(ValueError, match=r"\Aprovider execution is disabled for a root gateway\Z"):
+        github_runner.validate_provider_executable(str(executable))
+    with pytest.raises(ValueError, match=r"\Aprovider execution is disabled for a root gateway\Z"):
+        github_runner.validate_provider_directory(str(executable.parent))
+    assert seen == []

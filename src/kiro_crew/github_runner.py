@@ -436,10 +436,6 @@ def agent_writable_roots() -> tuple[Path, ...]:
     return tuple(roots)
 
 
-_UID_MAP = "/proc/self/uid_map"
-_OVERFLOW_UID_FILE = "/proc/sys/kernel/overflowuid"
-
-
 def _single_id_userns_overflow_uid() -> int | None:
     """The overflow uid when uid 0 is a user-namespace alias for one outside uid.
 
@@ -450,32 +446,31 @@ def _single_id_userns_overflow_uid() -> int | None:
     ``None`` for the identity map, a multi-id map, or a map or overflow uid that
     cannot be read or parsed.
     """
-    try:
-        with open(_UID_MAP, encoding="ascii") as handle:
-            lines = handle.read().splitlines()
-        if len(lines) != 1:
-            return None
-        inside, outside, count = (int(field) for field in lines[0].split())
-        if (inside, count) != (0, 1) or outside == 0:
-            return None
-        with open(_OVERFLOW_UID_FILE, encoding="ascii") as handle:
-            overflow = int(handle.read().strip())
-    except (OSError, ValueError):
+    uid_map = platform_compat._read_uid_map("self")
+    if uid_map is None or uid_map.count(b"\n") != 1 or not uid_map.endswith(b"\n"):
         return None
-    return None if overflow == 0 else overflow
+    fields = uid_map.split()
+    if len(fields) != 3 or not all(field.isdigit() for field in fields):
+        return None
+    inside, outside, count = (int(field) for field in fields)
+    if (inside, count) != (0, 1) or outside == 0:
+        return None
+    overflow = platform_compat._linux_overflow_uid()
+    return None if overflow in (None, 0) else overflow
 
 
-def _root_gateway_userns_policy(geteuid) -> int | None:
+def _root_gateway_userns_policy(geteuid, *, strict: bool) -> int | None:
     """Decide once, at a validator's entry, how a gateway running as uid 0 is checked.
 
-    Returns the overflow uid for a single-id namespace root, ``None`` for an
-    ordinary gateway, and raises the root-gateway refusal for every other uid 0.
-    The walk uses the returned value for every component and never reads the
-    map again.
+    Returns the overflow uid for a single-id namespace root in relaxed mode,
+    ``None`` for an ordinary gateway, and raises the root-gateway refusal for
+    every other uid 0, strict mode included: no owner a single-id namespace can
+    show passes the strict rule. The walk uses the returned value for every
+    component and never reads the map again.
     """
     if geteuid() != 0:
         return None
-    overflow = _single_id_userns_overflow_uid()
+    overflow = None if strict else _single_id_userns_overflow_uid()
     if overflow is None:
         raise ValueError("provider execution is disabled for a root gateway")
     return overflow
@@ -485,6 +480,12 @@ def _root_gateway_userns_policy(geteuid) -> int | None:
 # host's root and every other unmapped account show as one overflow uid, so a
 # component owned by that uid is admitted only as ``/``, ``/usr``, or inside one
 # of these trees. ``/usr/local``, ``/opt`` and homes are never among them.
+#
+# Residual risk: nothing inside the namespace tells the host's root from another
+# host account. A file another host account owns and can rewrite, placed or
+# mounted at one of these paths (for example ``/usr/bin/gh``) by whoever set up
+# the mounts, is admitted. The rule rests on those paths holding only files the
+# host's root installed.
 _USERNS_SYSTEM_TREES = tuple(
     Path(os.sep, *parts)
     for parts in (
@@ -518,12 +519,17 @@ def _check_single_id_userns_component(
 ) -> None:
     """Ownership policy for one component when uid 0 is a single-id namespace root.
 
-    A namespace-root-owned component is agent-writable and refused. A component
-    owned by the *overflow* uid is admitted only in relaxed mode, only when the
-    gateway cannot write it, and only at ``/``, ``/usr`` or inside a system tree.
-    Every refusal ends in "in a user namespace", which the AWS refusal classifier
-    reads as the root-gateway case.
+    A world-writable file or non-sticky directory keeps the ordinary
+    "world-writable" refusal. A namespace-root-owned component is agent-writable
+    and refused. A component owned by the *overflow* uid is admitted only in
+    relaxed mode, only when the gateway cannot write it, and only at ``/``,
+    ``/usr`` or inside a system tree (see the residual risk above). Every other
+    refusal ends in "in a user namespace", which the AWS refusal classifier reads
+    as the root-gateway case.
     """
+    mode = path_stat.st_mode
+    if mode & stat.S_IWOTH and not (stat.S_ISDIR(mode) and mode & stat.S_ISVTX):
+        raise ValueError(f"{label} is world-writable")
     if path_stat.st_uid == 0:
         raise ValueError(f"{label} is writable by the agent in a user namespace")
     if path_stat.st_uid != overflow:
@@ -985,7 +991,7 @@ def validate_provider_directory(candidate: str) -> str:
         geteuid = getattr(os, "geteuid", getuid)
         if getuid is None or geteuid is None:
             raise ValueError("filesystem ownership checks are unavailable")
-        userns_overflow = _root_gateway_userns_policy(geteuid)
+        userns_overflow = _root_gateway_userns_policy(geteuid, strict=strict_provider_bins())
         uid = geteuid()
     strict = strict_provider_bins()
 
@@ -1149,7 +1155,9 @@ def validate_provider_executable(candidate: str, *, require_protected: bool = Fa
         geteuid = getattr(os, "geteuid", getuid)
         if getuid is None or geteuid is None:
             raise ValueError("filesystem ownership checks are unavailable")
-        userns_overflow = _root_gateway_userns_policy(geteuid)
+        userns_overflow = _root_gateway_userns_policy(
+            geteuid, strict=require_protected or strict_provider_bins()
+        )
         uid = geteuid()
     strict = require_protected or strict_provider_bins()
 
