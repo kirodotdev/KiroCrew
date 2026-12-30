@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
-from test_memory_cloud_sync_restore_stores import _fact, _lesson, _read_in_fresh_crew
+from test_memory_cloud_sync_restore_stores import _doc, _fact, _lesson, _read_in_fresh_crew
 
 from kiro_crew.memory_cloud_sync import cloud, records, restore
 from kiro_crew.memory_cloud_sync.restore_snapshot import MAX_ROWS, InvalidSnapshot
@@ -79,6 +79,17 @@ def test_supported_snapshot_is_independent_readable_crew_home(tmp_path):
     with pytest.raises(FileExistsError):
         _install(remote, home)
     assert remote.downloads == 1
+
+
+def test_restored_preferences_do_not_require_legacy_migration(tmp_path):
+    doc = _doc("preferences")
+    text = "- I prefer dark mode\n"
+    doc.update(content=text, summary=text)
+    home = tmp_path / "copy"
+    assert _install(Offline(_jsonl([doc])), home) == 1
+    assert (home / "workspace/memory/preferences.md").read_text(encoding="utf-8") == text
+    config = json.loads((home / "config.json").read_text(encoding="utf-8"))
+    assert config.get("memory", {}).get("migrated", False) is True
 
 
 def test_active_episode_without_source_validity_cannot_become_recallable(tmp_path):

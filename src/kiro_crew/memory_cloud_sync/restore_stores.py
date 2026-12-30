@@ -583,7 +583,12 @@ class RestoreStores:
             with open(path, "x", encoding="utf-8", opener=owner_only_opener) as stream:
                 cleanup.callback(path.unlink, missing_ok=True)
                 json.dump(
-                    {"agents": agents, "default_agent": "default", "memory_stores": declarations},
+                    {
+                        "agents": agents,
+                        "default_agent": "default",
+                        "memory_stores": declarations,
+                        "memory": {"migrated": True},
+                    },
                     stream,
                 )
             cleanup.pop_all()

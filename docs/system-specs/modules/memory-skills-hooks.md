@@ -8973,7 +8973,9 @@ row rejects the **whole** copy; the loader never skips it. Limits: Files' 64 MiB
 cap, 200,000 rows (about what that cap admits of the smallest rows; the live comparison
 lists one slot per row) and 128 member stores. Upload has no cap of its own, so an
 instance whose snapshot is larger than Files serves cannot be restored. It builds native databases and minimal config in private, same-filesystem
-staging. The default points to Global V1. Each private member ID represented by a memory record gets its own V2 database and
+staging. The terminal home starts with `memory.migrated` set: its Markdown documents remain
+readable, but first boot does not turn their contents into facts or episodes absent from the snapshot.
+The default points to Global V1. Each private member ID represented by a memory record gets its own V2 database and
 minimal roster entry. Empty members and the source default are not in the snapshot; no display-name matching or local-store merges. Before publishing, the
 loader compares the source's current owner binding, every live ID and revision, and asks
 `ListMemoryChanges(from=header.version, to=latest)` for the exact same view with no changes.
