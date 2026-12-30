@@ -26,8 +26,8 @@ A chat session can be popped out into its own browser window. A Bot cannot. This
 RFC adds a per-Bot pop-out that copies the session pop-out in every visible
 detail: the same icon, labels, "Popped out" state, one window per Bot, and a
 "Return" control. The window holds one Bot: its standing thread and composer, and
-its tabs (Dashboard, Profile, Goals, Schedules). It has no global navigation and
-no sessions sidebar.
+its side-panel tabs (Dashboard, Sessions and the "+" that opens more). It has no
+global navigation and no sessions sidebar.
 
 ## 2. Problem
 
@@ -46,8 +46,8 @@ object that does not.
 - Same controls, icons and wording as the session pop-out. A person who knows one
   knows the other.
 - The window carries the Bot's tabs, not only its chat. Decided by the issue
-  author: a Bot is more than its chat, and its Dashboard and Goals are part of
-  why it is kept open beside work.
+  author: a Bot is more than its chat, and its Dashboard is part of why it is
+  kept open beside work.
 
 ## 4. Non-goals
 
@@ -64,8 +64,17 @@ object that does not.
 
 | Place | Control | Source of the pattern |
 |---|---|---|
-| Bot header, top-trailing | Icon button, `ExternalLink` size 15, tooltip "Pop out to window" | `pages/chat/page/ChatTitleOverlay.tsx` |
-| Bot row menu in the Bots list | Menu item "Pop out to window", `ExternalLink` size 13 | `components/SessionActionsMenu.tsx` |
+| Bot header, top-trailing, after Search | Icon button, `ExternalLink` size 15, tooltip "Pop out to window" | `pages/chat/page/ChatTitleOverlay.tsx` |
+| A new Bot row menu in the Bots list | Menu item "Pop out to window", `ExternalLink` size 13 | `components/SessionActionsMenu.tsx` |
+
+The Bot header's controls are round glass buttons (`liquid-glass glass-thin`,
+as its Search button), so the pop-out button, the "Popped out" chip and
+"Return" take that look there. Icon, size, label and accent colour stay the
+session pop-out's.
+
+A Bot row in the Bots list has no menu today. This adds one, opened by
+right-click on the row, holding only the pop-out row. It reuses the session row
+menu's component styling and adds no other item.
 
 ### 5.2 While popped out
 
@@ -88,8 +97,9 @@ object that does not.
   focuses the existing window even after the opener lost its handle, for example
   after a main-window refresh.
 - Content: that one Bot as it looks on the Bots page, meaning its standing thread,
-  composer and tab strip. The frame mounts the Bot's chat column and tab bodies.
-  It mounts no top bar, rail or roster.
+  composer and its side panel with the tabs it has on main: Dashboard, Sessions,
+  and "+" for more. The frame mounts the Bot's chat column and side panel. It
+  mounts no top bar, rail, roster or Bot switcher.
 
 ### 5.4 Copy
 
@@ -99,9 +109,37 @@ A new key follows `website/docs/i18n-catalog.md` and the i18n gates.
 
 ### 5.5 What this touches on the Bot chat page
 
-Two additions: the header button or chip, and the row menu item. Both are the
-additions `website/AGENTS.md` reserves for an accepted RFC. Nothing else on the
-page changes.
+Two additions: the header button or chip, and the new row menu with its one
+item. Both are the additions `website/AGENTS.md` reserves for an accepted RFC.
+Nothing else on the page changes.
+
+### 5.6 Mockups
+
+Mockups, not the built UI. Each is main's real website (at
+`0ad2db8e3c`) run with fake data, with the new controls added in the page by
+copying the real session pop-out elements. Every image has a `-dark` twin in
+`assets/bot-popout/`. The "Opening the conversation…" line in the side panel
+comes from the fake data.
+
+1. The Bot header with the new button and its tooltip.
+   ![Header button](assets/bot-popout/mock-a-header-button-light.png)
+2. The new Bot row menu with "Pop out to window".
+   ![Row menu](assets/bot-popout/mock-b-row-menu-light.png)
+3. While popped out, the header shows the "Popped out" chip.
+   ![Popped out chip](assets/bot-popout/mock-c1-popped-out-chip-light.png)
+4. While popped out, the row menu shows "Focus popped-out window".
+   ![Focus popped-out window](assets/bot-popout/mock-c2-popped-out-menu-light.png)
+5. The pop-out window: chat, side-panel tabs and "Return", no top bar or rail.
+   ![Pop-out window](assets/bot-popout/mock-d-popout-window-light.png)
+6. Today's session pop-out window beside the Bot one.
+   ![Session and Bot pop-out](assets/bot-popout/mock-e-session-vs-bot-light.png)
+
+The real screens they start from: the Bot page
+([page](assets/bot-popout/real-bot-page-light.png),
+[Bots list](assets/bot-popout/real-bot-roster-light.png)) and the session pop-out
+([button](assets/bot-popout/real-session-button-light.png),
+[row menu](assets/bot-popout/real-session-menu-light.png),
+[window](assets/bot-popout/real-session-popout-light.png)).
 
 ## 6. Migration plan
 
@@ -113,8 +151,8 @@ Exit criteria:
   second press focuses the same window.
 - While open, the header shows "Popped out" and the row menu shows "Focus
   popped-out window". Closing the window, or "Return", restores both.
-- The window shows the chat and the four tabs, and no navigation or sessions
-  sidebar.
+- The window shows the chat and the side-panel tabs (Dashboard, Sessions, "+"),
+  and no navigation or sessions sidebar.
 - A blocked pop-up is reported the way the session pop-out reports it.
 
 ## 7. Testing plan
