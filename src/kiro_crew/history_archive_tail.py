@@ -27,6 +27,7 @@ from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from kiro_crew import history_late_results as late
 from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.history_archive_text import (
     lost_segment_paths,
@@ -211,7 +212,7 @@ def _live_newest_first(
         if index is not None:
             paged[key] = stamp
             try:
-                yield from reads._pages_newest_first([(key, index)])
+                yield from late.newest_first(reads._pages_newest_first([(key, index)]))
             except (UnreadableRecord, OSError) as exc:
                 unpaged.add(key)
                 raise _ReadAgain from exc

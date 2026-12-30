@@ -296,6 +296,7 @@ class DashboardPersistenceCoordinator:
         """Persist dirty transcripts, open tabs, then context snapshots."""
         if not owner.conversation_log:
             return
+        from kiro_crew.dashboard import late_results  # circular: reads through state
 
         for slot in list(owner._slots.values()):
             # Skip a slot still under construction: its transcript is
@@ -331,7 +332,8 @@ class DashboardPersistenceCoordinator:
                 # No wait on a busy transcript: a chat another holder keeps
                 # busy is skipped, still dirty, for the pass 5 s later, rather
                 # than holding up every chat after it for the acquire bound.
-                with lock_no_wait():
+                # And a tool's result may wait for a row to be saved on.
+                with lock_no_wait(), late_results.may_wait():
                     flush_slot_now(slot, takeover_basis=basis)
             finally:
                 SlotRegistry.close_takeover_basis(owner, basis)

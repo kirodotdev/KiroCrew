@@ -268,15 +268,14 @@ def monitor_start(name: str, args: dict[str, Any]) -> str:
             )
             + "."
             + ("" if gated is not None else " " + ungated_cost_phrase())
-            + " Reply with one line saying the watch was requested, then end your "
-            "turn. Arming happens when this turn's result is "
-            "processed, so this ack cannot confirm it; the outcome is reported "
-            'as a transcript notice on this session — "Automation loop armed: '
+            + " Do not check it yourself meanwhile. Go on with other work; with none left, reply "
+            "with one line and end your turn. Arming happens when this turn's result is "
+            "processed, so this ack cannot confirm it; the outcome is "
+            'a transcript notice on this session — "Automation loop armed: '
             'loop <id> … next wake …" or "Automation loop NOT armed: <reason> '
-            "[status N]\" — and the applier's own result replaces this text in "
-            "the transcript. If the notice says NOT armed, read the reason "
-            "before trying again. Only a live dashboard/Slack/Discord/Webex "
-            "session can host a loop. Once live state meets the exit condition, send "
+            "[status N]\" — and the applier's own result replaces this text. If it "
+            "says NOT armed, read the reason before trying again. Only a live "
+            "dashboard/Slack/Discord/Webex session can host a loop. Once live state meets the exit condition, send "
             "ONE final report, then monitor_stop (or autonudge_stop) in a later "
             "step; a spent bound is "
             "a backstop, "
@@ -558,8 +557,10 @@ def _events_watch(args: dict[str, Any], payload: dict[str, Any]) -> str:
         "monitor_watch",
         {**payload, "deliver": "events"},
         "Watch on MCP events requested for this session; it is set up when this turn's "
-        "result is processed. Reply with one line saying the watch was requested, then end "
-        'your turn. The outcome is a transcript notice: "Automation loop armed: …" or '
+        "result is processed. Do not check the pull request yourself meanwhile. Go on with "
+        "other work the request still needs; with none left, reply with one line saying the "
+        "watch was requested and end your turn. "
+        'The outcome is a transcript notice: "Automation loop armed: …" or '
         '"Automation loop NOT armed: <reason> [status N]". It wakes this chat as a '
         "structured monitor does, with a [Monitor wake] turn, and stops itself as one does. "
         'list(kind: "subscriptions") shows it, and cancel with its evs_ id ends it; '
@@ -631,7 +632,9 @@ def monitor_watch(name: str, args: dict[str, Any]) -> str:
         # processed, so no text produced here can confirm it. It must therefore name
         # the NOT-armed notice, or a refused arm reads as monitoring started.
         "Structured monitor requested for this session; application is still pending. "
-        "Reply with one line saying the watch was requested, then end your turn. "
+        "Do not check the pull request yourself meanwhile. Go on with other work the request "
+        "still needs; with none left, reply with one line saying the watch was requested and "
+        "end your turn. "
         "Arming happens when this turn's result is processed, so "
         "this ack cannot confirm it; the outcome is reported as a transcript notice "
         'on this session — "Automation loop armed: …" or "Automation loop NOT armed: '

@@ -341,7 +341,10 @@ def safe_read_file_bytes(raw: str) -> bytes | None:
 
     try:
         fd = platform_compat.open_file_no_reparse(path, nonblocking=True)
-    except OSError:
+    except OSError as exc:
+        # An MCP registry still being saved is not an unreadable one.
+        if isinstance(exc, BlockingIOError) and os.path.basename(path) == "mcp.json":
+            raise
         return None
     try:
         if not _opened_file_matches_validated_path(fd, path):

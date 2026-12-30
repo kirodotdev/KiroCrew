@@ -1060,6 +1060,7 @@ class TestScenarioGitCommitFailureNonFatal:
         ):
             mock_git.left_run_branch = AsyncMock(return_value=False)
             mock_git.commit_step = AsyncMock(side_effect=RuntimeError("git broken"))
+            mock_git.snapshot = AsyncMock(return_value="tip")
             result = await runner._execute_single_task(run, step, "hk")
 
         assert result is True

@@ -1271,6 +1271,75 @@ describe('KasLoginGate', () => {
     expect(kasLoginBeginDevice).not.toHaveBeenCalled()
   })
 
+  // On this computer Company SSO opens the browser too; whatever ends that way, the code
+  // gets the start URL and the Region the person already gave.
+  async function companySsoInTheBrowser() {
+    loopbackShape()
+    renderWithProviders(<KasLoginGate />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Company SSO — I have an …awsapps.com/start URL' }))
+    fireEvent.change(await screen.findByLabelText('Company sign-in URL'), { target: { value: COMPANY.start_url } })
+    chooseSsoRegion(COMPANY.region)
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+  }
+  const COMPANY = { start_url: 'https://acme.awsapps.com/start', region: 'eu-west-1' }
+  const refusedBegin = (reason: string) =>
+    new ApiError(409, 'refused', JSON.stringify({ code: 'loopback_unavailable', reason }))
+
+  it('Company SSO opens the AWS page, and "Use a code instead" keeps the URL and Region', async () => {
+    await companySsoInTheBrowser()
+    expect(await screen.findByRole('heading', { name: 'Waiting for your browser' })).toBeInTheDocument()
+    expect(kasLoginBeginLoopback).toHaveBeenCalledWith('idc', COMPANY)
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Use a code instead' }))
+    expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
+    expect(kasLoginBeginDevice).toHaveBeenCalledWith('idc', COMPANY)
+  })
+
+  it.each([
+    ['a refusal on the AWS page', () => kasLoginPoll.mockResolvedValueOnce({ status: 'error', code: 'loopback_failed' }), true],
+    ['a failed profile lookup', () => kasLoginPoll.mockResolvedValueOnce({ status: 'error', code: 'profile_lookup_failed', refusal: { status: 403 } }), true],
+    ['a rate-limited profile lookup', () => kasLoginPoll.mockResolvedValueOnce({ status: 'error', code: 'profile_lookup_throttled', refusal: { status: 429 } }), true],
+    ['a begin AWS did not take', () => kasLoginBeginLoopback.mockRejectedValueOnce(refusedBegin('')), true],
+    ['a start URL that always takes a code', () => kasLoginBeginLoopback.mockRejectedValueOnce(refusedBegin('code_only')), false],
+    ['a browser on another computer', () => vi.mocked(browserReaches).mockResolvedValueOnce(false), false],
+  ])('Company SSO: %s gets a code for the same URL and Region', async (_what, arrange, explained) => {
+    arrange()
+    await companySsoInTheBrowser()
+    expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
+    expect(kasLoginBeginDevice).toHaveBeenCalledWith('idc', COMPANY)
+    expect(screen.queryByTestId('kas-login-fell-back') !== null).toBe(explained)
+  })
+
+  it('Company SSO that the organization blocks at the start says so, and starts no code', async () => {
+    kasLoginBeginLoopback.mockRejectedValueOnce(
+      new ApiError(400, 'refused', JSON.stringify({ error: 'x', code: 'organization_blocked' })),
+    )
+    await companySsoInTheBrowser()
+    expect(await screen.findByText(/^Your organization's security settings are blocking Kiro\./)).toBeInTheDocument()
+    expect(kasLoginBeginDevice).not.toHaveBeenCalled()
+    expect(openSpy).not.toHaveBeenCalled()
+  })
+
+  it.each(['no_kiro_profile', 'organization_blocked'])(
+    'Company SSO in the browser that ends in %s starts no code',
+    async code => {
+      kasLoginPoll.mockResolvedValue({ status: 'error', code })
+      await companySsoInTheBrowser()
+      expect(await screen.findByTestId('kas-login-problem-detail')).toBeInTheDocument()
+      expect(kasLoginBeginDevice).not.toHaveBeenCalled()
+    },
+  )
+
+  it('Company SSO in the browser whose profile pick came too late starts over, not a code', async () => {
+    kasLoginPoll.mockResolvedValue({ status: 'expired', code: 'profile_choice_expired' })
+    await companySsoInTheBrowser()
+    expect(await screen.findByText('The code expired')).toBeInTheDocument()
+    expect(kasLoginBeginDevice).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Start over' }))
+    await waitFor(() => expect(kasLoginBeginLoopback).toHaveBeenCalledTimes(2))
+    expect(kasLoginBeginLoopback).toHaveBeenLastCalledWith('idc', COMPANY)
+  })
+
   it('a loopback token-store failure is a real dead end, not a fallback', async () => {
     loopbackShape()
     kasLoginPoll.mockResolvedValue({ status: 'error', code: 'token_store_failed' })

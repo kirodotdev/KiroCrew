@@ -290,6 +290,13 @@ async def _opencode_version_refusal(
             await asyncio.to_thread(launch_mod._unlink_readback_launcher, cleanup)
     if major == tested:
         return "", ""
+    # Not kept for the next start: the release that the remedy installs can lie in another
+    # folder, beside this file, which OpenCode's own installer put here. A check that did
+    # not finish says nothing about this file, so above it stays. A folder is never a file,
+    # so ``resolution_gone`` holds: each start looks again until it finds a program, and a
+    # miss between an uninstall and an install is not cached. With no entry it would be.
+    launch_mod.bump_resolution_generation(ACP_BACKEND_OPENCODE)
+    launch_mod._self_served_bin_caches[ACP_BACKEND_OPENCODE] = (os.sep, "")
     if major is None:
         return (
             "the resolved binary did not report a readable version, so the launch "
@@ -1092,7 +1099,7 @@ class OpencodeLaunch(ProcessAdapter):
             # failed spawn's cleanup runs the same way with it. User-worded and
             # non-transient, like Copilot CLI's version refusal, so every chat
             # surface shows the reason and the remedy instead of its generic
-            # retry text: a respawn probes the same binary and refuses again.
+            # retry text: a respawn refuses again until a tested release is found.
             raise AcpToolGateUnroutable(
                 f"{self.backend} launch refused: {version_issue}. {version_remedy}",
                 transient=False,
