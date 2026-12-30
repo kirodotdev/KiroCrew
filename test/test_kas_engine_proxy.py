@@ -151,7 +151,10 @@ def test_a_proxy_with_a_scheme_or_no_readable_host_is_handed_on_unchanged(value)
 
 def test_the_scheme_is_added_where_node_reads_the_proxy_itself():
     ctx = _ctx({"HTTPS_PROXY": "p.example:1", "NODE_USE_ENV_PROXY": "1"})
-    assert kas_engine_proxy.apply(["node"], ctx) == (["node"], {"HTTPS_PROXY": "http://p.example:1"})
+    assert kas_engine_proxy.apply(["node"], ctx) == (
+        ["node"],
+        {"HTTPS_PROXY": "http://p.example:1"},
+    )
 
 
 def test_a_bare_proxy_that_machine_mode_drops_does_not_come_back():
