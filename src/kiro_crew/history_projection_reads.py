@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet
 
 from kiro_crew import history_late_results as late
-from kiro_crew import history_patience
+from kiro_crew import history_patience, history_state_line
 from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.history_cache import (
     _TRANSCRIPT_CACHE_IDLE_TTL,
@@ -484,7 +484,14 @@ class TranscriptReadProjection(TabChainReads):
             sig.append((p.name, st.st_size, st.st_mtime_ns))
         cache: (
             _LRUCache[
-                tuple[list[tuple[str, int, int]], list[dict], list[tuple[Path, int, int]] | None]
+                tuple[
+                    list[tuple[str, int, int]],
+                    list[dict],
+                    list[tuple[Path, int, int]] | None,
+                    set[str],
+                    list[dict],
+                    FileStamp | None,
+                ]
             ]
             | None
         ) = getattr(self, "_rotated_cache", None)
@@ -495,7 +502,7 @@ class TranscriptReadProjection(TabChainReads):
             self._rotated_cache = cache
         hit = cache.get(key)
         if hit is not None and hit[0] == sig:
-            return hit[1]
+            return self._with_live_results(key, sig, hit[4], hit[2], hit[3], hit)
         rows: list[dict] = []
         prev_seg_rows: list[dict] = []
         # Each ``rotate`` segment's row and transient-row counts, for ``record_full_read``; ``None``
@@ -612,11 +619,34 @@ class TranscriptReadProjection(TabChainReads):
                     key,
                     len(segs),
                 )
-            cache[key] = (sig, rows, seg_counts)
-            return rows
+            rows = late.merged(rows)
+            return self._with_live_results(key, sig, rows, seg_counts, late.still_open(rows))
         raise OSError(
             f"rotated archive for {key} is incomplete: at least one segment could not be read"
         )
+
+    def _with_live_results(
+        self,
+        key: str,
+        sig: list[tuple[str, int, int]],
+        rows: list[dict],
+        counts: list[tuple[Path, int, int]] | None,
+        waiting: set[str],
+        hit: tuple | None = None,
+    ) -> list[dict]:
+        """The archived *rows* with what the live file carries for those *waiting* in them.
+
+        A release before this one archives a row and leaves its result on a later row, which
+        can still be in the live file. That file is looked at again only when it changed.
+        """
+        path = self._log._path(key)
+        stamp = self._file_stamp(path) if waiting else None
+        if hit is not None and hit[5] == stamp:
+            return hit[1]
+        results = late.results_for(waiting, [(path, 0)]) if stamp else {}
+        shown = late.put_on(rows, results)
+        self._rotated_cache[key] = (sig, shown, counts, waiting, rows, stamp)
+        return shown
 
     def read_messages_chained_full(self, key: str) -> list[dict]:
         """`read_messages_chained` plus each key's size-rotated archive head.
@@ -1714,8 +1744,11 @@ class TranscriptReadProjection(TabChainReads):
         metadata, state = self._log._read_metadata_state(key)
         return metadata, state == METADATA_LINE_READABLE
 
-    def _read_metadata_state(self, key: str) -> tuple[dict, str]:
+    def _read_metadata_state(self, key: str, *, later: bool = False) -> tuple[dict, str]:
         """Read the first JSONL line with guarded caching and bounded retries.
+
+        *later* lets a start answer without the chat's state, as an ``Unsearched`` line
+        (``history_state_line.overlay_later``), when that takes a search of the whole file.
 
         Returns the metadata plus one of the ``METADATA_LINE_*`` states: an absent
         file, an empty first line and a first line that is JSON but not a
@@ -1732,11 +1765,19 @@ class TranscriptReadProjection(TabChainReads):
                 identity = self._log._cache_identity(path.stat())
                 cached = self._log._meta_cache.get(key)
                 if cached and cached[0] == identity and cached[1] == self._log._cache_gen(key):
-                    return cached[2], METADATA_LINE_READABLE
+                    if later or not isinstance(cached[2], history_state_line.Unsearched):
+                        return cached[2], METADATA_LINE_READABLE
                 # Bytes, decoded below: a first line that is not UTF-8 is a
                 # damaged line no retry will ever read, not a read in flight.
-                with history_patience.asked(path), open(path, "rb") as handle:
+                with history_patience.asked(path) as ask, open(path, "rb") as handle:
                     raw_first = handle.readline()
+                    ask.heard_from(handle)
+                    metadata, state = parse_metadata_line(raw_first)
+                    if metadata:
+                        overlay = history_state_line.overlay
+                        if later:
+                            overlay = history_state_line.overlay_later
+                        metadata = overlay(metadata, handle, path)
             except history_patience.NoAnswer:
                 # Somebody waits for this file already, and asking again at once would
                 # find the same silence.
@@ -1758,7 +1799,6 @@ class TranscriptReadProjection(TabChainReads):
             # Damaged bytes are reported CORRUPT, never TRANSIENT: reporting them
             # transient made every writer defer for good, so the line could never
             # be rewritten and the session refused every turn.
-            metadata, state = parse_metadata_line(raw_first)
             if state != METADATA_LINE_READABLE:
                 return {}, state
             if not raw_first.decode("utf-8").strip():

@@ -23,9 +23,14 @@ import os
 from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, BinaryIO
 
-from kiro_crew import history_line_writes, platform_compat
+from kiro_crew import (
+    history_line_writes,
+    history_state_line,
+    history_state_places,
+    platform_compat,
+)
 from kiro_crew.atomic_write import (
     TRANSCRIPT_REPLACE_BUDGET_SECONDS,
     atomic_write,
@@ -71,6 +76,7 @@ def rewrite_transcript(path: Path, content: str | bytes) -> None:
         fsync=True,
         mode=OWNER_ONLY_FILE_MODE,
         replace_budget_s=TRANSCRIPT_REPLACE_BUDGET_SECONDS,
+        on_staged=lambda fd: history_state_places.replaced(path, fd, content),
     )
 
 
@@ -140,7 +146,8 @@ def repair_undecodable(log: ConversationLog, key: str) -> None:
     kept: Path | None = None
     try:
         kept = _keep_original(path, data)
-        rewrite_transcript(path, data.decode("utf-8", errors="replace").encode("utf-8"))
+        text = history_state_line.folded(data).decode("utf-8", errors="replace")
+        rewrite_transcript(path, text.encode("utf-8"))
     except Exception:
         _drop_unlanded_archive(kept, path, before)
         raise
@@ -197,7 +204,8 @@ def _read_for_rewrite(path: Path) -> tuple[str, bytes | None]:
     Those read as U+FFFD, as every transcript reader reads them, so one damaged
     row costs only itself, and the file's bytes come back second. A rewrite of
     that text writes U+FFFD where each byte was, so the caller hands those bytes
-    to :func:`_keep_original` before it replaces the file.
+    to :func:`_keep_original` before it replaces the file. The text has the chat's
+    state on its first line and no state line (``history_state_line``).
 
     The caller checks the metadata line first (:func:`_require_readable_metadata`).
     """
@@ -207,6 +215,7 @@ def _read_for_rewrite(path: Path) -> tuple[str, bytes | None]:
         original = None
     except UnicodeDecodeError:
         original = data
+    data = history_state_line.folded(data)
     # Universal newlines, as read_text gives them.
     with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace") as text:
         return text.read(), original
@@ -265,6 +274,9 @@ class _NotStreamable(Exception):
 def _streamable_head(path: Path) -> tuple[bytes, str] | None:
     """``(line 0 as bytes, as text)`` when the rows after it can be copied in chunks.
 
+    The text has the chat's current state (``history_state_line``), as every new line 0
+    must: :func:`_copy_rows` leaves the state lines out.
+
     None for a file that is absent, has no row after line 0, or whose line 0 is
     not UTF-8 or holds another ``splitlines`` boundary. A line 0 ending in
     ``\\r\\n`` (``append_line`` on Windows) comes back as text ending in ``\\n``,
@@ -274,12 +286,13 @@ def _streamable_head(path: Path) -> tuple[bytes, str] | None:
         with open(path, "rb") as src:
             head_raw = src.readline()
             has_rows = bool(src.peek(1))
+            if not head_raw.endswith(b"\n") or not has_rows:
+                return None
+            head_now = history_state_line.head_with_state(head_raw, src, path)
     except FileNotFoundError:
         return None
-    if not head_raw.endswith(b"\n") or not has_rows:
-        return None
     try:
-        head = head_raw.decode("utf-8")
+        head = head_now.decode("utf-8")
     except UnicodeDecodeError:
         return None
     if head.endswith("\r\n"):
@@ -298,7 +311,7 @@ KEEP_HEAD = KeepHead()
 
 
 def _copy_rows(path: Path, head_raw: bytes, fd: int | None, digest: Any = None) -> None:
-    """Write the rows after *head_raw* in *path* to *fd*, one chunk at a time.
+    """Write the rows after *head_raw* in *path* to *fd*, one chunk at a time, no state line.
 
     *fd* ``None`` writes nothing and only runs the checks below.
 
@@ -310,11 +323,9 @@ def _copy_rows(path: Path, head_raw: bytes, fd: int | None, digest: Any = None) 
     decoder = codecs.getincrementaldecoder("utf-8")()
     # A chunk that ends in "\r" is checked against the next chunk's first byte.
     pending_cr = False
-    with open(path, "rb") as src:
-        if src.read(len(head_raw)) != head_raw:
-            raise _NotStreamable
-        if digest is not None:
-            digest.update(head_raw)
+
+    def checked(src: BinaryIO) -> Iterator[bytes]:
+        nonlocal pending_cr
         while chunk := src.read(_STREAM_CHUNK):
             if pending_cr and not chunk.startswith(b"\n"):
                 raise _NotStreamable
@@ -330,9 +341,17 @@ def _copy_rows(path: Path, head_raw: bytes, fd: int | None, digest: Any = None) 
                     raise _NotStreamable from None
             if digest is not None:
                 digest.update(chunk)
+            yield chunk
+
+    with open(path, "rb") as src:
+        if src.read(len(head_raw)) != head_raw:
+            raise _NotStreamable
+        if digest is not None:
+            digest.update(head_raw)
+        for rows in history_state_line.rows_only(checked(src)):
             if fd is None:
                 continue
-            view = memoryview(chunk)
+            view = memoryview(rows)
             while view:
                 view = view[os.write(fd, view) :]
     if pending_cr:
@@ -389,6 +408,7 @@ def rewrite_head_streaming(
 
     def copy_rows(fd: int) -> None:
         _copy_rows(path, head_raw, fd)
+        history_state_places.replaced(path, fd)
         if fsync:
             os.fsync(fd)
 
@@ -403,6 +423,19 @@ def rewrite_head_streaming(
     except _NotStreamable:
         return None
     return True
+
+
+def drop_torn_state_line(path: Path) -> None:
+    """Before an append to *path*: take out a state line that has no newline at its end.
+
+    An append starts a new line after a cut one, which would complete it. The caller holds
+    the transcript lock. Raises when the file cannot be replaced, and leaves it as it is.
+    """
+    if not history_state_line.ends_torn(path):
+        return
+    budget = TRANSCRIPT_REPLACE_BUDGET_SECONDS
+    if not rewrite_head_streaming(path, str.encode, fsync=True, replace_budget_s=budget):
+        rewrite_transcript(path, history_state_line.folded(path.read_bytes()))
 
 
 #: Marks a snapshot the unlocked pass could not take, so it never matches.
@@ -503,12 +536,13 @@ def _consolidated_rows(metadata_line: str) -> int | None:
 
 
 def _first_line(path: Path) -> str:
-    """*path*'s first line (its metadata line when it has one), or ``""``."""
+    """*path*'s first line (its metadata line when it has one) with its state, or ``""``."""
     # Bytes, then only this line decoded: a text read decodes ahead, so a bad
     # byte in a later row would hide a readable metadata line.
     try:
         with open(path, "rb") as handle:
-            line = handle.readline().decode("utf-8")
+            head = history_state_line.head_with_state(handle.readline(), handle, path)
+            line = head.decode("utf-8")
     except (OSError, ValueError):
         return ""
     if (cr := line.find("\r")) >= 0:
@@ -638,7 +672,8 @@ def _stage_streamed(path: Path, build: MetadataLineBuild) -> tuple[str | None, o
                 digest.update(head_raw)
                 for raw in src:
                     digest.update(raw)
-                    count += sum(1 for ln in raw.decode("utf-8").splitlines() if ln.strip())
+                    if not history_state_line.is_line(raw):
+                        count += sum(1 for ln in raw.decode("utf-8").splitlines() if ln.strip())
             counted["count"], counted["digest"] = count, digest.digest()
         return counted["count"]
 
@@ -652,6 +687,9 @@ def _stage_streamed(path: Path, build: MetadataLineBuild) -> tuple[str | None, o
 
         def copy_rows(fd: int) -> None:
             _copy_rows(path, head_raw, fd, digest)
+            if _streamable_head(path) != read:
+                raise _NotStreamable  # a state line came since: the copy left it out
+            history_state_places.replaced(path, fd)
 
         # Owner-only on every root, as rewrite_transcript writes it.
         staged = stage_replacement(path, new_head, mode=OWNER_ONLY_FILE_MODE, on_staged=copy_rows)
@@ -666,10 +704,14 @@ def _stage_streamed(path: Path, build: MetadataLineBuild) -> tuple[str | None, o
 
 
 def _whole_file_content(build: MetadataLineBuild, path: Path, data: bytes | None) -> bytes | None:
-    """:func:`_whole_file_build` on *data*, keeping rows that are not UTF-8 byte for byte."""
+    """:func:`_whole_file_build` on *data*, keeping rows that are not UTF-8 byte for byte.
+
+    *data* is folded first: its state goes on line 0 and its state lines go out.
+    """
     # Lazy: history_projection imports this module.
     from kiro_crew.history_projection import _head_and_undecodable_rows
 
+    data = history_state_line.folded(data) if data else data
     split = _head_and_undecodable_rows(data) if data else None
     if split is None:
         return _whole_file_build(build, path, _as_text(data))
@@ -780,8 +822,14 @@ def rewrite_metadata_line(
             content = _whole_file_content(build, path, data)
             del data
             if content is not None:
+                whole = content
                 # Owner-only on every root, as rewrite_transcript writes it.
-                staged = stage_replacement(path, content, mode=OWNER_ONLY_FILE_MODE)
+                staged = stage_replacement(
+                    path,
+                    whole,
+                    mode=OWNER_ONLY_FILE_MODE,
+                    on_staged=lambda fd: history_state_places.replaced(path, fd, whole),
+                )
     except Exception:
         # The unlocked pass is an optimisation. Whatever stopped it (a read racing
         # a rename, a torn line, a full disk) is judged again under the lock.
@@ -1092,6 +1140,8 @@ class HistoryRewriteCoordinator:
         except UnicodeDecodeError:
             original = data
         _require_readable_metadata(self._log, key, original)
+        # The chat's state goes back on its first line. No archive holds a state line.
+        data = history_state_line.folded(data)
         # Read untranslated, so a line's size here is its size on disk (CRLF on
         # Windows), the unit of the byte budget; rows are kept as a text read
         # gives them. Bytes that are not UTF-8 read as U+FFFD, as the full read

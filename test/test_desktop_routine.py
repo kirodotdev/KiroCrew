@@ -28,7 +28,6 @@ from kiro_crew.config.loader import config_dir
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service import run_mode
 from kiro_crew.cron_service.execution import close_run
-from kiro_crew.cron_service.model import ROUTINE_CHANGED_NOTE
 from kiro_crew.dashboard import chat_runner, chat_trust_restart, deferred_approvals
 from kiro_crew.dashboard import desktop_routine as routine
 from kiro_crew.dashboard import full_chat_waits, mate_welcome
@@ -280,7 +279,7 @@ def test_other_words_or_another_time_are_not_what_the_person_asked_the_panel(
     after = CronService(tmp_path).get_job(job.id)
     assert after.works_in_apps is stays and after.enabled is stays
     assert after.user_paused is not stays
-    assert after.last_error == (None if stays else ROUTINE_CHANGED_NOTE)
+    assert (after.last_error, after.routine_ended) == (None, not stays)
     assert after.approval_mode == ("auto" if edit == {"approval_mode": "auto"} else "")
     # Resumed, it is an ordinary job.
     crons.enable_job(job.id, True)

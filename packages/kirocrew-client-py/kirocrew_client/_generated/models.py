@@ -249,6 +249,10 @@ class Features(BaseModel):
     """
     Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684, and by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8197126058: whether /v1/crew/owner/bots/{slug}/mcp-servers is served. False to an app credential: only the machine owner may call it.
     """
+    owner_bot_mcp_servers_change: bool | None = None
+    """
+    Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918: whether a server under /v1/crew/owner/bots/{slug}/mcp-servers can be added, changed and removed. False to an app credential: only the machine owner may.
+    """
     tool_call_details: bool | None = None
     """
     Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them.
@@ -1428,6 +1432,57 @@ class Headers(BaseModel):
     """
 
 
+class OwnerBotMcpServerCreate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    args: list[str] | None = None
+    autoApprove: list[str] | None = None
+    """
+    The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.
+    """
+    command: str | None = None
+    disabled: bool | None = None
+    disabledTools: list[str] | None = None
+    env: dict[str, Any] | None = None
+    """
+    Write only. No answer carries a value.
+    """
+    headers: dict[str, Any] | None = None
+    """
+    Write only. No answer carries a value.
+    """
+    name: Annotated[
+        str,
+        Field(
+            max_length=128,
+            min_length=1,
+            pattern="^(\\.{0,2}[^/@*?\\[\\]{}.]|\\.{3})[^/@*?\\[\\]{}]*$",
+        ),
+    ]
+    """
+    Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox.
+    """
+    revision: str
+    timeout: float | None = None
+    url: str | None = None
+
+
+class OwnerBotMcpServerDeleted(BaseModel):
+    deleted: Literal[True]
+    name: str
+    object: Literal["crew.bot_mcp_server"]
+    pending_workers: Annotated[int, Field(ge=0)]
+    """
+    The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends.
+    """
+    revision: str
+    stopped: bool
+    """
+    Whether nothing runs the server any more. True exactly when the status is 200.
+    """
+
+
 class OwnerBotMcpServerStatus(BaseModel):
     """
     What is known about the server. No route tries it, so nothing here says that it works or why it does not start.
@@ -1436,6 +1491,77 @@ class OwnerBotMcpServerStatus(BaseModel):
     state: Annotated[str, Field(examples=["not_checked", "disabled"])]
     """
     Open enum: values will be added, and a client must treat one it does not know as not known. disabled: the Bot's file turns the server off. not_checked: nothing has checked the server; it does not mean the server works.
+    """
+
+
+class OwnerBotMcpServerUpdate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    args: list[str] | None = None
+    autoApprove: list[str] | None = None
+    """
+    The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.
+    """
+    command: str | None = None
+    disabled: bool | None = None
+    disabledTools: list[str] | None = None
+    env: dict[str, Any] | None = None
+    """
+    Write only. No answer carries a value.
+    """
+    headers: dict[str, Any] | None = None
+    """
+    Write only. No answer carries a value.
+    """
+    revision: str
+    timeout: float | None = None
+    url: str | None = None
+
+
+class OwnerBotMcpServerWritten(BaseModel):
+    args: list[str] | None = None
+    """
+    Only on a command server.
+    """
+    command: str | None = None
+    """
+    Only on a command server.
+    """
+    env: dict[str, Env] | None = None
+    """
+    Only on a command server.
+    """
+    gateway_restart_required: bool
+    """
+    Whether a server the MCP gateway shares changes only when the gateway restarts.
+    """
+    headers: dict[str, Headers] | None = None
+    """
+    Only on a URL server.
+    """
+    name: str
+    newly_auto_approved: list[str]
+    """
+    Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it.
+    """
+    object: Literal["crew.bot_mcp_server"]
+    pending_workers: Annotated[int, Field(ge=0)]
+    """
+    The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends.
+    """
+    revision: str
+    """
+    The agent file's revision; a write sends it back.
+    """
+    status: OwnerBotMcpServerStatus
+    url: str | None = None
+    """
+    Only on a URL server.
+    """
+    withheld_approvals: list[str]
+    """
+    Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one.
     """
 
 

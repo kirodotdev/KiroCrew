@@ -402,12 +402,17 @@ async def api_taskrunner_status(request: web.Request) -> web.Response:
     return web.json_response(data)
 
 
-def _validate_spec_path(raw: str) -> tuple[str | None, str]:
+def _validate_spec_path(raw: str, *, real: bool = False) -> tuple[str | None, str]:
     """Resolve and validate a caller-supplied spec path off the event loop.
 
     Returns ``(resolved_path, "")`` on success, or ``(None, code)`` where
     ``code`` is the machine-readable failure identifier the handler maps to
     its error response (``invalid_spec_path`` or ``access_denied``).
+
+    *real* says *raw* is the real path of a file the calling chat read. One that
+    now leads elsewhere is refused: the run would keep its progress there. It is a
+    name and proves nothing, so the file is also opened through the gate that a run
+    reading it here would use.
 
     Canonicalization goes through :func:`hooks.validate_file_path`, the same
     gate the dashboard's file I/O uses: it screens a Windows UNC path AND a
@@ -430,11 +435,28 @@ def _validate_spec_path(raw: str) -> tuple[str | None, str]:
         if is_sensitive_resolved_path(anchored, follow_expansions=False):
             return None, "access_denied"
         return None, "invalid_spec_path"
+    if real and os.path.normcase(canonical) != os.path.normcase(raw):
+        return None, "invalid_spec_path"
     if ".." in Path(raw).parts or not Path(canonical).is_file():
         return None, "invalid_spec_path"
-    if is_sensitive_path(canonical):
+    if is_sensitive_path(canonical) or (real and not _spec_gate_opens(canonical)):
         return None, "access_denied"
     return canonical, ""
+
+
+def _spec_gate_opens(path: str) -> bool:
+    """Whether the run's own file gate opens *path*: no hard link, no protected file."""
+    from kiro_crew.taskrunner_parts.run_inputs import _read_spec_text
+
+    try:
+        return _read_spec_text(path, 1) is not None
+    except UnicodeDecodeError:
+        return True  # The gate let it through; the text that runs is the one sent.
+
+
+def _text_digest(text: str) -> str:
+    """What stands for a sent spec in the replay identity. A large one is slow to hash."""
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _write_inline_spec(work_dir: str | Path, content: str) -> Path:
@@ -573,6 +595,8 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
 
     Body: ``{"spec": "path/to/file.md"}`` or ``{"spec": "__inline__:# Task content..."}``
     Inline specs are written to a temp file in the work directory.
+    ``"content"`` is a spec file's text as the calling chat read it (``task_run``
+    sends it, with the file's real path): the run uses it, and the path only names the run.
     Every step gets the memory group unless the body sends ``"include_memory":
     false``. ``"memory_default": true`` (sent only by the model's ``task_run``
     when the call named no include_memory) lets ``agent.subagent_memory`` decide.
@@ -610,12 +634,21 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             {"error": "spec must be a string", "code": "invalid_field_type"}, status=400
         )
 
+    # The spec as the calling chat read it, with its real path, which only names the run.
+    sent = body.get("content")
+    if sent is not None and not isinstance(sent, str):
+        return web.json_response(
+            {"error": "content must be a string", "code": "invalid_field_type"}, status=400
+        )
+
     # Validate non-inline paths against traversal, then forward the *validated*
     # resolved path (not the raw input) to the sink below so the guard and the
     # use share one value — no gap where spec_path could differ from what was
     # checked, and the containment guard is visible to static analysis.
     if not spec_path.startswith("__inline__:"):
-        validated, failure = await asyncio.to_thread(_validate_spec_path, spec_path)
+        validated, failure = await asyncio.to_thread(
+            _validate_spec_path, spec_path, real=sent is not None
+        )
         if validated is None:
             if failure == "access_denied":
                 return web.json_response(
@@ -649,6 +682,7 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
         cancel=lambda task_id: runner.cancel(task_id, exact=True),
         body=(
             spec_path,
+            *(() if sent is None else (await asyncio.to_thread(_text_digest, sent),)),
             body.get("agent", ""),
             body.get("name", ""),
             body.get("workspace_dir", ""),
@@ -668,10 +702,11 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
 
     # Handle inline spec content
     created_spec: Path | None = None
-    inline_content: str | None = None
+    inline_content: str | None = sent
     try:
         if spec_path.startswith("__inline__:"):
             content = spec_path[len("__inline__:") :]
+            inline_content = None
             if not content.strip():
                 await run_admission.abandon()
                 return web.json_response({"error": "empty spec content"}, status=400)

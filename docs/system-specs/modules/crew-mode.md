@@ -8310,7 +8310,8 @@ switched off (`present: false`, `mate_capabilities._approval_rows`), so it can b
 turned back on, which drops the record. Revocations are written before the file
 and re-grants only after it, so a save that stops halfway can only ask more,
 never less. A save the reader could not open again (`413 spec_too_large`) is
-refused before either is written. When the file write itself fails, the
+refused before either is written, and so is a save that revokes or grants while
+the record cannot be read. When the file write itself fails, the
 revocations this save added are taken back out, since the old file still holds
 those approvals; if that also fails, the record keeps them and the worker asks
 more.
@@ -8600,7 +8601,10 @@ each re-checking idle and that the reload is still owed, so one owed reload runs
 once however many turn ends start a try). The busy check runs before the
 no-provider check, so a worker still cold-starting (its turn dispatched, its
 provider not yet registered, spawning on the kit it already projected) stays owed
-too. One not running reads the new spec at its next spawn.
+too. One not running reads the new spec at its next spawn. A worker that no chat shows
+(a hidden scheduled job that keeps its session between runs) is ended the same way, idle
+at once and busy at its turn end (`crewmate_worker_running.end_chatless`), and starts on
+the new file at its next run.
 The `[Capabilities added]` nudge tells the conductor to send the waiting work back
 to that same worker (`test/test_crewmate_worker_reload.py`).
 A background job that has ended keeps a worker busy until the turn that reads its result

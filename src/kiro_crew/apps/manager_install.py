@@ -493,11 +493,21 @@ def install_app(
                     f"cannot remove the leftover app folder: {(stuck or [str(dest)])[0]} stays"
                 )
         _copy_app_tree(source, dest)
+        # On disk before the record names it (``tree_sync``). Function-local, so this
+        # facade owner gains no module name (``_facade_mirror``).
+        from kiro_crew.apps.tree_sync import sync_record, sync_tree
+        from kiro_crew.atomic_write import fsync_dir
+
+        sync_tree(dest)
+        fsync_dir(dest.parent.parent)  # the first install creates ``apps/``
         # The scripts the dashboard will run: copied from the source this install
         # copies, never from the sandbox-writable tree (``protected_app_ui``).
         protected_app_ui.discard(
             protected_app_ui.record(name, source / "ui", source, allow_hardlinks=True)
         )
+        ui_copy = protected_app_ui.copy_root(name)
+        sync_tree(ui_copy)
+        fsync_dir(ui_copy.parent.parent)
         # The gateway's own root entries -- ``.app_secret`` and, when a preserved
         # directory is put back below, ``data`` -- are never the source's: a
         # source entry so named reaches the app directory verbatim only when the
@@ -607,6 +617,10 @@ def install_app(
         prior_grants_text = _approved_grants_snapshot(name)
         prior_startup_text = protected_app_state.read_startup_text(name)
         prior_held_text = protected_app_state.owner_held_snapshot(name)
+        try:
+            prior_secret = protected_app_state.read_secret(name)
+        except UnicodeDecodeError:
+            prior_secret = None  # no secret this gateway wrote; the new one replaces it
     except (OSError, ValueError) as exc:
         return AppResult(
             ok=False,
@@ -614,6 +628,9 @@ def install_app(
             error=f"could not read the approved permissions or startup approval of {name!r}: {exc}",
             error_code="app_install_approvals_unreadable",
         )
+    # circular import: token_auth -> dashboard -> bridges -> manager
+    from kiro_crew.dashboard.token_auth import generate_app_secret, write_app_secret
+
     record_written = False
 
     def _record_landed() -> None:
@@ -646,13 +663,14 @@ def install_app(
         _write_approved_grants(name, grants)
         if not manifest.ui.startup:
             protected_app_state.write_startup_text(name, None)
-        _write_installed(name, meta, on_written=_record_landed)
-
-        # Generate and write app secret for token-based auth (App Kit §5.1)
-        # circular import: token_auth -> dashboard -> bridges -> manager
-        from kiro_crew.dashboard.token_auth import generate_app_secret, write_app_secret
-
+        # The secret for token-based auth (App Kit §5.1), before the record: nothing gives
+        # an app that reads as installed a missing one.
         write_app_secret(name, generate_app_secret())
+        sync_record(protected_app_state.grants_path(name))
+        sync_record(protected_app_state.secret_path(name))
+        with contextlib.suppress(FileNotFoundError):  # an install may hold nothing back
+            sync_record(protected_app_state._owner_held_path(name))
+        _write_installed(name, meta, on_written=_record_landed, synced=True)
     except (OSError, ValueError) as exc:
         try:
             (dest / INSTALLED_META_FILENAME).unlink(missing_ok=True)
@@ -660,6 +678,10 @@ def install_app(
             protected_app_state.restore_owner_held(name, prior_held_text)
             _restore_approved_grants(name, prior_grants_text)
             protected_app_state.write_startup_text(name, prior_startup_text)
+            if prior_secret is not None:
+                protected_app_state.write_secret(name, prior_secret)
+            else:
+                protected_app_state.secret_path(name).unlink(missing_ok=True)
         except (OSError, ValueError) as undo_exc:
             logger.error("Failed to undo the install record of app %s: %s", name, undo_exc)
         # The record's write asked for a refresh that may have read it; ask again.

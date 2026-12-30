@@ -962,6 +962,14 @@ async def api_crons_create(request: web.Request) -> web.Response:
     if body_err is not None:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
+    if "hook" in body:
+        # A hook job runs an app's own backend hook; only that app makes one, through
+        # ctx.cron or its app.json (``cron_service.fields.check_hook_job``).
+        from kiro_crew.cron_service.fields import HOOK_JOB_APP_ONLY
+
+        return web.json_response(
+            {"error": HOOK_JOB_APP_ONLY, "code": "hook_job_app_only"}, status=400
+        )
     # Type-validate every string field BEFORE calling string methods on it.
     # A JSON array/dict/int in these fields would otherwise raise AttributeError
     # (.strip() on a non-str) -> HTTP 500. validate_string_field enforces

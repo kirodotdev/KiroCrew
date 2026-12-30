@@ -288,6 +288,15 @@ def test_the_recommended_one_of_two_stands_last_as_on_the_card(best):
     assert re.findall(r">Say (\d)</span>", html) == ["0", "1"]
 
 
+def test_the_drawing_has_the_base_style_the_tray_gives_it():
+    source = Path(__file__).parents[1] / "website/src/decisionCards/cardPaint.ts"
+    paint = source.read_text(encoding="utf-8")
+    for rule in re.findall(r"[^{}]+\{[^{}]*\}", decision_card_picture._PAGE_CSS):
+        assert rule in paint
+    for font in decision_card_picture._FONTS.split(";--"):
+        assert font in paint
+
+
 def test_a_picture_that_cannot_be_taken_says_why(monkeypatch):
     shot = dashboard_verify.Shot(367, "x")
     monkeypatch.setattr(dashboard_verify.platform_compat, "IS_LINUX", True)

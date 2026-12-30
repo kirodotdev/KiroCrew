@@ -47,6 +47,7 @@ OWNER_SERVED = {
     "inbound_webhooks",
     "mid_turn_question",
     "owner_bot_mcp_servers",
+    "owner_bot_mcp_servers_change",
     "tool_call_details",
 }
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"

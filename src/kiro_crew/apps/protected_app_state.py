@@ -218,7 +218,10 @@ def write_startup_text(app_name: str, text: str | None) -> None:
     """Store *app_name*'s startup-module approval as *text*; ``None`` removes it."""
     path = _record_path(APP_STARTUP_KIND, app_name, ".json")
     if text is None:
-        path.unlink(missing_ok=True)
+        with contextlib.suppress(FileNotFoundError):
+            path.unlink()
+            # On disk, or a power cut brings the approval of other files back.
+            fsync_dir(path.parent)
         return
     mkdirs_owner_only(path.parent)
     atomic_write(path, text)

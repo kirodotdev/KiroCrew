@@ -55,7 +55,7 @@ import POPOUT_FRAME_LOADER_URL from './popoutFrameLoader.js?url&no-inline'
 const TAILWIND_RUNTIME_PATH = withBase(TAILWIND_RUNTIME_PATH_ROOT, frameDocumentBase())
 import { sanitizeCssValue } from './cssSanitize'
 import { SWIPE_GESTURE_IDLE_MS } from './trackpadGesture'
-import { HEIGHT_REPORTER_BODY } from './widgetHeightReporter'
+import { HEIGHT_REPORTER_BODY, MEASURE_BODY } from './widgetHeightReporter'
 import { FRAGMENT_SCROLL_BODY } from './widgetFragmentScroll'
 
 /** The sandbox grants for every frame that holds an agent-written page: saved
@@ -517,6 +517,11 @@ export const FRAME_ALIVE_REPLY_BODY = `(function(){
     try{parent.postMessage({type:'${FRAME_ALIVE_MESSAGE_TYPE}'},'*');}catch(_){}
   });
 })();`
+/** The same reply, with how tall the body is now: the height reporter waits for an animation
+ * frame, which WebKit gives a frame off the screen only once it is seen. */
+const FRAME_ALIVE_HEIGHT_REPLY_BODY = FRAME_ALIVE_REPLY_BODY
+  .replace('(function(){', `(function(){\n  ${MEASURE_BODY}`)
+  .replace(`'${FRAME_ALIVE_MESSAGE_TYPE}'}`, `'${FRAME_ALIVE_MESSAGE_TYPE}',height:measure()}`)
 
 /** A static page's links do nothing when clicked. Installed (with the nonce) ahead
  * of the page, as capture-phase listeners on the window that the page has no
@@ -538,26 +543,29 @@ const STATIC_LINK_GUARD_BODY = `(function(){function stop(e){` +
  * declarative shadow root, which the host's parsers keep as a `template` and the
  * frame's attaches, so markup inside it is out of the host's reach. */
 const STATIC_PAGE_DROPPED = 'meta, link, noscript, template[shadowrootmode], template[shadowroot]'
+/** A page that is a picture (`bareCss`) also loses what names a host the browser may look up
+ * before the policy stops the load: a document of its own inside it, and a link. */
+const PICTURE_PAGE_DROPPED = `${STATIC_PAGE_DROPPED}, iframe, object, embed, area, a[href], base`
 /** Rounds of parse, drop and re-serialize before the page is given up. */
 const STATIC_PAGE_SETTLE_ROUNDS = 3
 
 /** The finished document, parsed exactly as the frame will parse it, with every
- * {@link STATIC_PAGE_DROPPED} element in the body removed until a parse finds
+ * *dropped* ({@link STATIC_PAGE_DROPPED}) element in the body removed until a parse finds
  * none. Checked on the final string rather than on the fragment, because markup
  * can re-parse into a different tree than the one first built. A page that has
  * not settled after {@link STATIC_PAGE_SETTLE_ROUNDS} keeps only the host's own
  * scripts: the check fails closed. */
-function settleStaticPage(serialized: string, nonce: string): string {
+function settleStaticPage(serialized: string, nonce: string, dropped = STATIC_PAGE_DROPPED): string {
   let out = serialized
   for (let round = 0; round < STATIC_PAGE_SETTLE_ROUNDS; round++) {
     const parsed = new DOMParser().parseFromString(out, 'text/html')
-    const found = Array.from(parsed.body.querySelectorAll(STATIC_PAGE_DROPPED))
+    const found = Array.from(parsed.body.querySelectorAll(dropped))
     if (found.length === 0) return out
     for (const el of found) el.remove()
     out = `<!DOCTYPE html>\n${parsed.documentElement.outerHTML}`
   }
   const parsed = new DOMParser().parseFromString(out, 'text/html')
-  if (parsed.body.querySelectorAll(STATIC_PAGE_DROPPED).length === 0) return out
+  if (parsed.body.querySelectorAll(dropped).length === 0) return out
   for (const child of Array.from(parsed.body.childNodes)) {
     const host = child.nodeName === 'SCRIPT' && (child as Element).getAttribute('nonce') === nonce
     if (!host) child.remove()
@@ -1327,8 +1335,9 @@ interface BuildSrcdocOptions {
    * able to run over the frame. Off by default. */
   relayWheel?: boolean
   /** Answer the host's ping (see FRAME_ALIVE_REPLY_BODY), for a host that
-   * re-mints a frame whose document stopped answering. Off by default. */
-  aliveReply?: boolean
+   * re-mints a frame whose document stopped answering. Off by default.
+   * 'height': the answer says the page's height too. */
+  aliveReply?: boolean | 'height'
   /** The Tailwind runtime's own text, written inline instead of the same-origin
    *  `<script src>`, for a document opened away from the dashboard (a saved file).
    *  Unset by default, so no rendered surface changes. */
@@ -1336,6 +1345,10 @@ interface BuildSrcdocOptions {
   /** Swaps the page's `[data-lucide]` elements for icon SVG before the page is
    *  added (see `lib/widgetIcons.ts`). Set by the `<mcwidget>` frame only. */
   inlineIcons?: (root: ParentNode, doc: Document) => void
+  /** The document's whole base style, for a page that is a picture in a host's own card
+   *  (`decisionCards/CardFrame.tsx`): no Tailwind runtime, so its policy names no script address
+   *  at all, no clipboard shim, no body padding, and no theme but what this text says. */
+  bareCss?: string
 }
 
 /** *js* with every casing of `</script` written `<\/script`, so it cannot end the
@@ -1373,6 +1386,7 @@ export function buildSrcdoc({
   aliveReply = false,
   inlineRuntime,
   inlineIcons,
+  bareCss,
 }: BuildSrcdocOptions): string {
   // A widget hardcoded for a light canvas renders on a light canvas even when
   // the dashboard is dark -- see resolveWidgetTheme. Resolved once here so the
@@ -1423,18 +1437,22 @@ export function buildSrcdoc({
   // <meta CSP>
   const csp = doc.createElement('meta')
   csp.setAttribute('http-equiv', 'Content-Security-Policy')
-  csp.setAttribute('content', nonce
+  const bare = bareCss !== undefined
+  const policy = nonce
     ? withScriptNonce(cspFor(scriptOrigin, offlineScripts), nonce)
-    : cspFor(scriptOrigin, offlineScripts))
+    : cspFor(scriptOrigin, offlineScripts)
+  csp.setAttribute('content', bare ? policy.replace(` ${scriptOrigin}${TAILWIND_RUNTIME_PATH}`, '') : policy)
   head.appendChild(csp)
 
   // Tailwind v4 dark-mode directives (compiled by the runtime on load). Placed
   // Directives precede the runtime script so the dark variant registers before
   // first paint.
-  const tailwindCfg = doc.createElement('style')
-  tailwindCfg.setAttribute('type', 'text/tailwindcss')
-  tailwindCfg.textContent = TAILWIND_V4_DIRECTIVES
-  head.appendChild(tailwindCfg)
+  if (!bare) {
+    const tailwindCfg = doc.createElement('style')
+    tailwindCfg.setAttribute('type', 'text/tailwindcss')
+    tailwindCfg.textContent = TAILWIND_V4_DIRECTIVES
+    head.appendChild(tailwindCfg)
+  }
 
   // <style> with base body styles + theme vars.
   //
@@ -1447,7 +1465,7 @@ export function buildSrcdoc({
   // putting it first makes the first paint already themed.
   const style = doc.createElement('style')
   const themeCss = buildThemeCss(themeVars, mode)
-  style.textContent = themeCss ? `${BASE_BODY_CSS} ${themeCss}` : BASE_BODY_CSS
+  style.textContent = bareCss ?? (themeCss ? `${BASE_BODY_CSS} ${themeCss}` : BASE_BODY_CSS)
   head.appendChild(style)
 
   // Same-origin Tailwind v4 browser runtime (replaces public cdn.tailwindcss.com).
@@ -1465,7 +1483,7 @@ export function buildSrcdoc({
     const runtime = hostScript()
     runtime.textContent = escapeScriptClose(inlineRuntime)
     head.appendChild(runtime)
-  } else {
+  } else if (!bare) {
     const tailwindPlaceholder = doc.createElement('meta')
     tailwindPlaceholder.setAttribute('name', 'x-script-placeholder')
     tailwindPlaceholder.setAttribute('data-src', scriptOrigin + TAILWIND_RUNTIME_PATH)
@@ -1508,9 +1526,11 @@ export function buildSrcdoc({
   // on-load attempt sees the wrapper too; without user activation its fallback
   // still fails rather than gaining an ambient clipboard-write path.
   // textContent assignment only — no LLM/user content interpolated.
-  const clipboardShim = hostScript()
-  clipboardShim.textContent = CLIPBOARD_FALLBACK_SHIM_BODY
-  body.appendChild(clipboardShim)
+  if (!bare) {
+    const clipboardShim = hostScript()
+    clipboardShim.textContent = CLIPBOARD_FALLBACK_SHIM_BODY
+    body.appendChild(clipboardShim)
+  }
 
   // Bare absolute links open outside the frame (see
   // EXTERNAL_LINK_TARGET_SHIM_BODY). Installed before the LLM html so its
@@ -1551,7 +1571,7 @@ export function buildSrcdoc({
   }
   if (aliveReply) {
     const reply = hostScript()
-    reply.textContent = FRAME_ALIVE_REPLY_BODY
+    reply.textContent = aliveReply === 'height' ? FRAME_ALIVE_HEIGHT_REPLY_BODY : FRAME_ALIVE_REPLY_BODY
     body.appendChild(reply)
   }
 
@@ -1677,7 +1697,7 @@ export function buildSrcdoc({
       : `<script src="${src}" crossorigin="anonymous" onerror="${TW_ERROR_INLINE_HANDLER}"></script>`,
   )
   // A static page also loses what navigates the frame without a script.
-  return nonce ? settleStaticPage(finished, nonce) : finished
+  return nonce ? settleStaticPage(finished, nonce, bare ? PICTURE_PAGE_DROPPED : STATIC_PAGE_DROPPED) : finished
 }
 
 /** SSR fallback for environments without a DOM. Used only by unit tests

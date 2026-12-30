@@ -1152,7 +1152,7 @@ The cron editor sends empty channel and approval overrides on edit to clear stor
 - Result-merge contention: a finished run's result merge (`_merge_job_result`, offloaded from `_run_job_isolated`) is the second one-shot removal with no caller to retry. When its store lock stays contended it raises `CronStoreBusy` before anything is merged, so the one-shot consume does not run, and the finalizer logs a warning. The consume is queued by then: when the run owes it (`execution.one_shot_consume_owed`: `delete_after_run`, a status other than `error`, neither `fire_time_denied` nor `run_never_started`, and a schedule nobody changed since the fire; the rule the merge's consume and its save-failure queue use), the finalizer calls `defer_removal` before it releases the run's claim, so a timer wake that takes the store lock while the merge waits for it, or a `stop()` that comes first, removes the job instead of finding it due, and a merge that deletes the row first leaves the drain an absent id, which it drops. The merge, and these fault paths, delete only a run that did not fail: a failed or timed-out one-shot is auto-paused by `_execute_with_timeout` and kept. On the busy and save-fault paths that pause is not yet on disk, so it rides in the run record the finalizer holds (`_hold_run_record`): every reload re-applies it and the next save under the lock (the timer tick's `_save_held_run_records_locked`, or `stop`) persists it, so the failed one-shot stays parked with its error instead of being consumed. For a consumed one-shot the job is disabled in memory at once, and the next tick (or `stop`) that wins the lock deletes it and writes its one-shot removal audit record, so a busy store cannot make a completed one-shot run again. Enforced by `test_cron_merge_result_busy_store.py` and `test_cron_one_shot_merge_window.py`.
 - Reaper clock: the `_reaper_loop` backstop decides on the **awake** clock (`platform_compat.awake_now()`), not the wall clock — it compares `awake_now() - claim.started_monotonic` against the deadline, where the claim's start is stamped on that clock in `_run_job_isolated` and goes with the claim's one release (its `finally`, the reaper sweep's finished-task release `discard_finished_run`, `_force_reap`, `cancel`). The primary guard it backs up is `_execute_with_timeout`'s `_wait_awake`, an in-task `asyncio.timeout` whose end is read on the same clock: when the loop's timer comes due with awake time left, it is armed again for the rest. The loop's own clock (`time.monotonic()`) counts a **host suspend** on Windows, so a deadline on it would fail a run at wake that used less awake time than its budget; on Linux and macOS the two clocks are the same. Measuring the two deadlines on different clocks would make them disagree whenever a clock jumps: a job spanning a suspend would look like it ran for the whole sleep window and be force-killed with a spurious `status=timeout` in history. A claim with no start stamp (a manual run still parked in its store refresh) falls back to the wall-clock elapsed from the claim's `claimed_at`, so the backstop never stops reaping. `claimed_at` is the wall-clock stamp and remains what human-facing surfaces read — `running_since()`, history timestamps, and the reaper's own "ran Ns" log line. Consequence to expect: a suspend-spanning job is not killed on wake and runs on until its awake time reaches the deadline, then records a genuine timeout. **The sweep kills on the stored claim, never on its snapshot**: `_reaper_loop` iterates `list(self._claims.items())` for order only and awaits inside `_force_reap` for every overdue job it meets (the session reset, the locked persist, the history append), so by the time it reaches a later job that job's run may have ended and a replacement claimed it — the snapshot's claim then belongs to a run that is gone, with stamps that put the job far past its deadline. Each iteration therefore first re-reads the store and skips the entry unless the stored claim is the very object it holds (identity), and hands that claim to `_force_reap`, which takes it only while it is still the stored one (`RunClaims.take(job_id, expected=claim)`) and otherwise kills nothing — a replacement is measured on its own stamps by the next sweep. `_force_reap` has no job-id-only form: `claim` is required and the sweep is its only caller, so a kill always answers for one named run — there is no path that kills a job's session with no run to record it against. The claim it took, the reap finishes in a `finally` around its kill (the lock-contract bullet above): the sweep swallows and logs a reap's exception, so a claim an aborted reap left taken would otherwise be skipped by every later sweep.
 - Held run records: the result merge is best-effort, and a store lock that stays contended raises `CronStoreBusy` before anything is merged. The finalizer holds each completed run's record (`_hold_run_record`, newest run per job) before the merge and applies it to the job object if that object is still listed. Every reload re-applies held records (`_reapply_held_run_records`, called from `_load`, with the merge's generation fence), so a store another writer changed cannot hand back a disk copy without the run and make an `every` job due early or re-enable a fired one-shot. The next save under the lock persists and releases them: the merge itself, the timer tick (`_save_held_run_records_locked` in `_tick_scan_locked`) or `stop()` (`_flush_held_run_records`, best-effort), so a restart reads the run too. Enforced by `test_cron_merge_result_reload.py`.
-- A one-shot made recurring while it ran: when the stored row carries a different schedule from the run's record (another writer turned the one-shot into an `every` or `cron` job), the one-shot's park and its `delete_after_run` consume belong to the old schedule. The result merge and every held re-apply take the run's result and generation and keep the stored `user_paused`, and `enabled` unless the run's own auto-pause lands or its success lifts one (`_apply_to_current_schedule`); the merge does not delete the row, and a consume a busy store left queued for the next tick is dropped the same way, by the drain comparing the row with the schedule that fired, which each site that queues a consume hands `defer_removal` to record beside it (`_fired_schedules`) until the drain resolves the id, so a tick's held-record save cannot take it away first (`_drain_pending_removals_locked`). A Done() removal records an entry with no schedule, over a consume's, and no consume replaces it: it is the script's own request whatever the schedule, so it outranks a consume queued before or after it, one that lands while a drain runs included. An edit to an `every` or `cron` schedule also clears `delete_after_run` (`apply_job_update`), so a one-shot made recurring is not deleted by its next run. Enforced by `test_cron_merge_edited_one_shot.py` and `test_cron_one_shot_merge_window.py`.
+- A one-shot made recurring while it ran: when the stored row carries a different schedule from the run's record (another writer turned the one-shot into an `every` or `cron` job), the one-shot's park and its `delete_after_run` consume belong to the old schedule. The result merge and every held re-apply take the run's result and generation and keep the stored `user_paused`, and `enabled` unless the run's own auto-pause lands or its success lifts one (`_apply_to_current_schedule`); the merge does not delete the row, and a consume a busy store left queued for the next tick is dropped the same way, by the drain comparing the row with the run that fired, which each site that queues a consume hands `defer_removal` to record beside it (`_fired_runs`) until the drain resolves the id, so a tick's held-record save cannot take it away first (`_drain_pending_removals_locked`). A Done() removal records an entry with no run, over a consume's, and no consume replaces it: it is the script's own request whatever the schedule, so it outranks a consume queued before or after it, one that lands while a drain runs included. An edit to an `every` or `cron` schedule also clears `delete_after_run` (`apply_job_update`), so a one-shot made recurring is not deleted by its next run. A routine that works in apps, changed while it runs, is the same case (`changed_since_fire`: the run started as a routine and the job is none now): it stays, paused, with the note that says why, however that run ended. Enforced by `test_cron_merge_edited_one_shot.py` and `test_cron_one_shot_merge_window.py`.
 - Scheduled terminal settlement: a scheduled cancel or reap makes one immediate terminal write from one frozen run record (`freeze_terminal_record` in `cron_service/settlement.py`). A manual cancel or reap freezes no record. The record carries the cancel's own park decision (`enabled` false, `user_paused` true), so a retry lands the park even for a one-shot cancelled before its payload started. For a dispatched `delete_after_run` one-shot the freeze first applies the failed one-shot auto-pause, `auto_pause_failed_one_shot`, the same function `_execute_with_timeout`'s finally calls, so the rule has one copy and its audit fires once. A scheduled reap's record counts the run's failure (`CronJob.count_failure`) but does not decide the auto-pause, because its limit is the one the run started with: wherever the record lands on a job the store hands back, that job's stored `auto_pause_after_failures` decides it (`pause_at_stored_limit`), so a limit saved during the run wins in both directions, as on main. A cancel's or reap's record whose run had already counted its own failure counts none and carries the pause that run decided at the limit it started with, unless a person paused or resumed the job during the run and a reload brought that choice, when the record is the store's copy, as on main; the stored limit decides that pause too, as in the result merge (`pause_at_current_limit`, which audits a decision that changes the pause), on the job the store hands back and on the run's own object, and a pause it lifts puts the job back on its schedule unless a person paused it. The save that lands the pause writes its one `cron_auto_pause` row (`audit_landed_pause`), and a marker on the record keeps a later save of it from writing a second. Whether the run was denied or never started, and a failure it counted itself, are read off the object the run executed on (the claim's job), because those flags are runtime-only and a reload replaces the listed job; a run ended before it started counted no failure, whatever flag the last run left on the listed job. A scheduled cancel or reap gives that record to the existing held-record owner as a settlement record before its first write, so a timer tick that takes the store lock first, after another writer changed the store, still finds the occurrence held through its reload. The immediate write releases it once it returns. A write failure, including a busy store before the merge starts, leaves it held: the held record blocks that occurrence from scheduled admission and gets one write attempt per ordinary timer tick. It is released only after a save returns. Until then the listed job is held off the schedule (`enabled` false) and keeps the persisted `user_paused`, so no report treats the park as stored. `apply_settlement_record` applies the hold at the record's own generation too: a save of the list can write that generation before the park, and the reload after it must still find the job held. A run claimed after the record that executes on the job (`newer_run_owns`: its claim's generation is higher) owns the job's `auto_paused` and failure count, so neither a held retry, the held save nor the immediate merge writes the record's over them, ordered by recency rather than by the larger count, which would turn a newer success back into a failure. Only the held save's copy writes the park. Once that save returns, the listed job takes it, so a later save of the list writes the park again. Ordinary held result records keep the rule in the bullet above: the held save keeps the live job's pause state. The record carries the job's `user_pause_generation` from the freeze. `enable_job` increments it for a request that changes `enabled`, `user_paused` or `auto_paused`, and for any resume of a one-shot, since another process can hold an unsaved park for that one-shot. A repeated request on any other job changes nothing and leaves the store's bytes as they were. A record whose generation is older than the store's keeps the store's whole pause state: `enabled`, `user_paused`, `auto_paused` and the failure count. A scheduled cancel or reap's immediate merge and the held save apply the same rule; a manual cancel or reap keeps its single immediate attempt, parks as before, and writes onto the synced copy only the call's own fields (status, park, a reap's failure count), so a resume another process saved during the run stands; a failed `delete_after_run` one-shot's auto-pause comes from the run's own teardown. A scheduled cancel whose save kept such a choice reports it (`_PARK_NEWER_CHOICE`): a resume answers `CronPauseNotSaved` saying the job was resumed and is back on its schedule, and a pause answers success saying the job was paused meanwhile. Configuration from another service survives the retry. A delayed older failure cannot replace a newer held run. Manual runs keep the single immediate attempt. The original failure remains in the cancel or reap report because an in-memory hold is not a durable settlement. The hold itself is process memory. An abrupt restart before a retry succeeds reads the stale store and can admit the occurrence again. Mixed versions: a build without `user_pause_generation` never moves it, and one that predates unknown-key preservation drops it, which reads as zero. Either way its pause is kept, since the park is a pause too, and a resume it makes while a record is held does not count as newer, so the record's park lands over it. Enforced by `test_cron_terminal_settlement.py` and `test_cron_settlement_run_recorded_pause.py`.
 - Semaphore safety: `_acquired` flag pattern in the gateway's turn owners (`slack/gateway_runtime/cron_turn.py`, `cron_turn_sequence.py`, `heartbeat_turns.py`, `nudge_channel_fire.py`, `subagent_injection.py`), slack/handler_runtime/turn.py, the dashboard chat turn (`dashboard/chat_turn/turn_admission.py`, `session_reset.py`), task_executor.py prevents over-release when `get_or_create()` throws
 - End-of-run reset never kills another turn: the cron run's `finally` releases its session and then resets it, and the job's dashboard tab runs on the same key (`cron:{id}`, or a persistent sequence step's `cron:{id}:{agent}`), so a tab turn (a user message, a late completion) can take the session in the gap the release opens. The resets that follow a release of the run's session (the single-agent `finally`, a sequence step's `finally`, the step's re-run, and, in either arm, the end of a run whose backoff released a session no re-run claimed) pass `skip_if_busy=True`, which `reset` evaluates atomically with the pop, so it declines while a turn holds the session's semaphore and that turn keeps running. All of them but the step's re-run go through `_cron_end_run_session`, which also passes `skip_if_injecting=True`. `reset` reads that flag under the same lock, so they also decline while `_cron_injecting` counts the key: a sub-agent completion hand-off that began after the run's own read of that counter. A reset that declines while the counter is raised leaves the session and the key's active-session registration to that delivery's deferred reset (`_reset_cron_parent_when_idle`, [subagent.md](subagent.md)). Any other declined end-of-run reset still retires the key's registration, as a completed one does, since nothing of the run is left to reap; the session simply keeps its context until a later reset or idle expiry. A declined step re-run gives the step up, with `_CRON_STEP_SESSION_IN_USE_TEXT` ahead of the error that asked for it, instead of re-running it on the stale binding.
@@ -1211,7 +1211,7 @@ ran. The `wakesCrew` grouping above is unchanged: a member-captured sequence sti
 - Both `every` and `cron` on create: the job takes `every`, as this route always has, and the response's `warnings` list names the ignored `cron` (`cron_add` and the store prefer the expression, so the caller is told which one it got). Pinned by `test_dashboard_create_names_a_cron_dropped_for_every` in `test/test_cron_never_fires_warning.py`.
 - A one-shot time beside a repeating schedule on create: `POST /api/crons` with `at`, `delay` or `at_time` and also `cron` or `every` stores the repeating job, as `cron_add` does, and the response's `warnings` list says so in `cron_add`'s words (`schedule.ONE_SHOT_TIME_IGNORED_WARNING`). Pinned by `test/test_cron_create_names_dropped_one_shot_time.py`.
 - A cron expression that matches no calendar date (`0 0 31 2 *`): it saves as given, and `schedule.never_fires` is the one test of it, with `schedule.never_fires_warning` as its wording. Add and update answers carry that warning. `GET /api/crons` rows carry `never_runs: true`, and the Schedule page shows a "Never runs" warning badge in place of "Ready" (its tooltip says the schedule matches no date and to pick one that runs) with a short note under Next run. `kirocrew cron list` shows ⚠️ in place of ✅ and a `never runs:` line naming `kirocrew cron update <id> --cron <expression>`. (A job whose health is `error` or `auto_paused` shows ❌ ahead of that: [cli.md](cli.md) `kirocrew cron add/list/remove`.) The timer's warn-once log line says the expression matches no calendar date, with that same hint (`schedule.never_fires_fix_hint`) and no exception class; the next-run compute's own `No next run for job` line is warn-once too, per job and expression, through the same memo (`test/test_cron_bad_expression_log.py`). The other listings ask the same check: the channel `cron list` (`messaging/commands._cron_list`) shows ⚠ in place of ✅ with `never runs: cron matches no calendar date` where the ⏭ next-run part would sit; the agent's `cron_list` compact shape says `never runs` in place of `active` with a `never runs:` line, naming `cron_update`, where `Next run` would sit, and its `json` shape carries `never_runs` (the verbose shape, which `ids=[...]` also renders, is byte-stable for callers that parse it and stays unchanged, so a drill-in carries no marker; the compact header's `active` count still counts the job, as it counts every enabled one); the Bots Profile card's Schedules list (`CrewScheduleList`, state `never-runs`, with the Schedule page's note where the next run would read) and the crew editor's wake section (`CrewWakeSection`, with the same note in its last-run line) show the Schedule page's "Never runs" badge and tooltip in place of the enabled pill, read off the row's `never_runs` (a missing field reads as a job that runs). A paused job keeps its paused mark on every surface. Pinned by `test/test_cron_never_fires_warning.py`, `website/src/test/SchedulePage.neverRuns.test.tsx`, `website/src/pages/members/CrewScheduleList.test.tsx` and `website/src/components/CrewWakeSection.test.tsx`.
-- A job whose last run failed (`last_status: "error"`, not running, waiting to start, Partial, Cancelled, held for the host sign-in or a usage limit, or Never runs): the Schedule page's Next Run cell (`JobWhen`) shows, under its Failed or Timeout badge, the line of the row's `last_error` preview that names the failure (the first non-empty line, or a Python traceback's last line; for a script's `Script exited with code N.` error, the last line of its stderr, which names what it raised; the runner's closing `Next:` hint is never read) through an inline `ErrorNotice` with the agent hand-off, and an "Open run log" button that opens the job's dialog on its Logs tab. A failure with no recorded reason still shows the button. The row's `title=` carries no error text, and the whole error stays in the dialog's Last Error (`SchedulePageFailedRunReason.tsx`). Pinned by `website/src/test/SchedulePage.failedReason.test.tsx`.
+- A job whose last run failed (`last_status: "error"`, not running, waiting to start, Partial, Cancelled, held for the host sign-in or a usage limit, or Never runs): the Schedule page's Next Run cell (`JobWhen`) shows, under its Failed or Timeout badge, the line of the row's `last_error` preview that names the failure (the first non-empty line, or a Python traceback's last line; for a script's `Script exited with code N.` error, the last line of its stderr, which names what it raised; the runner's closing `Next:` hint is never read) through an inline `ErrorNotice` with the agent hand-off, and an "Open run log" button that opens the job's dialog on its Logs tab. A failure with no recorded reason still shows the button. The row's `title=` carries no error text, and the whole error stays in the dialog's Last Error (`SchedulePageFailedRunReason.tsx`). A routine that a change paused carries `routine_ended` until the job is resumed, and the dialog says so above the last output or error (`SchedulePageJobRunText.tsx`). Pinned by `website/src/test/SchedulePage.failedReason.test.tsx`.
 - Text fields on update: `PATCH /api/crons/{id}` refuses a truthy non-string `agent`, `agent_id` (read only when `agent` is absent), `channel` or `timezone` with 400 `invalid_agent` / `invalid_channel` / `invalid_timezone` and writes nothing. A falsy value still clears the field. Pinned by `test/test_cron_patch_non_string_fields.py`.
 - Ack summary: `POST /api/crons/{id}/ack` refuses a `summary` the store cannot slice (null, a number, a boolean, an object) with 400 `code: "invalid_summary"` and writes nothing. A string, a list and an absent `summary` save as before. Pinned by `test/test_cron_ack_summary_type.py`.
 - Ack that saved nothing: when the job is gone, `POST /api/crons/{id}/ack` answers 200 `{"ok": false, "code": "job_not_found"}` and leaves the bell note unread, so a reload never shows "Acknowledged" for it. The notification's Acknowledge button (`CronAckBar`) shows "Acknowledged" only on `{"ok": true}`. On `job_not_found` it says the job is gone and offers Delete in place of the button; any other refusal or a failed request keeps the button and asks to try again. Its Delete closes the panel only once the DELETE succeeds; a failed one keeps the note and Delete, and says so. Every one of these errors renders through `ErrorNotice`, with no agent hand-off because the panel can sit over an unsaved draft. Pinned by `test/test_cron_ack_nothing_saved.py` and `website/src/test/CronAckBar.test.tsx`.
@@ -6321,9 +6321,8 @@ Bounds (`validation_parts/ask_question_card.py`, single source of truth): ≤ `_
 A decision card is a Bot's question for the person, with one to four answers, kept by the
 gateway until it is answered. Unlike an `ask_question` card it blocks nothing: the Bot
 opens it and stops, and the answer arrives later as one turn in the Bot's own thread.
-The Bot's tools and the `decision-cards` skill ship with the gateway side. The dashboard's tray and
-its switch are not in the tree yet, and its chat pages do not know a card's answer: what this section
-says of a tray, a tab or a press is what the gateway is made for.
+The Bot's tools and the `decision-cards` skill ship with the gateway side, and the dashboard
+shows the cards in one tray (below).
 
 **The Bot's tools.** `kirocrew-mate` carries `decision_card` (open), `decision_card_withdraw`
 and `decision_card_list` (`mcp_mate_decision_cards.py`), listed in its `tools/list` only
@@ -6373,9 +6372,9 @@ have limits of their own and are not measured. A stored card is never measured a
 `test_decision_card_picture.py`, `test_decision_card_height.py`.
 
 **Behind a Feature Preview.** The whole feature is the `decision_cards` Feature Preview
-(`dashboard.feature_previews.decision_cards`), off by default and off in an LTS build
-(`decision_cards.enabled`, through `edition_locks.preview_on`). The name is registered with the tray.
-Until then a config load drops it, so nothing turns the feature on. Off, two routes still read an answered card from its own chat, for
+(Settings > Developer > Feature previews, `dashboard.feature_previews.decision_cards`),
+off by default and off in an LTS build (`decision_cards.enabled`, through
+`edition_locks.preview_on`). Off, two routes still read an answered card from its own chat, for
 whoever may read that chat: `GET /api/chat/slots/{slot}/answered-card/{card_id}/page` (its page) and
 `GET /api/chat/slots/{slot}/card-picture/{name}` (its picture). Every other route below answers
 `404 decision_cards_preview_off` before the store is loaded, a `POST /api/chat` with
@@ -6421,21 +6420,25 @@ character references decoded); a page whose decoded form still holds a credentia
 private link is refused with `400 invalid_card`, since a secret that appears only once
 decoded cannot be cut out of the source. There is no limit on how many cards a chat or the gateway holds
 (expected real use is up to about 100 open cards); the file limit under Persistence bounds
-their total size. `chart` is optional facts for the dashboard to draw (`decision_card_chart.validate_chart`), one of: `checks`, rows of `{name, state, note?}`
+their total size. `chart` is optional facts the dashboard draws (`decision_card_chart.validate_chart`,
+`website/src/decisionCards/CardChart.tsx`), one of: `checks`, rows of `{name, state, note?}`
 with `state` `ok` or `bad`; `changes`, 1 to 4 rows of `{name, now, to}`, each value at most 24 display units; `scale`, `{unit?, limit, to?, values}` with 1 to 12 `values`, where `limit`
 is the upper limit now and `to` the new one; `timeline`, 1 to 4 rows of `{name, from, to, move_to?}`
 as `HH:MM` in the person's local time, where a `to` earlier than its `from` is the next day. A name is
 at most 24 display units, a note 60, a unit 8, each at most four characters a unit with its combining marks counted, and a number at most 999999. A fault (an unknown field
 included) refuses the whole open with `400 invalid_card`, naming the field and what to send instead, so
 no card opens without the picture its Bot asked for. The Bot sends no colour and no position: what is
-over the limit and what clashes is worked out from the numbers. A card opened without a `chart` holds
+over the limit and what clashes is worked out from the numbers. A clash is named once, at the time the
+overlap starts, and values on two sides of the limit whose pills would touch stand on two rows. A name is never cut: it wraps, only where a word ends, and a job's bar stands level with the middle of its name. In a card with under 250 px inside its chart's frame, a check's note
+and a job's bar go under their name. A card opened without a `chart` holds
 no such field. `big` (`decision_card_chart.validate_big`) is one reading before and after, `{name ≤ 40, now ≤ 16, to ≤ 16}`
 in display units, drawn over the chart. The tool offers only `checks` and `changes`; the others are taken as before.
 
-`look` (`decision_card_look.validate_look`) is `{surface, ink, muted, accent,
+`look` (`decision_card_look.validate_look`, `website/src/decisionCards/cardLook.ts`) is `{surface, ink, muted, accent,
 radius?, title?, art?}`: four `#rrggbb` colours, corners of 2 to 20 px, `sans` or `serif`, and one SVG of at most 16 KiB
 behind the card. Each colour is measured against `surface` (WCAG contrast: `ink` 7, `muted` 4.5, `accent` 3), and a
-lower one refuses the open with its number. With `art`, `ink` must keep
+lower one refuses the open with its number. `CardArt` draws `art` in full in the card's outer 6 px. Behind the
+dashboard's words it draws an image of its own that holds `art` and an SVG filter, which leaves alpha up to one fifth (`ART_SHOWS`) as drawn and holds the rest to it, so it can neither hide them nor pass for them. The filter stands inside that image, so no id in the dashboard's page can take its place and a copy of the card keeps it. With `art`, `ink` must keep
 4.5 and `muted` 3 over `surface` mixed one fifth with black and with white. A card sent without a look takes the colours of the Bot's Dashboard page
 in force (`widget_snapshot.package_in_force`, `decision_card_look.panel_look`): only when its theme sets `--bg`,
 `--text` and `--accent` as hex colours that read together. Any other page leaves the card in the dashboard's colours.
@@ -6503,7 +6506,10 @@ answered card shows them exactly as long as the chat is kept; a copy that fails 
 A fork gets its own copy too (`carry_to_fork`).
 `GET /api/decision-cards/{card_id}/picture/{name}` (the owner's dashboard, as the list) serves only a name that card holds;
 `GET /api/chat/slots/{slot}/card-picture/{name}` (whoever may read the chat) only a file of such a name in that chat's
-attachments. Tests: `test_decision_card_images.py`.
+attachments. `decisionCards/CardImages.tsx` draws them whole, at most 240px tall, and a press opens the picture viewer. On a
+phone a picture that would open less than 1.5 times as wide as on the card opens as tall as the screen, from its top left
+corner (`Lightbox.openEnlarged`); a picture opened from chat text is not changed. Tests: `test_decision_card_images.py`,
+`CardImages.test.tsx`.
 
 **Who opened it.** Each card records its chat (`slot`) and its owner as `owner_kind`
 and `owner_name`. The only kind today is `bot` with the Bot's member name; the open
@@ -6513,9 +6519,28 @@ route admits nothing else. The tray draws the owner from the roster row whose
 **Reading.** `GET /api/decision-cards` lists every open card, oldest first, each with its
 `open_id` (which open of the card it is: a Bot can withdraw a card and open another under
 the same id), and `GET /api/decision-cards/{card_id}/frame?open=<open_id>` returns that
-open's page as stored (another open of the id answers `404`); an answer names the open too (`decision.open_id`), and one naming an
+open's page as stored (another open of the id answers `404`, and the tab keys its cache of
+the page by both); an answer names the open too (`decision.open_id`), and one naming an
 open the card no longer has is refused `404 decision_card_not_found`. The page is
-returned as stored (`html`, redacted at open, with `art` and `pictures` when the card has them). An open whose `body_html` holds an `<mcwidget>` tag is also `400 invalid_card`, and so is one that holds any element off both lists (`PAGE_ELEMENTS`, `DRAWN_ELEMENTS`), text between a table's cells, a comment, a declaration, a processing instruction, a control character or a character reference the parser cannot decode (a number past the interpreter's digit limit): off the list is where a browser and the stdlib parser the credential check uses read a page apart (foreign content, where a comment ends, a table moving text out of place, a NUL dropped), so text split for the check could be joined on screen. Both are the owner's
+returned as stored (`html`, redacted at open, with `art` and `pictures` when the card has them). A page
+marked `drawn` is shown in a locked frame (`decisionCards/CardFrame.tsx`): the widget frame's own document
+(`lib/widgetSrcdoc.ts`) with the page's scripts, outside addresses and links off, which takes no press and no
+focus. The dashboard draws any other page from a short allow-list
+(`decisionCards/CardPageText.tsx`): paragraphs and line breaks, bold and italic, lists,
+headings as bold lines (an `h4` of at most 24 units with a digit as one big number), `code` as inline
+code, `pre` as a code block (one `- ` line and one `+ ` line as the text now and after), and a link as
+its text and address, not clickable. A list is always drawn plain: only a `checks` chart draws passed
+or failed, each with its own sign and a word for a screen reader. The evidence is on the card as it
+opens, so the tab reads the page of every listed card ahead. Evidence too tall for the card
+scrolls between the title and the answers (`decisionCards/CardScroll.tsx`), by finger, wheel or keyboard, and the page
+behind stays still at its end. An edge that hides more fades out, with a shade along the lower one. In a window so low
+that answers with their own words leave under 96px for it, the evidence and those answers scroll as one. The title,
+the buttons and Send never move. An answered card in the chat has no such box: it is drawn whole. The page is parsed by `DOMParser`, whose document has no
+browsing context, and every node of it is drawn by type with one default: any node that
+is not a text node or an allow-listed element (another element, a comment, a processing
+instruction, a doctype, CDATA), wherever it sits, shows as its serialized source, so nothing in
+it mounts, runs or loads and the card makes no request. The chat's own renderer is not
+used. An open whose `body_html` holds an `<mcwidget>` tag is also `400 invalid_card`, and so is one that holds any element off both lists (`PAGE_ELEMENTS`, `DRAWN_ELEMENTS`), text between a table's cells, a comment, a declaration, a processing instruction, a control character or a character reference the parser cannot decode (a number past the interpreter's digit limit): off the list is where a browser and the stdlib parser the credential check uses read a page apart (foreign content, where a comment ends, a table moving text out of place, a NUL dropped), so text split for the check could be joined on screen. The default above still draws such a node of a card stored before the rule. Both are the owner's
 dashboard only (`is_owner_dashboard_request`, so a Shared Crew teammate passes);
 app tokens get `403 app_token_forbidden`. The list carries a card's `chart` and `look`, never its page, art, pictures or the session
 key; `has_body`, `has_art` and an answer's `has_picture` say what there is to read. It holds every open card, also one whose Bot's tab is not open in the gateway (after
@@ -6602,7 +6627,8 @@ steer into the running turn carries the owner's composer identity, no more and n
 so the running turn's authority does not change. Its row has no typed-by-a-person mark
 (`HUMAN_TURN_META_KEY`), as an idle answer's has none, and it does not release the
 approvals a loop holds until the person is back (`note_person_steer`). An answer's row, on any arm, retires no
-open question card (`slot_transcript.answers_decision_card`, and the engine's read echo of a steered answer,
+open question card (`slot_transcript.answers_decision_card`, and the client's
+`answersDecisionCard`, and the engine's read echo of a steered answer,
 `_settle_consumed_steers`): it answers its own card, and the question stays open for the
 owner. The answer counts as received (`note_committed`) only once it was steered,
 requeued or queued, so a refusal before that opens the card again. A steer asks
@@ -6619,17 +6645,19 @@ removal into a delivery, a discard that reopens, or one that never holds an answ
 queued answer is never edited in place: `queue_edit_by_id` refuses an entry that carries
 a card id (the HTTP edit answers `409 queue_item_card_answer`), whether it was queued,
 requeued from a steer or restored after a restart, and every `queue_push` frame and the
-slot listing carry the id (`queue_card_meta`) for a queue card
-that offers Cancel and no edit. A delivered answer's row is the gateway's
+slot listing carry the id (`queue_card_meta`) so the queue card offers Cancel and no edit.
+Cancelling it never puts its words in the owner's draft or names them as typed by
+the owner (`QueueStack.isServerWrittenQueued`). A delivered answer's row is the gateway's
 words too, so no door sends it a second time. Every route that replaces a user row's
 words or cuts the chat there to send others (`/rewind`, which the dashboard's and a
 connected crew window's Edit post, and `/edit-resend`) answers
 `409 user_message_card_answer` before any change (`card_answer_rewrite_refusal`);
 Regenerate runs the row again with its words unchanged and leaves its card alone.
 `test_card_answer_rewrite_routes.py` sorts every chat write route into one of those, so
-a new one fails until it is sorted. The list of earlier
-prompts for ↑ recall (`chat_history_prompts`) passes it over
-(`test_decision_card_answer_not_owner_words.py`).
+a new one fails until it is sorted. On the client the row's Edit (also in a connected
+crew window, where a peer too old to mark the row still offers it), ⌘↑ edit-last, ↑
+recall (the client's and `chat_history_prompts`) and a pin's Put in composer pass it
+over (`utils/decisionCardAnswer`; `test_decision_card_answer_not_owner_words.py`).
 A Dashboard page's send
 (`origin: "dashboard_card"`) is unchanged: refused on a busy thread
 (`card_send.busy_refusal`). Tests: `test_decision_cards_busy.py`.
@@ -6702,7 +6730,8 @@ settle timer tries again, slower each time (`clear_waiting`), until the gateway 
 file that cannot be read counts as still holding it. After `_CLEAR_TRIES_BEFORE_NOTICE`
 failed tries the chat says once for each card which one is not back and what to do (the
 `decision_card_save_failed` notice, which never makes the chat read as interrupted). The card opens under a new open id, which the old answer
-cannot settle. Before any of this the card's own signed record says that no turn
+cannot settle; the tray knows it for the same question by its `created_at` and keeps the
+pick (`sameQuestion`). Before any of this the card's own signed record says that no turn
 read the answer, and which chat file it must leave (`reopen`,
 `DecisionCardStore.mark_dropped`); `_open_when_clear` takes the answer out of the file only
 once that is written. Another save of the chat can take it out first; a power loss between
@@ -6839,6 +6868,378 @@ tabs any change the file does not hold yet (`held_back`): a refused answer's rel
 retried write that came while the preview was off. A thread whose tab
 is not built is read from disk under the card's session key. A thread that is absent,
 deferred or unreadable leaves the card `sending` for the next read.
+
+**The dashboard.** With the preview on, one flat tray sits at the bottom of the
+window on every page (`website/src/decisionCards/tray/`, mounted by `DecisionTrayMount`
+in `App.tsx` under `<main>`, a lazy chunk that loads nothing while the preview is off). It
+holds the owner's open cards from every Bot and chat, the newest first or last
+(`cardOrder.ts`); a chat has no card list of its own. The layout and the motion follow a mock the maintainer approved, and
+every number they use lives in `tray/constants.ts`. The files split three ways: the data
+read (`useDecisionCards.ts`, the whole list, unfiltered), the tray (`DecisionTray`,
+`TrayCount`, `TrayCard`, `DoneFace`, and `DecisionCardBody.tsx` for what an open card says),
+and the motion (`trayMotion.ts`, `openFit.ts`, `useLeaving.ts`, `flightPath.ts`,
+`flightLayer.ts`, `palette.ts`).
+
+The tray's left block shows how many cards wait, with the waiting Bots' faces, and is where
+an answered card lands; while a card is open it names that card's Bot instead, the two faces
+swapping without overlap at the motion's half. Beside it the row of small cards (164 by 96
+px, 132 wide at 520 px or less, where the row comes to rest with one whole card) scrolls
+sideways with the browser's own scroll, snapping to card edges, a vertical wheel turned
+into a sideways one; a cut end fades over 28 px and the card it cuts shows under the fade.
+The row keeps 8 px inside its scroll box at each end (`ROW_BLEED_PX`, taken back by a
+negative margin), so at either end of the scroll the end card shows whole, with its full
+border ring and a shadow the scroll box does not cut; a fade shows only at an end that has
+cards scrolled past it, covers that 8 px and runs over the next 28. The fades stay while a
+card is open, opening, switching or closing: they are a mask on a box reaching past the row
+(`rowFade`), and a card lifted over the row is drawn whole through them while the cards under it stay faded. The box
+reaches as far past the row as the open card does where a side panel leaves the tray little room; a card the row
+slides in or out there shows past the row's end only as far as its own edge is in the row, never beside the tray. The tray
+and its scrim stand at z 64, over the sessions sidebar (z 60). A row that scrolls is as
+wide as a whole number of cards plus one 28 px fade, so at its scroll end the last card sits
+one card gap (10 px) from the end controls, and the card the left end cuts stays inside the
+fade. On a page 991 px wide or narrower (`OPEN_ROW_MAX`) the row takes the whole room instead, because its open
+cards take the page's whole width. A card less than half in view is not drawn where that row
+rests; under a finger each card fades by how much of it is in view (`rowSight.ts`), the one going out
+as the next comes in, so the row is never empty. The row does not snap while a card on it moves.
+No chip counts the cards past an end. A small card shows its Bot riding the top-left edge,
+the question and the Bot's subtitle, all in one font. The tray minimizes to a pill with the
+faces and the count, in the top bar or hung under the page's title, never at the bottom of the page.
+
+The tray stands over the page, at the middle of the window's bottom edge, and nothing in the page moves
+for it. It is 20 px over that edge (`FLOAT_BOTTOM`), or 14 px (`TRAY_BOTTOM`) on a page 991 px wide or
+narrower; on a phone also clear of the home bar and of the keyboard. It is over everything
+in the shell up to z 63 and under a dialog: most stand at `body`, over the shell; for the few inside
+it `tray.css` lowers the tray while one is open. It comes and goes by these rules:
+
+- A page starts with the tray minimized, whatever cards already wait.
+- A new card brings it up, without taking the focus, unless the owner is using a chat's input box
+  (`composerUse.ts`): a box on screen holds a draft (`data-composer-draft`), or it was pressed or
+  typed in and still has the cursor. A cursor the page put there by itself is not use.
+- A card that comes while the box is in use only raises the count, and brings the tray up once the
+  box is not. A card, by its id and `created_at`, does so once, and not at all if the owner has had
+  the tray open since.
+- A press on the icon opens it at any time. Minimize, Escape (after it has closed an open card), a
+  press outside the tray, typing in a chat, and the last answer put it away. An answer picked and not
+  sent is kept for as long as its card waits. A press on the dimmed page with the tray's settings open
+  closes only them, as Escape does, and a press beside a dialog that stands over the tray leaves it up.
+
+A settings button under Minimize opens the tray's settings (`TraySettingsMenu`), kept per
+browser under `kirocrew.decisionTray.settings.v1` (`traySettings.ts`; a value that cannot be
+read is its default):
+
+- New cards first (default) or last. While a card is open or leaving the row keeps its order, and
+  a card that comes then waits at the far end.
+
+A bar gives the icon a place by mounting `DecisionBarSlot` (`barSlot.tsx`) and knows nothing else
+of the tray. The icon (`TrayBarIcon`), the same pill with up to three Bots' faces and the count, and the thin line that sets it apart from the bar's own
+buttons are there only while the tray is minimized and a card waits. The tray flies to
+it and back as one plate over the page (`iconFlight.ts`, 380 ms), the row and the icon crossing
+over on the way. On a wide page the search box gives up the icon's room, and takes it back, on that
+same motion (`barRoom.ts`). A press opens the row, never a card.
+
+With no slot on screen (the wide layout on a touch screen, which has no Focus mode button; focus mode; an app
+that fills the window) the pill stands in the tray's own slot (`data-place="page"`), over the page and under its drawers and
+dialogs, 6 px under the first of these on screen (`pageTitle`) and on its centre line: the Bot's name chip, the chat's title row, the
+page's title (`PageHeader`), the top bar, the window's top. Where a field or a button stands right under a page's title and none
+beside it, the pill stands beside the title, under the bar. It follows a title that moves or scrolls away, and never goes above the bar.
+What a minimized tray has to say (a list that could not be read, a refused answer) stands under the top bar too, and a pill that
+hangs stands under that.
+
+On a phone's Bots page the pill hangs under the Bot's name chip (`data-bar-hangs`) at every width, with all its
+faces. A chat's bar has little room (`fitIcon`): there the pill drops faces, the last one first, until the
+title is whole, or one face is left, and where the title would be cut below 48 px it hangs under the bar with all
+of them. A pill that hangs (`hang`) stands 6 px under the chip or the bar, on the same centre line, over the page. Nothing moves for it. The page's notices and a pinned prompt keep their place and the pill stands under
+them; when a drawer or a sheet opens there, the pill is hidden (`data-covered`).
+
+On a phone a sideways finger on the open card takes the row with it (`cardSwipe.ts`,
+`RowMotion.grab`, `pull`, `letGo`). Past 30% of the way, or with a flick, the card beside opens;
+else the row goes back, and at either end it gives and comes back. An up or down scroll, a part of
+the card that scrolls sideways, and a press within 24 px of the screen's side are left alone. A
+finger that pulls the card down scrolls what it holds and never closes it. The
+click after a swipe is stopped, so a swipe never answers. The Left and Right keys do the same at
+any width, except on the answers and in a text field, and the live region says which card is open.
+
+The tray's area stands at the window's bottom edge, over the page, and its height never comes or goes in
+one frame (`dockReserve.ts`). When the tray
+appears, its room grows over 260 ms (`DOCK_IN_MS`, `EASE_DOCK_IN`, an even sine) and the tray rises
+with it, its top on the room's top, fading in over the first 70%; when it goes, its room
+closes over 300 ms (`TRAY_OUT_MS`, `EASE_TRAY_OUT`) from the exit's first frame while the tray
+fades and sinks, the area's bottom edge cutting what is below it. When the
+tray's last card is withdrawn, its withdraw is the tray's exit: the room closes over that
+withdraw's 220 ms from its first frame (`LAST_WITHDRAW`, on the even sine) and the tray fades and
+sinks on the same progress, so no frame holds an empty room after the tray has faded. On the
+way to its icon and back the tray is drawn over the page (`iconFlight.ts`) and its room only closes or
+opens (`fly`, 300 ms). Under reduced motion the room changes at once.
+
+A small card opens in place: one clock (`trayMotion.openCard`, 240 ms) grows its slot to
+the open width (420 px; on a page 991 px wide or narrower 86% of the screen, `PHONE_OPEN_SHARE`, and never more
+than 420) and the card on it, so the
+cards beside it move in the same frames; a card the row's end would cut scrolls the row,
+pushing the cards on its left to the left. On a narrow phone it stands centred, an edge of the card before and
+after it showing at 0.94; on a wider one the next card stands whole beside it (`phoneRow`, `phoneCentre`).
+In a window too short for a card's answers, such as a phone on its side, the card is 336 px high
+(`OPEN_ANSWERS_H`), over the page's title too. On a phone a switch to a card further away than
+the one beside slides the whole row through the cards between, each drawn as its open face
+at 0.94, and the new card starts from its place in that row. Those cards' open faces are
+mounted while a card is open within three places of them, and each starts unseen (opacity 0,
+`TrayCard`) until the row draws it, so no card shows its open face's words over its small one.
+Every card's open face is drawn ahead of the press (`warmFaces`): 500 ms after the tray came to rest,
+one card at an idle moment, unseen and inert, never while a card stands open; a pointer that comes over
+a card first mounts that same face at once. The press then only shows it.
+A face that stood open is dropped as it closes and drawn anew, so nothing stays unfolded; a pick not sent is kept.
+The open face is laid out at the open width from
+the first frame and only scales, so nothing moves when the motion ends. The card has one
+title node in every state, which moves and grows between the small title's place and the
+open heading's on the same clock (on one line while it moves), so the title's left edge and
+first line never step on open, close or a switch to another card. A card that opens starts its
+title as the small title, at its size and place, and the title only grows (`titleSize`): it is
+never drawn smaller than it started. While the box is too narrow yet for the title's first line
+at its size, the line is cut at the box's room, with no ellipsis (`titleSize`), so its letters show as
+the box widens. The page under an open card dims on the open's own time and curve
+from the open's first frame, as the approved mock's does. Closing, near rest it is the
+small title as laid out at rest, only scaled, so its ellipsis never moves a character; from
+there its box widens to the end of the heading's first line, never past it, cut rather
+than ended with an ellipsis, and holds that whole line from the frame the card is 88% of its
+open size (`movingTitleWidth`, `TITLE_WHOLE_AT`), so no frame of a card that stands open cuts
+its first line (its box keeps room past the line: half an em on one line, a fifth of an em when
+the heading wraps; one that wraps takes the heading's own layout from that frame, so its first
+line ends where the heading's does); the heading's lines are counted from its text boxes a line height apart, not from
+equal tops (`textLines`: a line set in two fonts gives two boxes a few px apart in
+height), and a heading that wraps fades its later lines in over the
+last part of an open and out from the first frames of a close, whole lines, never cut
+across their letters, laid out at the heading's own width and size and scaled, so it
+breaks where the heading breaks, its box widening to the heading's width. While it moves
+it stands on whole device pixels, so nothing is drawn again when the motion ends. No card that is open, opening or
+closing is ever clipped or masked by the row: a card the row cuts or
+fades at an end stays a small card in the row, trimmed like any other, until the row has
+brought it clear of the row's ends and its fades, and is lifted whole from there; its open
+begins on the frame the row first shows it whole at a small card's width, so it grows on the
+open's own curve and never at the speed the row slides it in, whether the open runs to its end
+or the next card's cuts it short; a closing
+card that lands in a small card the row cuts shrinks to the part the row shows and puts its
+small face where the small card is. Every frame of an open, a close and a switch is laid out
+by one function of the row (`motionFrame.rowPack`, `phonePack` on a phone, driven by
+`rowMotion`): one card follows its own path and every other card stands one row gap from its
+neighbour, and a request taken over in flight goes on from where each value is drawn and how
+fast it moves, never turning round. A frame writes transforms, opacity and clips only: the
+page is read, and each moving card laid out once in a box as large as the largest it is drawn at
+(`cardFrame`), when a motion starts or is taken over, and the last frame is written as the page's
+layout when it ends (`commit`), so no frame between reads layout or writes a size, place or
+margin (pinned by `rowFrames.dom.test.ts`). A moving card's width and height go on one progress
+(every open size from what the motion measures, never a constant); its cover is scaled to the box
+with its corner radii and shadows drawn back at their own size by the inverse scale, its content
+is cut to the box by a rounded clip and its open face scaled uniformly to cover it, never squashed;
+its one title, laid out once, is moved and scaled uniformly on the content's heading and cut by a
+clip where the box leaves it no room; a closing card's small face keeps a small card's size at the
+box's top-left corner, never scaled. Where a row's end cuts a moving card, the cut reaches above and
+below the card as far as its shadow does, and the drop shadow is drawn smaller the more the card is
+cut, none while the cut is wider than its blur (`cardFrame.shadowShare`), so no hard edge of a
+shadow shows at the row's end or under the tray. On a wide page the slots keep their widths for the motion and
+the tray is held as wide as the widest it is drawn at (`trayHold`): its left edge and controls move
+by translates and its plate is drawn by two copies, one cut on its right and one end piece moved
+to the drawn edge, so its corners stay round. A row capped to a whole number of cards is held no
+narrower than its cap (bleeds included, as its view is), so a card opening or switching there
+moves neither of the tray's edges, while a card opened past its faded end is brought a bleed
+further in from each end than its view (`rowRoom`'s reach), so it stands three bleeds in from the row's end. Its small face
+and its open face hand over one after the other (`motionFrame.look`, `handover`): the old one goes
+out, and the new one comes up to `FACE_READS` (0.15) while the old one fades through its last
+faint part and past it only once the old one is under it, so the small and the open copy of its
+text are never both over `FACE_READS` on one frame, and no frame shows the title alone. No opacity moves more than a quarter in a frame.
+In a switch the row's stop for the card that opens counts the open card that closes in the same
+frames, so the new card ends where an open card rests, in the row's view. While a motion moves the row, the resting slots are moved
+(each its own translate), never the row's content, so no lifted card sits in a transformed box
+the row's clip would cut; a card back at rest keeps no clip, and a close with no card left to
+move still slides the tray back to its centre. Stopping one card's motion lets go of that card
+only. On a phone each card drawn beside the open one is opened by a tap on any part of it the
+screen shows; a card the phone's row hides under an open card (one that arrives meanwhile
+included) is out of the tab order and takes no taps until it shows again, while a small card
+the resting row cuts at an end is not drawn but stays in reach, since focusing it scrolls the
+row to it, and takes taps again once it opens or is drawn beside the open one (a card a
+withdrawal slides into the row is drawn on the frame it comes clear, not once the withdrawal
+ends, and one cut again while it fades back is hidden at once); a withdrawn card leaves from
+the opacity it is drawn at, so one the row hides stays hidden while its slot closes and one
+still fading back grows only fainter; and one that is withdrawn keeps its place in that row while its frame narrows
+towards the open card and fades, its edge beside the open card standing still (so that gap stays
+the row's gap) and its content cut by the frame, so no other card moves into it, and the open
+card stays centred;
+the card next to it in the row then fades in beside the open card on the frame the withdrawn
+one has gone. A page that crosses the phone breakpoint during a leave ends it at once. While a card is open a
+person cannot scroll the row from under it. Crossing the phone
+breakpoint ends every motion and puts every card of the old layout back before the open card is
+laid out again. A scroll of the row during a motion does not measure the row again; the last motion's end
+does.
+Closing (Escape or a
+press on the dimmed page) is the reverse. Both go on the sidebar's own curve and time, a phone's
+on its drawer's (`pace.ts`), and so does the whole tray to its icon and back. A close during the open,
+or an open during the close, stops the other motion and goes on from where the card
+stands. A tray that grows into its area's edge as a card opens is kept inside the area over the
+motion, on the curve the row grows on, to where it rests (`trayEnd`), and the row's end is planned
+on the tray as it will be, so the frame after the motion moves neither the tray nor the open card.
+An open card stays no wider than the tray can hold when the page narrows, takes the
+width a card opened now gets when the page crosses the phone breakpoint, and is no
+taller than the room above the row when the page gets shorter; the tray it pins stays inside
+its area, its slot keeps the open width, its title stands on the heading as it wraps then,
+and closing goes back to a scroll inside the row's range (`openFit.ts`: `readPage` reads the
+tray's area, the tray, the page and the window once, and `openGeometry` derives every size
+from that, the pin bounds included, so the tray and the motions measure one element; the
+slot takes the open width and `settleTitle` sets the visible title on the heading). The open card
+(`DecisionCardBody`) shows "From <Bot>", the title and subtitle, its answers as one single
+choice (`RadioChipGroup`, also for a card with one answer), "Type a reply", and Send,
+which stays disabled until an answer is picked.
+"Type a reply" opens a box in the card for the owner's own words (`CardReply`), with the cursor
+in it, and the card grows for it as one piece. While it is open no answer is picked and Send sends
+the words; blank words cannot be sent. Pressed again, or at Escape, it closes and the pick is back;
+the next Escape closes the card (`useEscapeLayer`). Return works as in the chat's own box
+(`useComposerSendMode`: a new line on a phone) and never sends while a word is being composed
+(`useImeGuard`). The words are kept in this browser, one draft per question
+under its own key (`replyDraft`: `mc-decision-reply:`, which a relayed pane's host mirrors), through a closed box, another card, a tray put away, a
+send and a reload: a card that left the list may be back, its answer refused or cancelled. They go
+eight days after the last change, when no card that old is open. They go out as an
+answer does, under the answer id `_typed`, which no Bot's answer can have: the send's `message`
+is then the answer, sent on exactly as typed after the card's tag (`decision_cards_gate.turn_text`).
+In the chat the answered card then marks none of its answers and shows the words as "Your reply"
+(`AnsweredCard`). A row whose pick is none of its answers, as a Later pressed while cards had one, shows its text. It is drawn from the row's
+`meta.decisionCardFace` (`decision_card_face.answered_face`): every part of the card's record but
+those `NOT_SHOWN` names and the answers' `send` texts, so a part a card gains later is kept with no
+change there. The same marks ride the `steer_push` and `queue_pop` frames (`frame_card_meta`), so a
+steered or drained answer is a card before any reload. A page over `INLINE_PAGE_MAX` (16 KiB) stays
+on the row's line on disk and out of every chat read and frame (`without_held_page`), which send
+`page_held` in its place; the card, once drawn, reads it from
+`GET /api/chat/slots/{slot}/answered-card/{card_id}/page?mid=&ts=`, read only and with
+`history/around`'s gate. The route looks among the rows in memory, then halves the transcript's
+index on the row's time, so its cost follows the page and not the chat. An answer that waits in the
+saved queue is kept there with no page of any length (`without_page`): the queue rides one bounded
+line, and the card's record holds the page until the answer's row is on disk. After a restart the
+drain takes it back from there (`decision_cards_busy.put_pages_back`), and so does the route for an
+answer still waiting (`decision_cards.page_back`). The turn's saved opening
+row drops the page only when it is too long for that line. The chat's history search
+also matches the picked answer's name (`chosen_label`); the title is in the row's text. A row from
+before cards were kept shows its line of text. A card with one answer has nothing to
+choose, so that answer is picked from the start. With two or more, nothing is picked for the
+person unless the card marks an answer `recommended`; that answer is picked first and says
+"Recommended" in words on its own line under the answer's name, so the badge never takes
+the name's room. The name keeps the chip's full width and wraps to two lines before it is
+cut; a screen reader reads the whole name. A stored card longer than
+the limits still draws and can be answered. An open card grows to at most
+`min(62vh, 540px)` and the room above the row, and scrolls inside with the answer row in
+view.
+
+An answer goes to the card's own chat and Bot from any page, whether or not that chat is
+open: the `POST /api/chat` send above. The gateway answers only into a thread it holds, so a
+send it refuses with `card_target_invalid` opens the Bot's thread (`POST
+/api/members/{slug}/thread`, the get-or-create its chat page runs) and sends once more.
+Several cards can be answered in a row: each press is its own send, and the sends go out
+one after another in the order pressed; a second press of a card whose answer is on its way
+sends nothing (`useDecisionCards`). Until its send settles, queued sends included, a pressed
+card stays in its place and says so at once: the pressed button reads "Sending…", no answer
+takes a press, and a card closed meanwhile (another card opened, Escape) says "Sending…" in
+its subtitle's place. It stays there while a newer gateway list no longer holds it. The tray
+says "Sent" only once the gateway took that card's answer. A refused card never moved: it is
+answerable again with its pick kept, and a line says why, inside the card while it stands
+open (it covers the line over the tray), else over the tray; when a newer list had
+dropped it, it keeps its place until the list read after the refusal says whether it is still
+open. One refused as withdrawn or already answered leaves as such a card does. The open is
+matched by `card_id` and `open_id`, so a new open of the same card shows, ready to answer.
+The pending sends are read from the mutation cache, so a remount keeps them; after a page
+reload the gateway's list says which cards are open. A busy Bot takes the answer as described under "A busy
+Bot", steered or queued by the owner's busy-send choice for that chat, read at the press
+(`slotBusySteer`); nothing waits for the turn to end. Once the gateway took the answer the
+card leaves the list, but the tray keeps an open one where it was (`useLeaving`): its content
+fades over 70 ms and its done face shows (a tick drawn along its stroke, short leg first, in
+160 ms once the old content is gone, then the answer and "Sent to <Bot>" rising in over the
+tick's last 60 ms, all on one clock; the content goes once the tick has drawn 2% of its
+stroke, `doneFrame`, so no frame shows an empty card or a lone dot); after the hold (600 ms from the gateway taking the answer, never less than the
+face's 250 ms entrance) it flies to the count on an arc at -15 degrees for 520 ms
+(`flightPath`, a copy of the card on its own layer with a glow, a trail and a landing burst
+on one canvas, in four colours derived from the theme's `--accent` in OKLCH, a grey accent
+taking a cool and a warm side), the row closing its place from the flight's first frame
+(260 ms), and the count drops by one when it lands, on a timer of the same length. The last
+card's place closes at take-off too; when it lands the count turns into a tick with "All
+answered", the tray says "All answered." once, and 700 ms after the landing (the landing's
+520 ms effect and a 180 ms beat) the tray fades over 300 ms as its room closes
+(`TRAY_LEAVE_EXIT`, `dockReserve`); the count never shows 0. A card that had closed before the
+gateway took its answer does not fly: its small card says "Sent to <Bot>" for the hold, the
+count dropping as it starts, then it leaves the row as a withdrawn card does. An answered
+card the gateway lists again (its queued answer was cancelled) stops its flight and landing
+where they are, stands in its place, and the row scrolls just far enough to show it whole,
+once no card is open over it; a card that is new to the tray moves nothing. A card that leaves the list without an
+answer from this tray (its Bot withdrew it, it expired, or another tab answered it) does
+not fly and shows no done face: it stays in the row from the render its list arrives in,
+leaves on the row's one clock (`RowMotion.withdraw`, the same clock as every open, close and
+switch, so the leave and those motions never draw the same card at once), and the count drops
+as it starts; the driver tells the tray it has gone on its last frame. It is never scaled: its frame
+collapses sideways to nothing about the middle of the place it leaves while its height and
+its content's size stay put (the content keeps its place and is cut by the narrowing frame)
+and it fades, over 220 ms, while its slot and the gap after it close in the same frames, so
+the two gaps beside it stay equal, every other gap is the row's and no card is drawn over
+another (`withdrawFrame`: an item of the row whose width, its slot and the gap after it, goes
+to 0). A leaving card that stands over the page above the row (an open card, taller than a small
+one) lets its text go over the first half of its leave while its frame stays whole, and only
+then fades the frame (and, for the last card, the tray), so its text is never drawn see-through
+over the composer or the chat (`trayMotion.leaveFade`, `LEAVE_TEXT_SHARE`). An open card withdrawn first closes back to its small card, then leaves the same way;
+so does a card a switch is closing, once the switch has landed it. While another
+card is open, that card keeps its size and face and holds its place on screen: the tray
+moves against its slot's drift and the row scrolls for what the tray cannot take
+(`holdOpen`). The last such card goes with the tray, which sinks 10 px and fades with it,
+the count staying at 1, with no tick and no "All answered". The tray says once that the
+Bot withdrew it or it was answered elsewhere (or that it expired). A card the list holds
+again while it leaves stops leaving and rests, and a card that arrives while the last one
+leaves keeps the tray. Opening another card while
+one still shows its done face makes that one fly at once. Under reduced motion there is no
+flight, no drawing and no slide: the done face shows, and after the hold the card is gone and
+the count is right. Focus goes to the card now in the answered one's place, else to the main
+area, and the tray says "Sent to <Bot>. <n> still waiting." ("Sent to <Bot>." for the last card,
+and "All answered." at once under reduced motion, which has no landing)
+once in its own live region (the done face is hidden from assistive tech).
+
+The list is the `GET /api/decision-cards` read, kept
+current by the owner socket's `decision_cards_changed` frame. One rule closes the gap
+between the two: the list is read only after the gateway has registered the socket
+(`decisionCardsSocket`), so a card opened before that is in the read and one opened after
+it is pushed to this socket. The open of a socket proves nothing, since `api_ws` calls
+`register_ws` after the handshake; a frame does, since the gateway sends none before it
+(the connect snapshot first, and the frames held behind it are released even when the
+snapshot fails). So each socket's open only cancels a read still out (`cancelQueries`,
+which aborts its request; it may be the old gateway run's, and another epoch replaces the
+list, so its late answer would hide cards the new run opened), and that socket's first
+frame, whatever its type, starts its one read. First connect and reconnect take the same
+path.
+One rule decides which update wins: the gateway's newest list, by `(epoch, seq)`. The
+gateway's half is that one version names one list, versions only rise, and every change
+it keeps is written and told (`view`, `held_back`). The tab's half is one function that
+applies every update to the held list (`applyDecisionCards` in
+`website/src/api/decisionCards.ts`): a read, a frame, a press taking its card out
+(`take`) and a refused press putting it back (`putBack`). Tests:
+`test_decision_cards_pairs.py` walks every ordered pair of a read, a frame, an open, an
+answer, a refused answer's release, the preview off and the preview on, through the real
+store, and `website/src/api/decisionCards.test.ts` walks every ordered pair of updates
+through `applyDecisionCards`. A read or a frame replaces the held list when it comes from
+another gateway run (another `epoch`, whatever its wall clock says, so a restart under a
+clock set back is not frozen out) or names a higher `seq` in the same run, so a read that
+answers after a newer frame never puts back an older list; a list without both numbers
+is ignored. A local change (the card that leaves
+on an answer, or comes back on a refusal) keeps the held version. A press takes out only
+the open it was pressed on (`card_id` and `open_id`), so a card its Bot reopened under the
+same id stays, and a refused press puts back only a card it took out. A refused answer puts
+its card back only while the held list is still the one the press edited: a newer list
+from the gateway is the truth and already holds the card if it is still open. A refused
+answer stops the card leaving: it comes back to rest in the row.
+An open card shows its evidence at once, and a long one scrolls inside it: it reads the page from
+`GET /api/decision-cards/{card_id}/frame` (`html`) and draws it with the card's own
+allow-list renderer (see Reading). The tray's lines sit above it, each in an opaque box: a
+`404 decision_card_not_found` (withdrawn or expired) and a `409` for a card already being
+answered are each one line. An answer the person has not picked is drawn at full
+contrast, so it never looks like the disabled Send. Any other failure puts the card back where it
+was, with a line that names the thread's own reason when it gave one (busy, waiting on an
+approval or a question, too many card sends) and otherwise says to check the connection
+and press again. The answer carries a `sendId`, because the gateway echoes a card's row
+to the open tabs only for a send that has one, and a card has no bubble of its own. A list read that
+fails before any list arrived says so where the tray would be instead of drawing nothing; a
+failed re-read keeps the list it had and says "This list may be out of date.", also over
+an empty held list, so held cards never pass for fresh ones. The refusal lines end
+"then press Send again", since an answer chip only picks. These lines skip the agent hand-off because a
+composer draft may be open above. A tray that fails to render says so in its place. With the
+preview off nothing is read and nothing is drawn.
 
 **Leaving the list.** A card leaves when it is answered on the card, when its Bot
 withdraws it, or after seven days. A message the person types into the thread leaves
@@ -7351,6 +7752,7 @@ transaction lease remains unchanged.
 
 **Suggestions**: GET `/api/suggestions` returns the pre-computed contextual suggestions `{suggestions: [{text, kind}], generated_at, stale, language, language_changed, github_signed_in}` (`suggestions.py`); `?force=1` waits up to 45 s for a fresh generation. `kind` is one of `code`, `review`, `ops`, `tasks`, `write`, `research`, `schedule`, `general` (`SUGGESTION_KINDS`); an unknown kind, or a bare string from the older prompt shape, becomes `general`, and an empty or over-80-character text is dropped. `suggestions` is empty when nothing was generated (too little context to ground the call, as on a new install; a failed call; an unusable reply; or a first generation still running when the request stops waiting): the welcome screen (`WelcomeView.tsx`) answers an empty list with its own catalog-localized cards, so the server never sends a fixed English set. With the `first_run_cards` preview on and no message sent yet (`_first_session`: the `turns-sent` count of `milestones.json` is 0, `milestones.no_message_sent_yet`), the route answers as if no set was ever written and asks no model, `?force=1` included; a set kept from before is neither served nor dropped. A count that cannot be read, or that the policy has off (`capabilities.milestones`), is not such a session. The prompt's context (`_build_context`) gives each unrestricted session among the five newest its last three exchanges within its last six messages: each user message with the reply that closed it, `_EXCERPT_CHARS` each, so a question the chat settled reads as settled. A user message whose text is one of the cards recent sets offered (`SuggestionsCache.offered`, the last `_OFFERED_MEMORY` texts, in memory only, so a gateway restart forgets them) is left out and its reply kept, because a sent card is the model's own text, not a request; the browser keeps showing a set until its next poll, so the current set alone is not enough. Recent history goes in through `recent_history_excerpt`, which the tips context shares: each day's entries newest first, cut to `RECENT_HISTORY_BUDGET`, so the newest entries survive the cut. The scheduled jobs it names are the ones a schedule list shows, so never the gateway's own `stale_wake` job. A failed call logs through `background_failure_log.log_background_failure`, as the tips refresh does: a backend `AcpError` (not signed in, no engine to run on) or a `BackgroundAdmissionRefused` (host memory is critical) is one warning line carrying its message, with the traceback at debug level only, and any other exception keeps its traceback. `stale` is true when nothing has been generated, the last generation is past the refresh interval, or it was generated for another UI language. For the minute after Kiro's per-user rate limit (`acp/user_rate_limit_errors.py`, on Kiro CLI or KAS), `refresh_suggestions` returns without a call and without touching the cache, on the first-ever, `force=1` and background paths alike, so the welcome screen keeps the cached set, or its own cards when there is none, and the first request after the minute generates.
 **First-run cards**: the default-off `dashboard.feature_previews.first_run_cards` preview changes how `WelcomeView.tsx` draws that payload; off, the screen is the grid above. On, it shows the first three served suggestions with the rest behind a "Show more ideas" button; a list shorter than three (an empty one and a failed request included) is filled from three catalog-localized first-run cards (code, schedule, bot), whose button adds three more fixed ideas. A "Try today" card takes the third place, and the card it takes the place of comes first behind the button, where the added cards then stand two in a row from 640 px of width on. Until the first message is sent the gateway serves no suggestions of Crew's (see Suggestions above), so a new user's start screen has the first-run cards also after an import. A card never runs a command: a served suggestion that starts with `/` (a command) or `@` (a saved prompt), or that has a `$name` (a skill), is left out while the preview is on, since the gateway runs those also for `launch_origin: "software"`, and a first-run card fills its place. The cards a chat drew stay while that chat's start screen is on screen (a later answer, the 10-minute reread or a "Try today" entry that turns up late never swaps one, since a click sends at once), and are drawn again after a visit to another chat; a "Try today" card on screen is disabled while the Explore preview is off; they are drawn when the suggestions answer or after 1 second, whichever is first, and the card area is empty until then. The one exception is a change of the language: the answer carries `language`, the tag its set was written for (`""` when none was set, and the tag set now while no set was written yet), and `language_changed`, read after any wait for a generation or for GitHub (`stale` goes by that same reading); a failed read's line shows also while the cards wait; the page compares `language` with its own choice (`useLanguage().language`, `""` for Auto and for a saved tag with no shipped catalog, which an answer without the field equals), and a set written for another one counts as not there yet, the browser's stored answer included: the cards are drawn again from the first-run cards after at most that second, also on an open start screen (and not before the chosen language's catalog is the active one: while it is not, a failed load included, the card area stays empty), and the page rereads every 15 seconds, also after a failed read (one with no answer stored included), until an answer for its choice arrives, which the next new chat shows. The error line has its own place above the cards from the start (hidden until the request fails), so it never moves them. Each card shows its full text at every window size, with its icon to the left of the text, both centered on the card's height, and is only as high as text and padding need. "Show more ideas" is a button drawn as plain muted 12 px text. The added cards sit out of the flow under the pressed button's box, so a second click on that box lands on no card, and the first three do not move. The button stays open in each chat it was pressed in (`ChatTranscriptView.tsx` holds the list, so a visit to a chat with messages or to the Crew Mode page keeps it), and a click on a card sends its text alone through the composer's isolated send as `launch_origin: "software"` (nothing staged in the message box goes with it; the second click of a double click, a held Enter or Space, a click in the first 600 ms after anything changes what a click on that grid sends (the cards are drawn or turned on, the preview is switched off and on, another chat's cards take their place, the button adds a card), a click while the message box's dictation is still transcribing, and a click while a send is in flight, send nothing). A click that has to create the chat creates it as a typed first message does, with the default folder and approval mode. While the gateway is disconnected or the message box is locked (a memory-mode or Crew Mode switch, a closed crew root, someone else typing in a shared chat, Optimize rewriting the draft, an upload still running) every card is disabled, "Try today" included; with the preview off a click fills the message box. The first-run order is fixed in the client: the gateway stores nothing for these cards but the preview's switch. The same preview shows the Schedule page guide ([above](#page-guides)).
+**Links to Settings for a new person**: with the `first_run_cards` preview on, first run asks for neither the look nor the role, unless it is left by "Set up later" or a skipped sign-in. So `WelcomeView.tsx` shows two links below "Show more ideas" until Crew has suggestions: "Pick your look" (`/settings/display/appearance`) and "Tell Kiro about you" (`/settings/chat/aboutyou`). They are out of sight while the cards wait and while the added cards are open, and their row keeps its height then, so no card moves. Both ask the page's leave guard first (`SettingsLink`), so an unsaved edit beside a companion chat is not lost. A pop-out or embedded chat has no such row, as its router sends both addresses back.
 **The code card and GitHub**: while the code card can show (the preview is on, and fewer than three suggestions are served or the set is for another language), `GET /api/suggestions` runs `gh api user` for github.com with the CLI that `github_runner.resolve_gh` finds, and answers `github_signed_in`: whether the active account's sign-in works, whatever other accounts are stored (`gh auth status` fails for an expired one of those too). The answer waits 0.7 seconds at most for the whole check. It is `false`, with no check, for a caller the owner gate refuses and for a relayed pane, as neither may read the host's sign-ins. With `true` the card reads "Pick a repo and find bugs", else "Connect a GitHub repo and find bugs". It is `false` too when the CLI is missing or late, and under the strict sandbox, where an agent can't use that sign-in. A card on screen keeps its text.
 **Status/System**: `/api/status`, `/api/system` (live metrics, 1s refresh, static fields cached; on Linux `mem_total_gb`, `mem_free_gb` and `mem_used_gb` are bounded by the cgroup memory limit agent work runs under and the headroom under it, read through `session_transfer._cgroup_memory_bounds(measured_only=True, agents=True)` over the walk spawn admission uses (`subagent._container_cgroup_reading`, `agents` scope), so a memory-limited container reports its own figures, not the VM's or node's, and a limit on the gateway's own unit alone (a pod unit's `MemoryMax`) does not shrink the gauge; on macOS `mem_free_gb` is the spawn floor's own available reading, `subagent._macos_available_memory_gb` (Crew's one macOS figure, `platform_compat.macos_available_pages`, which `resource_status` and `host_available_mib` read too: the Mach free + active + inactive pages `memory_pressure` reports while swap can grow, and only the pages reclaimable without swap once it cannot), and `mem_used_gb` is the wired and compressed rest of `hw.memsize` (`_macos_memory_gb`), so the header's MEM gauge never counts reclaimable file cache as used; a host with a system battery and a readable power source adds `battery_pct`, `platform_compat_battery.battery_percent()`, and `on_battery`, true when `platform_compat.power_source()` reads battery; otherwise both keys are left out; `memory_pill` is the top bar's memory pill, `resource_status_memory_pill.memory_pill`: null for none, else its `level` (`tight` or `critical`) and the `available_gb` it was judged on. It follows `resource_posture`, except on macOS, where the kernel's pressure level decides, so NORMAL and WARN draw none and CRITICAL draws `tight`, or `critical` once `platform_compat.macos_swap_headroom_bytes` is under `MACOS_SWAP_GROWTH_MARGIN_BYTES`, with a null `available_gb`, and the posture is used only while that level cannot be read; display only, no gate reads it), `/api/stream` (SSE; a dashboard session that is neither the owner nor an admitted teammate is refused before the stream opens, as on `/api/ws`: a stale machine-local bootstrap session, or a former owner's session whose token carries `owner_mint`, gets 401 `stale_session_reauth`, and any other gets 403 `owner_only`), `/api/ws` (WebSocket — single multiplexed connection replacing SSE + polling for React SPA)
 **Recent projects**: GET `/api/recent-projects` lists `recent_projects.json`, the rolling window (`_MAX_RECENT_PROJECTS`, 100) that `_save_recent_project` prepends to, deduplicated, on every project switch (the slot project route and the `set_project` directive, each on a worker thread). The save's read-modify-write and the GET's file load both hold `_recent_projects_lock`, the GET's `isdir` and sensitive-path filters run after it is released, and the file is replaced through `atomic_write` (owner-only mode), whose rename retries the Windows sharing-violation window. The load reads through `read_bytes_with_retry`: an absent file, or one that is not a UTF-8 JSON list, is an empty list, which the save then replaces; any other read `OSError` propagates, so a save never writes its one entry over a stored list it could not read, and both callers log the failure and carry on. The GET answers an empty list for that case.
@@ -7429,7 +7831,9 @@ importing at load time only those listed before it and never the facade:
 The gated rules both engines run live outside the package, in `monitoring/`, and import
 nothing from it (`test/test_gated_rules_imports.py`): `monitoring/gated_rules.py` holds the
 rules that read only a loop's and its monitor's fields (the reading digest and its
-comparison, the quiet floors, `_newly_blocked`, the short-reading hold, the delivered basis),
+comparison, the quiet floors, `_newly_blocked`, the short-reading hold, the delivered basis,
+the turn a watch owes before it observes again (`_owed_turn`) and the charge of a delivered
+turn (`_charge_delivered_turn`, `_settle_delivered_monitor`), which `firing.py` calls in place),
 and `monitoring/gated_tick.py` holds the quiet branch (`quiet_tick`) and the judge's tick
 (`judge_tick_is_quiet`, the streak floor and the verdict history), which make every save,
 notice and read through a host named by the `GatedHost` and `JudgeHost` Protocols. `gate.py`
@@ -9600,6 +10004,7 @@ For the default kirocrew agent, kiro-cli ACP loads MCP servers from the global c
 - `cron_list`: returns a compact one-line-per-job summary by default — id, name, status, schedule, next-run, last-run (a `Last run:` line with the local time, only for a job that has run), kind (`script`/`command`/`agent`), optional `agent` / `channel` / `last=<status>` / `err=<preview>` / `result=<preview>` extras, message preview (<=80 chars), last_error preview (<=200 chars, on one line, its start and its end kept around a `...` cut, since a refusal names its rule at the end), last_result preview (<=120 chars). Full bodies are intentionally omitted so the response stays under ~30 KB for 50-job registries (the LLM tool-call budget would otherwise drop calls on large registries — `_render_cron_list_compact` in `mcp_cron_list_render.py`). Callers opt back into the legacy multi-line format with `verbose: true` (regression-safe — byte-identical to the pre-change shape, including the `[kind]` tag and `last error` / `last result` lines, plus the same `Last run:` line), or pass `ids: ["<job_id>", ...]` to drill into specific jobs and receive full bodies for matches only (`ids` takes precedence over `verbose`). Both modes go through `redact_credentials` / `redact_exfiltration_urls` on every user-supplied string. Sanitize-then-truncate ordering is enforced for the message, last_error, and last_result previews so a credential straddling the truncation boundary cannot leak as a partial fragment. Schema: `validation.CRON_LIST_SCHEMA` enforces `_JOB_ID_RE` on `ids` items (max 200) and rejects non-bool `verbose`. In compact output a job whose run is executing (past any jitter wait) carries ` [running since HH:MM UTC]` on its first line, read from its live `cron-running/` marker (`cron_inflight.running_since_by_job`, which `kirocrew cron list` and the channel `cron list` read too); an identified call renders in the gateway (`POST /api/crons/tools`), where the markers are readable. The verbose shape carries no note. In compact output an enabled job whose cron matches no calendar date reads `never runs` in place of `active`, with a `never runs:` line in place of `Next run` (see "A cron expression that matches no calendar date" above); the verbose shape is unchanged for it.
 - `cron_list` third mode, `json: true` (`_render_cron_list_json` in `mcp_cron_list_render.py`): a machine-readable payload for a program rather than a reader, and it takes precedence over BOTH `verbose` and the verbose shape `ids` implies. Per job it carries `id`, `name`, `mode`, `enabled`, `schedule`, `never_runs` (the same test `GET /api/crons` rows carry: the cron matches no calendar date), `every_secs`, `minimal_context`, `persistent_session`, `hide_in_chat`, a `message` preview bounded by `_JSON_MESSAGE_LEN` (400), a `message_truncated` flag, `history`, and `folder` (the job's Schedule-page folder as `{id, name}` read from `load_cron_folders()`, `name` null when the id names no stored folder, or `null` when ungrouped). The flag exists because a consumer classifies the PROMPT, so a reason to rule out a cheaper mode could sit past the cut — saying the text was cut is what lets the consumer refuse to judge instead of judging on half a prompt. Payload level: `scanned`, `truncated`, `history_available`, and `history_unavailable_reason` when a read failed.
   - History semantics: `history` is per-job COUNTS (`runs`, `failures`, `distinct_summaries`, `noop_runs`, `same_every_run`), folded by `_fold_runs`. It is `None` — never an empty tally — for a job whose history could not be read, because a job with unknown history has NOT been shown to be idle and a consumer must be able to tell those two apart. On a partial read the jobs that WERE fetched keep their counts and only the unfetched ones are `None`. `cron-history` is bind-masked from every sandboxed agent shell (`sandbox._CREW_HIDDEN_LEAVES`), so the read happens gateway-side over loopback with `X-Internal-Secret` (`resolve_serving_port` + `read_local_secret`, the same path `cron_trigger` uses), and counts rather than run text are what cross that boundary: a count cannot carry a credential.
+  - `_fold_runs` leaves out a run that waits for the usage limit, was skipped or was stopped: it is no result and no failure.
   - Bounds: `_JSON_MAX_JOBS` (100) caps the job count, and `_JSON_BYTE_BUDGET` (88,000) caps the payload by MEASURED serialized size, assembled incrementally so a record can be shed without re-serializing. The byte bound is not redundant with the count bound: `json.dumps` escapes a non-ASCII character to a six-character `\uXXXX`, so 100 jobs with 400-character CJK prompts serialize to ~296,800 characters against `MAX_RESPONSE_LEN` (100,000) — and `sanitize_response` truncates with a blind tail slice that appends its notice OUTSIDE the JSON grammar, so an over-budget payload would not parse at all. At least one record is always kept, so a single oversize job is reported rather than silently dropped. `truncated` is true when either bound dropped a job.
 
 - Auto-inject: when `persistent_session=True` (and `hide_in_chat=False`), cron results are auto-injected into a linked dashboard chat slot (`cron-{job_id}`) unless an app-owned slot holds that key (then the binder stands down and injects nothing), and that slot is filed into the job's `chat_folder_id` when it is minted — see **Run Filing into a Chat Folder** above. The slot is auto-created on first delivery for persistent crons — no user action required. Dashboard notifications include `meta.slot` for frontend "Go to Chat" navigation. For dedup-suppressed and silent runs, injection only occurs if the slot already exists (avoids creating slots for suppressed output). When `hide_in_chat=True`, all three injection call sites are skipped, so no slot is created and the notification CTA shows "View last result" (no-slot branch) instead.

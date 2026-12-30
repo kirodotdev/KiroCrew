@@ -970,6 +970,8 @@ DUPLEX_NOT_READY = "duplex_not_ready"
 DUPLEX_NO_PERMISSION = "duplex_no_permission"
 #: The service took no session, or did not answer.
 DUPLEX_NO_ANSWER = "duplex_no_answer"
+#: The person's account has not answered an earlier start yet: its own program may wait for a sign-in.
+DUPLEX_ACCOUNT_WAITS = "duplex_account_waits"
 
 
 class DuplexSession(Protocol):
