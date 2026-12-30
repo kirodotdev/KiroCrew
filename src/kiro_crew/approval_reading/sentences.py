@@ -470,7 +470,9 @@ def _curl(values: list[str], context: Context) -> list[Say]:
             given.append((flag, value if eq else "".join(words[index + 1 : index + 2])))
     flags, rest = _split(words, _CURL_VALUED)
     url = names(rest)
-    method = flags.get("-X", flags.get("--request", flags.get("--method", ""))).upper()
+    # The last one counts, whichever spelling it has.
+    methods = [v for f, v in given if f in ("-X", "--request", "--method")]
+    method = methods[-1].upper() if methods else ""
     sent = any(flag in _SENT for flag, _ in given)
     # "--url-query" and "--variable" send only when they name a file.
     files: list[str] = []

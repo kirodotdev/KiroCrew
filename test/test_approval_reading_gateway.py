@@ -56,7 +56,9 @@ def test_a_binary_file_is_not_shown(tmp_path):
     assert gateway.read_script("bin.sh", str(tmp_path)).reason == "not_regular"
 
 
-def test_crlf_is_read_for_python_only(tmp_path):
+def test_crlf_is_read_for_python_only(tmp_path, monkeypatch):
+    # A CI host keeps python3 outside the system folders, and such a copy is not read.
+    monkeypatch.setattr(gateway.shutil, "which", lambda name: f"/usr/bin/{name}")
     (tmp_path / "go.py").write_bytes(b"import os\r\nos.remove('old.txt')\r\n")
     (tmp_path / "go.sh").write_bytes(b"echo hi\r\n")
     python = gateway.build(f"python3 {(tmp_path / 'go.py').as_posix()}", str(tmp_path))

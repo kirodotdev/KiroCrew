@@ -110,7 +110,7 @@ async def test_each_change_asks_again_with_the_new_text(tmp_path):
         state.resolve_state_approval("spawn:r1", True)
         _, reading = await _card(state, seen)
         assert not task.done()
-        assert reading["changed"] == [{"path": str(script), "how": "changed"}]
+        assert reading["changed"] == [{"path": script.as_posix(), "how": "changed"}]
         assert text.split()[-1] in _script_lines(reading)
     assert reading["losses"]
 
@@ -132,7 +132,7 @@ async def test_a_deleted_script_does_not_run_and_says_so(tmp_path):
     state.resolve_state_approval("spawn:r1", True)
     _, reading = await _card(state, seen)
     assert not task.done()
-    assert reading["changed"] == [{"path": str(script), "how": "gone"}]
+    assert reading["changed"] == [{"path": script.as_posix(), "how": "gone"}]
 
     # Still gone counts as unchanged.
     state.resolve_state_approval("spawn:r1", True)
@@ -260,6 +260,19 @@ async def test_a_chat_card_asks_again_and_runs_nothing_first(tmp_path):
     cards = [r for r in slot.messages if r["role"] == "permission"]
     assert [json.loads(r["cls"]).get("resolved") for r in cards] == ["asked_again", "approved"]
     assert [c.kwargs["decision"] for c in decided.call_args_list] == ["asked_again", "approved"]
+
+
+@pytest.mark.asyncio
+async def test_asking_again_records_with_the_audit_log_of_that_moment():
+    # The card's module is imported late, so a name it bound then would outlive a swap.
+    from kiro_crew.dashboard import approval_card_reading
+
+    async def prompt(turn, event, changed):
+        return changed
+
+    with patch("kiro_crew.sel.sel") as audit:
+        await approval_card_reading.ask_again(MagicMock(), MagicMock(), [], prompt)
+    audit.return_value.log_tool_invocation.assert_called_once()
 
 
 @pytest.mark.asyncio

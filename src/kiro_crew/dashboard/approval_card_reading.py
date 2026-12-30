@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from kiro_crew import sel as audit
 from kiro_crew.approval_reading.analyzer import files_run
 from kiro_crew.approval_reading.gateway import Watch, keep_reading, reading_args, watched
 from kiro_crew.dashboard.effective_mode import MODE_NORMAL, effective_chat_mode
-from kiro_crew.sel import sel
 
 #: What the chat and a Slack copy of the card say about a press that ran nothing.
 ASKS_AGAIN = "A script changed after this card opened. Check the new card."
@@ -57,7 +57,7 @@ def open_reading(
 
 async def ask_again(turn: Any, event: Any, changed: list[dict[str, str]], prompt: Any) -> Any:
     """Run nothing for this yes, and put the call to *prompt* (the card) again."""
-    sel().log_tool_invocation(
+    audit.sel().log_tool_invocation(
         session_key=turn.session_key,
         agent=turn.slot.agent or "kirocrew",
         source="dashboard",

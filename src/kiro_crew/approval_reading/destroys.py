@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from kiro_crew.security import soft_confirm
 from kiro_crew.security.shell_commands import ShellCommand, ShellWord
 
+from .calm import look_of
 from .sentences import MARK, Context, cloud, describe, folder_name
 from .sentences import name as said_name
 from .sentences import names as said_names
@@ -48,7 +49,9 @@ _FILE_NAME = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
 _SAVES_A_FILE = frozenset(
     {("location", "get-map-tile"), ("location", "get-tile"), ("location", "get-map-glyphs"),
      ("location", "get-map-sprites"), ("location", "get-map-style-descriptor"),
-     ("s3api", "get-object"), ("lambda", "invoke")}
+     ("s3api", "get-object"), ("s3api", "get-object-torrent"), ("lambda", "invoke"),
+     ("apigateway", "get-export"), ("apigateway", "get-sdk"), ("apigatewayv2", "export-api"),
+     ("glacier", "get-job-output")}
 )  # fmt: skip
 #: Flags that make a reading git subcommand run a program the command names.
 _GIT_RUNS = ("--upload-pack", "--receive-pack", "--exec", "--open-files-in-pager")
@@ -297,6 +300,13 @@ class _Destroys:
             step.say("s.delete_files", _DELETE, "bad")
         self.reading.lose(step, "files")
 
+    def _previews(self, command: ShellCommand, line: str) -> bool:
+        """Whether *command* itself is the listed dry run that says *line*, so it loses
+        nothing. Saying so on the card still needs the whole line proven."""
+        reading = self.reading
+        plain = not (reading.odd or reading.path_changed or reading.aliases)
+        return plain and look_of(command) == line
+
     # -- project history --------------------------------------------------
 
     def _git(
@@ -337,7 +347,8 @@ class _Destroys:
             and (force or "--" in values or "." in words or "--discard-changes" in flags)
         ):
             self._overwrite_changes(sub, own, step)
-        elif sub == "clean" and force:
+        # A listed dry run deletes nothing, whatever stands around it in the line.
+        elif sub == "clean" and force and not self._previews(command, "s.try_delete"):
             short = "".join(f[1:] for f in given if not f.startswith("--"))
             key = "s.clean_untracked"
             if "x" in short:

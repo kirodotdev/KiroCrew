@@ -197,10 +197,16 @@ def gh_changes(values: Sequence[str]) -> bool:
     fields = _given(values, "f", "--raw-field") + _given(values, "F", "--field")
     fields += _given(values, "", "--input")
     if "graphql" in values:
-        # A query in a file is not shown, so it may be a mutation.
-        unread = _given(values, "", "--input") or any(v.startswith("query=@") for v in fields)
-        return bool(unread) or any("mutation" in v for v in fields)
+        return gh_unread(values) or any("mutation" in v for v in fields)
     return bool(fields)
+
+
+def gh_unread(values: Sequence[str]) -> bool:
+    """Whether a ``gh api graphql`` call takes its query from a file, which is not
+    shown here and so may change or delete anything."""
+    fields = _given(values, "f", "--raw-field") + _given(values, "F", "--field")
+    from_file = any(v.startswith("query=@") for v in fields)
+    return "graphql" in values and bool(_given(values, "", "--input") or from_file)
 
 
 #: ``wget`` options that change neither where nor how it saves.

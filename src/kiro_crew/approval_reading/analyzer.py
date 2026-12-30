@@ -16,7 +16,7 @@ from typing import Any, Callable, Mapping, Sequence
 from kiro_crew.security import soft_confirm
 from kiro_crew.security.shell_commands import SUBST, HereDoc, ShellCommand, ShellWord, read_commands
 
-from .also import RUNS_PROGRAM, also, wget_as_curl
+from .also import RUNS_PROGRAM, also, gh_unread, wget_as_curl
 from .bounds import MAX_COMMAND, head_of, too_long
 from .calm import (
     calm_commands,
@@ -1053,8 +1053,10 @@ class _Shell(_Destroys):
                 said = _tar_mode(values) if ident == "tar" else ident
                 given = wget_as_curl(values) if base == "wget" else values
                 self._describe(command, said, given, step, _PROGRAM if ident in _OPAQUE else rank)
-            if base == "rsync":
+            if base == "rsync" and not self._previews(command, "s.try_copy"):
                 self._copied_away(values, step)
+            if base == "gh" and gh_unread(values):
+                reading.unchecked = True
         elif not doubted:
             reading.unread(step, "u.unknown", name=program)
             if base in _RUNS_ITS_WORDS:
