@@ -295,7 +295,9 @@ class _Destroys:
         words = [v for v in values if not v.startswith("-")]
         flags = [v for v in values if v.startswith("-")]
         # ``git -C dir sub``: the folder is not the subcommand.
-        if "-C" in values and words and values.index("-C") + 1 < len(values):
+        at = values.index("-C") if "-C" in values else len(values)
+        # After "branch" or "switch", "-C" is their own forced copy or create.
+        if words and at + 1 < len(values) and not {"branch", "switch"} & set(values[:at]):
             words.remove(values[values.index("-C") + 1])
         sub = words[0] if words else ""
         force = any(
@@ -369,8 +371,12 @@ class _Destroys:
             rank = _NETWORK if sub in _GIT_NETWORK else _READ if sub in _GIT_READS else _WRITE
             self._describe(command, found, values, step, rank)
             moved = {"checkout": "-B", "switch": "-C", "branch": "-f"}.get(sub)
-            if moved and (moved in flags or (sub == "branch" and "--force" in flags)):
-                named = own[own.index(moved) + 1 :][:1] if moved in own else words[1:2]
+            forced = sub == "branch" and {"-f", "--force", "-M", "-C"} & set(flags)
+            if moved and (moved in flags or forced):
+                if sub == "branch" and {"-M", "-C"} & set(flags):
+                    named = words[-1:]  # Renamed or copied over the last name.
+                else:
+                    named = own[own.index(moved) + 1 :][:1] if moved in own else words[1:2]
                 step.say("d.git_reset_branch", _PROGRAM, "warn", name=said_names(named))
 
     def _push_over(self, words: list[str], flags: list[str], step: _Step) -> None:

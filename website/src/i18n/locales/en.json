@@ -4557,7 +4557,7 @@
       "s_try_copy": "Only show what would be copied and deleted. Nothing changes",
       "s_try_delete": "Only show what would be deleted. Nothing changes",
       "s_try_add": "Only show what would be marked to be saved. Nothing changes",
-      "s_try_push": "Only show what would be sent to the shared server. Nothing changes",
+      "s_try_push": "Only show what would be sent to the shared server. Nothing is sent, but the project's own checks still run",
       "s_try_commit": "Only show what would be saved in the project history. Nothing changes",
       "s_try_cloud": "Only check what would happen in the cloud. Nothing changes",
       "s_help_only": "Only show the help text. Nothing changes",

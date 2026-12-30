@@ -9493,7 +9493,7 @@
       "s_try_copy": "Só mostrar o que seria copiado e excluído. Nada muda",
       "s_try_delete": "Só mostrar o que seria excluído. Nada muda",
       "s_try_add": "Só mostrar o que seria marcado para salvar. Nada muda",
-      "s_try_push": "Só mostrar o que seria enviado ao servidor compartilhado. Nada muda",
+      "s_try_push": "Só mostrar o que seria enviado ao servidor compartilhado. Nada é enviado, mas as verificações do próprio projeto ainda são executadas",
       "s_try_commit": "Só mostrar o que seria salvo no histórico do projeto. Nada muda",
       "s_try_cloud": "Só verificar o que aconteceria na nuvem. Nada muda",
       "s_help_only": "Só mostrar o texto de ajuda. Nada muda",

@@ -417,19 +417,20 @@ def _kill(values: list[str], context: Context) -> list[Say]:
 _SENT = (
     "-T", "--upload-file", "-d", "--data", "--data-ascii", "--data-binary", "--data-raw",
     "--data-urlencode", "--json", "-F", "--form", "--post-file", "--post-data", "--body-file",
-    "--body-data",
+    "--body-data", "--form-string",
 )  # fmt: skip
 _CURL_VALUED = (
     *_SENT, "-o", "--output", "-X", "--request", "-H", "--header", "-u", "--user", "-A", "-b",
     "-c", "-e", "-m", "--max-time", "-w", "--connect-timeout", "--retry", "-K", "--config",
-    "--method",
+    "--method", "--url-query", "--variable", "--form-string", "-D", "--dump-header",
+    "--cookie-jar", "--trace", "--trace-ascii", "--stderr", "--etag-save", "--expand-data",
 )  # fmt: skip
 #: How a value names a file whose text is sent; other values are sent as written.
 _FILE_VALUE = {
     **dict.fromkeys(("-T", "--upload-file", "--post-file", "--body-file"), r"(.+)"),
     **dict.fromkeys(("-d", "--data", "--data-ascii", "--data-binary", "--json", "-H",
                      "--header"), r"@(.+)"),
-    "--data-urlencode": r"[^=@]*@(.+)",
+    **dict.fromkeys(("--data-urlencode", "--url-query", "--variable"), r"[^=@]*@(.+)"),
     **dict.fromkeys(("-F", "--form"), r"[^=]*=[@<]([^;]+)(?:;.*)?"),
 }  # fmt: skip
 
@@ -438,10 +439,12 @@ def _curl(values: list[str], context: Context) -> list[Say]:
     # A valued short flag may end a cluster or hold its value: "-sSo", "-d@file".
     words: list[str] = []
     for value in values:
-        cluster = re.fullmatch(r"-([sSLfkIviGO]*)([oXdFTHu])(.*)", value)
+        cluster = re.fullmatch(r"-([sSLfkIviGOJ]*)([oXdFTHucDK])(.*)", value)
         if cluster:
             words += [f"-{c}" for c in cluster[1]] + [f"-{cluster[2]}"]
             words += [cluster[3]] if cluster[3] else []
+        elif re.fullmatch(r"-[sSLfkIviGOJ]{2,}", value):
+            words += [f"-{c}" for c in value[1:]]
         else:
             words.append(value)
     # Every value, in order: a later "-d" adds to an earlier one and hides nothing.
@@ -454,6 +457,7 @@ def _curl(values: list[str], context: Context) -> list[Say]:
     url = names(rest)
     method = flags.get("-X", flags.get("--request", flags.get("--method", ""))).upper()
     sent = any(flag in _SENT for flag, _ in given)
+    # "--url-query" and "--variable" send only when they name a file.
     files: list[str] = []
     for flag, value in given:
         found = re.fullmatch(_FILE_VALUE.get(flag, r"(?!)"), value)
@@ -471,7 +475,7 @@ def _curl(values: list[str], context: Context) -> list[Say]:
     saved = flags.get("-o", flags.get("--output"))
     if saved and saved != "/dev/null":
         out += _one("d.save_download", path=name(saved))
-    elif "-O" in flags:
+    elif {"-O", "--remote-name", "--remote-name-all"} & set(flags):
         out += _one("d.save_download", path=f"{MARK}unnamed")
     return out
 
@@ -497,7 +501,7 @@ def _git(ident: str) -> Callable[[list[str], Context], list[Say]]:
     def say(values: list[str], context: Context) -> list[Say]:
         words = list(values)
         folder = ""
-        if "-C" in words and words.index("-C") + 1 < len(words):
+        if "-C" in words[:-1] and sub not in words[: words.index("-C")]:
             at = words.index("-C")
             folder = words[at + 1]
             del words[at : at + 2]
@@ -539,7 +543,10 @@ def _git(ident: str) -> Callable[[list[str], Context], list[Say]]:
             if _has(flags, "mM", "--move"):
                 out = _one("d.git_rename_branch")
             else:
-                out = _one("d.git_make_branch", name=first) if first else _one("d.git_branches")
+                # A copy names its new branch last.
+                copied = {"-c", "-C", "--copy"} & set(flags)
+                made = rest[-1] if copied and rest else first
+                out = _one("d.git_make_branch", name=made) if made else _one("d.git_branches")
         elif sub == "rm":
             key = "d.git_untrack" if "--cached" in flags else "d.git_remove"
             out = _one(key, path=names(rest))
@@ -547,10 +554,14 @@ def _git(ident: str) -> Callable[[list[str], Context], list[Say]]:
             out = _one("d.git_reset")
         elif sub == "stash":
             action = rest[0] if rest else "push"
-            said = {"push": "d.git_stash", "pop": "d.git_stash_back", "apply": "d.git_stash_back"}
+            said = {"push": "d.git_stash", "save": "d.git_stash", "pop": "d.git_stash_back",
+                    "apply": "d.git_stash_back", "branch": "d.git_stash_back"}  # fmt: skip
             out = _one(said.get(action, "d.git_stash_list"))
+            if action == "branch" and rest[1:]:
+                out = _one("d.git_new_branch", name=name(rest[1])) + out
         elif sub == "apply" and rest:
-            checks = {"--check", "--stat"} & set(flags)
+            # "--apply" changes the files even beside a check.
+            checks = {"--check", "--stat"} & set(flags) and "--apply" not in flags
             out = _one("d.git_apply_check" if checks else "d.git_apply", path=names(rest))
         if out and folder:
             out = [*out, ("d.in_folder", {"path": folder_name(folder)})]
@@ -594,7 +605,15 @@ def _kubectl_delete(values: list[str], context: Context) -> list[Say]:
 
 def _gh(values: list[str], context: Context) -> list[Say]:
     _, rest = _split(values, ("-R", "--repo", "--title", "--body", "-t", "-b", "-F", "--json"))
+    from .also import gh_changes, gh_deletes
+
+    if rest[:1] == ["api"]:
+        if gh_deletes(values):
+            return _one("d.github_delete")
+        return _one("d.github_edit" if gh_changes(values) else "d.github_read")
     verb = rest[1] if len(rest) > 1 else ""
+    if verb == "archive":
+        verb = "edit"
     if verb in ("view", "list", "status", "diff", "checks"):
         return _one("d.github_read")
     if verb in ("create", "merge", "close", "delete", "comment", "edit", "review", "reopen"):

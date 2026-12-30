@@ -9316,7 +9316,7 @@
       "s_try_copy": "Nur anzeigen, was kopiert und gelöscht würde. Nichts wird geändert",
       "s_try_delete": "Nur anzeigen, was gelöscht würde. Nichts wird geändert",
       "s_try_add": "Nur anzeigen, was zum Speichern vorgemerkt würde. Nichts wird geändert",
-      "s_try_push": "Nur anzeigen, was an den gemeinsamen Server gesendet würde. Nichts wird geändert",
+      "s_try_push": "Nur anzeigen, was an den gemeinsamen Server gesendet würde. Nichts wird gesendet, aber die eigenen Prüfungen des Projekts laufen trotzdem",
       "s_try_commit": "Nur anzeigen, was im Projektverlauf gespeichert würde. Nichts wird geändert",
       "s_try_cloud": "Nur prüfen, was in der Cloud passieren würde. Nichts wird geändert",
       "s_help_only": "Nur den Hilfetext anzeigen. Nichts wird geändert",

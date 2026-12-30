@@ -16,6 +16,7 @@ from typing import Any, Callable, Mapping, Sequence
 from kiro_crew.security import soft_confirm
 from kiro_crew.security.shell_commands import SUBST, HereDoc, ShellCommand, ShellWord, read_commands
 
+from .also import RUNS_PROGRAM, also, wget_as_curl
 from .chips import chips, has_row, merged, option
 from .destroys import _Destroys
 from .functions import PassThrough, pass_throughs
@@ -36,6 +37,7 @@ from .steps import (
     _WRITE,
     Script,
     _action_first,
+    _as_written_word,
     _installed,
     _msg,
     _names,
@@ -78,6 +80,11 @@ _WRAPPERS = {
 }
 #: ``sed``'s edit in place, alone or ending a cluster, with its ending for a copy.
 _IN_PLACE = re.compile(r"(?:-[nErsuz]*i(.*)|--in-place(?:=(.*))?)\Z")
+#: Lines that say a command changes nothing.
+_LOOKS = frozenset(
+    {"s.try_copy", "s.try_delete", "s.try_add", "s.try_push", "s.try_commit", "s.try_cloud",
+     "s.help_only"}
+)  # fmt: skip
 #: Programs whose own work is project code this reading never opens.
 _OPAQUE = frozenset(
     {
@@ -518,6 +525,9 @@ class _Shell(_Destroys):
                     if profile
                     else option(word, "saved", name=name)
                 )
+            reading.configured = True
+            if RUNS_PROGRAM.fullmatch(name):
+                reading.unread(step, "u.unknown", name=name)
             if name in ("PATH", "BASH_ENV", "LD_PRELOAD", "PYTHONPATH"):
                 reading.path_changed = True
                 step.say("s.path_changed", _PROGRAM, "warn", name=name)
@@ -905,6 +915,9 @@ class _Shell(_Destroys):
         elif base == "export":
             for value in values:
                 variable = value.partition("=")[0].rstrip("+")
+                if RUNS_PROGRAM.fullmatch(variable):
+                    reading.configured = True
+                    reading.unread(step, "u.unknown", name=variable)
                 if variable in ("PATH", "BASH_ENV", "LD_PRELOAD"):
                     reading.path_changed = True
                     step.say("s.path_changed", _PROGRAM, "warn", name=variable)
@@ -935,6 +948,9 @@ class _Shell(_Destroys):
             step.say("s.folder", 15, path=said_name(target))
         elif (
             not doubted
+            # A word the shell rewrites, a variable or ``xargs`` may undo the dry run.
+            and not reading.configured
+            and all(map(_as_written_word, args))
             and "xargs" not in [w.raw for w in command.words]
             and (look := looks_only(base, values))
         ):
@@ -1021,16 +1037,32 @@ class _Shell(_Destroys):
                     "curl": _NETWORK, "scp": _NETWORK, "gh": _NETWORK, "echo": 5}.get(ident, _READ)  # fmt: skip
             if not doubted:
                 said = _tar_mode(values) if ident == "tar" else ident
-                self._describe(command, said, values, step, _PROGRAM if ident in _OPAQUE else rank)
+                given = wget_as_curl(values) if base == "wget" else values
+                self._describe(command, said, given, step, _PROGRAM if ident in _OPAQUE else rank)
             if base == "rsync":
                 self._copied_away(values, step)
         elif not doubted:
             reading.unread(step, "u.unknown", name=program)
             if base in _RUNS_ITS_WORDS:
                 self._hidden_removal(args, step)
+        if all(note.msg["k"] not in _LOOKS for note in step.notes):
+            self._also(base, values, step)
         keeps = ident in _KEEPS_FILES or base in _REBINDS or base == "cd"
         if not keeps or (base == "sed" and any(_IN_PLACE.match(v) for v in values)):
             reading.dirty = True
+
+    def _also(self, base: str, values: list[str], step: _Step) -> None:
+        """The lines for what options add to what the program's name says."""
+        for effect in also(base, values):
+            if effect.unread:
+                self.reading.unread(step, "u.unknown", name=effect.unread)
+                continue
+            if effect.key:
+                rank, tone = (_DELETE, "bad") if effect.loses else (_WRITE, "")
+                step.say(effect.key, rank, tone, **effect.args)
+            if effect.loses:
+                self.reading.lose(step, effect.loses)
+            self.reading.dirty = True
 
     def _chip_key(self, base: str, values: list[str]) -> str:
         """The row of the chip table for *base*: git's is per subcommand."""

@@ -9493,7 +9493,7 @@
       "s_try_copy": "Seulement montrer ce qui serait copié et supprimé. Rien ne change",
       "s_try_delete": "Seulement montrer ce qui serait supprimé. Rien ne change",
       "s_try_add": "Seulement montrer ce qui serait marqué pour l’enregistrement. Rien ne change",
-      "s_try_push": "Seulement montrer ce qui serait envoyé au serveur partagé. Rien ne change",
+      "s_try_push": "Seulement montrer ce qui serait envoyé au serveur partagé. Rien n’est envoyé, mais les vérifications propres au projet s’exécutent quand même",
       "s_try_commit": "Seulement montrer ce qui serait enregistré dans l’historique du projet. Rien ne change",
       "s_try_cloud": "Seulement vérifier ce qui se passerait dans le cloud. Rien ne change",
       "s_help_only": "Seulement afficher l’aide. Rien ne change",

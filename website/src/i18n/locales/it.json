@@ -9493,7 +9493,7 @@
       "s_try_copy": "Mostra soltanto cosa verrebbe copiato ed eliminato. Non cambia nulla",
       "s_try_delete": "Mostra soltanto cosa verrebbe eliminato. Non cambia nulla",
       "s_try_add": "Mostra soltanto cosa verrebbe segnato per il salvataggio. Non cambia nulla",
-      "s_try_push": "Mostra soltanto cosa verrebbe inviato al server condiviso. Non cambia nulla",
+      "s_try_push": "Mostra soltanto cosa verrebbe inviato al server condiviso. Non viene inviato nulla, ma i controlli del progetto vengono eseguiti comunque",
       "s_try_commit": "Mostra soltanto cosa verrebbe salvato nella cronologia del progetto. Non cambia nulla",
       "s_try_cloud": "Controlla soltanto cosa succederebbe nel cloud. Non cambia nulla",
       "s_help_only": "Mostra soltanto il testo di aiuto. Non cambia nulla",

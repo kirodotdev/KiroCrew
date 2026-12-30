@@ -95,6 +95,8 @@ class _Reading:
     functions: set[str] = field(default_factory=set)
     aliases: set[str] = field(default_factory=set)
     path_changed: bool = False
+    #: A variable was set that may change what a program runs or reads.
+    configured: bool = False
     #: Variables set to plain text by the command itself.
     values: dict[str, str] = field(default_factory=dict)
     folder: str | None = ""
@@ -209,6 +211,12 @@ def _literal_name(word: ShellWord) -> bool:
         return False
     bare = re.sub(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*\"""", "", raw)
     return bool(set("*?[") & set(_value(word) or "")) and not set("*?[") & set(bare)
+
+
+def _as_written_word(word: ShellWord) -> bool:
+    """Whether the shell hands *word* on as it stands: no braces, pattern or variable."""
+    bare = re.sub(r"""\\.|'[^']*'|"(?:\\.|[^"\\$`])*\"""", "", word.raw)
+    return not set("{*?[$`") & set(bare)
 
 
 def _printed(program: str, args: Sequence[str]) -> str:

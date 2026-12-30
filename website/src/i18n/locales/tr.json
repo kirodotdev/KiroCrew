@@ -9296,7 +9296,7 @@
       "s_try_copy": "Yalnızca neyin kopyalanıp silineceğini göster. Hiçbir şey değişmez",
       "s_try_delete": "Yalnızca neyin silineceğini göster. Hiçbir şey değişmez",
       "s_try_add": "Yalnızca neyin kaydedilmek üzere işaretleneceğini göster. Hiçbir şey değişmez",
-      "s_try_push": "Yalnızca paylaşılan sunucuya neyin gönderileceğini göster. Hiçbir şey değişmez",
+      "s_try_push": "Yalnızca paylaşılan sunucuya neyin gönderileceğini göster. Hiçbir şey gönderilmez, ancak projenin kendi denetimleri yine çalışır",
       "s_try_commit": "Yalnızca proje geçmişine neyin kaydedileceğini göster. Hiçbir şey değişmez",
       "s_try_cloud": "Yalnızca bulutta ne olacağını denetle. Hiçbir şey değişmez",
       "s_help_only": "Yalnızca yardım metnini göster. Hiçbir şey değişmez",
