@@ -51,14 +51,20 @@ function createRelaunchWindows({ store }) {
     return ports;
   }
 
-  /** On `before-quit`: keep the open windows for a relaunch, forget them otherwise. */
+  /**
+   * On `before-quit`: keep the open windows for a relaunch, forget them otherwise.
+   * Also called before a successor handoff, whose `app.exit` skips `before-quit`.
+   * @returns {boolean} whether a list was written.
+   */
   function rememberOnQuit(relaunching) {
     if (!relaunching) {
       store.delete(STORE_KEY);
-      return;
+      return false;
     }
     const ports = openPorts().slice(0, MAX_WINDOWS);
-    if (ports.length) store.set(STORE_KEY, ports);
+    if (!ports.length) return false;
+    store.set(STORE_KEY, ports);
+    return true;
   }
 
   /** The ports a relaunch left, read once: the record is cleared as it is read. */

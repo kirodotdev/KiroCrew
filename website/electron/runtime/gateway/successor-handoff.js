@@ -3,6 +3,7 @@
 const { gatewayWaitTimeoutMs } = require("../../gateway-wait");
 const { readBakedEdition } = require("../../edition");
 const { argumentsInFront } = require("../../opened-behind");
+const { noteRelaunch } = require("../../relaunch-intent");
 const {
   classifyGatewayReadiness,
   HEALTH_IDENTITY_PATH,
@@ -44,6 +45,13 @@ const SUCCESSOR_POLL_MS = 500;
  *        it cannot force-stop the port the successor is binding.
  * @param {(monitor: object|null) => void} deps.setLivenessMonitor  clears that
  *        slot once the monitor is stopped.
+ * @param {() => boolean} [deps.rememberRelaunchWindows]  writes the open
+ *        connection windows for the successor to reopen; true when it wrote.
+ *        A confirmed handoff ends in `app.exit`, which skips the `before-quit`
+ *        writer, and the successor may read the list before the confirm, so
+ *        it is written before the spawn (#62209).
+ * @param {() => void} [deps.forgetRelaunchWindows]  drops that list again
+ *        when the handoff fails and this instance stays.
  */
 function createSuccessorHandoff({
   app,
@@ -67,6 +75,8 @@ function createSuccessorHandoff({
   setLivenessMonitor,
   setTimeoutFn,
   clearTimeoutFn,
+  rememberRelaunchWindows = () => false,
+  forgetRelaunchWindows = () => {},
 }) {
   /**
    * May the failure dialog offer "Start Local Gateway"?
@@ -224,6 +234,9 @@ function createSuccessorHandoff({
     if (pinPort) {
       spawnOptions.env = { ...processObj.env, KIROCREW_PORT: String(expectPort) };
     }
+    let windowsKept = false;
+    try { windowsKept = rememberRelaunchWindows() === true; }
+    catch (storeError) { glog(`could not keep the connection windows for the successor: ${storeError && storeError.message}`); }
     const successor = spawn(target, args, spawnOptions);
 
     // `failureReason` is what the CALLER is told, and it is separate from the log
@@ -245,6 +258,12 @@ function createSuccessorHandoff({
       // kill() only signals, so a running successor can still hold the lock here.
       // Never while this app quits: the next launch would find the lock taken.
       lockWanted = !quitting() && !retakeLock();
+      // This instance stays, so its windows are not the next launch's to reopen.
+      // Not while it quits: `before-quit` has written the list that quit wants.
+      if (windowsKept && !quitting()) {
+        try { forgetRelaunchWindows(); }
+        catch (storeError) { glog(`could not drop the kept connection windows: ${storeError && storeError.message}`); }
+      }
       onFailed({ reason: failureReason, port: expectPort });
       if (!midSession) return;
       const window = mainWindow();
@@ -258,6 +277,7 @@ function createSuccessorHandoff({
       clearTimers();
       successor.unref();
       glog(`successor app (pid ${successor.pid}) is serving on :${expectPort} — exiting this instance`);
+      noteRelaunch();
       app.exit(0);
     };
     // Readiness says something answered on that port; it cannot say the answer
