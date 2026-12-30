@@ -22,7 +22,7 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import Any, cast
 
-from kiro_crew.acp import kas_mcp_apps
+from kiro_crew.acp import kas_folder_round, kas_mcp_apps
 from kiro_crew.acp import session_handle_lifecycle as _handle_lifecycle
 from kiro_crew.acp import session_provider_agent_turns as _sp_agent_turns
 from kiro_crew.acp import session_provider_claim as _sp_claim
@@ -139,6 +139,7 @@ class AcpSessionProvider(LLMProvider):
     """
 
     approval_withdrawable = True
+    answers_call_folder_round = kas_folder_round.handle_flag("answers_call_folder_round")
     # Class defaults, so a provider built without ``__init__`` (``__new__`` in
     # tests, a copy) still counts from zero; ``stream`` sets the instance values.
     _prompts_written: int = 0

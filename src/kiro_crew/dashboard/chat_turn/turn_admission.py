@@ -1629,6 +1629,14 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         setattr(client, "accepts_elicitation", True)
     except Exception:  # pragma: no cover - providers without the attr
         pass
+    # This consumer's reads run unasked and a person answers its commands, so
+    # KAS's folder round of a command it approved may be answered from that yes
+    # (``acp.kas_folder_round``). Not on a card's reply, which approves nothing
+    # without a person.
+    try:
+        setattr(client, "answers_call_folder_round", not turn._card_origin)
+    except Exception:  # pragma: no cover - providers without the attr
+        pass
     # Companion steer handle: lets the steer handler cut the current text
     # segment at the steer boundary (see _steer_segment_cut). Same
     # lifecycle as _acp_client.

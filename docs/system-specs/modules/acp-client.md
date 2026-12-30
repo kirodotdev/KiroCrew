@@ -1646,6 +1646,29 @@ kiro-cli also accepts `subagent` for this tool. The KAS projection reads it as
 alias mounts, grants and excludes what `use_subagent` does, and the ceiling never
 sees a second spelling.
 
+**A shell call's folder round.** KAS asks about a shell call that states `cwd`
+twice under its one `toolCallId`: the command, and once that is allowed,
+`list_directory` of the folder (`consent.capability` `fs_read`, no `command`, no
+arguments of its own). The engine writes `consent.resource` as it judged it:
+links followed and, inside its workspace, relative to `consent.workspaceRoot`
+(`.` for the root); outside its workspace it is absolute and `workspaceRoot` is
+left out. The builder reads that request with the command's cached arguments,
+so the consumer would ask about the same command again. `AcpSessionHandle`
+answers it itself (`acp/kas_folder_round.py`) when every one of these holds:
+the consumer opted in for the turn (`answers_call_folder_round`, set by a
+dashboard chat turn that is not a card's reply); this handle sent a yes to the
+same call's own request in this turn; `workspaceRoot` is the session's folder;
+the folder the engine names and the call's own `cwd`, each resolved the
+engine's way, are the same folder inside it (a `cwd` with `~`, `$` or `%` is not
+resolved); no Bot's held rule covers a listing of it; and the gate, judging a
+plain KAS listing of that folder, approves it unasked. The answer still passes
+the security floor in `approve_tool`. Every other folder round reaches the
+consumer as before, with its card: a folder outside the session's folder, a
+protected one, a confirm rule for List Directory, `kirocrew chat`, a Crew
+sub-agent's own session and a channel. A KAS child of the chat's session is
+answered the same way, keyed on its own `sub_session_id`. Pinned by
+`test_kas_folder_round.py`.
+
 **Crew-answered built-ins on KAS.** `kas_agents.to_client_custom_agent` records the
 shell/filesystem built-ins the spec grants (which the KAS policy keeps at `ask`), `code` aside, under
 `kas_permissions.CREW_ANSWERED_BUILTINS_KEY` on the projected entry.

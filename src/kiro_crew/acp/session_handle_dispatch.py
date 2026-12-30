@@ -33,7 +33,13 @@ from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp import kas_wire, raw_sdk_tasks, tool_output_facts, workflow_agent_calls
+from kiro_crew.acp import (
+    kas_folder_round,
+    kas_wire,
+    raw_sdk_tasks,
+    tool_output_facts,
+    workflow_agent_calls,
+)
 from kiro_crew.acp._dispatch import (
     DRAIN_YIELD_AFTER_S,
     classify_notification,
@@ -1103,6 +1109,12 @@ async def _dispatch_events(
                 ):
                     continue
                 if await self._refuse_unretained_provenance(msg, _perm_event):
+                    continue
+                # KAS's folder round of a shell call this turn approved, for a
+                # folder that asks nothing new: answered from that yes, no card.
+                if self._runtime.acp_backend == ACP_BACKEND_KAS and (
+                    await kas_folder_round.answer_folder_round(self, msg.params, _perm_event)
+                ):
                     continue
                 if _perm_event.child_low_fidelity and not self.child_fidelity_aware:
                     # This consumer never opted into the child-fidelity
