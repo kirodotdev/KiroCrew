@@ -14,6 +14,11 @@ on its own ``/wait`` route, so who may read an outcome is decided there, as
 before. Each entry carries its own caller's signed session token and is checked
 against the card's owner, the same check ``/wait`` makes on its headers; an
 entry that fails it reads ``missing``, as a card of another session does there.
+
+The backend waits for this answer for as long as it lives, so a request cut while it
+waits is a backend that ended (gatewayd was killed, say). Its calls have failed with it,
+and an answer to their cards would reach nobody while the page says it was sent. Those
+cards end after :data:`_CUT_GRACE_SECS`, not at the 120 s a silent caller has.
 """
 
 from __future__ import annotations
@@ -30,6 +35,11 @@ from kiro_crew.validation import ASK_WAIT_SLICE_SECS
 
 #: Most cards one request may name; the backend splits a longer list.
 WATCH_MAX_ASKS = 4096
+#: How often a waiting request looks whether the backend that sent it is still there.
+_LOOK_SECS = 0.5
+#: How long after its request was cut a card stays open for its call to poll it itself:
+#: a backend that lives does that once a slice (``mcp_ask_watch.WATCH_OFF_SECS``).
+_CUT_GRACE_SECS = ASK_WAIT_SLICE_SECS + 1.0
 
 
 def _attested(entries: list[dict[str, Any]]) -> list[tuple[str, str]]:
@@ -71,6 +81,33 @@ def _mark_polled(state: Any, ask_ids: list[str]) -> list[str]:
         if ask["future"].done():
             ended.append(ask_id)
     return ended
+
+
+async def _any_ends(request: web.Request, futures: list[asyncio.Future[Any]]) -> bool:
+    """Wait one slice for one of *futures* to end; False once *request*'s sender is gone."""
+    loop = asyncio.get_running_loop()
+    until = loop.time() + ASK_WAIT_SLICE_SECS
+    while (left := until - loop.time()) > 0:
+        # A card that reaches its deadline meanwhile is ended by its own watcher.
+        done, _ = await asyncio.wait(
+            futures, timeout=min(left, _LOOK_SECS), return_when=asyncio.FIRST_COMPLETED
+        )
+        if done:
+            break
+        transport = request.transport
+        if transport is None or transport.is_closing():
+            return False
+    return True
+
+
+async def _end_unpolled(state: Any, ask_ids: list[str]) -> None:
+    """End those of *ask_ids* no call polls within :data:`_CUT_GRACE_SECS`, as a stale card."""
+    polled = {a: ask["last_poll"] for a in ask_ids if (ask := state._agent_asks.get(a))}
+    await asyncio.sleep(_CUT_GRACE_SECS)
+    for ask_id, at in polled.items():
+        ask = state._agent_asks.get(ask_id)
+        if ask is not None and ask["last_poll"] == at:
+            QuestionCoordinator.resolve(state, ask_id, None, reason="expired")
 
 
 async def api_agent_ask_watch(request: web.Request) -> web.Response:
@@ -120,14 +157,14 @@ async def api_agent_ask_watch(request: web.Request) -> web.Response:
         # cancelled included): a live shield keeps a callback on its card's future.
         futures = [asyncio.shield(state._agent_asks[a]["future"]) for a in waiting]
         try:
-            # A card that reaches its deadline meanwhile is ended by its own watcher.
-            await asyncio.wait(
-                futures, timeout=ASK_WAIT_SLICE_SECS, return_when=asyncio.FIRST_COMPLETED
-            )
+            answerable = await _any_ends(request, futures)
         finally:
             for future in futures:
                 future.cancel()  # the shield only: the card's own future lives on
-        ready = _mark_polled(state, owned)
+        if answerable:
+            ready = _mark_polled(state, owned)
+        else:
+            await _end_unpolled(state, waiting)
     gone = [a for a in owned if a not in state._agent_asks]
     return web.json_response({"ready": ready, "missing": missing + gone})
 

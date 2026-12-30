@@ -712,6 +712,7 @@ def _request(st, body, *, session=SK, internal=True, ask_id=None):
     req.headers = {"X-Session-Key": session}
     req.get = lambda k, d=None: {"internal_auth": internal}.get(k, d)
     req.can_read_body = True
+    req.transport.is_closing.return_value = False
     req.match_info = {"ask_id": ask_id} if ask_id else {}
 
     async def _json():

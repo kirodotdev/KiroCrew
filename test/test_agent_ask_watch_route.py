@@ -6,7 +6,9 @@ from __future__ import annotations
 import asyncio
 import json
 
+import aiohttp
 import pytest
+from aiohttp import web
 from test_ask_question_blocking import QUESTIONS, SK, _HandlerState, _request
 
 from kiro_crew.dashboard.handlers import agent_ask_watch as route
@@ -159,3 +161,58 @@ def test_a_watch_that_times_out_leaves_no_shield_behind():
     body, before, after = asyncio.run(go())
     assert body == (200, {"ready": [], "missing": []})
     assert after == before
+
+
+def test_the_cards_of_a_backend_that_ended_end_too(_floor_monkeypatch):
+    """gatewayd was killed with a card open: an answer would reach no call, so the card
+    leaves the screen instead of taking one."""
+    _floor_monkeypatch.setattr(route, "ASK_WAIT_SLICE_SECS", default_timeout())
+    _floor_monkeypatch.setattr(route, "_LOOK_SECS", 0.01)  # flake-ok: a shortened poll interval
+    _floor_monkeypatch.setattr(route, "_CUT_GRACE_SECS", 0.0)
+
+    async def go():
+        st = await _opened(SK, OTHER)
+        before = _callbacks(st, "a0")
+
+        async def watch(request):
+            request["internal_auth"] = True
+            return await route.api_agent_ask_watch(request)
+
+        app = web.Application()
+        app["state"] = st
+        app.router.add_post("/watch", watch)
+        # As the dashboard serves it: a handler outlives its client (``TestServer`` would
+        # cancel it at the cut).
+        runner = web.AppRunner(app)
+        await runner.setup()
+        try:
+            await web.TCPSite(runner, "127.0.0.1", 0).start()
+            url = "http://127.0.0.1:%d/watch" % runner.addresses[0][1]
+            async with aiohttp.ClientSession() as backend:
+                asks = {"asks": [_ticket("a0", SK)]}
+                sent = asyncio.create_task(backend.post(url, json=asks))
+                await async_wait_until(lambda: _callbacks(st, "a0") != before)
+                sent.cancel()  # its connection closes with no answer read
+                await async_wait_until(lambda: st._agent_asks["a0"]["future"].done())
+        finally:
+            await runner.cleanup()
+        return st
+
+    st = asyncio.run(go())
+    assert st._agent_asks["a0"]["reason"] == "expired" and "a0" not in st._pending_questions
+    assert "a1" in st._pending_questions, "a card the request did not name stays"
+
+
+def test_a_card_its_call_polls_after_the_cut_stays(_floor_monkeypatch):
+    """The request failed and the backend lives: its call polls its own card."""
+    _floor_monkeypatch.setattr(route, "_CUT_GRACE_SECS", 0.0)
+
+    async def go():
+        st = await _opened(SK, SK)
+        ending = asyncio.create_task(route._end_unpolled(st, ["a0", "a1"]))
+        await asyncio.sleep(0)  # it has read when each was polled last
+        st._agent_asks["a0"]["last_poll"] += 1.0
+        await ending
+        return st
+
+    assert set(asyncio.run(go())._pending_questions) == {"a0"}
