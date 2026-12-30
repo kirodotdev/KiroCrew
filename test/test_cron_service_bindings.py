@@ -107,7 +107,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_load": ("function", False, "b76bacb293b4", "store_sync"),
     "_loop_stall_breaker_verdict": ("function", False, "f21e39ec5ffb", "stall_breaker"),
     "_merge_job_result": ("function", False, "73b9f40c4e1a", "run_merge"),
-    "_merge_terminal_state_locked": ("function", False, "6fff88a9b9c7", "run_merge"),
+    "_merge_terminal_state_locked": ("function", False, "e7b4242cc0c2", "run_merge"),
     "_merge_terminal_state_with_retry": ("function", True, "a15ce612fc0c", "run_merge"),
     "_next_wake_secs": ("function", False, "c2eec8a41739", "wake_timer"),
     "_on_timer": ("function", True, "b60c5fea256e", "wake_timer"),
@@ -142,6 +142,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     # The save's rising-edge auto-pause announcer, split out so the seam
     # import opens its reader.
     "_announce_saved_pause_edges": ("function", False, "a45ea0daa81c", "store_sync"),
+    "_save_ended_routine": ("function", False, "5d77a7b172fb", "cron"),
     "_save_held_run_records_locked": ("function", False, "b60c5fea256e", "run_merge"),
     "_saved_job_state": ("function", False, "7d3f7de35812", "run_merge"),
     "_session_process_handles": ("function", False, "21bf19694843", "run_kill"),
@@ -181,7 +182,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "clear_active_session_key": ("function", False, "6525c2a94d9c", "run_registry"),
     "count_enabled_from_disk": ("function", False, "fa6cfecd5574", "store_sync"),
     "create": ("classmethod", True, "44ceb0ae7bd2", "service_lifecycle"),
-    "defer_removal": ("function", False, "5b173dabdb37", "job_removal"),
+    "defer_removal": ("function", False, "6d3fd9f54743", "job_removal"),
     "discard_finished_run": ("function", False, "3da177de389d", "run_registry"),
     "enable_job": ("function", False, "871892528f47", "job_writes"),
     "enable_job_async": ("function", True, "9264bb7a4606", "job_writes"),

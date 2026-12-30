@@ -15584,6 +15584,7 @@
         "run_skipped_more": "另有 {{n}} 个",
         "run_skipped_paused": "{{name}}（已暂停）",
         "run_skipped_running": "{{name}}（正在运行）",
+        "run_skipped_owner": "{{name}}（只有所有者可以运行）",
         "batch_failed_other": "{{action}}：{{count}} 个任务中有 {{failed}} 个失败。失败的任务保持选中。",
         "batch_failed_reason_other": "{{action}}：{{count}} 个任务中有 {{failed}} 个失败（{{reason}}）。失败的任务保持选中。",
         "run_confirm_body": "每个任务现在都会开始一次新的运行。已暂停和正在运行的任务会被跳过。",
@@ -15656,6 +15657,7 @@
       "render_in": "渲染于",
       "resume": "恢复",
       "resume_to_run": "先恢复才能运行",
+      "routine_ended": "因被修改而暂停：它已不是你要求的那个例行任务。请在“{{ask}}”中重新提出，或将它作为普通任务恢复。",
       "retry": "重试",
       "run": "运行",
       "run_now": "立即运行",
@@ -23383,7 +23385,8 @@
       "context_leave_out": "不附带 {{name}}",
       "live_voice_not_ready": "实时对话尚未设置好。“设置 → Computer Use”会显示缺少什么。",
       "live_voice_no_permission": "此 AWS 配置文件未获准使用 Amazon Nova Sonic。请为它添加 bedrock:InvokeModel 权限。",
-      "live_voice_no_answer": "按“重试”，或在“设置 → Computer Use”中关闭实时对话。"
+      "live_voice_no_answer": "按“重试”，或在“设置 → Computer Use”中关闭实时对话。",
+      "live_voice_account_waits": "仍在等待你的 AWS 配置文件。如果它要求登录，请先登录，再按“重试”。"
     },
     "step": {
       "an_app": "某个应用",

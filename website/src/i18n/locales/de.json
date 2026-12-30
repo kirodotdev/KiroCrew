@@ -15992,6 +15992,7 @@
         "run_skipped_more": "+{{n}} weitere",
         "run_skipped_paused": "{{name}} (pausiert)",
         "run_skipped_running": "{{name}} (läuft bereits)",
+        "run_skipped_owner": "{{name}} (nur der Besitzer kann ihn ausführen)",
         "batch_failed_one": "{{action}}: {{failed}} von {{count}} Job fehlgeschlagen. Fehlgeschlagene Jobs bleiben ausgewählt.",
         "batch_failed_other": "{{action}}: {{failed}} von {{count}} Jobs fehlgeschlagen. Fehlgeschlagene Jobs bleiben ausgewählt.",
         "batch_failed_reason_one": "{{action}}: {{failed}} von {{count}} Job fehlgeschlagen ({{reason}}). Fehlgeschlagene Jobs bleiben ausgewählt.",
@@ -16071,6 +16072,7 @@
       "render_in": "Rendern in",
       "resume": "Fortsetzen",
       "resume_to_run": "Zum Ausführen fortsetzen",
+      "routine_ended": "Pausiert, weil er geändert wurde: Es ist nicht mehr die Routine, um die du gebeten hast. Bitte in „{{ask}}“ erneut darum oder setze ihn als normalen Job fort.",
       "retry": "Wiederholen",
       "run": "Ausführen",
       "run_now": "Jetzt ausführen",
@@ -23919,7 +23921,8 @@
       "context_leave_out": "{{name}} weglassen",
       "live_voice_not_ready": "Das Live-Gespräch ist nicht eingerichtet. Einstellungen → Computer Use zeigt, was fehlt.",
       "live_voice_no_permission": "Dieses AWS-Profil ist nicht berechtigt, Amazon Nova Sonic zu verwenden. Füge ihm die Berechtigung bedrock:InvokeModel hinzu.",
-      "live_voice_no_answer": "Drücke „Erneut versuchen“ oder schalte das Live-Gespräch unter Einstellungen → Computer Use aus."
+      "live_voice_no_answer": "Drücke „Erneut versuchen“ oder schalte das Live-Gespräch unter Einstellungen → Computer Use aus.",
+      "live_voice_account_waits": "Dein AWS-Profil antwortet noch nicht. Wenn es nach einer Anmeldung fragt, melde dich an und drücke dann „Erneut versuchen“."
     },
     "step": {
       "an_app": "einer App",

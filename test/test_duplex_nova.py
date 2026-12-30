@@ -13,9 +13,10 @@ import importlib.util
 import json
 import logging
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Optional
 
 import pytest
 import pytest_asyncio
@@ -23,6 +24,7 @@ import pytest_asyncio
 from kiro_crew import aws_consent, duplex_nova, speech_providers
 from kiro_crew.dashboard import duplex_voice
 from kiro_crew.platform.interfaces import (
+    DUPLEX_ACCOUNT_WAITS,
     DUPLEX_NO_ANSWER,
     DUPLEX_NO_PERMISSION,
     DUPLEX_NOT_READY,
@@ -266,18 +268,114 @@ async def test_keys_that_come_too_slowly_do_not_blame_the_setup(
     assert not service.region
 
 
+@pytest.mark.asyncio
+async def test_a_start_behind_an_account_that_does_not_answer_says_so_and_works_after_it(
+    service: _Service, account: SimpleNamespace
+) -> None:
+    _confirmed()
+    asked, done = threading.Event(), threading.Event()
+
+    def waits() -> None:
+        asked.set()
+        done.wait(FALLBACK_TIMEOUT_SECS)
+
+    account.then = waits
+    before = duplex_nova.PROVIDER.open_session(None)
+    first = asyncio.ensure_future(before.start())
+    try:
+        await async_wait_until(asked.is_set, describe=lambda: "AWS to be asked")
+        duplex_nova._LOOKUPS["voice"].until = time.monotonic()  # that start has given up
+        assert await duplex_nova.PROVIDER.open_session(None).start() == DUPLEX_ACCOUNT_WAITS
+        assert account.profiles == ["voice"]
+    finally:
+        done.set()
+        await first
+    await before.close()
+    lookup = duplex_nova._LOOKUPS["voice"]
+    await async_wait_until(lambda: lookup.until is None, describe=lambda: "the lookup's end")
+    session = duplex_nova.PROVIDER.open_session(None)
+    assert await session.start() is None
+    await session.close()
+
+
 def test_a_profiles_program_that_hangs_is_not_run_twice(
     account: SimpleNamespace, monkeypatch: Patch
 ) -> None:
     _confirmed()
-    monkeypatch.setattr(duplex_nova, "_ACCOUNT_SECS", 0)
-    with duplex_nova._LOOKUPS.setdefault("voice", threading.Lock()):  # the one before still runs
-        with pytest.raises(duplex_nova.Refused, match=DUPLEX_NO_ANSWER):
-            duplex_nova._keys_in_turn()
-        assert account.profiles == []
-        _confirmed(profile="works")  # another profile waits for none of that
-        duplex_nova._keys_in_turn()
-    assert account.profiles == ["works"]
+    waited: list[float] = []
+
+    class Turn(threading.Condition):
+        def wait(self, timeout: Optional[float] = None) -> bool:
+            assert timeout is not None
+            waited.append(timeout)
+            lookup.until = time.monotonic()  # as if that time had passed
+            return False
+
+    lookup = duplex_nova._Lookup()
+    lookup._turn = Turn()
+    monkeypatch.setitem(duplex_nova._LOOKUPS, "voice", lookup)
+    # The one before may take 100 s more and this start gives up after 50; and the other way round.
+    for left, own, waits in ((100, 50, 1), (50, 100, 1), (0, 100, 0), (100, 0, 0)):
+        waited.clear()
+        lookup.until = time.monotonic() + left
+        with pytest.raises(duplex_nova.Refused, match=DUPLEX_ACCOUNT_WAITS):
+            duplex_nova._keys_in_turn(time.monotonic() + own, threading.Event())
+        # Past either time it does not wait at all.
+        assert len(waited) == waits and all(0 < wait <= 50 for wait in waited)
+    assert account.profiles == []
+    _confirmed(profile="works")  # another profile waits for none of that
+    duplex_nova._keys_in_turn(time.monotonic() + 50, threading.Event())
+    assert account.profiles == ["works"] and waited == []
+
+
+@pytest.mark.asyncio
+async def test_a_conversation_closed_while_it_waited_runs_no_program(
+    service: _Service, account: SimpleNamespace, monkeypatch: Patch
+) -> None:
+    _confirmed()
+    lookup = duplex_nova._Lookup()
+    monkeypatch.setitem(duplex_nova._LOOKUPS, "voice", lookup)
+    asked, done = threading.Event(), threading.Event()
+
+    def waits() -> None:
+        asked.set()
+        done.wait(FALLBACK_TIMEOUT_SECS)
+
+    account.then = waits
+    before = duplex_nova.PROVIDER.open_session(None)
+    first = asyncio.ensure_future(before.start())
+    waited = threading.Event()
+    take = lookup.take
+    gone: list[bool] = []
+
+    def taken(by: float) -> bool:
+        waited.set()
+        gone.append(take(by))
+        return gone[-1]
+
+    try:
+        await async_wait_until(asked.is_set, describe=lambda: "AWS to be asked")
+        lookup.take = taken  # type: ignore[method-assign]
+        second = asyncio.ensure_future(duplex_nova.PROVIDER.open_session(None).start())
+        await async_wait_until(waited.is_set, describe=lambda: "the second to wait")
+        second.cancel()
+        await asyncio.wait([second])
+    finally:
+        done.set()
+        await first
+    await before.close()
+    await async_wait_until(
+        lambda: gone == [True] and lookup.until is None, describe=lambda: "the second's turn"
+    )
+    assert account.profiles == ["voice"]
+
+
+def test_a_start_that_gave_up_meanwhile_runs_no_program(account: SimpleNamespace) -> None:
+    _confirmed()
+    with pytest.raises(duplex_nova.Refused, match=DUPLEX_NO_ANSWER):
+        duplex_nova._keys_in_turn(time.monotonic(), threading.Event())
+    assert account.profiles == []
+    assert duplex_nova._LOOKUPS["voice"].until is None
 
 
 def test_a_start_that_waited_runs_nothing_for_a_confirmation_replaced_since(
@@ -285,22 +383,30 @@ def test_a_start_that_waited_runs_nothing_for_a_confirmation_replaced_since(
 ) -> None:
     _confirmed()
 
-    class Lock:
-        def acquire(self, timeout: float) -> bool:
+    class Turn(threading.Condition):
+        def wait(self, timeout: Optional[float] = None) -> bool:
             _confirmed(profile="other")
+            lookup.until = None  # the one before is through
             return True
 
-        def release(self) -> None: ...
-
-    monkeypatch.setitem(duplex_nova._LOOKUPS, "voice", Lock())
+    lookup = duplex_nova._Lookup()
+    lookup._turn = Turn()
+    lookup.until = time.monotonic() + 50
+    monkeypatch.setitem(duplex_nova._LOOKUPS, "voice", lookup)
     with pytest.raises(duplex_nova.Refused, match=DUPLEX_NOT_READY):
-        duplex_nova._keys_in_turn()
+        duplex_nova._keys_in_turn(time.monotonic() + 50, threading.Event())
     assert account.profiles == []
+    assert lookup.until is None
 
 
 def test_a_start_ends_before_the_seam_gives_it_up() -> None:
     assert duplex_nova._ACCOUNT_SECS < duplex_nova._ALL_SECS < duplex_voice.START_SECS
-    assert {DUPLEX_NOT_READY, DUPLEX_NO_ANSWER, DUPLEX_NO_PERMISSION} == duplex_voice.START_CODES
+    assert duplex_voice.START_CODES == {
+        DUPLEX_NOT_READY,
+        DUPLEX_NO_ANSWER,
+        DUPLEX_NO_PERMISSION,
+        DUPLEX_ACCOUNT_WAITS,
+    }
 
 
 # ── a session ──

@@ -15992,6 +15992,7 @@
         "run_skipped_more": "আরও {{n}}টি",
         "run_skipped_paused": "{{name}} (বিরতিতে)",
         "run_skipped_running": "{{name}} (আগে থেকেই চলছে)",
+        "run_skipped_owner": "{{name}} (শুধু মালিক এটি চালাতে পারেন)",
         "batch_failed_one": "{{action}}: {{count}} টির মধ্যে {{failed}} টি কাজ ব্যর্থ হয়েছে। ব্যর্থ কাজগুলো নির্বাচিত থাকে।",
         "batch_failed_other": "{{action}}: {{count}} টির মধ্যে {{failed}} টি কাজ ব্যর্থ হয়েছে। ব্যর্থ কাজগুলো নির্বাচিত থাকে।",
         "batch_failed_reason_one": "{{action}}: {{count}} টির মধ্যে {{failed}} টি কাজ ব্যর্থ হয়েছে ({{reason}})। ব্যর্থ কাজগুলো নির্বাচিত থাকে।",
@@ -16071,6 +16072,7 @@
       "render_in": "এতে দেখান",
       "resume": "আবার শুরু করো",
       "resume_to_run": "চালানোর জন্য আবার শুরু করো",
+      "routine_ended": "এটি পরিবর্তন করা হয়েছে বলে থামানো আছে: এটি আর তোমার চাওয়া রুটিন নয়। “{{ask}}”-এ আবার চাও, অথবা সাধারণ কাজ হিসেবে আবার শুরু করো।",
       "retry": "আবার চেষ্টা করুন",
       "run": "চালাও",
       "run_now": "এখনই চালান",
@@ -23919,7 +23921,8 @@
       "context_leave_out": "{{name}} বাদ দাও",
       "live_voice_not_ready": "লাইভ কথোপকথন সেট আপ করা নেই। কী বাকি আছে তা সেটিংস → Computer Use-এ দেখা যায়।",
       "live_voice_no_permission": "এই AWS প্রোফাইলের Amazon Nova Sonic ব্যবহার করার অনুমতি নেই। এতে bedrock:InvokeModel অনুমতি যোগ করো।",
-      "live_voice_no_answer": "“আবার চেষ্টা করো” চাপো, অথবা সেটিংস → Computer Use-এ লাইভ কথোপকথন বন্ধ করো।"
+      "live_voice_no_answer": "“আবার চেষ্টা করো” চাপো, অথবা সেটিংস → Computer Use-এ লাইভ কথোপকথন বন্ধ করো।",
+      "live_voice_account_waits": "তোমার AWS প্রোফাইলের জন্য এখনও অপেক্ষা চলছে। সেটা সাইন ইন করতে বললে সাইন ইন করো, তারপর “আবার চেষ্টা করো” চাপো।"
     },
     "step": {
       "an_app": "একটি অ্যাপ",

@@ -15584,6 +15584,7 @@
         "run_skipped_more": "他 {{n}} 件",
         "run_skipped_paused": "{{name}}（一時停止中）",
         "run_skipped_running": "{{name}}（実行中）",
+        "run_skipped_owner": "{{name}}（実行できるのはオーナーだけです）",
         "batch_failed_other": "{{action}}：{{count}} 件中 {{failed}} 件のジョブが失敗しました。失敗したジョブは選択されたままです。",
         "batch_failed_reason_other": "{{action}}：{{count}} 件中 {{failed}} 件のジョブが失敗しました（{{reason}}）。失敗したジョブは選択されたままです。",
         "run_confirm_body": "各ジョブが今すぐ新しい実行を開始します。一時停止中と実行中のジョブはスキップされます。",
@@ -15656,6 +15657,7 @@
       "render_in": "レンダリング:",
       "resume": "再開",
       "resume_to_run": "再開して実行",
+      "routine_ended": "変更されたため一時停止中です。依頼されたルーチンではなくなりました。「{{ask}}」でもう一度依頼するか、通常のジョブとして再開してください。",
       "retry": "再試行",
       "run": "実行",
       "run_now": "今すぐ実行",
@@ -23383,7 +23385,8 @@
       "context_leave_out": "{{name}} を含めない",
       "live_voice_not_ready": "ライブ会話の設定が完了していません。不足しているものは「設定 → コンピューター使用」に表示されます。",
       "live_voice_no_permission": "この AWS プロファイルには Amazon Nova Sonic の使用が許可されていません。bedrock:InvokeModel の権限を追加してください。",
-      "live_voice_no_answer": "「再試行」を押すか、「設定 → コンピューター使用」でライブ会話をオフにしてください。"
+      "live_voice_no_answer": "「再試行」を押すか、「設定 → コンピューター使用」でライブ会話をオフにしてください。",
+      "live_voice_account_waits": "AWS プロファイルの応答をまだ待っています。サインインを求められたら、サインインしてから「再試行」を押してください。"
     },
     "step": {
       "an_app": "アプリ",
