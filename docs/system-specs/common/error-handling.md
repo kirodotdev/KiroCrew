@@ -595,7 +595,8 @@ and the dashboard chat turn ends on the plain error card (`_on_acp_error_card`,
 `meta.error_kind: "throttle"` (`ERROR_KIND_META_KEY` and `THROTTLE_ERROR_KIND` in
 `dashboard/chat_utils.py`). That covers a provider throttle and Kiro's per-user limit
 alike, whether the ladder ran out before the first token or the one post-token continue
-was spent. The value is the transport's tag from the raw frame (`AcpError.throttle`),
+was spent (Kiro's per-user limit is not held to that one continue while the request limit
+gate is on). The value is the transport's tag from the raw frame (`AcpError.throttle`),
 never the card's prose, so a reader of the slot read (`GET /api/chat/slots/{slot}`)
 can key on the field. The field is not the row's `kind`: `kind` picks the card the
 dashboard draws, which merges and acts on a row with a `kind` differently

@@ -1582,6 +1582,13 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
     # continues) instead of double-running a side-effecting tool. We allow
     # EXACTLY ONE such retry per turn and model (_posttoken_retry_used one-shot; a
     # fallback swap after a capacity or throttle error re-arms it for the candidate).
+    # Kiro's per-user limit is the one exception while the gate paces it
+    # (request_limit_gate.paces): each throttle after output continues again. A long
+    # turn makes many model calls and Kiro can refuse any of them, so one continue
+    # does not carry it to its end. Kiro refuses a call before that call answers, so
+    # the output since the last continue came from calls it accepted: every continue
+    # moved the turn forward. The gate holds each one until the cool-down ends, and
+    # Stop and the turn credit cap still end the turn.
     #
     # PARITY NOTE: the subagent path carries a hand-maintained copy of
     # this ladder (subagent.py `_stream_with_transient_retry`) with
@@ -1651,12 +1658,17 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
         # by the enqueue.
         _announce_fallback_swap(turn, exc, _fb_candidate)
         slot._posttoken_retry_used = False
+    if request_limit_gate.paces(exc) or slot._transient_ladder_paced:
+        # The output ended the ladder of any refusal before it, whatever error came next,
+        # so a continue that is refused before its own output waits on a full window, not
+        # on what is left of one that opened earlier in the turn.
+        slot._transient_5xx_retries = 0
     _throttled = acp_error_is_throttle(exc)
     # A throttle waits out the provider's window before the same model hears the
     # continue; a move to a fallback candidate keeps the short wait, as the
     # pre-token swap does.
     if _throttled and not _fb_candidate:
-        _retry_delay = throttle_retry_delay(1)
+        _retry_delay = _throttle_retry_base_delay(exc, 1)
     else:
         _retry_delay = transient_retry_delay(1)
     await _recover_posttoken_transient(

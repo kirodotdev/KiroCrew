@@ -802,6 +802,130 @@ async def test_a_held_turn_that_kiro_throttles_shows_one_pending_row(gate, tmp_p
     assert len(pending) == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("paced", [True, False], ids=["gate-on", "gate-off"])
+async def test_a_turn_that_kiro_throttles_after_output_again_and_again_ends_answered(
+    gate, tmp_path, monkeypatch, paced
+):
+    """A long turn makes many model calls, and Kiro can refuse one after each part of it.
+    With the gate on, every such throttle continues the turn. With it off, the turn gets
+    its one continue and then ends on the throttle card."""
+    from unittest.mock import AsyncMock, patch
+
+    from chat_test_helpers import drain_background_tasks
+    from test_chat_requeue_resolved_stop import _client, _state, _wire
+
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+    if not paced:
+        monkeypatch.setattr(rlg, "gate_enabled", lambda: False)
+    sent: list[str] = []
+
+    async def _stream(msg):
+        sent.append(msg)
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=f"part {len(sent)}")
+        if len(sent) <= 3:
+            raise _raised(_LIVE_FRAME)
+        yield LLMEvent(kind=EVENT_COMPLETE)
+
+    state = _state(tmp_path, monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    _wire(state, _client(_stream))
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+    with patch.object(chat_runner, "_recovery_delay", new_callable=AsyncMock):
+        await _run_chat(state, slot, "hello")
+        await drain_background_tasks(state)
+    answered = 4 if paced else 2
+    assert sent[0] == "hello" and len(sent) == answered
+    assert all("Continue from where it stopped" in msg for msg in sent[1:])
+    parts = [row["content"] for row in slot.messages if row.get("role") == "assistant"]
+    assert parts == [f"part {n}" for n in range(1, answered + 1)]
+    assert _ends_on_the_throttle_card(slot) is not paced
+
+
+@pytest.mark.asyncio
+async def test_a_5xx_after_a_paced_continue_still_ends_the_turn(gate, tmp_path, monkeypatch):
+    """Only the limit the gate paces continues again: a server error keeps the one continue."""
+    from unittest.mock import AsyncMock, patch
+
+    from chat_test_helpers import drain_background_tasks
+    from test_chat_requeue_resolved_stop import _client, _state, _wire
+    from test_dashboard_chat import TestRunChatTransientRetry
+
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.providers.base import EVENT_TEXT_CHUNK, LLMEvent
+
+    sent: list[str] = []
+
+    async def _stream(msg):
+        sent.append(msg)
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=f"part {len(sent)}")
+        if len(sent) == 1:
+            raise _raised(_LIVE_FRAME)
+        raise AcpError(TestRunChatTransientRetry._TRANSIENT)
+
+    state = _state(tmp_path, monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    _wire(state, _client(_stream))
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+    with patch.object(chat_runner, "_recovery_delay", new_callable=AsyncMock):
+        await _run_chat(state, slot, "hello")
+        await drain_background_tasks(state)
+    assert len(sent) == 2
+    last = [row for row in slot.messages if row.get("role") != "done"][-1]
+    assert last["role"] == "error" and last["content"].startswith("Error:")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut_by", ["refusal", "5xx"])
+async def test_output_gives_a_later_refusal_the_whole_wait_again(
+    gate, tmp_path, monkeypatch, cut_by
+):
+    """A turn is refused before output, then works longer than the wait, then is cut after
+    output. A continue that is refused before its own output waits on a new window, not on
+    the one that opened with the first refusal."""
+    from unittest.mock import AsyncMock, patch
+
+    from chat_test_helpers import drain_background_tasks
+    from test_chat_requeue_resolved_stop import _client, _state, _wire
+    from test_dashboard_chat import TestRunChatTransientRetry
+
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+    sent: list[str] = []
+
+    async def _stream(msg):
+        sent.append(msg)
+        if len(sent) == 2:
+            slot._transient_ladder_started -= rlg.wait_secs() + 1
+        if len(sent) in (2, 4):
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=f"part {len(sent)}")
+        if len(sent) == 2 and cut_by == "5xx":
+            raise AcpError(TestRunChatTransientRetry._TRANSIENT)
+        if len(sent) < 4:
+            raise _raised(_LIVE_FRAME)
+        yield LLMEvent(kind=EVENT_COMPLETE)
+
+    state = _state(tmp_path, monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    _wire(state, _client(_stream))
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+    with patch.object(chat_runner, "_recovery_delay", new_callable=AsyncMock):
+        await _run_chat(state, slot, "hello")
+        await drain_background_tasks(state)
+    parts = [row["content"] for row in slot.messages if row.get("role") == "assistant"]
+    assert parts == ["part 2", "part 4"]
+    assert not _ends_on_the_throttle_card(slot)
+
+
 async def _throttled_once(
     state,
     slot,
