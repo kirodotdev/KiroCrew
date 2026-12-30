@@ -195,7 +195,7 @@ async def test_a_cancel_leaves_no_file_behind(
         if os.fspath(path) != str(left):
             return real_unlink(path, *args, **kwargs)
         loop.call_soon_threadsafe(started.set)
-        go.wait(10)
+        assert go.wait(10)
         real_unlink(path)
         loop.call_soon_threadsafe(done.set)
 

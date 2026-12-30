@@ -594,7 +594,7 @@ class TestTokenBudget:
             auto_test=False,
             work_dir=tmp_path,
             token_budget=500,
-            global_timeout=3600.0,
+            global_timeout=3600.0,  # flake-ok: read from the stepped clock, not real time
         )
         runner._notify = AsyncMock()
         runner._max_parallel_steps = 1  # as in a git run: step 2 is queued behind step 1
@@ -607,7 +607,8 @@ class TestTokenBudget:
             executed.append(task)
             if task is pair[0]:
                 run.tokens_used += 500 if limit == "tokens" else 0
-                clock.advance(2 * 3600.0 if limit == "time" else 0.0)
+                if limit == "time":
+                    clock.advance(2 * 3600.0)
             task.status = StepStatus.FAILED if task is broken else StepStatus.PASSED
             return task is not broken
 

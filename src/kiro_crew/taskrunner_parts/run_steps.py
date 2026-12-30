@@ -11,7 +11,9 @@ Instance fields written: ``_stall_cancelled_ids``.
 
 Instance fields read: ``_auto_test``, ``_ctx``, ``_global_timeout``, ``_max_parallel_steps``,
 ``_on_approval``, ``_on_tool_approval``, ``_require_verification``, ``_sessions``,
-``_task_admission``, ``_test_cmd``, ``_token_budget``, ``_work_dir``, ``_workflow_service``.
+``_task_admission``, ``_test_cmd``, ``_work_dir``, ``_workflow_service``.
+
+The helper ``_past_limit`` also reads ``_token_budget``.
 """
 
 from __future__ import annotations
