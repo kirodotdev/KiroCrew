@@ -70,6 +70,14 @@ async def test_a_run_belongs_to_the_chat_its_parent_session_is_or_was_of():
 
 
 @pytest.mark.asyncio
+async def test_a_runs_chat_after_a_restart_is_read_from_the_saved_session_map():
+    router = _router(chats={"chat-1": (("s1",), "/p")})
+    _held(router, "w1", "paused", "s1")
+    assert await router.chat_of_run("w1") == "chat-1"
+    assert await router.chat_of_run("unknown") is None
+
+
+@pytest.mark.asyncio
 async def test_a_turn_names_the_chat_before_the_session_map_does():
     router = _router(chats={"chat-old": (("s1",), "")})
     await router._ensure_chat_sessions()

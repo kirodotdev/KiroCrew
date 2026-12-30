@@ -48,7 +48,7 @@ def kas(monkeypatch):
     router = make_router(audit=lambda **_k: None)
     refusals: list[str] = []
 
-    async def no_refusal(_request, operation):
+    async def no_refusal(_request, operation, **_kw):
         refusals.append(operation)
         return None
 

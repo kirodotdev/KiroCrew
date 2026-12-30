@@ -40,7 +40,7 @@ def judged(monkeypatch) -> SimpleNamespace:
         seen.append(kwargs["chat"])
         return policy.StepGate()
 
-    async def _no_refusal(_request, _operation):
+    async def _no_refusal(_request, _operation, **_kw):
         return None
 
     router = make_router(gate=_gate, audit=lambda **_k: None)
