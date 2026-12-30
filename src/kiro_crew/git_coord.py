@@ -277,6 +277,17 @@ async def step_changed_nothing(run: Project, step: Task) -> bool:
     return head == step.start_sha and not await _worktree_has_changes(run)
 
 
+async def remove_files(*paths: str) -> None:
+    """Remove *paths* off the event loop, best effort; a cancel leaves none behind."""
+
+    def _remove() -> None:
+        for path in paths:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+
+    await asyncio.shield(asyncio.to_thread(_remove))
+
+
 async def snapshot(run: Project) -> str:
     """The id of all files in the run's worktree, committed or not, "" when unknown.
 
@@ -299,16 +310,16 @@ async def snapshot(run: Project) -> str:
         logger.debug("could not take a snapshot of %s", run.work_dir, exc_info=True)
         return ""
     finally:
-        for left in (copy, f"{copy}.lock") if copy else ():
-            with contextlib.suppress(OSError):
-                os.unlink(left)
+        if copy:
+            await remove_files(copy, f"{copy}.lock")
 
 
-async def re_run_needs_review(run: Project, step: Task, before: str) -> bool:
-    """True when a re-run of *step* that began at the snapshot *before* may lack its work.
+async def re_run_needs_review(run: Project, step: Task, *seen: str) -> bool:
+    """True when a re-run of *step* may lack its work.
 
-    That is when it left no other files than it found, or those the first attempt began
-    with, when any of the three snapshots is unknown, and when git ignores something in the
+    *seen* are the snapshots of the files the reviewer rejected and of those the re-run
+    began with. True when the re-run left one of these, or the files the first attempt began
+    with, when any of the snapshots is unknown, and when git ignores something in the
     worktree: the file the task asked for may be there and go away with it. Files are
     compared, not commits: who committed them, and whether a commit went through, does not
     count. False outside the run's own worktree, where a step has no diff, so its first
@@ -316,9 +327,9 @@ async def re_run_needs_review(run: Project, step: Task, before: str) -> bool:
     """
     if not _git_runs_in_own_worktree(run):
         return False
-    if not before or not step.start_tree:
+    if not all(seen) or not step.start_tree:
         return True
-    if await snapshot(run) in ("", before, step.start_tree):
+    if await snapshot(run) in ("", *seen, step.start_tree):
         return True
     return await ignored_paths(run) != []
 
@@ -343,7 +354,8 @@ async def commit_step(run: Project, step: Task) -> str:
 async def _commit_in_turn(run: Project, step: Task) -> str:
     """Stage, commit and settle the marks, with the run's commit lock held."""
     step.commit_sha = ""
-    step.commit_carries_passed_work = any(
+    # ``keep_worktree``: an error told the user that work no commit took is in this folder.
+    step.commit_carries_passed_work = run.keep_worktree or any(
         t.uncommitted_work and t.status is TaskStatus.PASSED for t in run.tasks if t is not step
     )
     try:
@@ -418,7 +430,7 @@ async def revert_step(run: Project, step: Task | None = None) -> bool:
     take back. Steps of one parallel group share the worktree, so a sibling may have
     committed on top of it meanwhile; then only that commit is undone, with
     ``git revert``, and every later commit stays. A step commit that is off the
-    ledger is left alone, and so is one that also holds a passed step's work. With a
+    ledger is left alone, and so is one that also holds an earlier step's work. With a
     step commit, the ledger check, the ``HEAD`` check and the reset or revert run under
     the run's commit lock, so no sibling commit lands between the check and the reset.
 
@@ -434,7 +446,7 @@ async def revert_step(run: Project, step: Task | None = None) -> bool:
         return False
     if step is not None and step.commit_carries_passed_work:
         logger.warning(
-            "not taking back step %d's commit in %s: it also holds a passed step's work",
+            "not taking back step %d's commit in %s: it also holds an earlier step's work",
             step.index,
             run.work_dir,
         )
@@ -1443,7 +1455,7 @@ async def _is_git_repo(path: str) -> bool:
         return False
     finally:
         if cleanup:
-            Path(cleanup).unlink(missing_ok=True)
+            await remove_files(cleanup)
 
 
 async def _git(
@@ -1477,7 +1489,7 @@ async def _git(
         output = await _read_git_output(proc, args, work_dir)
     finally:
         if cleanup:
-            Path(cleanup).unlink(missing_ok=True)
+            await remove_files(cleanup)
     command = " ".join(("git", *args))
     if proc.returncode != 0:
         # Replace, not strict: git's message is what the error is for, and a hook's

@@ -55,6 +55,7 @@ _STALL_TIMEOUT = STALL_TIMEOUT
 _STALL_CANCEL_TIMEOUT = STALL_CANCEL_TIMEOUT
 _DEFAULT_TOKEN_BUDGET = DEFAULT_TOKEN_BUDGET
 _HEARTBEAT_INTERVAL = 30  # watchdog checks process liveness every 30s
+_SAVE_RETRY_DELAYS = (0.5, 2.0)  # waits between the tries to save that a step passed
 _DEAD_THRESHOLD = 2  # consecutive dead checks before fail-fast reset
 _RESULT_MEM_CAP = 4000  # truncate task.result in memory after step completes
 _WORKFLOW_RESULT_SUMMARY_CAP = 120
@@ -109,6 +110,48 @@ class _MonotonicAge:
 _MonotonicAge.__module__ = "kiro_crew.taskrunner"
 
 
+async def _past_limit(runner: TaskRunner, run: Project) -> bool:
+    """True, with *run* failed and the user told, when no further step may start: the run's
+    time or tokens are used up. Asked right before each step, so a queued one stops too."""
+    # The run's age as the watchdog reads it (``_watchdog_loop``), taken where
+    # ``started_at`` was stamped, so the two global-timeout checks cannot disagree.
+    age = _MonotonicAge.of_run_start(run).age(run.started_at)
+    if runner._global_timeout > 0 and age >= runner._global_timeout:
+        run.status = "failed"
+        run.error = f"Global timeout ({int(runner._global_timeout)}s) exceeded"
+        await runner._notify("Error: Task timed out", run.error, run=run)
+        return True
+    if runner._token_budget > 0 and run.tokens_used >= runner._token_budget:
+        run.status = "failed"
+        run.error = f"Token budget exhausted ({run.tokens_used}/{runner._token_budget})"
+        await runner._notify("Error: Token budget exceeded", run.error, run=run)
+        return True
+    return False
+
+
+async def _save_passed_step(runner: TaskRunner, run: Project, task: Task) -> bool:
+    """Save that *task* passed, a few times if need be; False, with *run* failed, when it
+    could not be saved: a restart would bring the step back as pending and carry it out
+    twice, so nothing may be built on it. While the gateway stops, the run is left as it is
+    (``begin_shutdown``)."""
+    for delay in (*_SAVE_RETRY_DELAYS, None):
+        try:
+            await runner._apersist_runs()
+            return True
+        except TaskSnapshotError:
+            logger.warning("Could not save that task %d passed", task.index, exc_info=True)
+        if delay is not None:
+            await asyncio.sleep(delay)
+    if run.status == "running" and not runner._stopping():
+        run.status = "failed"
+        run.error = (
+            f"Task {task.index} is done, but that could not be saved, so the run stopped. "
+            "Check the free disk space, then resume the run."
+        )
+        await runner._notify("Error: Task not saved", run.error, run=run)
+    return False
+
+
 async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> None:
     if self._require_verification and not (self._auto_test and self._test_cmd):
         # No step could ever verify: stop before any agent turn edits the tree.
@@ -122,9 +165,6 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
     # in it and a rejected step's reset deletes them, so each step runs, commits and is
     # reviewed before the next one starts, whatever the knob says.
     max_parallel_steps = 1 if run.branch_name else self._max_parallel_steps
-    # The run's age as the watchdog reads it (``_watchdog_loop``), taken where
-    # ``started_at`` was stamped, so the two global-timeout checks cannot disagree.
-    run_age = _MonotonicAge.of_run_start(run)
     pending = [t for t in run.tasks if t.status == TaskStatus.PENDING]
     already_done = {
         t.index for t in run.tasks if t.status in (TaskStatus.PASSED, TaskStatus.SKIPPED)
@@ -138,15 +178,7 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
             # A run still ``running`` is left so: the process is stopping, and
             # the restart resumes it from its checkpoint (``begin_shutdown``).
             break
-        if self._global_timeout > 0 and run_age.age(run.started_at) >= self._global_timeout:
-            run.status = "failed"
-            run.error = f"Global timeout ({int(self._global_timeout)}s) exceeded"
-            await self._notify("Error: Task timed out", run.error, run=run)
-            break
-        if self._token_budget > 0 and run.tokens_used >= self._token_budget:
-            run.status = "failed"
-            run.error = f"Token budget exhausted ({run.tokens_used}/{self._token_budget})"
-            await self._notify("Error: Token budget exceeded", run.error, run=run)
+        if await _past_limit(self, run):
             break
         resolved = [next((t for t in run.tasks if t.index == ref.index), ref) for ref in group]
         if len(resolved) == 1:
@@ -180,6 +212,8 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
                     if run.status != "running" or self._stopping():
                         # A sibling paused or failed the run, or the gateway began to stop,
                         # while this step queued: it stays PENDING and a Resume runs it.
+                        return False
+                    if await _past_limit(self, run):
                         return False
                     return await self._execute_single_task(
                         run,
@@ -394,15 +428,10 @@ async def _execute_single_task(
                 await handle.cancel_async(task.error or "run paused")
             else:
                 await handle.fail_async(task.error or "step failed")
-    if success:
-        # Saved per step, not only when its group ends: a crash while a sibling or a
-        # revised plan's next step runs would bring this step back as pending, and the
-        # resume would carry it out twice.
-        try:
-            await self._apersist_runs()
-        except TaskSnapshotError:
-            # The step did pass; the save that ends its group reports a lasting fault.
-            logger.warning("Could not save that task %d passed", task.index, exc_info=True)
+    # Saved per step, not only when its group ends, and before it is published as finished:
+    # a crash while a sibling or a revised plan's next step runs would lose it.
+    if success and not await _save_passed_step(self, run, task):
+        return False
     # A step back at PENDING did not finish: it paused the run (an [OPTIONS:] ask,
     # a denied approval) and Resume runs it again under the same agent id, so it
     # gets no ``agent_finished``, like a step a pause or a restart cut. So does a
@@ -514,9 +543,7 @@ async def _try_replan(self: TaskRunner, run: Project, failed_task: Task) -> bool
     for task in new_tasks:
         if run.status != "running" or self._stopping():
             break
-        if self._token_budget > 0 and run.tokens_used >= self._token_budget:
-            run.status = "failed"
-            run.error = f"Token budget exhausted ({run.tokens_used}/{self._token_budget})"
+        if await _past_limit(self, run):
             return False
         sk = f"{_SESSION_PREFIX}:{run.task_id}:task{task.index}"
         try:

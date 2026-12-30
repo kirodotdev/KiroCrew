@@ -458,6 +458,7 @@ async def execute_single_task(
             success, review_unverified = False, True  # the review's own commands did it
         elif not review_ok:
             undone = False
+            rejected = await git_coord.snapshot(run) if run.branch_name else ""
             if committed and run.branch_name:
                 try:
                     undone = await git_coord.revert_step(run, task)
@@ -490,7 +491,7 @@ async def execute_single_task(
                     again = await git_coord.commit_step(run, task)
                 except Exception:
                     pass
-                if await git_coord.re_run_needs_review(run, task, before):
+                if await git_coord.re_run_needs_review(run, task, rejected, before):
                     # Rejected, and the re-run may still lack the work: it passes only when
                     # the reviewer finds the task done in the files as they are.
                     success = await self_review(
@@ -1893,4 +1894,4 @@ async def run_tests(test_cmd: list[str], work_dir: Path) -> tuple[bool | None, s
             await _reap_process_group(proc)
             _close_proc_pipes(proc)
         if cleanup:
-            Path(cleanup).unlink(missing_ok=True)
+            await git_coord.remove_files(cleanup)

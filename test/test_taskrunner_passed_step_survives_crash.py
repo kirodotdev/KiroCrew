@@ -13,6 +13,7 @@ import pytest
 
 from kiro_crew import git_coord, task_executor, taskrunner
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
+from kiro_crew.taskrunner_parts import run_steps
 from kiro_crew.workflow_memory import TaskSnapshotError
 
 
@@ -83,21 +84,75 @@ async def test_a_passed_step_of_a_revised_plan_is_kept(
 
 
 @pytest.mark.asyncio
-async def test_a_failed_save_does_not_fail_the_step(
+@pytest.mark.parametrize("fails", [1, 99], ids=["once", "always"])
+@pytest.mark.parametrize("plan", ["one group", "two groups", "revised plan"])
+async def test_a_step_is_finished_only_once_that_is_saved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: int, plan: str
+) -> None:
+    """The disk is full when a step passes: nothing runs on, and the step runs once."""
+    runner = _runner(tmp_path)
+    monkeypatch.setattr(run_steps, "_SAVE_RETRY_DELAYS", (0, 0))
+    # One slot: step 2 is queued while step 1 passes.
+    monkeypatch.setattr(runner, "_max_parallel_steps", 1)
+    pair = [Step(index=i, title=f"S{i}", description="d") for i in (1, 2)]
+    if plan == "two groups":
+        pair[1].depends_on = [1]
+    broken = Step(index=1, title="S0", description="d")
+    revised = plan == "revised plan"
+    run = _registered(runner, tmp_path, *([broken] if revised else pair))
+    replan = AsyncMock(return_value=pair)
+    monkeypatch.setattr(runner, "_decompose", replan)
+    run.workflow_run_id = "w1"
+    published = AsyncMock()
+    runner._workflow_service = MagicMock(step=published, set_source=AsyncMock())
+    notified = AsyncMock()
+    monkeypatch.setattr(runner, "_notify", notified)
+    real_save, left = runner._apersist_runs, [fails]
+    ran: list[Step] = []
+
+    async def save() -> None:
+        if ran and ran[-1] is not broken and left[0]:
+            left[0] -= 1
+            raise TaskSnapshotError("full")
+        await real_save()
+
+    async def execute(*, task: Step, **_kw) -> bool:
+        ran.append(task)
+        task.status = StepStatus.FAILED if task is broken else StepStatus.PASSED
+        return task is not broken
+
+    monkeypatch.setattr(taskrunner, "execute_single_task", execute)
+    monkeypatch.setattr(runner, "_apersist_runs", save)
+    await runner._execute_tasks(run, "hk")
+
+    lasting = fails > 1
+    finished = [c.args[1] for c in published.await_args_list if c.kwargs["status"] == "finished"]
+    assert [t for t in ran if t is not broken] == (pair[:1] if lasting else pair)
+    assert finished == ([] if lasting else [t.index for t in pair])
+    assert [t.status for t in pair] == [
+        StepStatus.PASSED,
+        StepStatus.PENDING if lasting else StepStatus.PASSED,
+    ]
+    assert run.status == ("failed" if lasting else "running")
+    assert ("could not be saved" in run.error) is lasting
+    told = [c.args[0] for c in notified.await_args_list]
+    assert told.count("Error: Task not saved") == int(lasting)
+    assert replan.await_count == int(revised)
+
+
+@pytest.mark.asyncio
+async def test_a_save_that_fails_while_the_gateway_stops_leaves_the_run_to_the_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = _runner(tmp_path)
+    monkeypatch.setattr(run_steps, "_SAVE_RETRY_DELAYS", ())
     step = Step(index=1, title="S1", description="d")
     run = _registered(runner, tmp_path, step)
-
-    async def execute(*, task: Step, **_kw) -> bool:
-        task.status = StepStatus.PASSED
-        return True
-
-    monkeypatch.setattr(taskrunner, "execute_single_task", execute)
+    monkeypatch.setattr(taskrunner, "execute_single_task", AsyncMock(return_value=True))
     monkeypatch.setattr(runner, "_apersist_runs", AsyncMock(side_effect=TaskSnapshotError("full")))
-    assert await runner._execute_single_task(run, step, "hk") is True
-    assert step.status is StepStatus.PASSED
+    monkeypatch.setattr(runner, "_stopping", lambda: True)
+    assert await runner._execute_single_task(run, step, "hk") is False
+    assert run.status == "running" and run.error == ""
 
 
 @pytest.mark.asyncio
