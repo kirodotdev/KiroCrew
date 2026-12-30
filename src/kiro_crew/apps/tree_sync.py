@@ -1,4 +1,4 @@
-"""Put an updated app's files on disk before its record names them.
+"""Put an installed or updated app's files on disk before its record names them.
 
 A copy lives in the page cache first, and a file system may commit a new file's name
 long before its bytes. A power cut in between leaves every file there and empty, the
