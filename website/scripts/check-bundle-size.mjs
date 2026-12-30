@@ -279,7 +279,7 @@ export const CHUNK_BUDGETS = {
   // Most of it is the dashboard's compiled stylesheet as one string
   // (`apps/mochi/src/shared/themes.ts` imports `index.css?inline`), so it grows with
   // every Tailwind utility class the dashboard uses for the first time.
-  mochiLanguage: 525 * KB, // measured 511,949 B
+  mochiLanguage: 527 * KB, // measured 537,985 B
 }
 
 const REPORT_PATH = path.resolve('dist', 'bundle-report.json')
