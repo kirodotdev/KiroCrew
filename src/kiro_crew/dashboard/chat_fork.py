@@ -937,7 +937,8 @@ async def fork_slot(
 
     ``before_ack``, when given, is awaited on the child after its transcript save and
     before the acknowledgment check, so a source deleted while it runs still rolls the
-    child back. A raise there withdraws the child and is re-raised.
+    child back. A raise there deletes the child's saved transcript, withdraws the
+    child and is re-raised.
 
     ``recheck``, when given, is a SYNCHRONOUS re-assertion of whatever the caller
     decided before handing over: it runs immediately before the child is minted
@@ -1700,7 +1701,25 @@ async def fork_slot(
         )
         if before_ack is not None:
             # The caller's own durable write, inside the acknowledgment boundary.
-            await before_ack(new_slot)
+            try:
+                await before_ack(new_slot)
+            except Exception:
+                # The transcript is saved but the fork is not acknowledged, and the
+                # withdrawal below keeps a record that holds messages. Remove it as
+                # the deleted-source rollback does, so a retry adds no copy.
+                if state.conversation_log is not None:
+                    try:
+                        await asyncio.to_thread(
+                            state.conversation_log.delete_session, slot_history_key(new_slot)
+                        )
+                    except Exception:
+                        logger.error(
+                            "chat_fork: removing the unacknowledged fork transcript for %s "
+                            "raised; a copy of the source remains on disk",
+                            new_slot.key,
+                            exc_info=True,
+                        )
+                raise
     except Exception:
         # The child's row was announced when the mint block exited. A partial
         # save can leave message rows, and the withdrawal keeps such a record.

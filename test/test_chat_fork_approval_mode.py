@@ -143,7 +143,7 @@ async def test_a_fork_of_an_owner_set_trust_chat_opens_on_trust(state, sel, kept
     assert child._trust_owner_set is True
     assert child._posture_inherited is False
     assert kept == [True]
-    assert sel.mode_changes() == [("chat_default_mode", "mode_change:trust")]
+    assert sel.mode_changes() == [("chat_fork_mode", "mode_change:trust")]
 
 
 @pytest.mark.asyncio
@@ -153,15 +153,33 @@ async def test_a_failed_save_fails_the_fork_and_leaves_no_trust(
     from kiro_crew.dashboard import chat_trust_restart
 
     _hold(state._slots["parent"], trust=True, owner_set=True)
-    monkeypatch.setattr(chat_trust_restart, "record_acknowledged", lambda state: False)
     before = set(state._slots)
+    children: list[str] = []
+
+    def _refused(state: Any) -> bool:
+        from kiro_crew.dashboard.chat_utils_slots import slot_history_key
+
+        for key in set(state._slots) - before:
+            history_key = slot_history_key(state._slots[key])
+            assert state.conversation_log.has_log(history_key)  # saved before this write
+            children.append(history_key)
+        return False
+
+    monkeypatch.setattr(chat_trust_restart, "record_acknowledged", _refused)
 
     status, body = await _post_fork(state)
 
     assert status == 503
     assert body["code"] == "mode_not_saved"
     assert set(state._slots) == before
-    assert not any(s._trust for k, s in state._slots.items() if k != "parent")
+    # The child's transcript was saved before the refused write; it goes too, so
+    # a retry leaves no copy for Older Sessions.
+    assert len(children) == 1
+    assert not state.conversation_log.has_log(children[0])
+    assert sel.mode_changes() == [
+        ("chat_fork_mode", "mode_change:trust"),
+        ("chat_fork_mode", "mode_change:normal"),
+    ]
 
 
 @pytest.mark.asyncio

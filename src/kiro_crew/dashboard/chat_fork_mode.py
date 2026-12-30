@@ -14,7 +14,7 @@ YOLO, a posture the source inherited from the agent that created it, a Shared Cr
 teammate's fork, a relayed pane's, a crewmate's chat, and the New chat default
 (``dashboard.default_approval_mode``). The ``approval_modes`` policy still applies.
 The seed is ``slot_approval_seed.seed_slot_approval`` under the SEL caller
-``chat_default_mode.SEED_CALLER``.
+``chat_fork_mode``.
 """
 
 from __future__ import annotations
@@ -88,11 +88,11 @@ def fork_mode_stamp(state: Any, source: Any) -> Callable[[Any], None]:
             return
         if getattr(child, "_mode_own_pick", False) is True:
             return
-        from kiro_crew.dashboard.chat_default_mode import SEED_CALLER
         from kiro_crew.dashboard.slot_approval_seed import seed_slot_approval
 
-        # Carried only from the owner's own Trust (carries_trust).
-        seed_slot_approval(state, child, "trust", caller=SEED_CALLER, owner_set=True)
+        # Carried only from the owner's own Trust (carries_trust). Its own caller, so
+        # the security event log tells a fork carry from a New chat default.
+        seed_slot_approval(state, child, "trust", caller="chat_fork_mode", owner_set=True)
 
     return _stamp
 

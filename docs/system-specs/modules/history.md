@@ -2477,9 +2477,9 @@ no longer destroy older turns.
   again and leaves a child the owner already picked a mode on (`_mode_own_pick`)
   alone. The kept-chats record is written inside `fork_slot` (`before_ack`), before
   its last deleted-source check; a record the disk refused takes the Trust back,
-  withdraws the child and answers 503 `mode_not_saved`. The `approval_modes` policy
-  applies, and the seed is recorded as `mode_change:trust` under
-  `chat_default_mode`. The agent `session_fork` path keeps the creator's posture
+  deletes the child's saved transcript, withdraws the child and answers 503
+  `mode_not_saved`. The `approval_modes` policy applies, and the seed is recorded
+  as `mode_change:trust` under `chat_fork_mode`. The agent `session_fork` path keeps the creator's posture
   (`approval_inheritance`).
 - **Fork into a new folder**: the same message menu lists "Fork into a new
   folder" last among the fork entries, for a chat that runs on this machine whose
