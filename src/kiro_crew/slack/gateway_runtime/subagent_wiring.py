@@ -778,7 +778,7 @@ def _init_subagents(self: GatewayOrchestrator) -> None:
         # Never left waiting: a notice that waits (a busy or paused parent) can outlive
         # the fact it states. A declined notice is offered again after the gap.
         stale = not notice_fact_holds(info, reason)
-        if stale or slot.running or slot._queue or crew_pause.holds_slot(slot):
+        if stale or slot.running or slot._queue or crew_pause.holds_automatic(slot):
             return False
         # A person's Stop keeps this tab's sub-agent reports for its next turn; a
         # notice about one of those children starts no turn there either.

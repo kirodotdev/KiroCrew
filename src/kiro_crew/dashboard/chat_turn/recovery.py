@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         effective_session_key,
         logger,
         model_is_unusable,
+        runtime_death,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_stats import _emit_recovery_outcome
@@ -687,6 +688,7 @@ def _replay_live(state: DashboardState, slot: _ChatSlot) -> LiveSlot:
         stopping=slot._stopping,
         user_input=bool(person_pending_steers(slot)) or _has_user_queued_followup(slot),
         session_stop_generation=lambda key: _session_stop_generation_for(sessions, key),
+        soft=getattr(slot, "_stop_state", "") == "soft_pending",
     )
 
 
@@ -704,9 +706,24 @@ def _rearm_allowances(
         PoisonedConversationEscalation(slot).refund_one_shot()
 
 
+def _hand_back_charge(slot: _ChatSlot, queue_id: str) -> None:
+    """Give back the one attempt a cancelled engine retry spent, and no other."""
+    from kiro_crew.dashboard.recovery_replays import DISCARD_ONE_SHOT, SHARED_DEATH, replays_of
+
+    charged = replays_of(slot).take_charge(queue_id)
+    if charged == DISCARD_ONE_SHOT:
+        _rearm_allowances(slot, (), discard_one_shot=True)
+    elif charged == SHARED_DEATH:
+        runtime_death.take_back_shared_death(slot.key)
+    elif charged:
+        setattr(slot, charged, max(0, getattr(slot, charged) - 1))
+
+
 def _drop_queued_replay(state: DashboardState, slot: _ChatSlot, queue_id: str) -> None:
-    """Remove a revoked recovery replay's queue entry and its placeholder row."""
+    """Remove a revoked recovery replay's queue entry and its placeholder row, and hand
+    back the attempt it was charged."""
     slot.queue_remove_by_id(queue_id)
+    _hand_back_charge(slot, queue_id)
     if _remove_queued_by_id(slot.messages, queue_id):
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": queue_id})
 
@@ -751,31 +768,28 @@ async def _drop_revoked_replays(state: DashboardState, slot: _ChatSlot) -> bool:
 
     replays = replays_of(slot)
     for family in ENTRY_FAMILIES:
-        entry_id = replays.entry_id(family)
-        if not entry_id:
-            continue
         policy = POLICIES[family]
         if policy.swept_at == "step" and replays.sweep(
             (q.get("id") for q in slot._queue), (family,)
         ):
             _rearm_allowances(slot, policy.sweep_refunds)
-            continue
-        revocation = replays.revalidate(family, _replay_live(state, slot))
-        if not revocation.revoked:
-            continue
-        _drop_queued_replay(state, slot, entry_id)
-        replays.disarm(family)
-        _rearm_allowances(
-            slot, policy.drain_refunds, discard_one_shot=policy.refunds_discard_one_shot
-        )
-        notice = cancel_notice(family, revocation)
-        if notice:
-            slot.append(
-                "notice", notice, "msg msg-info", meta=cancel_notice_meta(family, revocation)
+        for entry_id in replays.entry_ids(family):
+            revocation = replays.revalidate(family, _replay_live(state, slot), entry_id)
+            if not revocation.revoked:
+                continue
+            _drop_queued_replay(state, slot, entry_id)
+            replays.disarm(family, entry_id)
+            _rearm_allowances(
+                slot, policy.drain_refunds, discard_one_shot=policy.refunds_discard_one_shot
             )
-        logger.info(policy.drain_log, slot.key, *log_args(family, revocation))
-        if not slot._queue:
-            return True
+            notice = cancel_notice(family, revocation)
+            if notice:
+                slot.append(
+                    "notice", notice, "msg msg-info", meta=cancel_notice_meta(family, revocation)
+                )
+            logger.info(policy.drain_log, slot.key, *log_args(family, revocation))
+            if not slot._queue:
+                return True
     return False
 
 
@@ -808,9 +822,12 @@ async def _replay_vetoed_at_consume(
         if family not in claimed:
             continue
         policy = POLICIES[family]
-        revocation = replays.revalidate(family, _replay_live(state, slot))
+        entry_id = replays.entry_id(family)
+        revocation = replays.revalidate(family, _replay_live(state, slot), entry_id)
+        if revocation.revoked:
+            _hand_back_charge(slot, entry_id)
         if revocation.revoked or not policy.consume_keeps_record:
-            replays.disarm(family)
+            replays.disarm(family, entry_id)
         if revocation.revoked:
             _rearm_allowances(
                 slot, policy.consume_refunds, discard_one_shot=policy.refunds_discard_one_shot
@@ -1150,8 +1167,8 @@ async def _requeue_after_prompt_busy(
     past it, or nested, the transcript says so instead.
 
     *_stop_pressed* is ``_on_prompt_busy``'s live Stop read: a Stop that already
-    resolved to idle is invisible to ``_should_suppress_requeue`` and
-    ``_queue_recovery`` takes no Stop snapshot of its own, so this gate is the
+    resolved to idle is invisible to ``_should_suppress_requeue`` and the record
+    ``_queue_recovery`` arms sees only a later one, so this gate is the
     only place it can veto the replay (the same pairing as the other arms).
     """
     from kiro_crew.dashboard import gateway_notice as gn
@@ -1187,6 +1204,7 @@ async def _requeue_after_prompt_busy(
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=_requeue_payload,
             provenance=_provenance if not _turn_emitted else None,
+            charged="_prompt_busy_retries",
         )
     elif slot._prompt_busy_retries > 3:
         slot.append(

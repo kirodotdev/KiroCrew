@@ -5,8 +5,10 @@ from unittest.mock import MagicMock
 import pytest
 from chat_test_helpers import _make_state
 
+from kiro_crew.dashboard.chat_handlers import _wait_over_refusal
 from kiro_crew.dashboard.chat_persistence import _display_tail
 from kiro_crew.dashboard.chat_resume_all import collect_interrupted_idle
+from kiro_crew.dashboard.handlers.notification_inbox import _offered
 from kiro_crew.dashboard.slot_persistence import turn_marker
 from kiro_crew.dashboard.state import is_turn_interrupted
 from kiro_crew.scheduling import idle
@@ -77,6 +79,39 @@ def test_the_session_list_and_resume_all_offer_the_cut_turn(tmp_path):
 
     assert slot.to_dict()["interrupted"] is True
     assert [name for name, _slot in collect_interrupted_idle(state)] == ["chat-1"]
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["answered", "failed"])
+def test_the_choices_of_a_finished_wake_up_stay_open_above_a_cut_turn(tmp_path, answered):
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    asks = _row("assistant", "Which one?\n\n[OPTIONS: Red | Blue]")
+    failed = [] if answered else [_row("error", "the connection was lost")]
+    for row in [*FIRST, *CUT, REMINDER[0], asks, *failed]:
+        slot.append(row["role"], row["content"], "msg", meta=row["meta"])
+
+    row = slot.to_dict()
+
+    assert row["interrupted"] is True and row["interrupted_below_wakes"] is answered
+    assert _offered(row) == (["Red", "Blue"] if answered else [])
+    # The send gate takes the answer exactly while the choice is offered.
+    assert (_wait_over_refusal(slot, row["options_ts"]) is None) is answered
+
+
+@pytest.mark.parametrize("wake", ["webhook", "cron"])
+def test_a_wake_up_without_a_reply_does_not_reopen_the_choices_of_the_cut_turn(tmp_path, wake):
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    asks = _row("assistant", "Which one?\n\n[OPTIONS: Red | Blue]")
+    refused = [WAKES[wake][0], _row("error", "pick another model", kind="model_unavailable")]
+    for row in [CUT[0], asks, CUT[2], *refused]:
+        slot.append(row["role"], row["content"], "msg", meta=row["meta"])
+
+    row = slot.to_dict()
+
+    assert row["interrupted"] is True and row["interrupted_below_wakes"] is False
+    assert row["options"] == ["Red", "Blue"] and _offered(row) == []
+    assert _wait_over_refusal(slot, slot.messages[1]["ts"]) is not None
 
 
 @pytest.mark.parametrize("wake", [REMINDER, REMINDER[:1]], ids=["answered", "failed"])

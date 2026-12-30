@@ -623,7 +623,10 @@ debugging off, under `auto` and on a hand pick alike.
 
 A Kiro's Chromium that exits before its debugging port opens, or before the
 daemon answers, fails the start at once
-with `Kiro's Chromium exited with code <n>`. On macOS and Linux its stderr goes
+with `Kiro's Chromium exited with code <n>`, also when the start first meets the
+closed connection (the local-network grant and the credentials go to the browser
+before the daemon starts): it then waits up to 2 s for the exit code instead of
+answering `relay is not connected`. On macOS and Linux its stderr goes
 to a pipe of the gateway's own, drained for the browser's whole life (only the
 oldest 4 KiB and the newest 4 KiB kept, in memory; `chromium_stderr.py`), and
 its last stderr lines

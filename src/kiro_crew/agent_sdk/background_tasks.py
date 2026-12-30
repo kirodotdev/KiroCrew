@@ -1430,6 +1430,11 @@ def provider_job_wake_seq(provider: Any) -> tuple[int, int]:
     return started, ended
 
 
+def provider_waiting_turn(provider: Any) -> object | None:
+    """The first frame of the turn *provider*'s agent began, while nobody reads it; else None."""
+    return getattr(getattr(_session_client(provider), "_handle", None), "_agent_turn_start", None)
+
+
 def provider_wake_request(provider: Any, request_id: Any, session_key: str) -> bool:
     """Whether *request_id* on *provider* is an ask a job's wake turn raised.
 

@@ -2018,6 +2018,27 @@ not retried for that fault: the conversation is already cleared and only the rec
 missing. A refused press shows a notice by cause:
 `slot_queue_pending` says to wait, `turn_in_flight` says to stop the turn first.
 
+**What Resume runs first.** Resume all owes each session the turn the pause stopped.
+Until that turn is handed back, whatever starts or queues without a person (a loop, a
+finished terminal command, another chat's or an app's message, a job's or a sub-agent's
+report) waits behind it and then runs once, in order. All of them ask one question,
+`crew_pause.holds_automatic` (`holds_queue` for a queue). A person's own words run first,
+and carry the thread on in place of a Continue. The pause also cancels a retry the stopped
+turn had queued for itself, so the turn is continued in its place, by Resume all and by the
+member's own Continue (`handlers/crew_pause.py::continues_first`), which runs it before what
+queued without a person, as Resume all does. A person's Stop ends what is owed, before,
+during or after the pause (`crew_pause.stop_for_person`, `note_idle_stop` for a session
+already idle). It names that one turn: Pause all still records a later one it stops. An
+accepted Stop is stored before it answers (`crew_pause.save_stops`, the record's `ended`,
+which a version without it ignores), after everything the Stop cancels is cancelled, so a
+restart does not bring the turn back. The session stays held and among the stopped ones, so
+the Board and the chat still offer its own Continue, which runs that turn. Every write of the
+pause file reads the Stops accepted so far (`crew_pause._with_stops`), so none under way
+undoes one. When the disk or the size cap refuses it, or the file cannot be read, the Stop
+still holds until a restart, the chat says that it is not saved, and another Stop tries
+again. The debt ends with the Resume however that ends; a session whose Continue is refused
+(live sub-agents, say) stays paused with its queue kept.
+
 **Pause.** A Bot's pause IS conductor mode's Pause all with the Bot's own pinned
 thread as the root: one record in `crew_pause.py`, no store of its own
 (decision 2026-12-01). A quiet **Pause** pill sits beside Fresh start in the

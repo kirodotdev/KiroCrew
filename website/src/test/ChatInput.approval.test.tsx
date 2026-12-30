@@ -839,6 +839,24 @@ describe('ChatInput approval flow', () => {
  * (turn stopped / timed out / process replaced), so it answers 404. The card
  * must clear instead of lingering on screen with every button dead.
  */
+describe('ChatInput with several open approvals', () => {
+  it('leaves the first card in place when a second request arrives, and counts them', async () => {
+    const store = createTestStore(stateWithApproval())
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    expect(screen.queryByTestId('approval-position')).not.toBeInTheDocument()
+    const button = screen.getByText('Allow once')
+    act(() => {
+      store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: 'Running: rm -r dir_two', meta: { approval_id: 'ap-two', mid: 'mid-two', tool_input: '{"command":"rm -r dir_two"}', full_command: 'rm -r dir_two', base_command: 'rm', tool_call_id: 'tc-two' } }))
+    })
+    expect(screen.getByTestId('approval-position')).toHaveTextContent('1 of 2')
+    expect(screen.getByText('Allow once')).toBe(button)
+    expect(screen.getByTestId('approval-card')).not.toHaveTextContent('dir_two')
+    fireEvent.click(button)
+    await waitFor(() => expect(screen.getByTestId('approval-card')).toHaveTextContent('dir_two'))
+    expect(screen.queryByTestId('approval-position')).not.toBeInTheDocument()
+  })
+})
+
 describe('ChatInput orphaned approval (404)', () => {
   const notFound = () => new ApiError(404, 'no pending approval')
 
@@ -1063,7 +1081,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     expect(api.decideApproval).toHaveBeenCalledWith(spawnTarget('a3'), 'reject')
     expect(api.decideApproval).toHaveBeenCalledTimes(1)
     // The accepted rejection ends that sub-agent's card.
-    await waitFor(() => expect(store.getState().chat.subagents.a3.status).toBe('error'))
+    await waitFor(() => expect(store.getState().chat.subagents.a3.status).toBe('stopped'))
   })
 
   /**
@@ -1078,14 +1096,13 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     fireEvent.click(screen.getByRole('button', { name: /^Reject$/ }))
     await waitFor(() => {
-      expect(store.getState().chat.subagents.a1.status).toBe('error')
+      expect(store.getState().chat.subagents.a1.status).toBe('stopped')
     })
-    // The optimistic terminate fills the same verbatim error slot the WS retire
-    // path does, so it must carry the catalog sentence, not the raw token.
-    const rejectedCopy = i18nT('hooks.useWebSocket.approval_rejected')
-    expect(rejectedCopy).toBe('The approval was rejected, so the request was denied.')
-    expect(store.getState().chat.subagents.a1.error).toBe(rejectedCopy)
-    expect(store.getState().chat.subagents.a1.error).not.toBe('rejected')
+    // The person's own no: a stop that says who made it, never an error.
+    expect(store.getState().chat.subagents.a1.startRejected).toBe(true)
+    expect(store.getState().chat.subagents.a1.error).toBeUndefined()
+    // The row shows this catalog sentence, never the raw `rejected` token.
+    expect(i18nT('hooks.useWebSocket.approval_rejected')).toBe('The approval was rejected, so the request was denied.')
     // No longer pending -> the banner unmounts.
     await waitFor(() => {
       expect(screen.queryByText(/awaiting your approval to run/)).not.toBeInTheDocument()
@@ -1145,7 +1162,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     fireEvent.click(screen.getByRole('button', { name: 'Reject sub-agent: task 2' }))
     await waitFor(() => {
-      expect(store.getState().chat.subagents.a2.status).toBe('error')
+      expect(store.getState().chat.subagents.a2.status).toBe('stopped')
     })
     expect(store.getState().chat.subagents.a1.status).toBe('pending')
     expect(store.getState().chat.subagents.a3.status).toBe('pending')
@@ -1182,7 +1199,7 @@ describe('ChatInput sub-agent spawn-approval banner', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Reject$/ }))
     expect(api.decideApproval).toHaveBeenCalledWith(spawnTarget('a1'), 'reject')
     // The accepted rejection ends the card.
-    await waitFor(() => expect(store.getState().chat.subagents.a1.status).toBe('error'))
+    await waitFor(() => expect(store.getState().chat.subagents.a1.status).toBe('stopped'))
   })
 
   it('a press on a spawn that names no request sends nothing and withdraws it as gone', async () => {

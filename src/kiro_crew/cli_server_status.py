@@ -169,7 +169,11 @@ def _format_version_line(data: dict, selected: str | None, changed_at: float | N
         return "unknown (the gateway did not report its version; try `kirocrew doctor`)"
     if selected is None:
         return "unknown (could not read the selected package's version; check the install)"
-    if running == selected:
+    # In-function, like the imports in ``_status``: off this module's star-import facade.
+    from kiro_crew.apps.version import same_release
+
+    # The desktop app and the CLI wheel spell one pre-release differently.
+    if same_release(running, selected):
         return f"aligned ({running})"
     # In-function, and only on a skew: ``dashboard.state`` pulls aiohttp and the
     # dashboard state (about 840 modules), which an aligned ``kirocrew status`` never needs.

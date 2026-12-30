@@ -265,6 +265,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # The held-queue drain Resume and a member's Continue share starts
                 # a turn only on an unreserved slot, under its lock.
                 ("handlers/crew_pause.py", "drain_held_queue"),
+                # What waited for a Resume starts at its end only on an unreserved slot.
+                ("handlers/crew_pause.py", "_drain_waiting"),
                 ("chat_api/slot_note.py", "deliver_note"),
                 # A held merge card is delivered at once only to a slot no turn owns.
                 ("chat_api/slot_note.py", "_flush_held_notes_if_idle"),
@@ -309,7 +311,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # with no reserved or running turn has nothing to stop.
                 ("handlers/background_tasks.py", "_stop_wake"),
                 ("handlers/members_thread_turns.py", "api_member_fresh_start"),
-                ("handlers/members_thread.py", "open_member_thread"),
+                ("handlers/members_thread.py", "_open_thread"),
                 ("handlers/members_roster.py", "_build_roster"),
                 # The session-side delivery entry point: idle queues and drains,
                 # a reserved slot gets the queue or a steer.
@@ -474,7 +476,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         ("chat_regenerate.py", "api_chat_slot_regenerate"),
         ("chat_rewind.py", "api_chat_slot_rewind"),
         # A turn the agent started between prompts, claimed like a drained one.
-        ("chat_turn/agent_started.py", "_on_agent_turn"),
+        ("chat_turn/agent_started.py", "_spawn_agent_turn"),
         ("chat_turn/queue_cycle.py", "_launch_synthesis"),
         # The cycle end of a dispatch that never ran a turn's tail holds the
         # floor the way the synthesis launch does.

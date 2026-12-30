@@ -421,6 +421,8 @@ async def _dispatch_events(
                 )
                 if req_id == AGENT_STARTED_REQUEST_ID or observe_idle is not None:
                     own_turn(getattr(self, "_session_key", ""), msg)
+                if getattr(self, "_kas_compact_turn", False) and self._hold_job_wake_frame(msg):
+                    continue
             except asyncio.TimeoutError:
                 if (
                     observe_idle is not None

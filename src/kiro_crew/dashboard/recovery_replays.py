@@ -34,10 +34,11 @@ from __future__ import annotations
 
 import enum
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, NamedTuple
 
 from kiro_crew.dashboard import gateway_notice as gn
+from kiro_crew.messaging.link import canonical_key
 
 
 class ReplayFamily(enum.Enum):
@@ -62,6 +63,10 @@ class ReplayFamily(enum.Enum):
     CONTENT_FILTER = "content_filter"
     #: A turn ended with no closing reply; the runner's own prompt continues it.
     NO_REPLY = "no_reply"
+    #: Any retry of a turn whose engine died, stalled, or is being replaced. The old
+    #: session's teardown runs before it, and can wait seconds for a dead engine's
+    #: commands to end. Only a Stop cancels it.
+    ENGINE_RETRY = "engine_retry"
     #: The runner's own continuation prompts: a promise-only ending, a stall after
     #: a mid-turn compaction, a false tool blocker. Identified by entry shape rather
     #: than by one entry id, so every continuation-shaped entry shares the record.
@@ -82,6 +87,8 @@ class LiveSlot:
     stopping: bool
     user_input: bool
     session_stop_generation: Callable[[str], int]
+    #: The Stop in flight is a first one, not the hard kill a second press makes of it.
+    soft: bool = False
     _read: dict[str, int] = field(default_factory=dict, init=False, compare=False, repr=False)
 
     def stop_count_for(self, key: str) -> int:
@@ -123,7 +130,18 @@ class _Record:
     session_key: str
     stop_gen: int
     session_stop_gen: int
+    charged: str = ""
+    #: The slot's Stop count of the Run now this entry waited through, 0 with none.
+    run_now_gen: int = 0
 
+
+#: What a retry spent when it spent the poisoned-conversation discard one-shot, whose
+#: owner refunds it; any other charge is the slot counter's own name.
+DISCARD_ONE_SHOT = "discard-one-shot"
+
+#: What a retry spent when a runtime this slot shared died: one on ``runtime_death``'s
+#: shared-death streak, not on a counter of the slot.
+SHARED_DEATH = "shared-death"
 
 #: Where the turn's consume seam re-checks a family: before or after the
 #: turn-start refresh of the per-turn allowances, which a lost-session or
@@ -163,6 +181,12 @@ class ReplayPolicy:
     #: retry's is forgotten by the turn's episode settlement, a no-reply
     #: continuation's when its prompt is sent.
     consume_keeps_record: bool = False
+    #: Only a Stop revokes the replay: a newer message runs after it, and it runs
+    #: whatever session the slot is bound to.
+    only_stop_revokes: bool = False
+    #: Each queued replay keeps its own record until it runs: a second one can be
+    #: queued while the first still waits. Otherwise a family has one at a time.
+    many: bool = False
     #: Whose Stop count the session-scoped check reads: the session the record was
     #: queued for (``"recorded"``), or the slot's live binding (``"live"``).
     session_count_of: Literal["recorded", "live"] = "recorded"
@@ -279,6 +303,16 @@ POLICIES: dict[ReplayFamily, ReplayPolicy] = {
         drain_log="Dropped no-reply continuation before dispatch for slot %s (%s)",
         consume_log="No-reply continuation aborted at consume for slot %s (%s)",
     ),
+    # Last at both seams: an entry can carry a recovery-specific family too, and that
+    # one's notice wins. What the retry was charged is on its record
+    # (``RecoveryReplays.take_charge``).
+    ReplayFamily.ENGINE_RETRY: ReplayPolicy(
+        consume_phase="after_allowances",
+        only_stop_revokes=True,
+        many=True,
+        drain_log="Dropped retry before dispatch for slot %s (%s)",
+        consume_log="Retry aborted at consume for slot %s (%s)",
+    ),
     ReplayFamily.CONTINUATION: ReplayPolicy(
         keyed_by_entry=False,
         drain_refunds=(("_promise_only_retries", 0), ("_compaction_continue_retries", 0)),
@@ -305,9 +339,13 @@ def _cancel_reason(revocation: ReplayRevocation) -> str:
     return "the turn was stopped."
 
 
+#: The families whose cancellation reads "Auto-continue cancelled".
+_AUTO_CONTINUES = (ReplayFamily.NO_REPLY, ReplayFamily.CONTINUATION, ReplayFamily.ENGINE_RETRY)
+
+
 def cancel_notice(family: ReplayFamily, revocation: ReplayRevocation) -> str:
     """The transcript notice for a cancelled replay of *family*."""
-    if family in (ReplayFamily.NO_REPLY, ReplayFamily.CONTINUATION):
+    if family in _AUTO_CONTINUES:
         # Only a real user follow-up takes over; a Stop with nothing queued ran
         # nothing, so the notice never promises a takeover.
         if revocation.superseded:
@@ -355,7 +393,7 @@ _LABELLED_CANCEL_TOKENS: dict[ReplayFamily, dict[str, str]] = {
 
 def cancel_notice_token(family: ReplayFamily, revocation: ReplayRevocation) -> str:
     """The ``meta.notice`` token naming the wording :func:`cancel_notice` returns."""
-    if family in (ReplayFamily.NO_REPLY, ReplayFamily.CONTINUATION):
+    if family in _AUTO_CONTINUES:
         if revocation.superseded:
             return gn.GATEWAY_NOTICE_AUTO_CONTINUE_CANCELLED_SUPERSEDED
         if revocation.rebound:
@@ -387,19 +425,23 @@ class RecoveryReplays:
     """The armed replays of one slot, keyed by family.
 
     An entry family is armed while its record names a queue entry; arming one
-    with an empty entry id disarms it. A family not keyed by entry (the
-    continuations) always has a record: it starts at zero counters and no
-    binding, and is re-armed whenever one is queued or purged.
+    with an empty entry id disarms it. A ``many`` family keeps one record per
+    waiting entry. A family not keyed by entry (the continuations) always has a
+    record: it starts at zero counters and no binding, and is re-armed whenever
+    one is queued or purged.
     """
 
-    __slots__ = ("_records",)
+    __slots__ = ("_records", "_claimed")
 
     def __init__(self) -> None:
-        self._records: dict[ReplayFamily, _Record] = {
-            family: _UNKEYED_AT_START
+        #: Each family's records by entry id, in the order they were queued.
+        self._records: dict[ReplayFamily, dict[str, _Record]] = {
+            family: {"": _UNKEYED_AT_START}
             for family, policy in POLICIES.items()
             if not policy.keyed_by_entry
         }
+        #: The entry the last dispatch claimed, which its consume seam re-checks.
+        self._claimed = ""
 
     def arm(
         self,
@@ -409,38 +451,94 @@ class RecoveryReplays:
         session_key: str,
         stop_gen: int,
         session_stop_gen: int,
+        charged: str = "",
     ) -> None:
-        """Record the replay *family* just queued, replacing any earlier record.
+        """Record the replay *family* just queued.
 
-        ``stop_gen`` and ``session_stop_gen`` are the slot's and the session's Stop
-        counts at enqueue; ``session_key`` is the binding the replay belongs to.
+        It replaces the family's earlier record, or joins the others of a ``many``
+        family. ``stop_gen`` and ``session_stop_gen`` are the slot's and the
+        session's Stop counts at enqueue; ``session_key`` is the binding the replay
+        belongs to; ``charged`` is the retry counter it spent, if any.
         """
-        if POLICIES[family].keyed_by_entry and not entry_id:
+        policy = POLICIES[family]
+        if policy.keyed_by_entry and not entry_id:
             self._records.pop(family, None)
             return
-        self._records[family] = _Record(
+        if not policy.many:
+            self._records.pop(family, None)
+        self._records.setdefault(family, {})[entry_id if policy.keyed_by_entry else ""] = _Record(
             entry_id=entry_id,
             session_key=session_key,
             stop_gen=stop_gen,
             session_stop_gen=session_stop_gen,
+            charged=charged,
         )
 
-    def disarm(self, family: ReplayFamily) -> None:
-        """Forget *family*'s record: its replay ran, was cancelled, or is gone."""
-        if POLICIES[family].keyed_by_entry:
+    def disarm(self, family: ReplayFamily, entry_id: str | None = None) -> None:
+        """Forget *family*'s records, or only *entry_id*'s: it ran, was cancelled, or is gone."""
+        if not POLICIES[family].keyed_by_entry:
+            self._records[family] = {"": _UNKEYED_AT_START}
+        elif entry_id is None:
             self._records.pop(family, None)
         else:
-            self._records[family] = _UNKEYED_AT_START
+            self._records.get(family, {}).pop(entry_id, None)
 
     def armed(self, family: ReplayFamily) -> bool:
         """Whether *family* has a queued replay on record."""
-        record = self._records.get(family)
-        return record is not None and (not POLICIES[family].keyed_by_entry or bool(record.entry_id))
+        return bool(self._records.get(family))
+
+    def entry_ids(self, family: ReplayFamily) -> tuple[str, ...]:
+        """The queue entry ids *family*'s replays wait under, in the order they were queued."""
+        return tuple(entry for entry in self._records.get(family, ()) if entry)
 
     def entry_id(self, family: ReplayFamily) -> str:
-        """The queue entry id *family*'s replay was queued under, or ``""``."""
-        record = self._records.get(family)
-        return record.entry_id if record is not None else ""
+        """The one *family* entry a turn asks about: the claimed one, else the latest, or ``""``."""
+        entries = self.entry_ids(family)
+        if self._claimed in entries:
+            return self._claimed
+        return entries[-1] if entries else ""
+
+    def take_charge(self, entry_id: str) -> str:
+        """Forget the engine retry queued as *entry_id*; what it was charged, or ``""``."""
+        record = self._records.get(ReplayFamily.ENGINE_RETRY, {}).pop(entry_id, None)
+        return record.charged if record is not None else ""
+
+    def let_run_now_pass(self, claim: int) -> None:
+        """Keep the waiting engine retries through the Run now that claimed Stop count *claim*.
+
+        A Run now ends the running turn with the machinery of a Stop, but it asks for a
+        queued message, so it is no Stop of a retry that waits in the queue. Only a retry
+        that no Stop had cancelled is kept, and a later Stop still cancels it: a new one
+        moves the count again, and a second press makes this claim a hard kill, not ``soft``.
+        """
+        waiting = self._records.get(ReplayFamily.ENGINE_RETRY, {})
+        for entry, record in waiting.items():
+            if record.stop_gen == claim - 1:
+                waiting[entry] = replace(record, stop_gen=claim, run_now_gen=claim)
+
+    def expect_run_now_stop(self, session_key: str, count: int) -> Callable[[int], None]:
+        """Keep those retries through the one Stop the Run now counts on *session_key*, now
+        at *count*.
+
+        Called before that Stop is sent, since the turn it ends can drain the queue while
+        the send is still awaited. The caller hands the returned function the count it
+        reads afterwards: with none counted, the retries are put back as they were.
+        """
+        waiting = self._records.get(ReplayFamily.ENGINE_RETRY, {})
+        key = canonical_key(session_key)
+        moved: dict[str, tuple[_Record, _Record]] = {}
+        for entry, record in waiting.items():
+            of_session = canonical_key(record.session_key or session_key) == key
+            if record.run_now_gen and of_session and record.session_stop_gen == count:
+                moved[entry] = (record, replace(record, session_stop_gen=count + 1))
+                waiting[entry] = moved[entry][1]
+
+        def settle(after: int) -> None:
+            for entry, (before, expected) in moved.items():
+                if after == count and waiting.get(entry) is expected:
+                    waiting[entry] = before
+
+        return settle
 
     def claim(self, consumed: Sequence[dict]) -> frozenset[ReplayFamily]:
         """The families whose replay this dispatch IS.
@@ -450,16 +548,8 @@ class RecoveryReplays:
         carry several families -- a content-filter retry re-queued verbatim by
         another recovery keeps the retry identity -- so every match is returned.
         """
-        if len(consumed) != 1:
-            return frozenset()
-        drained = consumed[0].get("id")
-        return frozenset(
-            family
-            for family in ENTRY_FAMILIES
-            if (record := self._records.get(family)) is not None
-            and record.entry_id
-            and record.entry_id == drained
-        )
+        self._claimed = str(consumed[0].get("id") or "") if len(consumed) == 1 else ""
+        return frozenset(f for f in ENTRY_FAMILIES if self._claimed in self.entry_ids(f))
 
     def sweep(
         self, live_ids: Iterable[object], families: Iterable[ReplayFamily] = ENTRY_FAMILIES
@@ -474,36 +564,47 @@ class RecoveryReplays:
         live = set(live_ids)
         swept: list[tuple[ReplayFamily, str]] = []
         for family in families:
-            entry = self.entry_id(family)
-            if entry and entry not in live:
-                self.disarm(family)
-                swept.append((family, entry))
+            for entry in self.entry_ids(family):
+                if entry not in live:
+                    self.disarm(family, entry)
+                    swept.append((family, entry))
         return swept
 
-    def revalidate(self, family: ReplayFamily, live: LiveSlot) -> ReplayRevocation:
-        """Whether *family*'s replay is revoked by what happened since it was queued.
+    def revalidate(
+        self, family: ReplayFamily, live: LiveSlot, entry_id: str | None = None
+    ) -> ReplayRevocation:
+        """Whether *family*'s replay (*entry_id*'s, when given) is revoked by what
+        happened since it was queued.
 
         Revoked when the slot is bound away from the session the replay was queued
         for, when a Stop moved the slot or session counter past the counts taken at
-        enqueue or one is in flight, or when user input is waiting behind it. An
+        enqueue or one is in flight, or when user input is waiting behind it; only a
+        Stop counts for a family whose policy sets ``only_stop_revokes``. An
         empty recorded binding means none was taken and is never a rebind. An
         unarmed family reads as not revoked.
         """
-        if not self.armed(family):
+        entry = self.entry_id(family) if entry_id is None else entry_id
+        record = self._records.get(family, {}).get(entry)
+        if record is None:
             return ReplayRevocation()
-        record = self._records[family]
+        only_stop = POLICIES[family].only_stop_revokes
         if POLICIES[family].session_count_of == "live":
             count_key = live.session_key
         else:
             count_key = record.session_key or live.session_key
         session_count = live.stop_count_for(count_key)
         return ReplayRevocation(
-            rebound=bool(record.session_key) and live.session_key != record.session_key,
+            rebound=(
+                not only_stop
+                and bool(record.session_key)
+                and live.session_key != record.session_key
+            ),
             stop_moved=(
                 live.stop_generation != record.stop_gen or session_count != record.session_stop_gen
             ),
-            stopping=live.stopping,
-            superseded=live.user_input,
+            stopping=live.stopping
+            and not (live.soft and record.run_now_gen == live.stop_generation),
+            superseded=not only_stop and live.user_input,
         )
 
 

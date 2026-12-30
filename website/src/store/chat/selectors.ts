@@ -14,7 +14,7 @@ import type { SendAttempt, SlotState } from './state'
 import { safeKey } from './wire'
 import { rowSendIds } from '../../utils/rowSendIds'
 import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
-import { cardOutlivesTurn } from './coordinatorApprovals'
+import { cardOutlivesTurn, isPendingCoordinatorApproval } from './coordinatorApprovals'
 import { unconfirmedSendOf } from './transcript'
 import { selectSlotSubagentsActive } from './subagents'
 import { slotRowByKey } from '../slotIndex'
@@ -90,21 +90,46 @@ export const selectSlotToolLog = (state: RootState, slot: string | null): ToolAc
  *  user message) — slot-aware version of ChatInput's old selectPendingApproval,
  *  so each grid pane's approval bar reflects ITS slot, not the global active one.
  *  A card that outlives its turn (`cardOutlivesTurn`) counts wherever it sits,
- *  also when it is older than the loaded page: the chat's row then names it. */
-export const selectSlotPendingApproval = (state: RootState, slot: string | null): ChatMessage | null => {
+ *  also when it is older than the loaded page: the chat's row then names it.
+ *
+ *  Of several open cards this is the OLDEST: it stays until it is answered, so a
+ *  later request never takes its place under the pointer. */
+export const selectSlotPendingApproval = (state: RootState, slot: string | null): ChatMessage | null =>
+  openApprovals(state, slot).first
+
+/** How many approval cards of `slot` wait, the shown one included. */
+export const selectSlotOpenApprovalCount = (state: RootState, slot: string | null): number =>
+  openApprovals(state, slot).total
+
+const NO_OPEN_APPROVALS: { first: ChatMessage | null; total: number } = { first: null, total: 0 }
+
+function openApprovals(state: RootState, slot: string | null): { first: ChatMessage | null; total: number } {
   const msgs = slot ? selectSlotMessages(state, slot) : state.chat.messages
   // Find the last NON-steer user message — steered messages don't start a new
   // turn, so they must not hide a pending approval bar (#1667). Nor does a send
   // the gateway never received (`unconfirmedSendOf`).
   let lastUserIdx = -1
   for (let i = msgs.length - 1; i >= 0; i--) { if (msgs[i].role === 'user' && !msgs[i].meta?.steer && !msgs[i].meta?.responsiveSend && !unconfirmedSendOf(msgs[i])) { lastUserIdx = i; break } }
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    const m = msgs[i]
-    if (i > lastUserIdx
-      ? m.role === 'permission' && !m.meta?.resolved && m.meta?.approval_id
-      : cardOutlivesTurn(m)) return m
-  }
-  return slot ? cardAbovePage(slotRowByKey(state.dashboard?.slots ?? NO_ROWS, slot)?.pending_approval_info, msgs) : null
+  let open = msgs.filter((m, i) => m.role === 'permission' && (i > lastUserIdx ? !m.meta?.resolved && m.meta?.approval_id : cardOutlivesTurn(m)))
+  const info = slot ? slotRowByKey(state.dashboard?.slots ?? NO_ROWS, slot)?.pending_approval_info : null
+  const listed = new Set([info, ...(info?.more ?? [])].flatMap(a => (a && a.origin !== 'coordinator' && a.request_mid ? [a.request_mid] : [])))
+  // The chat's row lists its own open cards whole. A card it leaves out while it
+  // lists a later one was settled by a frame this tab missed, so it must not stand
+  // in front of the live ones. One newer than every listed card is only not listed yet.
+  const lastListed = open.findLastIndex(m => listed.has(m.meta?.mid as string))
+  // Nor may one whose request id a later card of the same registry reuses: only
+  // one request under it is live.
+  const idKey = (m: ChatMessage) => `${isPendingCoordinatorApproval(m)}:${m.meta?.approval_id}`
+  const newestById = new Map(open.map(m => [idKey(m), m]))
+  open = open.filter((m, i) => newestById.get(idKey(m)) === m
+    && (isPendingCoordinatorApproval(m) || i > lastListed || listed.has(m.meta?.mid as string)))
+  const above = cardAbovePage(info, msgs)
+  const total = open.length + (above ? 1 : 0)
+  if (!total) return NO_OPEN_APPROVALS
+  // `above` is the oldest of the chat's own cards. Its age against a coordinator
+  // card is not known, so a coordinator card already first keeps its place.
+  const first = above && !(open[0] && isPendingCoordinatorApproval(open[0])) ? above : open[0]
+  return { first, total }
 }
 
 const NO_ROWS: ChatSlot[] = []
@@ -188,6 +213,11 @@ const TURN_INJECT_DISPATCHED: Readonly<Record<InjectKind, boolean>> = {
 }
 const TURN_INJECT_KINDS: ReadonlySet<unknown> = new Set<string>(
   (Object.keys(TURN_INJECT_DISPATCHED) as InjectKind[]).filter((k) => TURN_INJECT_DISPATCHED[k]),
+)
+/** The kinds above that open a turn of their own; `recovery` and `user_replay` go on with
+ *  the turn above them. Mirrors `TURN_OPENING_INJECT_KINDS` in the same Python file. */
+const TURN_OPENING_INJECT_KINDS: ReadonlySet<unknown> = new Set(
+  [...TURN_INJECT_KINDS].filter((k) => k !== 'recovery' && k !== 'user_replay'),
 )
 /** Roles the continue scans walk past: they are not the conversation's floor.
  *  Mirrors `_is_interrupted` (`src/kiro_crew/dashboard/chat_api/continue_turn.py`) /
@@ -284,10 +314,11 @@ export const selectContinuable = (state: RootState, slot?: string | null): boole
       if ((m.meta?.restored === true || putBackHead) && turnAwaitsResume(state, key)) continue
       return false
     }
-    // A heartbeat prompt delivered to an unused chat is the only request there,
-    // so a first turn that fails to start stays resumable from it. Mirrors
-    // `_has_conversation` (`src/kiro_crew/dashboard/chat_handlers.py`).
-    if (m.role === 'inject' && m.content && (m.meta as { injectKind?: unknown } | undefined)?.injectKind === 'heartbeat') return true
+    // A prompt that opened a turn of its own (a webhook's message, a heartbeat)
+    // delivered to an unused chat is the only request there, so a first turn that
+    // was cut stays resumable from it. Mirrors `holds_conversation`
+    // (`src/kiro_crew/dashboard/state_parts/transcript_rows.py`).
+    if (m.role === 'inject' && m.content && TURN_OPENING_INJECT_KINDS.has((m.meta as { injectKind?: unknown } | undefined)?.injectKind)) return true
     if (CONTINUE_SCAN_SKIP.has(m.role)) continue
     if ((m.role === 'user' || m.role === 'assistant') && m.content) {
       // System notices (compaction, session reload) are assistant-role status

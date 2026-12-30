@@ -579,10 +579,11 @@ function ApprovalModePickerBody({ mode, slotKey, compact, openSignal, nudge, onN
         }}
         // Return focus to the picker trigger on dismissal instead of dropping
         // it on <body> — unless the dismissal opened the menu, which manages
-        // its own focus (openRef: state would be stale in Radix's callback).
+        // its own focus (openRef: state would be stale in Radix's callback), or the
+        // person is typing: a card that arrives closes the callout by itself.
         onCloseAutoFocus={e => {
           e.preventDefault()
-          if (!openRef.current) triggerBtnRef.current?.focus()
+          if (!openRef.current && !activeElementIsEditable()) triggerBtnRef.current?.focus()
         }}
         onEscapeKeyDown={() => (onNudgeHide ?? onNudgeDismiss)?.()}
         // Dismissal semantics, complete: buttons and ANY menu open dismiss

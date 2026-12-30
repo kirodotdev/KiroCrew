@@ -601,6 +601,7 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     self._turn_agent_started = False
     self._turn_kas_wake_sid = ""
     self._kas_typed_mark = None
+    self._job_wake_read = None
     # Whether the turn running now has streamed reply text. Reset by every
     # outermost turn's open and exit, set by the text-chunk handler.
     self._turn_wrote_text = False

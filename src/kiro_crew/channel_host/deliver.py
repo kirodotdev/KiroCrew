@@ -167,7 +167,13 @@ def owner_message(event: dict[str, Any], is_owner: Callable[[str], bool]) -> boo
 
 
 def _role_block(
-    d: dict[str, Any], owner: bool, trusted: bool, member: str, entry_owner: str = ""
+    d: dict[str, Any],
+    owner: bool,
+    trusted: bool,
+    member: str,
+    entry_owner: str = "",
+    *,
+    proven: bool,
 ) -> str:
     """``[role <word>] `` for a Slack sender, with the name the owner gave them, or "".
 
@@ -182,16 +188,20 @@ def _role_block(
     While the built-in Slack is not connected, an entry whose own owner id
     (*entry_owner*) is set reads the record against the workspace its server proved
     (:func:`~kiro_crew.slack.sender_label.role_and_name`).
+    A message the host did not prove (*proven* is false: read back after a restart, or
+    from a server that does not vouch for it), a reaction and a button press read
+    ``not checked``: it may be the owner's own, so no role is claimed for it.
     Every other sender is a guest with no name and the record is not read: a bot or
     an app's post under any id, one ``*`` gives no grant (outside the Bot's listed
-    conversations), a reaction or a button press, a message from another
-    workspace, and every sender while neither workspace is known. So is one the
-    record does not name.
+    conversations), a message from another workspace, and every sender while neither
+    workspace is known. So is one the record does not name.
     """
     if member != "slack":
         return ""
     if owner:
         return "[role owner] "
+    if not proven:
+        return "[role not checked] "
     from kiro_crew.slack.sender_label import role_and_name
 
     person = trusted and d.get("sender_is_bot") == "false"
@@ -403,11 +413,14 @@ def event_text(
         label = "allowed sender"
     else:
         label = "untrusted"
+    # A label only: whoever sent it, was the message itself proven live?
+    proven = trusted or listed_message(event, lambda _id: True)
+    role = _role_block(d, owner, trusted, member, entry_owner, proven=proven)
     return (
         f"[Channel message, {label}] "
         f"[{where}] "
         f"[msg {_token(d['message_id'])}] "
-        f"{_role_block(d, owner, trusted, member, entry_owner)}{who}: {_framed(d['text'])}"
+        f"{role}{who}: {_framed(d['text'])}"
     )
 
 
@@ -656,7 +669,7 @@ async def deliver_to_session(
     # event, and the shim retries once the session can start a turn of its own.
     # shortcut: no mid-turn steer for an untrusted message; add one once a steer can
     # carry the untrusted mark.
-    if crew_pause.holds_slot(slot):
+    if crew_pause.holds_send(slot, person=owner):
         return False
     if _restart_holds(state, slot):
         return False
@@ -820,13 +833,21 @@ async def stop_session(
     get_state: Callable[[], Optional["DashboardState"]], session_key: str
 ) -> None:
     """Cancel the turn running in *session_key*, as its Stop button does. No-op when idle."""
+    from kiro_crew import crew_pause
     from kiro_crew.dashboard.chat_handlers import stop_slot_turn
 
     state = get_state()
     if state is None:
         return
     slot = await _resolve_slot(state, session_key)
-    if slot is None or not slot.running:
+    if slot is None:
+        return
+    if not slot.running:
+        crew_pause.note_idle_stop(slot)
+        await crew_pause.save_stops(slot)
         return
     # Not escalated: a repeated press is one decision, never a hard kill.
-    await stop_slot_turn(state, slot, source="channel_server", escalate=False)
+    # A person's Stop: Resume all does not continue this turn.
+    await crew_pause.stop_for_person(
+        slot, stop_slot_turn(state, slot, source="channel_server", escalate=False)
+    )
