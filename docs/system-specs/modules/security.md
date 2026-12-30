@@ -356,10 +356,12 @@ labels the configured folder (the plan's `kiro_hooks`) and everything in it read
 instead of writable (`Mask._write_label`, the `EXPOSE` label, raised to keep whatever an entry's
 own label already denies Low, `read_only_keeping`), so a Low process cannot write a hook
 there. An absent configured folder is created before any label is written
-(`Mask._make_kiro_hooks`), as on Linux and macOS, so the harness cannot create it later with its
+(`Mask._make_kiro_folders`), as on Linux and macOS, so the harness cannot create it later with its
 write folder's writable label. Like the no-follow walk there, it is made one folder at a time inside
 a held folder that sits where it is named, so a link put at a missing name is never entered and
-nothing is made through it; the label walk holds the hooks folder the same way first. A session whose write folders do not hold it labels it the same way at start
+nothing is made through it; the label walk holds the hooks folder the same way first. One a write
+folder holds that is still absent after that, through an error or a link at a missing name, refuses
+the session before any label is written, since the harness could create it there. A session whose write folders do not hold it labels it the same way at start
 (`Mask.label_kiro_hooks`), so hooks an earlier session in the holding project left writable are
 read-only to every later harness; a file there with a second name keeps its label, as in a write
 folder. Its own name still sits in a Low folder, so the harness can rename or replace the folder
@@ -368,8 +370,8 @@ stays put only when it and every folder above it keep Low out (`Mask._ceiling_he
 is why a write folder holding a governance policy file is refused; only a refusal would close this
 one too, and a project start is never refused for it. A folder that only
 holds another Kiro folder (the default hooks, agents or settings folder, or a `KIRO_HOME`'s) labels
-that folder read-only the same way (every one of the plan's `kiro_cli` folders), with the same
-rename-or-replace limit; when the reader's
+that folder read-only the same way (every one of the plan's `kiro_cli` folders), and one that is absent
+is created first as the configured folder is, with the same rename-or-replace limit; when the reader's
 sensitive-path check stalls, the seal seals it anyway if the reader's other rules pass
 (`kiro_hooks.kiro_hooks_dir_within_path_rules`), and `paths._configured_kiro_hooks_targets` puts it on the file-tool write tier,
 read from `config.json` at each check, both as written and as the folder it resolves to. Those
@@ -10151,6 +10153,12 @@ dashboard owner. The owner's own delivery surfaces do not scan content:
 not scan, and `GET /api/outbox/{filename}` serves the bytes as-is when
 `is_owner_dashboard_request` holds. The MIME allowlist and the filename check
 apply on every surface.
+
+For a chat whose engine starts its `kirocrew-core`, `file_send` reads the file as that
+chat, through `mcp_sent_file.read_chat_file`. A process of the chat's own opens the
+path with `safe_read_file_bytes`. A shared one reads the sealed copy that the chat's
+stub made ([mcp.md](../../architecture/mcp.md), "Files a call names") and refuses when
+there is none.
 
 `_gate_upload_file` reads through `safe_read_file_bytes_nolink` and asks the OPENED descriptor's own path to lie under the outbox or the workspace root, so a file swapped for a link after the containment check is judged where it really is and refused. A hardlinked file is admitted as before (`admit_hardlinked` answers yes): its bytes get the same content scans.
 

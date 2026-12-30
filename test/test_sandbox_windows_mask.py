@@ -1336,7 +1336,9 @@ import os, sys
 project = sys.argv[1]
 for name in sys.argv[2:]:
     try:
-        with open(os.path.join(project, name), "a") as handle:
+        path = os.path.join(project, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as handle:
             handle.write("x")
         print(name, "OK")
     except OSError:
@@ -1350,12 +1352,13 @@ def test_a_masked_child_cannot_write_the_kiro_folders_its_project_holds(
 ) -> None:
     """A repository holding its ``KIRO_HOME`` starts, and the harness can write the
     rest of it but neither add nor change a hook, an agent spec or a setting Kiro
-    loads from that home's hooks, agents and settings folders."""
+    loads from that home's hooks, agents and settings folders, the settings folder
+    included while it is absent at the start (the child creates it when it can)."""
     home, project = str(masked_home), str(masked_home / "project")
     kiro = masked_home / "project" / ".kiro"
-    for name in ("hooks", "agents", "settings", "skills"):
+    for name in ("hooks", "agents", "skills"):
         (kiro / name).mkdir(parents=True)
-    for name in ("hooks/guard.json", "agents/dev.json", "settings/mcp.json"):
+    for name in ("hooks/guard.json", "agents/dev.json"):
         (kiro / name).write_text("{}", encoding="utf-8")
     script = masked_home / "project" / "writer.py"
     script.write_text(_WRITER, encoding="utf-8")
