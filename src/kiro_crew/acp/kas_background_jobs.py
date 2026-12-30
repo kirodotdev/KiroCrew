@@ -34,6 +34,7 @@ import logging
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from kiro_crew.agent_sdk import background_job_moves
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk import held_job_notices
 from kiro_crew.agent_sdk.backends import advertises_prompt
@@ -224,6 +225,10 @@ async def kas_jobs_on(runtime: Any, session_key: str, agent: str) -> bool:
     if on and not await asyncio.to_thread(auto_background_on, session_key):
         stated = MOVED_JOBS
     bt.record_session_jobs(session_key, stated)
+    # A chat that left Trust since the read above was not reloaded, as it had no record yet.
+    if on and bt.worker_chat_left_trust(session_key, agent):
+        on = False
+        bt.record_session_jobs(session_key, on)
     return on
 
 
@@ -366,6 +371,7 @@ def observe_frame(session_id: str, msg: Any, runtime_tag: str = "") -> bool:
             return False
         kind = update.get("sessionUpdate")
         if kind == "tool_call_update":
+            background_job_moves.note_call(bt.STORE, update)
             return _card_update(session_id, update, runtime_tag)
         if kind == "user_message_chunk":
             return _notification_row(session_id, update)

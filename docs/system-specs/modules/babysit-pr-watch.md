@@ -140,7 +140,7 @@ means no criterion about the subject can have become true while the subject did 
 change. Two facts GitHub computes in the background, `mergeable` and `mergeStateStatus`,
 read `UNKNOWN` for a while after the head or the base moves. The comparison takes each
 as the value it last settled on, which the baseline keeps under `settled` beside its
-digest (`autonudge_service/subject.py` `_pr_facts_as_last_settled`), while the published
+digest (`monitoring/gated_rules.py` `_pr_facts_as_last_settled`), while the published
 reading still says `UNKNOWN`. A recompute that settles where it was is no change, one
 that settles elsewhere is a change on the tick that reads it, and with nothing settled
 yet the placeholder is compared as read. Beside the remark ids the baseline keeps one
@@ -170,7 +170,7 @@ brief read before the dispatch), so a refused fire, a process that stops before 
 lands, or a re-aim while the turn is in flight holds nothing. A later tick whose partial
 reading has that
 same digest, taken the same way so a still-computing fact reads as its last settled
-value, is held (`gate.py` `_holds_short_reading`): no judge call, no baseline commit,
+value, is held (`monitoring/gated_rules.py` `_holds_short_reading`): no judge call, no baseline commit,
 no quiet counter, and one notice row on the owning session naming why the reading is
 short and when the next turn is due. `short_reading_held` counts the repeats and is
 written durably before the held tick returns (a refused write delivers instead), and the
@@ -196,7 +196,7 @@ recomputing mergeability (both `mergeability` and `merge_state` read `UNKNOWN`,
 `_conflict_still_computing`) keeps the `delivered_conflicting` already recorded, as the
 reading digest keeps the last settled value, so the settled reading after a base move does
 not re-announce a conflict the owner was already shown. On a tick that would otherwise go quiet --
-the judge answered QUIET, or no judge ran -- `gate.py` `_newly_blocked` subtracts that
+the judge answered QUIET, or no judge ran -- `monitoring/gated_rules.py` `_newly_blocked` subtracts that
 basis from the live reading's blockers (`_reading_blockers`, read from the same typed facts
 the classifier and the reading digest read; a conflict normalised as `CONFLICTING`
 mergeability or a `DIRTY` merge state): a failing check whose identity is not in the basis,

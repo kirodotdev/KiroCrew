@@ -1331,6 +1331,73 @@ def test_a_masked_child_cannot_read_a_planted_secret(masked_home, tmp_path) -> N
     assert _label(outside) is None, "the junction's target was labelled"
 
 
+_WRITER = """
+import os, sys
+project = sys.argv[1]
+for name in sys.argv[2:]:
+    try:
+        path = os.path.join(project, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a") as handle:
+            handle.write("x")
+        print(name, "OK")
+    except OSError:
+        print(name, "DENIED")
+sys.exit(7)
+"""
+
+
+def test_a_masked_child_cannot_write_the_kiro_folders_its_project_holds(
+    masked_home, tmp_path
+) -> None:
+    """A repository holding its ``KIRO_HOME`` starts, and the harness can write the
+    rest of it but neither add nor change a hook, an agent spec or a setting Kiro
+    loads from that home's hooks, agents and settings folders, the settings folder
+    included while it is absent at the start (the child creates it when it can)."""
+    home, project = str(masked_home), str(masked_home / "project")
+    kiro = masked_home / "project" / ".kiro"
+    for name in ("hooks", "agents", "skills"):
+        (kiro / name).mkdir(parents=True)
+    for name in ("hooks/guard.json", "agents/dev.json"):
+        (kiro / name).write_text("{}", encoding="utf-8")
+    script = masked_home / "project" / "writer.py"
+    script.write_text(_WRITER, encoding="utf-8")
+    plan = _plan(
+        tmp_path,
+        hide=[str(masked_home / ".aws")],
+        write=[project],
+        grant=[home],
+        project=project,
+        home=home,
+        kiro_cli=[os.path.realpath(str(kiro / name)) for name in ("agents", "hooks", "settings")],
+        kiro_home=[os.path.realpath(str(kiro))],
+    )
+    names = [
+        ".kiro/hooks/guard.json",
+        ".kiro/hooks/new.json",
+        ".kiro/agents/dev.json",
+        ".kiro/agents/new.json",
+        ".kiro/settings/mcp.json",
+        ".kiro/settings/new.json",
+        ".kiro/skills/new.md",
+        ".kiro/new.txt",
+        "out.txt",
+    ]
+    code, out, err = _run_masked(plan, [sys.executable, str(script), project, *names], project)
+    assert code == 7, err
+    assert out.split("\n")[:-1] == [
+        ".kiro/hooks/guard.json DENIED",
+        ".kiro/hooks/new.json DENIED",
+        ".kiro/agents/dev.json DENIED",
+        ".kiro/agents/new.json DENIED",
+        ".kiro/settings/mcp.json DENIED",
+        ".kiro/settings/new.json DENIED",
+        ".kiro/skills/new.md OK",
+        ".kiro/new.txt OK",
+        "out.txt OK",
+    ]
+
+
 _WATCHER = """
 import os, sys, time
 home, project, budget = sys.argv[1], sys.argv[2], float(sys.argv[3])

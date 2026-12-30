@@ -972,6 +972,11 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "refuse the whole session over one that does not come up. A repair on the start "
         "path: with it a broken server costs its own tools on every backend"
     ),
+    "ACP_BACKENDS_MCP_FAILURE_ENDS_TURN": (
+        "whether a server that failed its last status check starts through Crew's relay, "
+        "because the harness would end every turn over one that does not load. The same "
+        "repair as the set above, for a harness that fails its turns, not its start"
+    ),
     "ACP_BACKENDS_MCP_SILENCE_HOLDS_START": (
         "whether a server that failed its last status check starts through Crew's relay, "
         "because the harness would wait for a silent one before the chat starts. The "

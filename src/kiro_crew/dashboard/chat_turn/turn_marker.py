@@ -19,12 +19,9 @@ if TYPE_CHECKING:
         run_to_completion,
         save_slot_off_loop,
     )
-    from kiro_crew.dashboard.chat_turn.queue_drain import (
-        _next_queued_is_recovery_continuation,
-        _patch_turn_end,
-        _stamp_turn_end,
-    )
+    from kiro_crew.dashboard.chat_turn.queue_drain import _next_queued_is_recovery_continuation
     from kiro_crew.dashboard.chat_turn.regenerate_swap import regenerate_replaced_rows
+    from kiro_crew.dashboard.chat_turn.turn_end_row import _patch_turn_end, _stamp_turn_end
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 
@@ -363,7 +360,7 @@ def _retire_local_turn_marker(slot: _ChatSlot, generation: int) -> bool:
 def land_turn_end(turn: _ChatTurn) -> None:
     """Mark a turn's newest row as its end, ahead of the save that keeps the reply.
 
-    The mark otherwise comes with the queue hand-off (``queue_drain._mark_turn_end``),
+    The mark otherwise comes with the queue hand-off (``turn_end_row._mark_turn_end``),
     after that save, and changing a saved row costs a rewrite of the whole transcript.
     Not for a turn that already knows it goes on. A continuation queued after this, by
     the Stop hook, takes the mark back (:func:`reopen_turn_end`).

@@ -51,6 +51,7 @@ if TYPE_CHECKING:
         effective_session_key,
         logger,
         model_is_unusable,
+        runtime_death,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_stats import _emit_recovery_outcome
@@ -292,7 +293,7 @@ async def _note_cycle_failure(
 def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     """Row-level kind for a terminal ACP error, or None for a plain error row.
 
-    Thirteen structural tags, read here without looking at the prose. Five are set
+    Fourteen structural tags, read here without looking at the prose. Five are set
     by ``_raise_acp_error`` from the raw frame: a model-entitlement rejection
     (``rejected_model`` / ``advertised``), a sign-in failure (``auth_required``),
     a spent plan allowance (``usage_limit``), a context overflow
@@ -325,7 +326,9 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     notice token and whether a restart from this gateway can run. The twelfth,
     ``mcp_readiness_timeout``, is set where Crew's managed MCP servers missed the
     KAS readiness deadline; its row carries a notice token so the card reads
-    plainly. The thirteenth, ``model_unavailable``,
+    plainly. The thirteenth, ``signed_in_refused``, is set where Kiro refused a prompt
+    under a valid sign-in (``acp.kas_refused_sign_in``); its row carries a notice token
+    and offers no sign-in. The fourteenth, ``model_unavailable``,
     ranks last: it is a capacity or rollout refusal of a served model, so every
     more specific verdict wins over it.
 
@@ -354,6 +357,10 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     contested = ambiguity_meta(exc)
     if contested is not None:
         return contested
+    if getattr(exc, "sign_in_not_renewed", False) is True:
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SIGN_IN_NOT_RENEWED)
     if getattr(exc, "kiro_cli_sign_in", False) is True:
         from kiro_crew.dashboard.chat_utils_injected_rows import KIRO_CLI_SIGN_IN_KIND
 
@@ -392,14 +399,21 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
                 **gn.gateway_notice_meta(gn.GATEWAY_NOTICE_CREDENTIALS_REFUSED, detail=refused),
             }
         return {"kind": SIGN_IN_REQUIRED_KIND}
+    if getattr(exc, "signed_in_refused", False) is True:
+        # No kind: a sign-in fixes nothing here, so no card offers one.
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        if getattr(exc, "kiro_profile_gone", False) is True:
+            return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_KIRO_PROFILE_GONE)
+        return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SIGNED_IN_REFUSED)
     if getattr(exc, "usage_limit", False):
         # The turn ends on its limit row; background passes wait for the reset too
         # (the usage_limit_pause rule, a no-op while the reset is unknown).
-        from kiro_crew.usage_limit_pause import limit_reset_at, note_hold
+        from kiro_crew.usage_limit_pause import limit_reset_at, note_hold, reset_from_usage
 
         reset_at = limit_reset_at(exc)
         if reset_at is not None:
-            note_hold(reset_at)
+            note_hold(reset_at, from_usage=reset_from_usage(exc))
         return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc, reset_at)}
     if getattr(exc, "image_dimension_wedge", False) is True:
         return {"kind": IMAGE_REPAIR_KIND}
@@ -438,6 +452,11 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
             gn.GATEWAY_NOTICE_INSTALL_REMOVED,
             restart=1 if getattr(exc, "restart_available", False) is True else 0,
         )
+    if getattr(exc, "organization_blocked", False) is True:
+        # No kind: a sign-in does not fix it.
+        from kiro_crew.dashboard import gateway_notice as gn
+
+        return gn.gateway_notice_meta(gn.GATEWAY_NOTICE_ORGANIZATION_BLOCKED)
     if getattr(exc, "mcp_readiness_timeout", False) is True:
         from kiro_crew.dashboard import gateway_notice as gn
 
@@ -498,9 +517,13 @@ def _kas_signed_out_notice(text: str) -> dict[str, object]:
 
     Empty for any other sentence: that row keeps its English.
     """
-    from kiro_crew.agent_sdk.host_auth import kas_signed_out_route
+    from kiro_crew.agent_sdk.host_auth import kas_config_unread_note, kas_signed_out_route
     from kiro_crew.dashboard import gateway_notice as gn
 
+    if kas_config_unread_note(quoted=True) in text:
+        # The translated copy drops the text after the sentence, and here that text
+        # is the cause: signing in is not what fixes the row.
+        return {}
     route = kas_signed_out_route(text)
     if route is None:
         return {}
@@ -683,6 +706,7 @@ def _replay_live(state: DashboardState, slot: _ChatSlot) -> LiveSlot:
         stopping=slot._stopping,
         user_input=bool(person_pending_steers(slot)) or _has_user_queued_followup(slot),
         session_stop_generation=lambda key: _session_stop_generation_for(sessions, key),
+        soft=getattr(slot, "_stop_state", "") == "soft_pending",
     )
 
 
@@ -700,9 +724,24 @@ def _rearm_allowances(
         PoisonedConversationEscalation(slot).refund_one_shot()
 
 
+def _hand_back_charge(slot: _ChatSlot, queue_id: str) -> None:
+    """Give back the one attempt a cancelled engine retry spent, and no other."""
+    from kiro_crew.dashboard.recovery_replays import DISCARD_ONE_SHOT, SHARED_DEATH, replays_of
+
+    charged = replays_of(slot).take_charge(queue_id)
+    if charged == DISCARD_ONE_SHOT:
+        _rearm_allowances(slot, (), discard_one_shot=True)
+    elif charged == SHARED_DEATH:
+        runtime_death.take_back_shared_death(slot.key)
+    elif charged:
+        setattr(slot, charged, max(0, getattr(slot, charged) - 1))
+
+
 def _drop_queued_replay(state: DashboardState, slot: _ChatSlot, queue_id: str) -> None:
-    """Remove a revoked recovery replay's queue entry and its placeholder row."""
+    """Remove a revoked recovery replay's queue entry and its placeholder row, and hand
+    back the attempt it was charged."""
     slot.queue_remove_by_id(queue_id)
+    _hand_back_charge(slot, queue_id)
     if _remove_queued_by_id(slot.messages, queue_id):
         state.broadcast_ws("queue_pop", {"slot": slot.key, "content": "", "queue_id": queue_id})
 
@@ -747,31 +786,28 @@ async def _drop_revoked_replays(state: DashboardState, slot: _ChatSlot) -> bool:
 
     replays = replays_of(slot)
     for family in ENTRY_FAMILIES:
-        entry_id = replays.entry_id(family)
-        if not entry_id:
-            continue
         policy = POLICIES[family]
         if policy.swept_at == "step" and replays.sweep(
             (q.get("id") for q in slot._queue), (family,)
         ):
             _rearm_allowances(slot, policy.sweep_refunds)
-            continue
-        revocation = replays.revalidate(family, _replay_live(state, slot))
-        if not revocation.revoked:
-            continue
-        _drop_queued_replay(state, slot, entry_id)
-        replays.disarm(family)
-        _rearm_allowances(
-            slot, policy.drain_refunds, discard_one_shot=policy.refunds_discard_one_shot
-        )
-        notice = cancel_notice(family, revocation)
-        if notice:
-            slot.append(
-                "notice", notice, "msg msg-info", meta=cancel_notice_meta(family, revocation)
+        for entry_id in replays.entry_ids(family):
+            revocation = replays.revalidate(family, _replay_live(state, slot), entry_id)
+            if not revocation.revoked:
+                continue
+            _drop_queued_replay(state, slot, entry_id)
+            replays.disarm(family, entry_id)
+            _rearm_allowances(
+                slot, policy.drain_refunds, discard_one_shot=policy.refunds_discard_one_shot
             )
-        logger.info(policy.drain_log, slot.key, *log_args(family, revocation))
-        if not slot._queue:
-            return True
+            notice = cancel_notice(family, revocation)
+            if notice:
+                slot.append(
+                    "notice", notice, "msg msg-info", meta=cancel_notice_meta(family, revocation)
+                )
+            logger.info(policy.drain_log, slot.key, *log_args(family, revocation))
+            if not slot._queue:
+                return True
     return False
 
 
@@ -804,9 +840,12 @@ async def _replay_vetoed_at_consume(
         if family not in claimed:
             continue
         policy = POLICIES[family]
-        revocation = replays.revalidate(family, _replay_live(state, slot))
+        entry_id = replays.entry_id(family)
+        revocation = replays.revalidate(family, _replay_live(state, slot), entry_id)
+        if revocation.revoked:
+            _hand_back_charge(slot, entry_id)
         if revocation.revoked or not policy.consume_keeps_record:
-            replays.disarm(family)
+            replays.disarm(family, entry_id)
         if revocation.revoked:
             _rearm_allowances(
                 slot, policy.consume_refunds, discard_one_shot=policy.refunds_discard_one_shot
@@ -1146,8 +1185,8 @@ async def _requeue_after_prompt_busy(
     past it, or nested, the transcript says so instead.
 
     *_stop_pressed* is ``_on_prompt_busy``'s live Stop read: a Stop that already
-    resolved to idle is invisible to ``_should_suppress_requeue`` and
-    ``_queue_recovery`` takes no Stop snapshot of its own, so this gate is the
+    resolved to idle is invisible to ``_should_suppress_requeue`` and the record
+    ``_queue_recovery`` arms sees only a later one, so this gate is the
     only place it can veto the replay (the same pairing as the other arms).
     """
     from kiro_crew.dashboard import gateway_notice as gn
@@ -1183,6 +1222,7 @@ async def _requeue_after_prompt_busy(
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=_requeue_payload,
             provenance=_provenance if not _turn_emitted else None,
+            charged="_prompt_busy_retries",
         )
     elif slot._prompt_busy_retries > 3:
         slot.append(
@@ -1205,6 +1245,8 @@ async def _requeue_after_prompt_busy(
             "msg msg-err",
             meta=gn.gateway_notice_meta(gn.GATEWAY_NOTICE_SESSION_BUSY_GIVE_UP),
         )
+        if turn is not None:
+            turn._gave_up = True
 
 
 _REFUSAL_CARD_LEAD = "Response declined by the model."

@@ -797,6 +797,43 @@ describe('arrow and targets', () => {
         }
       }
     })
+
+    // An app's page area: right of a 240px sidebar.
+    const pageArea = { top: 0, left: 240, bottom: 900, right: 1440 }
+    const inArea = (p: { top: number; left: number; width: number }, a: typeof pageArea) =>
+      p.left >= a.left + 8 && p.top >= a.top + 8 && p.left + p.width <= a.right - 8 && p.top + H <= a.bottom - 8
+
+    it('stays inside `within` over a target that fills it, covering part of the target instead', () => {
+      const table = { top: 40, left: 250, width: 1180, height: 850 }
+      // Unbounded, the panel steps off the table onto the sidebar.
+      expect(popoverPlacement(table, desk, H).left).toBeLessThan(pageArea.left)
+      const p = popoverPlacement(table, desk, H, [], [], pageArea)
+      expect(inArea(p, pageArea), JSON.stringify(p)).toBe(true)
+      expect(p.width).toBe(320)
+    })
+
+    it('narrows to a `within` narrower than the panel', () => {
+      const narrow = { top: 0, left: 1000, bottom: 900, right: 1200 }
+      const rect = { top: 400, left: 1050, width: 100, height: 30 }
+      const p = popoverPlacement(rect, desk, H, [], [], narrow)
+      expect(p.width).toBe(184)
+      expect(inArea(p, narrow), JSON.stringify(p)).toBe(true)
+    })
+
+    it('places exactly as before without `within`, and a `within` of the whole viewport changes nothing', () => {
+      // Fixed numbers from before `within` existed: the dashboard's own guides do not move.
+      expect(popoverPlacement({ top: 400, left: 600, width: 100, height: 30 }, desk, H)).toEqual({ top: 440, left: 490, width: 320, side: 'opposite' })
+      expect(popoverPlacement({ top: 40, left: 250, width: 1180, height: 850 }, desk, H)).toEqual({ top: 8, left: 8, width: 320, side: 'corner' })
+      for (const vp of [desk, phone]) {
+        const all = { top: 0, left: 0, bottom: vp.height, right: vp.width }
+        for (let top = 0; top <= vp.height - 30; top += 37) {
+          for (const left of [0, vp.width / 2 - 40, vp.width - 80]) {
+            const rect = { top, left, width: 80, height: 30 }
+            expect(popoverPlacement(rect, vp, H, [], [], all), `${vp.width} ${top} ${left}`).toEqual(popoverPlacement(rect, vp, H))
+          }
+        }
+      }
+    })
   })
 
   it('resolves a Settings row strictly: no first-match stand-in for a missing occurrence', () => {

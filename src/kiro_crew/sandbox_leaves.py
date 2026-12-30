@@ -582,6 +582,10 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # ``.kiro/agents/<launch name>.json`` here would choose the spec kiro-cli runs.
     # Read-only rather than hidden: kiro-cli itself must enter and list it.
     "app-agent-launch",
+    # The adoption ledgers, staged archives and pre-heal copies, all written by the
+    # gateway. A ledger reading ``adopted`` lets ``builtin_adoption_heal`` adopt the app
+    # again, so a sandboxed writer must not choose it.
+    "app-adoption",
     # Gateway-owned run records restore app authorization on cold continuation.
     # Keep results readable, but agent code must not rewrite its app owner.
     # The second root holds the same authority for retained V1 runs only.
@@ -881,8 +885,8 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # extend, or rewrite a grant no matter how the toggle is spelled (the
     # deny-list's text/argv tiers can be evaded by runtime construction —
     # ``$(printf ...)`` — but a Seatbelt/namespace write denial cannot). The
-    # gateway ensures the file exists at startup (see apply_dev_mode's
-    # reconcile) because the Linux launcher can only seal an EXISTING target.
+    # Linux launcher creates it when absent (``sandbox_precreate``), because it
+    # can only seal an EXISTING target.
     "apps/.dev-grants.json",
     # Host-exec authorization grants (``apps/host_exec_grants.py``). A top-level
     # directory holding one marker per app whose ENABLED state authorizes running
@@ -1149,6 +1153,9 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     # Approved per-template MCP server entries: an entry's ``env`` or ``headers`` can
     # carry a credential, and no foreign child reads the record.
     "template-mcp-additions",
+    # Adoption state and the pre-heal copies of an app's files, which can hold a person's own
+    # settings. No foreign child reads it.
+    "app-adoption",
     # The SEL trust root and the audit key inside it.
     "trust",
     "sel_hmac.key",

@@ -9,6 +9,7 @@ import type { DesktopCapability } from '../components/appstore/desktopCapabiliti
 import { appDescription, appDisplayName, appHighlights, appUseCases, appConfiguration } from '../components/appstore/appManifest'
 import { memoryAccessLabel, memoryRequested } from '../components/appstore/memoryAccessLabel'
 import SessionApprovalModes from '../components/appstore/SessionApprovalModes'
+import { callsChannelApprove } from '../components/appstore/TrustAppModal'
 import AppAutoUpdateCard from '../components/appstore/AppAutoUpdateCard'
 import ErrorNotice from '../components/ErrorNotice'
 import { Btn, Card, CardTitle } from '../components/ui'
@@ -24,12 +25,12 @@ import AppDetailLinks, { appRepoLinks } from './AppDetailLinks'
 import AppDetailTags from './AppDetailTags'
 import {
   AppDetailAgentTools, BrowserRecipesBox, BrowserVerbsBox, ChatLaunchBox, ChatSlotsBox,
-  DesktopCapabilitiesBox, HarnessRequirementsBox, HiddenSessionsBox, KiroOperationsBox, UserSessionReachBox,
+  ConnectionCallsBox, DesktopCapabilitiesBox, FlagGrantBoxes, HarnessRequirementsBox, HiddenSessionsBox, KiroOperationsBox, UserSessionReachBox,
   WebhookConnectionsBox, WebhookSourceBox, WorkerAutoApproveBox, knownBrowserVerbs, knownDesktopCapabilities, reachVerbs,
 } from './AppDetailGrantBoxes'
 
 type AppDetailContentApp = RegistryApp
-  & Pick<StagedGrantRows, 'agentToolsGrant' | 'browserGrant' | 'browserRecipesGrant' | 'kiroOperationsGrant' | 'harnessRequirementsGrant' | 'crewApiGrant' | 'ownerActionsGrant'>
+  & Pick<StagedGrantRows, 'agentToolsGrant' | 'browserGrant' | 'browserRecipesGrant' | 'kiroOperationsGrant' | 'connectionCallsGrant' | 'harnessRequirementsGrant' | 'crewApiGrant' | 'ownerActionsGrant' | 'membersGrant' | 'unattendedGrant' | 'slackGrant' | 'podsGrant' | 'pullRequestsGrant' | 'hostsGrant'>
   & Partial<Pick<InstalledApp, 'installedAt' | 'source'>> & {
     manifest?: Pick<InstalledApp['manifest'], 'agents' | 'skills' | 'crons' | 'repo' | 'minKiroCrewVersion'> & {
       permissions?: InstalledApp['manifest']['permissions'] & { memory?: boolean | string }
@@ -302,6 +303,12 @@ export default function AppDetailContent({
                       {i18nT('pages.appDetailPage.session_approval_member_threads')}
                     </div>
                   )}
+                  {callsChannelApprove(app.manifest.permissions.api || []) && (
+                    <>
+                      <div className="mt-1 text-text">{i18nT('components.appstore.trustAppModal.session_approval_channels')}</div>
+                      <div className="mt-1 text-text">{i18nT('components.appstore.trustAppModal.session_approval_channels_lasting')}</div>
+                    </>
+                  )}
                   <SessionApprovalModes
                     className="mt-1.5 text-[12px]"
                     label={i18nT('pages.appDetailPage.session_approval_modes')}
@@ -313,6 +320,7 @@ export default function AppDetailContent({
                 </div>
               )}
               {app.manifest.permissions.workerAutoApprove && <WorkerAutoApproveBox staged={stagedWorkerAutoApprove} />}
+              <FlagGrantBoxes app={app} />
               {app.manifest.permissions.chatSlots === true && <ChatSlotsBox />}
               {app.manifest.permissions.hiddenSessions === true && <HiddenSessionsBox />}
               <ChatLaunchBox declared={app.manifest.permissions.chatLaunch} />
@@ -320,6 +328,7 @@ export default function AppDetailContent({
               <DesktopCapabilitiesBox declared={knownDesktopCapabilities(app.manifest.permissions.desktopCapabilities)} staged={stagedDesktopCapabilities} />
               <BrowserVerbsBox declared={knownBrowserVerbs(app.manifest.permissions.browser)} staged={stagedBrowser} preview={app.browserGrant?.preview} />
               <KiroOperationsBox grant={app.kiroOperationsGrant} />
+              <ConnectionCallsBox grant={app.connectionCallsGrant} />
               <HarnessRequirementsBox grant={app.harnessRequirementsGrant} />
               <BrowserRecipesBox grant={app.browserRecipesGrant} appName={app.name} enabled={app.enabled} onChanged={onGrantsChanged} />
               {app.manifest.permissions.webhookSource === true && <WebhookSourceBox source={app.name} />}

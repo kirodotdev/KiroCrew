@@ -324,6 +324,8 @@ describe('a red row whose turn already recovered', () => {
     ['turn_stalled_give_up', GN.turn_stalled_recovered],
     ['tool_stalled_give_up', GN.tool_stalled_recovered],
     ['tools_not_ready', GN.tools_not_ready_recovered],
+    ['sign_in_not_renewed', GN.sign_in_not_renewed_recovered],
+    ['organization_blocked', GN.organization_blocked_recovered],
   ])('settles %s to a muted past-tense line once a later turn answers', (notice, text) => {
     const row = errorRow(notice)
     expect(resolveGatewayNotice(row, [row, resumed, answer], 0)).toEqual({ card: 'notice', text, tone: 'info' })
@@ -336,6 +338,24 @@ describe('a red row whose turn already recovered', () => {
   it('settles a token-less history row by its wording too', () => {
     const legacy = msg('error', { content: 'This turn was interrupted when the app restarted. Review the partial output above, then resume to continue.' })
     expect(resolveGatewayNotice(legacy, [legacy, resumed, answer], 0)?.text).toBe(GN.turn_interrupted_restart_recovered)
+  })
+
+  it('settles it after a resume nobody pressed too', () => {
+    const row = errorRow('turn_interrupted_restart')
+    const auto = msg('inject', { content: '[Continue — automatic]\nThe previous turn was interrupted' })
+    expect(resolveGatewayNotice(row, [row, auto, answer], 0)).toMatchObject({ card: 'notice', text: GN.turn_interrupted_restart_recovered })
+  })
+
+  it('names no partial output when the restart left none', () => {
+    const row = errorRow('turn_interrupted_restart', { partial: 0 })
+    expect(resolveGatewayNotice(row, [row], 0)).toMatchObject({ card: 'error', text: GN.turn_interrupted_restart_recovered })
+  })
+
+  it('reads past the sub-agent cards a restart left, before and after the Continue', () => {
+    const row = errorRow('turn_interrupted_restart')
+    const card = msg('assistant', { content: '[Subagent completion event]\nAgent `7c2e91ab` failed: lost to gateway restart' })
+    expect(resolveGatewayNotice(row, [row, card, resumed, card], 0)).toMatchObject({ card: 'error' })
+    expect(resolveGatewayNotice(row, [row, card, resumed, card, answer], 0)).toMatchObject({ card: 'notice' })
   })
 
   it('keeps the red ask until a Continue below it has answered', () => {
@@ -395,6 +415,11 @@ describe('the other gateway status-row families', () => {
       card: 'error',
       text: GN.session_busy_give_up,
       resumeText: en.pages.chat.errorCard.retry_session_busy,
+    })
+    expect(resolveGatewayNotice(errorRow('signed_in_refused'), [], 0)).toEqual({
+      card: 'error',
+      text: GN.signed_in_refused,
+      resumeText: en.pages.chat.errorCard.retry_signed_in_refused,
     })
     expect(resolveGatewayNotice(errorRow('session_stuck'), [], 0)).toEqual({ card: 'error', text: GN.session_stuck.replace('{{detail}}', '') })
   })
@@ -927,6 +952,23 @@ describe('the KAS signed-out row', () => {
     cleanup()
   })
 
+  it.each([
+    ['a finished turn with text', 'Hello again', { turn_stats: { elapsed_ms: 1 } }, false],
+    ['only the file changes of its own turn', '', { turn_stats: { elapsed_ms: 1 } }, true],
+    ['the reply of a local command', 'Commands: /help', { localCommand: true }, true],
+  ])('keeps its Sign in button until a later answer: %s', (_name, content, meta, keeps) => {
+    const r = row({ route: 'bundle' })
+    const later = [msg('user', { content: 'hi' }), msg('assistant', { content, meta })]
+    renderWith(mergeRenderers(createTranscriptRenderers({ slot: 's1', onOpenSignIn: () => undefined })), r, { messages: [r, ...later] })
+    if (keeps) {
+      expect(screen.getByTestId('kiro-sign-in-open')).toBeInTheDocument()
+    } else {
+      expect(screen.queryByTestId('kiro-sign-in-open')).toBeNull()
+      expect(screen.getByTestId('notice-card')).toHaveTextContent('Kiro was signed out at this point. Later messages were answered.')
+    }
+    cleanup()
+  })
+
   it('names the route and the Settings path on a surface with no sign-in button', () => {
     const r = row({ route: 'bundle' })
     expect(resolveGatewayNotice(r, [r], 0)).toEqual({ text: lead(BUNDLE, GN.kas_signed_out), card: 'error' })
@@ -987,6 +1029,49 @@ describe('the row for an agent whose built-in tools were not ready', () => {
     expect(screen.getByTestId('error-card')).toHaveTextContent(GN.tools_not_ready)
     expect(screen.queryByTestId('error-card-continue')).toBeNull()
     cleanup()
+  })
+})
+
+describe('the row for a sign-in that could not be renewed', () => {
+  const row = msg('error', {
+    content: "Couldn't renew your Kiro sign-in.",
+    meta: { notice: 'sign_in_not_renewed' },
+  } as Partial<ChatMessage>)
+
+  it('says so with Resume, and offers no sign-in', () => {
+    renderWith(mainRegistry, row)
+    const card = screen.getByTestId('error-card')
+    expect(card).toHaveTextContent(GN.sign_in_not_renewed)
+    expect(card).not.toHaveTextContent(/not signed in/i)
+    expect(screen.getByTestId('error-card-continue')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^sign in/i })).toBeNull()
+    cleanup()
+  })
+})
+
+describe('the row of a Kiro the organization blocks', () => {
+  afterEach(async () => { await i18next.changeLanguage('en') })
+
+  it.each([
+    ['by its token', msg('error', { content: 'x', meta: { notice: 'organization_blocked' } } as Partial<ChatMessage>)],
+    ['by the fixed sentence of a send refused before its turn', msg('error', { content: GN.organization_blocked })],
+  ])('names the admin, %s', async (_name, row) => {
+    await i18next.changeLanguage('ja')
+    expect(resolveGatewayNotice(row, [row], 0)).toEqual({
+      card: 'error',
+      text: i18next.t('pages.chat.gatewayNotice.organization_blocked'),
+    })
+  })
+})
+
+describe('a blocked row after a new message, not a Resume', () => {
+  const row = msg('error', { content: 'x', meta: { notice: 'organization_blocked' } } as Partial<ChatMessage>)
+  const user = msg('user', { content: 'again' })
+  it.each([
+    ['settles once it is answered', msg('assistant', { content: 'done', meta: { turn_stats: { duration: 1 } } } as Partial<ChatMessage>), GN.organization_blocked_recovered],
+    ['stays while it is refused', row, GN.organization_blocked],
+  ])('%s', (_name, next, text) => {
+    expect(resolveGatewayNotice(row, [row, user, next], 0)?.text).toBe(text)
   })
 })
 

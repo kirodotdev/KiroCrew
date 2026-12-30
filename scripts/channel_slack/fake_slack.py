@@ -281,6 +281,9 @@ class FakeSlack:
             )
             return {"ok": True, "file_id": f["id"], "upload_url": f"{self.base}/upload/{f['id']}"}
         if method == "files.completeUploadExternal":
+            # As real Slack: it takes other blocks here, but fails on a markdown one.
+            if '"markdown"' in str(a.get("blocks") or ""):
+                return {"ok": False, "error": "internal_error"}
             done = []
             for item in json.loads(a["files"]):
                 held = self.files.get(item["id"])

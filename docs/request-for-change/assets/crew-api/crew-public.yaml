@@ -293,20 +293,25 @@ paths:
         an `input_file` part, and every `input_image` part, are 422 capability_unavailable: no turn takes an
         image yet. Capabilities report `input_modalities` [text, file] for every agent. Accepted amendment, 2026-12-22: a remote owner credential''s every `input_file` part is 422 capability_unavailable in place of the 404 of (3).
         Amendment, 2026-12-18, proposed, in place of the sentence on structured_output_invalid: (1) `text.format`
-        of type `json_schema` is served for every agent, and capabilities report `structured_output` true. (2) The
+        of type `json_schema` is served for every agent but one whose own spec withholds the kirocrew-core server or that is given no tools at all.
+        That one can never call the tool of (2), so capabilities report its `structured_output` false and the
+        request is 422 capability_unavailable before anything runs. Every other agent reports true. (2) The
         gateway gives the turn''s session one tool, `submit_result`, whose input schema is the request''s `schema`,
         and ends the prompt with a line that tells the agent to call it. Arguments that do not match the schema are
         answered as the tool''s error, so the agent can call again in the same turn. The call runs without asking
         the owner, also in an app''s turn: the tool only hands the result to this turn, so it is the one exception
         to item (2) of the 2026-12-03 amendment, for that tool on that turn alone. A call only a person may
-        approve (an operator confirm pattern or an ask rule) still asks. (3) The answer''s `output_text`
+        approve (an operator confirm pattern or an ask rule) still asks. On an engine that does not mark which
+        calls are a sub-agent''s, the call is approved as any other tool call of the turn is: in an app''s turn it
+        waits until the owner approves it once. (3) The answer''s `output_text`
         is the last matching arguments, as JSON, with each string in it redacted as reply text is; a result whose
         redaction would change a property name or break the schema is answered as the tool''s error instead. The
         reply''s own text is not sent, and a stream sends the result as one delta once the turn has ended. (4) A turn that ends
         without a result is asked once more, on the same session; with still none it is `incomplete`,
-        `incomplete_details.reason` `output_schema_mismatch`, with no output; an agent whose own spec withholds
-        the kirocrew-core server cannot call the tool, so its turn ends this way. A turn that is cancelled, fails
-        or runs out of time keeps its status and has no output, and a turn whose stop was asked for between its
+        `incomplete_details.reason` `output_schema_mismatch`, with no output. A turn that is cancelled or fails
+        keeps its status and has no output. A turn that runs out of time is `incomplete`,
+        `incomplete_details.reason` `turn_time_limit`, and its output holds the last matching result when it
+        handed one in, as one `message` item with status `incomplete`. A turn whose stop was asked for between its
         two attempts is `cancelled` and starts no second one. (5) A format with an unknown field, a `name` that is not
         1 to 64 letters, digits, `_` or `-`, a `schema` outside the subset the gateway checks, or a `schema` and
         `description` larger than 64 KiB together as JSON (a proposed limit) is 400 invalid_request.
@@ -325,7 +330,7 @@ paths:
         `completed`, without `crew.omitted_tool_items`. (4) In a turn whose `text.format` is `json_schema`,
         the `submit_result` call is the gateway''s own: it is no `mcp_call` or `mcp_approval_request` item,
         and no bound or `crew.omitted_tool_items` counts it. The output is the turn''s other tool items, then
-        its result as one `message` item once the turn completed with one; the reply''s own text is no item.
+        its result as one `message` item once the turn completed, or ran out of time, with one; the reply''s own text is no item.
         Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served
         too, with responses:write. It uploads no file, so its input_file part is 422 whatever the id is.
 
@@ -3924,11 +3929,10 @@ paths:
                       param: null
                       request_id: req_01JBXQ4K7Y2M
         '404':
-          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
-        '409':
-          description: 'chat_read_only: the chat shows a finished record and takes no message.
-            idempotency_key_in_use: the first request with this key still runs. Any other code is the dashboard''s
-            own refusal of the message. Nothing was sent.'
+          description: '404: not_found, no chat the list shows the machine owner has this id, or the chat closed
+            before the answer. idempotency_result_gone, no answer was kept for this key, and that list no
+            longer shows the chat (a closed chat, for one) or its saved copy does not hold the message: it may or may not
+            have been sent, and this retry sent nothing.'
           headers:
             X-Request-Id:
               $ref: ./components.yaml#/components/headers/X-Request-Id
@@ -3938,6 +3942,59 @@ paths:
             application/json:
               schema:
                 $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                not_found:
+                  summary: No chat has that id.
+                  value:
+                    error:
+                      type: not_found_error
+                      code: not_found
+                      message: No chat has that id.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                idempotency_result_gone:
+                  summary: The first request with this Idempotency-Key was cut off. It is not run again.
+                  value:
+                    error:
+                      type: not_found_error
+                      code: idempotency_result_gone
+                      message: The first request with this Idempotency-Key was cut off. It is not run again.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '409':
+          description: '409: chat_read_only, the chat shows a finished record and takes no message.
+            idempotency_key_in_use, the first request with this key still runs. Any other code is the
+            dashboard''s own refusal of the message. This request sent nothing.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            Retry-After:
+              $ref: ./components.yaml#/components/headers/Retry-After
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                chat_read_only:
+                  summary: The chat shows a finished record and takes no message.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: chat_read_only
+                      message: The chat shows a finished record and takes no message.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                idempotency_key_in_use:
+                  summary: A request with this Idempotency-Key is still running. Retry after it ends.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: idempotency_key_in_use
+                      message: A request with this Idempotency-Key is still running. Retry after it ends.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
         '413':
           $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
         '415':
@@ -3978,7 +4035,42 @@ paths:
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
-          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+          description: '503: instance_unavailable, the gateway or the chat cannot answer now. It is also the answer
+            when the Idempotency-Key cannot be kept, and then nothing was sent; and when the save of the message is
+            not confirmed, and then it is not known whether the message will reach the agent. Retry with the same
+            key, after Retry-After seconds when the answer has that header. prune_in_progress, the Bot roster is being
+            tidied; retry later. A Shared Crew gateway can also refuse the message, with a code such as
+            task_store_unavailable or containment_unavailable; this request then sent nothing.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            Retry-After:
+              $ref: ./components.yaml#/components/headers/Retry-After
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                instance_unavailable:
+                  summary: The chat is unavailable.
+                  value:
+                    error:
+                      type: server_error
+                      code: instance_unavailable
+                      message: The chat is unavailable.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                prune_in_progress:
+                  summary: The Bot roster is being tidied; retry later.
+                  value:
+                    error:
+                      type: server_error
+                      code: prune_in_progress
+                      message: The Bot roster is being tidied; retry later.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
       x-crew-tier: public
       x-crew-scope: []
       x-crew-phase: 1b
@@ -4032,10 +4124,13 @@ paths:
         request saw. A chat closed
         during the wait is 404, as in (2). A message that waits in the queue again by then is queued, unless its
         turn had opened: then it is started. Do not send the message again. (5) The reply is not in the
-        answer: read it on GET /v1/crew/chats/{chat_id}/stream, or in the chat''s items once the turn ends. (6) A
+        answer: read it on GET /v1/crew/chats/{chat_id}/stream, or in the chat''s items once the turn ends.
+        The id of this answer is not the id of the message''s item in GET /v1/crew/chats/{chat_id}/items, though both
+        begin with msg_, so do not look for it there. (6) A
         retry with the same Idempotency-Key within 24 hours never adds a send of its own. Unlike amendment (9)
         of that header, this holds when no first answer was kept: the gateway stopped, or the answer was the 503 of (7) or
-        the 404 of a chat that closed with the message in it. The retry is then 202 accepted with the id of the first message when the saved chat holds it,
+        the 404 of a chat that closed with the message in it. The retry is then 202 accepted with the id of the first message when
+        GET /v1/crew/chats still lists the chat and its saved copy holds it,
         also for a message that opens no turn. A kept first answer is given again as it was: no_turn stays no_turn, and accepted stays accepted even when the message has since settled with no turn.
         Otherwise it is not known whether the message was sent, and the retry is 404 idempotency_result_gone. The message can then
         still wait in the chat''s queue, and the chat''s items do not show a waiting message. So do not send it with
@@ -4049,8 +4144,13 @@ paths:
         503 instance_unavailable and nothing is sent. (7) The 202 comes only once the message is saved with the chat,
         so the chat still has it after the gateway stops. A message still queued then does not run by itself after the
         restart: it waits in the chat until the owner sends it in the dashboard, as a message typed there does, and a
-        retry of (6) is still accepted. The one exception is a message that waited for a free turn on a Shared Crew
-        gateway: it runs after the restart. When the save is not confirmed within 5 seconds, the answer is 503
+        retry of (6) is still accepted. The one exception is a Shared Crew gateway with Fair Admission on.
+        There a message that waited in the queue normally runs after the restart, whatever it waited for, such as
+        the running turn or a waiting message that was open for editing. On any gateway, when Pause all had stopped the
+        chat''s turn and nothing newer waits in the chat, Resume all, or Continue in that paused worker''s chat,
+        also sends the first of the waiting messages. Before a message that waited through a restart runs, the
+        gateway checks the chat again. It removes the message, and says so in the chat, when it finds a limit on the
+        chat, such as a chat that is mirrored to a channel. When the save is not confirmed within 5 seconds, the answer is 503
         instance_unavailable, and it is not known whether the message will reach the agent: it can still
         wait in the chat. Retry with the same key, and send it with a new key, or again when you sent none, only as
         (6) says. The 5 seconds are proposed, a number we chose and
@@ -5857,9 +5957,12 @@ paths:
     post:
       operationId: post_v1_crew_workflows_runs_run_id_cancel
       summary: Cancel a workflow run
-      description: Proposed, 2026-12-16. A delegated credential cancels only the runs its own grant started; the machine
+      description: 'Proposed, 2026-12-16. A delegated credential cancels only the runs its own grant started; the machine
         owner any run. Any other id is 404 not_found. The answer waits up to 5 seconds for the run to end and is
-        the run as it reads then; a run that had ended answers unchanged. Idempotency-Key is accepted and not used.
+        the run as it reads then; a run that had ended answers unchanged. Amendment, 2026-12-28, accepted
+        by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656:
+        An app that may no longer read the run gets its id and status, without its result and error text. Idempotency-Key
+        is accepted and not used.'
       tags:
       - workflows
       security:

@@ -153,6 +153,7 @@
         "subagent_memory": "full",
         "subagent_timeout_secs": 0,
         "subagent_max_credits": 5000.0,
+        "subagent_max_depth": 4,
         "subagent_stall_idle_secs": 120,
         "completion_keep": "head",
         "completion_keep_chars": 3000,
@@ -1042,7 +1043,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Sandbox Read-Only Paths",
-      "help": "Absolute directories (a leading ~ is expanded) the sandboxed agent may read but never write, enforced by the OS sandbox: a read-only bind mount in the Linux namespace (WSL2 included), a write deny in the macOS Seatbelt profile. Filesystems mounted below an entry are made read-only too. Empty (the default) changes nothing. Kiro Crew's own masks and seals are applied on top and always win, so an entry can never expose a hidden or sealed Kiro Crew path. An entry that does not exist, is relative, is /, or holds /run/user/<uid> or /dev/shm (where the Linux sandbox builds its masks) is skipped with a SECURITY warning. Making the project directory, the Kiro Crew data home or the agent's own state directories read-only breaks the agent there. Not enforced where Kiro Crew applies no sandbox of its own: agent.sandbox 'off', a macOS spawn delegated to kiro-cli's internal sandbox, and Windows, which logs a SECURITY warning. A change applies to sessions started after it.",
+      "help": "Absolute directories (a leading ~ is expanded) the sandboxed agent may read but never write, enforced by the OS sandbox: a read-only bind mount in the Linux namespace (WSL2 included), a write deny in the macOS Seatbelt profile. Filesystems mounted below an entry are made read-only too. Empty (the default) changes nothing. Kiro Crew's own masks and seals are applied on top and always win, so an entry can never expose a hidden or sealed Kiro Crew path. An entry that does not exist, is relative, is /, or holds /run/user/<uid> or /dev/shm (where the Linux sandbox builds its masks) is skipped with a SECURITY warning. Making the project directory, the Kiro Crew data home or the agent's own state directories read-only breaks the agent there. Not enforced where Kiro Crew applies no sandbox of its own: agent.sandbox 'off', a macOS spawn delegated to kiro-cli's internal sandbox, and Windows, which logs a SECURITY warning. Under WSL 2 it binds Linux programs only: a Windows program started from an agent shell runs outside the sandbox. A change applies to sessions started after it.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": []
@@ -2462,6 +2463,20 @@
       "defaultValue": 5000.0
     },
     {
+      "path": "agent.subagent_max_depth",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "SubAgent Max Depth",
+      "help": "How deep sub-agents may nest: a chat's own sub-agent is depth 1, its sub-agent depth 2. A spawn whose child would sit deeper is refused. Accepted range 1-10; a value outside it is refused at load with a warning and the default applies. The concurrency cap and the memory floor still apply at every depth.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 4
+    },
+    {
       "path": "agent.subagent_stall_idle_secs",
       "kind": "core",
       "type": "integer",
@@ -3115,7 +3130,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max Parallel Steps",
-      "help": "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized from available memory and agent.subagent_cost_gb, between 3 and agent.subagent_auto_max (3 when memory cannot be read). A positive value only *lowers* concurrency — it is capped at the auto maximum and can never exceed the host-safe limit.",
+      "help": "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized from available memory and agent.subagent_cost_gb, between 3 and agent.subagent_auto_max (3 when memory cannot be read). A positive value only *lowers* concurrency — it is capped at the auto maximum and can never exceed the host-safe limit. A run that works in a git worktree of its own runs its steps one at a time.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
@@ -3363,7 +3378,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Trace Cap KB",
-      "help": "Max kilobytes for run trace field.",
+      "help": "Max kilobytes for run trace field. 0 = no limit.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 50
@@ -3377,7 +3392,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max Records Per Job",
-      "help": "Max history records kept per job file.",
+      "help": "Max history records kept per job file. 0 = no limit.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 100
@@ -3391,7 +3406,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max Index Records",
-      "help": "Max records in the global index.",
+      "help": "Max records in the global index. 0 = no limit.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 2000
@@ -4309,11 +4324,12 @@
       "sensitive": false,
       "tags": [],
       "label": "Rule Authority Order",
-      "help": "How the session-start rule block orders its rules. 'enforce' (default) lists rules saved as yours (learn_add, dashboard, CLI) first, then rules inferred from sessions; inside each group the relevance order holds. 'off' keeps the relevance order. A stored 'shadow' reads as 'enforce'. With memory.lesson_origin_gate at 'off', a learn_add an agent made on its own counts as yours. The rule budget is unchanged and no stored lesson is changed.",
+      "help": "How the session-start rule block orders its rules. 'enforce' (default) lists rules saved as yours (learn_add, dashboard, CLI) first, then rules inferred from sessions; inside each group the relevance order holds. 'off' keeps the relevance order. 'newest_first' is 'enforce' with your 5 most recently saved or changed standing rules at the head of the block, newest first; the other rules keep their order. A stored 'shadow' reads as 'enforce'. With memory.lesson_origin_gate at 'off', a learn_add an agent made on its own counts as yours. The rule budget is unchanged and no stored lesson is changed.",
       "hasChildren": false,
       "enumValues": [
         "off",
-        "enforce"
+        "enforce",
+        "newest_first"
       ],
       "defaultValue": "enforce"
     },
@@ -9414,7 +9430,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Scope memory soft ceiling (%)",
-      "help": "cgroup MemoryHigh for EACH agent runtime scope, as a percent of that scope's own MemoryMax. A runtime that grows past it reclaims its own page cache and is throttled alone, before the shared slice ceiling slows every runtime. Unset or out of range (1-100) uses the default (90); 0 emits no MemoryHigh at all. Linux only.",
+      "help": "cgroup MemoryHigh for EACH agent runtime scope, as a percent of that scope's own MemoryMax. A runtime that grows past it reclaims its own page cache and is throttled alone, before the shared slice ceiling slows every runtime. Unset or out of range (1-100) uses the default (99); 0 emits no MemoryHigh at all. Linux only.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null,
@@ -13233,6 +13249,20 @@
       "tags": [],
       "label": "Feature preview: kas_subagents",
       "help": "Turn on the 'kas_subagents' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.link_peeks",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: link_peeks",
+      "help": "Turn on the 'link_peeks' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

@@ -167,7 +167,13 @@ def owner_message(event: dict[str, Any], is_owner: Callable[[str], bool]) -> boo
 
 
 def _role_block(
-    d: dict[str, Any], owner: bool, trusted: bool, member: str, entry_owner: str = ""
+    d: dict[str, Any],
+    owner: bool,
+    trusted: bool,
+    member: str,
+    entry_owner: str = "",
+    *,
+    proven: bool,
 ) -> str:
     """``[role <word>] `` for a Slack sender, with the name the owner gave them, or "".
 
@@ -182,16 +188,20 @@ def _role_block(
     While the built-in Slack is not connected, an entry whose own owner id
     (*entry_owner*) is set reads the record against the workspace its server proved
     (:func:`~kiro_crew.slack.sender_label.role_and_name`).
+    A message the host did not prove (*proven* is false: read back after a restart, or
+    from a server that does not vouch for it), a reaction and a button press read
+    ``not checked``: it may be the owner's own, so no role is claimed for it.
     Every other sender is a guest with no name and the record is not read: a bot or
     an app's post under any id, one ``*`` gives no grant (outside the Bot's listed
-    conversations), a reaction or a button press, a message from another
-    workspace, and every sender while neither workspace is known. So is one the
-    record does not name.
+    conversations), a message from another workspace, and every sender while neither
+    workspace is known. So is one the record does not name.
     """
     if member != "slack":
         return ""
     if owner:
         return "[role owner] "
+    if not proven:
+        return "[role not checked] "
     from kiro_crew.slack.sender_label import role_and_name
 
     person = trusted and d.get("sender_is_bot") == "false"
@@ -403,11 +413,14 @@ def event_text(
         label = "allowed sender"
     else:
         label = "untrusted"
+    # A label only: whoever sent it, was the message itself proven live?
+    proven = trusted or listed_message(event, lambda _id: True)
+    role = _role_block(d, owner, trusted, member, entry_owner, proven=proven)
     return (
         f"[Channel message, {label}] "
         f"[{where}] "
         f"[msg {_token(d['message_id'])}] "
-        f"{_role_block(d, owner, trusted, member, entry_owner)}{who}: {_framed(d['text'])}"
+        f"{role}{who}: {_framed(d['text'])}"
     )
 
 
@@ -492,6 +505,26 @@ def _waiting_work(slot: Any) -> bool:
     return holds_sendable_entry(slot._queue)
 
 
+def _restart_holds(state: Any, slot: Any) -> bool:
+    """Whether a stop or restart of the gateway keeps a message for *slot* in its source.
+
+    A stop ends the running turn, which would free the chat for this message: its row
+    would then be the newest, so the next start would not go on with the turn that was cut.
+    For the same reason it waits, after the start, until that turn has been resumed.
+    An in-app restart is under way (``_gateway_restart_in_progress``) before it refuses new
+    turns (``SessionManager._closing``), and both come before the stop itself: a turn that
+    started then would be refused halfway, on no list to resume, and never be answered.
+    """
+    from kiro_crew.dashboard.restart_resume import resume_comes_first
+    from kiro_crew.session import process_shutdown_requested
+
+    sessions = getattr(state, "sessions", None)
+    restarting = getattr(state, "_gateway_restart_in_progress", False) is True
+    if restarting or getattr(sessions, "_closing", False) is True:
+        return True
+    return process_shutdown_requested(sessions) or resume_comes_first(state, slot.key)
+
+
 def _yolo_holds(slot: Any) -> bool:
     """Whether the live YOLO holds a message for *slot*: the gateway grant, or its own chat's.
 
@@ -525,6 +558,7 @@ async def deliver_to_session(
     turn_ids: tuple[str, ...] = (),
     row_meta: dict[str, Any] | None = None,
     on_turn: Callable[[Any], None] | None = None,
+    nudge: dict[str, Any] | None = None,
 ) -> bool:
     """True when *text* started a turn in the session; False to retry later.
 
@@ -566,13 +600,18 @@ async def deliver_to_session(
     chat is read too, without its archive: another tab of the session, or a long chat,
     holds a window without the row. *turn_ids* (with *delivery_id* the first of them) are
     the ids of every message one turn takes: the row carries them all.
-    *row_meta* (:func:`sender_meta`, never a steer) rides the message's user row or
+    *row_meta* (:func:`sender_meta` or ``wake_receiver.row_meta``, never a steer) rides the message's user row or
     its queue entry, so the turn names its Slack sender.
     *on_turn* is called with the resolved chat slot when *text* starts a turn of its
     own, before the save is awaited (``slot.task`` is that turn). A message that only
     joins the chat's queue does not call it.
     *replies_to* is the ``(server, bot, conversation)`` the message came from: the
     turn it starts may reply there in text without asking (``reply_grant``).
+    While the gateway restarts or stops, and after a start until the turn a restart cut in
+    this chat has been resumed, every message is held (:func:`_restart_holds`).
+    *nudge* (with *admit*) is a loop job's wake (``scheduling.loops``): ``cycle``,
+    ``loop_id`` and ``shown``, the row's text. Its turn starts as that loop's own cycle
+    (:func:`_start_loop_turn`), never queued.
     """
     from kiro_crew import crew_pause
     from kiro_crew.dashboard import session_deliver
@@ -634,7 +673,9 @@ async def deliver_to_session(
     # event, and the shim retries once the session can start a turn of its own.
     # shortcut: no mid-turn steer for an untrusted message; add one once a steer can
     # carry the untrusted mark.
-    if crew_pause.holds_slot(slot):
+    if crew_pause.holds_send(slot, person=owner):
+        return False
+    if _restart_holds(state, slot):
         return False
     if slot.running:
         if not (steer and not untrusted):
@@ -667,6 +708,28 @@ async def deliver_to_session(
         or not admit(slot)
     ):
         return False
+    if nudge is not None and admit is not None:
+        from kiro_crew.scheduling import loops
+
+        if not loops.admits(slot, nudge):
+            # A crew or member chat that did not arm the loop itself: the wake waits, set
+            # aside by the reader (``Loops.waits``); this is the last check before the turn.
+            await loops.audit_refused(
+                slot.key, slot, str(nudge.get("loop_id", "")), nudge.get("self_armed")
+            )
+            return False
+        # Started here, with no wait after the checks above.
+        _start_loop_turn(
+            state,
+            slot,
+            text,
+            nudge,
+            untrusted=untrusted,
+            delivery=list(turn_ids) or delivery_id,
+        )
+        if on_turn is not None:
+            on_turn(slot)
+        return await _saved(state, slot, session_key)
     import contextlib
 
     from kiro_crew.shared_crew.turn_gate import initiated_by
@@ -682,6 +745,7 @@ async def deliver_to_session(
                 start_only=admit is not None,
                 owner=owner,
                 outside_text=not untrusted and not owner and not crew,
+                listed=not untrusted and not verified and not crew,
                 replies_to=replies_to,
             ),
             queue_meta={
@@ -701,6 +765,52 @@ async def deliver_to_session(
     if on_turn is not None and outcome == session_deliver.DELIVERED_TURN and slot.turn_running:
         on_turn(slot)
     return await _saved(state, slot, session_key)
+
+
+def _start_loop_turn(
+    state: Any,
+    slot: Any,
+    prompt: str,
+    nudge: dict[str, Any],
+    *,
+    untrusted: bool,
+    delivery: list[str] | str,
+) -> None:
+    """Start a loop job's wake on idle *slot* as the old engine's fire starts a plain
+    loop's (``nudge_dashboard_fire._start_dashboard_wake_turn``): a ``nudge`` row with
+    ``meta.nudge`` (the transcript card's Loop button), the loop's self-wake mark and its
+    id on the turn (so a structural error is this loop's verdict), the prompt as injected
+    context. An *untrusted* wake runs as a Dashboard card's turn: its tools ask.
+    *delivery* is the id the row carries, so the inbox's row starts no second turn."""
+    from kiro_crew.dashboard import session_deliver
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+    from kiro_crew.dashboard.chat_runner import _run_chat
+    from kiro_crew.dashboard.turn_dispatch import spawn_guarded_turn
+
+    origin = session_deliver.automation(int(nudge["cycle"]), str(nudge["loop_id"]))
+    meta: dict[str, Any] = {session_deliver.DELIVERY_ID_META_KEY: delivery}
+    if untrusted:
+        meta[CARD_ORIGIN_META_KEY] = True
+    row = session_deliver.write_origin_row(
+        slot, str(nudge.get("shown") or prompt), origin, extra_meta=meta
+    )
+    marks: dict[str, Any] = {"_card_origin": True, "_sound_automation": True} if untrusted else {}
+    turn = _run_chat(
+        state,
+        slot,
+        prompt,
+        _current_message=row,
+        _directive_user_origin=False,
+        _directive_self_wake=True,
+        _directive_loop_id=str(nudge["loop_id"]),
+        _skill_trigger_text=str(nudge.get("trigger") or ""),
+        _text_injected=True,
+        **marks,
+    )
+    task = spawn_guarded_turn(state, slot, state.run_background_turn(slot, turn))
+    # As the dashboard's own send: the slot reads running at once.
+    slot.task = task
+    state.push_slots_update()
 
 
 def _holds_delivery(rows: Iterable[dict[str, Any]], delivery_id: str) -> bool:
@@ -795,13 +905,20 @@ async def stop_session(
     get_state: Callable[[], Optional["DashboardState"]], session_key: str
 ) -> None:
     """Cancel the turn running in *session_key*, as its Stop button does. No-op when idle."""
+    from kiro_crew import crew_pause
     from kiro_crew.dashboard.chat_handlers import stop_slot_turn
 
     state = get_state()
     if state is None:
         return
     slot = await _resolve_slot(state, session_key)
-    if slot is None or not slot.running:
+    if slot is None:
+        return
+    if not slot.running:
+        crew_pause.note_idle_stop(slot)
         return
     # Not escalated: a repeated press is one decision, never a hard kill.
-    await stop_slot_turn(state, slot, source="channel_server", escalate=False)
+    # A person's Stop: Resume all does not continue this turn.
+    await crew_pause.stop_for_person(
+        slot, stop_slot_turn(state, slot, source="channel_server", escalate=False)
+    )

@@ -324,6 +324,60 @@ class TestHoldAndNotice:
         assert usage_limit_pause.hold_in_force(now + 99)
         assert not usage_limit_pause.hold_in_force(now + 100)
 
+    @pytest.mark.parametrize(
+        "spent, ends",
+        [([(12.0, 900.0)], True), ([(12.0, 900.0), (100.0, 900.0)], False)]
+        + [([(100.0, None)], False), ([], False)],
+        ids=["none-spent", "one-spent", "spent-with-no-reset", "no-windows"],
+    )
+    def test_only_a_reading_with_no_spent_window_ends_a_kiro_hold(self, spent, ends):
+        now = time.time()
+        usage_limit_pause.note_hold(now + 100)  # another harness's limit: no reading ends it
+        usage_limit_pause.note_usage_windows([UsageWindowReading("w", 100.0, now + 900)])
+        usage_limit_pause.note_hold(now + 900, from_usage=True)
+        usage_limit_pause.note_usage_windows(
+            [UsageWindowReading("w", used, now + at if at else None) for used, at in spent]
+        )
+        assert usage_limit_pause.hold_until(now) == now + (100 if ends else 900)
+
+    @pytest.mark.parametrize("end", ["room", "forget_account"])
+    def test_a_reset_read_before_the_hold_ended_holds_nothing(self, end):
+        reset_at = time.time() + 900
+        usage_limit_pause.note_usage_windows([UsageWindowReading("w", 100.0, reset_at)])
+        if end == "room":
+            usage_limit_pause.note_usage_windows([UsageWindowReading("w", 12.0, reset_at)])
+        else:
+            usage_limit_pause.forget_account()
+        usage_limit_pause.note_hold(reset_at, from_usage=True)
+        assert not usage_limit_pause.hold_in_force()
+
+    @pytest.mark.parametrize("ahead", [True, False], ids=["reset-ahead", "reset-past"])
+    @pytest.mark.parametrize("end", ["room", "sign-in"])
+    def test_the_end_of_a_kiro_hold_wakes_the_waiting_work_once(self, monkeypatch, end, ahead):
+        coordinator = MagicMock()
+        monkeypatch.setattr("kiro_crew.taskq.dependency._current", coordinator)
+        reset_at = time.time() + (900 if ahead else -1)
+        usage_limit_pause.note_usage_windows([UsageWindowReading("w", 100.0, reset_at)])
+        usage_limit_pause.note_hold(reset_at, from_usage=True)
+        if end == "sign-in":
+            usage_limit_pause.forget_account()
+        coordinator.recovered.assert_not_called()
+        for _ in range(3):
+            if end == "room":
+                usage_limit_pause.note_usage_windows([UsageWindowReading("w", 12.0, reset_at)])
+            else:
+                usage_limit_pause.note_account(("a", None))
+        assert coordinator.recovered.call_count == ahead
+
+    def test_a_limit_met_before_the_hold_ended_starts_no_new_one(self):
+        reset_at = time.time() + 900
+        usage_limit_pause.note_usage_windows([UsageWindowReading("w", 100.0, reset_at)])
+        usage_limit_pause.note_hold(reset_at, from_usage=True)
+        usage_limit_pause.request_usage_refresh()
+        for used in (12.0, 100.0):
+            usage_limit_pause.note_usage_windows([UsageWindowReading("w", used, reset_at)])
+        assert not usage_limit_pause.hold_in_force()
+
     def test_one_notice_per_window(self):
         assert usage_limit_pause.first_notice(10_000.0)
         assert not usage_limit_pause.first_notice(10_030.0)

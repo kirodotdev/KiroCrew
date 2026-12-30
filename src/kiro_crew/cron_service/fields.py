@@ -42,7 +42,7 @@ from kiro_crew.cron_service.schedule import (
     runs_more_than_once_a_day,
     validate_cron_expr,
 )
-from kiro_crew.cron_service.store import _is_representable_number
+from kiro_crew.cron_service.store import _is_representable_number, job_record
 from kiro_crew.cron_service.zone_default_migration import release_legacy_zone
 from kiro_crew.validation import CHANNEL_MAX_LEN, MAX_CRON_MESSAGE, MAX_SHORT_STRING
 
@@ -50,6 +50,10 @@ _MIN_INTERVAL_SECS = 60
 #: The longest ``every`` interval, 30 days: the MCP ``cron_add`` and ``cron_update``
 #: schemas' ``max_val`` for ``every`` (``validation_parts/cron_schemas.py``).
 _MAX_INTERVAL_SECS = 86400 * 30
+_EVERY_PAST_CEILING = (
+    "An interval can be at most 30 days. For a longer gap, use a cron expression, "
+    "such as 0 9 1 */2 * for 9:00 on the 1st of every second month."
+)
 
 
 def refuse_every_past_ceiling(every_secs: float | None) -> None:
@@ -67,7 +71,7 @@ def refuse_every_past_ceiling(every_secs: float | None) -> None:
         and _is_representable_number(every_secs)
         and every_secs > _MAX_INTERVAL_SECS
     ):
-        raise ValueError(f"every: must be <= {_MAX_INTERVAL_SECS}")
+        raise ValueError(_EVERY_PAST_CEILING)
 
 
 _PROJECT_PATH_AGENT_ONLY = (
@@ -605,6 +609,19 @@ def build_job(
     )
 
 
+#: What an update may change of a routine: what it is called, where it is listed, a note, and
+#: the owner's own switch, whether it asks (:data:`_ROUTINE_MODES`).
+_ROUTINE_KEEPS = ("name", "folder_id", "last_error", "approval_mode")
+#: Each run is a new chat, which is on Normal or, for the run, on the routine's Trust.
+_ROUTINE_MODES = (job_modes.NORMAL, job_modes.TRUST)
+_ROUTINE_MODE_REFUSED = "A routine that works in apps can be on Normal or on Trust."
+
+
+def _asked_for(job: CronJob) -> dict[str, Any]:
+    """What the person asked the panel for, as *job* is stored: all but :data:`_ROUTINE_KEEPS`."""
+    return {key: value for key, value in job_record(job).items() if key not in _ROUTINE_KEEPS}
+
+
 def apply_job_update(
     job: CronJob,
     kwargs: dict[str, Any],
@@ -629,6 +646,8 @@ def apply_job_update(
     # Validate approval_mode if provided
     if "approval_mode" in kwargs:
         kwargs["approval_mode"] = job_modes.normalize(kwargs["approval_mode"])
+        if job.works_in_apps and kwargs["approval_mode"] not in _ROUTINE_MODES:
+            raise ValueError(_ROUTINE_MODE_REFUSED)
         if job.approval_mode != kwargs["approval_mode"]:
             # Refuse only a NEW grant: an edit that resends the stored value must
             # still save; the fire path already runs it as asking.
@@ -826,6 +845,7 @@ def apply_job_update(
         from kiro_crew.cron_service.identity import recapture_cron_template
 
         recaptured = recapture_cron_template(job, kwargs["agent_id"] or "")
+    asked_for = _asked_for(job)
     if "name" in kwargs and kwargs["name"]:
         job.name = kwargs["name"]
     if "message" in kwargs and kwargs["message"]:
@@ -834,6 +854,7 @@ def apply_job_update(
         job.agent_id = kwargs["agent_id"] or ""
         if recaptured is not None:
             job.execution_context = recaptured
+    destination = job.destination
     if "channel" in kwargs:
         channel = kwargs["channel"] or None
         if "thread_ts" not in kwargs and job.channel != channel:
@@ -851,6 +872,11 @@ def apply_job_update(
     if "target_id" in kwargs:
         # In the grant's delivery fingerprint too, like ``thread_ts``.
         job.target_id = kwargs["target_id"] or ""
+    if job.destination != destination:
+        # The last result and the last failure were posted somewhere else, so the new place
+        # gets the next one even when it says the same.
+        job.last_posted_hash, job.consecutive_dupes, job.last_posted_at = "", 0, 0.0
+        job.last_failure_hash, job.last_failure_at = "", 0.0
     if "approval_mode" in kwargs:
         # Judged on the row under the store lock, so no earlier read can be stale.
         dropped = job.approval_mode if kwargs.get("approval_reset") else ""
@@ -990,6 +1016,8 @@ def apply_job_update(
     elif "every_secs" in kwargs and kwargs["every_secs"]:
         job.schedule = CronSchedule(kind="every", every_secs=int(kwargs["every_secs"]))
         job.delete_after_run = False
+    if job.works_in_apps and _asked_for(job) != asked_for:
+        job.end_routine()
 
 
 def refuse_policy_denied_auto(approval_mode: str) -> None:

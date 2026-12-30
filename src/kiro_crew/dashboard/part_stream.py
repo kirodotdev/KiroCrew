@@ -69,7 +69,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import TracebackType
 from typing import IO, Callable
@@ -77,6 +76,8 @@ from typing import IO, Callable
 from aiohttp.multipart import BodyPartReader
 
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+from kiro_crew.executors import subprocess_executor
 
 #: Bytes buffered before the signature predicate is consulted. Every container
 #: signature the callers check lives well inside this window (the MP4 family's
@@ -259,9 +260,13 @@ async def stream_part_off_loop(
     On any failure -- :class:`PartTooLarge`, a failed read or write, a
     ``CancelledError`` -- the file is closed and *discard* has run before this
     raises. A second cancellation abandons only that wait: the discard is already
-    queued and still runs.
+    queued and still runs. A failure while the worker thread is made comes before
+    *open_sink*, so *discard* has nothing to remove and does not run.
     """
-    owner = ThreadPoolExecutor(max_workers=1, thread_name_prefix="part-stream-owner")
+    # Another thread builds the pool: that starts threads, and the loop waits for no start.
+    owner = await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), EnqueueOnlyThreadPoolExecutor, 1, "part-stream-owner"
+    )
     sinks: list[IO[bytes]] = []
     closed = False
     try:

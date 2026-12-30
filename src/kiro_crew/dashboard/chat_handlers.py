@@ -170,8 +170,10 @@ from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
     _close_managed,
     _close_preview,
     _conductor_line,
+    _live_task_keys,
     _managed_layer,
     _whole_conductor_line,
+    _workers_busy,
     api_chat_slot_close_preview,
     close_as_person,
 )
@@ -356,6 +358,7 @@ from kiro_crew.dashboard.chat_api.slot_detail import (  # noqa: F401
     SLOT_DETAIL_PAGE_BYTE_BUDGET,
     _append_unflushed_tail,
     _append_unflushed_tail_from_offset,
+    _bounded_page_suffix,
     _bounded_slot_page,
     _context_reading,
     _context_snapshot_fields,
@@ -429,6 +432,7 @@ from kiro_crew.dashboard.chat_api.slot_lifecycle import (  # noqa: F401
     _timed_close_stage,
     api_chat_slot_delete,
     api_chat_slots_cleanup,
+    close_archive,
     close_slot,
 )
 from kiro_crew.dashboard.chat_api.slot_model import (  # noqa: F401
@@ -500,6 +504,7 @@ from kiro_crew.dashboard.chat_api.turn_stop import (  # noqa: F401
     _cancel_cron_run,
     _cancel_preparing_runner,
     _cancel_target,
+    _claim_run_now,
     _compaction_in_flight,
     _decline_compacting_interrupt,
     _dispatch_run_now_idle,
@@ -611,6 +616,7 @@ from kiro_crew.dashboard.chat_title_fork import (  # noqa: F401
     schedule_fork_title,
 )
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
+    _AUTO_RESUME_MSG,
     _MANUAL_CONTINUE_MSG,
     _MANUAL_RESUME_MSG,
     _UNOWED_WINDOW_ROLES,
@@ -698,7 +704,7 @@ from kiro_crew.dashboard.request_priority import owner_start_priority  # noqa: F
 from kiro_crew.dashboard.session_approval_refusal import (  # noqa: F401 -- read by chat_api.slot_approval
     session_approval_refusal,
 )
-from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY
+from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY, WAKE_META_KEY
 from kiro_crew.dashboard.session_folders import (  # noqa: F401
     SessionFolderError,
     create_session_folder,
@@ -792,6 +798,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     chat_message_frame,
     durable_row_count,
     holds_conversation,
+    holds_spoken_row,
     is_stop_event_row,
     is_turn_interrupted,
     load_window_off_loop,
@@ -799,6 +806,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     parse_cls_meta,
     request_slot_origin,
     row_mid,
+    unspoken_request_rows,
 )
 from kiro_crew.dashboard.stop_retires_approval import (
     retire_stopped_cards,
@@ -809,6 +817,7 @@ from kiro_crew.dashboard.system_notices import (  # noqa: F401
     SESSION_RELOAD_KIND,
     SESSION_RELOAD_READY_TEXT,
     SESSION_SWITCH_KIND,
+    is_gateway_subagent_card,
     is_system_notice,
     session_reload_failed_notice,
     session_switch_notice,
@@ -940,6 +949,8 @@ _SESSION_RELOAD_NOTICE = (
 #: ``relay`` is the cross-session sender the delivery path stamps on a
 #: ``session_send`` row; the transcript draws it as a card naming that session, so a
 #: caller-supplied one would show a message as another session's.
+#: ``WAKE_META_KEY`` marks a wake-up's row, which the transcript draws as a note; a
+#: caller-supplied one would hide typed text in it.
 #: ``CARD_ORIGIN_META_KEY`` marks a row a dashboard card sent (``card_send``), so a
 #: caller-supplied one would label typed text as a page's, or the reverse.
 #: ``SLACK_TEXT_META_KEY`` is the gateway's record that a row was copied in from a
@@ -978,6 +989,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         "noteRowFor",
         CARD_ORIGIN_META_KEY,
         DELIVERY_ID_META_KEY,
+        WAKE_META_KEY,
         SLACK_TEXT_META_KEY,
         TEXT_INJECTED_META_KEY,
         PERSON_REQUEST_META_KEY,

@@ -287,7 +287,7 @@ describe('KnowledgeSettingsTab', () => {
       vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 500 })) as unknown as typeof fetch)
       wrap()
       expect(await screen.findByTestId('knowledge-backend-list-error')).toHaveTextContent(
-        "Couldn't load the harness list, so it may be incomplete or out of date.",
+        'The harness list did not load and may be incomplete or out of date.',
       )
       // With no schema to name it, Default stays bare and the description names
       // no harness rather than guessing one.
@@ -475,7 +475,7 @@ describe('KnowledgeSettingsTab', () => {
       wrap()
       const trigger = await screen.findByRole('combobox', { name: 'Extraction effort' })
       await waitFor(() => expect(trigger).toHaveAttribute('data-disabled'))
-      expect(screen.getAllByText(/Applies only on reasoning-capable models/)).not.toHaveLength(0)
+      expect(screen.getAllByText(/Applies only to reasoning models/)).not.toHaveLength(0)
       expect(patchConfigMock).not.toHaveBeenCalled()
     })
   })

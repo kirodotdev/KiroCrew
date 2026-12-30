@@ -1000,6 +1000,31 @@ an unconditional skip drops the whole assertion on Windows. Reach for a skip onl
 where the *link kind itself* is the subject (a file symlink's `lstat` mode bits,
 say), and then still pair it with a Windows counterpart.
 
+### A symlink-loop test accepts the step where Windows refuses the loop
+
+On Linux and macOS, Python 3.12's non-strict `Path.resolve()` raises
+`RuntimeError` on a symlink loop, and `resolve_refusing_loops` raises it on 3.13+.
+On Windows, a path that is itself the loop (a self-linked `loop`) is refused the
+same way, but a path *under* it (`loop\hooks`) is not: the stat check `resolve()`
+runs gets `WinError 2` (file not found) there, which it ignores, so both
+`resolve()` and `resolve_refusing_loops` return the path. The loop first raises
+when the folder is read: `iterdir()` raises `OSError [WinError 1921]`. A
+`stat()` or `exists()` probe on that path reads it as missing instead.
+
+So a loop test asserts the caller's own outcome on every host, and pins the
+resolve-time branch only off Windows. On Windows it also accepts the branch the
+caller takes next: the read branch for a caller that reads first, the missing-path
+branch for one that probes first. `_autoimport_kiro_hooks` reads first: it returns
+`{}`, logs a warning and records one audit row, whose reason is
+`cannot resolve hooks_dir` off Windows and may be `cannot read hooks_dir` on
+Windows, as
+`test/test_agent_hooks_autoimport.py::TestKiroHooksAutoimport::test_kiro_hooks_autoimport_skips_a_looping_hooks_dir`
+accepts.
+
+MEASURED: on Windows Server 2025 with Python 3.12.10, requiring
+`cannot resolve hooks_dir` on every host (#60688) failed 20 of 20 runs; accepting
+`cannot read hooks_dir` on Windows as well (#60826) passed 20 of 20.
+
 ### Patch the defining module, not a re-export
 
 `monkeypatch.setattr`/`patch` rebind a NAME in one module namespace. Code
@@ -1275,6 +1300,27 @@ the snapshot is queued (`ws_snapshot_hold.HELD_FRAMES_KEY` is `None` once it is)
 For SSE, the initial `dashboard` frame proves registration. A delivery fence
 orders events within registered queues; it cannot establish that a connection
 joined before an earlier event. Use bounded frame receives to establish readiness.
+
+### Startup tasks: a serving app has not finished starting
+
+Some `on_startup` steps only schedule their work so readiness never waits on the
+disk (`open_chat_event_streams`). `TestServer` serves while that task is still
+running. Work a test does in that window can be held back and replayed when the
+task ends, so a count taken later includes it. Wait for the task's own result
+before the test acts (D1), in the fixture that starts the app.
+`test_a_list_reads_each_chat_once` counted one read of the chat's row per list.
+On a slow runner the stream scan ended after the spy was in, then read the row
+once for each of the three questions asked before it: `assert 4 == 1` (#60830).
+
+```python
+# WRONG: the scan may still run, and it replays what the test does next
+async with _serve(state) as client:
+    yield client
+# RIGHT: the scan ended, so nothing is held back
+async with _serve(state) as client:
+    await async_wait_until(lambda: crew_api_chat_events._chats(state).loaded)
+    yield client
+```
 
 ### Fake servers and threads: wait for the fake to record
 
@@ -1692,6 +1738,27 @@ handle._mcp_report = McpSessionReport()
   factory's `settle_kas_model_select` stub: the real runtime alone is enough. On a
   branch where #38761's file still used `__new__`, the guard failed and named it.
 
+### A shared scan narrowed or widened while another change tests through it
+
+`limit_continue.usage_limit_row` walks a chat backwards to find the usage limit it
+ends on. [#61528](https://github.com/kirodotdev/KiroCrew/pull/61528) made it walk
+past every assistant row worded like a sub-agent card.
+[#60046](https://github.com/kirodotdev/KiroCrew/pull/60046), merged four seconds
+later, added a test in which a model's answer with that wording ends the wait. Each
+was green on its base. Merged, `test_a_reply_worded_like_a_completion_ends_the_hold[sub-agent]`
+failed with `assert 0 == 1` on Linux, Windows and macOS (fixed in
+[#61861](https://github.com/kirodotdev/KiroCrew/pull/61861)). On a pull request it
+looked like a macOS-only flake, because a PR may run that lane in a separate workflow.
+
+- **Tell it from a flake first.** The same assertion fails on every OS, again on the
+  shard retry, and only on heads tested with a `main` that holds both changes. Do not
+  rerun it; search the open issues for the test name, then fix `main`.
+- **Decide who wrote a row by its tag, not its wording.** A scan that skips gateway
+  rows requires the gateway's own `meta` key. A model can write any text.
+- **A change to a shared predicate or scan lists its callers and their tests**, and
+  rebases onto the latest `main` and lets CI run again right before it merges:
+  `main` has no merge queue ([Merge-safe ratchets and counts](#merge-safe-ratchets-and-counts)).
+
 ### A test double takes the signature of what it replaces
 
 A hand-written stand-in copies the parameter list the real function has when the test is
@@ -1719,6 +1786,13 @@ def looked(*args: Any, **kwargs: Any) -> list[str]:
   markers included, or is built with `mock.create_autospec(real)`, which refuses a call
   the real signature refuses. A bare `MagicMock` or a `lambda *a, **k:` accepts every
   call, so it cannot show that the product calls the function wrongly.
+- **A stand-in handles every value the real parameter takes**, not only the ones the test
+  passes first. `LimitClock._wait_for_a_read` stands in for `restore_files._wait(answer,
+  seconds)`, whose `seconds` is `float | None`, `None` meaning "no limit". Typed
+  `seconds: float`, the stand-in did `now + seconds`; a merge that reached the `None` path
+  on a slow Windows runner raised `TypeError` in its task, wrote nothing, and its chat came
+  back without the copy's turn (#61179). Give the stand-in the real type hints, and handle
+  each value they allow.
 - **When a change adds a parameter, grep `test/` for the function's name** and update
   the stand-ins in the same change.
 
@@ -1975,7 +2049,11 @@ one scope down:
   the pins lift. The write sleeps a debounce on the gateway's `mc-maint` pool, which no
   loop join reaches, so without the cancel it fires inside a LATER test. Its paths are
   pinned when it is armed (the caller-resolves rule), so this is the owner paying for its
-  own queued work rather than a repair of the resolution.
+  own queued work rather than a repair of the resolution. The same cancel also runs once
+  BEFORE `_join_shared_pool_work`: that join waits on every future the test handed a
+  shared pool, and an armed checkpoint is one, so without the early cancel each test that
+  appends a crew-log entry waited out the whole 1 s debounce in teardown (1,032 such
+  teardowns on one Windows main run, about 130 worker-seconds a shard).
 * `_restore_log_record_factory` puts `logging`'s record factory back. There is one such
   slot per process, and `log_redaction`'s wrapper ALWAYS renders and clears
   `exc_info` (frame locals are unscannable), and clears `args` on any record that
@@ -2573,6 +2651,21 @@ measures, never above.
   trust flake). Such tests request `sel_private_root` (rootdir conftest): it rebinds
   the singleton to a per-test, per-xdist-worker directory built `sync=True` — no
   background writer at all — so no concurrent writer exists to contend with.
+
+  A singleton also outlives a **patch on its instance**. pytest's
+  `monkeypatch.setattr(obj, "method", fake)` records `getattr(obj, "method")`, a bound
+  method, and `undo()` sets that bound method ON THE INSTANCE. For the rest of the
+  worker the instance attribute hides any class patch of the same name: a later
+  `monkeypatch.setattr(SecurityEventLog, "log_api_access", MagicMock())` sees no call
+  and its `call_args` is `None`. MEASURED on main (#61132 → Windows shard 6, 12-28):
+  `test_app_update_ask.py` patched `sel().log_api_access`, and two
+  `test_chat_rename_directive.py` tests failed only on the xdist worker that ran it
+  first. Patch the class (`type(sel())`) or a private `object.__new__` instance. The
+  rootdir floor `test/conftest_floor_monkeypatch.py` also makes `undo()` delete an
+  instance attribute that the patch created over a class attribute, so an object-form
+  patch (`setattr(obj, "name", ...)`) cannot leak past the test. A dotted-string
+  target, a property, and objects with their own `__setattr__`/`__delattr__` (mocks)
+  keep pytest's behaviour.
 
   The **lazy-resolving worker** is the second shape, and it writes into the operator's
   REAL home rather than a stray temp dir. `install_receipt.dispatch()` handed the
@@ -5213,6 +5306,29 @@ client disconnects, so a test that waits on the removal fails as "cleanup never 
 long it waits. Shield the cleanup, and close any handle on the file in that same job before
 the delete, since Windows refuses to delete an open file. Reproduce by holding the job in a
 default executor that queues it unstarted (`test_session_export._HeldExecutor`).
+
+**A first `findBy` on a `React.lazy` chunk times an import (Vitest).** `findBy*` and
+`waitFor` give up after 1 s, and the first test in a file to open a lazy page waits for
+the dynamic import inside that second. On a busy CI shard the import can take longer, and
+the test fails with `Unable to find an element`. Load the chunk with the test file. Load
+every lazy module under the same `Suspense` boundary, mocked or not, because the boundary
+draws nothing until all of them have loaded.
+
+```tsx
+// WRONG: the 1 s default covers the lazy import of the page and its sibling
+vi.mock('../pages/connections/ConnectionsPage', () => ({ default: () => <div data-testid="connections-page" /> }))
+import SettingsPage from '../pages/SettingsPage'
+
+// RIGHT: both chunks are loaded before any test runs; the mock still applies
+import '../pages/connections/ConnectionsPage'
+import '../pages/settings/McpSignInsSection'
+import SettingsPage from '../pages/SettingsPage'
+```
+
+To prove the fix, make the mock factory `async` and hold it 1.5 s. In
+`SettingsPage.connectionsMcp.test.tsx` the WRONG form then fails 1 of 13 after 1084 ms, and
+the RIGHT form passes 13 of 13 with that test at 139 ms. Where the test is about the lazy
+load itself, do not preload: give that one wait a named, longer `timeout`.
 
 ### 3. Leaked async objects
 

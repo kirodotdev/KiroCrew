@@ -9,10 +9,11 @@ import type { McpApplyChange, McpServer } from '../../types'
 import type { ClientTransport } from './transport'
 
 /** GET/POST /api/security/tool-grants: the grants in force, and for the named
- *  server the code that refuses its grants ('' when they may be given), the tool
- *  patterns the default agent runs without asking ('*' is every tool), and the code
- *  that keeps those from being set to Ask. */
-export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string; agentAllows?: string[]; askRefusal?: string }
+ *  server the code that refuses its grants ('' when they may be given), the tools a
+ *  new chat runs without asking for another reason ('*' is every tool), the ones of
+ *  them that cannot be set to Ask, the files or settings to change for that (none where
+ *  Kiro Crew or an app decides), and a code when that is all of them. */
+export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string; agentAllows?: string[]; askLocked?: string[]; askLockedBy?: string[]; askRefusal?: string }
 
 /** One machine-readable ground for a sharing verdict.
  *
@@ -143,7 +144,7 @@ export function createMcpEndpoints({ get, post, put, patch, del, j, jfetch: fetc
     mcpServers: () => fetch('/api/mcp').then(j),
     mcpGlobalScopes: () => fetch('/api/mcp/scopes').then(j),
     /** The MCP config files the servers list skipped because they are saved as UTF-16 or UTF-32. */
-    mcpUnreadableFiles: () => get('/api/mcp/unreadable').then(j) as Promise<{ files: import('../../types').McpUnreadableFile[] }>,
+    mcpUnreadableFiles: () => get('/api/mcp/unreadable').then(j) as Promise<import('../../types').McpUnreadableFiles>,
     /** Multi-provider MCP server discovery (official registry, plus the
      *  edition capability provider when one is installed). A query
      *  shorter than 2 chars returns {results: [], providers: [...]} without

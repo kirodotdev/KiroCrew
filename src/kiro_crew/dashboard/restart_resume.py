@@ -239,6 +239,7 @@ def cut_by_removed_install(slot: Any, *, since: float | None = None) -> bool:
     from kiro_crew.dashboard import gateway_notice as gn
     from kiro_crew.dashboard.slot_projection import summary_rows
     from kiro_crew.dashboard.state import is_turn_interrupted
+    from kiro_crew.dashboard.system_notices import is_gateway_subagent_card
     from kiro_crew.history_schema import transcript_sort_key
 
     try:
@@ -262,6 +263,8 @@ def cut_by_removed_install(slot: Any, *, since: float | None = None) -> bool:
                 return True
             bucket, at = transcript_sort_key(str(row.get("ts") or ""))
             return bucket == 0 and at >= since
+        if is_gateway_subagent_card(row):
+            continue
         if row.get("role") in ("user", "assistant"):
             return False
     return False
@@ -359,6 +362,22 @@ async def _record_cut_work(state: DashboardState, *, stop: bool) -> None:
 def _records_owed(state: DashboardState | None) -> bool:
     """Whether *state*'s start has records it has not acted on yet."""
     return owed_tabs.expected(state) and getattr(state, _TAKEN_ATTR, False) is not True
+
+
+def resume_comes_first(state: DashboardState, name: str) -> bool:
+    """Whether this start may still resume a turn a restart cut in chat *name*.
+
+    True until it has read its records, then for the chats they name until a resume run
+    has started or refused their turn. A new message that ran first would leave the cut
+    turn behind it, where the resume does not look.
+    """
+    from kiro_crew.dashboard.chat_resume_all import waiting_names
+
+    if name in waiting_names(state):
+        return True
+    if getattr(state, "_boot_resume_settled", False) is True:
+        return False
+    return _records_owed(state) or name in (getattr(state, "_boot_resume_held", None) or ())
 
 
 def _intent_owed() -> tuple[float, list[str]] | None:
@@ -622,6 +641,17 @@ def last_stop_record() -> tuple[float, list[str]] | None:
     return None if found is None else (found[0], _names_of(found[1]))
 
 
+def last_stop_was_another_build() -> bool:
+    """Whether another build than this process's wrote the last stop's record.
+
+    ``kirocrew restart`` asks it after an update: the gateway it started then resumes the
+    stop's chats by itself (:func:`take_stop_cut_by_update`). Read by the build alone,
+    because that start may have marked the record already.
+    """
+    found = _stop_record()
+    return found is not None and found[1].get("build") != running_build()
+
+
 def read_last_stop() -> list[str]:
     """The chats the last stop cut."""
     record = last_stop_record()
@@ -676,6 +706,9 @@ async def resume_after_restart(state: DashboardState) -> None:
         ordered = await asyncio.to_thread(take_intent_ordered)
         state._boot_resume_held = list(ordered)
         cut_by_update = await asyncio.to_thread(take_stop_cut_by_update_ordered)
+        from kiro_crew.dashboard import crash_marks  # taken: no later start acts on them
+
+        crash_marks.restore_step_ended("chats")
         # Each record in the order it was written (running turns by when their run
         # started): the planned restart's chats, then the stop's (the desktop app's
         # overnight install stops the gateway, which writes that one).
@@ -692,7 +725,11 @@ async def resume_after_restart(state: DashboardState) -> None:
             return
         from kiro_crew import shutdown_event
         from kiro_crew.dashboard.chat_resume_all import _RUN_ATTR as RESUME_ALL_RUN_ATTR
-        from kiro_crew.dashboard.chat_resume_all import RESTART_RESUME_MODES, start_resume_all
+        from kiro_crew.dashboard.chat_resume_all import (
+            RESTART_RESUME_MODES,
+            push_held_rows,
+            start_resume_all,
+        )
         from kiro_crew.mcp_gateway.live_manager import wait_for_boot_apply
 
         # A chat that starts before the boot's MCP apply lands runs its own copy of
@@ -732,6 +769,7 @@ async def resume_after_restart(state: DashboardState) -> None:
         if status < 300:
             # The run holds them from here (``chat_resume_all.waiting_names``).
             state._boot_resume_held = []
+            push_held_rows(state)
         logger.info(
             "Resume after restart: %d chat(s) recorded, %s started (status %d)",
             len(names),
@@ -740,6 +778,15 @@ async def resume_after_restart(state: DashboardState) -> None:
         )
     except Exception:
         logger.warning("Resume after restart failed", exc_info=True)
+    finally:
+        # The chats still held stay recorded as cut, but no run will start them now,
+        # so their rows stop saying they wait (``slots_frame._resume_waiting``).
+        # Nor does a message for any chat wait on this (:func:`resume_comes_first`).
+        state._boot_resume_settled = True
+        if getattr(state, "_boot_resume_held", None):
+            from kiro_crew.dashboard.chat_resume_all import push_held_rows as _push
+
+            _push(state)
 
 
 async def _restore_owner_action_notes(state: DashboardState) -> None:

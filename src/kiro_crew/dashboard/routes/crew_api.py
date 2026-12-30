@@ -6,7 +6,8 @@ The Bot roster wraps the handler of an existing ``/api/*`` route, whose twin sta
 registered for the clients that still call it. So do the artifact library, an artifact's
 version list and its comments, for the machine owner alone (``crew_api_owner_artifacts``),
 a Bot's goals and their writes (``crew_api_owner_goals``), the list of change cards
-(``crew_api_owner_cards``), and one Bot's configuration (``crew_api_owner_bot_config``).
+(``crew_api_owner_cards``), one Bot's configuration (``crew_api_owner_bot_config``) and its
+own MCP servers (``crew_api_owner_bot_mcp``).
 One Bot's health has no twin (``crew_api_owner_bot_health``).
 The grant-request and grant routes have
 no twin: they are the owner's side of local authorization (``crew_api_grant_requests``). Nor
@@ -15,6 +16,7 @@ own routes do not have (``crew_api_approvals``). Nor have the question routes: t
 a question card or an MCP server's form or link by a ``que_`` id (``crew_api_questions``).
 Nor has a change card's decision: it runs
 the card's plan through the routes the plan names (``crew_api_owner_cards``).
+Nor has the read of the gateway-wide settings, a closed list (``crew_api_owner_settings``).
 
 ``test/fixtures/crew_api_owner_openapi.json`` describes every Owner route registered
 here, and ``test_crew_api_owner.py`` fails when a route and its description
@@ -105,6 +107,7 @@ from kiro_crew.dashboard import (
     crew_api_grant_requests,
     crew_api_idempotency,
     crew_api_owner_artifacts,
+    crew_api_owner_bot_mcp,
     crew_api_questions,
     handlers,
 )
@@ -176,6 +179,7 @@ from kiro_crew.dashboard.crew_api_owner_bot_config import (
 )
 from kiro_crew.dashboard.crew_api_owner_bot_health import health_route
 from kiro_crew.dashboard.crew_api_owner_bot_register import register_route
+from kiro_crew.dashboard.crew_api_owner_bot_restart import restart_route
 from kiro_crew.dashboard.crew_api_owner_bot_wake import api_owner_bot_wake, lose_owner_wakes
 from kiro_crew.dashboard.crew_api_owner_cards import (
     DECIDE_OPERATION,
@@ -184,6 +188,7 @@ from kiro_crew.dashboard.crew_api_owner_cards import (
     owner_cards_route,
 )
 from kiro_crew.dashboard.crew_api_owner_goals import owner_goals_route
+from kiro_crew.dashboard.crew_api_owner_settings import api_owner_settings_read
 from kiro_crew.dashboard.crew_api_public_approvals import api_approval_list, api_approval_read
 from kiro_crew.dashboard.crew_api_response_background import lose_running_backgrounds
 from kiro_crew.dashboard.crew_api_response_cancel import api_response_cancel
@@ -208,6 +213,8 @@ from kiro_crew.dashboard.crew_api_workflows import (
 
 def register(app: web.Application) -> None:
     """Register the Crew API routes on *app*."""
+    from kiro_crew.dashboard.handlers.agent_capabilities import api_member_capabilities
+
     # Literal paths: test_dashboard_route_table.py reads each slice's paths from source.
     # Twin of GET /api/members (routes/agents.py); the Bot prune gate holds both.
     app.router.add_get(
@@ -306,6 +313,18 @@ def register(app: web.Application) -> None:
     app.router.add_post("/v1/crew/owner/bots/{slug}/wake", api_owner_bot_wake)
     # Whether the Bot's own chat moves, for the machine owner alone (crew_api_owner_bot_health).
     app.router.add_get("/v1/crew/owner/bots/{slug}/health", health_route())
+    # Stop, then Reload session, on the Bot's own chat (crew_api_owner_bot_restart).
+    app.router.add_post("/v1/crew/owner/bots/{slug}/restart", restart_route())
+    # Reads of one Bot's own MCP servers, for the machine owner alone (crew_api_owner_bot_mcp): the
+    # service behind /api/agents/{name}/capabilities, whose handler is the twin here.
+    app.router.add_get(
+        "/v1/crew/owner/bots/{slug}/mcp-servers",
+        crew_api_owner_bot_mcp.list_route(api_member_capabilities),
+    )
+    app.router.add_get(
+        "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
+        crew_api_owner_bot_mcp.read_route(api_member_capabilities),
+    )
     # Twins of the Goals tab's /api/members/{slug}/goals routes, for the machine owner
     # alone (crew_api_owner_goals).
     app.router.add_get(
@@ -347,6 +366,9 @@ def register(app: web.Application) -> None:
         "/v1/crew/owner/cards/{card_id}/decision",
         owner_cards_route(api_owner_card_decision, DECIDE_OPERATION),
     )
+    # A closed list of gateway-wide settings, for the machine owner alone
+    # (crew_api_owner_settings).
+    app.router.add_get("/v1/crew/owner/settings", api_owner_settings_read)
     app.router.add_get("/v1/models", api_models)
     # One store for the Idempotency-Key of every Public POST that reads it.
     app[crew_api_idempotency.STORE_KEY] = crew_api_idempotency.IdempotencyStore()

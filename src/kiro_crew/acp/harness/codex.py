@@ -1531,7 +1531,9 @@ class CodexHarness(MembershipHarness):
         """
         return ()
 
-    async def answer_request(self, method: str) -> dict[str, Any]:
+    async def answer_request(
+        self, method: str, *, rejected_digest: str | None = None
+    ) -> dict[str, Any]:
         """Never called: :attr:`host_answered_methods` is empty.
 
         Raises rather than returning ``{}`` -- an empty result would let a frame

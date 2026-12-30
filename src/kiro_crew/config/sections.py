@@ -111,7 +111,12 @@ from kiro_crew.config.sections_agent import (  # noqa: F401
     coerce_fallback_model,
     yolo_duration_to_secs,
 )
-from kiro_crew.config.sections_agent_capacity import CAPACITY_META  # noqa: F401
+from kiro_crew.config.sections_agent_capacity import (  # noqa: F401
+    CAPACITY_META,
+    DEFAULT_SUBAGENT_MAX_DEPTH,
+    SUBAGENT_MAX_DEPTH_MAX,
+    SUBAGENT_MAX_DEPTH_MIN,
+)
 from kiro_crew.config.sections_agent_env import (  # noqa: F401
     _PRIVATE_NETWORKS,
     AGENT_ENV_CREDENTIAL_CLASS,
@@ -167,6 +172,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     _WARNED_AGENT_FIELDS,
     _YOLO_DURATION_SECS,
     AGENT_STARTED_TURNS_HELP,
+    BACKGROUND_CC_MODEL,
     BACKGROUND_WORKER_AGENTS,
     BOT_BACKGROUND_ROLE,
     CODEX_EXTERNAL_SANDBOX_HELP,
@@ -210,6 +216,7 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     _unselectable_failover_names,
     _validated_completion_keep,
     _warn_agent_field_once,
+    background_cc_model,
     clean_self_apply,
     coerce_effort,
     coerce_kas_bundle_url,

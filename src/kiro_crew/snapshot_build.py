@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 from kiro_crew import pinned_fs, platform_compat, sandbox_launch_mark
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.cron_service.store_location import component_source
+from kiro_crew.mcp_file_save import read_settled
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
 from kiro_crew.notifications.bus import without_restricted_notes
@@ -35,6 +36,7 @@ from kiro_crew.snapshot_archive import (
     MANIFEST_VERSION,
     SKIP_LINKED_TREE_ROOT,
     _copy_database_consistently,
+    _count_bundle_trees,
     _data_filter,
     _entries_refusal,
     _rebuildable_root,
@@ -421,11 +423,9 @@ def _build_snapshot(
                         if pinned_fs.is_reparse_point(src):
                             _record_skip(pinned_fs.SKIP_SYMLINK, str(src))
                             continue
+                    dest = stage / f
+                    dest.parent.mkdir(parents=True, exist_ok=True)
                     if f.endswith(".db"):
-                        # A component file may sit under a subdirectory
-                        # (`workspace/knowledge/knowledge.db`), so the parent is created
-                        # per file rather than assumed from the component's tree roots.
-                        (stage / f).parent.mkdir(parents=True, exist_ok=True)
                         # The same hardened copy as the tree pass (verified chain, `mode=ro`,
                         # "not a database" vs "unreadable"). SQLite takes only a path, so the
                         # helper's chain check covers the ancestors. `require_database=True`
@@ -433,23 +433,26 @@ def _build_snapshot(
                         # prune the last good archive for an unrestorable one.
                         _copy_database_consistently(
                             src,
-                            stage / f,
+                            dest,
                             root=mc,
                             rel_parts=PurePosixPath(f).parts,
                             require_database=True,
                         )
-                    elif mc_fd is not None:
-                        (stage / f).parent.mkdir(parents=True, exist_ok=True)
-                        pinned_fs.copy_file_pinned(
-                            str(src),
-                            str(stage / f),
-                            dir_fd=mc_fd,
-                            name=read_as,
-                            on_skip=_record_skip,
-                        )
                     else:
-                        (stage / f).parent.mkdir(parents=True, exist_ok=True)
-                        pinned_fs.copy_file_pinned(str(src), str(stage / f), on_skip=_record_skip)
+
+                        def stage_file() -> bytes | None:
+                            if f == "mcp.json":
+                                dest.unlink(missing_ok=True)
+                            copied = pinned_fs.copy_file_pinned(
+                                str(src),
+                                str(dest),
+                                dir_fd=mc_fd,
+                                name=read_as if mc_fd is not None else None,
+                                on_skip=_record_skip,
+                            )
+                            return dest.read_bytes() if copied and f == "mcp.json" else None
+
+                        read_settled(src, stage_file)
         finally:
             if mc_fd is not None:
                 os.close(mc_fd)
@@ -550,12 +553,7 @@ def _build_snapshot(
                 facade._restage_databases(src_dir, dst_dir, bundle_root=stage, on_skip=_record_skip)
 
         # Manifest
-        ws_files = sum(1 for _ in (stage / "workspace").rglob("*") if _.is_file())
-        pm_files = sum(1 for _ in (stage / "plan_memory").rglob("*") if _.is_file())
-        sk_dir = stage / "skills"
-        sk_count = sum(1 for _ in sk_dir.iterdir() if _.is_dir()) if sk_dir.is_dir() else 0
-        ms_dir = stage / MEMORY_STORES_DIR_NAME
-        ms_count = sum(1 for _ in ms_dir.iterdir() if _.is_dir()) if ms_dir.is_dir() else 0
+        held = _count_bundle_trees(stage)
         # Recorded so a reader can tell how the archive was built. "unpinned" means
         # the trees were walked by name, which an ancestor swap during staging could
         # have redirected. Someone deciding whether to trust this archive needs that
@@ -580,10 +578,7 @@ def _build_snapshot(
                 "crons_json": _fsize(stage / "crons.json"),
                 "config_json": _fsize(stage / "config.json"),
                 "notifications_jsonl": _fsize(stage / "notifications.jsonl"),
-                "workspace_files": ws_files,
-                "plan_memory_files": pm_files,
-                "skill_count": sk_count,
-                "memory_store_count": ms_count,
+                **held,
             },
         }
         (stage / "MANIFEST.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")

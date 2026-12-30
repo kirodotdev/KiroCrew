@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         LLMProvider,
         _app_cancel_denied,
         _append_session_switch_notice,
+        _background_jobs_response,
         _ChatSlot,
         _CommitToken,
         _configured_backend_for_slot,
@@ -137,6 +138,8 @@ async def reload_slot_session(
     after_reset_in_lock: Callable[[str], Awaitable[None]] | None = None,
     start_priority: StartPriority = StartPriority.BACKGROUND,
     refuse_if: Callable[[str], bool] | None = None,
+    refuse_on_subagents: bool = True,
+    on_respawn_ended: Callable[[Exception | None], None] | None = None,
 ) -> web.Response:
     """Tear down *slot*'s agent process and re-arm its resume spawn.
 
@@ -171,7 +174,10 @@ async def reload_slot_session(
     process orphans the streaming prompt: resume refusals, empty responses)
     and while sub-agent children are attached (their shared runtime is torn
     down with the parent session -- see ``SessionManager.reset`` -- so a
-    reload under a working child silently discards its work). The ``busy``
+    reload under a working child silently discards its work). Only the owner's
+    Bot restart passes ``refuse_on_subagents=False``: it stops the children
+    itself first, and one that is slow to end must not refuse it. It also passes
+    *on_respawn_ended*, called as ``schedule_eager_spawn``'s ``on_ended``. The ``busy``
     check is a best-effort fast path; the authoritative guard is the reset's
     skip_if_busy, which evaluates busyness atomically with the session pop
     (see _reset_slot_session for why the unblock half of the chokepoint is
@@ -233,9 +239,10 @@ async def reload_slot_session(
         # Children guard, shared with api_chat_slot_continue: RUNNING children
         # die with the parent runtime, and _subagents_attached_response
         # documents why queued children and in-flight deliveries count too.
-        denied_409 = await _subagents_attached_response(state, slot, session_key, "reload")
-        if denied_409 is not None:
-            return denied_409
+        if refuse_on_subagents:
+            denied_409 = await _subagents_attached_response(state, slot, session_key, "reload")
+            if denied_409 is not None:
+                return denied_409
         if _test_interleave is not None:
             # Reload now holds slot._lock and _slot_switch_session_lock across
             # its probe-then-teardown, so its teardown is serialized against a
@@ -385,14 +392,20 @@ async def reload_slot_session(
             meta={"kind": SESSION_RELOAD_KIND},
         )
     )
+
     # Respawn + session/load now rather than on the next message, so the fresh
     # process (and its rebuilt toolset) is ready when the user comes back.
+    def _ended(failure: Exception | None) -> None:
+        if on_respawn_ended is not None:
+            on_respawn_ended(failure)
+        _report_reload_respawn(state, slot, failure, notice_mid)
+
     respawn = schedule_eager_spawn(
         state,
         slot,
         allow_resume=not unused_start,
         start_priority=start_priority,
-        on_ended=lambda failure: _report_reload_respawn(state, slot, failure, notice_mid),
+        on_ended=_ended,
     )
     if respawn is None:
         # Eager spawn is off or held back: nothing starts before a message.
@@ -551,6 +564,10 @@ async def api_chat_slot_workspace(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "a turn is in flight", "code": "turn_in_flight"}, status=409
             )
+        # The reset below would stop a background job of this chat (the agent switch's check).
+        jobs_409 = _background_jobs_response(pre_provider, "change the workspace")
+        if jobs_409 is not None:
+            return jobs_409
         prior_workspace = slot.workspace
         prior_project = slot.project
         # Commit as identity tokens (the agent handler's _CommitToken
@@ -890,6 +907,14 @@ async def api_chat_slot_project(request: web.Request) -> web.Response:
         denied = _app_cancel_denied(request, slot, "chat.slot_project", session_key)
         if denied is not None:
             return denied
+        if project != slot.project:
+            # The next message restarts the agent in the new folder, which would stop a
+            # background job of this chat (the agent switch's check).
+            jobs_409 = _background_jobs_response(
+                state.sessions.get_provider(session_key), "change the folder"
+            )
+            if jobs_409 is not None:
+                return jobs_409
         if not project:
             try:
                 await state.sessions.aprepare_cwd_clear()
