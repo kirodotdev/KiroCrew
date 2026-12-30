@@ -674,20 +674,8 @@ async def _on_permission_prompt(
     # across slots); we remain the sole caller of approve_tool/reject_tool below.
     _slack_approval_ts: str | None = None
     if (
-        # A row pre-declined at its append is not mirrored. The
-        # post is the one cancellable await between the future's
-        # registration above and the ``try``/``finally`` below
-        # that pops it, and its ``except Exception`` cannot see
-        # the ``CancelledError`` a turn ceiling raises inside it:
-        # a pre-declined prompt that went through the post could
-        # leave a future nothing resolves -- the Board keeps the
-        # session Blocked and Continue answers 409 until a reload
-        # or a slot switch rejects it -- for a card the
-        # ``finally`` would delete the moment the post returned.
-        # Skipping the post leaves nothing on this path that
-        # awaits before that ``finally``, so the decline is
-        # recorded and the future popped exactly as the
-        # interactive path does it.
+        # A row pre-declined at its append is not mirrored: the ``finally`` below
+        # would delete the card the moment its post returned.
         "resolved" not in perm_meta
         # An override is answered on the dashboard alone.
         and _override_offer is None
@@ -703,6 +691,13 @@ async def _on_permission_prompt(
         # Nor into a thread an app linked whose rules withhold it (asked above).
         and not _approval_link_withheld
     ):
+        _mirrored_to = (slot._slack_channel, slot._slack_thread_ts)
+
+        def _mirror_left() -> bool:
+            # Asked while the card waits out a 429: the thread was disconnected since.
+            linked = slot._slack_linked and (slot._slack_channel, slot._slack_thread_ts)
+            return linked != _mirrored_to or slack_mirror_is_paused(state, session_key)
+
         try:
             # A Slack Code channel's own session posts top-level,
             # where its replies go (the mirror's own rule, read
@@ -758,18 +753,13 @@ async def _on_permission_prompt(
                     and not getattr(event, "native_child_call", False)
                     else ""
                 ),
+                withdrawn=_mirror_left,
             )
-            if _slack_approval_ts is None and not fut.done():
-                # Delivery failed — do not park for the whole
-                # approval window.
-                # Resolve the future now (reject) and tell the user
-                # the prompt could not be delivered, so they retry
-                # rather than wait. The dashboard still rendered the
-                # prompt, so a dashboard user could also answer; but
-                # resolving keeps a Slack-only user from being stuck.
-                # The card is retired on every window by the
-                # ``approval_resolved`` frame the ``finally`` sends
-                # the moment this decline is recorded.
+            if _slack_approval_ts is None and not fut.done() and not _mirror_left():
+                # Delivery failed: do not park for the whole approval window.
+                # Resolve the future now (reject) and tell the user, so a
+                # Slack-only user retries rather than waits. The ``finally``'s
+                # ``approval_resolved`` frame retires the dashboard's card.
                 logger.warning(
                     "Linked approval delivery to Slack failed; auto-rejecting tool %r",
                     _log_title,
@@ -787,16 +777,30 @@ async def _on_permission_prompt(
                 _host_deny_cause = DENY_CAUSE_APPROVAL_UNDELIVERABLE
                 _host_deny_reason = "the approval prompt could not be delivered to Slack"
             elif _slack_approval_ts is None:
-                # Delivery failed, but the dashboard answered the
-                # prompt while the post was in flight: that answer
-                # stands, the runner declines nothing, and the user
-                # gets no notice saying the prompt was auto-declined.
+                # The dashboard answered meanwhile, or the thread was disconnected.
                 logger.warning(
-                    "Linked approval delivery to Slack failed after the prompt "
-                    "was answered from the dashboard; keeping that answer for "
-                    "tool %r",
+                    "Linked approval not posted to Slack; the dashboard decides tool %r",
                     _log_title,
                 )
+        except asyncio.CancelledError:
+            # The post can wait out a 429. A turn cancelled there never reaches the
+            # ``finally`` below, which would close the card and free its future.
+            await _close_approval(
+                _OpenApproval(
+                    state,
+                    slot,
+                    str(event.request_id),
+                    fut,
+                    permission_row,
+                    perm_meta,
+                    _decision_id,
+                    # No request was logged yet, so no decision is either.
+                    log_closed=True,
+                ),
+                "rejected",
+                host_cancelled=True,
+            )
+            raise
         except Exception:
             # Any failure before the future is resolved (ImportError,
             # post_linked_approval raising, slot.append/push raising in

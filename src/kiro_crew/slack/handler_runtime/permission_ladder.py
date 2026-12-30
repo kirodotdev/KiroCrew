@@ -639,10 +639,12 @@ async def _request_approval(
     # If posting the approval prompt fails, the ACP permission request would
     # otherwise be left unanswered — the subprocess blocks forever and every
     # later turn wedges behind it. Reject the tool before re-raising so the
-    # turn unblocks and the caller's error path can run.
+    # turn unblocks and the caller's error path can run. A 429 posted nothing and waits.
+    from kiro_crew.slack.retry import post_answer
+
     try:
-        approval_ts = await slack.post_blocks(
-            channel, blocks, "Manual approval required", thread_ts
+        approval_ts = await post_answer(
+            lambda: slack.post_blocks(channel, blocks, "Manual approval required", thread_ts)
         )
     except Exception:
         await _reject_orphaned_tool(provider, event.request_id)
