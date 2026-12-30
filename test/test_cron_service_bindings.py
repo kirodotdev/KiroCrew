@@ -142,7 +142,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     # The save's rising-edge auto-pause announcer, split out so the seam
     # import opens its reader.
     "_announce_saved_pause_edges": ("function", False, "a45ea0daa81c", "store_sync"),
-    "_save_ended_routine": ("function", False, "5d77a7b172fb", "cron"),
+    "_save_changed_routine": ("function", False, "5d77a7b172fb", "cron"),
     "_save_held_run_records_locked": ("function", False, "b60c5fea256e", "run_merge"),
     "_saved_job_state": ("function", False, "7d3f7de35812", "run_merge"),
     "_session_process_handles": ("function", False, "21bf19694843", "run_kill"),
@@ -224,6 +224,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "set_changed_script_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_interrupt_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_refresh_callback": ("function", False, "7a2c52d9ea93", "run_registry"),
+    "set_routine_gate": ("function", False, "fc208df7664a", "run_registry"),
     "set_run_ending_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_app_hook_runner": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_app_starter": ("function", False, "7a2c52d9ea93", "run_registry"),

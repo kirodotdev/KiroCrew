@@ -158,7 +158,7 @@ async def note_user_stop(sessions: Any, session_key: str, owner: str) -> None:
     from kiro_crew.cron_service import run_mode
 
     # A chat this conversation resumed: a Stop ends what a routine lent it, as any Stop does.
-    run_mode.take_back(session_key)
+    run_mode.take_back(session_key, words=False)
     note = getattr(sessions, "note_stop", None)
     if callable(note):
         note(session_key)

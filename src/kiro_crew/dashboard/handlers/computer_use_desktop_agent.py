@@ -403,6 +403,13 @@ class DesktopAgent:
         self.summons = 0
         self.slot_name = ""
         self.loop: "asyncio.AbstractEventLoop | None" = None
+        #: Routines that wait or are about to start: the app is to load the panel's page.
+        self.routines = 0
+        #: When the person pressed Stop last (``platform_compat.awake_now``): a routine that
+        #: waited then does not start right behind it.
+        self.stopped_at = float("-inf")
+        #: The runs of routines by id, and the last row of the chat when that run ended.
+        self.last_rows: dict[str, Any] = {}
         #: The person's newest Stop; its work goes on until all it owns has ended.
         self.stop: Any = None
         #: The run stopped last, still told once the hold is on the next one.
@@ -428,13 +435,19 @@ class DesktopAgent:
         named = slots.get(self.slot_name) if self.slot_name else None
         if named is not None and _is_desktop_slot(named):
             return named
-        newest = None
-        for slot in list(slots.values()):
-            if not _is_desktop_slot(slot):
-                continue
-            if newest is None or _created_at(slot) > _created_at(newest):
-                newest = slot
-        return newest
+        return max(self.desktop_slots(), key=_created_at, default=None)
+
+    def desktop_slots(self) -> list[Any]:
+        """The open desktop chats, oldest first as the directory keeps them."""
+        slots = getattr(self.state, "_slots", None) or {}
+        return [slot for slot in list(slots.values()) if _is_desktop_slot(slot)]
+
+    def go_to(self, slot: Any, left: Any) -> None:
+        """*slot* is the current chat from here on. The session of the one that is *left* is
+        kept for a short time."""
+        self.slot_name = str(slot.key)
+        if left is not None and left is not slot:
+            self.state.sessions.supersede(_session_key(left), grace_secs=LEFT_CHAT_IDLE_SECS)
 
     def run_slot(self, run: Any) -> Any:
         """The open chat *run* is of, which need not be the current one; ``None`` when it is
@@ -465,7 +478,9 @@ class DesktopAgent:
             "preview": facts.preview,
             "duplex_voice": facts.duplex_voice,
             "voice_input": facts.voice_input,
-            "routine_due": available and facts.preview and due_soon(self.state),
+            "routine_due": available
+            and facts.preview
+            and (self.routines > 0 or due_soon(self.state)),
             "slot": str(getattr(slot, "key", "") or "") if slot is not None else "",
             "session_key": _session_key(slot) if slot is not None else "",
             "run": self.hold.snapshot().as_payload(),
@@ -508,10 +523,12 @@ class DesktopAgent:
         screenshots: bool,
         older_panel: bool = False,
         routine: bool = False,
+        past: int = 0,
     ) -> Any:
         """Set *slot*'s run going and seat its request entry, in one step; ``None`` when a
         stop or a pause came since the counts *seen*, another chat's run is not over, or the
-        chat has no room for what the panel showed to go along."""
+        chat has no room for what the panel showed to go along. *past*: the run it may go before
+        (``desktop_run_end.run_at_card``)."""
         going = self.hold.snapshot()
         its = self.run_slot(going) if going.turn_open else None
         if its is not None and its is not slot and its.running:
@@ -521,7 +538,7 @@ class DesktopAgent:
             return None
         session_key = _session_key(slot)
         # The hold pushes the state frame: the run, or its session, changed.
-        run = self.hold.start_run(session_key, seen=seen, ends_with_turn=older_panel)
+        run = self.hold.start_run(session_key, seen=seen, ends_with_turn=older_panel, past=past)
         ours = run.state == "running" and run.session_key == session_key
         if not ours or (run.stops, run.pauses) != seen:
             return None
@@ -532,14 +549,43 @@ class DesktopAgent:
             logger.info("desktop agent request context was not seated")
         return run
 
+    async def goes_on(self, slot: Any) -> None:
+        """A turn of *slot* starts, such as the one that hears how the person answered the card at
+        which its run was set aside: it is the run again. While another one works or is paused it
+        is not, and what the turn asks of the screen is refused. Nobody asked for the turn, so a
+        pause that outlived the other one stays, too."""
+        from kiro_crew.dashboard.desktop_run_end import run_at_card
+
+        session_key = _session_key(slot)
+        if not self.hold.is_aside(session_key):
+            return
+        past = await run_at_card(self)
+        going = self.hold.snapshot()
+        if self.hold.is_aside(session_key) and (not going.turn_open or going.run_id == past):
+            run = self.hold.start_run(session_key, past=past, asked=False)
+            if run.session_key == session_key:
+                self.slot_name = str(slot.key)
+                # A Stop pressed before, sent again only now, was for the other one.
+                self.asked_at = asyncio.get_running_loop().time()
+
+    def person_stopped(self, slot: Any) -> None:
+        """The person pressed Stop on the chat page in *slot*, which counts as the panel's does
+        when it is a chat of the panel."""
+        if _is_desktop_slot(slot):
+            self.stopped_at = platform_compat.awake_now()
+
     def run_changed(self, run: Any) -> None:
         """The run moved, on any thread: the panel is told."""
         from kiro_crew.computer_use.desktop_agent.hold import RUN_STOPPED
         from kiro_crew.cron_service import run_mode
 
+        if run.run_id in self.last_rows and not (run.turn_open or run.helpers):
+            slot = self.run_slot(run)
+            if slot is not None and self.last_rows[run.run_id] is None:
+                self.last_rows[run.run_id] = slot.messages[-1]
         if run.state == RUN_STOPPED:
             self.stopped_run = run.run_id
-            run_mode.take_back(run.session_key or "")
+            run_mode.take_back(run.session_key or "", words=False)
         self.schedule_push(run)
 
     # ── the frame ──
@@ -951,9 +997,7 @@ async def _take_ask(
         except ValueError:
             return _error(ERR_BUSY, 409)
         created = True
-    agent.slot_name = str(slot.key)
-    if created and current is not None:
-        agent.state.sessions.supersede(_session_key(current), grace_secs=LEFT_CHAT_IDLE_SECS)
+    agent.go_to(slot, current)
     if created:
         _push_slots(agent.state)
     front = _shown_front(agent.front, body.get("context"))
@@ -1025,6 +1069,7 @@ async def api_desktop_agent_stop(request: web.Request) -> web.Response:
     ):
         _audit(request, OP_STOP, "ok")
         return web.json_response(await agent.payload())
+    agent.stopped_at = platform_compat.awake_now()
     # Every Stop also ends an ask whose words have not started. With no run open it owns
     # nothing else: what a chat did since is not the panel's, but for the turn on screen.
     owns = agent.hold.snapshot().turn_open

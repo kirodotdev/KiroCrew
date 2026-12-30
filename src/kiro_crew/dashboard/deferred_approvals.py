@@ -528,14 +528,9 @@ def outlives_wait(slot: Any, turn: Any, event: Any, key: str = "") -> bool:
     Only the chat agent's own call, as the engine marks it (an engine that does not mark a
     sub-agent's call gets no key: the answer would go to the wrong agent), on a turn whose
     authority can be named (``approval_opener.opener_of``, which the key starts with). Not
-    in the chat of one API request, which is gone once its turn returned, nor in a
-    routine's run, which ends at a card nobody answers.
+    in the chat of one API request, which is gone once its turn returned.
     """
-    from kiro_crew.cron_service import run_mode
-
     if not call_is_agents_own(event) or getattr(slot, "_dashboard_card_exempt", False) is True:
-        return False
-    if run_mode.routine_runs(getattr(slot, "key", "")):
         return False
     opener = opener_of(slot, turn)
     return opener is not None and (not key or opener == opener_in(key))
@@ -607,6 +602,11 @@ def work_waits_on_card(slot: Any) -> bool:
     answer already given reaches the agent. A yes the agent was told of and has not used
     does not count: it may never use it."""
     return bool(slot._deferred_approvals or slot._card_answers_out)
+
+
+def has_open_card(slot: Any) -> bool:
+    """Whether a card that *slot*'s turn went on from still waits for its answer."""
+    return any(not entry.future.done() for entry in slot._deferred_approvals.values())
 
 
 def retire(slot: Any, request_id: str) -> None:

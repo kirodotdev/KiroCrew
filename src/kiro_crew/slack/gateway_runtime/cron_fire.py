@@ -204,15 +204,17 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         # A routine the person asked for in the desktop agent's panel works in apps as a run of
         # that agent (``dashboard.desktop_routine``), which asks the same two gates.
         if getattr(job, "works_in_apps", False) is True:
+            from kiro_crew.cron_service.claims import RUN_CLAIM
             from kiro_crew.dashboard import desktop_routine
 
-            manual = self.cron_svc is not None and self.cron_svc.run_trigger(job.id) == "manual"
             gates = (_awaits_host_sign_in, _check_in_stops)
+            of_run = RUN_CLAIM.get()
+            assert of_run is not None  # the scheduler calls this for a run it claimed
             how, said = await desktop_routine.fire(
-                self.dashboard_state, job, manual=manual, gates=gates
+                self.dashboard_state, job, gates=gates, claim=of_run[1]
             )
             if how == desktop_routine.GATED:
-                return None  # the gate recorded it
+                return None  # the gate recorded it, or the scheduler has it wait again
             said = redact(said)
             if how == desktop_routine.FAILED:
                 job.last_status, job.last_error = "error", said
