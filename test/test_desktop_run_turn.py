@@ -81,7 +81,6 @@ def held(monkeypatch: pytest.MonkeyPatch, idle: "dict[str, float]") -> Iterator[
     fresh = hold.Hold(
         idle_reader=lambda _type: idle["secs"], frontmost=lambda _pid: False, clock=lambda: 1000.0
     )
-    monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
     monkeypatch.setattr(hold, "_HOLD", fresh)
     monkeypatch.setattr(panel, "preview_on", lambda: True)
     monkeypatch.setattr(panel, "_allowed_now", lambda _front: True)

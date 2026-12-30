@@ -38,7 +38,7 @@ import hashlib
 import json
 import threading
 import weakref
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -160,6 +160,25 @@ def same_reading(readings: Collection[Reading], now: "Snapshot | None") -> bool:
     Only another call makes it another one: it reads the window again, or drops what was read of
     it. That it expired does not. The index empties it then and keeps its walk."""
     return now is not None and reading_of(now) in readings
+
+
+def still_for(
+    ask: "Callable[[], str | None]",
+    require: "Callable[[], object]",
+    kept_back: "list[str | snapshot_index.ReadAgain]",
+) -> "str | None":
+    """*ask*, then whether the yes is still for the last reading of the window, which *require*
+    raises for: asked once the call has its turn with the pointer, and where a driver waits itself,
+    since another call of the chat can have read the window by then. After a Stop nothing is read
+    again. *kept_back* gets the reason."""
+    why = ask()
+    if not why:
+        try:
+            require()
+        except snapshot_index.ReadAgain as gone:
+            kept_back.append(gone)
+            return str(gone)
+    return why
 
 
 def own_title(rec: ElementRec) -> str:

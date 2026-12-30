@@ -46,6 +46,9 @@ afterEach(() => {
   endDesktopAgentPageCase()
 })
 
+/** A run whose next step waits while the person types or clicks in Notes. */
+const WAITS = { run: { state: 'running', reason: '', target_app: 'Notes', waits_in: 'Notes' } } as const
+
 /** Each live state, as the icon shows it. */
 const LIVE: [string, string, (view: View) => void, string][] = [
   ['at work', 'working', () => {}, 'Working in Calculator'],
@@ -55,6 +58,7 @@ const LIVE: [string, string, (view: View) => void, string][] = [
     view.store.dispatch(appendSlotMessage({ slot: SLOT, message: CARD }))
   }, 'Needs your OK'],
   ['with a question waiting', 'attention', view => { view.store.dispatch(setQuestionCard({ slot: SLOT, ask_id: 'ask-1', questions: QUESTIONS })) }, 'Has a question'],
+  ['waiting while the person uses its app', 'waiting', view => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running', WAITS)) }, 'Waiting while you use Notes'],
 ]
 
 describe('the icon: a live run', () => {
@@ -95,6 +99,21 @@ describe('the icon: a live run', () => {
     expect(face.querySelector('button')).toBe(stop)
     fireEvent.click(stop)
     await waitFor(() => expect(api.stopDesktopAgent).toHaveBeenCalledTimes(1))
+  })
+
+  it('a run that waits by itself looks like no pause: its own mark, ring and pose, then the one at work again', async () => {
+    const view = mount(state('running', WAITS))
+    await ringIs('waiting')
+    expect(mark()).toBe('waiting')
+    expect(life()).toBe('none')
+    expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'idle')
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Waiting while you use Notes')
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('paused')) })
+    await ringIs('paused')
+    await waitFor(() => expect(mark()).toBe('paused'))
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running')) })
+    await ringIs('working')
+    await waitFor(() => expect(mark()).toBeUndefined())
   })
 
   it('a request still on its way stops by the shortcut too, and its words come back, marked on the icon', async () => {
@@ -372,7 +391,7 @@ describe('the icon: nothing is lost', () => {
     onlyTheIcon()
   })
 
-  it.each(LIVE.slice(2))('%s as the run ends keeps its line, until the person has answered', async (_what, ring, becomes, line) => {
+  it.each(LIVE.slice(2, 4))('%s as the run ends keeps its line, until the person has answered', async (_what, ring, becomes, line) => {
     const view = mount(state('running'))
     await iconRuns()
     act(() => { becomes(view) })

@@ -77,6 +77,10 @@ from kiro_crew.computer_use.backend import (
 from kiro_crew.computer_use.point_click import PointHit
 from kiro_crew.computer_use.screencast import active_turn
 from kiro_crew.computer_use.types import (
+    AX_RAISE_ACTION,
+    AX_SHOW_MENU_ACTION,
+    AX_TEXT_ROLES,
+    CLICK_METHOD_ACCESSIBILITY,
     DEFAULT_ATTACH_SCREENSHOT,
     DEFAULT_MAX_TREE_DEPTH,
     DEFAULT_MAX_TREE_NODES,
@@ -88,6 +92,7 @@ from kiro_crew.computer_use.types import (
     MAX_TREE_DEPTH_LIMIT,
     MAX_TREE_NODES_LIMIT,
     MIN_SCREENSHOT_MAX_PX,
+    MOUSE_BUTTON_RIGHT,
     NOTE_FOCUS_MAY_HAVE_MOVED,
     NOTE_FOCUS_TAKEN,
     NOTE_POINTER_MOVED,
@@ -98,6 +103,9 @@ from kiro_crew.computer_use.types import (
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
     SCREENSHOT_KEEP,
+    TOOL_PERFORM_ACTION,
+    TOOL_SCROLL,
+    TOOL_SET_VALUE,
     AppRef,
     BackendStatus,
     ClickRequest,
@@ -562,8 +570,17 @@ class ComputerUseService:
 
         Never lazily re-snapshots. A lazy re-walk here would silently let the
         model act on a tree it was never shown, which is precisely the failure
-        element indices exist to make impossible.
+        element indices exist to make impossible. The one that ran out as this call waited for
+        the person, and whose point was looked at again since (``ServedCall.looked_in``), is given
+        whatever its age, unless another call replaced or dropped it.
         """
+        looked_in = served_call.current().looked_in
+        if looked_in is not None and looked_in.key == app.window_key:
+            from kiro_crew.computer_use import card_control  # most calls waited for nobody
+
+            now = self.index.held(looked_in.key, session_key=session_key, turn=active_turn())
+            if card_control.same_reading((card_control.reading_of(looked_in),), now):
+                return looked_in
         return self.index.require(
             app.window_key,
             app.bundle_id or app.name,
@@ -636,6 +653,27 @@ class ComputerUseService:
         if after != before:
             raise self._drifted(app, rec, render.describe_record(now_rec), session_key=session_key)
 
+    def look_again(
+        self,
+        app: AppRef,
+        read: Snapshot,
+        rec: "ElementRec | None" = None,
+        tool: str = "",
+        key: str = "",
+    ) -> "Snapshot | None":
+        """*app*'s window now, walked as *read* was, to compare the two; ``None`` when it cannot
+        be read, or when the number of *rec*, which a call of *tool* named in *read*, can be another
+        thing's since the person did something, or the *key* of it would delete something else.
+        Nobody is shown it, so it is not kept: no index may name a row of it."""
+        req = replace(read.walk_budget or snapshot_request(), want_image=False)
+        result = self.backend.snapshot(app, req)
+        if not result.ok or result.snapshot is None:
+            return None
+        now = render.cleaned(floors.harden_snapshot(result.snapshot))
+        if rec and not what_changed.still_meant(read, now, rec, tool, key):
+            return None
+        return replace(now, presses=now.presses or None)
+
     @contextmanager
     def drift_refusal(
         self, app: AppRef, rec: "ElementRec | None", *, session_key: str
@@ -690,6 +728,40 @@ class ComputerUseService:
         except Exception:
             logger.debug("frontmost probe failed", exc_info=True)
             return None
+
+    def keys_elsewhere(self, app: AppRef) -> bool:
+        """The backend's :meth:`~.backend.ComputerUseBackend.keys_elsewhere`; no when it fails."""
+        try:
+            return self.backend.keys_elsewhere(app)
+        except Exception:
+            logger.debug("key window probe failed", exc_info=True)
+            return False
+
+    def chose_another(
+        self,
+        app: AppRef,
+        read: "Snapshot | None",
+        rec: "ElementRec | None",
+        tool: str,
+        key: str,
+        *,
+        unsure: bool,
+    ) -> bool:
+        """Whether a call of *tool*, on *rec* or a point of *read*, acts on what is selected in
+        *app*, or its *key* on what stands at the caret, and that can be something else by now. It
+        is read alone (:meth:`~.backend.ComputerUseBackend.chosen`), with no walk. *unsure* is the
+        answer when that does not tell it, or not in time."""
+        if read is None or not what_changed.acts_on_a_choice(read, rec, tool):
+            return False
+        try:
+            now = self.backend.chosen(app, read)
+            if now is not None:
+                now = render.cleaned(floors.harden_snapshot(now))
+            told = what_changed.chose_another(read, now, rec, tool, key)
+        except Exception:
+            logger.debug("selection probe failed", exc_info=True)
+            told = None
+        return unsure if told is None else told
 
     def front_take(self, app: AppRef, before: "bool | None", detail: str) -> str:
         """*detail*, with the take said and carried when *app* came to the front.
@@ -859,9 +931,10 @@ class ComputerUseService:
     def live_block(self, *, session_key: str, agent: str = "", scope_app: str = "") -> str:
         """What keeps every frame of this session back, whatever window it drives, or ``""``.
 
-        One of ``live_source.BLOCK_REASONS``: no desktop session here until the person
-        acts, or a caller whose screenshots are withheld. Two reads that start and capture
-        nothing, which the live source also asks with no stream.
+        One of ``live_source.BLOCK_REASONS``: no desktop session here until the person acts, no
+        leave to record the screen, or a caller whose screenshots are withheld, or wait for the
+        owner's Run check. Reads that start and capture nothing, which the live source also asks
+        with no stream.
         """
         from kiro_crew.computer_use import gate, private_desktop
 
@@ -873,7 +946,11 @@ class ComputerUseService:
         channels = gate.permitted_observation_channels(
             session_key=session_key, agent=agent, app=scope_app
         )
-        return "" if OBS_SCREENSHOT in channels else live_source.REASON_OBSERVATION_WITHHELD
+        if OBS_SCREENSHOT in channels:
+            return "" if self.backend.may_capture() else live_source.REASON_NO_SCREEN_RECORDING
+        if gate.screenshots_wait_for_check():
+            return live_source.REASON_CHECK_PENDING
+        return live_source.REASON_OBSERVATION_WITHHELD
 
     def live_frame(
         self,
@@ -966,7 +1043,7 @@ class ComputerUseService:
         with self._pointer_lane(req, verb):
             if session_key is not None:
                 self.check_point_frame(app, req, session_key=session_key, snap=snap)
-            self._confine(app, _posted_points(req))
+            self._confine(app, posted_points(req))
             served_call.check()
             if snap is None:
                 yield
@@ -976,9 +1053,15 @@ class ComputerUseService:
             why_not = partial(self._commits_now, app, req, snap)
             if refusal := why_not():
                 raise snapshot_index.ReadAgain(refusal, budget=snap.walk_budget)
-            call = served_call.current()
-            # That look takes time too, in which a person can press Stop.
-            with served_call.serving(replace(call, press=lambda: why_not() or call.refusal())):
+            # That look takes a moment, in which a person can press Stop: asked before each press.
+            # What else they did is asked about before the first alone, since a press of our own,
+            # or the real pointer on its way there, can show as theirs.
+            asks = [] if req.moves_pointer else [served_call.why_over]
+
+            def may_not_press() -> "str | None":
+                return why_not() or (asks.pop() if asks else served_call.why_ended)()
+
+            with served_call.serving(replace(served_call.current(), press=may_not_press)):
                 yield
 
     def _commits_now(
@@ -1176,11 +1259,35 @@ def _aim_point(req: "ClickRequest | DragRequest") -> "tuple[float, float] | None
     return req.point if req.point is not None else req.resolved_from
 
 
-def _posted_points(req: "ClickRequest | DragRequest") -> "tuple[tuple[float, float], ...]":
+def posted_points(req: "ClickRequest | DragRequest") -> "tuple[tuple[float, float], ...]":
     """The screen points *req* posts input at: a drag's two ends, a click's x/y, or none."""
     if isinstance(req, DragRequest):
         return (req.start, req.end)
     return () if req.point is None else (req.point,)
+
+
+def handless(
+    tool: str,
+    rec: "ElementRec | None",
+    shown: "Snapshot | None",
+    request: "ClickRequest | DragRequest | None",
+    action: object,
+) -> bool:
+    """Whether a call of *tool* takes neither the keys nor the pointer. It does when it is known to
+    open a menu, which takes the keys of every window of the app, to put its window over the
+    others, or to give a field the app's focus. So does a press of what is in such a button or
+    field of *shown*, the reading that *rec* is of."""
+    there = what_changed.around(rec, shown) if rec else []
+    if isinstance(request, ClickRequest):
+        field = any(one.secure or one.role in AX_TEXT_ROLES for one in there)
+        quiet = request.method == CLICK_METHOD_ACCESSIBILITY and not field
+        if not quiet or request.button == MOUSE_BUTTON_RIGHT:
+            return False
+    elif tool not in (TOOL_SET_VALUE, TOOL_SCROLL, TOOL_PERFORM_ACTION):
+        return False
+    elif action in (AX_SHOW_MENU_ACTION, AX_RAISE_ACTION):
+        return False
+    return not any(one.short_role in what_changed.MENU_BUTTONS for one in there)
 
 
 def _shot_dir() -> str:

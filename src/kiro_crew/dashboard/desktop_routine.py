@@ -6,7 +6,7 @@ whatever approval that chat's own mode asks for; no further card is shown.
 
 When it is due the scheduler hands it over (:func:`fire`). It works in a chat of the panel that
 is its own, the same one each time (:func:`_its_chat`), and is a run of the one hold there, so
-Stop, the takeover pause, sub-agents and cards are those of a request the person made. While a
+Stop, Pause, sub-agents and cards are those of a request the person made. While a
 request goes on, or the screen is locked, it waits for up to :data:`WAIT_SECS`, before the
 job's own time limit counts (:func:`wait_to_start`). A run that an open card alone keeps holds
 back no other routine: it is set aside (``Hold.is_aside``), and its card stays. With nothing on
@@ -366,8 +366,7 @@ async def fire(
     slot = its or _new_chat(agent, job)
     own = its is None or run_mode.is_own(slot.key)
     seen, no_app = (now.stops, now.pauses), desk.PromptFront()
-    shots = facts.screenshots
-    run = agent.start(slot, seen, no_app, screenshots=shots, routine=True, past=past)
+    run = agent.start(slot, seen, no_app, screen=facts.screen, routine=True, past=past)
     if run is None:
         return ends(SKIPPED, "Kiro Crew was stopping")
     agent.go_to(slot, left)

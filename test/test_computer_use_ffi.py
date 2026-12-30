@@ -1248,16 +1248,12 @@ def test_release_all_pays_back_every_retain(fakes: _Fakes):
 
 
 def test_keep_index_walk_leaks_zero_cf_objects(fakes: _Fakes):
-    """**The ``keep_index`` break path is leak-free too.** Same create/release
-    arithmetic as the 200-node walk above, applied to the ONE path the walk's
-    ``finally`` drain cannot cover.
-
-    ``_walk`` reads (and therefore retains, +1 each) the addressed node's children
-    BEFORE the elidable check, and on a ``keep_index`` match it breaks without ever
-    pushing them onto the stack — so the drain never sees them. Before the fix every
-    child CF ref of the addressed element leaked, on EVERY mutating action, because
-    each action runs an addressing re-walk through this exact path
+    """**A walk that ends at ``keep_index`` is leak-free too.** Same create/release
+    arithmetic as the 200-node walk above, for the lookup that every action by number makes
     (``resolve_element`` -> ``_walk(..., keep_index=...)``).
+
+    The addressed node's children are read (and therefore retained, +1 each) before the walk
+    ends, and they are never visited, so only the ``finally`` drain releases them.
 
     The delta asserted is the walk's own, so the fixture handles staged below (which
     stand in for references the target application owns) do not confuse the balance.

@@ -431,6 +431,7 @@ describe('the island\'s rulings', () => {
     expect(ghostMood('desktopAgent.panel.status_listening', false)).toBe('listening')
     expect(ghostMood('desktopAgent.panel.status_speaking', false)).toBe('speaking')
     expect(ghostMood('desktopAgent.panel.status_paused', true)).toBe('paused')
+    expect(ghostMood('desktopAgent.panel.status_waiting_in', true)).toBe('idle')
     expect(ghostMood('desktopAgent.panel.status_stopping', true)).toBe('stopped')
     expect(ghostMood('desktopAgent.panel.status_stopped', false)).toBe('stopped')
     expect(ghostMood('desktopAgent.panel.status_working_in', true)).toBe('working')

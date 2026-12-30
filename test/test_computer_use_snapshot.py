@@ -986,6 +986,7 @@ class TestTheCeilingRoundTripIsLossless:
             described=True,
             beside_sign=True,
             unread=True,
+            number=7.5,
             walk_position=7,
             walk_place=(0, 7),
             containers=(3, 1),

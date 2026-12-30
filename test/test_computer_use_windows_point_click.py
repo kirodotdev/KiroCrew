@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import time
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
@@ -694,6 +695,29 @@ class TestTheWholeCall:
         if not whole:
             other = "is not owned by" if windows.owned is False else "needs the person's yes"
             assert other in out
+
+    @pytest.mark.parametrize(("says", "clicks"), [("ended", 1), ("over", 2)])
+    def test_between_two_clicks_a_stop_holds_the_second_back_and_the_persons_hands_do_not(
+        self, windows: _Native, monkeypatch: pytest.MonkeyPatch, says: str, clicks: int
+    ) -> None:
+        """For a call that an Allow or its mode let go, which brings no question of its own."""
+        sent: "list[int]" = []
+        monkeypatch.setattr(windows_ffi, "post_mouse_click", _POST_CLICK)
+        monkeypatch.setattr(windows_ffi, "_virtual_screen", lambda: (0, 0, 1920, 1200))
+        monkeypatch.setattr(windows_ffi, "_libraries", lambda: _DOUBLE_CLICK_500_MS)
+        monkeypatch.setattr(
+            windows_ffi, "_send", lambda records: (sent.append(len(records)) or len(records), 0)
+        )
+        clock = ManualClock(monotonic_start=0.0)
+        clock.install(monkeypatch, windows_ffi)
+        call = served_call.ServedCall(ended=lambda: None)
+        call = replace(call, **{says: lambda: "stopped" if sent else None})
+        twice = ClickRequest(point=_AT_BUTTON, count=2, method=CLICK_METHOD_GLOBAL)
+        with served_call.serving(call):
+            result = WindowsBackend().click(_APP, None, twice)
+        assert (sent, clock.monotonic()) == ([3] * clicks, NEXT_CLICK_SETTLE_SECS), result.text
+        assert result.ok is (clicks == 2)
+        assert result.ok or result.text == "stopped. 1 of 2 clicks had gone out by then."
 
     def test_a_right_click_at_a_point_keeps_the_auto_refusal(self, windows: _Native) -> None:
         out = _click(_AT_BUTTON, mouse_button="right")

@@ -655,15 +655,17 @@ def sky_click(
 
             def confirm() -> None:
                 """Raise when the window may not be pressed now. Stop is looked at last."""
+                served_call.check()
                 changed = apps_macos.window_changed(window_id, pid, rect)
                 if changed:
                     raise ComputerUseError(_REFUSALS_WINDOW_CHANGED[changed])
-                served_call.check()
+                served_call.check_over()
 
             try:
                 focused = _begin_synthetic_focus(spi, pid=pid, window_id=window_id)
                 confirm()
-                _post_recipe(spi, built, pid=pid, confirm=confirm)
+                with served_call.asking_last(lambda: None):
+                    _post_recipe(spi, built, pid=pid, confirm=confirm)
             finally:
                 try:
                     if focused:
@@ -926,8 +928,8 @@ def _post_recipe(
 
     *confirm* raises when the window may not be pressed any more. It is asked right before the
     first press at the point: by then the click's own move can have made a control show there, and
-    a browser another tab. Before the second one only whether the call may still act is asked,
-    since the app can be busy with the first and give no title.
+    a browser another tab. Before the second one only a Stop or another reading of the window
+    counts (``served_call.asking_last``): the app can be busy with the first and give no title.
 
     The public per-pid post is only for a macOS without the private one, never a second one:
     both reach the app, so it would hear every press twice.
@@ -935,8 +937,8 @@ def _post_recipe(
     post = spi.post_to_pid or macos_ffi._frameworks().cg.CGEventPostToPid
 
     def deliver(step: SkyClickStep, event: c_void_p) -> None:
-        if step.at_target and macos_ffi._mouse_presses(step.event_type):
-            (confirm if step.click_state == 1 else served_call.check)()
+        if step.at_target and step.click_state == 1 and macos_ffi._mouse_presses(step.event_type):
+            confirm()
         post(int(pid), event)
 
     macos_ffi._post_built(

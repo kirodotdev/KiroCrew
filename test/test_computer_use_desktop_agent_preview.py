@@ -172,7 +172,6 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Any:
     fresh = hold_mod.Hold(
         idle_reader=lambda _event: 1_000.0, frontmost=lambda _pid: True, clock=lambda: 50.0
     )
-    monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
     monkeypatch.setattr(hold_mod, "_HOLD", fresh)
     yield fresh
     fresh.reset()

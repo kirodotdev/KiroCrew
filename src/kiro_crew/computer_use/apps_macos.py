@@ -974,6 +974,20 @@ def is_frontmost(pid: int) -> "bool | None":
     return reads_as_frontmost(pid) if window_server is None else window_server()
 
 
+def holds_the_front(app_elem: object, pid: int) -> "bool | None":
+    """:func:`is_frontmost` for a caller that has *pid*'s application element already. Asked in
+    a read scope of its own: with no answer to it the window is still read."""
+    window_server = borrowed_fronts.get(int(pid))
+    if window_server is not None:
+        return window_server()
+    try:
+        with macos_ffi.ax_read_scope():
+            return macos_ffi.ax_bool_opt(app_elem, AX_FRONTMOST)
+    except Exception:
+        logger.debug("frontmost probe failed", exc_info=True)
+        return None
+
+
 def reads_as_frontmost(pid: int) -> "bool | None":
     """What *pid* says of itself, a borrowed window's app included. See :func:`is_frontmost`."""
     try:
@@ -998,6 +1012,7 @@ __all__ = [
     "bundle_identity_at",
     "bundle_of",
     "has_dock_icon",
+    "holds_the_front",
     "identified",
     "identity_for",
     "is_frontmost",

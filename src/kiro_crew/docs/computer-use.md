@@ -202,6 +202,8 @@ not start again with that app, start it yourself.
 Once Kiro Crew is running again, the
 open dialog moves on to **Run check**; choose it. If you closed the dialog,
 choose **Continue setup** on the card, which opens it at Run check.
+While only that restart is missing, the card says **Needs restart** and which app to quit
+and reopen, or, in the desktop app, **Permissions** below it has **Restart Kiro Crew**.
 
 A picture is kept only when its window stayed put while it was taken. When the
 window moves, changes size or closes in that moment, for example while you drag
@@ -779,7 +781,11 @@ one holds that frame too. Frames are never saved or shown to the agent.
   view is off** need you. Where a switch brings it back, a link beside the line opens
   Settings at that switch: **Turn on in Settings**, **Turn on Computer Use in Settings**
   or, in the Mac app, **Allow screenshots in Settings**. Anywhere else the card says to allow
-  screenshots in the Mac app's Settings.
+  screenshots in the Mac app's Settings. On a Mac without Screen Recording
+  the line itself is the link, **Allow Screen Recording in Settings**: the card it opens says
+  whether to turn it on or, when it is on already, to quit and reopen Kiro Crew. While the
+  pictures of Ask Kiro Crew wait for that, it is **Run check in Settings**. Until then the
+  picture over it is an old one, and dimmed.
 - It pauses for a password field on screen, an app that is off limits, a locked screen, a
   minimized window and so on, and the line names the reason. **Live view paused: window
   not in use** ends when the agent acts again, and **Live view paused: capture too slow** with
@@ -829,9 +835,11 @@ one holds that frame too. Frames are never saved or shown to the agent.
 - The stream runs on a Mac, on a Windows PC, and on Linux in an X11 session or on the
   private desktop. In a Wayland session the card says it is not available here and
   the agent's screenshots stay. On a Mac it starts only after one of the agent's own
-  screenshots in this run came back, so the stream is never the first capture that
-  asks macOS for the screen recording permission. Until then the card says it is
-  waiting for the agent's first screenshot.
+  screenshots in this run came back. Until then the card says it is
+  waiting for the agent's first screenshot. Neither is taken while macOS says that Kiro
+  Crew has no Screen Recording permission, so no request of the agent makes macOS ask for
+  it: only your own click in Settings does. From macOS 15, macOS can by itself ask again
+  later whether the app may go on capturing; Kiro Crew cannot prevent that.
 - On Windows the stream pauses while the PC is locked or its remote session is
   disconnected, even though Windows would still let it capture the window, and while
   the window is not responding. A window that stops responding while a frame is being
@@ -917,7 +925,8 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   | A ring that turns | Your request runs |
   | A bell | It waits for your answer |
   | A microphone, or a speaker | It listens, or reads a reply aloud |
-  | Two bars | The run is paused |
+  | Two bars | The run is paused, until you press **Resume** |
+  | An hourglass | The run waits while you use its app, and goes on by itself |
   | A check, a square or a red triangle | The run is done, stopped or not done |
   | An amber triangle | Something is wrong: point at it to read what |
   | A dot | The field keeps words you did not send |
@@ -1147,10 +1156,10 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   Decisions card under Settings > Developer > Feature Previews. You need a decision model that answers within half a second;
   Kiro Crew comes with none set up. The model then gets your request, the app's name and the
   text of the window. To have it work in an app that is not in front, write the app's name as
-  the app does, such as "in Notes". No permission card shows. Stop ends it. Pause, or taking the app back, ends it too: the agent takes over and
+  the app does, such as "in Notes". No permission card shows. Stop ends it. Pause ends it too: the agent takes over and
   waits until you resume. It types only words from your request. If you ask to send, buy,
-  delete or sign in, the agent does it as usual. If such a step comes up on the way, or the
-  window asks for a password, it stops there, leaves the step to you, and reads Needs you. It never changes
+  delete or sign in, the agent does it as usual. If such a step, or one that pushes code, comes up on
+  the way, or the window asks for a password, it stops there, leaves the step to you, and reads Needs you. It never changes
   System Settings. A request it is not sure about goes to the agent as usual, about a second
   later at most. If it gets stuck, the agent goes on from there. It looks at the
   window once more right before each step: when that shows something else by then, such as the next song or another
@@ -1163,10 +1172,15 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   Paused or Stopped, so you can tell where it halted. The list keeps the newest step
   in view; scroll up and it stays where you put it until you scroll back down. A
   finished reply opens at its first line.
-- **What it sees.** By default the agent reads the app's on-screen text only, through
-  the accessibility layer: no screenshot is taken and none reaches a live view.
-  Screenshots are a separate switch, off by default, that only you can turn on; an
-  agent cannot. It is **Screenshots and live view in Ask Kiro Crew** in the setup card.
+- **What it sees.** The agent reads the app's on-screen text through the accessibility
+  layer, and it can take pictures of the windows it works in. Those pictures go to the AI
+  model, as in any other chat, and show in the live view. A window with a password field is
+  never pictured. Kiro Crew takes the first one only after **Run check** passed once in
+  **Settings → Computer Use**, or after you turned the switch below on yourself: macOS can ask
+  a question then, and it should come from your own click. To send none, turn off
+  **Screenshots and live view in Ask Kiro Crew** in the setup card; then it sends none
+  even while **Automatic screenshots in chats** on the same page is on. If you
+  turned it off before, it stays off. Only you can change it; an agent cannot.
 - **Permissions.** The setup card's Permissions card has a row for Accessibility and
   one for Screen Recording, each with **Allow** or reading Allowed; the info icon
   beside each name says what it lets the app do. The panel shows a smaller copy
@@ -1216,9 +1230,12 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   and it joins the same run. Once the
   request has ended, the agent changes nothing more on the Mac until you ask again from
   the panel; a chat page or channel message to
-  the desktop agent's chat cannot drive the Mac then either. Click or type in any app it
-  has worked in and the whole run pauses until you resume it; clicks and typing in the
-  panel itself do not pause it. If Kiro Crew cannot tell whether work still goes on, it
+  the desktop agent's chat cannot drive the Mac then either. Click or type in the
+  app it is about to act in and it waits until you have been still for two seconds, then goes
+  on by itself; the panel says so meanwhile. If you wrote in the field it was about to use, or
+  anywhere in a window where it was about to press Return or Send, it
+  looks at the window again first and does not send your words. Scrolling holds nothing up, nor
+  does working in another app. If Kiro Crew cannot tell whether work still goes on, it
   ends the request and says so. While you use the mouse or keyboard, the agent does not
   move the pointer; it presses controls through the accessibility layer instead, or
   waits. In an app behind the one in front, it has to try a click that leaves your
