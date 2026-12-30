@@ -35,6 +35,11 @@ pytestmark = pytest.mark.usefixtures("ample_host_free_memory")
 
 ANSWER = "the answer is 42"
 
+#: Where the fake clock of ``waits`` starts.
+_CLOCK_START = 1000.0
+#: On that clock: a run deadline that a 30 s wait would reach.
+_NEAR_DEADLINE = _CLOCK_START + 35.0
+
 
 def _rate_limited(retry_after: str = "2") -> SlackApiError:
     resp = MagicMock()
@@ -52,7 +57,7 @@ def waits(monkeypatch):
     class _Clock:
         @staticmethod
         def awake_now() -> float:
-            return 1000.0 + sum(asked)
+            return _CLOCK_START + sum(asked)
 
     class _Asyncio:
         @staticmethod
@@ -203,7 +208,8 @@ def run_deadline():
 
     async def _call(left: float, send: str, post):
         previous = RUN_CLAIM.get()
-        claim = _RunClaim("scheduled", 0.0, deadline_awake=1000.0 + left)
+        deadline = _CLOCK_START + left
+        claim = _RunClaim("scheduled", 0.0, deadline_awake=deadline)  # flake-ok: the fake clock
         RUN_CLAIM.set(("j1", claim))
         try:
             return await getattr(retry, send)(post)
@@ -235,7 +241,8 @@ def test_a_finished_cron_run_near_its_deadline_keeps_its_result(waits, refused):
     gw.sessions.set_channel = AsyncMock()
     job = _make_job()
     previous = RUN_CLAIM.get()
-    RUN_CLAIM.set((job.id, _RunClaim("scheduled", 0.0, deadline_awake=1035.0)))
+    claim = _RunClaim("scheduled", 0.0, deadline_awake=_NEAR_DEADLINE)  # flake-ok: the fake clock
+    RUN_CLAIM.set((job.id, claim))
     try:
         result = _run_callback(gw, job, stream_result="finished work " * 400)
     finally:
