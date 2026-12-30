@@ -62,10 +62,14 @@ def _loopback_peer(request: web.Request) -> bool:
     marks are honoured too, so a local-secret-authenticated caller passes
     however it connected.
     """
-    from kiro_crew.dashboard.origin import is_ssm_request, request_is_unix_socket
+    from kiro_crew.dashboard.origin import (
+        is_ssm_request,
+        is_trusted_front_request,
+        request_is_unix_socket,
+    )
     from kiro_crew.dashboard.urls import is_loopback
 
-    if is_ssm_request(request):
+    if is_ssm_request(request) or is_trusted_front_request(request):
         return False
     if request.get("internal_auth") or request.get("peer_verified"):
         return True
@@ -186,6 +190,7 @@ async def _arm_packaged_app(request: web.Request) -> web.Response:
             "An agent requested an app update",
             f"{requested_by} asked to update Kiro Crew to {label}. Approve it in Settings › About.",
             url="/settings/about",
+            waits_on_person=True,
         )
     await _audit_update_event(
         request,
@@ -943,6 +948,7 @@ async def _start_approved_apply(
                     "update",
                     f"Kiro Crew {version}: re-attach the sandbox profile",
                     wheel_apply.userns_reattach_after_apply(version),
+                    waits_on_person=True,
                 )
             if not await asyncio.to_thread(wheel_apply.restart_reaches, version):
                 # A restart would exec the running version again; say so instead.

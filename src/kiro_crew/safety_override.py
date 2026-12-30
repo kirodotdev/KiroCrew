@@ -64,7 +64,7 @@ def describe_dropped_grant(dropped: DroppedGrant) -> str:
     return (
         f"Auto-approve (YOLO) is OFF: the grant from {dropped.source or 'an earlier session'} "
         f"had {fmt_grant_duration(dropped.remaining_secs)} left when Kiro Crew restarted. "
-        "Grants live in memory only, so a restart ends them. Re-enable it if you still want it."
+        "Re-enable it if you still want it."
     )
 
 

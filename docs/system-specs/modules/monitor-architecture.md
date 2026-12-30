@@ -33,8 +33,11 @@ this spec states the target and that one states the present.
 | Observation | `partial` | the `MonitorCondition` type and the `MonitorSeverity` / `MonitorResetsOn` vocabulary live in `monitoring/models.py`, all four pull-request kinds derive their named conditions in `monitoring/pull_request.py`, and `monitoring/decision.py` masks, ages and resets per condition; `irq.py` keeps its own copy of the vocabulary, and a subject's fingerprint is still derived from the canonical facts rather than from the conditions |
 | Decision | `partial` | `decide_monitor` is IO-free but state-mutating: it coalesces successive changes to one subject over time through a window on `MonitorState` (a floor and a head-change reset) and derives its dedup comparison so an unresolved change re-asserts on a re-alert interval. It writes the window fields on the staged state and READS the alert map; the caller stamps the alert map on a wake and persists the same staged state, so decide-and-persist is a required pairing. `irq.py` keeps its own multi-signal coalescing for the kernel path |
 | Persistence | `partial` | versioned in `monitoring/`; unversioned in `irq.py`, which also holds decision logic |
-| Driver | `implemented` | in-session timer of `AutoNudgeService` (`autonudge_service/firing.py`; probe gate `gate.py`, judge `judge_tick.py`), which reads the subject each tick and screens it with the wake judge |
+| Driver | `implemented` | in-session timer of `AutoNudgeService` (`autonudge_service/firing.py`; probe gate `gate.py`, judge `judge_tick.py`), which reads the subject each tick and screens it with the wake judge; the quiet branch, the judge's tick and the rules they read live in `monitoring/gated_tick.py` and `monitoring/gated_rules.py`, behind a host Protocol |
 | Delivery | `implemented` | session directive keyed by the call's input digest, shared by both arming paths |
+
+[Event watches](event-watch.md) are a second driver, for a subject that belongs to no
+session: a timer in the gateway, with its own store and message delivery.
 
 The dashboard's `autonudge_state` lifecycle frame carries the loop's public
 `created_ts` runtime-budget clock alongside cadence, counters, deadline and stop
@@ -181,9 +184,13 @@ and is kept: the conductor arms none and asks the user to resume or clear it in
 the goal popover, because any re-arm over a kept stop is refused. The MCP tool
 renders all three on every bind reply. A `session_create`
 (`POST /api/session-control/create`, not a dry run) is a dispatch too and runs
-the same `ensure_patrol` on its caller, with the same fields on its reply. A
-caller that holds no work ledger gets nothing armed (`no-ledger`): the watch
-would read nothing and fire on its timer, so the reply says what fits instead;
+the same `ensure_patrol` on its caller, with the same fields on its reply. So does
+opening a closed worker again (`session_revive`, and a `session_send` that revives
+its target), for a caller that holds a work ledger: closing a conductor closes its
+workers and removes its loop, and Undo brings neither back, so the conductor that
+reopens them is patrolled again. A caller with no ledger only opens a chat and gets
+no patrol field. On a create, a caller that holds no work ledger gets nothing armed
+(`no-ledger`): the watch would read nothing and fire on its timer, so the reply says what fits instead;
 over a loop a person stopped it answers `user-stopped` with the kept-stop note. A
 crew caller is still refused: neither route can tell the session's own turn
 from a cron, app or sub-agent turn on the same session key, and the only path
@@ -235,6 +242,39 @@ check. A missing or future stamp skips the check, so the floor delivers as it
 did without one. Report and stall
 wakes are untouched: they are `WAKE` verdicts and never reach the floor branch.
 
+**The patrol shadow** (`events/ledger_source.py`, step one of moving the patrol onto the
+Event service, #59689) works out the same wakes and records them beside the old
+patrol's, waking nobody. It is off unless the gateway runs with
+`KIROCREW_PATROL_SHADOW=1`; off, `dashboard/patrol_shadow.start` returns before it makes
+a file, a task, a thread or an observer. On, it ticks every `PATROL_INTERVAL_SECS` on one
+thread of its own over every board that has a work-ledger loop, keeps a board it holds
+when that loop stops or goes, and starts a board over when a new loop replaces it. Every
+`PUSH_POLL_SECS` (10 s) it also ticks at once a board whose store change mark moved and
+which shows a new `done` / `blocked` / `question` report or deliverable, as the old
+patrol's push does, so it reads the item before the conductor can close it. Each tick
+runs the person-wait hold (`person_wait_fingerprint`), then `irq.poll` over
+`WorkLedgerProbe` with a budget of its own (`budget=`, a `WakeBudget`: the `ledger_wake`
+file format, and a kernel identity, under a `patrol-shadow:` key, so it never spends or
+masks the old patrol's wakes), then the floor with `floor_facts`/`ledger_floor_check.decide`
+(not idle while the old loop's own turns fail, as `gate._ledger_is_idle`) and the 2 h
+backstop on its own last wake. A board starts where the old loop stands: its budget and
+seen sets seeded from the old one (`ledger_wake.seed_from`), its `last_fire_ts`,
+`quiet_streak`, delivered revision and fingerprint copied. State lives in
+`events/patrol-shadow.db`, so a gateway restart resumes it. A shadow charge is recorded as
+it lands and once only, so a tick that dies between the record and its budget write
+leaves one row. The old side is read, never written: a `ledger_wake.observe_charges`
+callback takes each charge its probe lands, and an AutoNudge observer each `fired` loop,
+named by the charges it carried and by the counters that moved (`wakes`, `floor_ticks`,
+`gate_fallbacks`); the loop table gives its state, and a change (`stopped:<reason>`,
+`held:approval`, `held:memory`, `none`) is a `state:` row. Rows hold the time, the board,
+the side, the item, a reason word (`report:<status>`, `stale`, `deliverable`,
+`undelivered`, `recheck`, `posture`, `growth`, `all-closed`, `floor`, `backstop`,
+`fallback`, `other`) and the charge token, never message text: at most 20,000 rows and 30
+days, except each board's newest old-state row. `python -m kiro_crew.events.ledger_report`
+pairs the two sides read-only (same board, item and reason, the floor and the backstop as
+one, in time order, at most one tick apart) and lists what only one side has, counting a
+shadow wake while the old patrol was not active as `old side stopped`.
+
 Every full patrol turn of a `work-ledger` watch on a dashboard thread, wake or floor, carries the
 `[needs you]` list, under the cycle header (`ledger_attention.block_for`,
 inserted by `nudge_dashboard_fire._work_ledger_needs_you`): each open item that is `stale`
@@ -280,7 +320,9 @@ same status, the same `reason` as the cause last delivered for the item
 (`ledger_wake.cause_token`, kept in the seen set), and for a `question` the same
 summary. A new reason or a re-worded question is news. The worker's previous report is
 looked for after the item's newest `bind` only, so a new worker's first wait
-wakes the conductor even when the released worker before it said the same. A `done` repeat is
+wakes the conductor even when the released worker before it said the same. A person's
+answer to the worker's approval card (`work_vocab.APPROVAL_ANSWERED_TEXT`) ends that
+search too: a `blocked` after it is a new wait. A `done` repeat is
 suppressed only back to back; every `reply` is a new ask and wakes.
 
 The work-ledger probe is the one kernel-path probe that wakes once per token for
@@ -846,6 +888,28 @@ Rules:
 - Every error is classified before it leaves this layer. An unclassified failure
   is `unknown` and counts as not passing.
 
+#### When a subject ended, beside the facts
+
+`PullRequestProbeResult.ended_at` and `GitHubWorkflowRunProbeResult.completed_at`
+carry the provider's own merged, closed or completed time (`provider_timestamp`
+rewrites it in UTC ISO 8601 through `agent_sdk.background_tasks.iso_time`, its
+fraction kept; "" while open or when the provider gives none, as Bitbucket does). They are not in `canonical`, so no fingerprint and no
+running monitor's comparison changes. Only `kirocrew-watch` reads them, for an
+event's `timestamp` ([mcp](../../architecture/mcp.md)).
+
+#### One read, many previous readings
+
+`build_pull_request_probe_result` works out the parts a previous reading decides (the
+head change, the `checks_settled` and `person_comment` edges, the `checks_settled_head`
+latch and the fingerprint over it) in one step, `_observe`. `with_previous_reading`
+runs that same step on a result built with no previous reading, so `kirocrew-watch`
+can share one read among subscriptions that each compare it with their own last
+reading and get what a read handed that reading would give.
+`previous_reading_view` keeps only the facts those comparisons read, and
+`previous_reading` turns them back into a previous reading. `observation_wire.py`
+writes the observation as JSON without its text and reads it back; the monitor
+loop does not use either.
+
 ### 3. Observation
 
 An observation is a named entry, and the kernel type is now the one this layer
@@ -963,6 +1027,65 @@ with no bell for a merge, a note at the `system.monitor` channel's priority for 
 close (see [app-notifications](app-notifications.md)). The session that
 armed the watch gets no turn, even though the merge is often the event an agent
 is waiting for.
+
+`monitor_watch` also takes an optional `deliver: "events"`. With
+`mcp_gateway.event_subscriptions.enabled` on, the applier subscribes the calling chat to
+a GitHub pull request on the gateway's `kirocrew-watch` instead of arming a monitor loop
+(`session_directive_apply_monitor._monitor_watch_events`, after the same arm
+authorization, `autonudge_authz.authorize_arm`, the retained-stop rule and the critical
+audit). The row is a watch row (`events.api.SOURCE_WATCH`) that keeps the watch's own
+`MonitorState`, and `events.pr_watch` applies the rules of this page to it (the row side is
+`events/mcp_watch_rows.py`, mixed into `McpSource`): each page
+`kirocrew-watch` sends is a tick, and `decide_monitor` reads the event's typed
+observation. What a tick, a dispatch, a completion and a stop do to the `MonitorState`
+is `monitoring/transitions.py`, the one set of pure functions the monitor loop
+(`apply_monitor_probe`, `record_monitor_dispatched`, the completion and
+completion-evidence writers), the shadow path (`run_shadow_probe`) and `pr_watch` all
+call, so a rule changed there reaches all three. A read `kirocrew-watch`'s own cooldown
+skipped (`data.reason: rate_limited`) is recorded as the shared cooldown's skip and
+charges nothing. The stop notice is `_notify_nudge_expired`'s. A quiet page ticks once
+`cadence_secs` passed. What `pr_watch` keeps of its own: the page, the flight record of
+the wake (its turn, the chat's billed totals at its start, so the end charges that turn
+only), the cut condition list, an empty recorded reading (the event carries the public
+facts, not the canonical one), a completion deadline owed from the wake rather than
+from its dispatch, a read error of the checks or reviews arriving as a failed poll
+rather than a pending reading, and an unanswered approval known in memory only
+(`dashboard/mcp_watch_turns.approval_stalled`, told where a monitor loop is told, kept
+only while a watch wake's turn runs in that slot, and cleared where a person's answer
+or steer releases a loop's hold).
+The row subscribes with `start: "current"`, so the first poll, made after the arm
+audit and the policy check, carries the pull request's current state and the cursor of
+that same read: a pull request already red, ready, merged or closed is decided on it, as
+a monitor's first probe is. A first page that finishes the watch is answered as a
+finished watch (`finished` in the answer), not a refused arm, and a provider error is
+counted against the watch from its first poll on. The wake text is redacted once and the
+same copy is kept on the row and in the watch's state. The same arming again is one
+watch; the same pull request and interval with other settings is refused
+(`settings_differ`). A wake's turn is known by the wake's own inbox id: only the turn
+that took it settles it, and a head change or a one-tick edge not yet decided on
+survives a later page. The runtime budget reads awake time, as the loop's does, and
+runs before the first read too. The wake is the `[Monitor wake]` envelope (`format_monitor_wake`) from the
+event's facts. The wake turn's start and end come from one dashboard turn observer
+(`dashboard/mcp_watch_turns.py`, keyed on the wake's inbox delivery id: a turn that
+took several rows' events is the turn of the one watch whose wake in flight it names)
+and are stored on the row, so the turn and token budgets hold across a restart. A turn
+fact not yet stored (a start or end told while no source was bound, as during an MCP
+sharing restart, or a failed write) is kept in memory and stored by one `flush`: when a
+source is bound, awaited before it starts, so its watches poll and judge a deadline
+only after; when any turn starts or ends; and on a bounded retry (`RETRY_SECS`), so an
+idle chat loses nothing. Each turn's facts have one writer at a time, so two flushes
+store an end once, and the flush a bind runs waits for a turn an older source is still
+storing. A closed source answers a turn fact with `SourceClosed`, not a no, so the fact
+is kept for the next source; a no means only that the row has no such wake in flight. A slot nothing has billed into yet charges from zero. A wake whose
+turn never
+reports stops the watch at `MONITOR_COMPLETION_EVIDENCE_TIMEOUT_SECS` from the wake, as
+`completion_evidence_unavailable`. An observation with `conditions_complete: false` is
+not known: its tick drops no window or mask of a condition it does not name. Every
+argument and default is the one without `deliver`, except `also_wake_on`, which is
+refused: `kirocrew-watch` fails the whole poll when an extra cannot be read, which would
+count against the watch (decision 2026-11-24). Wakes stay untrusted. The switch off is a
+refusal, and without `deliver` nothing here changes. See
+[mcp](../../architecture/mcp.md), "Started by the gateway".
 
 `monitor_watch` takes an opt-in `wake_on_terminal` argument (default `false`,
 stored on `MonitorState`, restart-durable — a legacy record without it reads
@@ -1210,8 +1333,18 @@ Four things the shape decides, each for a reason worth keeping:
   nothing about it** -- a `NO_CHANGE`. `PENDING` is the domain's not-concluded
   class -- `checks_incomplete`, `checks_pending`, `review_threads_incomplete` and
   the rest -- so a pending tick never counts and a watch is never retired for
-  being early. `PROVIDER_ERROR` never counts either, being no evidence about the
-  subject and already carrying its own budget. **Every other tick zeroes the
+  being early. An `ACTIONABLE` tick whose observation is `in_flight` counts as
+  not concluded too. The pull-request builder sets the flag on any `ACTIONABLE`
+  tick while a check is pending, for every provider, since all of them go
+  through it. A failed check beside running ones is the common case:
+  `checks_failed` outranks `checks_pending`, the fingerprint leaves the pending
+  checks out, and a later result can still fail and wake. Once no check is
+  pending the tick counts as before, so a red board that finished still
+  retires. The price is that a pending check that never finishes (a GitHub
+  `EXPECTED` status nobody posts, a GitLab manual job) holds such a watch until
+  its runtime budget, as a permanent draft is held. `PROVIDER_ERROR` never
+  counts either, being no evidence about the subject and already carrying its
+  own budget. **Every other tick zeroes the
   streak**, because it means the watch was working: a wake acted, a `RECORD_ONLY`
   held a change inside the coalescing floor, a `RETRY_PROVIDER` waited on
   incomplete evidence, a stop already ended it. Counting a deferral is the same
@@ -1316,9 +1449,10 @@ the later of the `github:api` (primary limit) and `github:secondary` (secondary 
 schedules still ahead of now (`shared_cooldown`), because the probe's token is refused
 while either one is spent; the summary names that scope. That is
 neither a success nor a provider error: it is no evidence about the subject at all,
-so it moves NEITHER counter — at `shadow.apply_monitor_probe` and at the production
-counting site, `AutoNudgeService.apply_monitor_probe` in
-`autonudge_service/monitor_records.py`. `_provider_error_decision` is the third place, and it
+so it moves NEITHER counter — at the one counting site both drivers call,
+`monitoring.transitions.record_probe` (from `run_shadow_probe` and from
+`AutoNudgeService.apply_monitor_probe` in `autonudge_service/monitor_records.py`).
+`_provider_error_decision` is the second place, and it
 is the one a counter fix does not reach: it reads the same budget one tick into the
 FUTURE (`consecutive_provider_errors + 1 >= max_provider_errors`), so a watch two
 real errors into a budget of three would be retired by an unrelated scope's
@@ -1339,7 +1473,8 @@ way `decide_monitor` can.
 Two facts about the wiring surprise a reader who goes looking for the decider:
 
 - The decider is reached through the service, not from the controller. The
-  controller calls `apply_monitor_probe`, and that is what calls `decide_monitor`;
+  controller calls `apply_monitor_probe`, and that calls `decide_monitor` through
+  `monitoring.transitions.record_probe`;
   a reader who opens `controller.py` expecting the decision finds only
   `monitor_budget_reason`. Tracing the live path means going through the service to
   reach the place the verdict is made.
@@ -1351,6 +1486,16 @@ Two facts about the wiring surprise a reader who goes looking for the decider:
   the caller that still reaches them. Consolidation is where that flattening goes
   and the branches become live, which is why the function is named here rather
   than treated as dead code to delete.
+
+What a probe, a dispatch, a completion and a stop do to a `MonitorState` is
+`monitoring/transitions.py`: pure functions over the state, with no lock, store,
+timer or loop object. `apply_monitor_probe` and `run_shadow_probe` both call
+`record_probe` (the verdict, the reading, the provider-error accounting and the
+re-alert stamp of a decided wake); the monitor loop's wake claim, verdict and budget
+stops, dispatch, completion charge, approval-stall stop and completion-evidence stop
+call the rest. Each driver keeps its own store, deadline, timer and notice. The
+shadow path keeps its own stop, which names the decision rather than
+`monitor_blocked` and maps a stop through `_terminal_outcome`.
 
 Consolidation therefore merges two halves with different testability. It does not
 lift one already-pure function into place.
@@ -1690,9 +1835,17 @@ The limits a registrant must design for:
   applies no host backstop. The built-in `_parts()` checks (pinned host, no
   port, query or fragment) do not run for a contributed parser, so it must pin
   its own host or the core will probe whatever address it returns.
-- Owner credentials follow the built-in rule: never from a channel-created
-  monitor, and from a dashboard one only through the recorded grant. The shadow
-  path, which has no such gate, is refused to a contributed kind.
+- Owner credentials follow the fail-closed built-in rule by default: never from
+  a channel-created monitor, and from a dashboard one only through the recorded
+  grant. A registration may set `channel_owner_credentials=True` to take the
+  GitHub/GitLab rule instead (owner credentials on every creation surface); the
+  controller reads it from the registered plugin on each probe. A registrant may
+  set it only when the provider's reads use the owner's own local sign-in, never a
+  token or service identity held for anyone else. A kind that sets it must have
+  a `parse_target` that pins its own host, as the GitHub and GitLab parsers do:
+  that pin is what keeps a chat-armed watch from probing an arbitrary host with
+  the owner's sign-in. The shadow path, which has no
+  owner-credential gate, is refused to a contributed kind either way.
 - The dashboard prefers the gateway's runtime kind vocabulary over the
   checked-in contract snapshot. `monitor_frontend_contract()` lists the live
   kinds -- built-ins plus every contributed one -- and the gateway serves it at

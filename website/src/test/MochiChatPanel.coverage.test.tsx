@@ -18,7 +18,7 @@
  * through `requestAnimationFrame`, so the committed-message channel is used to
  * drive turn state instead.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
@@ -48,6 +48,8 @@ function emit(channel: string, ...args: unknown[]): void {
 
 /** Chat history handed back by `getChatHistory`; set per test before render. */
 let history: unknown[] = []
+/** Set to let `history` arrive as messages sent since the panel opened: only those offer an edit. */
+let sentSince = false
 /** Initial backend reachability, so the offline banner can be exercised. */
 let backendOnline = true
 
@@ -95,7 +97,9 @@ vi.mock('../apps/mochi/src/mochiApi', () => ({
       },
     }),
     getPetStateInfo: async () => ({ state: 'idle', mood: 'happy' }),
-    getChatHistory: async () => history,
+    // A stored row carries the gateway's `ts`, never a `timestamp`.
+    getChatHistory: async () => sentSince ? [] : (history as { timestamp: number }[]).map(({ timestamp, ...row }) =>
+      ({ ...row, ts: new Date(timestamp).toISOString() })),
     getBackendStatus: async () => backendOnline,
     onStateChange: subscribe('onStateChange'),
     onMood: subscribe('onMood'),
@@ -145,12 +149,15 @@ beforeEach(() => {
   vi.clearAllMocks()
   subscribers.clear()
   history = []
+  sentSince = false
   backendOnline = true
   electronShell = true
   sendMessage.mockResolvedValue(undefined)
   editResend.mockResolvedValue({ ok: true })
   respondApproval.mockResolvedValue(undefined)
   retryConnect.mockResolvedValue({ ok: true })
+  resetMochi.mockReset()
+  deleteHistory.mockReset()
   readLocalImage.mockResolvedValue(null)
 })
 
@@ -160,6 +167,7 @@ async function renderPanel(props: Partial<React.ComponentProps<typeof ChatPanel>
   // The header state comes from `getPetStateInfo`; waiting on it means every
   // mount effect has flushed before a test starts interacting.
   await screen.findByText(/Idle/)
+  if (sentSince) history.forEach((row, i) => emit('onChatMessage', { id: `m-${i}`, ...(row as object) }))
   return view
 }
 
@@ -437,6 +445,29 @@ describe('ChatPanel header', () => {
 })
 
 describe('ChatPanel history', () => {
+  it('gives a stored row its time and an answer Copy, and leaves the edit to a message sent since', async () => {
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(1800000000000)
+    history = [
+      { role: 'user', content: 'ping', timestamp: 1700000000000 },
+      { role: 'assistant', content: 'pong', timestamp: 1700000001000 },
+      { role: 'user', content: 'from a clock ahead', timestamp: 4102444800000 },
+    ]
+    await renderPanel()
+    expect(await screen.findAllByText(/^11\/14, 10:13/)).toHaveLength(2)
+    expect(screen.getByText('now')).toBeInTheDocument()
+    const copy = screen.getByRole('button', { name: 'Copy markdown' })
+    expect(getComputedStyle(copy).opacity).toBe('0')
+    // The keyboard reaches Copy without a pointer over the answer, so focus shows it.
+    act(() => copy.focus())
+    expect(getComputedStyle(copy).opacity).toBe('1')
+    expect(screen.queryByRole('button', { name: 'Edit & resend' })).not.toBeInTheDocument()
+
+    emit('onChatMessage', { id: 'm-9', role: 'user', content: 'just sent' })
+    await userEvent.click(screen.getByRole('button', { name: 'Edit & resend' }))
+    expect(composer()).toHaveValue('just sent')
+  })
+
   it('renders the loaded conversation, dropping non-chat roles', async () => {
     history = [
       { role: 'user', content: 'ping', timestamp: 1700000000000 },
@@ -495,7 +526,7 @@ describe('ChatPanel composer', () => {
     sendMessage.mockRejectedValueOnce(new SendRefusedError(409, 'slot agent mismatch'))
     await userEvent.type(composer(), 'keep me')
     await userEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('Send failed: slot agent mismatch')).toBeInTheDocument()
+    expect(await screen.findByText("Couldn't send this message. slot agent mismatch")).toBeInTheDocument()
     expect(
       screen.queryByText("Couldn't send — check your connection and try again."),
     ).not.toBeInTheDocument()
@@ -761,11 +792,64 @@ describe('ChatPanel context menu', () => {
     await waitFor(() => expect(resetMochi).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.queryByText('old turn')).not.toBeInTheDocument())
   })
+
+  it.each([
+    ['failed', async () => { throw new Error('reset failed: 503') }, 'Could not reset \u201cMochi\u201d. The chat was not deleted. Try again.'],
+    ['done without the chat', async () => 'history_kept', 'Everything else was cleared, but the chat was not deleted. Press \u201cReset\u201d to delete the chat too.'],
+  ])('keeps the question open and says why when a reset is %s', async (_label, answer, text) => {
+    history = [{ role: 'user', content: 'old turn', timestamp: 1700000000000 }]
+    resetMochi.mockImplementationOnce(answer as never)
+    const { container } = await renderPanel()
+    await screen.findByText('old turn')
+    const menu = await openMenu(container)
+    await userEvent.click(menu.getByRole('menuitem', { name: 'Reset Mochi' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Reset' }))
+    expect(await screen.findByText(text)).toBeInTheDocument()
+    expect(screen.getByText('old turn')).toBeInTheDocument()
+
+    // The next try takes the sentence away and ends as usual.
+    await userEvent.click(screen.getByRole('button', { name: 'Reset' }))
+    await waitFor(() => expect(screen.queryByText('Reset \u201cMochi\u201d?')).not.toBeInTheDocument())
+    expect(screen.queryByText(text)).not.toBeInTheDocument()
+    expect(screen.queryByText('old turn')).not.toBeInTheDocument()
+  })
+
+  it('leaves only Close after a refusal that another try cannot change', async () => {
+    history = [{ role: 'user', content: 'old turn', timestamp: 1700000000000 }]
+    resetMochi.mockImplementationOnce((async () => 'owner_only') as never)
+    const { container } = await renderPanel()
+    await screen.findByText('old turn')
+    const menu = await openMenu(container)
+    await userEvent.click(menu.getByRole('menuitem', { name: 'Reset Mochi' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Reset' }))
+    expect(await screen.findByText('Only the owner of this Crew can reset \u201cMochi\u201d.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument()
+    const question = screen.getByText('Reset \u201cMochi\u201d?').parentElement as HTMLElement
+    expect(within(question).getByRole('button', { name: 'Close' })).toHaveFocus()
+    await userEvent.click(within(question).getByRole('button', { name: 'Close' }))
+    expect(screen.queryByText('Reset \u201cMochi\u201d?')).not.toBeInTheDocument()
+    expect(screen.getByText('old turn')).toBeInTheDocument()
+  })
+
+  it('keeps the question open when the chat history could not be deleted', async () => {
+    history = [{ role: 'user', content: 'kept turn', timestamp: 1700000000000 }]
+    deleteHistory.mockRejectedValueOnce(new Error('deleteHistory failed: 500'))
+    const { container } = await renderPanel()
+    await screen.findByText('kept turn')
+    const menu = await openMenu(container)
+    await userEvent.click(menu.getByRole('menuitem', { name: 'Delete chat history' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText('Could not delete the chat history. Try again.')).toBeInTheDocument()
+    expect(screen.getByText('kept turn')).toBeInTheDocument()
+  })
 })
 
 describe('ChatPanel edit and resend', () => {
+  beforeEach(() => { sentSince = true })
+
   it('loads the message back into the composer and resends it to the edit route', async () => {
-    history = [{ role: 'user', content: 'typo here', timestamp: 1700000000000 }]
+    history = [{ role: 'user', content: 'typo here', timestamp: 1700000000000, meta: { mid: 'mid-1' } }]
     await renderPanel()
     await screen.findByText('typo here')
     await userEvent.click(screen.getByRole('button', { name: 'Edit & resend' }))
@@ -775,7 +859,7 @@ describe('ChatPanel edit and resend', () => {
     await userEvent.clear(composer())
     await userEvent.type(composer(), 'fixed')
     await userEvent.click(screen.getByRole('button', { name: 'Send' }))
-    await waitFor(() => expect(editResend).toHaveBeenCalledWith('fixed', '1700000000000'))
+    await waitFor(() => expect(editResend).toHaveBeenCalledWith('fixed', '1700000000000', 'mid-1'))
     // The edited turn and everything after it is dropped locally.
     await waitFor(() => expect(screen.queryByText('typo here')).not.toBeInTheDocument())
   })

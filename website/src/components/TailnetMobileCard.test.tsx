@@ -69,6 +69,8 @@ vi.mock('../utils/clipboard', () => ({ copyToClipboard: vi.fn() }))
 
 import { api } from '../api/client'
 import { copyToClipboard } from '../utils/clipboard'
+import { SETTINGS_REGISTRY } from './commandPalette/settingsRegistry.gen'
+import { scoreSettingEntry } from './commandPalette/settingsSearchCore'
 import { TailnetMobileCard } from './TailnetMobileCard'
 
 const mockApi = api as unknown as Record<string, ReturnType<typeof vi.fn>>
@@ -110,6 +112,16 @@ async function mount(d: TailnetMobileData | null = data()) {
   if (d) await screen.findByText(/Phone access|Use this on your phone/)
   return r
 }
+
+describe('TailnetMobileCard — Settings search', () => {
+  it.each<TailnetMobileStep>(['install', 'ready'])('is found as "Phone access" and its entry lands on the %s card', async (step) => {
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'instances.phone-access')!
+    expect(entry.tab).toBe('instances')
+    expect(scoreSettingEntry('phone access', entry)).not.toBeNull()
+    const { container } = await mount(data({ step }))
+    expect(container.querySelector(`[data-setting-id="${entry.settingId}"]`)).toHaveTextContent(/phone/i)
+  })
+})
 
 beforeEach(() => {
   vi.clearAllMocks()

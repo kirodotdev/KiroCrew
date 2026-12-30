@@ -138,6 +138,8 @@ class TestReleaseClearsEveryField:
             "started_monotonic",
             "jitter",
             "deadline_awake",
+            "waits_for_app",
+            "stopped",
             "waiting_until",
             "job",
             "task",
@@ -146,6 +148,9 @@ class TestReleaseClearsEveryField:
             "reaped",
             "settling",
             "outcome_reset",
+            "history_written",
+            "withdraw",
+            "withdrawn",
         }
 
     def test_release_of_an_unstored_claim_is_a_noop(self) -> None:

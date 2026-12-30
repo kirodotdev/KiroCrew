@@ -44,7 +44,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-# The backend bytecode steps (bytecode_coverage_gate, precompile_macos_backend).
+# The backend bytecode steps (bytecode_coverage_gate, precompile_macos_backend,
+# build_boot_image).
 . "$ROOT/packaging/desktop-bytecode.sh"
 # The electron-builder call and its transient-failure retry
 # (run_electron_builder_with_retry).
@@ -343,7 +344,7 @@ local_voice_runtime_gate() {
   log "Verifying bundled local voice runtime…"
   # `if` rather than a bare assignment: under `set -e` a command substitution that
   # exits non-zero aborts the script, which would make exit 2 a hard failure again.
-  if report="$(env PYTHONNOUSERSITE=1 PYTHONPATH= "$python" -s -c '
+  if report="$(env PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH= "$python" -s -c '
 import sys
 
 from kiro_crew.stt.engine import probe
@@ -481,13 +482,31 @@ provision_pbs() {
   printf '%s\n' "$dir"
 }
 
-# Remove the precompressed .br/.gz twins of the dashboard's hashed assets from a
-# staged dist ($1). They save transfer time over a tunnel, not on the localhost
-# link the desktop app uses, and the server falls back to the plain file when a
-# twin is missing (dist_file_response._open_variant). They are ~28 MiB per
-# backend, and the universal macOS zip holds two backends under a size gate.
-drop_precompressed_dist() {
-  find "$1/assets" -type f \( -name '*.br' -o -name '*.gz' \) -delete
+# Copy the built dashboard ($ROOT/website/dist) to $1 as plain files, then drop
+# the precompressed twins (drop_precompressed_dist). A universal macOS build
+# calls this once, for backend-dist/dashboard-dist/: both backends serve the
+# same bytes, and a second copy costs about 42 MB of the update zip
+# (docs/build/desktop-app.md). Every other build calls it for its one backend's
+# kiro_crew/static/dist. The signing service refuses a symlink or hardlink
+# anywhere in the .app (#21842, #22016), so a link here fails the build instead
+# of the signing.
+stage_dashboard_dist() {
+  local dest="$1" linked
+  rm -rf "$dest"
+  mkdir -p "$(dirname "$dest")"
+  cp -R "$ROOT/website/dist" "$dest"
+  # Before anything is deleted: a linked copy would point the deletion below
+  # into the source bundle. find does not follow links, so a linked $dest is
+  # itself reported.
+  linked="$(find "$dest" \( -type l -o \( -type f -links +1 \) \) -print -quit)"
+  if [ -n "$linked" ]; then
+    echo "ERROR: the staged dashboard dist holds a link the signing service refuses: $linked" >&2
+    exit 1
+  fi
+  [ -f "$dest/index.html" ] || {
+    echo "ERROR: dashboard dist not staged" >&2; exit 1
+  }
+  drop_precompressed_dist "$dest"
 }
 
 # Build ONE self-contained backend tree.
@@ -583,13 +602,17 @@ build_backend() {
   # Stage the dashboard dist into the package's static dir.
   sp="$out/lib/python3.12/site-packages"
   install_desktop_decoder "$out/bin/python3.12" "$sp" "$want_arch"
-  log "Staging dashboard dist into kiro_crew/static/dist…"
-  mkdir -p "$sp/kiro_crew/static"
-  ( cd "$sp/kiro_crew/static" && rm -rf dist && cp -R "$ROOT/website/dist" dist )
-  [ -f "$sp/kiro_crew/static/dist/index.html" ] || {
-    echo "ERROR: dashboard dist not staged" >&2; exit 1
-  }
-  drop_precompressed_dist "$sp/kiro_crew/static/dist"
+  # A universal build stages it ONCE, beside both backends, after they are built
+  # (stage_dashboard_dist below); the backend finds it there (kiro_crew.served_dist).
+  if [ "$UNIVERSAL" != "1" ]; then
+    log "Staging dashboard dist into kiro_crew/static/dist…"
+    stage_dashboard_dist "$sp/kiro_crew/static/dist"
+  else
+    # pip installs whatever src/kiro_crew/static/dist a prior `make build` left
+    # in the checkout (setup.py copies it), and a package-local copy would win
+    # over the shared one and ship a third copy.
+    rm -rf "$sp/kiro_crew/static/dist"
+  fi
 
   # Beacon provenance, stamped into the INSTALLED tree (not $ROOT) so a
   # universal build's two backends are each stamped and no state leaks into the
@@ -715,6 +738,9 @@ LAUNCH
       || echo "    compileall reported errors (unimportable vendored samples are expected)"
     bytecode_coverage_gate "$out" "$out/lib" ""
   fi
+  # About 28 MiB of a zip per tree, and the universal macOS zip carries two trees
+  # (MAC_ZIP_MAX_MIB).
+  build_boot_image "$out/bin/python3.12"
 
   echo "    $(basename "$out") size: $(du -sh "$out" 2>/dev/null | cut -f1)"
 }
@@ -781,11 +807,7 @@ build_backend_windows() {
   sp="$out/Lib/site-packages"
   install_desktop_decoder "$out/python.exe" "$sp" ""
   log "Staging dashboard dist into kiro_crew/static/dist…"
-  mkdir -p "$sp/kiro_crew/static"
-  ( cd "$sp/kiro_crew/static" && rm -rf dist && cp -R "$ROOT/website/dist" dist )
-  [ -f "$sp/kiro_crew/static/dist/index.html" ] || {
-    echo "ERROR: dashboard dist not staged" >&2; exit 1
-  }
+  stage_dashboard_dist "$sp/kiro_crew/static/dist"
 
   # Beacon provenance. The NSIS installer has no KNOWN_DISTRIBUTIONS value, so
   # the honest answer is "source", but stamp it explicitly rather than relying on
@@ -823,56 +845,10 @@ build_backend_windows() {
   PYTHONNOUSERSITE=1 "$out/python.exe" -s -c 'import kiro_crew.cli' \
     || { echo "ERROR: bundled backend is NOT self-contained (missing dep under PYTHONNOUSERSITE=1)" >&2; exit 1; }
 
-  log "Pruning bundle ($(basename "$out"))…"
-  ( cd "$out"
-    find . -type d -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
-    find Lib/site-packages -type d \( -name tests -o -name test \) -prune -exec rm -rf {} + 2>/dev/null || true
-    rm -rf Lib/test Lib/idlelib Lib/tkinter Lib/turtledemo Lib/ensurepip Lib/lib2to3 \
-           include libs tcl \
-           Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/linux_aarch64 \
-           Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/linux_aarch64_dotprod \
-           Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/linux_x86_64 \
-           Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/macos_arm64 \
-           Lib/site-packages/kiro_crew/_vendor/llama_cpp_libs/macos_x86_64 \
-           2>/dev/null || true
-    rm -f DLLs/_tkinter.pyd DLLs/tcl*.dll DLLs/tk*.dll 2>/dev/null || true )
-
-  local_voice_runtime_gate "$out/python.exe"
-
-  # After pruning, so it validates what actually ships.
+  finish_windows_backend "$out"
+  # These two look at what ships.
   stdlib_probe_gate "$out"
-  # The same notices as build_backend writes, after the prune for the same reason.
-  "$out/python.exe" -B -I "$ROOT/packaging/python_notices.py" \
-    --extra-licenses "$ROOT/packaging/python-licenses" --output "$out/THIRD-PARTY-NOTICES.txt"
-
-  # Trace the real gateway import after the final prune and ship hash-based
-  # (UNCHECKED) pycs for exactly that closure. Windows can consume these beside
-  # the source without invalidating an Authenticode signature, avoiding the first
-  # launch's thousand-file cache write while keeping unrelated modules out of the
-  # bundle. Unchecked, not checked, and the difference is load-bearing: a
-  # checked-hash pyc makes the loader read and hash each .py in ADDITION to the
-  # .pyc, which measured 43.55 MB and 1639 extra cold file opens per boot -- a
-  # median 12.5 s on a cold file cache. Both hash modes ignore mtime, which is
-  # the property this needs; only the re-read is dropped. The POSIX trees above
-  # are checked-hash: a codesigned macOS bundle and a Linux package, neither of
-  # which shows the symptom. The Feishu SDK is not in the bundle; its on-demand
-  # install compiles its own caches (sdk_extras.py). The MCP stub is a second
-  # root: the gateway closure never imports its modules, and on a per-machine
-  # install the user cannot write a cache, so each stub start would compile them.
-  log "Precompiling Windows gateway startup modules ($(basename "$out"))…"
-  env PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1 PYTHONPATH= \
-    "$out/python.exe" -s "$ROOT/packaging/precompile_windows.py" \
-    --root "$out" --module kiro_crew.cli_server --module kiro_crew.mcp_gateway.stub
-
-  # An update moves every installed file into %TEMP% first, and a file whose
-  # moved path passes MAX_PATH abandons the update (the script states the
-  # arithmetic). A cache written just above may be that deep, so
-  # drop each over-budget cache (its module compiles from source instead) and
-  # fail the build on any other over-budget file. -B: measuring writes nothing.
-  log "Checking the Windows update path budget ($(basename "$out"))…"
-  "$out/python.exe" -B -I "$ROOT/packaging/check_windows_path_budget.py" \
-    --root "$out" --prefix 'resources\backend-dist\kirocrew-backend' --prune-caches \
-    || { echo "ERROR: the backend payload has a path over the Windows update budget" >&2; exit 1; }
+  local_voice_runtime_gate "$out/python.exe"
   echo "    $(basename "$out") size: $(du -sh "$out" 2>/dev/null | cut -f1)"
 }
 
@@ -956,6 +932,8 @@ if [ "$UNIVERSAL" = "1" ]; then
 
   build_backend "$PBS_ARM64" "$ELECTRON_DIR/backend-dist/kirocrew-backend-arm64" "arm64"
   build_backend "$PBS_X64" "$ELECTRON_DIR/backend-dist/kirocrew-backend-x64" "x86_64"
+  log "Staging the dashboard dist once, into backend-dist/dashboard-dist…"
+  stage_dashboard_dist "$ELECTRON_DIR/backend-dist/dashboard-dist"
 
   resolver_gate "$ELECTRON_DIR/backend-dist/kirocrew-backend-arm64/bin/kirocrew" "arm64"
   resolver_gate "$ELECTRON_DIR/backend-dist/kirocrew-backend-x64/bin/kirocrew" "x64"
@@ -1174,10 +1152,10 @@ bundle_layout_gate() {
 # Node builds into one Mach-O at the record's node_bin path, probing each slice
 # through `arch`, then trims the tree to what runs (trim_for_shipping): Node's
 # binary and license, the engine minus its C sources, headers, source maps and
-# web-tree-sitter's debug build. A Windows build is trimmed too: an
-# update moves every installed file into %TEMP% first, and the deepest files of
-# Node's distribution (npm's own node_modules) are too deep to move, so the
-# Windows stage is also measured against the update path budget. Any other
+# web-tree-sitter's debug build. A Windows build is trimmed too: an update is
+# unpacked into a folder inside the install, and the deepest files of Node's
+# distribution (npm's own node_modules) are too deep for that, so the Windows
+# stage is also measured against the update path budget. Any other
 # single-arch build stages the tree as `kirocrew kas install` lays it down,
 # untrimmed. The universal staged tree
 # holds only regular files and directories -- no symlink, no hardlink (the
@@ -1383,8 +1361,9 @@ log "Packaging desktop app (electron-builder, version: $KC_VERSION)…"
       #
       # The update path is safe on its own: nsis.allowToChangeInstallationDirectory
       # is false, so that define is never emitted, setIsTryToKeepShortcuts always
-      # yields "true", and the old uninstaller runs with --keep-shortcuts, which
-      # skips the deregistration. A real UNINSTALL does not. Uninstall one
+      # yields "true", and an update keeps both shortcuts and runs no uninstaller
+      # (an earlier installer ran it with --keep-shortcuts, which skips the
+      # deregistration). A real UNINSTALL does not. Uninstall one
       # channel and WinShell::UninstAppUserModelId runs against the id BOTH
       # channels share, deregistering the AppUserModelID the surviving channel's
       # shortcuts still carry -- its desktop shortcut then resolves to a dead

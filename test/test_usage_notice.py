@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
@@ -45,6 +46,21 @@ def test_prints_once_on_a_default_install(home: Path) -> None:
     assert (home / notice.NOTICE_STAMP_FILE).is_file()
     # The second start stays quiet.
     assert _run() == (False, "")
+
+
+@pytest.mark.parametrize("sends", [True, False])
+def test_names_only_do_not_track_while_the_environment_pins_recording_on(
+    home: Path, monkeypatch: pytest.MonkeyPatch, sends: bool
+) -> None:
+    """``telemetry disable`` writes the config, which that variable overrides."""
+    from kiro_crew.metrics import kiro_export
+
+    monkeypatch.setattr(kiro_export, "destinations", lambda: ("kiro",) if sends else ())
+    monkeypatch.setenv("KIROCREW_TELEMETRY", "1")
+    printed, text = _run()
+    assert printed is True
+    assert text.rstrip().endswith("set DO_NOT_TRACK=1.")
+    assert "telemetry disable" not in text
 
 
 def test_the_notice_is_not_a_recorded_choice(home: Path) -> None:
@@ -89,6 +105,23 @@ def test_prints_again_when_the_stamp_cannot_be_written(
     monkeypatch.setattr("kiro_crew.atomic_write.atomic_write", _refuse)
     assert _run()[0] is True
     assert _run()[0] is True
+
+
+@pytest.mark.parametrize("error", [None, OSError("dropped")])
+def test_a_queued_line_is_stamped_only_once_it_is_written(
+    home: Path, error: OSError | None
+) -> None:
+    stamp = home / notice.NOTICE_STAMP_FILE
+
+    class _Queued(io.StringIO):
+        def written(self) -> Future[None]:
+            assert notice.NOTICE_TEXT in self.getvalue() and not stamp.exists()
+            done: Future[None] = Future()
+            done.set_exception(error)
+            return done
+
+    assert notice.maybe_print_notice(stream=_Queued()) is (error is None)
+    assert stamp.exists() is (error is None)
 
 
 def test_an_unreadable_config_prints_nothing_and_never_raises(

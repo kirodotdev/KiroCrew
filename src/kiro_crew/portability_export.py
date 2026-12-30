@@ -42,6 +42,7 @@ from kiro_crew.portability_archive import (
     _chat_stem,
     _entry_is_link,
     _in_rebuildable_dir,
+    _is_damaged_segment,
     _is_excluded,
     _is_rotation_header,
     _keep_top_level_transcript,
@@ -59,10 +60,16 @@ if TYPE_CHECKING:
 
 
 def _wal_checkpoint(db_path: Path) -> None:
+    """Fold what the WAL can give up into *db_path* without waiting on anyone.
+
+    PASSIVE never takes the writer lock or waits for a reader, so an open read
+    transaction cannot stall the gateway's memory writes. The export's
+    backup reads committed WAL pages itself, so it does not need a full fold.
+    """
     if db_path.is_file():
         try:
             conn = sqlite3.connect(str(db_path))
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
             conn.close()
         except Exception:
             logger.debug("WAL checkpoint failed for %s", db_path)
@@ -651,8 +658,11 @@ def _chat_companions(mc_real: str, stem: str) -> Iterator[tuple[PurePath, int]]:
         lambda rel: len(rel.parts) == 3 and _rotation_segment_for_stem(rel.name, stem),
     ):
         try:
-            if _is_rotation_header(_read_first_line_fd(fd)):
+            first = _read_first_line_fd(fd)
+            if _is_rotation_header(first):
                 yield rel, fd
+            elif _is_damaged_segment(first):
+                logger.warning("Export: left behind %r, its header is damaged", rel.name)
         finally:
             os.close(fd)
 

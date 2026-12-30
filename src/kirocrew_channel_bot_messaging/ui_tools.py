@@ -327,5 +327,7 @@ def register(mcp: MCPServer[Any], w: Writer) -> None:
     )
     async def chat_status(ctx: Context) -> dict[str, Any]:
         w.caller(ctx, AUDIENCE_UI)
-        cursors = {k: v for k, v in store.cursors().items() if not k.startswith("read:")}
+        # A bot's own row only: a person's read mark (``read:``) and a typed
+        # subscription's floor (``<bot>:<name>``, ``events.py``) both hold ':'.
+        cursors = {k: v for k, v in store.cursors().items() if ":" not in k}
         return {"last_seq": store.last_seq(), "cursors": cursors}

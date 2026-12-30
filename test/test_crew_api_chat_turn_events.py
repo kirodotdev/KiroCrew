@@ -41,7 +41,14 @@ from kiro_crew.dashboard import turn_end_event as tee
 from kiro_crew.dashboard.crew_api_event_records import Resync
 from kiro_crew.dashboard.crew_api_instance_events import OWNER_STREAM, InstanceLog
 from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
-from kiro_crew.testing.wait import async_wait_until, await_until, default_timeout, finished
+from kiro_crew.testing.wait import (
+    FALLBACK_TIMEOUT_SECS,
+    async_wait_until,
+    await_until,
+    default_timeout,
+    finished,
+    wait_until,
+)
 
 audit, clock, store = kit.audit, kit.clock, kit.store
 
@@ -50,6 +57,10 @@ SECRET = b"s" * 32
 
 @pytest.fixture
 def log(tmp_path, monkeypatch) -> InstanceLog:
+    # Its lines are read right after a revoke: wait for them however slow the disk is.
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization_streams.WAIT_SECS", FALLBACK_TIMEOUT_SECS
+    )
     log = InstanceLog(directory=tmp_path / "instance")
     monkeypatch.setattr(instance_events, "gateway_instance_log", lambda: log)
     monkeypatch.setattr("kiro_crew.dashboard.token_secret._get_secret", lambda: SECRET)
@@ -164,7 +175,7 @@ def test_an_unreadable_grant_record_still_writes_the_owners_line(log, store, mon
 
 def _instance_read(log: InstanceLog, key: str, since: int) -> dict[str, Any]:
     """Read *key*'s instance stream the way ``GET /v1/crew/events`` does."""
-    stream = events._instance_stream(SimpleNamespace(instance=log), key)
+    stream = events._instance_stream(SimpleNamespace(instance=log), key, None)
     return stream.read(key, since, 10)
 
 
@@ -208,13 +219,37 @@ def test_a_record_still_unreadable_keeps_the_grants_owed_a_resync(log, store, cl
         _instance_read(log, grant, 1)
 
 
+def test_a_write_that_settles_a_miss_cannot_wait_for_a_read_that_waits_for_it(
+    log, store, clock, monkeypatch
+) -> None:
+    """A read holds ``RETENTION_LOCK`` before it settles; a write takes it first too."""
+    grant = _grant(store, clock)["grant_id"]
+    assert _write()
+    _outage_turn(store)
+    missed_lock, held = turn_events._MISSED_LOCK, []
+
+    class Watched:
+        def __enter__(self) -> None:
+            held.append(RETENTION_LOCK._is_owned())
+            missed_lock.acquire()
+
+        def __exit__(self, *_exc: object) -> None:
+            missed_lock.release()
+
+    monkeypatch.setattr(turn_events, "_MISSED_LOCK", Watched())
+    assert turn_events.lose_missed_grant_lines()
+    assert held == [True]
+    with pytest.raises(Resync):
+        _instance_read(log, grant, 1)
+
+
 def test_an_open_stream_resyncs_on_its_next_read_after_the_record_recovers(
     log, store, clock
 ) -> None:
     grant = _grant(store, clock)["grant_id"]
     assert _write()
     # Opened before the outage, as an SSE stream or a long poll holds it.
-    stream = events._instance_stream(SimpleNamespace(instance=log), grant)
+    stream = events._instance_stream(SimpleNamespace(instance=log), grant, None)
     assert stream.read(grant, 1, 10)["events"] == []
     _outage_turn(store)
     with pytest.raises(Resync):
@@ -339,8 +374,15 @@ def test_a_loss_marked_after_a_revoke_leaves_no_file_of_the_grant(
         with pytest.raises(Resync):
             log.events_after(OWNER_STREAM, 0, 10)
     else:
+        # The lock is held around this read, so the revoke's removal comes after it.
+        monkeypatch.setattr("kiro_crew.dashboard.local_authorization_streams.WAIT_SECS", 0.01)
+        lost, mark = [], log.lost
+        monkeypatch.setattr(log, "lost", lambda key: (lost.append(key), mark(key)))
         turn_events._missed()
         assert turn_events.lose_missed_grant_lines()
+        assert grant not in lost
+        wait_until(lambda: not _files(log, grant))
+        wait_until(lambda: not log._changes)
     assert _files(log, grant) == []
 
 
@@ -727,14 +769,14 @@ async def test_two_turns_lines_keep_their_order_even_when_the_first_write_is_slo
     release = threading.Event()
     written: list[int] = []
 
-    def announce(_recipients: Any, turn: int, _result: str) -> bool:
+    def write_line(_recipients: Any, turn: int, _result: str) -> bool:
         if turn == 1:
             assert release.wait(10)
         written.append(turn)
         return True
 
-    monkeypatch.setattr(turn_events, "_recipients", lambda *_a: ("chat_a", (OWNER_STREAM,)))
-    monkeypatch.setattr(turn_events, "_announce", announce)
+    monkeypatch.setattr(turn_events, "_recipients", lambda *_a: None)
+    monkeypatch.setattr(turn_events, "_write_line", write_line)
     state: Any = _State(_row("c1", 1))
     first = turn_events.publish_chat_turn_end(state, state.slot, 1, "completed")
     second = turn_events.publish_chat_turn_end(state, state.slot, 2, "completed")
@@ -761,7 +803,7 @@ async def test_a_write_whose_readers_cannot_be_read_still_holds_the_order(
         if row["key"] == "broken":
             failed.set()
             raise OSError("grant record gone")
-        return ("chat_a", (OWNER_STREAM,))
+        return turn_events._Recipients("chat_a", (OWNER_STREAM,))
 
     def announce(found: Any, turn: int, _result: str) -> bool:
         if turn == 1:
@@ -1074,10 +1116,8 @@ async def test_startup_returns_before_stream_preparation(
         assert log._open_path(key).exists() is not close_before_release
 
 
-def test_recipient_preparation_after_shutdown_leaves_no_markers(log, store, clock) -> None:
+def test_reading_who_receives_a_line_marks_no_stream(log, store, clock) -> None:
     grant = _grant(store, clock)["grant_id"]
-    log.close()
-    log.closed_cleanly()
     assert turn_events._recipients(OWNER, _row("c1", 1), _slot()) is not None
     for key in (OWNER_STREAM, grant):
         assert not log._open_path(key).exists()

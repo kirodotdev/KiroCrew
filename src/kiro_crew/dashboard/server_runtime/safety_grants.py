@@ -178,6 +178,7 @@ def _notify_unattended_expiry(state: "DashboardState", source: str) -> None:
             body,
             meta={"loops": len(armed), "source": source},
             i18n={"id": copy_id, "params": {"loops": len(armed)}},
+            waits_on_person=True,
         )
     except Exception:
         # ERROR, not debug: this notice is the only operator-visible trace that an

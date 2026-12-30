@@ -9,10 +9,12 @@ Mirrors the TypeScript @kirocrew/client API surface.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -167,21 +169,159 @@ def _read_app_secret(app_name: str) -> str:
         return ""
 
 
+#: Longest wait a refused app token exchange imposes. The Gateway answers every
+#: refusal at the secret check with ``Retry-After: 60``; a larger or malformed value
+#: must not park an app's sign-in for a day.
+_EXCHANGE_MAX_WAIT = 300.0
+
+#: The answers that refuse the secret. Only these hold the next exchange: a 5xx says
+#: nothing about the secret, so it fails as before and the next call asks again.
+_EXCHANGE_REFUSALS = frozenset({401, 403, 429})
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _retry_after_secs(raw: str | None) -> float:
+    """A ``Retry-After`` in delta-seconds as a finite wait, capped at the longest wait.
+
+    The Gateway sends delta-seconds. A value that is not a finite number of 0 or more,
+    an HTTP date among them, is no wait.
+    """
+    if not raw:
+        return 0.0
+    try:
+        secs = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(secs) or secs < 0:
+        return 0.0
+    return min(secs, _EXCHANGE_MAX_WAIT)
+
+
+@dataclass
+class _ExchangeHold:
+    refusals: int = 0
+    not_before: float = 0.0
+
+
+#: Per (Gateway, app, secret fingerprint): when the next exchange may be sent. Keyed
+#: by module rather than by client so an app that builds a new client per call still
+#: backs off, and by secret so a corrected secret is tried at once.
+_exchange_holds: dict[tuple[str, str, str], _ExchangeHold] = {}
+
+#: Held for each read and update of :data:`_exchange_holds`, and never across an
+#: ``await``. Clients on several event-loop threads share the table, and an update
+#: reads the table before it writes it.
+_exchange_holds_lock = threading.Lock()
+
+#: A hold whose deadline passed this long ago is forgotten at the next exchange or
+#: refusal, so the key of a secret that was replaced does not stay for the life of
+#: the process. The Gateway ends a refusal streak after a quiet window of the same
+#: length, so the backoff starts again at 1 s.
+_EXCHANGE_HOLD_IDLE = _EXCHANGE_MAX_WAIT
+
+#: Most holds kept at once. At the bound a new key first removes the idle holds, then,
+#: if none was idle, the hold whose deadline is the earliest.
+_EXCHANGE_MAX_HOLDS = 256
+
+
+def _exchange_key(base_url: str, app_name: str, secret: str) -> tuple[str, str, str]:
+    return (base_url, app_name, hashlib.sha256(secret.encode("utf-8")).hexdigest()[:16])
+
+
+def _forget_idle_holds(now: float) -> None:
+    """Remove every hold whose deadline passed :data:`_EXCHANGE_HOLD_IDLE` ago or more.
+
+    The caller holds :data:`_exchange_holds_lock`.
+    """
+    for old, held in list(_exchange_holds.items()):
+        if now - held.not_before >= _EXCHANGE_HOLD_IDLE:
+            del _exchange_holds[old]
+
+
+def _hold_for(key: tuple[str, str, str]) -> _ExchangeHold:
+    """The hold of *key*, made new when it has none or its hold is idle.
+
+    The idle holds go first, those of other secrets too, so a retired secret's key
+    does not stay while a later secret is refused. A hold that is not idle is
+    returned as it is, so its deadline and backoff stay. The caller holds
+    :data:`_exchange_holds_lock`.
+    """
+    _forget_idle_holds(_now())
+    hold = _exchange_holds.get(key)
+    if hold is not None:
+        return hold
+    if len(_exchange_holds) >= _EXCHANGE_MAX_HOLDS:
+        del _exchange_holds[min(_exchange_holds, key=lambda k: _exchange_holds[k].not_before)]
+    hold = _exchange_holds[key] = _ExchangeHold()
+    return hold
+
+
+def _hold_wait(key: tuple[str, str, str]) -> float:
+    """Seconds left on the hold of *key*, 0 or less when nothing holds it.
+
+    Removes the idle holds first, so every exchange, a granted one too, forgets the
+    key of a secret that was replaced once its hold is idle.
+    """
+    with _exchange_holds_lock:
+        now = _now()
+        _forget_idle_holds(now)
+        hold = _exchange_holds.get(key)
+        return hold.not_before - now if hold is not None else 0.0
+
+
+def _note_refusal(key: tuple[str, str, str], retry_after: str | None) -> None:
+    """Hold the next exchange of *key* after a refusal whose header is *retry_after*."""
+    with _exchange_holds_lock:
+        hold = _hold_for(key)
+        delay = max(
+            _retry_after_secs(retry_after),
+            _compute_backoff(hold.refusals, _DEFAULT_RETRY_BASE_DELAY),
+        )
+        hold.refusals += 1
+        # Keep the later deadline: a concurrent exchange's answer can arrive after a
+        # longer hold and must not shorten it.
+        hold.not_before = max(hold.not_before, _now() + min(delay, _EXCHANGE_MAX_WAIT))
+
+
 async def _exchange_app_token(base_url: str, app_name: str, secret: str) -> str:
-    """Exchange an app secret for an app-scoped token via the Gateway."""
+    """Exchange an app secret for an app-scoped token via the Gateway.
+
+    A refusal (401, 403 or 429) holds the next exchange for the refusal's
+    ``Retry-After``, and at least the backoff over the refusals in a row (1 s doubling
+    to 30 s). An exchange asked for inside that hold raises ``RATE_LIMITED`` without
+    sending a request, so an app whose secret went stale stops asking on every 401.
+    A sent exchange that fails raises ``AUTH_EXPIRED`` for every status, as before.
+    Any other failed answer holds nothing. A grant does not change the holds, so a
+    grant that arrives late cannot clear the hold of a refusal that came after it.
+    Only its deadline ends a hold, and the backoff starts again at 1 s once it is idle.
+    Each exchange first removes the idle holds.
+    """
+    key = _exchange_key(base_url, app_name, secret)
+    wait = _hold_wait(key)
+    if wait > 0:
+        raise KiroCrewError(
+            ErrorCode.RATE_LIMITED,
+            f"App token exchange was refused; next attempt in {math.ceil(wait)}s",
+            status=429,
+        )
     async with aiohttp.ClientSession() as session:
         async with session.post(
             f"{base_url}/api/apps/{quote(app_name, safe='')}/token",
             headers={"X-App-Secret": secret, "Content-Type": "application/json"},
         ) as resp:
             if not resp.ok:
+                if resp.status in _EXCHANGE_REFUSALS:
+                    _note_refusal(key, resp.headers.get("Retry-After"))
                 raise KiroCrewError(
                     ErrorCode.AUTH_EXPIRED,
                     f"App token exchange failed: HTTP {resp.status}",
                     status=resp.status,
                 )
             data = await resp.json()
-            return str(data.get("token", ""))
+    return str(data.get("token", ""))
 
 
 @dataclass

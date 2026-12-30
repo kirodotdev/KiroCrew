@@ -344,3 +344,50 @@ export function UserInputs({ fields, values, onChange, disabled }: {
 export function NoBody() {
   return null
 }
+
+/** Whether an `owner.action` card hands the Kiro API key saved for pods to the pods it
+ * starts: switching pods to it (`pod_sign_in.set_mode`, mode `api_key`) or typing it. */
+function handsOverKey(kind: unknown, facts: { mode?: unknown }): boolean {
+  return kind === 'pod_sign_in.set_key' || (kind === 'pod_sign_in.set_mode' && facts.mode === 'api_key')
+}
+
+/**
+ * The attach risk sentence of an `owner.action` card, in the dashboard's language. The
+ * gateway names the sentence by its stable id (`facts.notice_id`, `attach_engine`'s
+ * `ATTACH_NOTICE_ID` / `ATTACH_KEY_NOTICE_ID`) and gives the remote user; the title keeps
+ * its English line. An id this build does not know shows no sentence. A card that hands
+ * over the pods' key says what each pod keeps and what a pod is. Both say how to take the
+ * yes back.
+ */
+function ownerActionNotice(kind: unknown, facts: unknown): { text: string; hint: string } {
+  const none = { text: '', hint: '' }
+  if (!facts || typeof facts !== 'object') return none
+  if (handsOverKey(kind, facts as { mode?: unknown })) {
+    return { text: '', hint: `${i18nT('components.changeCards.owner_action_key_hint')} ${i18nT('components.changeCards.owner_action_undo_key')}` }
+  }
+  const { notice_id: id, user } = facts as { notice_id?: unknown; user?: unknown }
+  if (typeof user !== 'string' || !user) return none
+  const values = { user }
+  const text = id === 'attach_key_notice'
+    ? i18nT('components.changeCards.owner_action_notice.attach_key_notice', values)
+    : id === 'attach_notice'
+      ? i18nT('components.changeCards.owner_action_notice.attach_notice', values)
+      : ''
+  const hint = `${i18nT('components.changeCards.owner_action_pod_hint', values)} ${i18nT('components.changeCards.owner_action_undo_attach')}`
+  return text ? { text, hint } : none
+}
+
+/** The attach sentence and what a pod is, when the card has one, and what an unanswered
+ * card does. */
+export function OwnerActionNoticeBody({ card }: KindBodyProps) {
+  const { text, hint } = ownerActionNotice(card.params.kind, card.params.facts)
+  return (
+    <>
+      {text && <p className="m-0 pt-2 text-[12px] leading-5" data-testid="owner-action-notice">{text}</p>}
+      {hint && <p className="m-0 pb-2 text-[12px] leading-5 text-muted" data-testid="owner-action-pod-hint">{hint}</p>}
+      <p className="m-0 pb-2 text-[12px] leading-5 text-muted" data-testid="owner-action-unanswered">
+        {i18nT('components.changeCards.owner_action_unanswered')}
+      </p>
+    </>
+  )
+}

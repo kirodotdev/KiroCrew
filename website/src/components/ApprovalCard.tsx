@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { OfflineInert } from './OfflineInert'
 import { CheckCircle, Handshake, Ban, Package, Wrench } from 'lucide-react'
 import ToolInputPreview from './ToolInputPreview'
 import { showInvisible } from '../utils/invisibleText'
@@ -128,7 +129,9 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
   const displayTitle = showInvisible(showButtons && isShell ? normalized : title)
   const btnClass = 'px-2.5 py-1 rounded-md border border-border bg-transparent text-muted text-[13px] cursor-pointer font-body hover:text-text hover:border-border-strong hover:bg-bg-hover transition-all'
 
+  // Held offline; the "answer when back" line only while a decision is still offered.
   return (
+    <OfflineInert hint={showButtons && !decided && !failure?.terminal}>
     <div className={`bg-card border border-border border-l-[3px] ${borderColor} rounded-md px-3.5 py-2.5 text-sm animate-scale-in`} {...guideTrustRoot}>
       {toolInput
         ? <><strong>{i18nT('components.approvalCard.tool_approval_requested')}</strong></>
@@ -167,5 +170,6 @@ function ApprovalCardBody({ title, toolInput, showButtons, showTrust = true, has
         </div>
       )}
     </div>
+    </OfflineInert>
   )
 }

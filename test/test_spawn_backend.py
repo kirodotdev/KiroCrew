@@ -268,6 +268,16 @@ class TestSpawnEndpoint:
         assert mgr.get(json.loads(resp.text)["id"]).backend is None
 
     @pytest.mark.asyncio
+    async def test_a_field_the_schema_refuses_answers_a_code(self, selectable):
+        from kiro_crew.dashboard.handlers.messaging import api_spawn
+
+        request, mgr = _request({"task": ["x"]})
+        resp = await api_spawn(request)
+        assert resp.status == 400
+        mgr.spawn.assert_not_called()
+        assert json.loads(resp.text)["code"] == "validation_error"
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("name", ["goose", "nonesuch"])
     async def test_an_unavailable_backend_is_refused_with_the_list(self, selectable, name):
         # "goose" is a backend this build knows but this gateway does not allow;

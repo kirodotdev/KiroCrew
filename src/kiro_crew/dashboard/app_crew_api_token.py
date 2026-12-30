@@ -117,6 +117,12 @@ async def crew_api_token_response(
         logger.warning("Crew API token for %s failed (%s)", app_name, type(exc).__name__)
         reason = "unavailable"
         token = None
+    if token:
+        # A token is minted, so the App's refusal streaks end and their counts are
+        # written before the grant's row. A paused or missing grant ends none.
+        from kiro_crew.dashboard import app_token_denials
+
+        app_token_denials.release(app_name)
     sel().log_api_access(
         caller=app_name,
         operation="app_token_exchange",

@@ -32,6 +32,7 @@ from kiro_crew.acp.types import (
     KAS_CLIENT_CAPABILITIES,
 )
 from kiro_crew.agent_sdk.tool_search import (
+    DESKTOP_CHAT_TOOLS,
     JOB_TOOLS,
     TOOL_SEARCH_DEFAULT_MIN_PCT,
     TOOL_SEARCH_DEFAULT_MIN_TOKENS,
@@ -505,6 +506,31 @@ class TestHandshakeNeverDefer:
         listed = declared["_meta"]["kiro"]["settings"]["toolSearch"].pop("neverDefer")
         assert listed == sorted(JOB_TOOLS["kirocrew"])
         assert declared == undeclared
+
+    @pytest.mark.parametrize("operator_list", [None, ""], ids=["none", "operator-list"])
+    @pytest.mark.parametrize("loader", [True, False], ids=["loader", "no-loader"])
+    def test_a_desktop_chat_s_process_keeps_its_tools_loaded(
+        self, monkeypatch, loader, operator_list
+    ):
+        """Only the desktop agent's chat: every other key sends what it sent before."""
+        from kiro_crew.acp import runtime_spawn_launch
+
+        if operator_list is not None:
+            monkeypatch.setenv(MANDATORY_MCPS_ENV, operator_list)
+        spec = {"tools": ["@kirocrew-core", "@kirocrew-computer", *["tool_search"] * loader]}
+        other = self._caps(monkeypatch, spec, agent="kirocrew").get("neverDefer", [])
+        monkeypatch.setattr(runtime_spawn_launch, "is_desktop_chat_key", lambda _key: True)
+        mine = self._caps(monkeypatch, spec, agent="kirocrew").get("neverDefer", [])
+        added = set() if operator_list is not None else set(DESKTOP_CHAT_TOOLS)
+        assert set(mine) == set(other) | added
+        assert not set(other) & set(DESKTOP_CHAT_TOOLS)
+
+    def test_a_desktop_chat_lists_only_what_its_spec_mounts(self, monkeypatch):
+        from kiro_crew.acp import runtime_spawn_launch
+
+        monkeypatch.setattr(runtime_spawn_launch, "is_desktop_chat_key", lambda _key: True)
+        wire = self._caps(monkeypatch, {"tools": ["tool_search", "@srv/one"]}, agent="kirocrew")
+        assert "neverDefer" not in wire
 
     def test_an_unreadable_spec_lists_nothing(self, monkeypatch):
         wire = self._caps(monkeypatch, None)

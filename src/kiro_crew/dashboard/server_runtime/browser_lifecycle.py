@@ -43,7 +43,9 @@ def _register_browser_harness_lifecycle(app: web.Application, state: DashboardSt
     After that stop, the same background task runs the startup auto-install
     (``auto_setup_browser_harness``): one attempt per gateway, the Settings install
     job installing what is missing or stale, then a warm connect only where nothing
-    would prompt the user. Nothing here is awaited by the startup hook itself, so
+    would prompt the user. It is the last job of the quiet queue
+    (``dashboard.quiet_queue``), so a browser nobody asked for yet does not start
+    beside the first page. Nothing here is awaited by the startup hook itself, so
     neither the bind nor the loop waits on pip or a download.
 
     Registered BEFORE ``runner.setup()`` freezes the app's signal lists.
@@ -58,7 +60,12 @@ def _register_browser_harness_lifecycle(app: web.Application, state: DashboardSt
             logger.debug("browser harness stop failed", exc_info=True)
 
     async def _reclaim_then_auto_setup() -> None:
+        from kiro_crew.dashboard import quiet_queue
+
         await _stop_supervisor()
+        await quiet_queue.run_when_quiet(state, quiet_queue.BROWSER_WARM_UP, _auto_setup)
+
+    async def _auto_setup() -> None:
         try:
             from kiro_crew.dashboard.handlers.browser_harness_status import (
                 auto_setup_browser_harness,

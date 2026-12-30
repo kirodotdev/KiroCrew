@@ -133,7 +133,7 @@ class MockCronService:
     ) -> tuple[list[str], list[str]]:
         return self.remove_jobs_sync(list(job_ids), actor=actor, source=source)
 
-    def remove_jobs_by_owner_sync(self, owner_prefix: str) -> list[str]:
+    def remove_jobs_by_owner_sync(self, owner_prefix: str, *, delete_history: bool = False) -> list[str]:
         removed = [
             j.id for j in self._jobs
             if getattr(j, "created_by", "") == owner_prefix
@@ -143,7 +143,7 @@ class MockCronService:
             self._jobs = [j for j in self._jobs if j.id not in targets]
         return removed
 
-    async def remove_jobs_by_owner(self, owner_prefix: str) -> list[str]:
+    async def remove_jobs_by_owner(self, owner_prefix: str, *, delete_history: bool = False) -> list[str]:
         return self.remove_jobs_by_owner_sync(owner_prefix)
 
     def update_job(self, job_id: str, **kwargs: Any) -> MockCronJob | None:

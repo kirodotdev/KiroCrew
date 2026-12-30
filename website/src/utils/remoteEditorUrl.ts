@@ -1,3 +1,5 @@
+import { WINDOWS_ABS_PATH_RE } from './urlTransform'
+
 /**
  * The local editors the ⋯ menu's "Open in <editor>" row can target, by
  * `dashboard.remote_editor.editor` id (`REMOTE_EDITOR_IDS` in
@@ -58,4 +60,39 @@ export function remoteEditorUrl(
   } catch {
     return null
   }
+}
+
+/** The local editors a `<scheme>://file` link can open: the same ids as
+ *  `dashboard.remote_editor.editor`, each its own URL scheme. */
+export type LocalEditorScheme = 'vscode' | 'kiro'
+
+/** `path` as the `<scheme>://file` link the desktop app opens after asking
+ *  (`electron/external-scheme.js`, which takes `vscode` and `kiro`). Each
+ *  segment is percent-encoded, `!'()*` included, so a space or `(` stays inside
+ *  that link's path characters. A drive path goes as `/C:/<path>`,
+ *  `/`-separated with the drive bare: the only drive form that link check takes. */
+export function editorFileUrl(scheme: LocalEditorScheme, path: string, line?: number): string {
+  const drive = WINDOWS_ABS_PATH_RE.test(path) ? `/${path.slice(0, 2)}` : ''
+  const rest = drive ? path.slice(2).replace(/\\/g, '/') : path
+  const encoded = rest.split('/')
+    .map(segment => encodeURIComponent(segment).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`))
+    .join('/')
+  return `${scheme}://file${drive}${encoded}${line === undefined ? '' : `:${line}`}`
+}
+
+/** A local path the `<editor>://file` link check accepts: absolute, with no
+ *  `.`/`..` segment, no control character or (POSIX) backslash, and nothing
+ *  `encodeURIComponent` refuses (a lone surrogate from a non-UTF-8 file name),
+ *  so `editorFileUrl` never throws while a menu renders. */
+export function localEditorPathLinkable(path: string): boolean {
+  const drive = WINDOWS_ABS_PATH_RE.test(path)
+  if (!drive && !path.startsWith('/')) return false
+  const rest = drive ? path.slice(2).replace(/\\/g, '/') : path
+  if (/[\u0000-\u001f]/.test(rest) || (!drive && rest.includes('\\'))) return false
+  try {
+    encodeURIComponent(rest)
+  } catch {
+    return false
+  }
+  return !rest.split('/').some(s => s === '.' || s === '..')
 }

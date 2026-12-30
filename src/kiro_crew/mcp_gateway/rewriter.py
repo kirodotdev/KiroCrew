@@ -133,7 +133,8 @@ _FINGERPRINT_NAME = ".rewrite-fingerprint"
 # ``CREW_ADDED_KEY``.
 # 22: a source file's ``CREW_ADDED_KEY`` is dropped; each pass records the maps it
 # wrote in ``_CREW_PROVENANCE_NAME``.
-_FINGERPRINT_SCHEMA = 22
+# 23: a stub of a server that declares no env carries ``--later-env-file``.
+_FINGERPRINT_SCHEMA = 23
 
 # The fingerprint inputs of the latest pass into each overlay directory, kept so
 # a caller can read the settings a pass was built from without a second scan.
@@ -1602,6 +1603,7 @@ __all__ = sorted(
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     # The names the unsplit module imported from the rest of kiro_crew and that only
     # an owner reads now, from their home modules.
+    from kiro_crew import mcp_server_policy  # noqa: F401
     from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs, per_tool_grants  # noqa: F401
     from kiro_crew.config.paths import config_dir  # noqa: F401
     from kiro_crew.env import saved_command_casing, spec_path_key  # noqa: F401

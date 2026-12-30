@@ -6,17 +6,18 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from aiohttp import web
 
 from kiro_crew.chat_attachments import attachments_dir, persist_source_attachments
 from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_identity
-from kiro_crew.dashboard import transcript_snapshot
+from kiro_crew.dashboard import approval_news, late_results, transcript_snapshot
 from kiro_crew.dashboard.chat_folders import _unhide_folder
 from kiro_crew.dashboard.chat_fork_conductor import conductor_root_fork_template
 from kiro_crew.dashboard.chat_fork_memory_mode import fork_child_memory_mode
 from kiro_crew.dashboard.chat_fork_pins import carry_pins
+from kiro_crew.dashboard.chat_fork_worktree import worktree_maker, worktree_refusal
 from kiro_crew.dashboard.chat_persistence import (
     DeleteWitness,
     _coerce_requested_mode,
@@ -87,6 +88,27 @@ _FORK_DIRECTION_HEAD = "head"
 _FORK_DIRECTION_TAIL = "tail"
 _FORK_DIRECTIONS = (_FORK_DIRECTION_HEAD, _FORK_DIRECTION_TAIL)
 _MAX_MESSAGE_ID_CHARS = 256
+
+
+def message_id_refusal(at_message_id: object) -> web.Response | None:
+    """The 400 for a present ``at_message_id`` that cannot be a row's ``meta.mid``."""
+    if at_message_id is None or (
+        isinstance(at_message_id, str)
+        and at_message_id.strip()
+        and len(at_message_id) <= _MAX_MESSAGE_ID_CHARS
+    ):
+        return None
+    return web.json_response(
+        {
+            "error": (
+                "at_message_id must be a non-empty string of at most "
+                f"{_MAX_MESSAGE_ID_CHARS} characters"
+            ),
+            "code": "invalid_field_type",
+        },
+        status=400,
+    )
+
 
 # Roles a fork COPIES. Wider than the visible index space above on purpose: a
 # section marker is a boundary between turns, so dropping it moves the boundary.
@@ -239,6 +261,8 @@ def _own_stored_pictures(
     run it off the loop.
     """
     path = log._path(key)
+    # A chain file this missed would lose its pictures, so no saved tab id decides it.
+    log._read_projection.forget_saved_tab_ids()
     sources = [log._path(k) for k in {source_key, *log.chained_keys(source_key)}]
     source_dirs = [attachments_dir(p.parent, p.stem) for p in sources]
     with log._locked(key):
@@ -585,21 +609,9 @@ async def api_chat_slot_fork(
         body = {}
     at_index = body.get("at_message_index")
     at_message_id = body.get("at_message_id")
-    if at_message_id is not None and (
-        not isinstance(at_message_id, str)
-        or not at_message_id.strip()
-        or len(at_message_id) > _MAX_MESSAGE_ID_CHARS
-    ):
-        return web.json_response(
-            {
-                "error": (
-                    "at_message_id must be a non-empty string of at most "
-                    f"{_MAX_MESSAGE_ID_CHARS} characters"
-                ),
-                "code": "invalid_field_type",
-            },
-            status=400,
-        )
+    bad_message_id = message_id_refusal(at_message_id)
+    if bad_message_id is not None:
+        return bad_message_id
     prompt = body.get("prompt")
     mode_override = _coerce_requested_mode(body.get("mode"))
     if mode_override is not None and mode_override != "":
@@ -649,6 +661,9 @@ async def api_chat_slot_fork(
             },
             status=400,
         )
+    worktree_refused = worktree_refusal(request, body.get("worktree"))
+    if worktree_refused is not None:
+        return worktree_refused
 
     from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
 
@@ -697,6 +712,11 @@ async def api_chat_slot_fork(
             ),
             audit_operation=_operation,
             to_template=to_template,
+            make_project=(
+                worktree_maker(request, str(slot.project or ""))
+                if body.get("worktree") is True
+                else None
+            ),
             _promote_from_ephemeral=_promote_from_ephemeral,
         )
     except _sandboxed.SessionRebound:
@@ -864,6 +884,7 @@ async def fork_slot(
     reveal_folder: bool = True,
     to_template: str = "",
     memory_mode: object = None,
+    make_project: "Callable[[], Awaitable[str | web.Response]] | None" = None,
     _promote_from_ephemeral: bool = False,
 ) -> "ForkResult | web.Response":
     """Copy *source*'s transcript up to (or after) the fork point into a new slot.
@@ -916,6 +937,10 @@ async def fork_slot(
 
     ``memory_mode`` is the caller's requested mode, unchecked: ``None`` keeps the
     parent's, and ``chat_fork_memory_mode`` refuses a looser one before any read.
+
+    ``make_project``, when given, makes the child's own project folder
+    (``chat_fork_worktree``) after the transcript checks and before the mint; the
+    refusal it answers is the fork's.
 
     Returns a :class:`ForkResult` on success. A refusal is returned as the
     finished ``web.Response`` -- this module's refusal shape, kept so its coded
@@ -1113,6 +1138,9 @@ async def fork_slot(
             # edit to reintroduce. Nothing below depends on the identity -- the
             # remaining uses are a truthiness test, a rebind and a comprehension.
             all_messages = all_messages + new_msgs
+        # A saved row can lack what came since, until a later save. Taken from memory: the
+        # save below is not always allowed, and comes after the read.
+        all_messages = late_results.with_unsaved(slot, all_messages)
         if slot._dirty and disk_holds_unrepresented:
             # Same rule as the boundary-ahead branch above, applied to the second
             # flush site in this handler: NEVER flush a slot whose disk holds rows
@@ -1271,6 +1299,7 @@ async def fork_slot(
                     # guarantee does not reach across this read, so re-derive
                     # against what this read actually returned.
                     all_messages = _full_disk + drop_persisted_tail_prefix(_full_disk, _tail)
+                    all_messages = late_results.with_unsaved(slot, all_messages)
                     _rebuilt = True
                 except Exception:
                     # FAIL CLOSED. The flat prepend below puts only THIS key's
@@ -1439,6 +1468,11 @@ async def fork_slot(
     else:
         fork_mode = slot.mode
 
+    # Made only now, so a fork any check above refused leaves no folder behind.
+    child_project = await make_project() if make_project is not None else None
+    if isinstance(child_project, web.Response):
+        return child_project
+
     from kiro_crew.memory_stores import UnknownMemoryStore
 
     def _source_identity_unchanged() -> bool:
@@ -1548,8 +1582,11 @@ async def fork_slot(
             )
             if to_template:  # The parent's namespace and app binding go with its agent.
                 new_slot.agent_kind, new_slot.app_agent_owner = "template", ""
+            if child_project is not None:  # Its own copy, kept as a picked folder is.
+                new_slot.project, new_slot._project_picked = child_project, True
             if stamp is not None:
                 stamp(new_slot)
+            approval_news.tell_fork(slot, new_slot)
         except Exception:
             await _withdraw_fork_child(state, new_slot, announced=False)
             sel().log_api_access(

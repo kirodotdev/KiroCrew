@@ -48,8 +48,9 @@ function findAskApp(appBundle, readdir) {
  * @param {(target: string) => Promise<string>} deps.openPath Electron's
  *   `shell.openPath`: "" once opened, an error message otherwise
  * @param {(line: string) => void} [deps.log]
- * @returns {{ open: () => Promise<boolean> }} `open` answers whether the Ask
- *   app was opened, and never rejects
+ * @returns {{ open: () => Promise<boolean>, present: () => boolean }} `open`
+ *   answers whether the Ask app was opened, and never rejects; `present`
+ *   whether this app's bundle holds one, and a folder it cannot read holds none
  */
 function createAskAppOpener({ appBundle, readdir, openPath, log = () => {} }) {
   async function open() {
@@ -70,7 +71,14 @@ function createAskAppOpener({ appBundle, readdir, openPath, log = () => {} }) {
       return false;
     }
   }
-  return { open };
+  function present() {
+    try {
+      return findAskApp(appBundle(), readdir).path !== "";
+    } catch {
+      return false;
+    }
+  }
+  return { open, present };
 }
 
 module.exports = { findAskApp, createAskAppOpener };

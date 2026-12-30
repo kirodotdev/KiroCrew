@@ -409,7 +409,7 @@ def _slack_orchestrator(
 ) -> SimpleNamespace:
     monkeypatch.setattr(events, "is_owner", lambda _caller: owner)
     monkeypatch.setattr(events, "sel", lambda: MagicMock())
-    monkeypatch.setenv("INVOCATION_ID", "restart-test")
+    monkeypatch.setenv("KIROCREW_SERVICE_MANAGED", "1")
     monkeypatch.setattr("kiro_crew.cli.drain_log_queue_before_hard_exit", AsyncMock())
     monkeypatch.setattr(platform_compat, "hard_exit", restart.end("exit"))
     return SimpleNamespace(
@@ -492,13 +492,14 @@ async def _slack_from_a_non_owner(restart: _PlannedRestart, monkeypatch) -> None
     assert "Only the owner can restart the gateway." in refusal.args[0]
 
 
-async def _slack_with_no_supervisor(restart: _PlannedRestart, monkeypatch) -> None:
+async def _slack_before_the_dashboard_is_up(restart: _PlannedRestart, monkeypatch) -> None:
     orch = _slack_orchestrator(restart, monkeypatch)
-    monkeypatch.delenv("INVOCATION_ID")
+    monkeypatch.delenv("KIROCREW_SERVICE_MANAGED")
+    orch.dashboard_state = None
     respond = AsyncMock()
     await events._handle_restart(orch, "U1", "", respond)
     (refusal,) = respond.await_args_list
-    assert "Restart requires a process supervisor" in refusal.args[0]
+    assert "still starting" in refusal.args[0]
 
 
 @pytest.mark.parametrize(
@@ -507,7 +508,7 @@ async def _slack_with_no_supervisor(restart: _PlannedRestart, monkeypatch) -> No
         pytest.param(_dashboard_with_an_invalid_launcher, id="dashboard-invalid-launcher"),
         pytest.param(_dashboard_with_its_interpreter_gone, id="dashboard-interpreter-gone"),
         pytest.param(_slack_from_a_non_owner, id="slack-non-owner"),
-        pytest.param(_slack_with_no_supervisor, id="slack-no-supervisor"),
+        pytest.param(_slack_before_the_dashboard_is_up, id="slack-not-ready"),
     ],
 )
 @pytest.mark.asyncio
@@ -638,9 +639,91 @@ async def test_a_stopped_one_shot_is_consumed_or_left_due(tmp_path, delete_after
         assert cron_mod.is_due(stored, _SLOT + 61) is True
 
 
-def test_restart_does_not_promise_a_consumed_one_shot_runs_again(capsys) -> None:
-    """A ``delete_after_run`` one-shot the stop cuts is consumed, so the line tells the
-    operator to add it again rather than promising its next scheduled time."""
+def _stored(tmp_path, job_id: str) -> CronJob:
+    """The job as a fresh reader of the store (the CLI, the next gateway) sees it."""
+    job = CronService(base_dir=tmp_path).get_job(job_id)
+    assert job is not None
+    return job
+
+
+async def _pause_from_another_writer(tmp_path, job_id: str) -> None:
+    """``kirocrew cron pause`` in its own process, or the ``cron_pause`` tool on its
+    own ``CronService`` inside the gateway: a second service on the same store."""
+    other = await CronService.create(base_dir=tmp_path)
+    assert await other.enable_job_async(job_id, False)
+    paused = _stored(tmp_path, job_id)
+    assert paused.user_paused and not paused.enabled
+
+
+@pytest.mark.asyncio
+async def test_a_pause_from_another_writer_outlives_the_stop_cut_of_a_kept_one_shot(
+    tmp_path,
+) -> None:
+    """The run ``stop()`` cuts never reaches ``_execute``'s one-shot disable, so its
+    record still says ``enabled=True``: that is no park, and the merge's
+    ``apply_run_record`` must leave the reloaded, paused disk copy as the user saved it."""
+    started = asyncio.Event()
+    svc = CronService(base_dir=tmp_path, on_job=_held_run(started))
+    job = await svc.add_job_async("launch-reminder", "hi", at_ts=_SLOT, delete_after_run=False)
+
+    assert svc.trigger_run(job.id)
+    await await_until(started, what="the run's callback")
+    await _pause_from_another_writer(tmp_path, job.id)
+    await finished(svc.stop(), what="stop()")
+
+    stored = _stored(tmp_path, job.id)
+    assert (stored.user_paused, stored.enabled, stored.user_pause_requested) == (
+        True,
+        False,
+        True,
+    ), "the user's pause was overwritten by the cut run's record"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("meanwhile", ["nothing", "unrelated-write"])
+async def test_a_kept_one_shot_whose_run_ends_on_its_own_is_parked(
+    tmp_path, meanwhile: str
+) -> None:
+    """A run that reaches ``_execute``'s one-shot disable parks the job. An unrelated
+    write by another writer makes the merge land the park on a reloaded copy instead
+    of the run's own object, and the running service's list (what its scheduler and
+    GET /api/crons read) must say the same as the store before any reload re-derives
+    ``enabled``."""
+    done = asyncio.Event()
+
+    async def on_job(job: CronJob) -> str | None:
+        if meanwhile == "unrelated-write":
+            other = await CronService.create(base_dir=tmp_path)
+            await other.add_job_async("nightly-sync", "hi", every_secs=3600)
+        return None
+
+    svc = CronService(base_dir=tmp_path, on_job=on_job)
+    job = await svc.add_job_async("launch-reminder", "hi", at_ts=_SLOT, delete_after_run=False)
+
+    assert svc.trigger_run(job.id, on_done=done.set)
+    await await_until(done, what="the run's task")
+
+    stored = _stored(tmp_path, job.id)
+    # ``_execute`` catches a failing callback and still parks, so the run's own
+    # verdict is what proves the callback, its write included, ran to the end.
+    assert stored.last_status == "ok", stored.last_error
+    if meanwhile == "unrelated-write":
+        names = {j.name for j in CronService(base_dir=tmp_path).list_jobs(include_disabled=True)}
+        assert "nightly-sync" in names, "the other writer's row never reached the store"
+    assert (stored.user_paused, stored.enabled, stored.user_pause_requested) == (
+        True,
+        False,
+        False,
+    ), "the fired one-shot was left due"
+    listed = svc.get_job(job.id)
+    assert listed is not None and (listed.user_paused, listed.enabled) == (True, False)
+
+
+def test_restart_sends_the_operator_to_schedule_before_rescheduling_a_one_shot(capsys) -> None:
+    """A ``delete_after_run`` one-shot with a running marker may be removed or kept,
+    depending on how far its run got, which the marker alone does not tell. The line
+    promises neither a next scheduled time nor that the job is gone: it sends the
+    operator to Schedule and the run history first."""
     svc = CronService(base_dir=config_dir())
     job = svc.add_job("launch-reminder", "hi", at_ts=_SLOT, delete_after_run=True)
     cron_inflight.write_marker(config_dir(), job.id, job.name, started_at=1_700_000_000.0, run="r1")
@@ -649,7 +732,11 @@ def test_restart_does_not_promise_a_consumed_one_shot_runs_again(capsys) -> None
 
     assert "launch-reminder (since 22:13 UTC)" in before
     assert "next scheduled time" not in before
-    assert "does not run again" in before
+    assert "does not run again" not in before
+    assert (
+        "launch-reminder may be removed or kept, depending on how far its run got; check "
+        "Schedule and its run history before scheduling it again."
+    ) in before
 
 
 def test_restart_says_a_kept_one_shot_runs_again_at_once(capsys) -> None:
@@ -667,9 +754,9 @@ def test_restart_says_a_kept_one_shot_runs_again_at_once(capsys) -> None:
 
 
 def test_restart_keeps_the_next_run_line_for_a_recurring_job_beside_a_one_shot(capsys) -> None:
-    """With a recurring run and a consumed one-shot run both in flight, the recurring
-    job keeps its next-run line and the one-shot is named as one that does not run
-    again."""
+    """With a recurring run and a ``delete_after_run`` one-shot run both in flight, the
+    recurring job keeps its next-run line and the one-shot gets the line that sends the
+    operator to Schedule and the run history before scheduling it again."""
     svc = CronService(base_dir=config_dir())
     daily = svc.add_job("daily-report", "hi", cron_expr="0 3 * * *")
     once = svc.add_job("launch-reminder", "hi", at_ts=_SLOT, delete_after_run=True)
@@ -684,7 +771,7 @@ def test_restart_keeps_the_next_run_line_for_a_recurring_job_beside_a_one_shot(c
     assert "launch-reminder (since 22:13 UTC)" in before
     assert "runs again at its next scheduled time" in before
     assert "each job runs again" not in before
-    assert "does not run again" in before
+    assert "check Schedule and its run history before scheduling it again" in before
 
 
 @pytest.mark.parametrize("store", ["no-row", "unreadable", "paused"])

@@ -206,6 +206,25 @@ class TestTheMechanismEachPlatformDependsOn:
             with pytest.raises(OSError):
                 os.rename(tree.parent, tree.parent.parent / "parent-moved")
 
+    def test_a_new_file_never_lands_where_a_link_put_there_meanwhile_leads(
+        self, tmp_path: Path
+    ) -> None:
+        """An EMPTY pinned directory can become a junction in place on Windows."""
+        from test_app_backend_sdk_download import _turn_into_a_link_in_place
+
+        folder, outside = tmp_path / "folder", tmp_path / "outside"
+        folder.mkdir()
+        outside.mkdir()
+        with platform_compat.pinned_directory(folder) as pinned:
+            _turn_into_a_link_in_place(folder, outside)
+            if platform_compat.IS_WINDOWS:
+                with pytest.raises(OSError):
+                    pinned.create_file("new.txt")
+            else:
+                os.close(pinned.create_file("new.txt"))
+                assert pinned.names() == ["new.txt"]
+        assert list(outside.iterdir()) == []
+
     def test_a_parent_stays_usable_while_a_child_is_pinned(self, tree: Path) -> None:
         """A chain of pins is what anchors a whole path, so both must be live."""
         with platform_compat.pinned_directory(tree) as parent:

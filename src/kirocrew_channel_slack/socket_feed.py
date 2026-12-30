@@ -21,7 +21,8 @@ no extra dependency); its listeners run on its own threads, hence the lock.
 A link that keeps breaking must not turn into a storm of Slack calls. One
 backfill runs at a time, reading gaps pinned at each hello. A gap whose read fails
 stays saved and is asked once per paced pass; passes are at least 300 s apart.
-Only a deleted thread's gap is dropped. A pass reads conversation gaps and thread
+A deleted thread or an untracked thread missing a read scope loses its gap.
+A pass reads conversation gaps and thread
 gaps from one list, in the order saved, so a gap that timed out waits behind both.
 The opt-in start window is listed once for a hello, from that hello's time; a
 listing Slack did not answer is asked again in the next pass, and the pass reads
@@ -31,7 +32,9 @@ times after Slack's wait; otherwise it ends reads of that method for the pass.
 The other method continues, and the next pass waits as long as Slack asked and
 never starts right after the last. A reconnect after a
 short-lived session waits, twice as long each time up to a cap, and every
-reconnect opens a new client (:meth:`SocketFeed._new_client` says why).
+reconnect opens a new client (:meth:`SocketFeed._new_client` says why). A link
+that goes a minute without Slack's hello reads unreachable on the Bots page
+(:mod:`kirocrew_channel_slack.status`).
 """
 
 from __future__ import annotations
@@ -53,9 +56,10 @@ from slack_sdk.socket_mode.request import SocketModeRequest
 from slack_sdk.socket_mode.response import SocketModeResponse
 from slack_sdk.web import WebClient
 
-from kirocrew_channel_slack.files import file_rows
+from kirocrew_channel_kit.files import file_rows
+from kirocrew_channel_kit.owner import open_state, read_state
 from kirocrew_channel_slack.names import Names, user_label
-from kirocrew_channel_slack.owner import open_state, read_state
+from kirocrew_channel_slack.status import UNREACHABLE, UNREACHABLE_AFTER_S
 
 #: Message subtypes that are a person (or bot) saying something new. Edits,
 #: deletes, joins and the like are not delivered.
@@ -86,7 +90,7 @@ BACKFILL_THREADS = 200
 BACKFILL_PACE_S = 1.5
 #: Rate-limit waits allowed for one page after the first page of a gap.
 PAGE_RATE_LIMIT_WAITS = 3
-#: The error no later read heals: the gap is dropped the first time.
+#: Slack's error for a deleted thread, whose gap is always dropped.
 THREAD_GONE = "thread_not_found"
 #: The wait after an HTTP 429 that names none, and the longest wait taken from one.
 RETRY_AFTER_S = 30.0
@@ -224,9 +228,9 @@ def message_update(ev: dict[str, Any], bot_user: str) -> tuple[str, dict[str, An
         "conversation": channel,
         "user": str(ev.get("user") or ev.get("bot_id") or ""),
         # Another app's or bot's post, a post an app made under a person's own id
-        # included (it carries the app's id or profile). ``"*"`` lets every person
-        # through, never a bot: two bots on "*" would otherwise answer each other
-        # without end.
+        # included (it carries the app's id or profile). ``"*"`` hears it too; the
+        # gateway bounds how many in a row a thread takes, so two bots on "*"
+        # cannot answer each other without end.
         "is_bot": bool(ev.get("bot_id") or ev.get("app_id") or ev.get("bot_profile"))
         or ev.get("subtype") == "bot_message"
         # Slackbot's own post (a reminder) carries none of those marks.
@@ -369,6 +373,10 @@ class SocketFeed:
         #: reason). The reason is Slack's own ``disconnect`` reason, or an error's
         #: type and errno, never a message text.
         self._drop: tuple[str, str] | None = None
+        #: When Slack's hello went missing: set at a start and by the first reconnect
+        #: of an outage, cleared by each hello. A bare float, so the threads that set
+        #: it take no lock and do no I/O; the server's status task reads it.
+        self.down_since: float | None = None
         self._socket_args = (app_token, web)
         #: Socket errors seen, and when the next traceback may be logged.
         self._socket_errors, self._trace_due = 0, 0.0
@@ -462,6 +470,9 @@ class SocketFeed:
         is twice the last, up to :data:`RECONNECT_CAP_S`; after one that lasted
         there is none. One log line for each.
         """
+        if self.down_since is None:
+            # Before the wait and the attempt, either of which can last minutes.
+            self.down_since = self._clock()
         lived = self._clock() - self._opened_at
         short = lived < SHORT_SESSION_S
         self._wait = min(max(self._wait * 2, RECONNECT_FIRST_S), RECONNECT_CAP_S) if short else 0.0
@@ -482,14 +493,21 @@ class SocketFeed:
         attempt.start()
         attempt.join()
 
-    def _open(self) -> None:
-        new, failed = self._new_client(), ""
+    def _connect(self, client: _Client) -> str:
+        """Connect *client*: "" once it is up, else the error Slack or the socket
+        gave, logged. The watch tries again after a failure, waiting longer."""
         try:
-            new.connect()
+            client.connect()
         except Exception as exc:  # noqa: BLE001 - the next attempt waits longer
             error = exc.response.get("error") if isinstance(exc, SlackApiError) else None
             failed = str(error or type(exc).__name__)
             self.log("socket_connect_failed", error=failed)
+            return failed
+        return ""
+
+    def _open(self) -> None:
+        new = self._new_client()
+        failed = self._connect(new)
         self._opened_at = self._clock()
         with self._lock:
             # The old one is closed only once the new one is up, so a connection
@@ -497,6 +515,9 @@ class SocketFeed:
             up = new.is_connected() and not self._halt.is_set()
             if up:
                 self.client, new = new, self.client
+            elif self.client.is_connected():
+                # The replacement Slack asked for failed; the old session still serves.
+                self.down_since = None
         new.close()
         # An error the old client met while it was closed says nothing about the
         # new session; a connect that failed is why the next reconnect comes.
@@ -660,6 +681,8 @@ class SocketFeed:
             return
         if kind != "hello":
             return
+        # Slack's own word that this connection works.
+        self.down_since = None
         # Taken here, on the hello: a live message this connection brings may be
         # journaled before the backfill thread reads its marks.
         hello_at = time.time()
@@ -777,9 +800,8 @@ class SocketFeed:
         replies, which the same backfill reads too, or None when Slack rate-limited
         this method for the pass or the feed stopped.
 
-        A gap it cannot take whole is kept (:attr:`gaps`, saved with the marks), so
-        the next backfill starts it from here, whatever arrived live meanwhile.
-        Only a deleted thread's gap is dropped."""
+        A retained gap keeps its saved start regardless of live arrivals and is
+        asked once per pass. :meth:`_gap_failed` handles Slack's non-rate-limit errors."""
         where = (conv, thread)
         added, cursor, read = 0, None, 0
         with self._lock:
@@ -1078,15 +1100,23 @@ class SocketFeed:
         return msg
 
     def _gap_failed(self, kind: str, where: tuple[str, str], oldest: str, error: str) -> None:
-        """Keep a failed gap's saved start unless Slack says the thread is deleted."""
+        """Drop deleted threads and untracked threads denied a read scope.
+
+        Other scope failures keep their start behind the gaps saved at that moment.
+        """
         self._pass[f"error_{error}"] += 1
-        if error != THREAD_GONE:
-            self._keep_gap(where, oldest)
-            return
-        self.log("backfill_dropped", kind=kind, conversation=where[0], error=error)
+        missing_scope = error == "missing_scope"
         with self._lock:
-            self.gaps.pop(where, None)
-            self._save_marks()
+            drop = error == THREAD_GONE or (
+                missing_scope and bool(where[1]) and where not in self.latest_thread
+            )
+            if drop:
+                self.gaps.pop(where, None)
+                self._save_marks()
+        if drop:
+            self.log("backfill_dropped", kind=kind, conversation=where[0], error=error)
+        else:
+            self._keep_gap(where, oldest, last=missing_scope)
 
     def _keep_gap(self, where: tuple[str, str], oldest: str, last: bool = False) -> None:
         """Keep a gap's older start; *last* also moves it behind every other gap."""
@@ -1180,10 +1210,32 @@ class SocketFeed:
             self._rows.append(r)
             self._keys[r["key"]] = None
 
+    def link_state(self) -> str:
+        """What the Bots page says of the link: :data:`UNREACHABLE` once Slack's hello
+        has been missing for :data:`UNREACHABLE_AFTER_S`, else ""."""
+        since = self.down_since
+        late = since is not None and self._clock() - since >= UNREACHABLE_AFTER_S
+        # A session Slack asked to replace serves until it closes.
+        return UNREACHABLE if late and not self.client.is_connected() else ""
+
     def start(self) -> None:
         if not self._socket_args[0]:
             return
-        self.client.connect()
+        # No hello yet: a first connect that never gets one reads unreachable too.
+        self.down_since = self._clock()
+        # On a thread that ends with the attempt, as each reconnect's: an error the
+        # connect meets must not stay on the caller's thread, which the server reuses.
+        failed: list[str] = []
+        attempt = threading.Thread(
+            target=lambda: failed.append(self._connect(self.client)),
+            name="slack-connect",
+            daemon=True,
+        )
+        attempt.start()
+        attempt.join()
+        if failed and failed[0]:
+            # The server keeps running: the watch tries again, as after a failed connect.
+            self._drop = ("connect_failed", failed[0])
         self._opened_at = self._clock()
         threading.Thread(target=self._watch, name="slack-reconnect", daemon=True).start()
 

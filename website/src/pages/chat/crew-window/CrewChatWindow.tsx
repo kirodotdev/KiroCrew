@@ -66,7 +66,7 @@ import { isSystemNoticeRow } from '../../../lib/systemNotice'
 import { injectOpensTurn } from '../RecoveryCard'
 import { useStopPress } from '../../../chat-core/stop/useStopPress'
 import { sendEmbedStop } from '../../../app-sdk/embedStopTransport'
-import { apiErrorCode } from '../../../api/apiError'
+import { apiErrorCode, isCrewUnreachable } from '../../../api/apiError'
 import { useMessageQuote } from '../../../chat-core/composer/useMessageQuote'
 import { useSelectionQuoteAsk } from '../../../chat-core/composer/selectionActions'
 import FlyingQuote from '../../../components/FlyingQuote'
@@ -77,7 +77,7 @@ import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement, type A
 import { useUserRowSpeaker } from '../shared-crew/MessageByline'
 import { TranscriptLiveRegion } from '../TranscriptLiveRegion'
 
-interface PeerApproval { origin?: string; request_id?: string; request_mid?: string; request_instance?: string; tool?: string; tool_purpose?: string }
+interface PeerApproval { origin?: string; request_id?: string; request_mid?: string; request_instance?: string; tool?: string; tool_purpose?: string; more?: PeerApproval[] }
 interface PeerSlot extends PeerModelFields, PeerAgentModeFields {
   /** Shared Crew: the running turn still waits in fair admission and has not started. */
   admission_queued?: boolean
@@ -124,18 +124,6 @@ const readingRowKey = (m: ChatMessage): string => (explicitMessageKey(m) ? msgId
 const LOADED_EMPTY_TAIL: AnnouncementTail = { ts: 'crew-window:loaded-empty' }
 const NO_INSTANCES: never[] = []
 
-/** The proxy's codes for a request that never reached the crew's chat:
- *  the tunnel is down, has no credential, the crew did not answer, or it
- *  refused the tunnel's credential. */
-const UNREACHABLE_CODES = new Set(['proxy_peer_not_connected', 'proxy_no_credential', 'proxy_peer_unreachable', 'proxy_unauthorized', 'instances_manager_unavailable'])
-
-/** Whether an action failed because the crew could not be reached, not
- *  because the crew said no. */
-function isUnreachable(err: unknown): boolean {
-  if (!(err instanceof ApiError)) return false
-  try { return UNREACHABLE_CODES.has(String((JSON.parse(err.body) as { code?: unknown }).code)) } catch { return false }
-}
-
 /** Whether the hub redacted part of this text (its proxy marker). */
 function hasRedaction(text?: string): boolean {
   return !!text?.includes('[REDACTED')
@@ -152,6 +140,11 @@ function withoutHubRecords(m: ChatMessage): ChatMessage {
   if (!meta) return rest
   const { decisions_strip: _strip, file_changes: _files, file_changes_omitted_files: _omitted, ...kept } = meta
   return { ...rest, meta: kept }
+}
+
+/** The peer's rewind call. `mid` is the row's own id, the only way a chat with archived rows can place it; a refusal hands it back with the edit. */
+function rewindRequest(slotPath: string, ts: string, content: string, mid: string | undefined) {
+  return { path: slotPath + '/rewind', body: { ts, content, ...(mid ? { at_message_id: mid } : {}) }, rewindMid: mid }
 }
 
 export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { target: CrewWindowTarget; onClose?: () => void }) {
@@ -184,15 +177,15 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   // detail carries the transcript. Both are the peer's own answers.
   const slotQ = useQuery({
     queryKey: slotKeyQ,
-    queryFn: async () => ((await api.crewPeerGet(instanceId, slotsPath + '?crew=all')) as PeerSlot[]).find(s => s.key === key) ?? null,
+    queryFn: async ({ signal }) => ((await api.crewPeerGet(instanceId, slotsPath + '?crew=all', signal)) as PeerSlot[]).find(s => s.key === key) ?? null,
     enabled: versionOk,
   })
   // The newest page, under the older pages the window already holds, so every
   // refresh (feed frame, settle, reopen) keeps them.
   const detailQ = useQuery({
     queryKey: detailKeyQ,
-    queryFn: async (): Promise<WindowDetail> => {
-      const page = await api.crewPeerGet(instanceId, slotPath + '?limit=' + EMBED_PAGE_LIMIT) as PeerDetail
+    queryFn: async ({ signal }): Promise<WindowDetail> => {
+      const page = await api.crewPeerGet(instanceId, slotPath + '?limit=' + EMBED_PAGE_LIMIT, signal) as PeerDetail
       // Read after the await, so an older page that landed meanwhile is kept.
       return joinNewestPage(queryClient.getQueryData<WindowDetail>(detailKeyQ), page)
     },
@@ -288,6 +281,8 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     setDraftState(value)
   }, [target])
   const [rewindTs, setRewindTs] = useState<string | null>(null)
+  // The id (`meta.mid`) of the row `rewindTs` names, when it has one. Set with it.
+  const rewindMid = useRef<string | undefined>(undefined)
   // Quote, as in the local chat: a staged whole message rides the next send
   // as its block plus `meta.quote`. Text only, so it works on the peer.
   const rootRef = useRef<HTMLDivElement>(null)
@@ -347,7 +342,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     // `bare` is `message` before the dictation note went on, and `dictated` the
     // composer provenance the send took; a refusal restores the one and puts
     // the other back.
-    mutationFn: ({ path, body }: { path: string; body?: object; message?: string; rewindTs?: string | null; typed?: string; quote?: MessageQuote | null; bare?: string; dictated?: boolean }) =>
+    mutationFn: ({ path, body }: { path: string; body?: object; message?: string; rewindTs?: string | null; rewindMid?: string; typed?: string; quote?: MessageQuote | null; bare?: string; dictated?: boolean }) =>
       api.crewPeerPost(instanceId, path, body),
     onSettled: settle,
     // Mutation-level, not per-call: it still runs when the window closed or
@@ -364,6 +359,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       if (vars.rewindTs && mounted.current && !heldRewind.current.ts) {
         heldRewind.current = { ts: vars.rewindTs, text: handBack }
         if (vars.dictated) markDictated(rewindVoiceKey)
+        rewindMid.current = vars.rewindMid
         setRewindTs(vars.rewindTs)
         setRewindText(handBack)
         return
@@ -395,7 +391,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     const dictated = takeDictated(rewindTs ? rewindVoiceKey : draftVoiceKey)
     const message = wantsDictationNote(dictated, bare) ? withDictationNote(bare) : bare
     const req = rewindTs
-      ? { path: slotPath + '/rewind', body: { ts: rewindTs, content: message } }
+      ? rewindRequest(slotPath, rewindTs, message, rewindMid.current)
       : { path: 'api/chat?ws=1', body: { message, slot: key, ...(steer ? { steer: true } : {}), ...(quote ? { meta: { quote } } : {}) } }
     // Cleared at dispatch so text typed while the send is in flight is never
     // wiped by its success; a failure restores it only into an empty box.
@@ -438,7 +434,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   const running = slotQ.data?.running ?? detailQ.data?.running ?? false
   // When the crew cannot be reached, its last-known running state is stale:
   // stop the animation so the transcript does not contradict the notice.
-  const displayRunning = running && !(action.error && isUnreachable(action.error))
+  const displayRunning = running && !(action.error && isCrewUnreachable(action.error))
   // Stop runs the chat pane's and the embed's press protocol: the first press
   // is the soft stop, held as an optimistic `soft_pending`, so a double-click
   // inside the arming window stays one press. The peer hard-kills on any
@@ -481,7 +477,10 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
   const approval = slotQ.data?.pending_approval_info
   // Only a native approval names its transcript row, and the peer's strict
   // check needs that row's id so a stale card cannot decide a newer request.
-  const nativeApproval = approval?.origin === 'native' && approval.request_id && approval.request_mid ? approval : null
+  // The peer may wait on several; the transcript offers the newest one's row.
+  const nativeApprovals = useMemo(() => (approval ? [approval, ...(approval.more ?? [])] : [])
+    .filter(a => a.origin === 'native' && a.request_id && a.request_mid), [approval])
+  const nativeApproval = nativeApprovals[nativeApprovals.length - 1] ?? null
   // The shared permission row answers by its `approval_id`. A peer reuses
   // request ids, so the id alone cannot say WHICH request a card showed: each
   // row's own `meta.mid` rides in the id it hands back, and only the row the
@@ -636,13 +635,13 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     let row: unknown
     try { row = JSON.parse(approvalId) } catch { row = null }
     const [id, mid] = Array.isArray(row) ? row : []
-    if (!nativeApproval || id !== nativeApproval.request_id || !mid || mid !== nativeApproval.request_mid || (decision !== 'approved' && decision !== 'rejected')) {
+    if (!mid || !nativeApprovals.some(a => a.request_id === id && a.request_mid === mid) || (decision !== 'approved' && decision !== 'rejected')) {
       return Promise.reject(new Error('approval not pending on ' + name))
     }
     return api.crewPeerPost(instanceId, slotPath + '/approve', {
       action: decision, request_id: id, request_mid: mid, origin: 'native',
     }).finally(settle)
-  }, [nativeApproval, instanceId, slotPath, settle, name])
+  }, [nativeApprovals, instanceId, slotPath, settle, name])
   // The newest turn row: an opener the regenerate scan stops at (a user row, a
   // turn-opening inject) or a reply drawn as a bubble, which a system notice and
   // a say-nothing reply (`isHiddenReplyAt`) are not. A press re-runs that turn.
@@ -690,7 +689,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
     // refused rewind is cleared first, as `send()` does, so a second refusal
     // never pairs that row's ts with this row's text. Gated like `send()`: an
     // editor opened while idle can be submitted after a turn started.
-    onRewind: (ts, content) => {
+    onRewind: (ts, content, mid) => {
       const message = content.trim()
       if (!message) return true
       const gate = rewindGate.current
@@ -708,7 +707,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
       clearDictated(crewWindowSlot(instanceId, key) + ':rewind')
       setRewindTs(null)
       setRewindText('')
-      mutate({ path: slotPath + '/rewind', body: { ts, content: message }, message, rewindTs: ts })
+      mutate({ ...rewindRequest(slotPath, ts, message, mid), message, rewindTs: ts })
       speakSent(message)
       return true
     },
@@ -855,7 +854,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
           {/* No hand-off: the composer below may hold an unsent draft. */}
           {/* An unreachable crew did not say no: its own words, no raw error,
               and a way to the crew's own dashboard (which reconnects it). */}
-          {action.error && isUnreachable(action.error) && (
+          {action.error && isCrewUnreachable(action.error) && (
             <ErrorNotice
               testId="crew-window-unreachable"
               message={i18nT('pages.chat.crewWindow.unreachable', { name })}
@@ -863,7 +862,7 @@ export default function CrewChatWindow({ target, onClose = closeCrewWindow }: { 
               footer={<Btn onClick={() => selectInstance(instanceId)}>{i18nT('pages.chat.crewWindow.open_crew_dashboard', { name })}</Btn>}
             />
           )}
-          {action.error && !isUnreachable(action.error) && (
+          {action.error && !isCrewUnreachable(action.error) && (
             <ErrorNotice
               title={i18nT('pages.chat.crewWindow.action_failed', { name })}
               message={errMessage(action.error)}

@@ -76,7 +76,7 @@ def load(
 ) -> ItemCorpus:
     text = load_text(SUITE_SPECS["halumem_medium"], allow_download=allow_download)
     units: list[ItemUnit] = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if limit and len(units) >= limit:
             break
         if line.strip():

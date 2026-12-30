@@ -355,12 +355,12 @@ describe('crew editor — reasoning effort pin', () => {
       within(sheet).getByRole('combobox', { name: 'Edit reasoning effort' }),
     ).toBeInTheDocument()
     expect(
-      within(sheet).getByText(/claude-haiku-4\.5 does not take a reasoning effort/),
+      within(sheet).getByText(/claude-haiku-4\.5 takes no reasoning effort and ignores this one/),
     ).toBeInTheDocument()
     // The warning owns this state; the readout must not repeat it in weaker words
     // ("there is none to set" would also be false — one IS set, it is ignored).
     expect(
-      within(sheet).queryByText(/takes no reasoning effort, so there is none to set/),
+      within(sheet).queryByText(/takes no reasoning effort\./),
     ).not.toBeInTheDocument()
   })
 
@@ -384,7 +384,7 @@ describe('crew editor — reasoning effort pin', () => {
     expect(
       within(sheet).getByText(/This effort is ignored until a model is chosen/),
     ).toBeInTheDocument()
-    expect(within(sheet).queryByText(/Inherited does not take/)).not.toBeInTheDocument()
+    expect(within(sheet).queryByText(/Inherited takes no reasoning effort/)).not.toBeInTheDocument()
   })
 
   it('stops trusting the saved resolution once the model pin is cleared', async () => {
@@ -408,7 +408,7 @@ describe('crew editor — reasoning effort pin', () => {
     )
     // Not the "that model takes none" sentence: no model is named, because none
     // is known.
-    expect(within(sheet).queryByText(/claude-opus-5 does not take/)).not.toBeInTheDocument()
+    expect(within(sheet).queryByText(/claude-opus-5 takes no reasoning effort/)).not.toBeInTheDocument()
   })
 
   it('follows the PENDING model pick, not the saved one', async () => {
@@ -424,7 +424,7 @@ describe('crew editor — reasoning effort pin', () => {
 
     await waitFor(() =>
       expect(
-        within(sheet).getByText(/claude-haiku-4\.5 does not take a reasoning effort/),
+        within(sheet).getByText(/claude-haiku-4\.5 takes no reasoning effort and ignores this one/),
       ).toBeInTheDocument(),
     )
   })
@@ -597,7 +597,7 @@ describe('crew editor — effort levels', () => {
     expect(await within(sheet).findByText(
       i18nT('pages.kiroCrewAgentsPage.effort_ignored_by_this_backend', { harness: acpBackendName({ id: 'codex' }) }), {}, PIN_CHAIN,
     )).toBeInTheDocument()
-    expect(within(sheet).queryByText(/claude-opus-5 does not take a reasoning effort/)).toBeNull()
+    expect(within(sheet).queryByText(/claude-opus-5 takes no reasoning effort/)).toBeNull()
   })
 
   it('offers the levels the crew\'s harness reported', async () => {
@@ -620,11 +620,11 @@ describe('crew editor — effort levels', () => {
     })
     mockApi.models.mockResolvedValue([{ model_name: 'deepseek-chat' }, { model_name: 'openai.gpt-6.1-sol' }])
     const sheet = await openModelPane({ model: 'deepseek-chat', reasoning_effort: 'high' })
-    expect(within(sheet).getByText(/deepseek-chat does not take a reasoning effort/)).toBeInTheDocument()
+    expect(within(sheet).getByText(/deepseek-chat takes no reasoning effort and ignores this one/)).toBeInTheDocument()
 
     fireEvent.click(await selectScope(sheet, 'Edit default model').findByRole('option', { name: 'openai.gpt-6.1-sol' }, PIN_CHAIN))
 
-    await waitFor(() => expect(within(sheet).queryByText(/deepseek-chat does not take a reasoning effort/)).toBeNull())
+    await waitFor(() => expect(within(sheet).queryByText(/deepseek-chat takes no reasoning effort and ignores this one/)).toBeNull())
     const effort = selectScope(sheet, 'Edit reasoning effort')
     expect(effort.getByRole('option', { name: 'Low' })).toBeInTheDocument()
     expect(effort.queryByRole('option', { name: 'Medium' })).toBeNull()

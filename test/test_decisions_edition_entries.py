@@ -811,6 +811,36 @@ class TestTheList:
 
 class TestPicking:
     @pytest.mark.asyncio
+    async def test_a_pick_and_a_consent_each_ask_the_model_again(self, monkeypatch, audit, runtime):
+        """What it last failed with may be put right by either."""
+        from kiro_crew.decisions import pause
+        from kiro_crew.decisions.impl_systemone import ProviderHttpError
+
+        _install(monkeypatch, _entry())
+        for change in (lambda: _put({"preset": "acme"}), lambda: _consent_put({"enabled": False})):
+            pause.Attempt("m", pause.generation()).failed(ProviderHttpError(401))
+            assert pause.held("m")
+            assert (await change())[0] == 200
+            assert not pause.held("m")
+
+    @pytest.mark.asyncio
+    async def test_a_pick_that_changed_the_model_keeps_the_new_ones_first_failure(
+        self, monkeypatch, audit, runtime
+    ):
+        """The config watcher asked again when the change took effect."""
+        from kiro_crew.decisions import pause
+        from kiro_crew.decisions.impl_systemone import ProviderHttpError
+
+        async def applied() -> None:
+            pause.clear()
+            pause.Attempt("m", pause.generation()).failed(ProviderHttpError(402))
+
+        _install(monkeypatch, _entry())
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.core._hot_apply_after_write", applied)
+        assert (await _put({"preset": "acme"}))[0] == 200
+        assert pause.held("m")
+
+    @pytest.mark.asyncio
     async def test_a_pick_writes_the_address_the_route_built_and_audits_it(
         self, monkeypatch, audit, runtime
     ):

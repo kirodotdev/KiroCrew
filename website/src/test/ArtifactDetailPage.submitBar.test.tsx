@@ -29,6 +29,13 @@ import { api } from '../api/client'
 import { sseSlots, sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import type { Artifact, ArtifactComment, ChatSlot } from '../types'
 import { MORE_ACTIONS } from './artifactMoreMenu'
+import { IS_MAC } from '../hooks/useKeyboardShortcuts'
+import { elementOnScreen } from '../hooks/paneVisibility'
+
+// happy-dom has no layout, so the submit chord's hit test of its list is
+// stubbed: on screen, unless a test draws something over the list.
+vi.mock('../hooks/paneVisibility', async importOriginal => ({ ...(await importOriginal<typeof import('../hooks/paneVisibility')>()), elementOnScreen: vi.fn(() => true) }))
+beforeEach(() => { vi.mocked(elementOnScreen).mockReturnValue(true) })
 
 vi.mock('../api/client')
 vi.mock('../pages/ChatPage', () => ({
@@ -141,6 +148,36 @@ describe('ArtifactDetailPage comment submit bar', () => {
     expect([marked('h1'), marked('h2'), marked('a1'), marked('s1')]).toEqual([true, true, false, false])
   })
 
+  it.each(['Hide comments', 'Collapse comments', 'Toggle agent chat'])('keeps a typed instruction when %s closes the panel', async (name) => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue({ ...ARTIFACT, kind: 'text' })
+    renderPage([mkComment('h1')])
+    await bar()
+    fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Overall instruction' }), { target: { value: 'keep it short' } })
+    fireEvent.click(screen.getByRole('button', { name }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show comments' }))
+    expect(screen.getByRole('textbox', { name: 'Overall instruction' })).toHaveValue('keep it short')
+  })
+
+  it('keeps a typed instruction while the last pending thread is resolved elsewhere and reopened', async () => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue({ ...ARTIFACT, kind: 'text' })
+    const { queryClient } = renderPage([mkComment('h1')])
+    await bar()
+    fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Overall instruction' }), { target: { value: 'keep it short' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Hide comments' }))
+    const refetchAs = async (status: 'open' | 'resolved') => {
+      vi.mocked(api).artifactComments = vi.fn().mockResolvedValue({ comments: [mkComment('h1', { status })] })
+      await act(async () => { await queryClient.invalidateQueries({ queryKey: ['artifact-comments', 'cr-queue'] }) })
+    }
+    await refetchAs('resolved')
+    await waitFor(() => expect(screen.queryByText(/to send to this chat/)).toBeNull())
+    await refetchAs('open')
+    await bar()
+    fireEvent.click(screen.getByRole('button', { name: 'Show comments' }))
+    expect(screen.getByRole('textbox', { name: 'Overall instruction' })).toHaveValue('keep it short')
+  })
+
   it('unmarks the rows once the batch is sent', async () => {
     renderPage([mkComment('h1')])
     await bar()
@@ -197,6 +234,30 @@ describe('ArtifactDetailPage comment submit bar', () => {
     expect(message).toContain('note h1')
     expect(message).toContain('note h2')
     expect(vi.mocked(api).createChatSlot).not.toHaveBeenCalled()
+  })
+
+  it('sends the batch on the submit chord, from outside the sidebar', async () => {
+    renderPage([mkComment('h1'), mkComment('h2')])
+    await bar()
+    fireEvent.keyDown(document.body, { key: 'Enter', code: 'Enter', ...(IS_MAC ? { metaKey: true } : { ctrlKey: true }) })
+    await waitFor(() => expect(vi.mocked(api).sendChat).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(api).sendChat.mock.calls[0][0]).toContain('note h1')
+  })
+
+  it('sends nothing on the submit chord while something is drawn over the bar', async () => {
+    renderPage([mkComment('h1'), mkComment('h2')])
+    await bar()
+    const chord = { key: 'Enter', code: 'Enter', ...(IS_MAC ? { metaKey: true } : { ctrlKey: true }) }
+    vi.mocked(elementOnScreen).mockReturnValue(false)
+    try {
+      fireEvent.keyDown(document.body, chord)
+      await act(async () => { await Promise.resolve() })
+      expect(vi.mocked(api).sendChat).not.toHaveBeenCalled()
+    } finally {
+      vi.mocked(elementOnScreen).mockReturnValue(true)
+    }
+    fireEvent.keyDown(document.body, chord)
+    await waitFor(() => expect(vi.mocked(api).sendChat).toHaveBeenCalledTimes(1))
   })
 
   it('marks the batch sent, so a second press cannot re-send it', async () => {

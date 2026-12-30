@@ -4,11 +4,16 @@ import { api } from '../api/client'
 import ErrorNotice from '../components/ErrorNotice'
 import { PANE_FRAME_ALLOW } from '../components/InstancesViewport'
 import { useTranslation } from 'react-i18next'
+import { useQuery } from '@tanstack/react-query'
+import { notificationDndQueryOptions, type NotificationDnd } from '../hooks/useNotificationDnd'
 import { CREW_POPOUT_VERSION, framedCrewPopoutSrc } from '../lib/crewPopout'
 import { HOST_CLOSE_POPOUT } from '../lib/hostRelay'
 import { paneCredentialFor } from '../lib/paneCredential'
 
 type Frame = { src: string; origin: string; name: string }
+// This window holds no dashboard socket, so a change made in another window is read, not pushed.
+const DND_REFETCH_MS = 15_000
+
 type Refusal = 'not_connected' | 'cannot_open'
 // A rejected instances lookup, connect or credential mint.
 type Failure = { error: string }
@@ -32,6 +37,18 @@ async function resolveFrame(port: number, path: string): Promise<Frame | Refusal
 }
 
 /**
+ * Only a desktop-app pane opens this page (utils/popoutController), and the desktop
+ * shell gives this child window no preload to say so. `crewPopout`: this hub frames
+ * that page's own pop-outs too.
+ */
+function postModel(target: Window | null | undefined, origin: string, dnd: NotificationDnd | undefined) {
+  target?.postMessage(
+    { type: 'mc-host-model', v: 1, tabs: [], electron: true, crewPopout: CREW_POPOUT_VERSION, ...(dnd ? { dnd } : null) },
+    origin,
+  )
+}
+
+/**
  * The hub's window for a Remote Crew pane's pop-out in the desktop app
  * (`/popout/crew?port=…&path=…`, opened by `lib/crewPopout.ts`): the crew's own
  * pop-out page, framed full-bleed. It answers that page's embed handshake with a
@@ -45,6 +62,12 @@ export default function CrewPopoutFrame() {
   const path = params.get('path') ?? ''
   const [frame, setFrame] = useState<Frame | Refusal | Failure | null>(null)
   const ref = useRef<HTMLIFrameElement>(null)
+  // The page plays its sounds on this computer, as a crew tab's pane does (`HostModel.dnd`).
+  const { data: dnd } = useQuery<NotificationDnd>({
+    ...notificationDndQueryOptions, refetchInterval: DND_REFETCH_MS, refetchIntervalInBackground: true,
+  })
+  const dndRef = useRef(dnd)
+  const answered = useRef(false)
 
   useEffect(() => {
     let live = true
@@ -56,21 +79,24 @@ export default function CrewPopoutFrame() {
   }, [port, path])
 
   useEffect(() => {
+    dndRef.current = dnd
+    if (answered.current && frame !== null && typeof frame !== 'string' && 'src' in frame) {
+      postModel(ref.current?.contentWindow, frame.origin, dnd)
+    }
+  }, [dnd, frame])
+
+  useEffect(() => {
     if (frame === null || typeof frame === 'string' || 'error' in frame) return
     document.title = frame.name
+    answered.current = false
     const onMessage = (e: MessageEvent) => {
       const target = ref.current?.contentWindow
       if (!target || e.source !== target || e.origin !== frame.origin) return
       const type = (e.data as { type?: unknown } | null)?.type
       if (type === 'mc-embedded-ready') {
         target.postMessage({ type: 'mc-embedded-ack', v: 1 }, frame.origin)
-        // Only a desktop-app pane opens this page (utils/popoutController), and
-        // the desktop shell gives this child window no preload to say so.
-        // `crewPopout`: this hub frames that page's own pop-outs too.
-        target.postMessage(
-          { type: 'mc-host-model', v: 1, tabs: [], electron: true, crewPopout: CREW_POPOUT_VERSION },
-          frame.origin,
-        )
+        answered.current = true
+        postModel(target, frame.origin, dndRef.current)
       } else if (type === HOST_CLOSE_POPOUT) {
         window.close()
       }

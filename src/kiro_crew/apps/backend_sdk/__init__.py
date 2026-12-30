@@ -538,12 +538,13 @@ _EXPORT_LEVELS: dict[str, int] = {
 #: after the name itself: ``max_output_bytes`` and ``reap_group`` on
 #: ``run_sandboxed_async``, ``extra_hidden_dirs``, ``hide_data_home_secrets``,
 #: ``hide_data_home`` and ``hide_kiro_home`` on the four spawn names (the last two on
-#: ``start_sandboxed_child`` too), and ``parent_dir_fd`` on ``atomic_write``. A
-#: keyword is not an attribute of the package, so it is not in ``__all__``; the adoption
-#: pin tool counts a tree's use of one as it counts an ``_EXPORT_LEVELS`` name. ``git``
-#: on ``git_hook_disable_args`` and its async form (level 70) is not listed: the tool
-#: counts a whole word, and a tree that runs git names that word whether or not it passes
-#: the keyword, so it would pin every such tree at 70. An app that passes ``git=`` checks
+#: ``start_sandboxed_child`` too), ``parent_dir_fd`` on ``atomic_write``, and
+#: ``win_offset`` on ``file_lock``. A keyword is not an attribute of the package, so
+#: it is not in ``__all__``; the adoption pin tool counts a tree's use of one as it
+#: counts an ``_EXPORT_LEVELS`` name. ``git`` on ``git_hook_disable_args`` and its
+#: async form (level 70) is not listed: the tool counts a whole word, and a tree that
+#: runs git names that word whether or not it passes the keyword, so it would pin
+#: every such tree at 70. An app that passes ``git=`` checks
 #: ``SDK_LEVEL >= 70`` itself; an older gateway refuses the keyword with ``TypeError``.
 #: ``refresh`` on ``node_bin_dirs`` (level 72) is not listed for the same reason: nearly
 #: every app tree names the word (a page or a list it refreshes), so it would pin them all
@@ -564,6 +565,7 @@ _KEYWORD_LEVELS: dict[str, int] = {
     "hide_data_home": 71,
     "reap_group": 82,
     "hide_kiro_home": 94,
+    "win_offset": 126,
 }
 
 __all__ = sorted({"SDK_LEVEL", "BACKEND_SDK_LEVEL", *_LAZY_EXPORTS})

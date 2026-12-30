@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 from named_cases_helpers import named_cases
 
@@ -1045,10 +1047,9 @@ class TestValidateMcpToolArguments:
 
     def test_unsupported_validation_keywords_reject_fail_closed(self):
         """A constraint the subset can't enforce must never be silently
-        dropped — oneOf/$ref/multipleOf/patternProperties reject outright."""
+        dropped — not/multipleOf/patternProperties reject outright."""
         for kw, val in [
-            ("oneOf", [{"type": "string"}]),
-            ("$ref", "#/defs/x"),
+            ("not", {"type": "string"}),
             ("multipleOf", 2),
             ("patternProperties", {"^x": {}}),
             ("if", {"type": "string"}),
@@ -1371,6 +1372,27 @@ class TestFilePathShape:
     )
     def test_refuses(self, path):
         assert not self._accepts(path)
+
+    @pytest.mark.skipif(os.name == "nt", reason="':' is a stream marker on Windows")
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/home/user/proj/results/2026-12-27T22:18:05.372Z_1798409885_user/log.jsonl",
+            "~/runs/12:30/notes.md",
+            "/tmp/a:b",
+        ],
+    )
+    def test_accepts_a_colon_in_a_posix_path_on_posix(self, path):
+        # ':' is an ordinary name character on POSIX: an ISO-timestamp folder
+        # must not answer HTTP 400. Drive and stream paths stay refused.
+        assert self._accepts(path)
+        assert not self._accepts(r"C:\Users\me\notes.md:hidden")
+
+    @pytest.mark.skipif(os.name != "nt", reason="the stream rule for '/' paths is Windows-only")
+    def test_refuses_a_colon_in_a_posix_shaped_path_on_windows(self):
+        # On Windows '/x/file.txt:hidden' is a stream of a file on the current drive.
+        assert not self._accepts("/work/notes.md:hidden")
+        assert not self._accepts("~/notes.md:hidden")
 
     @pytest.mark.parametrize(
         "raw",

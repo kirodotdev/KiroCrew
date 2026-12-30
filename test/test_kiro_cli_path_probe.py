@@ -249,7 +249,8 @@ class TestNeverWaitedFor:
         assert kiro_cli_path_probe.version_if_known(binary) == (3, 2, 1)
 
         stat = os.stat(binary)
-        os.utime(binary, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+        # Two seconds, so the stamp also moves on a volume that stores two-second stamps.
+        os.utime(binary, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
 
         assert kiro_cli_path_probe.version_if_known(binary) is None
         threads.run_all()

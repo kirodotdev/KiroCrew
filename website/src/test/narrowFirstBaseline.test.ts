@@ -276,8 +276,8 @@ describe('narrow-first layout baseline', () => {
     // NEAR chars of its className. Measured over the current tree this covers 18 of the 19
     // px-carrying wrappers; the one it misses is the composer's `input-area` in
     // ChatInput.tsx, which the transcript==composer test above already pins by name, so
-    // narrowing loses no coverage. It also stops three wrappers that carry `mx-auto w-full`
-    // with no content-width var at all (WelcomeView, auto-improvement/AutoImprovementPage,
+    // narrowing loses no coverage. It also stops two wrappers that carry `mx-auto w-full`
+    // with no content-width var at all (WelcomeView,
     // one ChatPage node) from failing for the wrong reason if they ever gain a non-standard
     // `px-*` -- they are centred, but they are not the chat content column.
     const CONTENT_WIDTH_VAR = '--mc-content-width'

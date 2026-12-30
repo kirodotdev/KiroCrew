@@ -127,6 +127,21 @@ def test_a_bad_content_file_is_one_error_line_and_exit_1(kind, argv, tmp_path, c
     assert "Traceback" not in err
 
 
+@pytest.mark.parametrize("content", [["--content", "data:image/png;base64,AA=="], []])
+def test_save_refuses_the_image_kind_and_says_how_to_keep_a_picture(content, capsys) -> None:
+    with pytest.raises(SystemExit) as exc:
+        _parse(["artifact", "save", "--name", "n", "--kind", "image", *content])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "cannot be saved from text" in err
+    assert "![alt](/absolute/path.png)" in err
+
+
+def test_save_still_takes_a_text_kind_and_list_still_filters_images() -> None:
+    assert _parse(["artifact", "save", "--name", "n", "--kind", "svg"]).kind == "svg"
+    assert _parse(["artifact", "list", "--kind", "image"]).kind == "image"
+
+
 def test_a_content_file_name_with_controls_stays_on_one_inert_line(tmp_path, capsys) -> None:
     path = tmp_path / "a\nOK: forged\x1b[2Jb.html"
     args = _parse(["artifact", "save", "--name", "n", "--content-file", str(path)])

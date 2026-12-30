@@ -256,7 +256,10 @@ _EXTERNAL_REPO_MARKERS: tuple[str, ...] = (
 # The check is deliberately data-driven rather than a grep, so that adding a
 # coupling is a one-line change here and is impossible to forget silently.
 CODE_COUPLED_DOCS: dict[str, tuple[str, ...]] = {
-    "src/kiro_crew/docs/conductor-rules-and-worker-guidance.md": ("website/src/lib/workerGuidance.ts",),
+    "src/kiro_crew/docs/computer-use.md": ("website/src/pages/desktop-agent/NovaSonicSetup.tsx",),
+    "src/kiro_crew/docs/conductor-rules-and-worker-guidance.md": (
+        "website/src/lib/workerGuidance.ts",
+    ),
     "src/kiro_crew/docs/configuration.md": ("website/src/utils/previewFlags.ts",),
     "src/kiro_crew/docs/connections.md": ("website/src/pages/settings/mcpManagementModel.ts",),
     "src/kiro_crew/docs/discord-integration.md": ("website/src/pages/settings/DiscordPanel.tsx",),
@@ -335,7 +338,7 @@ _MAX_LINE_DIGITS = 9
 # reader is standing in -- the package (``acp/types.py``), the repo
 # (``scripts/x.py``), the website bundle (``apps/builtinRegistry.ts``, really under
 # ``website/src/``), an app's own root (``backend/routes.py``, really under
-# ``apps/builtins/auto_improvement/``) or a skill's
+# ``apps/builtins/workflows/``) or a skill's
 # (``scripts/reaper.sh``). Those roots cannot be enumerated, so the citation is
 # matched as a path SUFFIX against the files that actually exist here, and only a
 # path matching NOTHING is reported.
@@ -437,11 +440,6 @@ _UNRESOLVABLE_REF_OK: frozenset[str] = frozenset(
         # that same repo; the citing doc says "Confirmed against @kiro/agent source".
         "src/index.ts",
         "packages/acp-type-covenant/capabilities/auth/get-access-token.ts",
-        # A bug-repro test the auto-improvement spine tells the agent to CREATE in
-        # the external target repo under test (github.com/Zedmor/chess_test), which
-        # keeps its suite in `tests/` plural. Rewriting it to this repo's `test/`
-        # would make the sentence false.
-        "tests/test_bug_src_search_py_negamax_root.py",
     }
 )
 
@@ -1421,14 +1419,12 @@ from docs_lint_fact_checks import (  # noqa: E402,F401
     _ANGLE_PLACEHOLDER_RE,
     _ATX_HEADING_RE,
     _BASELINE_HEADER,
-    _COORDINATE_SUFFIX,
     _COUPLING_AMBIGUOUS_NAMES,
     _COUPLING_SCAN_ROOT,
     _COUPLING_SUFFIXES,
     _DOC_DECLARATION_RE,
     _EMPHASIS_UNDERSCORE_RE,
     _EXPLICIT_ANCHOR_RE,
-    _EXTERNAL_TARGET_COORDINATE_DOCS,
     _FENCED_TASK_SPEC_RE,
     _FORWARD_LOOKING_DOC_PREFIXES,
     _HISTORY_RECORD_DOC_PREFIXES,

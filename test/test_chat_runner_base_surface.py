@@ -283,7 +283,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_notice_compaction_after_turn",
             "async function",
-            "(state: 'DashboardState', slot: 'Any', client: 'Any', session_key: 'str') -> 'bool'",
+            "(state: 'DashboardState', slot: 'Any', client: 'Any', session_key: 'str', "
+            "*, rotation_method: 'str' = '') -> 'bool'",
         ),
         ("_COMPACTION_FAILED_RETRIES", "value", "int"),
         ("_COMPACT_FAIL_REASON_MAX_CHARS", "value", "int"),
@@ -334,8 +335,10 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_pre_tool_block_reason", "function", "(pre_hook_results: 'Any') -> 'str'"),
         ("_pre_tool_hooks_should_block", "function", "(pre_hook_results: 'Any') -> 'bool'"),
         ("_slot_is_trusted", "function", "(slot: 'Any', *, granted: 'bool' = False) -> 'bool'"),
-        ("_spec_confirm_hooks_notice", "function", "(agent: 'str', count: 'int') -> 'str'"),
         ("_spec_keys_notice", "function", "(agent: 'str', keys: 'list[str]') -> 'str'"),
+    ),
+    "spec_hook_notices": (
+        ("_spec_confirm_hooks_notice", "function", "(agent: 'str', count: 'int') -> 'str'"),
     ),
     "turn_context": (
         (
@@ -379,7 +382,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_clear_local_turn_marker",
             "async function",
-            "(state: 'DashboardState', slot: '_ChatSlot', generation: 'int') -> 'None'",
+            "(state: 'DashboardState', slot: '_ChatSlot', generation: 'int',"
+            " turn: \"'_ChatTurn | None'\" = None) -> 'None'",
         ),
         ("_gateway_shutdown_requested", "function", "(state: 'DashboardState') -> 'bool'"),
         ("_local_turn_generation_for", "function", "(slot: '_ChatSlot') -> 'int'"),
@@ -400,7 +404,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_attach_turn_stats",
             "function",
-            "(slot: \"'_ChatSlot'\", elapsed_ms: 'int', credits: 'float', cost_usd: 'float', turn_boundary: 'int' = 0, model: 'str' = '', ttft_ms: 'int' = 0, turn_start_mid: 'str | None' = None, retries: 'int' = 0, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False, first_event_ms: 'int' = 0, first_visible_ms: 'int' = 0) -> 'bool'",
+            "(slot: \"'_ChatSlot'\", elapsed_ms: 'int', credits: 'float', cost_usd: 'float', turn_boundary: 'int' = 0, model: 'str' = '', ttft_ms: 'int' = 0, turn_start_mid: 'str | None' = None, retries: 'int' = 0, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False, first_event_ms: 'int' = 0, first_visible_ms: 'int' = 0, reasoning_effort: 'str | None' = None, model_source: 'object' = None) -> 'bool'",
         ),
         (
             "_context_usage_payload",
@@ -430,7 +434,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "turn_stats_meta",
             "function",
-            "(elapsed_ms: 'int', credits: 'float', cost_usd: 'float', model: 'str' = '', *, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False) -> 'dict[str, Any] | None'",
+            "(elapsed_ms: 'int', credits: 'float', cost_usd: 'float', model: 'str' = '', *, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False, model_source: 'object' = None, reasoning_effort: 'str | None' = None) -> 'dict[str, Any] | None'",
         ),
         ("_MAX_MODEL_ID_LEN", "value", "int"),
         (
@@ -495,7 +499,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_reject_hook_blocked",
             "async function",
-            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None, refusal_causes: 'dict[tuple[str, str], str] | None' = None) -> 'None'",
+            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None, refusal_causes: 'dict[tuple[str, str], str] | None' = None, turn: 'Any' = None) -> 'None'",
         ),
         (
             "_reject_invalid_tool",
@@ -615,7 +619,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_route_history_source",
             "function",
-            "(state: 'DashboardState', session_key: 'str') -> \"'Callable[[], list[dict]]'\"",
+            "(state: 'DashboardState', session_key: 'str', skip_newest: 'int' = 0)"
+            " -> \"'Callable[[], list[dict]]'\"",
         ),
         ("_JEV_ROUTE_AUTO_MODELS", "value", "tuple"),
         ("_jev_route_armed", "function", "(slot: 'Any') -> 'bool'"),
@@ -744,7 +749,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_pressure_hold_blocks_prewarm", "function", "(state: \"'DashboardState'\") -> 'bool'"),
     ),
     "prompt_assembly": (
-        ("_strip_yaml_frontmatter", "function", "(content: 'str') -> 'str'"),
         (
             "_resolve_prompt_mention",
             "function",
@@ -790,6 +794,9 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async function",
             "(builder: 'Any', text: 'str', *, workspace: 'str | None', memory_store: 'str | None') -> 'None'",
         ),
+    ),
+    "prompt_assembly_frontmatter": (
+        ("_strip_yaml_frontmatter", "function", "(content: 'str') -> 'str'"),
     ),
     "segment_flush": (
         ("_DIRECTIVE_SHAPED_RE", "value", "Pattern"),
@@ -946,6 +953,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(slot: '_ChatSlot', turn_exit: '_TurnExit') -> 'None'",
         ),
     ),
+    "turn_end_row": (("_mark_turn_end", "function", "(slot: '_ChatSlot') -> 'None'"),),
     "queue_drain": (
         (
             "_arm_queued_delivery_settlement",
@@ -976,7 +984,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async function",
             "(state: 'DashboardState', parent_session_key: 'str') -> 'None'",
         ),
-        ("_mark_turn_end", "function", "(slot: '_ChatSlot') -> 'None'"),
         ("_RECOVERY_TURN_META_KEY", "value", "str"),
         (
             "_is_own_recovery",

@@ -1056,7 +1056,7 @@ class TestSttConfigCustomModelBoundary:
         """A real file in the models directory, so the owner's save passes the
         path check and every refusal below is about the CALLER, not the file."""
         stt_models.models_dir().mkdir(parents=True, exist_ok=True)
-        (stt_models.models_dir() / self._PATH).write_bytes(b"weights")
+        (stt_models.models_dir() / self._PATH).write_bytes(b"lmgg\x99\xca\x00\x00weights")
 
     @pytest.fixture(autouse=True)
     def _quiet_probes(self, _floor_monkeypatch):
@@ -1468,7 +1468,7 @@ class TestSttConfigCustomModelPath:
     @pytest.mark.asyncio
     async def test_a_file_in_the_models_dir_is_stored(self, seeded_config, fake_sel) -> None:
         stt_models.models_dir().mkdir(parents=True, exist_ok=True)
-        (stt_models.models_dir() / "ggml-mine.bin").write_bytes(b"weights")
+        (stt_models.models_dir() / "ggml-mine.bin").write_bytes(b"lmgg\x99\xca\x00\x00weights")
 
         resp = await core_mod.api_stt_config(
             self._owner_put(

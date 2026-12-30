@@ -36,7 +36,8 @@ from typing import Any
 from kiro_crew import irq, platform_compat
 from kiro_crew.atomic_write import read_bytes_with_retry, replace_with_retry
 from kiro_crew.platform_lock_compat import file_lock, open_lock_file
-from kiro_crew.work_vocab import WORK_WAKE_STATUSES, wake_statuses
+from kiro_crew.work_vocab import APPROVAL_ANSWERED_TEXT, WORK_WAKE_STATUSES, wake_statuses
+from kiro_crew.worker_ended import ASK_FIRST
 
 logger = logging.getLogger(__name__)
 
@@ -538,13 +539,14 @@ def previous_report(events: list[Any], index: int) -> Any:
     are things the conductor already knows, so a worker saying the same wait on
     either side of one has still said nothing new. A ``bind`` ends the search: it
     starts a new worker's run (a bind needs a released item), and that worker's first
-    wait is news even when the worker before it said the same.
+    wait is news even when the worker before it said the same. So does a person's answer
+    to the approval the worker waited on: a wait after it is a new one.
     """
     for prior in reversed(events[:index]):
         kind = (getattr(prior, "kind", "") or "").strip()
         if kind in WORKER_EVENT_KINDS:
             return prior
-        if kind == "bind":
+        if kind == "bind" or getattr(prior, "text", "") == APPROVAL_ANSWERED_TEXT:
             return None
     return None
 
@@ -753,6 +755,63 @@ def delivered_seq(conductor_key: str, item_id: str, *, watcher: str = "") -> int
     return _delivered(_read_rate(conductor_key).get(item_id), watcher)
 
 
+#: Callbacks told of each charge that landed: ``(conductor_key, item_id, token, moment)``.
+#: Empty unless the patrol shadow runs (:mod:`kiro_crew.dashboard.patrol_shadow`).
+_CHARGE_OBSERVERS: list[Callable[[str, str, str, float], None]] = []
+
+
+def observe_charges(callback: Callable[[str, str, str, float], None]) -> Callable[[], None]:
+    """Tell *callback* of every charge :func:`note_wake` lands; returns its remover.
+
+    For a reader that records what woke a conductor (the patrol shadow). The callback
+    runs on the charging thread and must not block; one that raises is ignored, so it
+    can never refuse or delay a wake.
+    """
+    _CHARGE_OBSERVERS.append(callback)
+
+    def remove() -> None:
+        if callback in _CHARGE_OBSERVERS:
+            _CHARGE_OBSERVERS.remove(callback)
+
+    return remove
+
+
+def _tell_charge(conductor_key: str, item_id: str, token: str, moment: float) -> None:
+    for callback in list(_CHARGE_OBSERVERS):
+        try:
+            callback(conductor_key, item_id, token, moment)
+        except Exception:  # noqa: BLE001 - an observer must never touch the wake
+            logger.debug("wake gate: a charge observer raised", exc_info=True)
+
+
+def seed_from(source_key: str, target_key: str, *, watcher: str) -> bool:
+    """Start *target_key*'s budget where *source_key*'s stands; whether it landed.
+
+    Each item keeps its charge moments, and the seen set and deliverable mark of its
+    newest-written watcher become *watcher*'s, so a reader that starts late does not
+    take a wake its source already gave for news. *source_key*'s file is only read.
+    """
+    try:
+        seeded: dict[str, Any] = {}
+        for item_id, entry in _read_rate(source_key, strict=True).items():
+            if not isinstance(entry, dict):
+                continue
+            fresh: dict[str, Any] = {"wakes": list(_wake_times(entry, since=-1.0))}
+            seen = entry.get("seen")
+            if isinstance(seen, dict) and seen:
+                newest = str(list(seen)[-1])
+                fresh["seen"] = {watcher: list(_seen_tokens(entry, newest))}
+                mark = _delivered(entry, newest)
+                if mark:
+                    fresh["delivered"] = {watcher: mark}
+            seeded[str(item_id)] = fresh
+        with _rate_lock(target_key):
+            return _write_rate(target_key, seeded)
+    except OSError:
+        logger.debug("wake gate: seeding a budget failed", exc_info=True)
+        return False
+
+
 def forget_items(conductor_key: str, item_ids: list[str]) -> bool:
     """Drop *item_ids*' budgets and seen sets; whether the file is as asked.
 
@@ -872,10 +931,13 @@ def note_wake(
                     reverse=True,
                 )
                 current = dict(ordered[:_MAX_TRACKED_ITEMS])
-            return _write_rate(conductor_key, current)
+            landed = _write_rate(conductor_key, current)
     except OSError:
         logger.debug("wake gate: the rate file could not be locked or read", exc_info=True)
         return False
+    if landed and _CHARGE_OBSERVERS:
+        _tell_charge(conductor_key, item_id, token, moment)
+    return landed
 
 
 def _write_rate(conductor_key: str, current: dict[str, Any]) -> bool:
@@ -955,7 +1017,9 @@ def stall_brief(
     item_id: str,
     status: str | None,
     closed: bool = False,
+    not_started: bool = False,
     background_launch_secs: float | None = None,
+    ended_by_person: str = "",
 ) -> str:
     """Text for a SILENCE wake, marked as such.
 
@@ -964,25 +1028,32 @@ def stall_brief(
     longer running". A conductor that could not tell them apart would go looking
     for a report that does not exist.
 
-    ``worker=`` says which silence it is: the session is gone (``closed``) or still
-    open with no turn (``idle``). For an idle worker, *background_launch_secs* is how
+    ``worker=`` says which silence it is: the session is gone (``closed``), its last
+    turn ended in an error before the agent got its prompt (``not_started``), or it is
+    still open with no turn (``idle``). For an idle worker, *background_launch_secs* is how
     long ago its harness last launched work that runs on after the turn (a
     backgrounded command), so a conductor can tell a worker parked on its own
     command from one that died. It is the newest launch, not proof the work is still
     running: the harness reports no end. Text only; it never decides whether this
     wake fires.
 
+    *ended_by_person* is ``stopped_by=person`` or ``closed_by=person``
+    (:mod:`kiro_crew.worker_ended`): the silence is that person's choice, so the wake
+    tells the conductor to ask before it sends the work again.
+
     Structural only, for the reason :func:`wake_brief` gives. The launch's own
     description is left out for the same reason: it is the command the worker ran.
     """
     text = f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
-    if closed:
-        return f"{text} worker=closed"
-    text = f"{text} worker=idle"
-    if background_launch_secs is not None and math.isfinite(background_launch_secs):
-        minutes = max(0, int(background_launch_secs // 60))
+    # A failed start drops an earlier Stop's note, so with both set the Stop is the newer.
+    never_ran = not_started and not ended_by_person
+    state = "closed" if closed else "not_started" if never_ran else "idle"
+    text = f"{text} worker={state}"
+    launched = background_launch_secs
+    if state == "idle" and launched is not None and math.isfinite(launched):
+        minutes = max(0, int(launched // 60))
         text = f"{text} background_launched={minutes}m_ago"
-    return text
+    return f"{text} {ended_by_person} {ASK_FIRST}" if ended_by_person else text
 
 
 def deliverable_brief(

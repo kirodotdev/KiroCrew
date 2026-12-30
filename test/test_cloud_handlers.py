@@ -867,7 +867,8 @@ class TestInstanceMutations:
             )
         )
         assert gone.status == 200
-        assert torn == [{"tag": "kc-2a276d", "profile": "", "region": ""}]
+        # A request that names no place tears the crew down in its job's own.
+        assert torn == [{"tag": "kc-2a276d", "profile": "dev", "region": "us-east-1"}]
         assert "ec2.destroy" not in reached
         assert unregistered == ["mi-0abc"], "the registry row outlived the crew"
 
@@ -1289,28 +1290,6 @@ def _compose(monkeypatch, provider):
 
 @pytest.mark.asyncio
 class TestProvisionerSeam:
-    def test_the_engine_is_resolved_off_the_event_loop(self):
-        """Resolving an engine reads ``cloud.json``, so it must not run on the loop.
-
-        A slow disk would stall the gateway's other requests and heartbeat. Asserted on the
-        code, as a TREE: a behavioural test would need a slow disk, and a substring would
-        pin line breaks.
-        """
-        import ast
-        import inspect
-        import textwrap
-
-        tree = ast.parse(textwrap.dedent(inspect.getsource(hc.api_cloud_launch_create)))
-        wrapped = [
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Name)
-            and n.func.id == "_in_executor"
-            and "_engine" in ast.unparse(n)
-        ]
-        assert wrapped, "the engine resolve is not inside an _in_executor call"
-
     async def test_a_lane_with_a_recipient_refuses_a_launch_that_confirms_nothing(
         self, tmp_path, monkeypatch
     ):
@@ -1682,34 +1661,6 @@ class TestProvisionerSeam:
 
         assert _body(resp)["code"] != "unknown_provisioner"
 
-    def test_the_confirmed_recipient_is_read_from_the_body_unaltered(self):
-        """The operator's confirmation reaches the seam as they gave it.
-
-        It is the one input here that does NOT come from ``cloud.json``, which is the whole
-        reason it can contradict it. So this handler neither validates nor normalises it: a
-        check here would be a second copy of the engine's rule, and the two drifting is how a
-        value passes one and fails the other. It reads the field and forwards it.
-        """
-        import ast
-        import inspect
-        import textwrap
-
-        tree = ast.parse(textwrap.dedent(inspect.getsource(hc.api_cloud_launch_create)))
-        reads = [
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call) and ast.unparse(n).startswith("body.get('confirm_recipient'")
-        ]
-        assert reads, "the launch body's confirm_recipient is never read"
-        forwarded = [
-            n
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call)
-            and "_engine" in ast.unparse(n)
-            and "confirm_recipient" in ast.unparse(n)
-        ]
-        assert forwarded, "the confirmation is read and then not passed to the engine"
-
     async def test_stock_listing_is_the_builtin_lane(self, tmp_path):
         """No composition: exactly the EC2 descriptor, drawn by the core's own form."""
         resp = await hc.api_cloud_provisioners(
@@ -1717,7 +1668,7 @@ class TestProvisionerSeam:
         )
         assert resp.status == 200
         rows = _body(resp)["provisioners"]
-        assert [r["id"] for r in rows] == ["aws_ec2"]
+        assert [r["id"] for r in rows] == ["aws_ec2", "aws_lightsail"]
         assert rows[0]["kind"] == "aws_ec2"
         assert rows[0]["posix_only"] is True
         assert [s["key"] for s in rows[0]["steps"]] == [

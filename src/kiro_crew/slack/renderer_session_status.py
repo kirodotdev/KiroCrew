@@ -2,20 +2,28 @@
 
 While a turn waits on a person's approval the agent session reads ``suspended``;
 the decision, or failing that the next output, puts it back to ``processing``.
-Every call is a no-op with agent sessions off. Composed into ``SlackRenderer``
-(``kiro_crew.slack.renderer``), which owns ``_suspended`` and ``_resume_tasks``.
+Every one of those calls is a no-op with agent sessions off. ``on_person_wait`` shows the
+reply so far while a turn whose agent is done for now waits for an open card.
+Composed into ``SlackRenderer`` (``kiro_crew.slack.renderer``), which owns ``_suspended``, ``_resume_tasks`` and the text.
 """
 
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Callable, Protocol
+import logging
+from typing import Any, Awaitable, Callable, Protocol
 
 from kiro_crew.slack.agent_sessions.status import (
     SESSION_STATUS_PROCESSING,
     SESSION_STATUS_SUSPENDED,
     set_session_status,
 )
+from kiro_crew.slack.reply_pieces import _append_pieces
+
+logger = logging.getLogger(__name__)
+
+#: The thread status of a turn whose agent is done for now.
+_STATUS_WAITING = "is waiting for your approval"
 
 
 class _DecisionNotifier(Protocol):
@@ -29,7 +37,107 @@ class ApprovalSessionStatus:
     channel: str
     thread_ts: str | None
     _suspended: bool
+    _accumulated: str
+    _last_segment: str
+    _narration_raw: str
+    _status_on_tool: bool
+    _delivered: str
+    #: What a wait for an open approval card (:meth:`on_person_wait`) already sent on the
+    #: message ``_wait_ts``, for the edit that puts a whole text in its place, and the
+    #: ledger then.
+    _sent_at_wait: str = ""
+    _wait_ts: str | None = None
+    _delivered_at_wait: str = ""
+    _stream_debt: bool
+    _stream_ts: str | None
+    _use_slack_stream: bool
+    _ensure_stream: Callable[[], Awaitable[str | None]]
+    _shown: Callable[[str], Awaitable[str]]
+    _render_fallback: Callable[[str], Awaitable[None]]
+    _append_stream: Callable[[str], Awaitable[bool]]
     _resume_tasks: set[asyncio.Task[None]]
+    _narration_pending: tuple[str, str, str | None] | None
+    _narration_previewed: str
+    _cancel_tool_timer: Callable[[], None]
+    _finalize_active_task: Callable[[], Awaitable[None]]
+    _finish_pending_step: Callable[[tuple[str, str, str | None], str], Awaitable[None]]
+
+    async def on_person_wait(self) -> None:
+        """Show what the turn has so far, with nothing left running, then the status.
+
+        The status goes last: a message posted after it would clear it."""
+        await self._settle_steps()
+        await self._show_reply_at_wait()
+        try:
+            await self.slack.set_thread_status(self.channel, self.thread_ts or "", _STATUS_WAITING)
+            # The next text puts the working status back.
+            self._status_on_tool = True
+        except Exception:
+            logger.warning("Slack set_thread_status failed — skipping status", exc_info=True)
+
+    async def _settle_steps(self) -> None:
+        """Close the open step and stop its timer, which redraws it as running every 30 s
+        and, once the message is old, posts another one for it."""
+        self._cancel_tool_timer()
+        if self._narration_pending is not None:
+            await self._preview_narration()
+            # As at the ``wait`` tool: the held end still ends that narration, on no step.
+            self._narration_pending = ("", "", None)
+        await self._finalize_active_task()
+
+    async def _preview_narration(self) -> None:
+        """Show on its step, once, a narration whose end is still held, marked as cut."""
+        pending = self._narration_pending
+        if pending is None or pending[0] == self._narration_previewed:
+            return
+        self._narration_previewed = pending[0]
+        shown = self._last_segment.rstrip()
+        await self._finish_pending_step(pending, f"{shown}…" if shown.strip() else "")
+
+    async def _show_reply_at_wait(self) -> None:
+        """Show the reply so far. It is held for the turn's end otherwise
+        (``SlackRenderer.on_text_chunk``), which can be hours away now."""
+        raw = self._accumulated
+        if not raw.strip():
+            return
+        await self._ensure_stream()
+        shown = await self._shown(raw.lstrip("\n"))
+        if not self._stream_ts or not shown.strip():
+            return
+        if self._use_slack_stream:
+            await self._append_at_wait(raw, _append_pieces(shown))
+        else:
+            # A message that is edited: it is complete now, and the next text opens another.
+            await self._render_fallback(self._with_sent_at_wait(shown))
+            self._stream_ts = None
+            self._retire(raw, "")
+        self._delivered_at_wait = self._delivered
+
+    async def _append_at_wait(self, raw: str, pieces: list[str]) -> None:
+        """Append *pieces* of the held reply *raw*, and hold on to what Slack refused."""
+        debt, before, sent = self._stream_debt, (self._wait_ts, self._sent_at_wait), 0
+        for piece in pieces:
+            if not await self._append_stream(piece):
+                self._stream_debt = debt  # Not lost: it goes out with the rest of the turn.
+                break
+            sent += 1
+            self._sent_at_wait = self._with_sent_at_wait(piece)
+            self._wait_ts = self._stream_ts
+        if self._use_slack_stream:
+            if sent:
+                self._retire(raw, "".join(pieces[sent:]))
+        else:
+            self._wait_ts, self._sent_at_wait = before  # The end of the turn sends all of it.
+
+    def _with_sent_at_wait(self, text: str) -> str:
+        """*text* for an edit of the live message, after what waits already sent on it."""
+        return (self._sent_at_wait if self._stream_ts == self._wait_ts else "") + text
+
+    def _retire(self, raw: str, left: str) -> None:
+        """Take *raw* out of the held reply but for *left*. Its choices and images are read
+        from the narration at the end, as the steps' own are."""
+        self._accumulated, self._last_segment = left, ""
+        self._narration_raw += raw
 
     async def _suspend_for_approval(
         self, request_id: str | int, decider: _DecisionNotifier | None

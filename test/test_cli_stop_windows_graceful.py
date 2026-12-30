@@ -80,7 +80,7 @@ def test_a_gateway_that_outlives_the_wait_is_tree_killed_after_it(
 ) -> None:
     calls = _found_gateway(monkeypatch, accepted=True, alive_after=[4242])
     cli_server._stop(None)
-    assert _steps(calls) == ["graceful", "wait", "kill", "daemon"]
+    assert _steps(calls) == ["graceful", "wait", "kill", "wait", "daemon"]
     assert "Terminated gateway (pid 4242)" in capsys.readouterr().out
     assert sel_rows[-1] == "pids=[4242] port=5476 via=tree_kill"
 
@@ -103,7 +103,12 @@ def test_a_survivor_that_is_no_longer_a_gateway_is_not_tree_killed(
 def test_a_refused_shutdown_goes_straight_to_the_tree_kill(monkeypatch, sel_rows) -> None:
     calls = _found_gateway(monkeypatch, accepted=False, alive_after=[4242])
     cli_server._stop(None)
-    assert calls == [("graceful", 5476), ("kill", 4242), "daemon"]
+    assert calls == [
+        ("graceful", 5476),
+        ("kill", 4242),
+        ("wait", [4242], TOTAL_SHUTDOWN_BUDGET_SECS),
+        "daemon",
+    ]
     assert sel_rows == ["pids=[4242] port=5476 via=tree_kill"]
 
 
@@ -112,7 +117,7 @@ def test_posix_signals_without_asking_the_api_first(monkeypatch, sel_rows) -> No
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(os, "kill", lambda pid, sig: calls.append(("signal", pid)))
     cli_server._stop(None)
-    assert calls == [("signal", 4242), "daemon"]
+    assert calls == [("signal", 4242), ("wait", [4242], TOTAL_SHUTDOWN_BUDGET_SECS), "daemon"]
     assert sel_rows == ["pids=[4242] port=5476"]
 
 
@@ -145,7 +150,12 @@ def test_a_tree_kill_that_leaves_a_descendant_running_names_it(
     out = capsys.readouterr().out
     assert message in out
     if alive_before:
-        assert calls == [("graceful", 5476), ("kill", 4242), "daemon"]
+        assert calls == [
+            ("graceful", 5476),
+            ("kill", 4242),
+            ("wait", [4242], TOTAL_SHUTDOWN_BUDGET_SECS),
+            "daemon",
+        ]
         assert "Terminated gateway (pid 4242)" in out
         assert sel_rows == ["pids=[4242] port=5476 via=tree_kill"]
     else:

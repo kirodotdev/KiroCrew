@@ -28,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from kiro_crew import irq
+from kiro_crew.decisions import gate
 from kiro_crew.monitoring import models
 from kiro_crew.probes import gh_pr
 
@@ -720,6 +721,41 @@ class TestTheCheckBoardIsReadWhole:
         assert observation.bucket("passing") == (".github/workflows/backend.yml / Tests",)
         assert observation.checks_complete is True
 
+    def test_two_workflows_that_differ_only_in_a_key_stay_two_rows(self, monkeypatch) -> None:
+        """Their labels read the same once the key is replaced; the lanes are told apart
+        by what the forge sent."""
+        forge = _Forge().install(monkeypatch)
+        keys = ["sk-" + "a1B2c3D4e5" * 3, "sk-" + "f6G7h8J9k0" * 3]
+        forge.runs = {"11": f"ci {keys[0]}", "12": f"ci {keys[1]}"}
+        for named in (False, True):
+            rows = [
+                _check("Tests", "SUCCESS", run="11", started_at="2026-09-25T02:00:00Z"),
+                _check("Tests", "FAILURE", run="12", started_at="2026-09-25T01:00:00Z"),
+            ]
+            if named:
+                rows = [{**row, "workflowName": f"ci {key}"} for row, key in zip(rows, keys)]
+            forge.paginate(rows)
+            observation = gh_pr.fetch(_msg())
+            assert [row.bucket for row in observation.checks] == ["passing", "failing"], named
+            assert not any(key[:8] in row.name for key in keys for row in observation.checks)
+
+    def test_two_long_workflow_paths_stay_two_rows_and_are_kept_short(self, monkeypatch) -> None:
+        """What outlives the tick is a label and a digest, whatever length the forge sent."""
+        forge = _Forge().install(monkeypatch)
+        long = "deploy " * 5_000
+        forge.runs = {"11": long + "eu", "12": long + "us"}
+        rows = [
+            _check("Tests", "SUCCESS", run="11", started_at="2026-09-25T02:00:00Z"),
+            _check("Tests", "FAILURE", run="12", started_at="2026-09-25T01:00:00Z"),
+        ]
+        for _tick in range(2):  # the second one reads what the first kept
+            forge.paginate(rows)
+            observation = gh_pr.fetch(_msg())
+            assert [row.bucket for row in observation.checks] == ["passing", "failing"]
+            assert len({row.name for row in observation.checks}) == 2
+        kept = [part for value in gh_pr._RUN_WORKFLOWS.values() for part in value]
+        assert len(kept) == 4 and max(map(len, kept)) <= irq.LABEL_MAX_CHARS
+
     def test_two_runs_of_one_workflow_still_collapse_by_recency(self, monkeypatch) -> None:
         """Separating workflows must not stop a re-run superseding its own stale row.
 
@@ -1084,10 +1120,10 @@ class TestWhatPeopleSaidIsCarried:
         A terminal escape sequence in it is stripped where the prose enters the
         process rather than at each of those three readers.
         """
-        assert "\x1b" not in gh_pr._sanitize_body("before\x1b[31mafter\x00end")
-        assert gh_pr._sanitize_body("a\n\n\n\n\nb") == "a\n\nb"
-        assert gh_pr._sanitize_body(None) == ""
-        assert gh_pr._sanitize_body(12) == ""
+        assert "\x1b" not in gh_pr._clipped_body("before\x1b[31mafter\x00end")[0]
+        assert gh_pr._clipped_body("a\n\n\n\n\nb")[0] == "a\n\nb"
+        assert gh_pr._clipped_body(None)[0] == ""
+        assert gh_pr._clipped_body(12)[0] == ""
 
     def test_the_retained_buckets_are_bounded_like_the_canonical_record(self) -> None:
         """These identities are third-party and they are KEPT, so they need a bound.
@@ -1115,8 +1151,42 @@ class TestWhatPeopleSaidIsCarried:
         pending = checks["pending"]
         assert len(pending) == 2
         assert len(set(pending)) == 2, "a clip must not collapse two lanes into one"
-        assert all(name[chars - 17] == "#" for name in pending), "each keeps a digest suffix"
+        assert all(name[-17] == "#" for name in pending), "each keeps a digest suffix"
         assert "checks:incomplete" in checks["unknown"], "truncation is said out loud"
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("sk-" + "a1B2c3D4e5" * 3, "sk-" + "a1B2c3D4e5" * 3),
+            ('--password "correct horse battery staple9"', "correct horse battery staple9"),
+        ],
+        ids=["bare", "quoted"],
+    )
+    def test_no_check_name_keeps_part_of_a_key_its_cap_crosses(self, key: str, value: str) -> None:
+        """A job names itself, and the board goes to the judge. Two caps: one name's own,
+        and the longer one of a name with its workflow."""
+        assert gate.scrub_reason("", [], unclipped=f"w w {key} end") is not None
+        held = [value[i : i + 6] for i in range(len(value) - 5)]
+        for place in range(1, len(key)):
+            lead = ("w " * 60)[: 119 - place] + " "
+            name, _bucket = gh_pr._bucket({"name": lead + key + " end", "conclusion": "FAILURE"})
+            assert name.startswith("w w ") and len(name) <= 120
+            identity = gh_pr._bounded_check_identity(
+                ("w " * 100)[: 199 - place] + " " + key + " end"
+            )
+            assert len(identity) <= gh_pr.MAX_MONITOR_CHECK_IDENTITY_CHARS
+            for sent in (name, identity):
+                assert not [part for part in held if part in sent], (place, sent)
+
+    def test_two_long_check_names_stay_two_lanes(self) -> None:
+        """The digest of the whole name tells apart what the cut leaves the same."""
+        names = {
+            gh_pr._bucket({"name": lead + tail, "conclusion": "FAILURE"})[0]
+            for lead in ("build " * 25, "x" * 200)
+            for tail in ("linux", "windows")
+        }
+        assert len(names) == 4
+        assert gh_pr._bucket({"name": "b" * 120, "state": "success"})[0] == "b" * 120
 
     def test_a_whole_small_board_is_left_alone(self) -> None:
         """The bound may not invent a truncation marker on a board that fits."""
@@ -1205,18 +1275,18 @@ class TestWhatPeopleSaidIsCarried:
             "   padded on both sides   ",
             "plain",
         ):
-            text, clipped, digest = gh_pr._sanitized_body_with_clip(whole)
+            text, clipped, digest, _cut = gh_pr._clipped_body(whole)
             assert text, whole
             assert clipped is False, whole
             assert digest, whole
 
-        over = "x" * (gh_pr._MAX_BODY_CHARS + 10)
-        text, clipped, _ = gh_pr._sanitized_body_with_clip(over)
+        over = "x " * (gh_pr._MAX_BODY_CHARS // 2 + 5)
+        text, clipped, _, _cut = gh_pr._clipped_body(over)
         assert clipped is True, "a body past the limit is genuinely cut"
         assert len(text) == gh_pr._MAX_BODY_CHARS
 
         exact = "y" * gh_pr._MAX_BODY_CHARS
-        _text, clipped, _digest = gh_pr._sanitized_body_with_clip(exact)
+        _text, clipped, _digest, _cut = gh_pr._clipped_body(exact)
         assert clipped is False, "a body exactly at the limit is not cut"
 
     def test_the_digest_describes_the_whole_body_not_the_kept_prefix(self) -> None:
@@ -1228,10 +1298,10 @@ class TestWhatPeopleSaidIsCarried:
         edit is asking for.
         """
         head = "please look at this" + "x" * gh_pr._MAX_BODY_CHARS
-        before_text, before_clipped, before_digest = gh_pr._sanitized_body_with_clip(
+        before_text, before_clipped, before_digest, _cut = gh_pr._clipped_body(
             head + " and the original tail"
         )
-        after_text, after_clipped, after_digest = gh_pr._sanitized_body_with_clip(
+        after_text, after_clipped, after_digest, _cut = gh_pr._clipped_body(
             head + " and now it asks for a change"
         )
 
@@ -1247,7 +1317,7 @@ class TestWhatPeopleSaidIsCarried:
         head = "please look" + "y" * gh_pr._MAX_BODY_CHARS
 
         def digest_for(body: str) -> str:
-            text, clipped, digest = gh_pr._sanitized_body_with_clip(body)
+            text, clipped, digest, _cut = gh_pr._clipped_body(body)
             remark = gh_pr.Remark(
                 kind="comment",
                 ident="comment:1",

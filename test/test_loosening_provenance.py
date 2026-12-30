@@ -754,3 +754,32 @@ def test_endorsements_restored_on_error_puts_every_copy_back(monkeypatch) -> Non
             raise RuntimeError("restore failed")
     assert lp.endorsed_bytes("config.json") == _config(sandbox="strict")
     assert lp.endorsed_bytes("config.local.json") is None
+
+
+@pytest.mark.parametrize("saved_again", [False, True], ids=["mid-save", "save-just-ended"])
+def test_a_read_beside_a_save_is_not_reported_as_an_outside_edit(
+    _enforcing, monkeypatch, caplog, saved_again
+) -> None:
+    """A save endorses its bytes before it renames the file, so a read can pair the old
+    file with the new copy. That is Kiro Crew's own write, on a new home most of all."""
+    monkeypatch.setattr(lp, "_reported", set())
+    cfg_path = config_dir() / "config.json"
+    old, new = _config(sandbox="auto"), _config(sandbox="strict")
+    cfg_path.write_bytes(old)
+    lp.endorse_installed(cfg_path, old)
+    caplog.set_level("WARNING", logger="kiro_crew.config.loader")
+
+    with lp.endorsing("config.json", new):
+        if saved_again:
+            cfg_path.write_bytes(new)
+        assert lp.reconcile("config.json", old) == new
+        if not saved_again:
+            cfg_path.write_bytes(new)
+    assert "not the gateway's own write" not in caplog.text
+
+    # Bytes no save knows are still reported, during a save as well.
+    with lp.endorsing("config.json", old):
+        cfg_path.write_bytes(_config(sandbox="off"))
+        assert lp.reconcile("config.json", _config(sandbox="off")) == old
+        cfg_path.write_bytes(old)
+    assert "config.json on disk is not the gateway's own write" in caplog.text

@@ -740,6 +740,7 @@ async def test_a_clear_drops_the_reports_held_for_the_conversation_it_discards(
     held report is not run: the discard lands at once and takes the report with it."""
     state, slot, started, spawn, run_chat = await _hold_one_report(tmp_path)
     slot._pending_discard_conversation_key = slot.key
+    slot._desktop_run = ({"content": "what a fast desktop run did"},)
     discarded: list[str] = []
 
     async def _discard(*_a: Any, **_k: Any) -> bool:
@@ -760,6 +761,7 @@ async def test_a_clear_drops_the_reports_held_for_the_conversation_it_discards(
 
     await asyncio.gather(*state._background_tasks)
     assert discarded == ["discard"]
+    assert slot._desktop_run == ()
     settled.assert_called_once()
     assert settled.call_args.args[2] == [REPORT]
     slot.queue_append("next task")
