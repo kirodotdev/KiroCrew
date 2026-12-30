@@ -935,11 +935,11 @@ class TestPatchReach:
 
     def test_dashboard_surface_and_crew_context_gates(self, monkeypatch) -> None:
         monkeypatch.setattr(ctx, "has_dashboard_surface", lambda key: False)
-        assert len(_guidance("dashboard:x")) == 1
+        assert len(_guidance("dashboard:x")) == 2
         monkeypatch.setattr(ctx, "has_dashboard_surface", lambda key: True)
-        assert len(_guidance("dashboard:x")) == 3
+        assert len(_guidance("dashboard:x")) == 4
         monkeypatch.setattr(ctx, "_agent_includes_crew_context", lambda agent: False)
-        assert len(_guidance("dashboard:x")) == 1
+        assert len(_guidance("dashboard:x")) == 2
 
     def test_post_compaction_caps(self, rig: _Rig, monkeypatch) -> None:
         rig.seed_skill("alpha")

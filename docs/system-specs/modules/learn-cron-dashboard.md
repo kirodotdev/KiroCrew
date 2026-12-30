@@ -5735,10 +5735,17 @@ Contract:
   (`agent_sdk/held_job_notices.py`, [acp-client](acp-client.md), "A notice held for
   the running turn"). Each notice ends one sleep, one held before the sleep began
   included, and that sleep is told again when it pings again, since the reply that
-  ended it may not have reached it. A session no tab shows (a Slack thread) and a session the pool does not
+  ended it may not have reached it. A turn's first sleep beside a background job of
+  the session that still runs ends too, with `{"end_wait_reason": "job_running"}`: the
+  job's end reaches the agent by itself, so a sleep for it only keeps the turn from the
+  work the request still needs, and the result text says so. A later sleep of the same
+  turn is for something no job watches and runs its time
+  (`held_job_notices.take_running_note`). While the hourly cap on job turns would stop the turn
+  the job's end starts (`background_tasks.wake_would_stop`), a sleep beside a running job
+  goes on until `job_end`, so this turn reads the result. A session no tab shows (a Slack thread) and a session the pool does not
   hold (a cron run or a sub-agent, found through `background_settle.run_jobs`, its
-  activity left untouched; any other unknown key is still 404) end a sleep for this
-  reason only. A run's ping reads and writes no tab, though a cron run's key folds to
+  activity left untouched; any other unknown key is still 404) end a sleep for these
+  two reasons only. A run's ping reads and writes no tab, though a cron run's key folds to
   its job's tab: that tab's queue and countdown stay its own. The
   tool breaks its loop and returns a normal string — deliberately **not**
   `ToolCancelled`, whose response is suppressed.
@@ -5755,7 +5762,10 @@ Contract:
   the <n>s left: else it is lost. Was waiting for: <reason>` for a queued entry, and `Wait ended early after …: a
   background job of this session ended, and you read its result next. Wait again
   only for something other than that job. Was waiting for: <reason>` for a job's
-  end. A cancelled sleep returns no text.
+  end. For a job that still runs, `Wait ended at once, after …: a background job of
+  this session still runs, and its end reaches you by itself, …` tells the agent to do
+  first the later steps that do not need the job's whole result, then to end the turn.
+  A cancelled sleep returns no text.
 - **`until_pid`** (optional int) ends the sleep when that process exits. The
   check is a local `platform_compat.pid_exists` call (a zombie counts as exited
   on Linux and macOS, `pid_is_zombie`) every `WAIT_PING_SECS` (5s), even on an
