@@ -8,7 +8,7 @@ to, a request re-issued after a model substitution and a fresh conversation. The
 no request of its own for it. A session that was restored or forked keeps its title.
 ``session/set_title`` goes out when Crew stores another title for the chat of a running
 session (``session_names``). Both go only to a handshake that advertises
-``sessionCapabilities.title``, as the live 0.115.0 captures do. The shared host
+``sessionCapabilities.title``, as the live 0.117.1 captures do. The shared host
 (``ClaudeHarness``) does the same through the session's own state, and takes the adapter's
 echo of a rename off its reader.
 """
@@ -116,11 +116,11 @@ def _capture_capabilities(path: Path) -> dict:
 
 @pytest.mark.parametrize("capture", ["session.jsonl", "new-conversation-live.jsonl"])
 def test_the_pinned_adapter_advertises_the_verb(capture):
-    """claude-agent-acp 0.115.0, the lane pin, sends ``sessionCapabilities.title: {}``."""
+    """claude-agent-acp 0.117.1, the lane pin, sends ``sessionCapabilities.title: {}``."""
     path = _FIXTURES / "acp_frames" / "claude" / capture
     assert json.loads(path.read_text(encoding="utf-8").splitlines()[0])["_meta"][
         "agent_version"
-    ] == ("0.115.0")
+    ] == ("0.117.1")
     assert claude_mod.advertises_session_title(_capture_capabilities(path)) is True
 
 

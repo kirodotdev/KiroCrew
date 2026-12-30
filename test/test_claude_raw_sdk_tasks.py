@@ -7,7 +7,7 @@ run's agents become native cards, a background shell or Monitor task's end a not
 and a turn's first API retry a warning row.
 
 ``raw-sdk-workflow.jsonl`` and ``raw-sdk-background-shell.jsonl`` are real
-claude-agent-acp 0.115.0 frames over Claude Code 2.1.333 (their headers say what was
+claude-agent-acp 0.117.1 frames over Claude Code 2.1.341 (their headers say what was
 normalized). The ``api_retry`` frames follow the SDK's own ``SDKAPIRetryMessage``
 (``@anthropic-ai/claude-agent-sdk`` 0.3.323 ``sdk.d.ts``): no recorded run retried.
 

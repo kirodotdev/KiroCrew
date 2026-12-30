@@ -26,7 +26,7 @@ session. A claude sub-agent never takes a shared chat runtime, so the kind needs
 there.
 
 The adapter honours the list on the wire: ``focused-subagent-tools-live.jsonl`` under
-``test/fixtures/acp_frames/claude/`` is a live claude-agent-acp 0.115.0 session over
+``test/fixtures/acp_frames/claude/`` is a live claude-agent-acp 0.117.1 session over
 Claude Code 2.1.357 started with this envelope. Neither its init message nor any of its
 model requests offers a listed built-in, a control session with the same envelope minus
 the list offers each of them, and every other built-in of the control stays.
