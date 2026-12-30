@@ -33,7 +33,6 @@ from kiro_crew.validation import (
     validate_tool_args,
 )
 
-
 #: The rename route's cap on a source name.
 _NAME_MAX = 200
 
