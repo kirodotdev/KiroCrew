@@ -159,6 +159,17 @@ async def test_a_stop_nobody_answered_is_audited_as_unconfirmed(provider, monkey
 
 
 @pytest.mark.asyncio
+async def test_a_stop_the_engine_took_but_did_not_confirm_says_so(provider, monkeypatch):
+    async def _took(prov, method, params, timeout):
+        assert timeout > 31  # what the engine waits before it answers so
+        return {"results": [{"jobId": "j1", "wasRunning": True, "confirmed": False}]}
+
+    monkeypatch.setattr(bt, "provider_job_call", _took)
+    reply, outcome = await _run("stop j1", provider)
+    assert outcome == "stop_unconfirmed" and "did not confirm it yet: `j1` `npm test`." in reply
+
+
+@pytest.mark.asyncio
 async def test_a_commands_markup_characters_are_shown_as_typed(provider):
     bt.STORE.upsert(
         SID,

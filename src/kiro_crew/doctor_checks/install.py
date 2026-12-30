@@ -911,7 +911,7 @@ def _doctor_tz_data(issues: list[str]) -> None:
 
     A ``tz data`` row is printed either way. Out-of-date or missing data is an
     issue, and the remedy names the source that supplies the data: the
-    operating system's timezone package, or the ``tzdata`` Python package. A
+    operating system's updates, or the ``tzdata`` Python package. A
     running gateway keeps every zone it already loaded until it restarts, so
     the remedy ends with a restart.
     """
@@ -933,8 +933,11 @@ def _doctor_tz_data(issues: list[str]) -> None:
     print("               It still moves America/Vancouver back to UTC-8 on")
     print("               2026-11-01, so a job in that zone runs an hour late.")
     if _tz_data_from_system():
-        print("               Fix: update the operating system's timezone data")
-        print("               (the tzdata package), then restart the gateway.")
+        # One sentence for every system tree, with no branch: macOS brings this data
+        # with its own updates and Linux with the tzdata package. A tree somebody
+        # installed apart from the system gets the same sentence, on purpose.
+        print("               Fix: install your operating system's updates (on Linux, its")
+        print("               tzdata package), then restart the gateway.")
     elif cli_doctor.pip_install_channel_available():
         print(f"{render._INDENT}Fix: {cli_doctor.pip_install_command_for('-U', 'tzdata')}")
         print("               then restart the gateway.")

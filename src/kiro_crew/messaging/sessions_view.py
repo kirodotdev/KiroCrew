@@ -24,6 +24,7 @@ from kiro_crew import history_turn_state
 from kiro_crew.config.paths import data_home
 from kiro_crew.cron_service.identity import is_stateless_cron_run_key
 from kiro_crew.history import transcript_sort_key, transcript_stem
+from kiro_crew.history_late_results import merged
 from kiro_crew.mrkdwn_title import (
     is_slack_session_key,
     slack_title_text,
@@ -449,6 +450,7 @@ def _collect_recent_sessions(
         agent = "kirocrew"
         dismissed = False
         msgs: list[dict] = []
+        saved: list[dict] = []
 
         for line in lines:
             try:
@@ -471,8 +473,11 @@ def _collect_recent_sessions(
                 agent = d.get("agent") or agent
                 dismissed = bool(d.get("closed"))
                 continue
-            if not with_messages:
-                continue
+            if with_messages:
+                saved.append(d)
+
+        # A reply's last word can be on a later row of the file.
+        for d in merged(saved):
             role = d.get("role", "")
             if role not in ("user", "assistant"):
                 continue

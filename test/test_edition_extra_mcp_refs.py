@@ -14,6 +14,7 @@ placeholder the MCP page writes for the server never grants it in ``allowedTools
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,7 @@ from kiro_crew.agent_files import (
 from kiro_crew.agent_materialization import guide_platform, mcp_aliases
 from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.kiro_cli import SPEC_PERMISSIONS_MIN_VERSION
+from kiro_crew.mcp_file_save import HalfSaved
 from kiro_crew.mcp_utils import mcp_server_alias
 
 EXTRA = "edition-late"
@@ -327,6 +329,24 @@ def test_a_store_entry_s_env_reaches_every_spec_derived_from_the_template(
     agent.rebuild_agent_config()
     for label, entry in _entries(rebuildable, tmp_path).items():
         assert entry["env"] == {"EDITION_MODE": "full", **store_env}, label
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux saves the store in place")
+def test_a_rebuild_during_a_cut_short_save_keeps_the_users_env_in_every_spec(
+    rebuildable: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    edition = {"command": agent._KIROCREW_BIN, "args": _EDITION_ARGS, "env": _EDITION_ENV}
+    _supply(monkeypatch, {EXTRA: edition})
+    _write_store_env({"USER_KEY": "mine"})
+    agent.rebuild_agent_config()
+    before = _entries(rebuildable, tmp_path)
+    store = agent._user_dir() / "mcp.json"
+    store.write_bytes(b"\0" + store.read_bytes()[1:])
+
+    with pytest.raises(HalfSaved):  # each spec it could not build again stays as it was
+        agent.rebuild_agent_config()
+    assert _entries(rebuildable, tmp_path) == before
+    assert all(entry["env"]["USER_KEY"] == "mine" for entry in before.values())
 
 
 def test_a_store_path_is_emitted_in_every_derived_spec_as_in_the_default(

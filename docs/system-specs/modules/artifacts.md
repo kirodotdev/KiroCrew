@@ -1758,7 +1758,12 @@ column in the agent's own `view.html`, `timed_out` when the run hit its limit, o
 too: the frame catches a callback's throw so the page's other callbacks still run, and
 hands it to a hook only the check installs before the page
 (`dashboard_frame.CALLBACK_THREW_HOOK`), which reports it as a script error (a thrown
-`Error` with the line it was thrown on); the tab installs no hook.
+`Error` with the line it was thrown on); the tab installs no hook. A script error or
+unhandled rejection the page marks handled (`window.onerror` returning `true`, or
+`preventDefault()` in its own listener) counts too, because the tab's init guard counts it
+and withholds the ready beacon: a script the check installs before the page
+(`dashboard_verify_handled.REPORT_HANDLED_JS`) hands each such event to a DevTools binding,
+and the result carries a note saying the page's handler hid it.
 **The page is not given the record.** The check runs before the page is applied, so a page that is not live never receives a value: the read `LivePage.arm` builds for the tab is taken inside the
 gateway only to be copied (`dashboard_synth.synthesize`), and the browser is handed the
 copy alone. The copy keeps the record's shape -- the fields the package declares, list
