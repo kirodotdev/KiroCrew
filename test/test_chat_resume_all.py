@@ -1003,6 +1003,7 @@ def test_a_second_press_during_a_run_is_refused_and_dispatches_nothing(
             "code": mod.RESUME_ALL_RUNNING_CODE,
             "run_id": first[1]["run_id"],
             "total": 3,
+            "wake": False,
         },
     )
     assert sorted(starts_after_first) == ["s0", "s1", "s2"], "one run, one start per slot"
