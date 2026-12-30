@@ -1,14 +1,15 @@
 """The Polly ``--text`` value for a Windows ``.cmd`` / ``.bat`` AWS CLI launcher.
 
 ``cmd.exe`` re-parses a batch launcher's command line, so for one the SSML goes
-in a temp file the CLI loads through ``file://``. Every other launcher and
-platform keeps the SSML in the argv, as on main. The temp file is removed on
+in a temp file the CLI loads through ``file://``; on POSIX the text goes in one
+too, off the argv. Other Windows launchers keep main's argv. The file is removed on
 every exit of ``_synthesize_polly``, and the child env is main's.
 """
 
 from __future__ import annotations
 
 import asyncio
+import builtins
 import json
 import os
 import sys
@@ -56,11 +57,138 @@ def _recording_mkstemp(created: list[str]):
     return recording
 
 
-class TestPollyTextArgs:
-    def test_not_windows_keeps_the_argv(self, monkeypatch) -> None:
-        monkeypatch.setattr(f"{_MOD}.IS_WINDOWS", False)
-        assert polly_text_args("/opt/aws.cmd", _SSML) == (["--text", _SSML], None)
+def _break(m, site: str, fault: type[BaseException]) -> None:
+    """Make the text file's ``mkstemp`` or its ``open`` raise ``fault``."""
+    real_mkstemp = tempfile.mkstemp
 
+    def refuse(*a, **k):
+        if site == "mkstemp" and k.get("suffix") != ".ssml":
+            return real_mkstemp(*a, **k)
+        raise fault(28, "injected") if fault is OSError else fault.__new__(fault)
+
+    if site == "mkstemp":
+        m.setattr(voice_reply_polly_text.tempfile, "mkstemp", refuse)
+    else:
+        m.setattr(voice_reply_polly_text, "open", refuse, raising=False)
+
+
+# Every builtin exception class that is not an OSError (groups need members, so not them).
+_NOT_OS_ERRORS = sorted(
+    (
+        c
+        for c in vars(builtins).values()
+        if isinstance(c, type)
+        and issubclass(c, BaseException)
+        and not issubclass(c, (OSError, BaseExceptionGroup))
+    ),
+    key=lambda c: c.__name__,
+)
+_MARKER = "PRIVATE-REPLY-MARKER"
+# (the locale variables the child sees, whether the text goes to the file)
+_POSIX_CELLS = [
+    ("", True),
+    ("LANG=C", True),
+    ("LC_ALL=POSIX LANG=en_US.ISO-8859-1", True),
+    ("LANG=en_US.UTF-8", True),
+    ("LC_CTYPE=UTF-8", True),
+    ("LANG=de_DE.utf8@euro", True),
+    ("LANG=C.UTF-8 AWS_CLI_FILE_ENCODING=utf8", True),
+    ("LANG=en_US.ISO-8859-1", False),
+    ("LANG=en_US", False),
+    ("LC_ALL=zh_CN.GBK LANG=en_US.UTF-8", False),
+    ("LC_CTYPE=ja_JP.eucJP LANG=C", False),
+    ("LANG=C.UTF-8 AWS_CLI_FILE_ENCODING=cp1252", False),
+    ("LANG=C.UTF-8 AWS_CLI_FILE_ENCODING=no-such-codec", False),
+    # Python's codec lookup drops these characters; a child's may not.
+    ("LC_ALL=C AWS_CLI_FILE_ENCODING=utf\u00ad8", False),
+    ("LANG=C.UTF-8 AWS_CLI_FILE_ENCODING=utf-8\u00a0", False),
+    ("LC_ALL=ja_JP.eucJP LC_CTYPE=en_US.UTF-8", False),
+    ("LC_ALL=en_US.UTF-8 LC_CTYPE=ja_JP.eucJP", True),
+]
+_TEXTS = [
+    f"<speak>{_MARKER} caf\u00e9 \u4f60\u597d \U0001f600</speak>",
+    f"{_MARKER} plain text",
+    "file:///etc/hostname",
+    "https://example.com/x",
+]
+
+
+def _posix(monkeypatch, spec: str = "LANG=en_US.UTF-8") -> None:
+    """A POSIX host whose child sees exactly ``spec`` of the locale variables."""
+    monkeypatch.setattr(f"{_MOD}.IS_WINDOWS", False)
+    for name in ("LC_ALL", "LC_CTYPE", "LANG", "AWS_CLI_FILE_ENCODING"):
+        monkeypatch.delenv(name, raising=False)
+    for pair in filter(None, spec.split(" ")):
+        monkeypatch.setenv(*pair.split("="))
+
+
+class TestPosixTextArgs:
+    @pytest.mark.parametrize("spec,to_file", _POSIX_CELLS)
+    @pytest.mark.parametrize("text", _TEXTS)
+    def test_the_text_is_in_an_owner_only_file_or_on_main_s_argv(
+        self, monkeypatch, tmp_path, spec, to_file, text
+    ) -> None:
+        _posix(monkeypatch, spec)
+        with monkeypatch.context() as m:
+            m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(tmp_path))
+            args, path = polly_text_args("/usr/bin/aws", text)
+        if not to_file:
+            assert (args, path) == (["--text", text], None)
+            assert list(tmp_path.iterdir()) == []
+            return
+        assert path is not None and args == ["--text", f"file://{path}"]
+        assert text not in args[1] and _MARKER not in args[1]
+        with open(path, "rb") as f:
+            assert f.read() == os.fsencode(text), "the bytes the argv would have carried"
+        assert os.name != "posix" or os.stat(path).st_mode & 0o777 == 0o600
+
+    @pytest.mark.parametrize("marker,kept", [("$", True), ("%", False)])
+    def test_only_a_dollar_in_the_temp_dir_keeps_the_argv(
+        self, monkeypatch, tmp_path, marker, kept
+    ) -> None:
+        _posix(monkeypatch)
+        odd = tmp_path / f"a{marker}b"
+        odd.mkdir()
+        with monkeypatch.context() as m:
+            m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(odd))
+            args, path = polly_text_args("/usr/bin/aws", _SSML)
+        assert (args == ["--text", _SSML]) is kept
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="the POSIX argv encoding")
+    def test_a_lone_surrogate_ends_as_it_did_on_the_argv(self, monkeypatch, tmp_path) -> None:
+        _posix(monkeypatch)
+        escaped = "<speak>\udc80</speak>"  # the argv carries this one as a raw byte
+        with monkeypatch.context() as m:
+            m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(tmp_path))
+            assert polly_text_args("/usr/bin/aws", escaped) == (["--text", escaped], None)
+            with pytest.raises(UnicodeEncodeError):
+                polly_text_args("/usr/bin/aws", "<speak>lone \ud800 one</speak>")
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize("site", ["mkstemp", "open"])
+    @pytest.mark.parametrize("fault", [OSError, *_NOT_OS_ERRORS])
+    def test_a_fault_making_the_file_keeps_the_argv_or_is_raised_and_leaves_nothing(
+        self, monkeypatch, tmp_path, site, fault
+    ) -> None:
+        # OSError: main's answer. Main makes no file on POSIX and speaks from the argv.
+        # Any other Exception (ValueError, MemoryError, ...): NOT main's answer. This is
+        # the named row "POSIX, a fault in the text-file step that is not an OSError":
+        # main still speaks from the argv, this code raises and the sentence is not
+        # spoken. Reached by injection only.
+        # KeyboardInterrupt and its kind: an interrupt is raised, never swallowed.
+        _posix(monkeypatch)
+        with monkeypatch.context() as m:
+            m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(tmp_path))
+            _break(m, site, fault)
+            if fault is OSError:
+                assert polly_text_args("/usr/bin/aws", _SSML) == (["--text", _SSML], None)
+            else:
+                with pytest.raises(fault):
+                    polly_text_args("/usr/bin/aws", _SSML)
+        assert list(tmp_path.iterdir()) == []
+
+
+class TestPollyTextArgs:
     @pytest.mark.parametrize("aws_bin", ["C:\\aws\\aws.exe", "C:\\aws\\aws.EXE", "aws"])
     def test_an_exe_keeps_the_argv(self, monkeypatch, aws_bin) -> None:
         monkeypatch.setattr(f"{_MOD}.IS_WINDOWS", True)
@@ -128,6 +256,38 @@ class TestPollyTextArgs:
             with pytest.raises(OSError):
                 polly_text_args("C:\\aws\\aws.cmd", _SSML)
         assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize("site", ["mkstemp", "open"])
+    @pytest.mark.parametrize("fault", [OSError, *_NOT_OS_ERRORS])
+    def test_any_fault_making_the_file_is_raised_and_leaves_nothing(
+        self, monkeypatch, tmp_path, site, fault
+    ) -> None:
+        # Main's answer for a batch launcher, measured on main for each site and fault.
+        monkeypatch.setattr(f"{_MOD}.IS_WINDOWS", True)
+        with monkeypatch.context() as m:
+            m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(tmp_path))
+            _break(m, site, fault)
+            with pytest.raises(fault):
+                polly_text_args("C:\\aws\\aws.cmd", _SSML)
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_failed_removal_still_raises_the_write_s_error(self, monkeypatch, tmp_path) -> None:
+        # Main's answer for a batch launcher, measured on main.
+        monkeypatch.setattr(f"{_MOD}.IS_WINDOWS", True)
+        real_unlink = os.unlink
+
+        def locked(path, *a, **k):
+            if str(path).endswith(".ssml"):
+                raise PermissionError(13, "the file is locked")
+            return real_unlink(path, *a, **k)
+
+        with monkeypatch.context() as m:
+            m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(tmp_path))
+            _break(m, "open", OSError)
+            m.setattr(voice_reply_polly_text.os, "unlink", locked)
+            with pytest.raises(OSError) as raised:
+                polly_text_args("C:\\aws\\aws.cmd", _SSML)
+        assert raised.value.errno == 28
 
 
 class TestSynthesizePollyBatchLauncher:
@@ -269,6 +429,62 @@ class TestSynthesizePollyBatchLauncher:
         assert [p for p in created if os.path.exists(p)] == []
 
 
+class TestSynthesizePollyPosix(TestSynthesizePollyBatchLauncher):
+    """Every exit of the batch-launcher class again, on a POSIX host."""
+
+    @pytest.fixture(autouse=True)
+    def _posix_host(self, _batch_launcher, _floor_monkeypatch):
+        _posix(_floor_monkeypatch)  # the launcher's name plays no part off Windows
+
+    test_a_failed_write_runs_no_cli_and_leaves_nothing = None  # the batch launcher's end
+
+    @pytest.mark.parametrize("broken", ["mkstemp", "open"])
+    @pytest.mark.asyncio
+    async def test_a_failed_write_speaks_from_main_s_argv_and_leaves_nothing(
+        self, monkeypatch, tmp_path, broken
+    ) -> None:
+        real_mkstemp = tempfile.mkstemp
+        seen: dict = {}
+
+        def refuse(*a, **k):
+            if broken == "mkstemp" and k.get("suffix") != ".ssml":
+                return real_mkstemp(*a, **k)
+            raise OSError(28, "No space left on device")
+
+        async def fake_exec(*cmd, **kwargs):
+            seen["text"] = cmd[cmd.index("--text") + 1]
+            with open(cmd[-1], "wb") as f:
+                f.write(b"x" * 200)
+            return _mock_subprocess()
+
+        with monkeypatch.context() as m:
+            m.setattr(voice_reply_polly_text.tempfile, "tempdir", str(tmp_path))
+            if broken == "mkstemp":
+                m.setattr(voice_reply_polly_text.tempfile, "mkstemp", refuse)
+            else:
+                m.setattr(voice_reply_polly_text, "open", refuse, raising=False)
+            with patch("asyncio.create_subprocess_exec", side_effect=fake_exec):
+                _unlink(await _synthesize_polly(_SSML))
+        assert seen["text"] == _SSML
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_no_reply_text_is_on_the_argv(self) -> None:
+        ssml = text_to_ssml(f"{_MARKER} the diagnosis is in this sentence.", engine="generative")
+        seen: dict = {}
+        read = self._exec(seen, _mock_subprocess())
+
+        async def recording(*cmd, **kwargs):
+            seen["argv"] = cmd
+            return await read(*cmd, **kwargs)
+
+        with patch("asyncio.create_subprocess_exec", side_effect=recording):
+            _unlink(await _synthesize_polly(ssml))
+        assert seen["content"] == ssml and _MARKER in ssml
+        assert not [arg for arg in seen["argv"] if _MARKER in arg or "<speak" in arg]
+        assert not os.path.exists(seen["text_path"])
+
+
 class TestPreparedOffTheLoop:
     @pytest.fixture(autouse=True)
     def _batch_launcher(self, _floor_monkeypatch, _polly_consented):
@@ -326,6 +542,243 @@ class TestPreparedOffTheLoop:
         spawned.assert_not_called()
         assert len(made) == 1 and made[0]
         assert not os.path.exists(made[0])
+
+    @staticmethod
+    def _gates(monkeypatch, tmp_path, *, hold: str):
+        """Hold the worker ``before`` it makes the file or ``after`` it has made it.
+
+        Nothing inside the text-file step is patched. ``returned`` is set once the
+        worker's whole ``prepare`` has run, hand-over included.
+        """
+        loop = asyncio.get_running_loop()
+        gates = {
+            "entered": asyncio.Event(),
+            "release": threading.Event(),
+            "returned": threading.Event(),
+            "made": [],
+        }
+        real_args = voice_reply_polly_text.polly_text_args
+        real_hop = voice_reply_polly_text.shielded_prepare_off_loop
+
+        def held(aws_bin, text):
+            if hold == "before":
+                loop.call_soon_threadsafe(gates["entered"].set)
+                # Bounded so a broken test cannot strand the worker thread.
+                gates["release"].wait(default_timeout())
+            args, path = real_args(aws_bin, text)
+            gates["made"].append(path)
+            if hold == "after":
+                loop.call_soon_threadsafe(gates["entered"].set)
+                gates["release"].wait(default_timeout())
+            return args, path
+
+        async def hop(prepare, **kwargs):
+            def watched():
+                try:
+                    return prepare()
+                finally:
+                    gates["returned"].set()
+
+            return await real_hop(watched, **kwargs)
+
+        monkeypatch.setattr(voice_reply_polly_text.tempfile, "tempdir", str(tmp_path))
+        monkeypatch.setattr(voice_reply_polly_text, "polly_text_args", held)
+        monkeypatch.setattr(voice_reply_polly_text, "shielded_prepare_off_loop", hop)
+        return gates
+
+    @staticmethod
+    async def _cancel_every_task() -> list:
+        """What ``asyncio.run`` does when its loop ends: cancel every task, wait for all."""
+        me = asyncio.current_task()
+        victims = [t for t in asyncio.all_tasks() if t is not me]
+        for victim in victims:
+            victim.cancel()
+        return await asyncio.wait_for(
+            asyncio.gather(*victims, return_exceptions=True), default_timeout()
+        )
+
+    @pytest.mark.asyncio
+    async def test_every_task_cancelled_while_the_worker_holds_the_file_leaves_nothing(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gates = self._gates(monkeypatch, tmp_path, hold="after")
+        with patch("asyncio.create_subprocess_exec", AsyncMock()) as spawned:
+            task = asyncio.ensure_future(_synthesize_polly(_SSML))
+            await await_until(gates["entered"], what="the worker having made the ssml file")
+            ended = await self._cancel_every_task()
+            # The call has ended; the worker returns only now, to nobody.
+            gates["release"].set()
+            assert gates["returned"].wait(default_timeout())
+        assert task.cancelled() and len(ended) >= 2
+        spawned.assert_not_called()
+        assert len(gates["made"]) == 1 and gates["made"][0]
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_every_task_cancelled_once_the_worker_has_returned_leaves_nothing(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gates = self._gates(monkeypatch, tmp_path, hold="before")
+        with patch("asyncio.create_subprocess_exec", AsyncMock()) as spawned:
+            task = asyncio.ensure_future(_synthesize_polly(_SSML))
+            await await_until(gates["entered"], what="the worker about to make the ssml file")
+            gates["release"].set()
+            # No await between the worker's return and the cancel: the loop has
+            # not handed the result to the call yet.
+            assert gates["returned"].wait(default_timeout())
+            await self._cancel_every_task()
+        assert task.cancelled()
+        spawned.assert_not_called()
+        assert len(gates["made"]) == 1 and gates["made"][0]
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_a_call_closed_while_the_worker_holds_the_file_leaves_nothing(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        gates = self._gates(monkeypatch, tmp_path, hold="after")
+        with patch("asyncio.create_subprocess_exec", AsyncMock()) as spawned:
+            call = _synthesize_polly(_SSML)
+            task = asyncio.ensure_future(call)
+            await await_until(gates["entered"], what="the worker having made the ssml file")
+            call.close()  # a dropped loop: the call ends on GeneratorExit, not a cancel
+            gates["release"].set()
+            assert gates["returned"].wait(default_timeout())
+            await self._cancel_every_task()
+        assert task.done()
+        spawned.assert_not_called()
+        assert len(gates["made"]) == 1 and gates["made"][0]
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_an_end_during_the_hand_over_waits_for_the_worker(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """The call ends while the worker is handing the file over: the end waits its turn."""
+        loop_thread = threading.get_ident()
+        in_hand_over = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        finish = threading.Event()
+        end_waited = threading.Event()
+
+        class Gate:
+            def __init__(self) -> None:
+                self._lock = threading.Lock()
+
+            def __enter__(self) -> None:
+                if threading.get_ident() == loop_thread:
+                    end_waited.set()
+                    self._lock.acquire()
+                    return
+                self._lock.acquire()
+                loop.call_soon_threadsafe(in_hand_over.set)
+                finish.wait(default_timeout())
+
+            def __exit__(self, *exc) -> None:
+                self._lock.release()
+
+        class Threading:
+            Lock = Gate
+
+        def let_the_worker_finish() -> None:
+            end_waited.wait(default_timeout())
+            finish.set()
+
+        gates = self._gates(monkeypatch, tmp_path, hold="none")
+        monkeypatch.setattr(voice_reply_polly_text, "threading", Threading, raising=False)
+        releaser = threading.Thread(target=let_the_worker_finish, daemon=True)
+        with patch("asyncio.create_subprocess_exec", AsyncMock()) as spawned:
+            task = asyncio.ensure_future(_synthesize_polly(_SSML))
+            try:
+                await await_until(in_hand_over, what="the worker inside the hand-over")
+                releaser.start()
+                await self._cancel_every_task()
+                waited = end_waited.is_set()
+            finally:
+                end_waited.set()
+                finish.set()
+            assert gates["returned"].wait(default_timeout())
+        assert waited and task.cancelled()
+        spawned.assert_not_called()
+        assert len(gates["made"]) == 1 and gates["made"][0]
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.asyncio
+    async def test_cancel_while_writing_unlinks_the_file_once(self, monkeypatch, tmp_path) -> None:
+        gates = self._gates(monkeypatch, tmp_path, hold="after")
+        real_unlink = os.unlink
+        unlinked: list[str] = []
+
+        def counting(path, *a, **k):
+            unlinked.append(os.fspath(path))
+            return real_unlink(path, *a, **k)
+
+        monkeypatch.setattr(os, "unlink", counting)
+        with patch("asyncio.create_subprocess_exec", AsyncMock()):
+            task = asyncio.ensure_future(_synthesize_polly(_SSML))
+            await await_until(gates["entered"], what="the worker having made the ssml file")
+            task.cancel()
+            gates["release"].set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, default_timeout())
+        assert unlinked.count(gates["made"][0]) == 1
+        assert list(tmp_path.iterdir()) == []
+
+    @pytest.mark.parametrize("fault", [PermissionError(13, "injected"), ValueError("injected")])
+    @pytest.mark.asyncio
+    async def test_a_failed_removal_at_a_cancelled_end_still_raises_the_cancel(
+        self, monkeypatch, tmp_path, fault
+    ) -> None:
+        gates = self._gates(monkeypatch, tmp_path, hold="after")
+        real_unlink = os.unlink
+
+        def locked(path, *a, **k):
+            if os.fspath(path).endswith(".ssml"):
+                raise fault
+            return real_unlink(path, *a, **k)
+
+        with monkeypatch.context() as m:
+            m.setattr(os, "unlink", locked)
+            with patch("asyncio.create_subprocess_exec", AsyncMock()):
+                task = asyncio.ensure_future(_synthesize_polly(_SSML))
+                await await_until(gates["entered"], what="the worker having made the ssml file")
+                task.cancel()
+                gates["release"].set()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, default_timeout())
+        assert [p.name for p in tmp_path.iterdir()] == [os.path.basename(gates["made"][0])]
+
+
+def test_a_removal_swallows_an_error_and_lets_an_interrupt_travel(monkeypatch, tmp_path) -> None:
+    """The removal the async wrapper runs when a call ends with no result."""
+    target = tmp_path / "reply.ssml"
+    seen: list[str] = []
+
+    def refuse(fault):
+        def unlink(path, *a, **k):
+            seen.append(os.fspath(path))
+            raise fault
+
+        return unlink
+
+    voice_reply_polly_text._remove(None)
+    for fault in (PermissionError(13, "injected"), ValueError("injected")):
+        with monkeypatch.context() as m:
+            m.setattr(os, "unlink", refuse(fault))
+            voice_reply_polly_text._remove(str(target))
+    with monkeypatch.context() as m:
+        m.setattr(os, "unlink", refuse(KeyboardInterrupt()))
+        with pytest.raises(KeyboardInterrupt):
+            voice_reply_polly_text._remove(str(target))
+    assert seen == [str(target)] * 3
+
+
+class TestPreparedOffTheLoopPosix(TestPreparedOffTheLoop):
+    """Every end of the off-loop hop again, on a POSIX host."""
+
+    @pytest.fixture(autouse=True)
+    def _posix_host(self, _batch_launcher, _floor_monkeypatch):
+        _posix(_floor_monkeypatch)  # the launcher's name plays no part off Windows
 
 
 _DUMPER = """import json, locale, os, sys
