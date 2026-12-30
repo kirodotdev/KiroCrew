@@ -68,6 +68,10 @@ def _window():
         ("gh pr review --comment 1155 -b ok", {"1155"}),
         ("gh pr comment --attach shot.png 1155", {"1155"}),
         ("gh pr merge --squash  1155;", {"1155"}),
+        # A JSON-encoded call closes the command right after the number.
+        ('{"command": "gh pr merge --squash 1155"}', {"1155"}),
+        # A short option with its value attached takes no next word.
+        ("gh pr review -Rocto/web 1155 --approve", {"1155"}),
         # The REST paths of a pull request or an issue.
         ("gh api -X PUT repos/octo/demo/pulls/1155/merge", {"1155"}),
         ("gh api repos/octo/demo/issues/1155/comments -f body=ok", {"1155"}),
@@ -108,6 +112,8 @@ def test_a_number_cut_at_the_gh_pr_window_end_is_not_read():
     path = "x" * 236
     assert tokens(f"gh pr edit --body-file {path} 4512") == set()
     assert tokens(f"gh pr edit --body-file {path[:200]} 4512") == {"4512"}
+    # The window ends on the space after a whole number: it is read.
+    assert tokens(f"gh pr edit --body-file {path[:233]} 4512 --title ok") == {"4512"}
 
 
 @pytest.mark.parametrize(
@@ -127,7 +133,7 @@ def test_a_guessed_pr_number_is_refused_in_every_word_order(command):
     window = guard.BatchWindow()
     window.note_prompt("merge the ready one")
     window.dispatched("r", guard.READ, "gh pr list", text="")
-    window.dispatched("w", kind, command, text="")
+    window.dispatched("w", kind, command, text=json.dumps({"command": command}))
     assert kind == guard.WRITE
     assert window.refusal_for("w", kind) is not None
 

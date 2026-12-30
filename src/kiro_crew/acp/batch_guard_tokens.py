@@ -101,6 +101,9 @@ _GH_PR_VERB_VALUED_OPTIONS = {
 #: What may follow a PR number read after options, in the same word: nothing,
 #: or a shell operator ending the command (``4512;``, ``4512&&``).
 _COMMAND_ENDS = frozenset(";|&)")
+#: Characters an outer frame closes a command with (a JSON-encoded call's
+#: ``"}``), stripped from a word's end before it is read.
+_FRAME_CLOSERS = "\"'}],"
 #: Characters of a ``gh pr <verb> ...`` command read for its PR number.
 _GH_PR_WINDOW_CHARS = 256
 #: REST API path words a bare PR or issue number follows, besides ``pull/7``:
@@ -210,11 +213,15 @@ def _leading_word(text: str) -> str:
 
 def _takes_value(word: str, valued: frozenset[str]) -> bool:
     """Whether option *word* consumes the next word: a valued option without an
-    inline ``=value``, or a short-flag bundle (``-ab``) ending in a valued one."""
+    inline ``=value``, or a short-flag bundle (``-ab``) read left to right whose
+    first valued flag is its last letter (``-Rocto/web`` carries its value)."""
     if "=" in word:
         return False
     if not word.startswith("--") and len(word) > 2:
-        return "-" + word[-1] in valued
+        for i in range(1, len(word)):
+            if "-" + word[i] in valued:
+                return i == len(word) - 1
+        return False
     return word in valued
 
 
@@ -223,8 +230,10 @@ def _gh_pr_operand(verb: str, rest: str, cut: bool) -> str:
     no option is read as it always was (its leading word characters). Past
     options, the operand is the first word that is no option or valued option's
     value, and it counts only when it is digits alone or digits ending the
-    command (``4512;``). The scan stops at a quote or a line break, whose words
-    it cannot split, and drops a last word *cut* at the window's end."""
+    command (``4512;``). Closing quotes and brackets that end a word are an
+    outer frame's (a JSON-encoded call ends ``4512"}``); any other quote opens
+    a value a space split cannot read, so the scan stops there, and at a line
+    break. A last word *cut* at the window's end is dropped."""
     words = [word for word in rest.split(" ") if word]
     if not words or not words[0].startswith("-"):
         return _leading_word(words[0]) if words else ""
@@ -232,9 +241,12 @@ def _gh_pr_operand(verb: str, rest: str, cut: bool) -> str:
         words.pop()
     valued = _GH_PR_VALUED_OPTIONS | _GH_PR_VERB_VALUED_OPTIONS.get(verb, frozenset())
     skip = False
-    for word in words:
+    for framed in words:
+        word = framed.rstrip(_FRAME_CLOSERS)
         if '"' in word or "'" in word or "\n" in word:
             return ""
+        if not word:
+            continue
         if skip:
             skip = False
         elif word.startswith("-") and len(word) > 1:
@@ -255,7 +267,9 @@ def _gh_pr_numbers(text: str, out: set[str]) -> None:
             end = at + 6 + _GH_PR_WINDOW_CHARS
             verb, space, rest = text[at + 6 : end].partition(" ")
             if space and verb in _GH_PR_VERBS:
-                number = _gh_pr_operand(verb, rest, cut=end < len(text))
+                # The window splits its last word when text runs on unbroken.
+                cut = end < len(text) and text[end] != " " and text[end - 1] != " "
+                number = _gh_pr_operand(verb, rest, cut)
                 if _ascii_digits(number, 1, 7):
                     out.add(number)
         at = text.find("gh pr ", at + 1)
