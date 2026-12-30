@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.lesson_tiers import LESSON_APPLIES_VALUES
 
 # ── Constants ──
@@ -440,8 +441,24 @@ JIRA_ISSUE_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]+-\d+$")
 # Valid Jira site URL pattern (Atlassian Cloud only)
 JIRA_SITE_URL_RE = re.compile(r"^https://[a-zA-Z0-9][a-zA-Z0-9._-]{0,253}\.atlassian\.net/?$")
 
-# Valid cron job ID pattern (hex)
-_JOB_ID_RE = re.compile(r"^[a-f0-9]{1,16}$")
+# A cron job id, the grammar the cron tool schemas (but ``cron_remove``'s) and the
+# hand trigger in ``cron_trigger`` share. New jobs get 8 lowercase hex characters,
+# but a store carried over from an older install can hold other ids, which the
+# scheduler runs, so any id safe in a URL path and a file name is accepted. It is
+# lowercase (on a case-insensitive disk ``ABC`` and ``abc`` share one history file
+# and transcript), starts with a letter or digit (never history's ``_index`` file,
+# never a CLI flag), and is never a Windows device name (``nul``, ``com1``), which
+# Windows opens as the device even with ``.jsonl`` after it. ``\A``/``\Z``, not
+# ``^``/``$``: the schema engine uses ``match``, and ``$`` matches before a newline.
+_JOB_ID_RE = re.compile(
+    r"\A(?!(?i:" + "|".join(sorted(WINDOWS_DEVICE_STEMS)) + r")\Z)[a-z0-9][a-z0-9_-]{0,63}\Z"
+)
+
+# ``cron_remove``'s job id keeps the hex grammar new jobs are given, so the MCP
+# tool refuses a carried-over id. Removal deletes the job's ``<id>.jsonl`` run
+# history by name, and on a case-insensitive file system ``daily-report`` and
+# its twin ``Daily-Report`` share that one file.
+_REMOVE_JOB_ID_RE = re.compile(r"^[a-f0-9]{1,16}$")
 
 # A cron caller_session is "cron:<job_id>" or "cron:<job_id>:<run_id>".
 # Validates the field before it escalates send_message routing from
