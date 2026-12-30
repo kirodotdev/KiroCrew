@@ -306,6 +306,60 @@ def test_a_persons_stop_that_did_not_happen_is_taken_back(wired, monkeypatch, _f
     assert len(notes) == 2 and "it still runs" in notes[1]
 
 
+@pytest.mark.parametrize("route", ["cancel", "cancel_all"])
+@pytest.mark.parametrize(("confirmed", "ends"), [(False, False), (False, True), (True, False)])
+def test_a_persons_stop_the_engine_did_not_confirm_is_said_so(
+    wired, monkeypatch, _fresh_store, route, confirmed, ends
+):
+    """The engine took the stop, so the job is neither stopped nor left alone yet."""
+    state, slot = wired
+    for job in ("j", "done"):
+        _fresh_store.upsert("sid-1", bt.BACKEND_KAS, job, status=bt.STATUS_RUNNING)
+    notes: list[str] = []
+
+    async def call(_p: Any, method: str, params: dict, _t: float) -> dict:
+        if method == bt.METHOD_STEER:
+            notes.append(params["message"])
+            return {"queued": True}
+        if ends:
+            _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "j", status=bt.STATUS_CANCELLED)
+        jobs = [{"jobId": "j", "wasRunning": True, "confirmed": confirmed}]
+        if route == "cancel_all":
+            jobs.append({"jobId": "done", "wasRunning": True, "confirmed": True})
+        return {"jobs": jobs}
+
+    monkeypatch.setattr(bt, "provider_job_call", call)
+    request = _request(state, "/x", {"slot": slot.key, "task_id": "j"})
+    request["is_dashboard_user"] = True
+    assert asyncio.run(_stop_route(route)(request)).status == 202
+    if confirmed or ends:
+        assert len(notes) == 1
+    else:
+        assert len(notes) == 2 and "(j)" in notes[1] and "(done)" not in notes[1]
+        assert "accepted the stop" in notes[1] and "it may still run" in notes[1]
+        assert "could not stop" not in notes[1]
+
+
+def test_an_unconfirmed_stop_of_a_job_that_started_meanwhile_is_told(
+    wired, monkeypatch, _fresh_store
+):
+    state, slot = wired
+    notes: list[str] = []
+
+    async def call(_p: Any, method: str, params: dict, _t: float) -> dict:
+        if method == bt.METHOD_STEER:
+            notes.append(params["message"])
+            return {"queued": True}
+        _fresh_store.upsert("sid-1", bt.BACKEND_KAS, "late", status=bt.STATUS_RUNNING)
+        return {"jobs": [{"jobId": "late", "wasRunning": True, "confirmed": False}]}
+
+    monkeypatch.setattr(bt, "provider_job_call", call)
+    request = _request(state, "/x", {"slot": slot.key})
+    request["is_dashboard_user"] = True
+    asyncio.run(routes.api_background_task_cancel_all(request))
+    assert len(notes) == 1 and "(late)" in notes[0] and "accepted the stop" in notes[0]
+
+
 def test_a_failed_stop_all_sends_one_note_for_every_job_that_still_runs(
     wired, monkeypatch, _fresh_store
 ):

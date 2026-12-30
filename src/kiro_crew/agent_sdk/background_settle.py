@@ -365,8 +365,9 @@ async def stop_running(
 
     *only*: the one job id a person's Stop names; every other job runs on.
     *results*: when given, gets each asked job's id with how its stop ended:
-    ``confirmed``, ``refused`` (the engine itself answered with an error) or
-    ``unanswered``, so a person's Stop can say which, job by job.
+    ``confirmed``, ``unconfirmed`` (the engine took the stop and did not say that the
+    job ended), ``refused`` (the engine itself answered with an error) or ``unanswered``,
+    so a person's Stop can say which, job by job.
 
     Each list holds job descriptions. Recorded first as Kiro Crew's own stop (*reason*,
     ``run_deadline``) with *notice*, then asked of KAS, every job at once within one
@@ -387,6 +388,7 @@ async def stop_running(
         if reason is not None and task.id in owned:
             bt.STORE.mark_crew_stop(session_id, task.id, reason, notice)
     confirmed: set[str] = set()
+    unconfirmed: set[str] = set()
     refused: set[str] = set()
 
     async def stop(task: bt.BackgroundTask) -> None:
@@ -401,8 +403,8 @@ async def stop_running(
             logger.warning("background job %s: the run's stop failed", task.id, exc_info=True)
         if answer is None:
             unanswered.add(task.id)
-        elif _confirmed(answer, task.id):
-            confirmed.add(task.id)
+        elif (said := _confirmed(answer, task.id)) is not None:
+            (confirmed if said else unconfirmed).add(task.id)
 
     unanswered = {t.id for t in running} if timeout <= 0 else set()
     if timeout > 0:
@@ -422,6 +424,8 @@ async def stop_running(
                 results[t.id] = "confirmed"
             elif t.id in refused:
                 results[t.id] = "refused"
+            elif t.id in unconfirmed:
+                results[t.id] = "unconfirmed"
             else:
                 results[t.id] = "unanswered"
     names = [(t.id in confirmed, t.description or t.id) for t in running]
@@ -494,13 +498,16 @@ def stopped_note(
     return " ".join(parts)
 
 
-def _confirmed(answer: dict[str, Any], task_id: str) -> bool:
-    """Whether KAS's ``_kiro/job/cancel`` *answer* says *task_id*'s work ended."""
+def _confirmed(answer: dict[str, Any], task_id: str) -> bool | None:
+    """Whether KAS's ``_kiro/job/cancel`` *answer* says *task_id*'s work ended, ``None``
+    when it says nothing of the job."""
     rows = answer.get("results") if isinstance(answer.get("results"), list) else answer.get("jobs")
-    return any(
-        isinstance(row, dict) and row.get("jobId") == task_id and row.get("confirmed") is True
+    said = [
+        row.get("confirmed") is True
         for row in (rows if isinstance(rows, list) else ())
-    )
+        if isinstance(row, dict) and row.get("jobId") == task_id
+    ]
+    return any(said) if said else None
 
 
 def has_work(session_key: str, provider: Any) -> bool:
