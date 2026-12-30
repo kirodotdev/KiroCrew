@@ -487,8 +487,9 @@ def test_python_callers_get_the_bundle_exe_and_unwrap_it(
     assert env_own_kirocrew.exe_interpreter(str(launcher)) is None
 
 
+@pytest.mark.parametrize("name", ["kirocrew.exe", "kirocrew.EXE", "KiroCrew.exe"])
 def test_the_agent_shells_batch_entry_runs_the_bundle_cmd(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     """The ``.cmd`` stands in while no new ``.exe`` runs, so it never runs the bundle's."""
     from kiro_crew import agent, env_own_kirocrew
@@ -499,7 +500,7 @@ def test_the_agent_shells_batch_entry_runs_the_bundle_cmd(
     monkeypatch.setattr(env_own_kirocrew, "windows_exe_payload", lambda: None)
     directory = tmp_path / "own"
 
-    agent._refresh_windows_forwarder(directory, str(shim.with_name("kirocrew.exe")))
+    agent._refresh_windows_forwarder(directory, str(shim.with_name(name)))
 
     written = env_own_kirocrew.forwarder_target(str(directory / "kirocrew.cmd"))
     assert written == str(shim)
