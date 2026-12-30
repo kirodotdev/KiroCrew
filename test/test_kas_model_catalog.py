@@ -104,7 +104,7 @@ class TestTheMeasurement:
         resp = _bundle_session_new()
         assert "models" not in resp
         assert "availableModels" not in resp
-        # The 0.66.200 capture has the select only in the update, as those of
+        # The 0.66.202 capture has the select only in the update, as those of 0.66.200,
         # 0.66.117, 0.66.127 and 0.66.173 did (0.66.157, 0.66.178 and 0.66.179 also
         # had it in the response).
         assert catalog.catalog_rows_from_session(resp) == []
