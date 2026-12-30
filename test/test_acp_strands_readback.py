@@ -102,6 +102,14 @@ def test_the_stderr_tail_keeps_the_last_lines_and_withholds_a_credential() -> No
     assert readback.stderr_tail(b"\n \n") == ""
 
 
+def test_a_credential_wrapped_onto_an_indented_stderr_line_is_withheld() -> None:
+    token = github_classic()
+    half = len(token) // 2
+    stderr = f"error: bad token {token[:half]}\n    {token[half:]}\n".encode()
+
+    assert readback.stderr_tail(stderr) == STDERR_WITHHELD
+
+
 def test_the_stderr_tail_spells_out_control_characters_before_its_bound() -> None:
     assert readback.stderr_tail("a\x1b[2Kb\x07\tc\u00a0d\n".encode()) == (
         "a\\u001B[2Kb\\u0007\\u0009c\\u00A0d"
