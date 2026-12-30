@@ -188,7 +188,7 @@ export function KasLaunchForm({
           <label key={input.name} htmlFor={fieldId} className="block text-[12px] text-muted">
             <span className="block mb-1">
               <span className="text-text">{humanizeInputName(input.name)}</span>{' '}
-              <span className="font-mono text-[11px] text-muted" data-testid={`kas-input-hint-${input.name}`}>
+              <span className="ml-1 font-mono text-[11px] text-muted" data-testid={`kas-input-hint-${input.name}`}>
                 {input.name} · {input.type}
               </span>
               {missing ? (
