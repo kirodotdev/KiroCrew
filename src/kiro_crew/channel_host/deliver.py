@@ -424,6 +424,33 @@ def event_text(
     )
 
 
+def message_size(event: dict[str, Any]) -> int:
+    """How long a message's own text is in the turn: after the cut to ``_TEXT_MAX``
+    :func:`_framed` makes, which keeps each length, and before any indent."""
+    return len(cut_text(event["data"]["text"], _TEXT_MAX))
+
+
+def _indented(line: str) -> str:
+    """*line* (:func:`event_text`'s) with every line of its text after the first
+    indented by two spaces, on any break ``str.splitlines`` reads: only the host's
+    own header starts a line of a joined turn."""
+    first, *rest = line.splitlines() or [""]
+    return "\n".join([first, *(f"  {part}" for part in rest)])
+
+
+def joined_text(lines: list[str]) -> str:
+    """The text of one turn that takes *lines* (:func:`event_text`'s, oldest first):
+    one line from the host before two or more, then each message, indented."""
+    body = [_indented(line) for line in lines]
+    if len(body) < 2:
+        return "\n".join(body)
+    head = (
+        f"[{len(body)} channel messages from one sender in one thread waited while this "
+        "chat was busy. Oldest first. Each starts with its own header.]"
+    )
+    return "\n".join([head, *body])
+
+
 def mcp_event_text(server: str, event: dict[str, Any]) -> str:
     """The line the model reads for an MCP event from a kit server (the auto shim).
 
