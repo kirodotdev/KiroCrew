@@ -111,6 +111,7 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # create it and plant the spec a launch copy's kiro-cli would read; its only
     # writer (``launch_process_cwd``) accepts the existing empty 0700 directory.
     "app-agent-launch",
+    "app-adoption",
     # Empty roots confer no run authority; directory mounts expose later
     # gateway records without letting a sandbox create the missing root.
     "subagents",
@@ -267,6 +268,7 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
 #: half of a control, so none may be satisfied by a link the governed party planted.
 _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "app-agent-launch",
+    "app-adoption",
     "browser-harness",
     "extras",
     "computer-use",
@@ -434,6 +436,10 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
         "sealed config publication record",
         "the agent could forge the record that lets a substituted config.json pass the "
         "launcher's identity check",
+    ),
+    "app-adoption": (
+        "sealed adoption ledgers",
+        "the agent could forge a ledger that makes the gateway adopt and trust an app again",
     ),
     "app-agent-launch": (
         "sealed app-agent launch directory",
@@ -748,6 +754,9 @@ _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
     # The kept-grant records and the user-stop mark, for the same reason: created on
     # the first grant or stop, and a record is what the next boot restores.
     "kept-grants",
+    # The decision-card store, for the same reason: created on the first card, and a
+    # card's answer becomes a turn in its Bot's chat.
+    "decision-cards",
     # Append-only per-unit crew logs, and the hazard is the sharpest here: the
     # record is the AUTHORITY a reader trusts instead of re-deriving, and the
     # store creates this root on its first write. A sandbox spawned before that

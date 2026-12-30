@@ -545,6 +545,8 @@ class TestDetachOnCancelFailure:
             ``pool.release_exclusive`` then ``pool.spawn_shutdown``.
             All three are no-ops here: no real backend process is held."""
 
+            dropped_servers: frozenset[str] = frozenset()
+
             def unreserve(self, _key: object) -> None:
                 pass
 

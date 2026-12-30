@@ -63,6 +63,29 @@ task_run(spec="__inline__: Step 1: do X\nStep 2: do Y")
 `include_memory` (boolean) is optional too: left unset, `agent.subagent_memory`
 decides whether the run's steps get your memory.
 
+## Where the Work Lands
+
+A run is started for one folder. Files its steps write by a relative path go there, or, in
+a git repository, to a separate checkout of the whole repository (see below).
+
+- Started from the **Task Runner** page: the workspace folder you set there.
+- Started from a chat, Slack, the `task_run` tool or `kirocrew run`: the folder in
+  `taskrunner.workspace_dir`. When that is not set, a folder named after the spec
+  file inside Kiro Crew's own work folder. It is **not** the folder the spec file is in.
+
+To have such a run change a repository, set `taskrunner.workspace_dir` to it, or start
+the run from the page.
+
+In a git repository the steps work at the top of a separate checkout of the whole
+repository, on a new branch, also when the run was started for a subfolder. Look for the
+result on that branch, not in your own checkout. For example, in a run started for
+`repo/packages/api`, a file written as `result.txt` is at the top of the branch, not in
+`packages/api`. When that checkout cannot be made at the start (a repository with no
+commit, for one), the steps work straight in the folder.
+
+The agent's reply, `kirocrew run` and the notice of a completed run name the folder. That
+notice also names the branch, if there is one.
+
 ## Spec File Format
 
 A nonempty text or Markdown file is accepted. The runner sends its content to the task decomposer, which derives executable steps; Markdown headings and numbered steps are a useful convention, not a required schema.

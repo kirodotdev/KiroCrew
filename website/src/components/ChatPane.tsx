@@ -21,6 +21,7 @@ import { RunInTerminalOriginSlot } from './runInTerminalScope'
 import type { VirtualTranscriptHandle } from '../app-sdk/ChatMessageList'
 import { EdgeFade, JumpToBottomButton } from '../app-sdk/ChatScrollChrome'
 import { createTranscriptVersioner } from '../chat-core/transcript/transcriptVersion'
+import { useAnswerAtEnd } from '../decisionCards/useAnswerAtEnd'
 import { DOCK_CLEARANCE_PX, useComposerDockMetrics } from '../pages/chat/composerDockMetrics'
 import ChatInput from './ChatInput'
 import { DeliveryWarningStrip } from './DeliveryWarningStrip'
@@ -230,11 +231,12 @@ export default function ChatPane({
   const listRef = useRef<VirtualTranscriptHandle | null>(null)
   const [isAtBottom, setIsAtBottom] = useState(true)
   const scrollToBottom = useCallback(() => { listRef.current?.scrollToBottom() }, [])
+  const noteReaderScroll = useAnswerAtEnd({ slot: slotKey, isAtBottom, scrollerRef, listRef })
   // A wheel or touch move on the pinned prompt card is forwarded to the
   // scroller, so the scroller's own listeners never see it. Tell the pane's
   // older-history walk it was the reader, or a flick on the card that reaches
   // the top would never load earlier messages.
-  const noteReaderInput = useCallback(() => { listRef.current?.noteReaderInput?.() }, [])
+  const noteReaderInput = useCallback(() => { listRef.current?.noteReaderInput?.(); noteReaderScroll() }, [noteReaderScroll])
   // Pinned-prompt banner — the same hook the main chat's transcript controller
   // wears (chat-core P5-d). The list to index comes from ChatMessageList
   // (`onDisplayItems` turns its row indexing on); with only the viewport
@@ -1328,9 +1330,9 @@ export default function ChatPane({
             renderers={renderers} liveSessionKey={liveSessionKey} drivingRuns={crewmate ? undefined : drivingRuns}
             hideCardOwnedOAuth={connectionsUiOn}
             // No "Ask the agent" on this list's notices: the hand-off navigates
-            // away and unmounts the pane. Its composer text, files and pastes are
-            // parked per slot (useChatPaneDraft), but a staged message quote
-            // (useMessageQuote) lives only in this pane's state and would be lost.
+            // away and unmounts the pane. Its composer is parked per slot
+            // (useChatPaneDraft), but a Split View pane (`draftHost`) neither parks nor
+            // hands back a staged message quote, so that would be lost.
             handOff={false}
             onDisplayItems={onDisplayItems}
             hiddenRow={pinHiddenRow}

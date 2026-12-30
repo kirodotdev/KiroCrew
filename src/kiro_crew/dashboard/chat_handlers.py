@@ -106,9 +106,11 @@ from kiro_crew.dashboard.chat_api import resume as _owner_resume
 from kiro_crew.dashboard.chat_api import resume_identity as _owner_resume_identity
 from kiro_crew.dashboard.chat_api import resume_live as _owner_resume_live
 from kiro_crew.dashboard.chat_api import resume_window as _owner_resume_window
+from kiro_crew.dashboard.chat_api import send_agent_guard as _owner_send_agent_guard
 from kiro_crew.dashboard.chat_api import send_binding as _owner_send_binding
 from kiro_crew.dashboard.chat_api import send_decision as _owner_send_decision
 from kiro_crew.dashboard.chat_api import send_gates as _owner_send_gates
+from kiro_crew.dashboard.chat_api import send_row_meta as _owner_send_row_meta
 from kiro_crew.dashboard.chat_api import session_relaunch as _owner_session_relaunch
 from kiro_crew.dashboard.chat_api import slot_approval as _owner_slot_approval
 from kiro_crew.dashboard.chat_api import slot_approve as _owner_slot_approve
@@ -170,8 +172,10 @@ from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
     _close_managed,
     _close_preview,
     _conductor_line,
+    _live_task_keys,
     _managed_layer,
     _whole_conductor_line,
+    _workers_busy,
     api_chat_slot_close_preview,
     close_as_person,
 )
@@ -272,6 +276,7 @@ from kiro_crew.dashboard.chat_api.resume_window import (  # noqa: F401
     _reconcile_slot_window,
     _redact_history_rows,
 )
+from kiro_crew.dashboard.chat_api.send_agent_guard import _agent_binding_refusal  # noqa: F401
 from kiro_crew.dashboard.chat_api.send_binding import _send_binds_agent  # noqa: F401
 from kiro_crew.dashboard.chat_api.send_decision import (  # noqa: F401
     decided_message_handling,
@@ -286,6 +291,10 @@ from kiro_crew.dashboard.chat_api.send_gates import (  # noqa: F401
     late_wait_over_refusal,
     retire_answered_card,
     steered_answer,
+)
+from kiro_crew.dashboard.chat_api.send_row_meta import (  # noqa: F401
+    _caller_user_meta,
+    _user_row_meta_for,
 )
 from kiro_crew.dashboard.chat_api.session_relaunch import (  # noqa: F401
     _report_reload_respawn,
@@ -502,6 +511,7 @@ from kiro_crew.dashboard.chat_api.turn_stop import (  # noqa: F401
     _cancel_cron_run,
     _cancel_preparing_runner,
     _cancel_target,
+    _claim_run_now,
     _compaction_in_flight,
     _decline_compacting_interrupt,
     _dispatch_run_now_idle,
@@ -665,6 +675,9 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     CARRIED_USER_SEGMENT_META_KEY,
+    DECISION_CARD_FACE_META_KEY,
+    DECISION_CARD_ID_META_KEY,
+    DECISION_CARD_OPEN_META_KEY,
     MENTION_TYPED_WORDS_META_KEY,
 )
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
@@ -795,6 +808,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     chat_message_frame,
     durable_row_count,
     holds_conversation,
+    holds_spoken_row,
     is_stop_event_row,
     is_turn_interrupted,
     load_window_off_loop,
@@ -802,6 +816,7 @@ from kiro_crew.dashboard.state import (  # noqa: F401
     parse_cls_meta,
     request_slot_origin,
     row_mid,
+    unspoken_request_rows,
 )
 from kiro_crew.dashboard.stop_retires_approval import (
     retire_stopped_cards,
@@ -834,6 +849,7 @@ from kiro_crew.history import (  # noqa: F401
     transcript_stems,
 )
 from kiro_crew.history_projection import TranscriptRevisionChanged  # noqa: F401
+from kiro_crew.history_state_places import without_a_search  # noqa: F401
 from kiro_crew.hooks import dispatch_session_lane_changed_bulk  # noqa: F401
 from kiro_crew.jsonl_util import OversizedRecord, SplitlinesBoundaryRecord  # noqa: F401
 from kiro_crew.llm_helpers import (  # noqa: F401
@@ -948,6 +964,11 @@ _SESSION_RELOAD_NOTICE = (
 #: caller-supplied one would hide typed text in it.
 #: ``CARD_ORIGIN_META_KEY`` marks a row a dashboard card sent (``card_send``), so a
 #: caller-supplied one would label typed text as a page's, or the reverse.
+#: ``DECISION_CARD_ID_META_KEY`` names the decision card a row answered
+#: (``decision_cards``), and ``DECISION_CARD_OPEN_META_KEY`` which open of it; a
+#: caller-supplied one would settle a card as answered after a restart when its
+#: answer never landed. ``DECISION_CARD_FACE_META_KEY`` is the answered card as the chat
+#: draws it; a caller-supplied one would show a question no Bot asked.
 #: ``SLACK_TEXT_META_KEY`` is the gateway's record that a row was copied in from a
 #: Slack thread, which the fallback title reads as Slack mrkdwn.
 #: ``TEXT_INJECTED_META_KEY`` is the gateway's record that a row's text is not the
@@ -985,6 +1006,9 @@ RESERVED_ROW_META_KEYS = frozenset(
         CARD_ORIGIN_META_KEY,
         DELIVERY_ID_META_KEY,
         WAKE_META_KEY,
+        DECISION_CARD_FACE_META_KEY,
+        DECISION_CARD_ID_META_KEY,
+        DECISION_CARD_OPEN_META_KEY,
         SLACK_TEXT_META_KEY,
         TEXT_INJECTED_META_KEY,
         PERSON_REQUEST_META_KEY,
@@ -1655,6 +1679,8 @@ _facade_compose(
         _owner_resume_live,
         _owner_resume_window,
         _owner_send_binding,
+        _owner_send_agent_guard,
+        _owner_send_row_meta,
         _owner_session_relaunch,
         _owner_slot_approval,
         _owner_slot_approve,

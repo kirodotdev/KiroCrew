@@ -66,6 +66,7 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
     ("mcp_servers", r"\[MCP SERVERS\]"),
     ("aws_access", r"\[AWS ACCESS\]"),
     ("worker_mcp", r"\[WORKER MCP\]"),
+    ("scratch_moved", r"\[SCRATCH MOVED\]"),
     ("slack_sender", r"\[SLACK SENDER --"),
     ("user_display", r"\[CURRENT USER\]"),
     ("user_profile", r"\[USER PROFILE\]"),
@@ -80,7 +81,8 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
     ("interrupted_turn", r"\[INTERRUPTED TURN"),
     ("change_card_results", r"\[CHANGE CARD RESULTS"),
     ("memory_received", r"\[MEMORY RECEIVED"),
-    (REPLY_FORMAT_LABEL, r"\[REPLY FORMAT RULES\]"),
+    # A run no person reads carries the slow-work paragraph of these rules alone.
+    (REPLY_FORMAT_LABEL, r"(?:\[REPLY FORMAT RULES\]|\(Slow work: )"),
     ("request_header", r"\[CURRENT USER REQUEST"),
 )
 
@@ -195,7 +197,7 @@ _CLOSERS: Final[dict[str, re.Pattern[str]]] = {
 # The reply-format / tool-contract paragraphs the assembly appends after the
 # user's text. They open with a parenthesis at the start of a line and are the
 # only trailing blocks, so one anchored pattern covers all of them.
-_TRAILING_CONTRACTS: Final = re.compile(r"\n\n\((?:If |When )", re.MULTILINE)
+_TRAILING_CONTRACTS: Final = re.compile(r"\n\n\((?:If |When |Slow work: )", re.MULTILINE)
 
 # Blocks that ride along on EVERY turn rather than once at session start.
 # Grouped under one display label because individually they are a few hundred

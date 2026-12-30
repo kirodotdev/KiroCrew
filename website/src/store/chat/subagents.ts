@@ -756,6 +756,7 @@ export const subagentReducers = {
       if (agent.done) {
         current.status = terminalStatus(agent)
         current.error = agent.error || undefined
+        current.startRejected = agent.start_rejected === true || undefined
       } else {
         current.status = agent.last_tool ? 'tool' : 'running'
         current.error = undefined
@@ -992,7 +993,7 @@ export const subagentReducers = {
       delete subs[id]
     }
   },
-  sseSubagentDone(state: ChatState, action: PayloadAction<{ slot: string; id: string; elapsed: number; credits?: number; cost_usd?: number; error?: string; stopped?: boolean; outcome?: 'completed' | 'failed' | 'stopped'; task?: string; agent?: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; result?: string; engine?: boolean; engine_turn?: string; started?: number }>) {
+  sseSubagentDone(state: ChatState, action: PayloadAction<{ slot: string; id: string; elapsed: number; credits?: number; cost_usd?: number; error?: string; stopped?: boolean; start_rejected?: boolean; outcome?: 'completed' | 'failed' | 'stopped'; task?: string; agent?: string; label?: string; model?: string; requested_model?: string; child_session?: string; batch_id?: string; result?: string; engine?: boolean; engine_turn?: string; started?: number }>) {
     if (isUnsafeKey(action.payload.slot) || isUnsafeKey(action.payload.id)) return
     confirmReplayed(state, action.payload.id)
     const subs = action.payload.slot !== state.activeSlot
@@ -1023,6 +1024,7 @@ export const subagentReducers = {
       // the done item of every card that already shows it, and an unchanged
       // card must keep its object.
       a.status = doneStatus
+      if (action.payload.start_rejected && !a.startRejected) a.startRejected = true
       if (a.retrying !== false) a.retrying = false
       // A finished run is no longer stalled; Activity ranks a stalled card
       // above finished ones.
@@ -1088,6 +1090,7 @@ export const subagentReducers = {
         credits,
         costUsd,
         error: doneStatus === 'stopped' ? undefined : action.payload.error,
+        startRejected: action.payload.start_rejected === true || undefined,
         result: isNative ? action.payload.result : undefined,
         engine: action.payload.engine === true || undefined,
         engineTurn: engineTurnOf(action.payload.engine_turn),

@@ -981,4 +981,17 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "it is stored and sent with each wake, since the inbox may be a service on another "
         "machine.",
     ),
+    (
+        "Gated pull-request watch notices",
+        "dashboard/mcp_watch_turns.py",
+        'A judge notice of a `monitor_start(deliver: "events")` watch passes the URL and '
+        "credential redactors before it is written to the chat as a notice row.",
+    ),
+    (
+        "Gated pull-request watch wakes",
+        "events/pr_watch_gated.py",
+        "The body of a gated watch's wake, the session-ledger snapshot included, passes the "
+        "URL and credential redactors before it is stored in the outbox and sent to the "
+        "chat's inbox.",
+    ),
 )

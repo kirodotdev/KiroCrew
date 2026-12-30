@@ -429,6 +429,7 @@ export default memo(forwardRef<ArtifactPanelHandle, Props>(function ArtifactPane
           // Inside a side panel a trackpad swipe over the frame may close the
           // panel; the frame relays only when that page's swipe arms it.
           relayWheel={!!embedded}
+          shown={visible && layer === (fullscreen ? faFull : fa)}
         />
       ) : (
         <ArtifactBodyNative

@@ -165,6 +165,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # over stdin; kept for the client's life (client_claude_mode_seams._initialize_session).
         self._claude_sent_settings_fit_argv = False
         self._claude_whole_settings_in_flag = False
+        # Caps a held load's retry at one (client_claude_mode_seams._classify_load_refusal).
+        self._claude_load_refusal_retried = False
         # Whether the last envelope's inline settings, with Crew's own seed carried for
         # a held repository-root file, were past the budget only because of Crew's own
         # file asks (_claude_session_meta).
@@ -182,6 +184,8 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # so an unread answer keeps Crew's own copy.
         self._claude_process_loads_user_memory = False
         self._claude_cli_named = False
+        # Recorded at spawn; keys claude_mod.stdin_settings_refused.
+        self._claude_cli_identity: tuple[str, int, int, int, int] | None = None
         # Whether that envelope left the held local source out, so Crew carries
         # CLAUDE.local.md; None until an envelope is built (_claude_session_meta).
         self._claude_local_memory_held: bool | None = None

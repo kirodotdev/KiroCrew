@@ -314,17 +314,18 @@ class _ScanListedLog(ConversationLog):
 
     The search takes its window from :meth:`list_sessions_indexed`, which on a log
     built per call builds the listing index from scratch and opens every
-    transcript. Here it is the scan of the process's kept log (:func:`_listing_log`):
-    the same rows in the same order, and its per-file caches open only the
-    transcripts whose stat moved. Folds and snippets stay on this log, which the
-    call drops, so a search leaves no transcript text on the kept listing log. Only
-    this method answers from the scan: ``list_sessions_status``, ``listing_identities`` and
-    ``indexed_has_messages`` still read this log's own, unbuilt listing index, and
-    nothing on the search path calls them.
+    transcript. Here it is the reconciled index of the process's kept log
+    (:func:`_listing_log`, ``list_sessions_current``): the same rows in the same
+    order, with a row built again only for a transcript whose stamp moved. Folds and
+    snippets stay on this log, which the call drops, so a search leaves no transcript
+    text on the kept listing log. Only this method answers from the kept log:
+    ``list_sessions_status``, ``listing_identities`` and ``indexed_has_messages``
+    still read this log's own, unbuilt listing index, and nothing on the search path
+    calls them.
     """
 
     def list_sessions_indexed(self) -> list[dict]:
-        return _listing_log().list_sessions()
+        return _listing_log().list_sessions_current()
 
 
 def _release_search_log(cl: ConversationLog) -> None:
@@ -801,13 +802,10 @@ def _utc_minute(stamp: object) -> str:
 #: Per session directory, the log :func:`list_sessions`, the listing of
 #: :func:`search_chat_history` and a ``tool_call_id`` read of :func:`get_chat_session`
 #: read through, kept for the process. It caches what the disk holds, never anything
-#: about a caller: each call still resolves and filters by its own session. Its per-file
-#: caches are checked against each transcript's stat, so a repeat listing reads only what
-#: changed. A ``tool_call_id`` read leaves that session's parsed rows in the log's
-#: bounded, idle-swept transcript cache.
-#: shortcut: those caches hold ``history_cache._METADATA_CACHE_MAX`` transcripts, so a
-#: larger directory still opens every transcript per listing; answer from a stat-reconciled
-#: listing index when such homes are common.
+#: about a caller: each call still resolves and filters by its own session. Its listing
+#: index is reconciled against each transcript's stat on every listing, so a repeat
+#: listing reads only what changed. A ``tool_call_id`` read leaves that session's parsed
+#: rows in the log's bounded, idle-swept transcript cache.
 _LISTING_LOGS: dict[Path, ConversationLog] = {}
 
 
@@ -859,11 +857,11 @@ def list_sessions(name: str, args: dict[str, Any]) -> str:
     list_ws: str | None = None if all_workspaces else mcp_core._caller_workspace(cl, session_key)
 
     rows: list[dict] = []
-    # The scan, not the listing index: this process writes no transcript, so the
-    # index would see each gateway append only after its background reconcile.
-    # Conversations only: one fire of a stateless cron job is not one, and
+    # The reconciled listing index: as current as the scan, since this process
+    # writes no transcript, yet a transcript whose stamp did not move costs one
+    # stat. Conversations only: one fire of a stateless cron job is not one, and
     # ``_searchable`` is the rule session search already applies.
-    for meta in _searchable(cl.list_sessions()):
+    for meta in _searchable(cl.list_sessions_current()):
         key = meta.get("key", "")
         if not key:
             continue

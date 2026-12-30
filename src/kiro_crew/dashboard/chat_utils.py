@@ -173,7 +173,7 @@ def _redact_tool_field(text: str | None, *, limit: int = _MAX_TOOL_FIELD) -> str
 
 
 #: Wire frame pushed onto ``slot._pending`` at a turn's end, before the queue
-#: drain or the cycle's end writes anything (``chat_turn.queue_drain._mark_turn_end``); a
+#: drain or the cycle's end writes anything (``chat_turn.turn_end_row._mark_turn_end``); a
 #: recovery the ending turn queued for itself is the same turn and gets none.
 #: ``done`` marks the end of the whole queue cycle; this marks the end of one
 #: turn, which is where an app's stream on a user's session stops
@@ -769,6 +769,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         COMPOSER_SEND_META,
         CONTEXT_OVERFLOW_KIND,
         CRON_NOTIFICATION_KIND,
+        DECISION_CARD_FACE_META_KEY,
+        DECISION_CARD_ID_META_KEY,
+        DECISION_CARD_OPEN_META_KEY,
         DRAINS_ALONE_META,
         EMPTY_TURN_NOTICE_KIND,
         FALSE_TOOL_BLOCKER_REPLAY_KIND,
@@ -823,6 +826,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resumes_signout,
         _stamped_turn_actor,
         app_inject_row,
+        card_answer_rewrite_refusal,
         carries_attachments,
         has_recovery_provenance,
         instruction_revision,
@@ -834,6 +838,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         payload_for_replay,
         persons_send,
         project_hook_files_notice_meta,
+        queue_card_meta,
         released_by_hold,
         releases_past_subagent_hold,
         resource_inject_row,

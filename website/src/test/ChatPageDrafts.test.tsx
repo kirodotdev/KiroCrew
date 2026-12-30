@@ -4,14 +4,14 @@ import { fileURLToPath } from 'node:url'
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import type { ReactNode } from 'react'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
-import type { RootState } from '../store'
+import { store as appStore, type RootState } from '../store'
 import type { ChatMessage } from '../types'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
-import chatReducer, { setActiveSlot, switchSlot, createSlot } from '../store/chatSlice'
+import chatReducer, { setActiveSlot, setSlotRunning, switchSlot, createSlot, PENDING_OPEN_LEASE_MS } from '../store/chatSlice'
 import dashboardReducer, { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import {
@@ -1226,5 +1226,78 @@ describe('ChatPage draft persistence', { timeout: 15_000 }, () => {
       expect(restored).toContain('first message')    // failed payload recovered
       expect(restored.indexOf('second thought')).toBeLessThan(restored.indexOf('first message'))
     })
+  })
+})
+
+describe('Enter while a new chat is being made', { timeout: 15_000 }, () => {
+  type Slot = Awaited<ReturnType<typeof api.createChatSlot>>
+  const made = (key: string) => ({ key, title: key, messages: 0, running: false }) as Slot
+  const enter = async (text?: string) => {
+    if (text) fireEvent.change(messageInput(), { target: { value: text } })
+    await act(async () => { fireEvent.keyDown(messageInput(), { key: 'Enter' }) })
+  }
+  const held = () => screen.queryByTestId('composer-send-held')?.textContent
+  const sent = () => vi.mocked(api.sendChat).mock.calls.map(call => JSON.stringify(call))
+
+  afterEach(() => { vi.useRealTimers() })
+
+  /** The page on slot-a, with New pressed `times` and no answer yet: one answer or refusal for each press. */
+  async function pressNew(times = 1, running = false, beforePress = () => {}) {
+    const store = makeStore('slot-a', [{ key: 'slot-a' }, { key: 'slot-b' }])
+    vi.spyOn(appStore, 'getState').mockImplementation(store.getState)
+    await renderAndWaitForInput(store)
+    act(() => { store.dispatch(setSlotRunning(running)) })
+    beforePress()
+    const presses: { answer: (key: string) => Promise<void>; refuse: () => Promise<void> }[] = []
+    for (let n = 0; n < times; n++) {
+      let resolve!: (slot: Slot) => void, reject!: (error: Error) => void
+      vi.mocked(api.createChatSlot).mockReturnValueOnce(new Promise<Slot>((yes, no) => { resolve = yes; reject = no }))
+      let done!: Promise<unknown>
+      await act(async () => { done = store.dispatch(createSlot({ mode: '', memory_mode: 'persistent' })) })
+      presses.push({
+        answer: key => act(async () => { resolve(made(key)); await done }),
+        refuse: () => act(async () => { reject(new Error('no')); await done }),
+      })
+    }
+    return { store, presses }
+  }
+
+  it.each([['an idle', false], ['a running', true]])('sends nothing to %s chat being left, and the text is in the new one', async (_name, running) => {
+    const { presses: [press] } = await pressNew(1, running)
+    await enter('for the new chat')
+    expect(sent()).toEqual([])
+    expect(held()).toBe('Creating…')
+    await press.answer('new-slot')
+    expect(held()).toBeUndefined()
+    expect(messageInput().value).toBe('for the new chat')
+    await enter()
+    expect(sent()).toEqual([expect.stringContaining('"new-slot"')])
+  })
+
+  it('sends where the person is once the new chat will not take the view', async () => {
+    const { store, presses: [press] } = await pressNew()
+    await act(async () => { await store.dispatch(switchSlot('slot-b')) })
+    await enter('for slot-b')
+    await press.refuse()
+    await act(async () => { await store.dispatch(switchSlot('slot-a')) })
+    await enter('for slot-a')
+    expect(sent()).toEqual([expect.stringContaining('"slot-b"'), expect.stringContaining('"slot-a"')])
+  })
+
+  it('sends in the chat that the first of two presses opened', async () => {
+    const { presses: [first] } = await pressNew(2)
+    await first.answer('new-slot')
+    await enter('for the first')
+    expect(sent()).toEqual([expect.stringContaining('"new-slot"')])
+  })
+
+  it('sends again once the request counts as hung', async () => {
+    await pressNew(1, false, () => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }) })
+    await enter('still here')
+    expect(held()).toBe('Creating…')
+    await act(async () => { await vi.advanceTimersByTimeAsync(PENDING_OPEN_LEASE_MS) })
+    expect(held()).toBeUndefined()
+    await enter()
+    expect(sent()).toEqual([expect.stringContaining('"slot-a"')])
   })
 })

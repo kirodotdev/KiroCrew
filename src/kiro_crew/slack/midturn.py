@@ -372,9 +372,11 @@ async def steer_if_busy(
     count_landed_steer(task)
     if not is_owner(inbound.sender_id):
         # A job the turn starts from here may be this person's, not the owner's.
+        # The job's record holds the thread's canonical key, the router a bare one.
         from kiro_crew.agent_sdk.background_tasks import STORE
+        from kiro_crew.messaging.link import canonical_key
 
-        STORE.note_opener(session_key, owner=False)
+        STORE.note_opener(canonical_key(session_key), owner=False)
     # Noted before the write too: the turn can settle its steers while it runs.
     replies_key = _replies_keys.get(task) or ""
     thread = inbound.thread_ts if inbound.thread_ts and inbound.thread_ts != msg_ts else ""

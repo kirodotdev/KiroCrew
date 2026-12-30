@@ -65,6 +65,10 @@ DUMP_SUFFIX = ".txt"
 #: Appended to a dump's name for its empty clean-exit marker. The result does
 #: not end in ``DUMP_SUFFIX``, so no dump listing or body reader ever sees it.
 CLEAN_EXIT_SUFFIX = ".clean"
+#: Left by a planned exit before any record (:func:`mark_planned_exit`), and once a
+#: start's restore ended (:func:`restore_step_ended`). Removed with the dump.
+PLANNED_EXIT_SUFFIX, RESTORED_SUFFIX, USED_SUFFIX = ".stopping", ".restored", ".used"
+MARKER_SUFFIXES = (CLEAN_EXIT_SUFFIX, PLANNED_EXIT_SUFFIX, RESTORED_SUFFIX, USED_SUFFIX)
 #: Written into a dump's first header line by a build that leaves the clean-exit marker. A
 #: header-only dump without it predates the marker, so a missing marker says nothing about
 #: how that gateway ended and it reads as the clean exit earlier builds took it for.
@@ -286,11 +290,12 @@ def _exited_cleanly(dump_path: Path) -> bool:
 
 
 def _unlink_clean_exit_marker(dump_path: Path) -> None:
-    """Remove *dump_path*'s marker once the dump itself is gone."""
-    try:
-        _clean_exit_marker(dump_path).unlink(missing_ok=True)
-    except OSError:
-        logger.debug("could not remove clean-exit marker of %s", dump_path, exc_info=True)
+    """Remove *dump_path*'s markers once the dump itself is gone."""
+    for suffix in MARKER_SUFFIXES:
+        try:
+            dump_path.with_name(dump_path.name + suffix).unlink(missing_ok=True)
+        except OSError:
+            logger.debug("could not remove marker %s of %s", suffix, dump_path, exc_info=True)
 
 
 @functools.lru_cache(maxsize=1)
@@ -604,6 +609,14 @@ def sweep_stale_dumps(
     return removed
 
 
+def _claim_held(dump: Path, now: float) -> bool:
+    """Whether *dump* has a :data:`USED_SUFFIX` claim at most 30 minutes old. Never raises."""
+    try:
+        return now - dump.with_name(dump.name + USED_SUFFIX).stat().st_mtime <= 30 * 60
+    except OSError:
+        return False
+
+
 def rotate_dumps(
     max_dumps: int = _DEFAULT_MAX_DUMPS,
     dumps_dir: Path | None = None,
@@ -653,8 +666,8 @@ def rotate_dumps(
         stacked: list[Path] = []
         for p in dumps:
             alive = _owner_alive(p, is_pid_alive)
-            if alive is True:
-                continue  # a live session still owns this fd — never a victim
+            if alive is True or _claim_held(p, current):
+                continue  # a live session still owns this fd, or a start just took this crash
             try:
                 if not _is_header_only(p):
                     stacked.append(p)
@@ -706,15 +719,19 @@ def open_dump_file(dumps_dir: Path | None = None) -> DumpFile:
     path = d / f"{DUMP_PREFIX}{ts}{DUMP_SUFFIX}"
 
     # Use os.open() for a raw fd that is never wrapped in a closable Python
-    # buffered layer.  O_WRONLY|O_CREAT|O_TRUNC mirrors open("w") semantics.
+    # buffered layer.
     # Binary mode preserves the header and faulthandler's bytes without CRT
     # newline translation on Windows, matching the binary dump reader.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL  # a start of the same second takes a new name
     if sys.platform == "win32":
         flags |= os.O_NOINHERIT | os.O_BINARY
     else:
         flags |= os.O_CLOEXEC
-    fd = os.open(str(path), flags, 0o600)  # a dump holds stacks and paths: owner-only
+    try:
+        fd = os.open(str(path), flags, 0o600)  # a dump holds stacks and paths: owner-only
+    except FileExistsError:
+        path = d / f"{DUMP_PREFIX}{ts}-{os.getpid()}{DUMP_SUFFIX}"
+        fd = os.open(str(path), flags & ~os.O_EXCL | os.O_TRUNC, 0o600)
     _unlink_clean_exit_marker(path)  # this session has not exited, whatever the name held
 
     f = DumpFile(fd, path)

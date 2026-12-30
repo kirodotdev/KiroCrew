@@ -395,6 +395,22 @@ export function selectOpeningSession(state: Pick<RootState, 'chat'>): { key: str
   return resume && forkMayOpen(state, resume.origin) ? resume : null
 }
 
+/** Whether another create of the same burst has opened since `requestId` started. It keeps the view. */
+function burstHasOpened(chat: ChatState, requestId: string, origin: ForkOrigin): boolean {
+  const opened = chat.lastCreatedActivation
+  return !!opened && opened.requestId !== requestId && opened.seq === (chat.activatedRequestSeq ?? 0)
+    && opened.burst !== undefined && opened.burst === origin.burst
+}
+
+/** Whether a new chat is being made that will take the view when it is ready. Until then the
+ *  chat being left is still on screen, and so is its composer: a send now would go there.
+ *  A request that counts as hung holds no send back. */
+export function selectNewChatOpening({ chat }: Pick<RootState, 'chat'>): boolean {
+  const { foregroundCreateId: id, foregroundCreateOrigin: origin } = chat
+  return !!id && !!origin && Date.now() - origin.startedAt < PENDING_OPEN_LEASE_MS
+    && !burstHasOpened(chat, id, origin) && forkMayOpen({ chat }, origin)
+}
+
 /** The newest resume of `key` still on its way, if any. */
 function newestResumeOf(chat: Pick<ChatState, 'pendingResumes'>, key: string): { requestId: string; startedAt: number } | null {
   let newest: { requestId: string; startedAt: number } | null = null
@@ -677,6 +693,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       const arg = action.meta.arg
       if (typeof arg === 'string' || arg?.activate !== false) {
         state.foregroundCreateId = action.meta.requestId
+        state.foregroundCreateOrigin = { ...captureForkOrigin({ chat: state }), startedAt: Date.now() }
         if (typeof arg !== 'object' || arg?.automatic !== true) state.pickedOpens = (state.pickedOpens ?? 0) + 1
         state.lastCreatedActivation = null
       }
@@ -715,9 +732,7 @@ export function addLifecycleCases(builder: ActionReducerMapBuilder<ChatState>): 
       // is still the newest request to have opened. A resume or fork clicked
       // between them, or opened after the first, makes this create the later
       // click, and it opens as any later click does.
-      const opened = state.lastCreatedActivation
-      if (opened && opened.requestId !== action.meta.requestId && opened.seq === (state.activatedRequestSeq ?? 0)
-        && opened.burst !== undefined && opened.burst === origin.burst) return
+      if (burstHasOpened(state, action.meta.requestId, origin)) return
       if (!forkMayOpen({ chat: state }, origin)) return
       const fromSlot = state.activeSlot
       if (state.activeSlot) {

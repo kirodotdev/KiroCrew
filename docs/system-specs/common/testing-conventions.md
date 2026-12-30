@@ -1301,6 +1301,27 @@ For SSE, the initial `dashboard` frame proves registration. A delivery fence
 orders events within registered queues; it cannot establish that a connection
 joined before an earlier event. Use bounded frame receives to establish readiness.
 
+### Startup tasks: a serving app has not finished starting
+
+Some `on_startup` steps only schedule their work so readiness never waits on the
+disk (`open_chat_event_streams`). `TestServer` serves while that task is still
+running. Work a test does in that window can be held back and replayed when the
+task ends, so a count taken later includes it. Wait for the task's own result
+before the test acts (D1), in the fixture that starts the app.
+`test_a_list_reads_each_chat_once` counted one read of the chat's row per list.
+On a slow runner the stream scan ended after the spy was in, then read the row
+once for each of the three questions asked before it: `assert 4 == 1` (#60830).
+
+```python
+# WRONG: the scan may still run, and it replays what the test does next
+async with _serve(state) as client:
+    yield client
+# RIGHT: the scan ended, so nothing is held back
+async with _serve(state) as client:
+    await async_wait_until(lambda: crew_api_chat_events._chats(state).loaded)
+    yield client
+```
+
 ### Fake servers and threads: wait for the fake to record
 
 A fake server, bus or worker thread a test starts records what it saw on its own
@@ -1765,6 +1786,13 @@ def looked(*args: Any, **kwargs: Any) -> list[str]:
   markers included, or is built with `mock.create_autospec(real)`, which refuses a call
   the real signature refuses. A bare `MagicMock` or a `lambda *a, **k:` accepts every
   call, so it cannot show that the product calls the function wrongly.
+- **A stand-in handles every value the real parameter takes**, not only the ones the test
+  passes first. `LimitClock._wait_for_a_read` stands in for `restore_files._wait(answer,
+  seconds)`, whose `seconds` is `float | None`, `None` meaning "no limit". Typed
+  `seconds: float`, the stand-in did `now + seconds`; a merge that reached the `None` path
+  on a slow Windows runner raised `TypeError` in its task, wrote nothing, and its chat came
+  back without the copy's turn (#61179). Give the stand-in the real type hints, and handle
+  each value they allow.
 - **When a change adds a parameter, grep `test/` for the function's name** and update
   the stand-ins in the same change.
 
@@ -2021,7 +2049,11 @@ one scope down:
   the pins lift. The write sleeps a debounce on the gateway's `mc-maint` pool, which no
   loop join reaches, so without the cancel it fires inside a LATER test. Its paths are
   pinned when it is armed (the caller-resolves rule), so this is the owner paying for its
-  own queued work rather than a repair of the resolution.
+  own queued work rather than a repair of the resolution. The same cancel also runs once
+  BEFORE `_join_shared_pool_work`: that join waits on every future the test handed a
+  shared pool, and an armed checkpoint is one, so without the early cancel each test that
+  appends a crew-log entry waited out the whole 1 s debounce in teardown (1,032 such
+  teardowns on one Windows main run, about 130 worker-seconds a shard).
 * `_restore_log_record_factory` puts `logging`'s record factory back. There is one such
   slot per process, and `log_redaction`'s wrapper ALWAYS renders and clears
   `exc_info` (frame locals are unscannable), and clears `args` on any record that
@@ -3984,12 +4016,25 @@ about the code. Each is a hermeticity gap, and each has one fix:
 
 ## Running the suite: the defaults, and how to narrow safely
 
-The checkpoint run before a commit is the change-related set on both surfaces,
-with a bounded worker count -- the full suite is CI's job:
+The tests to run before a commit are the change-related set on both surfaces,
+with a bounded worker count and a CPU budget -- the full suite is CI's job. The
+[gate before you commit](../../../AGENTS.md#the-gate-before-you-commit) runs them; this
+command runs them alone:
 
 ```bash
 python3 scripts/local-gate.py
 ```
+
+**The budget.** A widely used module is related to most of the suite, which is hours
+of CPU. So the set is put in order, the tests most likely to fail first, and cut at 20
+CPU minutes over both surfaces (`--budget-minutes N` or `LOCAL_GATE_BUDGET_MINUTES`;
+0 is no limit). Test files the diff edits go first, and one that does not fit is named.
+The rest are ordered by a score: how closely the test is tied to a changed file, plus
+how often it failed on pull requests lately (`scripts/local_gate_failures.txt`), over the
+seconds it takes (`scripts/run_scoped_tests_budget.py`). The gate prints how many files
+it left to CI. Replayed on pull requests whose first push had a failing test, 20 CPU
+minutes caught 63 to 65% of the failing backend test files and 93 to 94% of the failing
+frontend ones. A pass here is therefore not a prediction that CI's full suite passes.
 
 A command that already passed on this exact tree is not run again. The gate keeps one
 proof per command under `<git-dir>/local-gate-proofs/`, keyed by the tree (HEAD plus
@@ -4549,7 +4594,7 @@ rest of the list, which is why a single-file run needs no `--override-ini` at al
 | Debugging a specific failure | `pytest --lf` with the override, or `-k "test_name" -n0` |
 | One file | `pytest test/test_foo.py -n0 -q` |
 | Small-RAM laptop | Run a subset. For a full run, let the budget clamp `-n auto` and expect it to be slow; do not raise it. |
-| Checkpoint before committing | `scripts/check_black_formatting.py && scripts/check_subprocess_encoding.py && isort && flake8 && mypy && python3 scripts/local-gate.py` (related tests; the full suite is CI's) |
+| Checkpoint before committing | `pre_push_gate.py --working-tree` ([the gate before you commit](../../../AGENTS.md#the-gate-before-you-commit): lint, types, ratchets and the related tests; the full suite is CI's) |
 
 ## Determinism: the seven flake classes
 
@@ -6462,12 +6507,13 @@ port-verdict sites. They are the right design: an unclassifiable site fails rath
 than passing, so a new one cannot join quietly.
 
 The trap is that `scripts/local-gate.py` selects tests by diff relevance, and a pin
-that scans everything is relevant to a diff that names none of its files. So adding
-a guarded call site passes the local gate, merges, and reds every pull request
-opened afterwards.
+that scans everything is relevant to a diff that names none of its files. So on its own
+it passes a new guarded call site. `--tree-scans` adds those pins, inside the same CPU
+budget, and the pre-push gate passes it.
 
 When your change adds a call of a guarded shape — a link screen, a tree walk, an
-`unlink`/`rmdir`, a port verdict — run the tree-scan pins explicitly. Registering a
+`unlink`/`rmdir`, a port verdict — run its pin by path to be sure: the gate says how many
+tests its budget left to CI, not which. Registering a
 site is one line, and the pin's own message says which list it belongs in; what it
 will not do is guess.
 

@@ -29,6 +29,17 @@ describe('composer focus probe', () => {
     expect(queryComposer()).toBe(textarea)
   })
 
+  // The decision tray does not come up over a box with a draft in it (`decisionCards/tray/composerUse`).
+  it.each([['', false], ['  ', false], ['Hello', true]])('marks its box as holding a draft only with one in it (%j)', (value, marked) => {
+    renderWithProviders(<ChatInput value={value} onChange={vi.fn()} onSend={vi.fn()} />)
+    expect(screen.getByLabelText('Message input').closest('.input-area')?.hasAttribute('data-composer-draft')).toBe(marked)
+  })
+
+  it('marks its box as holding a draft with only a linked session in it', () => {
+    renderWithProviders(<ChatInput value="" onChange={vi.fn()} onSend={vi.fn()} pendingSessions={[{ key: 'chat-9', title: 'Release notes', messages: 12 }]} />)
+    expect(screen.getByLabelText('Message input').closest('.input-area')).toHaveAttribute('data-composer-draft')
+  })
+
   it('with two panes mounted, resolves the composer of the pane holding focus', async () => {
     await act(async () => {
       renderWithProviders(

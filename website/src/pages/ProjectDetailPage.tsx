@@ -376,6 +376,7 @@ function RunDetail({ run, onRetry, onRefresh, onDirtyChange, stepToAnswer, tab, 
             badge) and the open TaskDetailPanel's edit form are unsaved local
             state; the parent ProjectsPage also holds an unsaved `workspaceDir`
             override. A hand-off unmounts all of it. */}
+        <ErrorNotice message={run.status === 'failed' ? run.error : ''} className="mx-4 mt-2 shrink-0" testId="project-detail-run-error" />
         <ErrorNotice message={approvalsFailed ? errText(approvalsError) : ''} className="mx-4 mt-2 shrink-0" testId="project-detail-approvals-error" />
         <ErrorNotice message={actionError} onDismiss={() => setActionError('')} className="mx-4 mt-2 shrink-0" testId="project-detail-action-error" />
         <StatusNotice tone="info" message={gateGone} onDismiss={() => setGateGone('')} className="mx-4 mt-2 shrink-0" testId="project-detail-gate-gone" />

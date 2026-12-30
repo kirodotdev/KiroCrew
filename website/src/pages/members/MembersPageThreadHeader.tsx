@@ -17,6 +17,7 @@ import Glass from '../../components/Glass'
 import HeaderControl from './HeaderControl'
 import BotLinkedChannels from './BotLinkedChannels'
 import CrewmateSwitcher, { CrewmateUnreadColumn, unreadOthers } from './CrewmateSwitcher'
+import { DecisionBarSlot } from '../../decisionCards/tray/barSlot'
 import { fmtList } from '../../i18n/format'
 import { createPortal } from 'react-dom'
 import { uiLocation } from '../../uiLocations/uiLocation'
@@ -352,6 +353,8 @@ export function MembersPageThreadHeader({
           as="span"
           variant="chip"
           radius={headerInBar ? 11 : 13}
+          // In a phone's bar the waiting decisions' pill stands under it (`TrayBarIcon`).
+          data-bar-hangs=""
           className={`glass-shadow glass-hover relative flex items-center justify-center ${headerInBar ? 'min-w-[7rem] px-5 pt-1.5 pb-1' : 'min-w-[8.5rem] px-6 pt-2 pb-1.5'} max-w-full ${stackHit}`}
         >
         <div className="min-w-0 leading-tight text-center">
@@ -420,6 +423,7 @@ export function MembersPageThreadHeader({
         {/* Two peers at most (`max-two-buttons-per-row`): with the channel
             chip on screen, Search is the first row of its menu; without it,
             Search is a button of its own in the chip's place. */}
+        {headerInBar && <DecisionBarSlot place="phone-page" covered={stackStepsOut} />}
         <BotLinkedChannels slotKey={confirmedSlot} inBar={headerInBar} onOpenSearch={onOpenSearch} searchFallback={onOpenSearch && <SearchOpener inBar={headerInBar} onOpen={onOpenSearch} />} />
         {showOpener && <PanelOpener inBar={headerInBar} pressed={panelVisible} onToggle={togglePanel} />}
       </div>

@@ -22,10 +22,12 @@ from kiro_crew import cli_commands as cc
 from kiro_crew import crewmate_worktree
 from kiro_crew.config import config_dir
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
 from kiro_crew.cron import CronService
 from kiro_crew.cron_service.store import _CRONS_FILE, CronStoreBusy
 from kiro_crew.dashboard import goal_reminder, page_refresh, page_summaries
 from kiro_crew.dashboard.agent_admin import avatars
+from kiro_crew.dashboard.crew_api_schedule_runs import OWNER_TAG
 from kiro_crew.dashboard.handlers import agents as agents_facade
 from kiro_crew.member_goals import CADENCES
 from kiro_crew.members import member_slug
@@ -169,6 +171,112 @@ def test_only_what_runs_as_the_deleted_crew_is_paused(tmp_path: Path) -> None:
     after = CronService(base_dir=config_dir()).list_jobs(include_disabled=True)
     names = {"api schedule", "reminder", "script", "command", "app schedule"}
     assert {j.name for j in after if j.name in names and not j.enabled} == {"api schedule"}
+
+
+def test_a_schedule_whose_agent_is_still_installed_stays_on(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A Bot of the older agent sync shares its name with an installed agent, which stays."""
+    agents_dir = kiro_agents_dir()
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    svc = _seed(agents_dir)
+    agent_state.clear_fork_info(CREW)
+    svc.add_job("runs the agent", "do it", every_secs=3600).agent_id = CREW
+    for tag in (OWNER_TAG, "crew-api:gone"):
+        job = svc.add_job(tag, "do it", every_secs=3600)
+        job.agent_id, job.created_by = CREW, tag
+    # A Bot without an id, on a store of its own: only the captured selection names it.
+    legacy = svc.add_job("runs the old bot", "do it", every_secs=3600)
+    legacy.agent_id = CREW
+    legacy.execution_context = {
+        **(legacy.execution_context or {}),
+        "selection_kind": "member",
+        "selection_name": CREW,
+    }
+    svc._save()
+    own = _own_schedule(svc, "runs the bot", CREW)
+
+    _delete(agents_dir)
+
+    assert CREW not in KiroCrewConfig.load().agents
+    assert (agents_dir / f"{CREW}.json").exists()
+    after = CronService(base_dir=config_dir()).list_jobs(include_disabled=True)
+    on = {j.name for j in after if j.enabled}
+    assert {"runs the agent", OWNER_TAG} <= on
+    # The Bot's own two, and the one of an app that may run nothing.
+    assert not on & {"runs the bot", "runs the old bot", "crew-api:gone"}
+    assert own in {j.id for j in after}
+    assert "Paused schedule: runs the agent" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_the_deleted_bots_own_file_keeps_no_schedule_on(tmp_path: Path, unreadable: bool) -> None:
+    """A Bot's file in ``mates/agents`` stays after the delete, and is no agent to run. An
+    agent whose spec cannot be read is not installed for certain."""
+    user_dir = kiro_agents_dir()
+    user_dir.mkdir(parents=True, exist_ok=True)
+    svc = _seed(tmp_path)
+    agent_state.clear_fork_info(CREW)
+    mates = mate_agents_dir()
+    mates.mkdir(parents=True, exist_ok=True)
+    _write_template(mates, CREW)
+    if unreadable:
+        (user_dir / f"{CREW}.json").write_text("{not json", encoding="utf-8")
+    for tag in ("", OWNER_TAG):
+        job = svc.add_job(f"by name {tag}", "do it", every_secs=3600)
+        job.agent_id, job.created_by = CREW, tag
+    svc._save()
+
+    _delete(user_dir)
+
+    assert (mates / f"{CREW}.json").exists()
+    after = CronService(base_dir=config_dir()).list_jobs(include_disabled=True)
+    named = [j for j in after if j.name.startswith("by name")]
+    assert len(named) == 2 and not any(j.enabled for j in named)
+
+
+def test_the_deleted_bots_private_copy_keeps_no_schedule_on() -> None:
+    """The copy is in the person's agents folder until the delete takes it, under the same name."""
+    agents_dir = kiro_agents_dir()
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    svc = _seed(agents_dir)
+    svc.add_job("by name", "do it", every_secs=3600).agent_id = CREW
+    svc._save()
+
+    _delete(agents_dir)
+
+    assert not (agents_dir / f"{CREW}.json").exists()
+    after = CronService(base_dir=config_dir()).list_jobs(include_disabled=True)
+    assert not next(j for j in after if j.name == "by name").enabled
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "kiro_crew.agent_discovery.list_agents",
+        "kiro_crew.dashboard.crew_api_schedule_runs.usable_models_off_loop",
+    ],
+)
+def test_a_schedule_that_cannot_be_judged_is_paused(
+    monkeypatch: pytest.MonkeyPatch, asked: str
+) -> None:
+    """The Bot is gone and no second delete comes: an error must not leave it on."""
+    agents_dir = kiro_agents_dir()
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    svc = _seed(agents_dir)
+    agent_state.clear_fork_info(CREW)
+    job = svc.add_job("by name", "do it", every_secs=3600)
+    job.agent_id, job.created_by = CREW, OWNER_TAG
+    svc._save()
+
+    def _fails(*_args: object, **_kwargs: object) -> None:
+        raise OSError("no listing")
+
+    monkeypatch.setattr(asked, _fails)
+    _delete(agents_dir)
+
+    after = CronService(base_dir=config_dir()).list_jobs(include_disabled=True)
+    assert not next(j for j in after if j.name == "by name").enabled
 
 
 def test_one_schedule_that_cannot_be_paused_does_not_keep_the_next_on(

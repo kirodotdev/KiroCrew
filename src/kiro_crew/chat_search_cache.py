@@ -129,7 +129,9 @@ OPEN_MAX = 8
 #: rows stored under 5 without them are rebuilt.
 #: 7: an attached picture's path keeps its ``#`` and ``?`` (``local_path``), so
 #: hits stored under 6 with the cut path are rebuilt.
-FORMAT_VERSION = 7
+#: 8: an answered decision card's row also holds the picked answer's name, so rows
+#: stored under 7 without it are rebuilt.
+FORMAT_VERSION = 8
 #: The steer states a row can still leave for ``superseded`` (``chat_delivery``).
 _OPEN_STEER_STATES = frozenset({"written", "requeued"})
 #: Watched rows at most this far apart are read in one page.

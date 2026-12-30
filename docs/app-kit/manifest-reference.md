@@ -393,6 +393,7 @@ owner's approval on your app's page.
 | `message` | string | Prompt sent to the agent on each run |
 | `agent` | string | Agent template to run. Required for a job that runs a model turn (one with no `command`, `script` or multi-step `agent_sequence`, whose steps must each name an agent instead): name an agent other than `kirocrew` (the template a job with no agent runs on); the app's own agents, declared under `agents`, are the ones to name. A job that names none would run on the owner's default agent with all of the owner's tools, so it is not registered, and the gateway log names it. Name a template, never a Bot: an app cron is never bound to a Bot, so naming one runs that Bot's agent and workspace on the default memory store, not the Bot's own. Only the owner can give a Bot a schedule: `kirocrew cron add NAME MESSAGE --every SECONDS --agent <bot-key>`, or **New schedule** on the Bot's **Schedules** tab |
 | `agent_sequence` | string[] | Ordered agents to run |
+| `hook` | string | `"on_schedule"`: each run calls the app's own `backend.hooks.on_schedule(ctx, event)` in the Gateway instead of a model turn, command or script (level 129, see [Hook jobs](#hook-jobs) below). Any other value is rejected at manifest validation |
 | `command` | string | Shell command executed without a model call; mutually exclusive with `script`. A present non-string value is rejected rather than treated as absent |
 | `script` | string | Synchronous Python callable (`file.py:function`) executed without a model call; mutually exclusive with `command`. A present non-string value is rejected rather than treated as absent. The path resolves against the app's own bundle, must stay inside it, must name a `.py` file (manifest validation refuses any other shape), and is stored as an absolute path; re-enable the app after its bundle moves |
 | `env` | object | String environment variables passed to the job: its agent session, or a script or command child (for script and command jobs, process-behavior names such as `HOME`, `PATH`, `BASH_ENV`, `LD_*`, `PYTHON*` and `KIROCREW*`, and every name `agent.env` refuses as a code channel (`SHELLOPTS`, `PS4`, `GIT_*`, `*_COMMAND`, `*EDITOR`, `*PAGER`, `*OPTIONS`), are dropped, and a script with a secret grant gets none). The governance names `KIROCREW_APPROVAL_MODE`, `KIROCREW_SECURITY_POLICY`, `KIROCREW_ADMISSION_POLICY`, `KIROCREW_HOME` and `KIROCREW_PROFILE` (any case) never reach a job, so a manifest that sets one is rejected at manifest validation, naming the job |
@@ -415,6 +416,27 @@ and self-registration refuse a manifest without it, with an error that names the
 fix. An app installed before it declared the grant keeps loading and firing its
 crons; it meets the rule on its next update.
 
+#### Hook jobs
+
+```json
+{
+  "permissions": {"cron": true},
+  "backend": {"hooks": {"on_schedule": "backend.watch:on_schedule"}},
+  "crons": [
+    {"name": "watch-check", "every": 43200, "hook": "on_schedule", "enabled": false, "timeout_secs": 300}
+  ]
+}
+```
+
+A `crons` entry with `"hook": "on_schedule"` calls the app's own `backend.hooks.on_schedule(ctx, event)` on its schedule. Manifest validation holds it to these rules, and names the job in each error:
+
+- The manifest must declare `backend.hooks.on_schedule`.
+- `hook` excludes `agent`, `agent_sequence`, `command`, `script` and `message`, and an entry that names `env`, `persistent_session`, `approval_mode` or `timeout` is refused: none of them applies to a hook.
+- `timeout_secs` is 1 to 600 seconds, 60 when omitted. Past it the hook is cancelled and the run fails. Keep `on_schedule` well under `timeout_secs`: a hook that overruns it locks the app's disable, update and uninstall until Kiro Crew restarts.
+- Allowed beside it: `every` or `cron_expr`, `timezone`, `skip_dates`, `strict_schedule`, `enabled`, `timeout_secs`, `auto_pause_after_failures`, `alert_after_failures` and `folder`.
+
+The job runs only in the Gateway and delivers nothing on success. `hook` is accepted at creation only: a change that turns an entry into a hook entry, or a hook entry into another kind, replaces the job on the next registration (an update, a Sync or a gateway start). The new job has a new id and run history, and a job the owner paused (or the scheduler auto-paused) stays paused. The replacement is built from the manifest alone, so settings the owner set on the old job that the manifest does not own (a delivery channel, a model, chat visibility, a secret grant) are not carried over. An imported settings file restores a hook job paused, like a command or script job. The event, the failure rules and the runtime API (`ctx.cron.add_job(..., hook="on_schedule")`) are in [api-reference.md](api-reference.md#calling-your-own-backend-on-a-schedule-hook-level-129).
+
 **A cron entry that registration refuses is reported.** Some checks run only when a cron is
 registered: the `script` file must exist in the app and pass the script checks, a
 `command` must pass the command checks, and the scheduler must accept the job.
@@ -436,8 +458,8 @@ removes such a job, and `on_startup` makes it again. The precedence is
 **manifest over hand edit** for a field the author changed, **hand edit over
 manifest** for a field the author did not, and **the user's pause state over the
 manifest** always: a paused job gets the new values and stays paused. Settings the manifest does not own -- a delivery channel, a model, chat
-visibility, a secret grant -- are never touched. A change to `command`, `script`,
-`agent_sequence` or `env` is the exception: the scheduler accepts those fields at
+visibility, a secret grant -- are never touched, except when an entry changes kind (see [Hook jobs](#hook-jobs)). A change to `command`, `script`,
+`agent_sequence`, `env` or `hook` is the exception: the scheduler accepts those fields at
 creation only, so the change is logged (and audited as
 `app_cron_resync_pending_reenable`) on every registration until the job is
 recreated, which is when it reaches the job: the app is disabled and enabled
@@ -2087,6 +2109,7 @@ root (validated against `HooksConfig._HOOK_PATH_RE`).
 | `backend.hooks.on_startup` | string | `module.path:callable` invoked when the app's hooks are wired up |
 | `backend.hooks.on_shutdown` | string | `module.path:callable` invoked when the app is disabled/torn down |
 | `backend.hooks.on_browser_media_ended` | string | `module.path:callable` called with `(ctx, event)` when media ends in the browser tab of one of the app's own slots; needs approved `permissions.browserSites`. Event shape: [API reference, Browser Media](api-reference.md#browser-media) |
+| `backend.hooks.on_schedule` | string | `module.path:callable` called with `(ctx, event)` by each run of the app's `"hook": "on_schedule"` cron jobs (level 129). See [Hook jobs](#hook-jobs) |
 | `backend.hooks.on_session_title_ready` | string | `module.path:callable` called with `(ctx, event)` once with the first automatic title of a session one of the app's `contributes.sessionCreateItems` rows created; needs the approved `session_title_ready` entry of `permissions.events`. Event shape: [API reference, Session Title Ready](api-reference.md#session-title-ready) |
 
 **The `routes` callable** receives the app context and returns a list of routes.

@@ -24,6 +24,7 @@ const { sessionFetch } = require("./gateway-request");
 const overnight = require("./runtime/update/overnight");
 const installRetry = require("./runtime/update/install-retry");
 const { isRelaunching } = require("./relaunch-intent");
+const { noteWithoutUpdate } = require("./opened-behind");
 const { detectWsl2 } = require("./wsl-detection");
 const { crashNoticeSummary } = require("./crash-collector");
 const { PREFIX: PANE_ASSETS_PREFIX, purgeableOrigin } = require("./pane-asset-journal");
@@ -568,7 +569,7 @@ function createIpcRegistrar({
         },
         log: makeUpdaterLogger(log),
       });
-      installRetry.forgetSettled(store, app.getVersion());
+      if (installRetry.forgetSettled(store, app.getVersion())) noteWithoutUpdate();
     } catch (error) {
       log(
         "auto-update init failed — continuing WITHOUT auto-update: "

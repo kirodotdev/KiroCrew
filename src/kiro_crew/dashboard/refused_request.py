@@ -54,13 +54,23 @@ def line(kind: str, why: str) -> str:
 
 
 def tell(slot: Any, kind: str, why: str) -> None:
-    """Tell *slot*'s agent in its next prompt; it starts no turn."""
-    forget(slot, kind)
+    """Tell *slot*'s agent in its next prompt; it starts no turn.
+
+    A project change replaces its waiting line: only the newest one counts. Each other
+    refused request is told, as two loops are two requests.
+    """
+    if kind == "set_project":
+        forget(slot, kind)
     slot._pending_subagent_failures.append(line(kind, why))
 
 
 def forget(slot: Any, kind: str) -> None:
-    """Drop what still waits about *kind*: a later request, or the person, carried it out."""
+    """Drop what still waits about *kind*: a later request, or the person, carried it out.
+
+    For a project change only (:func:`tell`): a loop that lands does not arm an earlier one.
+    """
+    if kind != "set_project":
+        return
     waiting = getattr(slot, "_pending_subagent_failures", None)
     if waiting:
         waiting[:] = [one for one in waiting if not one.startswith(f"{_HEAD}{kind} request ")]

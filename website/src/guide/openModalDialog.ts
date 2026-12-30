@@ -59,8 +59,12 @@ export function modalDialogInSight(root: Document = document): boolean {
 }
 
 /** `anotherEscapeOwnerIsOpen` for a guide on an app's page: only an owner
- *  `inSight` counts, and never the guide's own card, whatever the app draws. */
+ *  `inSight` counts, and never the guide's own card, whatever the app draws.
+ *  A dialog owns Escape when it is modal, an open Radix dialog or popover, or
+ *  a native modal `<dialog>`; an inline, non-modal `role="dialog"` panel does
+ *  not, so Escape still ends the guide beside it. */
 export function escapeOwnerInSight(root: Document = document): boolean {
-  return Array.from(root.querySelectorAll('[role="dialog"], [data-escape-owner]'))
-    .some(el => !el.closest(GUIDE_LAYER_SELECTOR) && inSight(el))
+  const owners = Array.from(root.querySelectorAll('[role="dialog"][aria-modal="true"], [role="alertdialog"], [role="dialog"][data-state="open"], [data-escape-owner]'))
+  const native = Array.from(root.querySelectorAll('dialog[open]')).filter(nativeModal)
+  return [...owners, ...native].some(el => !el.closest(GUIDE_LAYER_SELECTOR) && inSight(el))
 }

@@ -794,7 +794,12 @@ paths:
         400 invalid_request with param naming the part. The filename is kept without its folders and control
         characters, at most 255 characters, and never becomes a path. (6) Idempotency-Key is honoured: a retry with
         the same key, file, filename and purpose answers the first file and stores none. (7) The rate limit and
-        crew_api.retention_days are not served yet, so every file is kept 30 days.'
+        crew_api.retention_days are not served yet, so every file is kept 30 days. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529:
+        for the machine owner, whose files can also go with a chat message (POST
+        /v1/crew/chats/{chat_id}/messages), the types and sizes of (1) are those of the dashboard''s attach button:
+        any type, at most the dashboard''s upload setting (100 MB unless the owner changed it). A file whose content
+        does not match the known type its name ends in is 422 capability_unavailable. The dashboard''s larger limit
+        for a video is not served. An app''s types and sizes stay those of (1). One exception to (5): a message that attaches the file copies it into the dashboard''s uploads folder under a name made from the filename, as the dashboard''s upload makes it.'
       x-crew-stability: preview
   /v1/conversations:
     post:
@@ -3929,11 +3934,10 @@ paths:
                       param: null
                       request_id: req_01JBXQ4K7Y2M
         '404':
-          $ref: ./components.yaml#/components/responses/NotFoundNoQuota
-        '409':
-          description: 'chat_read_only: the chat shows a finished record and takes no message.
-            idempotency_key_in_use: the first request with this key still runs. Any other code is the dashboard''s
-            own refusal of the message. Nothing was sent.'
+          description: '404: not_found, no chat the list shows the machine owner has this id, or the chat closed
+            before the answer. idempotency_result_gone, no answer was kept for this key, and that list no
+            longer shows the chat (a closed chat, for one) or its saved copy does not hold the message: it may or may not
+            have been sent, and this retry sent nothing.'
           headers:
             X-Request-Id:
               $ref: ./components.yaml#/components/headers/X-Request-Id
@@ -3943,6 +3947,59 @@ paths:
             application/json:
               schema:
                 $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                not_found:
+                  summary: No chat has that id.
+                  value:
+                    error:
+                      type: not_found_error
+                      code: not_found
+                      message: No chat has that id.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                idempotency_result_gone:
+                  summary: The first request with this Idempotency-Key was cut off. It is not run again.
+                  value:
+                    error:
+                      type: not_found_error
+                      code: idempotency_result_gone
+                      message: The first request with this Idempotency-Key was cut off. It is not run again.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '409':
+          description: '409: chat_read_only, the chat shows a finished record and takes no message.
+            idempotency_key_in_use, the first request with this key still runs. Any other code is the
+            dashboard''s own refusal of the message. This request sent nothing.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            Retry-After:
+              $ref: ./components.yaml#/components/headers/Retry-After
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                chat_read_only:
+                  summary: The chat shows a finished record and takes no message.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: chat_read_only
+                      message: The chat shows a finished record and takes no message.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                idempotency_key_in_use:
+                  summary: A request with this Idempotency-Key is still running. Retry after it ends.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: idempotency_key_in_use
+                      message: A request with this Idempotency-Key is still running. Retry after it ends.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
         '413':
           $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
         '415':
@@ -3983,7 +4040,42 @@ paths:
         '500':
           $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
         '503':
-          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+          description: '503: instance_unavailable, the gateway or the chat cannot answer now. It is also the answer
+            when the Idempotency-Key cannot be kept, and then nothing was sent; and when the save of the message is
+            not confirmed, and then it is not known whether the message will reach the agent. Retry with the same
+            key, after Retry-After seconds when the answer has that header. prune_in_progress, the Bot roster is being
+            tidied; retry later. A Shared Crew gateway can also refuse the message, with a code such as
+            task_store_unavailable or containment_unavailable; this request then sent nothing.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            Retry-After:
+              $ref: ./components.yaml#/components/headers/Retry-After
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                instance_unavailable:
+                  summary: The chat is unavailable.
+                  value:
+                    error:
+                      type: server_error
+                      code: instance_unavailable
+                      message: The chat is unavailable.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                prune_in_progress:
+                  summary: The Bot roster is being tidied; retry later.
+                  value:
+                    error:
+                      type: server_error
+                      code: prune_in_progress
+                      message: The Bot roster is being tidied; retry later.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
       x-crew-tier: public
       x-crew-scope: []
       x-crew-phase: 1b
@@ -3993,11 +4085,11 @@ paths:
       - The dashboard's own send, POST /api/chat.
       x-crew-coverage: done
       x-crew-stability: preview
-      description: 'Amendment, 2026-12-23, proposed: Sends a text message to one of the user''s dashboard chats, so
+      description: 'Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: Sends a message to one of the user''s dashboard chats, so
         another client of the owner''s own, such as an editor or a terminal, continues a chat the owner opened in the
         dashboard. For the machine owner only; no scope reaches it yet. (1) The message takes the path a message typed
         in the dashboard takes: the chat''s own agent, model and approval mode apply, and the request sets none of
-        them. A body whose Content-Type is not JSON is 415 unsupported_media_type. The body takes text only; any other field is 400 invalid_request, and a body over 1 MiB is 413
+        them. A body whose Content-Type is not JSON is 415 unsupported_media_type. The body takes text and files only; any other field is 400 invalid_request, and a body over 1 MiB is 413
         payload_too_large. (2) A chat the list does not show the machine owner, one closed while the message is sent
         included, is 404 not_found, and no chat is ever created. A chat that closes just after it took the message, before
         the wait of (4), is 404 too: the message is in the chat, and no turn answers it. When the chat is reset while the message is sent, the
@@ -4037,10 +4129,13 @@ paths:
         request saw. A chat closed
         during the wait is 404, as in (2). A message that waits in the queue again by then is queued, unless its
         turn had opened: then it is started. Do not send the message again. (5) The reply is not in the
-        answer: read it on GET /v1/crew/chats/{chat_id}/stream, or in the chat''s items once the turn ends. (6) A
+        answer: read it on GET /v1/crew/chats/{chat_id}/stream, or in the chat''s items once the turn ends.
+        The id of this answer is not the id of the message''s item in GET /v1/crew/chats/{chat_id}/items, though both
+        begin with msg_, so do not look for it there. (6) A
         retry with the same Idempotency-Key within 24 hours never adds a send of its own. Unlike amendment (9)
         of that header, this holds when no first answer was kept: the gateway stopped, or the answer was the 503 of (7) or
-        the 404 of a chat that closed with the message in it. The retry is then 202 accepted with the id of the first message when the saved chat holds it,
+        the 404 of a chat that closed with the message in it. The retry is then 202 accepted with the id of the first message when
+        GET /v1/crew/chats still lists the chat and its saved copy holds it,
         also for a message that opens no turn. A kept first answer is given again as it was: no_turn stays no_turn, and accepted stays accepted even when the message has since settled with no turn.
         Otherwise it is not known whether the message was sent, and the retry is 404 idempotency_result_gone. The message can then
         still wait in the chat''s queue, and the chat''s items do not show a waiting message. So do not send it with
@@ -4054,13 +4149,29 @@ paths:
         503 instance_unavailable and nothing is sent. (7) The 202 comes only once the message is saved with the chat,
         so the chat still has it after the gateway stops. A message still queued then does not run by itself after the
         restart: it waits in the chat until the owner sends it in the dashboard, as a message typed there does, and a
-        retry of (6) is still accepted. The one exception is a message that waited for a free turn on a Shared Crew
-        gateway: it runs after the restart. When the save is not confirmed within 5 seconds, the answer is 503
+        retry of (6) is still accepted. The one exception is a Shared Crew gateway with Fair Admission on.
+        There a message that waited in the queue normally runs after the restart, whatever it waited for, such as
+        the running turn or a waiting message that was open for editing. On any gateway, when Pause all had stopped the
+        chat''s turn and nothing newer waits in the chat, Resume all, or Continue in that paused worker''s chat,
+        also sends the first of the waiting messages. Before a message that waited through a restart runs, the
+        gateway checks the chat again. It removes the message, and says so in the chat, when it finds a limit on the
+        chat, such as a chat that is mirrored to a channel. When the save is not confirmed within 5 seconds, the answer is 503
         instance_unavailable, and it is not known whether the message will reach the agent: it can still
         wait in the chat. Retry with the same key, and send it with a new key, or again when you sent none, only as
         (6) says. The 5 seconds are proposed, a number we chose and
         did not measure, so that a request does not hang while a save does.
-        A message that has to wait in a queue already too long or too large to save whole gets the same 503 at once.'
+        A message that has to wait in a queue already too long or too large to save whole gets the same 503 at once.
+        (8) files names 1 to 20 files the machine owner uploaded with POST /v1/files. The agent gets them as it gets
+        files attached in the dashboard: each file by its place on this
+        computer, and a picture also as an image in a message that starts a turn, when the agent takes images; a
+        picture that joins a running turn goes by its place only. The request names files by id only and its answers hold no path; the chat''s items give an attached file by its name, not its path. text may then be
+        empty. An app''s file, another person''s file, an unknown id, and a file that has expired, was deleted or was
+        never stored whole are all 404 not_found; a file larger than the dashboard''s upload setting is 413
+        payload_too_large; files that cannot be read or copied are 503 instance_unavailable. In all of them nothing
+        is sent. The message takes a copy of each file, so a refused message uses nothing up, one file can go with
+        several messages, and deleting an upload later changes no message already sent. The files travel with their
+        message when it joins a running turn or waits in the queue. A retry of (6) attaches nothing again, and is
+        answered as the first request was even when a file has gone since.'
   /v1/crew/chats/{chat_id}/cancel:
     post:
       operationId: post_v1_crew_chats_chat_id_cancel
@@ -5862,9 +5973,12 @@ paths:
     post:
       operationId: post_v1_crew_workflows_runs_run_id_cancel
       summary: Cancel a workflow run
-      description: Proposed, 2026-12-16. A delegated credential cancels only the runs its own grant started; the machine
+      description: 'Proposed, 2026-12-16. A delegated credential cancels only the runs its own grant started; the machine
         owner any run. Any other id is 404 not_found. The answer waits up to 5 seconds for the run to end and is
-        the run as it reads then; a run that had ended answers unchanged. Idempotency-Key is accepted and not used.
+        the run as it reads then; a run that had ended answers unchanged. Amendment, 2026-12-28, accepted
+        by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656:
+        An app that may no longer read the run gets its id and status, without its result and error text. Idempotency-Key
+        is accepted and not used.'
       tags:
       - workflows
       security:
