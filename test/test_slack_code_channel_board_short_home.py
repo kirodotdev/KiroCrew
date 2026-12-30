@@ -42,17 +42,6 @@ def _windows_home(_floor_monkeypatch):
     patch.setattr(model, "_home_token", lambda os_name=None: "~")
     patch.setattr(model, "_host_names", lambda: ("test-host.example", "test-host"))
     patch.setattr(platform_compat, "short_path_name", lambda p: _SHORT_OF.get(p, ""))
-    _forget_short_spellings()
-    yield
-    _forget_short_spellings()
-
-
-def _forget_short_spellings() -> None:
-    """Empty the per-home cache, so each test's stub is the one asked."""
-    # getattr: the fix-proof run reverts model.py to a base without the cache.
-    clear = getattr(getattr(model, "_short_spellings", None), "cache_clear", None)
-    if clear is not None:
-        clear()
 
 
 def _step(command: str) -> str:
@@ -101,6 +90,16 @@ def test_the_volume_is_asked_once_per_home(_floor_monkeypatch):
     for _ in range(3):
         assert _step(f"cd {_SHORT}") == "Running cd ~"
     assert asked == [_LONG]
+
+
+def test_a_failed_lookup_is_asked_again_on_the_next_board_read(_floor_monkeypatch):
+    # The profile volume is away: no short spelling, and a bare token leaks.
+    _floor_monkeypatch.setattr(platform_compat, "short_path_name", lambda p: "")
+    assert "ALEXAN" in _step("dir ALEXAN~1").upper()
+    # It is back: the board read's refresh asks again, and the step folds.
+    _floor_monkeypatch.setattr(platform_compat, "short_path_name", lambda p: _SHORT_OF.get(p, ""))
+    model.refresh_home_spellings()
+    assert _step(f"cd {_SHORT}") == "Running cd ~"
 
 
 def test_no_short_spelling_leaves_the_board_as_before(_floor_monkeypatch):

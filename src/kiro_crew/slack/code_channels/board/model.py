@@ -371,23 +371,38 @@ def _spellings(path: str) -> set[str]:
     return out
 
 
-@functools.lru_cache(maxsize=4)
-def _short_spellings(paths: frozenset[str]) -> frozenset[str]:
-    """The Windows 8.3 short spelling of each of *paths* (``ALEXAN~1``); none off Windows.
-
-    Read once per set of paths: ``GetShortPathNameW`` asks the volume, which can be slow.
-    """
-    return frozenset(s for s in (platform_compat.short_path_name(p) for p in paths) if s)
+#: The home's 8.3 short spellings, by its long spellings: one entry, the last
+#: answer. :func:`refresh_home_spellings` asks again on every board read.
+_SHORT_HOME_MEMO: dict[frozenset[str], frozenset[str]] = {}
 
 
-def _home_spellings() -> set[str]:
+def _home_spellings(*, fresh: bool = False) -> set[str]:
     """The home as given, its ``realpath``, and the 8.3 short spelling of each.
 
     A ``%TEMP%`` path can carry the short one, whose last segment is the login cut
-    to six characters.
+    to six characters. ``GetShortPathNameW`` asks the volume, which can be slow, so
+    its answer is kept until *fresh* asks again.
     """
     out = _spellings(os.path.expanduser("~"))
-    return out | _short_spellings(frozenset(out))
+    key = frozenset(out)
+    short = None if fresh else _SHORT_HOME_MEMO.get(key)
+    if short is None:
+        short = frozenset(s for s in (platform_compat.short_path_name(p) for p in key) if s)
+        # Set before pruning: a reader on the loop never sees the entry missing.
+        _SHORT_HOME_MEMO[key] = short
+        for stale in list(_SHORT_HOME_MEMO):
+            if stale != key:
+                _SHORT_HOME_MEMO.pop(stale, None)
+    return out | short
+
+
+def refresh_home_spellings() -> None:
+    """Ask the volume again for the home's short spellings; run it off the event loop.
+
+    Every board read does, so a lookup that failed while the volume was away is
+    retried on the next one.
+    """
+    _home_spellings(fresh=True)
 
 
 def _scope(project: str) -> _Scope:
