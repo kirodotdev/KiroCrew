@@ -13922,6 +13922,7 @@
       "discard_anyway_note": "Salvataggio ancora in corso — annullare ora non interrompe la richiesta, quindi la pianificazione potrebbe comunque essere creata.",
       "discard_new_schedule": "Eliminare la nuova pianificazione?",
       "discard_new_schedule_body": "La pianificazione digitata non è stata salvata e andrà persa.",
+      "discard_schedule_changes_body": "Le modifiche a questa pianificazione non sono state salvate e andranno perse.",
       "discard_schedule_confirm": "Elimina pianificazione",
       "display_name": "Nome visualizzato",
       "done": "Fatto",

@@ -13922,6 +13922,7 @@
       "discard_anyway_note": "Aún guardando: descartar ahora no cancela la solicitud, por lo que la programación podría crearse de todos modos.",
       "discard_new_schedule": "¿Descartar la nueva programación?",
       "discard_new_schedule_body": "La programación que escribiste no se ha guardado y se perderá.",
+      "discard_schedule_changes_body": "Los cambios que hiciste en esta programación no se han guardado y se perderán.",
       "discard_schedule_confirm": "Descartar programación",
       "display_name": "Nombre visible",
       "done": "Listo",
