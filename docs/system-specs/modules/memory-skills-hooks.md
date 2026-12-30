@@ -8695,7 +8695,9 @@ grant is read): `PutMemory` (an upsert by record id), `DeleteMemory`,
 (to check liveness or read the registration’s server-derived owner proof). Every failure is a `CloudError` whose
 `kind` the pass acts on (`sign_in`, `disabled`, `forbidden`, `throttled`, `unavailable`
 stop the pass; `conflict`, `gone`, `not_found`, `invalid` are handled per call); it
-carries no upstream message, which can echo memory text.
+carries no upstream message, which can echo memory text. For `ListMemories` and
+`ListMemoryChanges`, an omitted or null `nextToken` ends pagination, including the
+restore freshness check. Any continuation must be a nonempty string of at most 4096 characters.
 
 **A record** (`records.py`). The item's text is the record's content; its title and
 scopes ride in the record's own fields. The metadata carries `crew.sync: "1"`, the

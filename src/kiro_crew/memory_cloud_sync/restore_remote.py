@@ -396,6 +396,10 @@ class RestoreRemote:
         # Only exact equality, no changes and no continuation prove that it is safe to apply.
         if page.get("namespace") != namespace or page.get("from") != version:
             raise cloud.CloudError("ListMemoryChanges", cloud.KIND_INVALID)
-        if page.get("to") != version or page.get("changes") != [] or "nextToken" in page:
+        if (
+            page.get("to") != version
+            or page.get("changes") != []
+            or page.get("nextToken") is not None
+        ):
             raise cloud.CloudError("ListMemoryChanges", cloud.KIND_CONFLICT)
         return owner

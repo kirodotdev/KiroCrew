@@ -260,9 +260,7 @@ def test_invalid_verification_never_answers_done(account, monkeypatch, bad) -> N
     assert account.step() == _answer(erase.STOPPED, 1, reason=cloud.KIND_INVALID)
 
 
-@pytest.mark.parametrize(
-    "token", ["", 7, None, "t" * 4097], ids=["empty", "number", "null", "too long"]
-)
+@pytest.mark.parametrize("token", ["", 7, "t" * 4097], ids=["empty", "number", "too long"])
 def test_a_page_with_a_malformed_cursor_is_refused_before_its_records_are_deleted(
     account, monkeypatch, token
 ) -> None:

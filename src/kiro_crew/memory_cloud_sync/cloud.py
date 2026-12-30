@@ -308,16 +308,15 @@ async def memory_pages(
         rows = page.get("memories") if isinstance(page, dict) else None
         if not isinstance(rows, list) or len(rows) > size:
             raise CloudError("ListMemories", KIND_INVALID)
-        last = "nextToken" not in page
-        token = "" if last else page["nextToken"]
-        if not last and (
+        token = page.get("nextToken")
+        if token is not None and (
             not isinstance(token, str)
             or not 0 < len(token) <= MAX_PAGE_TOKEN_CHARS
             or token in tokens
         ):
             raise CloudError("ListMemories", KIND_INVALID)
         yield rows
-        if last:
+        if token is None:
             return
         tokens.add(token)
         payload["nextToken"] = token
@@ -447,9 +446,9 @@ class CloudMemory:
                 if not records.is_remote_id(record_id):
                     raise CloudError("ListMemoryChanges", KIND_UNAVAILABLE)
                 (removed if raw.get("type") == "REMOVE" else written).append(record_id)
-            if "nextToken" not in answer:
+            token = answer.get("nextToken")
+            if token is None:
                 return Listing(tuple(written), tuple(removed), to)
-            token = answer["nextToken"]
             if not isinstance(token, str) or not 0 < len(token) <= MAX_PAGE_TOKEN_CHARS:
                 raise CloudError("ListMemoryChanges", KIND_UNAVAILABLE)
             # Retain a fixed-size fingerprint per continuation, not the full token.

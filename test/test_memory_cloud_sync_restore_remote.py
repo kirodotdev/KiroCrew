@@ -156,7 +156,7 @@ async def test_catalog_download_verify_all_use_one_login(wire):
                 "nextToken": "page2",
             }
         ),
-        bff({"memories": [registration(OTHER_ID, "Other home")]}),
+        bff({"memories": [registration(OTHER_ID, "Other home")], "nextToken": None}),
         held(),
         held(),
         bff({"memory": registration()}),
@@ -362,7 +362,7 @@ async def test_a_failed_check_ends_the_checks_still_out(monkeypatch):
     assert sorted(ended) == sorted(started[1:]) and len(started) == 3
 
 
-@pytest.mark.parametrize("token", ["repeated", "", None, 1, "a" * 4097])
+@pytest.mark.parametrize("token", ["repeated", "", 1, "a" * 4097])
 async def test_invalid_pagination_never_returns_partial_catalog(wire, token):
     signed = await remote.RestoreRemote.from_login()
     wire.replies = [
@@ -382,6 +382,9 @@ async def test_invalid_pagination_never_returns_partial_catalog(wire, token):
         {"namespace": "KNOWLEDGE"},
         {"from": "wrong"},
         {"nextToken": "page"},
+        {"nextToken": ""},
+        {"nextToken": 7},
+        {"nextToken": "x" * 4097},
         {"changes": None},
     ],
 )
@@ -554,7 +557,15 @@ async def test_check_live_ids_before_async_version_is_published(wire, active):
         assert len(wire.calls) == 3
     else:
         wire.replies.append(
-            bff({"namespace": NAMESPACE, "from": VERSION, "to": VERSION, "changes": []})
+            bff(
+                {
+                    "namespace": NAMESPACE,
+                    "from": VERSION,
+                    "to": VERSION,
+                    "changes": [],
+                    "nextToken": None,
+                }
+            )
         )
         await signed.verify_unchanged(ID, VERSION, record_revisions=dict.fromkeys(staged_ids, 0))
         assert wire.calls[-1][1] == BFF + "ListMemoryChanges"

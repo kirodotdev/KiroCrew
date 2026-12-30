@@ -453,6 +453,7 @@ async def test_a_listing_follows_every_page_and_ends_at_the_target_version(bff) 
                 "namespace": NAMESPACE,
                 "to": "v9",
                 "changes": [{"type": "REMOVE", "memoryId": third, "changedAt": 6000}],
+                "nextToken": None,
             },
         ),
     ]
@@ -547,11 +548,14 @@ async def test_full_change_listing_keeps_its_record_budget_after_smaller_pages(b
 
 
 @pytest.mark.asyncio
-async def test_a_change_listing_refuses_a_repeated_continuation(bff):
+@pytest.mark.parametrize(
+    "last", ["a", "", 7, "x" * 4097], ids=["repeat", "empty", "number", "too long"]
+)
+async def test_a_change_listing_refuses_a_bad_continuation(bff, last):
     fake, origin = bff
     row = {"type": "ADD", "memoryId": "crew-" + "a" * 40 + "-0"}
     fake.replies = [
-        (200, {"to": "v2", "changes": [row], "nextToken": token}) for token in ("a", "b", "a")
+        (200, {"to": "v2", "changes": [row], "nextToken": token}) for token in ("a", "b", last)
     ] + [(200, {"to": "v2", "changes": []})]
     with pytest.raises(cloud.CloudError) as failed:
         await _memory(origin).list_changes(None)
