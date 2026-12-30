@@ -18,6 +18,17 @@ const INPUT_MIN_H = 44
 export const INPUT_DEFAULT_MAX_H = 140
 export const INPUT_PREFILL_MAX_H = 320
 export const INPUT_DRAG_MIN_H = 93
+/** The editor's room in its dock, which `useComposerDockMetrics` sets on the dock
+ *  root: the pane's height less the dock's other parts and the conversation reserve.
+ *  A short pane (one half of a stacked split) then keeps the whole composer inside
+ *  it, and a long draft scrolls inside the editor. Where no dock root sets it, the
+ *  cap is half the window, as before. The editor's 44px floor still holds. Only an
+ *  editor that sets its own height reads it. A pinned drag height keeps the 50vh
+ *  ceiling, because a cap inside a fixed wrapper frees space without a smaller dock. */
+export const CHAT_DOCK_INPUT_ROOM_VAR = '--chat-dock-input-room'
+/** The editor's cap as a class: half the window or the room its dock sets, whichever
+ *  is less. A literal, so Tailwind reads it from source. */
+export const INPUT_VIEWPORT_MAX_H_CLASS = 'max-h-[min(50vh,var(--chat-dock-input-room,100vh))]'
 const INPUT_DRAG_MAX_RATIO = 0.5
 const INPUT_HEIGHT_LS_KEY = 'mc-input-height'
 

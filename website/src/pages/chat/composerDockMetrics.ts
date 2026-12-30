@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { isHiddenBox } from '../../utils/hiddenBox'
+import { CHAT_DOCK_INPUT_ROOM_VAR } from '../../components/chat-input/sizing'
 
 /**
  * The composer dock that floats over the bottom of a transcript scroller (the
@@ -52,10 +53,19 @@ export const CHAT_DOCK_REST_VAR = '--chat-dock-rest'
 export const DOCK_CARD_ATTR = 'data-dock-card'
 export const DOCK_CARD_MAX_H = 'max-h-[max(6rem,min(50svh,calc(var(--chat-pane-h,100svh)_-_var(--chat-dock-rest,7rem)_-_4rem)))]'
 
+/** The composer's editor (the textarea or the rich editor) marks itself with this
+ *  attribute. The hook below sets `CHAT_DOCK_INPUT_ROOM_VAR` from its height. An
+ *  editor with no pinned height reads that variable through its cap
+ *  (`INPUT_VIEWPORT_MAX_H_CLASS`). */
+export const COMPOSER_INPUT_ATTR = 'data-composer-input'
+/** The transcript height the editor's room keeps in view, as the card cap's 4rem. */
+export const INPUT_ROOM_RESERVE_PX = 64
+
 /**
  * The dock's measured height and scrollbar gutter, plus the composer box ref
- * (the quote flight's target). It sets `CHAT_PANE_HEIGHT_VAR` and
- * `CHAT_DOCK_REST_VAR` on the dock root from the same measurement.
+ * (the quote flight's target). It sets `CHAT_PANE_HEIGHT_VAR`,
+ * `CHAT_DOCK_REST_VAR` and `CHAT_DOCK_INPUT_ROOM_VAR` on the dock root from the
+ * same measurement.
  */
 export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | null>) {
   const inputAreaRef = useRef<HTMLDivElement>(null)
@@ -102,8 +112,16 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
       const pane = heights.length ? `${Math.min(...heights)}px` : ''
       const card = el.querySelector<HTMLElement>(`[${DOCK_CARD_ATTR}]`)
       const rest = `${Math.max(0, el.offsetHeight - (card?.offsetHeight ?? 0))}px`
-      if (`${pane} ${rest}` !== published) {
-        published = `${pane} ${rest}`
+      // The editor's room: the pane less the dock's parts other than the editor
+      // and the card, less the conversation reserve. The card is left out
+      // because its own cap reads the editor's height (`CHAT_DOCK_REST_VAR`):
+      // two caps that each read the other's height would trade room frame by
+      // frame and never settle.
+      const editor = el.querySelector<HTMLElement>(`[${COMPOSER_INPUT_ATTR}]`)
+      const others = el.offsetHeight - (editor?.offsetHeight ?? 0) - (card?.offsetHeight ?? 0)
+      const room = heights.length && editor ? `${Math.max(0, Math.min(...heights) - others - INPUT_ROOM_RESERVE_PX)}px` : ''
+      if (`${pane} ${rest} ${room}` !== published) {
+        published = `${pane} ${rest} ${room}`
         // Written on the next frame, never inside the observer's callback: the
         // write resizes the card and the dock this observer watches, and the
         // browser reports the second delivery it then owes in one frame as a
@@ -113,6 +131,8 @@ export function useComposerDockMetrics(scrollerRef: RefObject<HTMLDivElement | n
           if (pane) el.style.setProperty(CHAT_PANE_HEIGHT_VAR, pane)
           else el.style.removeProperty(CHAT_PANE_HEIGHT_VAR)
           el.style.setProperty(CHAT_DOCK_REST_VAR, rest)
+          if (room) el.style.setProperty(CHAT_DOCK_INPUT_ROOM_VAR, room)
+          else el.style.removeProperty(CHAT_DOCK_INPUT_ROOM_VAR)
         })
       }
       if (card !== watchedCard) {
