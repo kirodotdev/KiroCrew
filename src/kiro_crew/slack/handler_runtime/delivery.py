@@ -80,6 +80,8 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
     consolidation, the dashboard mirror and the auto-title task. ``turn.release_permit``
     and the two ``finally`` blocks release the permit on every exit.
     """
+    from kiro_crew.slack.retry import post_after_rate_limit, post_answer
+
     slack = turn.slack
     sessions = turn.sessions
     channel = turn.channel
@@ -501,7 +503,9 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                 # No stream and no placeholder — post the answer directly.
                 # Answer-carrying: a raise means the reader got nothing; a return
                 # is confirmed delivery.
-                await slack.post_message(channel, clean_text or _NO_RESPONSE, reply_ts)
+                await post_answer(
+                    lambda: slack.post_message(channel, clean_text or _NO_RESPONSE, reply_ts)
+                )
                 _answer_reached = True
         except Exception:
             # An answer-carrying send failed: the reader received no answer.
@@ -517,10 +521,12 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                 except Exception:
                     logger.debug("wake reply row not written", exc_info=True)
             try:
-                await slack.post_message(
-                    channel,
-                    "🔧 Something went wrong delivering the reply. Please try again.",
-                    reply_ts,
+                await post_after_rate_limit(
+                    lambda: slack.post_message(
+                        channel,
+                        "🔧 Something went wrong delivering the reply. Please try again.",
+                        reply_ts,
+                    )
                 )
             except Exception:
                 logger.debug("Failed to post delivery-failure notice", exc_info=True)
@@ -724,7 +730,10 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
             # Already inside the answer message when the seal carried it; an empty
             # footer (timing hidden, no controls) posts nothing.
             if not _footer_inline and footer_blocks:
-                _footer_ts = await slack.post_blocks(channel, footer_blocks, footer_text, reply_ts)
+                _footer_ts = await post_answer(
+                    lambda: slack.post_blocks(channel, footer_blocks, footer_text, reply_ts),
+                    carries_answer=bool(options),
+                )
             _options_delivered = True
         except Exception:
             logger.warning("Slack footer post_blocks failed for %s", session_key, exc_info=True)
@@ -743,7 +752,9 @@ async def _deliver_answer(turn: _SlackTurn) -> None:
                         "*Options:*\n" + "\n".join(f"• {o}" for o in options),
                         _display_redactor,
                     )[0]
-                    await slack.post_message(channel, _fallback, reply_ts)
+                    await post_after_rate_limit(
+                        lambda: slack.post_message(channel, _fallback, reply_ts)
+                    )
                     _options_delivered = True
                 except Exception:
                     logger.warning(

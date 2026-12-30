@@ -40,6 +40,12 @@ _RETRYABLE_EXCEPTIONS = (
 #: this size is cheap, and the ceiling keeps one header from parking a delivery.
 _MAX_RETRY_AFTER_SECS = 30.0
 
+#: How long a turn's finished answer keeps waiting out 429s before it counts as
+#: failed. Several threads of one channel that finish together share one
+#: ``chat.postMessage`` limit, so one more try is often refused as well. No new wait
+#: starts past it, so an answer waits at most this plus ``_MAX_RETRY_AFTER_SECS``.
+ANSWER_PATIENCE_SECS = 60.0
+
 
 def _retry_after_secs(exc: BaseException) -> float | None:
     """The ``Retry-After`` seconds a 429 ``SlackApiError`` carries, else ``None``.
@@ -135,20 +141,36 @@ async def open_dm_with_retry(
     return None  # unreachable but satisfies type checker
 
 
-async def post_after_rate_limit(post: Callable[[], Awaitable[_T]]) -> _T:
-    """Send with *post*, and once more after ``Retry-After`` when Slack answers a 429.
+async def post_after_rate_limit(post: Callable[[], Awaitable[_T]], *, patience: float = 0.0) -> _T:
+    """Send with *post*, and again after ``Retry-After`` when Slack answers a 429.
 
-    A 429 is Slack's word that it took nothing, so the second send cannot double the
-    message. Any other failure may have been posted, so it is raised at once.
+    Once more by default; with *patience*, until the waits add up to that many
+    seconds (each counts for at least one). A 429 is Slack's word that it took
+    nothing, so another send cannot double the message. Any other failure may have
+    been posted, so it is raised at once.
     """
     from kiro_crew.dashboard.handlers.messaging import _slack_rate_limited
     from kiro_crew.slack.no_stream_reply import _wait_retry_after
 
-    try:
+    waited = 0.0
+    while True:
+        try:
+            return await post()
+        except Exception as exc:
+            if not _slack_rate_limited(exc) or (waited and waited >= patience):
+                raise
+            limited = exc
+        waited += max(1.0, await _wait_retry_after(limited))
+
+
+async def post_answer(post: Callable[[], Awaitable[_T]], *, carries_answer: bool = True) -> _T:
+    """Send what carries a turn's answer with *post*, waiting out Slack's 429s.
+
+    For the message whose refusal leaves the reader without the reply, or without its
+    choices: :func:`post_after_rate_limit` with ``ANSWER_PATIENCE_SECS``. With
+    *carries_answer* False (a footer with no choices, an overwrite of a reply already
+    shown) it is sent once.
+    """
+    if not carries_answer:
         return await post()
-    except Exception as exc:
-        if not _slack_rate_limited(exc):
-            raise
-        limited = exc
-    await _wait_retry_after(limited)
-    return await post()
+    return await post_after_rate_limit(post, patience=ANSWER_PATIENCE_SECS)

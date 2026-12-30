@@ -145,6 +145,8 @@ async def _final_update_landed(
     a reply ``markdown_table_parts`` gives parts for is edited in as ``markdown``
     blocks, where Slack draws it; an edit that fails is made with *text* instead.
     """
+    from kiro_crew.slack.retry import post_after_rate_limit, post_answer
+
     tables = markdown_table_parts(markdown)
     if tables:
         try:
@@ -156,7 +158,10 @@ async def _final_update_landed(
     complete = True
     # First part updates the existing streaming message
     try:
-        await slack.update_message(channel, ts, parts[0])
+        await post_answer(
+            lambda: slack.update_message(channel, ts, parts[0]),
+            carries_answer=raise_on_primary_failure,
+        )
     except Exception:
         logger.debug("Failed to update message %s", ts, exc_info=True)
         if raise_on_primary_failure:
@@ -165,7 +170,7 @@ async def _final_update_landed(
     # Overflow parts posted as follow-up messages in the same thread
     for part in parts[1:]:
         try:
-            await slack.post_message(channel, part, thread_ts)
+            await post_after_rate_limit(lambda: slack.post_message(channel, part, thread_ts))
         except Exception:
             logger.debug("Failed to post continuation message", exc_info=True)
             complete = False
