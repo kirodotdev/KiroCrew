@@ -2218,6 +2218,8 @@
       "rendering": "Renderizando…",
       "retry": "Tentar novamente",
       "show_artifact": "Mostrar artefato",
+      "widget_action_chat_closed": "Este botão preenche a caixa de mensagem do Chat do agente. Abra o Chat do agente no topo desta página e pressione o botão novamente.",
+      "widget_action_no_composer": "Este botão não consegue preencher a caixa de mensagem aqui. Em vez disso, escreva para o agente em um chat.",
       "too_large": "Este artefato é grande demais para ser exibido aqui. Baixe-o para visualizá-lo."
     },
     "artifactChatPanel": {

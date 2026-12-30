@@ -870,7 +870,7 @@ describe('Split View drafts on ChatPage', () => {
     }
   })
 
-  it("in Split View, a widget's text the page gets while the pane holds the chat is saved once but kept out of the pane", async () => {
+  it("in Split View, the page declines a widget's text, which no composer in view would show", async () => {
     dashboardConfig.mockResolvedValue({ session_grid: true })
     try {
       await renderWith({ messages: [{ role: 'user', content: 'first test message' }], connected: true })
@@ -886,14 +886,13 @@ describe('Split View drafts on ChatPage', () => {
       await waitFor(() => expect(paneBox()).toHaveValue('fix'))
       fireEvent.change(paneBox(), { target: { value: 'fix the ' } })
       await waitFor(() => expect(loadDrafts()['slot-a']).toBe('fix the '), { timeout: 3000 })
-      // A widget's text trims all of the draft's trailing white space from the page's copy;
-      // only the page's send tags it as the widget's, so the pane does not show it.
-      act(() => { window.dispatchEvent(new CustomEvent('mc-widget-send', { detail: { text: '[UI] approve' } })) })
+      act(() => {
+        expect(window.dispatchEvent(new CustomEvent('mc-widget-send', { cancelable: true, detail: { text: '[UI] approve' } }))).toBe(true)
+      })
       fireEvent.change(paneBox(), { target: { value: 'fix the bug' } })
-      await waitFor(() => expect(loadDrafts()['slot-a']).toBe('fix the bug\n\n[UI] approve'), { timeout: 3000 })
-      expect(paneBox()).toHaveValue('fix the bug')
+      await waitFor(() => expect(loadDrafts()['slot-a']).toBe('fix the bug'), { timeout: 3000 })
       fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
-      await waitFor(() => expect(pageBox()).toHaveValue('fix the bug\n\n[UI] approve'))
+      await waitFor(() => expect(pageBox()).toHaveValue('fix the bug'))
     } finally {
       dashboardConfig.mockResolvedValue({})
     }

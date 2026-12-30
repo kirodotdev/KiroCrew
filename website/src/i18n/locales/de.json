@@ -2178,6 +2178,8 @@
       "rendering": "Wird gerendert…",
       "retry": "Wiederholen",
       "show_artifact": "Artefakt anzeigen",
+      "widget_action_chat_closed": "Diese Schaltfläche füllt das Nachrichtenfeld im Agenten-Chat aus. Öffne den Agenten-Chat oben auf dieser Seite und klicke dann erneut auf die Schaltfläche.",
+      "widget_action_no_composer": "Diese Schaltfläche kann das Nachrichtenfeld hier nicht ausfüllen. Schreib dem Agenten stattdessen in einem Chat.",
       "too_large": "Dieses Artefakt ist zu groß, um hier angezeigt zu werden. Lade es herunter, um es anzusehen."
     },
     "artifactChatPanel": {
