@@ -69,6 +69,18 @@ describe('focusComposerDuringCreate', () => {
     expect(document.activeElement).not.toBe(composer)
   })
 
+  it('leaves the box of a crew window over the page alone: it sends to the other machine', () => {
+    const cover = document.createElement('div')
+    onTestFinished(() => cover.remove())
+    cover.setAttribute('data-crew-cover', '')
+    const crewBox = cover.appendChild(document.createElement('textarea'))
+    crewBox.setAttribute('data-composer-input', '')
+    // The page draws the cover ahead of its own composer.
+    document.body.prepend(cover)
+    focusComposerDuringCreate()
+    expect(document.activeElement).toBe(document.body)
+  })
+
   it('leaves a field the person types in, a touch device and split panes alone', () => {
     const field = document.body.appendChild(document.createElement('input'))
     onTestFinished(() => field.remove())

@@ -334,12 +334,14 @@ export function focusComposerAfter(created: Promise<unknown>): void {
  * caret goes to the end for the same reason: text typed inside an old draft stays there.
  * With split panes mounted no composer is the create's, so nothing is focused. Nor is
  * one with a file or a session staged (`data-composer-staged`, ChatInput): that draft
- * stays whole in the old chat, and letters typed into it would stay there too.
+ * stays whole in the old chat, and letters typed into it would stay there too. Nor is
+ * the box of a connected crew's window over the page (`data-crew-cover`): it sends to a
+ * session on the other machine, and the page's own composer is inert under it.
  */
 export function focusComposerDuringCreate(): void {
   if (isTouchDevice() || activeElementIsEditable()) return
   const el = queryComposerForSlot(undefined)
-  if (!el || el.closest('[data-composer-staged]')) return
+  if (!el || el.closest('[data-composer-staged], [data-crew-cover]')) return
   focusComposerElement(el)
   if (el instanceof HTMLTextAreaElement) el.setSelectionRange(el.value.length, el.value.length)
 }
