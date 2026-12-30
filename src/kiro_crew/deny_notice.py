@@ -56,10 +56,18 @@ DENY_CAUSE_HOOK_BLOCK = "hook_block"
 #: Kept here for the same reason as ``DENY_CAUSE_HOOK_BLOCK``.
 DENY_CAUSE_DESKTOP_RUN_ENDED = "desktop_run_ended"
 
-#: A card in a turn a background job's end started in a Bot's chat, declined unasked:
-#: nobody typed that turn, so nobody may approve it
-#: (``dashboard.background_tasks.wake_asks_nobody``). Kept here as the two above are.
+#: A card in a turn a background job's end started in a Bot's chat or a native Slack
+#: thread, declined unasked: nobody typed that turn, so nobody may approve it
+#: (``dashboard.background_tasks.wake_asks_nobody``, ``slack.wake_turns``). Kept here as the two above are.
 DENY_CAUSE_BOT_WAKE_NO_ASKER = "bot_wake_no_asker"
+
+#: A call whose approval card is still open: the turn went on without the answer
+#: (``dashboard.deferred_approvals``). Kept here as the three above are.
+DENY_CAUSE_APPROVAL_DEFERRED = "approval_deferred"
+
+#: A call a person approved late whose agent never heard that a file was made meanwhile
+#: where the call makes one: it is told so instead of a run, once.
+DENY_CAUSE_NEW_FILE_THERE = "new_file_there"
 
 #: Why a tool call was denied, for the in-band notice's cause-specific wording.
 #: The DENY_CAUSE_* names themselves live in ``kiro_crew.constants`` (imported
@@ -113,8 +121,7 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
     ),
     DENY_CAUSE_BOT_WAKE_NO_ASKER: (
         "was auto-declined because it needed an approval in a turn a background job "
-        "started in a Bot's chat, where nobody asked for the turn, so no approval was "
-        "asked for",
+        "started, which no person's message opened, so no approval was asked for",
         "nobody judged the action and nobody refused it. Do not reissue it in this "
         "turn: every call here that needs an approval is declined. Report what you "
         "know of the job, name the step that needs an approval, and stop; a new "
@@ -163,6 +170,24 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "it. Do not immediately reissue the same call: the person who did not "
         "answer is still away, and re-prompting re-arms the same wait for the "
         "same silence.",
+    ),
+    DENY_CAUSE_APPROVAL_DEFERRED: (
+        "has not run yet: it needs a person's approval, and its approval card is still open",
+        "nobody refused the call, and no part of it ran. Go on with the work that does not "
+        "depend on it. If the call held several steps, do not let them all wait: do the "
+        "others now, in calls of their own. That is allowed, as each new call is checked "
+        "again. Only the step that needs the approval waits; if you cannot tell which one it "
+        "is, it is the one that deletes something or cannot be undone. While the card is "
+        "open, do not make the same call again, do not put the step that waits in any other "
+        "call, and do not look for another way to do it: you are told when the person "
+        "answers. When nothing else is left to do, name the step that waits for approval and "
+        "end your turn.",
+    ),
+    DENY_CAUSE_NEW_FILE_THERE: (
+        "has not run yet: the person approved it, but you have to know something first",
+        "do what is said above after the name of the call. Here asking the person is right: "
+        "tell them and end your turn. Their yes is kept, so the same call runs without a new "
+        "card when they still want it.",
     ),
     DENY_CAUSE_APPROVAL_NO_BUDGET: (
         "was auto-declined because the turn had no budget left to host its approval prompt",

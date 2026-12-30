@@ -22,6 +22,7 @@ from kiro_crew.deny_guidance import (
     resolve_credential_tool_hint,
 )
 from kiro_crew.deny_notice import DENY_CAUSE_HOOK_BLOCK, host_reject_kwargs
+from kiro_crew.messaging.dispatch import is_shared_session_key
 from kiro_crew.slack.turn_requester import end_goal_checkin
 from kiro_crew.tool_row_prefix import tool_row
 
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
         sel,
     )
+    from kiro_crew.dashboard.chat_turn.cron_fork_offer import _cron_hook_fork_offer_meta
     from kiro_crew.dashboard.chat_turn.tool_approval import _pre_tool_block_reason
     from kiro_crew.dashboard.chat_turn.tool_rows import _tool_meta
 
@@ -91,6 +93,15 @@ def _redacted_hook_name(pre_hook_results: Any) -> str:
     return name if len(name) <= _HOOK_NAME_MAX else name[: _HOOK_NAME_MAX - 1] + "…"
 
 
+#: What the model is told of a PreToolUse hook's refusal in a session others read, in place of
+#: the hook's name and words: a later reply could repeat those to them.
+_WITHHELD_HOOK_NAME = "name withheld"
+_WITHHELD_HOOK_REASON = (
+    "the hook's reason is kept out of this chat, because other people read it. The owner "
+    "finds it in the dashboard's activity feed or the gateway log"
+)
+
+
 #: Upper bound on any in-band steer-notice write. The notice is best-effort,
 #: but the AWAIT must not be: every deny path runs reject_tool + a SEL audit
 #: write after :func:`_steer_policy_notice`, and unbounded, a backpressured ACP
@@ -107,8 +118,8 @@ async def _steer_repeat_loop_notice(client: Any, notice: str, slot: Any = None) 
     :func:`_steer_policy_notice`, but the notice is advice, not a deny correction:
     it never joins the turn's refusal ledger, so an unconfirmed one cannot schedule
     a recovery continuation. Crew writes the text, so it goes as automation.
-    A notice that names the call (the repeat-loop warning) passes *slot*: that turn
-    stops being a Bot's own check-in before it goes. Lessons and pinned memory are
+    A notice that names the call (the repeat-loop warning, the shell parse hint)
+    passes *slot*: that turn stops being a Bot's own check-in before it goes. Lessons and pinned memory are
     content the turn's own prompt carried, so they pass none.
     """
     if not notice or not getattr(client, "supports_refusal_steer", False):
@@ -288,6 +299,7 @@ async def _reject_hook_blocked(
     refusal_notices: list[str] | None,
     metadata: dict | None = None,
     refusal_causes: dict[tuple[str, str], str] | None = None,
+    turn: Any = None,
 ) -> None:
     """Deny a tool a PreToolUse hook blocked, and record WHY for the model.
 
@@ -303,6 +315,10 @@ async def _reject_hook_blocked(
     ``refusal_notices`` is the turn's pending in-band notice list; omitted (None)
     means the caller wants the fallback-only behaviour, which is what the direct
     unit tests of this helper exercise.
+
+    *turn*, the chat turn the call belongs to, lets the blocked row carry a cron
+    tab's Fork offer (``cron_fork_offer._cron_hook_fork_offer_meta``); omitted, the
+    row carries none.
     """
     # event.title prefers the model's own `description` field (_select_tool_title),
     # so it is LLM-controlled display text. Redact once up front and use that
@@ -311,6 +327,8 @@ async def _reject_hook_blocked(
     # both that row and the audit.
     title, reason = _redacted_hook_block(event, pre_hook_results)
     hook_name = _redacted_hook_name(pre_hook_results)
+    if is_shared_session_key(session_key):
+        reason, hook_name = _WITHHELD_HOOK_REASON, _WITHHELD_HOOK_NAME
     # Audit FIRST, before any wire I/O for this decision: the steer and the
     # rejection both await the ACP pipe, and a backend that stops reading stdin
     # blocks those awaits until the turn deadline cancels this coroutine — an
@@ -344,7 +362,11 @@ async def _reject_hook_blocked(
         "tool",
         tool_row("refused", f"{title} (hook blocked)"),
         "msg msg-tool",
-        meta=_tool_meta(event),
+        meta=(
+            _tool_meta(event)
+            if turn is None
+            else _cron_hook_fork_offer_meta(turn, pre_hook_results, _tool_meta(event))
+        ),
     )
     refusal_reasons.append((title, reason))
     # The recovery continuation, the only channel on a harness without a refusal
@@ -474,6 +496,8 @@ async def _reject_hook_error(
         error=_safe_error,
         metadata=metadata,
     )
+    if is_shared_session_key(session_key):
+        _safe_error = _WITHHELD_HOOK_REASON
     # BEFORE reject_tool, for the same in-flight-turn reason as the sibling paths.
     reject_kwargs = host_reject_kwargs(event, _safe_error, cause=DENY_CAUSE_HOOK_ERROR)
     if refusal_notices is not None:

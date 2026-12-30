@@ -117,14 +117,18 @@ async def start(port: int, dashboard: Any = None) -> Path | None:
     try:
         path = socket_path(port)
         await asyncio.to_thread(_prepare, path)
+        # Before the bind, for :func:`stop`: the gateway's start can be cut in either
+        # wait below.
+        _path = str(path)
         # The owner-only parent directory is the access boundary from the first
         # instant; the mode change right after the bind is defence in depth.
         server = await asyncio.start_unix_server(_serve, path=str(path), limit=_MAX_REQUEST_BYTES)
+        _server, _dashboard = server, dashboard
         await asyncio.to_thread(chmod_socket_0600, path)
     except Exception as exc:  # noqa: BLE001
         logger.warning("aws hand-out listener unavailable (%s)", exc)
+        await stop()
         return None
-    _server, _path, _dashboard = server, str(path), dashboard
     logger.info("aws hand-out listener on %s", path)
     return path
 
@@ -137,13 +141,12 @@ async def stop() -> None:
     server, path = _server, _path
     _server, _path, _dashboard = None, "", None
     state.reset()
-    if server is None:
-        return
-    server.close()
-    try:
-        await server.wait_closed()
-    except Exception:  # noqa: BLE001 -- shutdown must not fail on this
-        logger.debug("aws hand-out listener close failed", exc_info=True)
+    if server is not None:
+        server.close()
+        try:
+            await server.wait_closed()
+        except Exception:  # noqa: BLE001 -- shutdown must not fail on this
+            logger.debug("aws hand-out listener close failed", exc_info=True)
     try:
         if path and Path(path).is_socket():
             os.unlink(path)

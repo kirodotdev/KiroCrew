@@ -34,11 +34,11 @@ def _patient_cold_skill_catalog(_floor_monkeypatch):
 
 @per_test_guard
 def _reset_skill_drafting():
-    """No observer and no running wait; a wait that outlives its test then ends as a no-op."""
+    """No observer, last check or running wait; a wait that outlives its test then ends as a no-op."""
 
     def reset():
         if module := sys.modules.get("kiro_crew.skills_drafting"):
-            module._HOOK = module._CHANGE[0] = None
+            module._HOOK = module._CHANGE[0] = module._LAST[0] = None
             module._RUNNING.clear()
 
     reset()

@@ -554,6 +554,7 @@ class TestAChannelRunsEndReachingTheChat:
         monkeypatch.setattr("kiro_crew.dashboard.deny_override._overlay_patterns", lambda: set())
         router = SimpleNamespace(
             observe_from_channel=lambda _message: True,
+            observe_senders=lambda _message: (),
             note_chat_session=lambda *_args, **_kw: None,
             schedule_reattach=lambda *_args: None,
         )
@@ -570,8 +571,11 @@ class TestAChannelRunsEndReachingTheChat:
             root_session_key="",
             parent_session_key="dashboard:chat-1",
             _deny_follows_chat_mode=follows,
+            done=False,
         )
         state.subagents._agents[key] = run
+        # The real manager's lookup, which a steer reads before noting a teammate.
+        state.subagents.get = state.subagents._agents.get
         return run
 
     async def _spawn(self, state, key: str) -> frozenset[str]:

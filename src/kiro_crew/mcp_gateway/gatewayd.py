@@ -114,6 +114,11 @@ from kiro_crew.mcp_gateway.backend import INTERNAL_STUB_PREFIXES  # noqa: F401
 from kiro_crew.mcp_gateway.backend import BackendGone  # noqa: F401 - not a seam
 from kiro_crew.mcp_gateway.backend import Backend, BackendSandboxRefused, spawn_backend
 from kiro_crew.mcp_gateway.backend_tmp import sweep_all_backend_tmp  # noqa: F401
+from kiro_crew.mcp_gateway.backend_wire import (
+    _compose_call_meta_provider,
+    _declares_vault_reference,
+    _edition_shares_now,
+)
 from kiro_crew.mcp_gateway.breaker import CircuitBreaker
 
 # Every name an owner defines is bound here to the object the owner holds.
@@ -189,6 +194,7 @@ from kiro_crew.mcp_gateway.daemon.connection import (  # noqa: F401
     _method_not_found,
     _read_line_or_gone,
     _should_leave_unshareable,
+    _stale_call_refusal,
     _teardown_connection,
     _warn_no_declared_env,
 )
@@ -306,17 +312,20 @@ from kiro_crew.mcp_gateway.daemon.launch import (  # noqa: F401
     _launch_approved_from_snapshot,
     _load_env_sidecar,
     _note_owner_port_unknown,
+    _owned_target,
     _owner_label,
     _owner_port_pending,
     _read_declared_env_sidecar,
     _resolve_once_home,
     _resolve_target_off_loop,
+    _RunsPerChat,
     _target_spec,
     _target_unknown_reason,
     _TargetUnknown,
     agent_socket_resolver,
     bind_control_plane_to_owner,
     bound_to_owner_port,
+    declared_launch,
     env_target_resolver,
     resolvable_target_stems,
     resolve_once_resolver,
@@ -335,6 +344,7 @@ from kiro_crew.mcp_gateway.daemon.session_describe import (  # noqa: F401
     _attributed,
     _describes,
     _oversized,
+    _owned_reply,
     describe_session_reply,
     forget_live_conn,
     track_initialize,
@@ -419,6 +429,7 @@ from kiro_crew.mcp_gateway.shutdown_budget import DRAIN_SECS, POOL_SHUTDOWN_SECS
 from kiro_crew.mcp_gateway.spill import cleanup_old_spill_files
 from kiro_crew.mcp_gateway.stub import TARGET_UNKNOWN_REASON
 from kiro_crew.mcp_gateway.stub import fallback_counts as stub_fallback_counts  # noqa: F401
+from kiro_crew.mcp_server_policy import shared_server
 from kiro_crew.metrics import mcp_gateway_gauges
 from kiro_crew.metrics.provider import get_recorder  # noqa: F401
 from kiro_crew.metrics.provider import _CONSENT_RECHECK_SECS
@@ -922,6 +933,9 @@ async def run_gatewayd(
     # that read is offloaded, because a slow ledger store would otherwise delay
     # socket readiness and every task already on this loop.
     await asyncio.to_thread(hazards.install_sink, records_dir(socket_path))
+    # The edition's ``mcp_call_meta`` provider, composed before any stub is
+    # served, so the per-call lookup runs on the loop with nothing to await.
+    await asyncio.to_thread(_compose_call_meta_provider)
 
     async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
@@ -1303,6 +1317,7 @@ async def _acquire_backend(
     prewarm: bool = False,
     priority: StartPriority = StartPriority.BACKGROUND,
     queue_session: Optional[Callable[[], str]] = None,
+    new_attach: bool = False,
 ) -> tuple[Backend, bool]:
     """Return ``(backend, was_spawned)`` for ``pool_key`` — spawning one via
     the resolver if absent.
@@ -1364,6 +1379,11 @@ async def _acquire_backend(
     :class:`OwnerPortUnproven` when the owner's port is still unknown at the
     deadline, or when it changed during every attempt
     to spawn a private backend.
+
+    ``new_attach`` is set only for a chat's first attach. It and a prewarm alone
+    ask the edition (:func:`_edition_shares_now`); a ``"per_chat"`` answer raises
+    :class:`_RunsPerChat`, so that chat runs its own copy, unless a declaration
+    holds ``secret://``, which only the gateway resolves.
     """
     await _await_owner_port(
         pool_key, admission=admission, deadline=wait_deadline, on_queued=on_queued
@@ -1372,6 +1392,10 @@ async def _acquire_backend(
     target = await _resolve_target_off_loop(resolver, pool_key, approval_snapshot)
     if target is None:
         raise _TargetUnknown(_target_unknown_reason(pool_key))
+    # A respawn or a reconnect of a running chat is not asked: it keeps the gateway.
+    if (new_attach or prewarm) and not _edition_shares_now(pool_key.server_name):
+        if not await asyncio.to_thread(_declares_vault_reference, pool_key.server_name):
+            raise _RunsPerChat(f"the edition runs {pool_key.server_name!r} in each chat now")
     command, args, env, work_dir = target
 
     was_spawned = False
@@ -1491,6 +1515,14 @@ async def _acquire_backend(
                 approval_snapshot,
             )
         )
+        # The spawned launch's env identity for ``mcp_call_meta``: the approval's
+        # fingerprint of the declared env this spawn applies, taken from the same
+        # read, before the ``PATH`` and temp handling below.
+        launch_env_hash = launch_approval.env_fingerprint(declared)
+        # What policy judges the process by is the launch as it was declared: below, its
+        # ``PATH`` leaves this mapping, and ``resolve_once_resolver`` has already put
+        # ``node`` in place of a package it prefetched.
+        judged_env = declared
         declared_path_key = spec_path_key(declared)
         if declared_path_key is not None:
             declared_path = await asyncio.to_thread(
@@ -1637,12 +1669,19 @@ async def _acquire_backend(
         # again so both its environment identity and the exact command remain
         # approved. A revoked or changed launch takes the ordinary no-target path.
         fresh_approval_snapshot = await asyncio.to_thread(launch_approval.load_approvals)
+        # Read on both sides of the re-resolve: ``replace-targets`` can write a new
+        # mapping during any await here, and this backend is judged as what it runs.
+        launch_declared = declared_launch(pool_key, command, args)
         fresh_target = await _resolve_target_off_loop(
             resolver,
             pool_key,
             fresh_approval_snapshot,
         )
-        if fresh_target is None or fresh_target[:2] != (command, args):
+        if (
+            fresh_target is None
+            or fresh_target[:2] != (command, args)
+            or declared_launch(pool_key, command, args) != launch_declared
+        ):
             raise _TargetUnknown(f"target approval changed for server {pool_key.server_name!r}")
         # The backend starts in the freshly resolved cwd. The daemon's work dir is
         # pinned in its env for its whole life (``manager.BACKEND_WORK_DIR_ENV``),
@@ -1660,7 +1699,20 @@ async def _acquire_backend(
         configured_folders = await asyncio.to_thread(
             _scope_hooks.launch_folders, list(args), fresh_target[3]
         )
+        from kiro_crew.platform.context import PlatformCompositionError
+
         try:
+            try:
+                governed_as = await asyncio.to_thread(
+                    shared_server,
+                    pool_key.server_name,
+                    *launch_declared,
+                    judged_env,
+                )
+            except PlatformCompositionError as exc:
+                # The judgement composes the same policy the sandbox wrap does
+                # (``backend._sandboxed_backend_argv``), so its refusal is the wrap's.
+                raise BackendSandboxRefused(f"no sandbox for a shared backend: {exc}") from exc
             backend = await spawn_backend(
                 pool_key=pool_key,
                 command=command,
@@ -1704,6 +1756,8 @@ async def _acquire_backend(
         # gateway answers them (``backend_caller_scope``).
         _scope_hooks.note_launch(backend, configured_folders)
         backend.owner_port = owner_port
+        backend.launch_env_hash = launch_env_hash
+        backend.governed_as = governed_as
         # Start the stdout pump immediately so replies to the first
         # forwarded message can route back. The task is owned by the
         # Backend and cancelled at shutdown().

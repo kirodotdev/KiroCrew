@@ -328,6 +328,10 @@ APPROVAL_DECISIONS = "kirocrew.approval.decisions"
 #: never in a series key.
 ADAPTIVE_DECISIONS = "kirocrew.adaptive.decisions"
 
+#: One per Start now attempt, granted or refused; every attribute is a closed set
+#: (``admission_start_now.record_attempt``).
+SHARED_CREW_START_NOW = "kirocrew.shared_crew.start_now"
+
 
 # ---------------------------------------------------------------------------
 # Overload-resilience series (RFC overload-resilience §10) — every attribute

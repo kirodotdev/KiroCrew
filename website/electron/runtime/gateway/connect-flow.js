@@ -1,9 +1,13 @@
 "use strict";
 
+const { FIRST_LOAD_READY_WAIT_MS, describeUnfinishedStart } = require("../../gateway-wait");
+
 // How long the connect waits for a monitored window's dashboard navigation to
 // commit or fail. A gateway that is only slow then gets its liveness monitor,
 // which must not wait forever on a wedged one.
 const NAVIGATION_WAIT_MS = 10_000;
+// How often a gateway whose page is up is asked whether its start has finished.
+const START_FINISHED_POLL_MS = 1_000;
 
 /**
  * Whether the dashboard navigation behind `loading` (`loadURL`'s promise)
@@ -27,14 +31,80 @@ function navigationFailed(webContents, loading, monitored) {
   });
 }
 
+/**
+ * Close every connection this launch has opened so far.
+ *
+ * The gateway pins a session to the address it signs in from, and `localhost` is
+ * two addresses. A request of this app that dialed before the gateway listened
+ * can leave Chromium a connection to one of them (Windows repeats a refused dial
+ * for two seconds, so it lands on the family the gateway binds first). A sign-in
+ * sent over it pins the session there, and the gateway then refuses what the
+ * page sends over the other. The sign-in needs both families bound, so dialing
+ * anew from here makes it and the page reach the gateway the same way. For the
+ * launch only: later the other windows have requests of their own out.
+ */
+async function dropEarlyConnections(session, log) {
+  try { await session?.closeAllConnections?.(); }
+  catch (error) { log(`connect: could not close the early connections: ${error && error.message}`); }
+}
+
+/**
+ * Wait, with the page up, for the end of the start of the gateway behind it, and hand the
+ * window to the liveness monitor then. A gateway shows its page before its start is over,
+ * and the page cannot say how that start ends: what it asks for waits for it.
+ *
+ * Our own child is judged as it is before the page: by its exit, which ends the wait with
+ * the failure record, and by the wait of the connect begun at `began`. Any other gateway is
+ * the monitor's as soon as it says something else than that it is starting.
+ *
+ * `connect` stands for this connect. A later one of the window replaces it and watches its
+ * own gateway. `goesOn` is called when a reading says that the start is not over. Rejects as
+ * `waitForGateway` does; a start that ran out of time is "unfinished".
+ */
+async function watchStart(deps, window, connect, began, goesOn) {
+  const replaced = () => window.isDestroyed() || deps.connectInProgress !== connect;
+  try {
+    await (0, deps.waitForBackend)(window, "", {
+      watchSpawn: true,
+      checkBackend: async () => {
+        if (replaced()) return;
+        const own = deps.gatewayOwnership === "spawned";
+        const readiness = await (0, deps.fetchGatewayReadiness)(undefined, {
+          noAnswer: "starting",
+          refused: own ? "starting" : "unknown",
+        });
+        if (readiness !== "starting" && !(own && readiness === "shutting-down")) return;
+        goesOn();
+        throw new Error(readiness);
+      },
+      getFailure: () => (replaced() || (0, deps.endsGatewayOnPurpose)() ? null : deps.gatewayStartFailure),
+      onStatus: () => {},
+      // A gateway that answered just before that end still gets time to finish.
+      maxWaitMs: Math.max(began + deps.localStartWaitMs - Date.now(), FIRST_LOAD_READY_WAIT_MS),
+      pollIntervalMs: START_FINISHED_POLL_MS,
+    });
+  } catch (error) {
+    if (replaced() || (0, deps.endsGatewayOnPurpose)()) return;
+    if (error.kind === "timeout") {
+      (0, deps.glog)("connect: the gateway answers but has not finished starting");
+      Object.assign(error, { kind: "unfinished", waitedMs: deps.localStartWaitMs });
+    }
+    throw error;
+  }
+  if (replaced()) return;
+  (0, deps.startLivenessMonitor)(window);
+}
+
 async function showLoadingThenConnect(deps,
     window,
     targetBackendUrl = deps.BACKEND_URL,
-    { reconnect = false, hidden = false, initialPath = "", beforeNavigate } = {},
+    { reconnect = false, hidden = false, initialPath = "", beforeNavigate, splash, early } = {},
   ) {
     const healthUrl = `${targetBackendUrl}/api/live`;
     const webContents = window.webContents;
-    const painted = (0, deps.paintLoadingScreen)(window, { reconnect });
+    // `splash` is the caller's own paint of this page, still loading or loaded:
+    // the boot starts it before the gateway, and painting again would blank it.
+    const painted = splash || (0, deps.paintLoadingScreen)(window, { reconnect });
     // Cold boot and user-clicked retries raise. Autonomous liveness recovery
     // loads into the existing hidden/minimized window without touching focus,
     // and so does a launch for the Ask app's link (`hidden`).
@@ -46,12 +116,25 @@ async function showLoadingThenConnect(deps,
       watchSpawn: targetBackendUrl === deps.BACKEND_URL,
     });
     const monitored = () => targetBackendUrl === deps.BACKEND_URL && window === (0, deps.mainWindow)();
+    const connect = {};
+    if (monitored()) deps.connectInProgress = connect;
+    const began = Date.now();
+    // The connect ends here: with the monitor running, or with the start still watched.
+    const watchLoadedPage = () => new Promise((resolve) => {
+      if (!monitored()) { resolve(); return; }
+      watchStart(deps, window, connect, began, resolve)
+        .catch(reportStartFailure)
+        .catch((error) => (0, deps.glog)(`connect: the start was not watched to its end: ${error && error.message}`))
+        .finally(resolve);
+    });
 
     try {
       await waitForGateway();
       if (window.isDestroyed()) return;
       // The gateway answers and nothing has navigated yet. A failing hook never
-      // blocks the connect.
+      // blocks the connect. The sign-in follows it: a first launch's hook waits
+      // for the gateway to finish starting, and by then it has published the
+      // credential the mint reads.
       if (beforeNavigate) {
         try { await beforeNavigate(); }
         catch (error) { (0, deps.glog)(`before navigate: ${error && error.message}`); }
@@ -62,26 +145,38 @@ async function showLoadingThenConnect(deps,
       // just before local mint accepts that secret, so retry only an own-gateway
       // 403; foreign/SSH gateways can never be minted from this machine.
       for (let attempt = 0; ; attempt += 1) {
-        let token = await (0, deps.mintLocalToken)(targetBackendUrl);
+        let token = await (0, deps.mintLocalTokenAtBoot)(targetBackendUrl);
         if (!token) {
           ({ token } = await (0, deps.fetchRemoteToken)((0, deps.defaultedPort)(targetBackendUrl)));
         }
         if (window.isDestroyed()) return;
+        // Every way on from here needs the main view.
+        if (!token) early?.abandon("no sign-in token");
 
         // 0: the gateway could not be reached.
         let status = 0;
         if (token) {
-          await (0, deps.fadeLoadingScreen)(webContents);
+          if (splash) await dropEarlyConnections(webContents.session, deps.glog);
+          // The splash fades beside the exchange and under the load, which keeps
+          // it on screen until the dashboard's document commits. It starts only
+          // now: past the fade the window is empty, and every step before a token
+          // can take long or end in the token prompt.
+          (0, deps.fadeLoadingScreen)(webContents);
+          // The page may be there already, waiting for this sign-in (early-page.js).
+          let there = false;
+          const load = await (0, deps.loadDashboardWithToken)(
+            webContents, (0, deps.dashboardEntryUrl)(targetBackendUrl, initialPath), token,
+            async (served) => {
+              if (window.isDestroyed()) return false;
+              if (served) there = await early?.signedIn(served) === true;
+              else early?.abandon("the sign-in failed");
+              return !there && !window.isDestroyed();
+            },
+          );
           if (window.isDestroyed()) return;
-          const load = await (0, deps.loadDashboardWithToken)(webContents, (0, deps.dashboardEntryUrl)(targetBackendUrl, initialPath), token);
-          const failed = await navigationFailed(webContents, load?.loading, monitored());
+          const failed = !there && await navigationFailed(webContents, load?.loading, monitored());
           if (window.isDestroyed()) return;
-          if (!failed) {
-            if (targetBackendUrl === deps.BACKEND_URL && window === (0, deps.mainWindow)()) {
-              (0, deps.startLivenessMonitor)(window);
-            }
-            return;
-          }
+          if (!failed) return watchLoadedPage();
         } else {
           // No token may be legitimate when auth is disabled. Probe the dashboard
           // origin itself before classifying a 403 and asking where to mint.
@@ -99,12 +194,7 @@ async function showLoadingThenConnect(deps,
             webContents, webContents.loadURL((0, deps.dashboardEntryUrl)(targetBackendUrl, initialPath)), monitored(),
           );
           if (window.isDestroyed()) return;
-          if (!failed) {
-            if (targetBackendUrl === deps.BACKEND_URL && window === (0, deps.mainWindow)()) {
-              (0, deps.startLivenessMonitor)(window);
-            }
-            return;
-          }
+          if (!failed) return watchLoadedPage();
           status = 0;
         }
 
@@ -169,6 +259,13 @@ async function showLoadingThenConnect(deps,
         return;
       }
     } catch (error) {
+      early?.abandon("the gateway did not come up");
+      await reportStartFailure(error);
+    }
+
+    // The dialog for a start that failed, timed out or never finished. Acts on the
+    // button a person presses, until the window reconnects or closes.
+    async function reportStartFailure(error) {
       if (window.isDestroyed()) return;
       const failedToStart = error && error.kind === "failed";
       const launchLogPath = (0, deps.gatewayLogPath)();
@@ -250,6 +347,9 @@ async function showLoadingThenConnect(deps,
       } else if (failedToStart) {
         title = "Kiro Crew — gateway failed to start";
         message = error.message;
+      } else if (error && error.kind === "unfinished") {
+        title = "Kiro Crew — gateway did not finish starting";
+        message = describeUnfinishedStart(error.waitedMs);
       } else if ((0, deps.isLiveSpawnedTimeout)({
         error,
         ownTarget: targetBackendUrl === deps.BACKEND_URL,

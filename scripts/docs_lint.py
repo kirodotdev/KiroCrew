@@ -256,7 +256,10 @@ _EXTERNAL_REPO_MARKERS: tuple[str, ...] = (
 # The check is deliberately data-driven rather than a grep, so that adding a
 # coupling is a one-line change here and is impossible to forget silently.
 CODE_COUPLED_DOCS: dict[str, tuple[str, ...]] = {
-    "src/kiro_crew/docs/conductor-rules-and-worker-guidance.md": ("website/src/lib/workerGuidance.ts",),
+    "src/kiro_crew/docs/computer-use.md": ("website/src/pages/desktop-agent/NovaSonicSetup.tsx",),
+    "src/kiro_crew/docs/conductor-rules-and-worker-guidance.md": (
+        "website/src/lib/workerGuidance.ts",
+    ),
     "src/kiro_crew/docs/configuration.md": ("website/src/utils/previewFlags.ts",),
     "src/kiro_crew/docs/connections.md": ("website/src/pages/settings/mcpManagementModel.ts",),
     "src/kiro_crew/docs/discord-integration.md": ("website/src/pages/settings/DiscordPanel.tsx",),
@@ -335,7 +338,7 @@ _MAX_LINE_DIGITS = 9
 # reader is standing in -- the package (``acp/types.py``), the repo
 # (``scripts/x.py``), the website bundle (``apps/builtinRegistry.ts``, really under
 # ``website/src/``), an app's own root (``backend/routes.py``, really under
-# ``apps/builtins/aws_control/``) or a skill's
+# ``apps/builtins/workflows/``) or a skill's
 # (``scripts/reaper.sh``). Those roots cannot be enumerated, so the citation is
 # matched as a path SUFFIX against the files that actually exist here, and only a
 # path matching NOTHING is reported.

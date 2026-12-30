@@ -249,8 +249,8 @@ No part imports the one above it.
   flow rules below, takes an injected clock and an injected sink, does no I/O and imports nothing
   from the dashboard.
 - **Backend seam.** `ComputerUseBackend.live_frame(app, req) -> DriverResult`. The base class
-  answers `unsupported`, so `UnsupportedBackend`, the downloaded driver's backend (`CuaBackend`)
-  and any remote executor refuse by inheritance. `MacOSBackend` implements it in
+  answers `unsupported`, so `UnsupportedBackend` and any remote executor
+  refuse by inheritance. `MacOSBackend` implements it in
   `computer_use/live_capture_macos.py` (part M) and `WindowsBackend` in
   `computer_use/live_capture_windows.py` (part W). `select_default_backend` stays the only platform
   branch.

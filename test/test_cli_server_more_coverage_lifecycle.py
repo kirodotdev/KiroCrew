@@ -22,6 +22,7 @@ import pytest
 from cli_server_more_coverage_helpers import (  # noqa: F401 -- the fixture is requested by name
     sel_rec_fixture,
 )
+from platform_compat_helpers import _fake_windows_bins
 
 from kiro_crew import cli_server, platform_compat, platform_compat_kill
 from kiro_crew.gateway_lock import LockHolder, LockProbeError
@@ -146,6 +147,9 @@ class TestStopViaService:
         monkeypatch.setattr(cli_server.service_controller, "stop_service", unreachable)
         monkeypatch.setattr(platform_compat, "find_listening_pids", lambda port: [])
         monkeypatch.setattr(
+            platform_compat, "_linux_loopback_listener_inodes", lambda *a, **k: set()
+        )
+        monkeypatch.setattr(
             cli_server, "lock_holder", lambda home: LockHolder(pid=None, alive=False, source="none")
         )
         with pytest.raises(SystemExit) as exc:
@@ -172,6 +176,9 @@ class TestStopLockHolderFallback:
         monkeypatch.setattr(cli_server, "resolve_client_port", lambda p: 5476)
         monkeypatch.setattr(cli_server.service_controller, "stop_service", lambda: False)
         monkeypatch.setattr(platform_compat, "find_listening_pids", lambda port: [])
+        monkeypatch.setattr(
+            platform_compat, "_linux_loopback_listener_inodes", lambda *a, **k: set()
+        )
         monkeypatch.setattr(platform_compat, "listening_pid_tool_available", lambda: True)
         monkeypatch.setattr(cli_server, "_report_authenticated_shutdown", lambda port, **_kw: False)
         monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
@@ -476,6 +483,7 @@ class TestStopOnWindows:
 
     def test_denied_row_carries_the_exit_code_taskkill_returned(self, monkeypatch, sel_rec) -> None:
         """The denied audit row names taskkill's code for each denied pid, as data."""
+        _fake_windows_bins(monkeypatch)
         with pytest.raises(PermissionError) as refused:
             platform_compat_kill._raise_taskkill_error(4242, 5, b"ERROR: Access is denied.")
 
@@ -922,6 +930,52 @@ class TestLogsCmdUserScope:
         assert "--user" not in exc.value.argv
 
 
+class TestLogsCmdWithoutJournalctl:
+    """`systemctl` is on PATH and `journalctl` is not (a slim container)."""
+
+    @pytest.fixture(params=["system", "user", "both"])
+    def journal_probes(self, request, monkeypatch, tmp_path) -> list[list[str]]:
+        """A host whose unit is in the given scope(s); returns the probes asked."""
+        unit = tmp_path / "kirocrew.service"
+        if request.param != "user":
+            unit.write_text("[Unit]\n", encoding="utf-8", newline="\n")
+        user = request.param != "system"
+        monkeypatch.setattr(cli_server, "current_platform", lambda: Platform.SYSTEMD)
+        monkeypatch.setattr(svc_linux, "UNIT_PATH", unit)
+        monkeypatch.setattr(svc_linux, "system_unit_runs_without_unit_file", lambda: False)
+        monkeypatch.setattr(svc_linux, "user_unit_installed", lambda: user)
+        monkeypatch.setattr(svc_linux, "user_unit_active", lambda: user)
+        monkeypatch.setattr(cli_server, "config_dir", lambda: tmp_path)
+        # A terminal, so a wrongly taken sudo rung would exec instead of refusing.
+        monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(isatty=lambda: True))
+        probes: list[list[str]] = []
+
+        def missing(argv, *a, **k):
+            probes.append(list(argv))
+            raise FileNotFoundError(2, "No such file or directory", argv[0])
+
+        monkeypatch.setattr(subprocess, "run", missing)
+        return probes
+
+    def test_the_log_file_is_tailed(
+        self, tmp_path, sel_rec, fake_execvp, journal_probes: list[list[str]]
+    ) -> None:
+        log = tmp_path / "gateway.log"
+        log.write_text("hi\n", encoding="utf-8", newline="\n")
+        with pytest.raises(_ExecCalled) as exc:
+            cli_server._logs_cmd(argparse.Namespace(follow=False, lines=5))
+        assert exc.value.argv == ["tail", "-n", "5", str(log)]
+        assert [probe[0] for probe in journal_probes] == ["journalctl"]
+
+    def test_no_log_file_exits_with_guidance(
+        self, sel_rec, fake_execvp, capsys, journal_probes: list[list[str]]
+    ) -> None:
+        with pytest.raises(SystemExit) as exc:
+            cli_server._logs_cmd(argparse.Namespace(follow=False, lines=5))
+        assert exc.value.code == 1
+        assert "No gateway logs found" in capsys.readouterr().err
+
+
 class TestLogsCmdOtherSources:
     """launchd stdout file, plain log file, and the "nothing to tail" refusal."""
 
@@ -1027,7 +1081,8 @@ class TestGateway:
         monkeypatch.setattr(cli_server, "run_gateway", _run_gateway)
         monkeypatch.setattr(cli_server, "activate_mise", lambda: [])
         monkeypatch.setattr(cli_server, "ensure_dev_dist_symlink", lambda: tmp_path / "dist")
-        monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: False)
+        # Its children would outlive the test.
+        monkeypatch.setattr("kiro_crew.executors.path_resolve_executor", lambda: None)
         cfg_file = tmp_path / "config.json"
         cfg_file.write_text("{}", encoding="utf-8")
         monkeypatch.setattr(cli_server, "config_path", lambda: cfg_file)
@@ -1126,23 +1181,6 @@ class TestGateway:
         asyncio.run(cli_server._gateway(no_dashboard=True))
         assert captured["kw"]["no_dashboard"] is True
 
-    def test_stale_node_triggers_ensure_node(self, gw, monkeypatch) -> None:
-        calls: list[str] = []
-        monkeypatch.setattr("kiro_crew.cli._node_ok", lambda **_: False)
-        monkeypatch.setattr("kiro_crew.cli._ensure_node", lambda *a, **_: calls.append("ensured"))
-        asyncio.run(cli_server._gateway(no_dashboard=True))
-        assert calls == ["ensured"]
-
-    def test_the_node_probe_runs_off_the_event_loop(self, gw, monkeypatch) -> None:
-        """A timed-out probe waits for its tree to stop, a wait that must not freeze the loop."""
-        from kiro_crew.atomic_write import on_event_loop
-
-        seen: list[bool] = []
-        monkeypatch.setattr("kiro_crew.cli._node_ok", lambda **_: seen.append(on_event_loop()))
-        monkeypatch.setattr("kiro_crew.cli._ensure_node", lambda **_: seen.append(on_event_loop()))
-        asyncio.run(cli_server._gateway(no_dashboard=True))
-        assert seen == [False, False]
-
     def test_mise_activation_is_logged_when_it_changes_the_env(
         self, gw, monkeypatch, caplog
     ) -> None:
@@ -1150,29 +1188,6 @@ class TestGateway:
         with caplog.at_level("INFO", logger="kiro_crew.cli_server"):
             asyncio.run(cli_server._gateway(no_dashboard=True))
         assert any("Activated mise" in r.message for r in caplog.records)
-
-    def test_launchd_launcher_repair_failure_is_non_fatal(self, gw, monkeypatch, caplog) -> None:
-        captured, _ = gw
-        monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
-
-        def boom(**_kwargs):
-            raise OSError("read-only Application Support")
-
-        monkeypatch.setattr(svc_macos, "ensure_live_program", boom)
-        with caplog.at_level("WARNING", logger="kiro_crew.cli_server"):
-            asyncio.run(cli_server._gateway(no_dashboard=True))
-        assert any("live-gateway launcher" in r.message for r in caplog.records)
-        assert "kw" in captured  # the gateway still started
-
-    def test_the_desktop_bundle_only_repoints_the_launchd_launcher(self, gw, monkeypatch) -> None:
-        calls: list[dict] = []
-        monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
-        monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: False)
-        monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: calls.append(kw))
-
-        asyncio.run(cli_server._gateway(no_dashboard=True))
-
-        assert calls == [{"restore_missing": False}]
 
 
 # --------------------------------------------------------------------------

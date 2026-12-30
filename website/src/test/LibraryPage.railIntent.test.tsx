@@ -227,7 +227,7 @@ describe('LibraryPage: a request from the sidebar app menu', () => {
     fireEvent.click(screen.getByRole('button', { name: 'send Disable for secretary' }))
 
     const busy = await screen.findByText(
-      'Another app action is still running, so Secretary was left as it is. Try again once that action finishes.',
+      'Another app action is still running. Try Secretary again once it finishes.',
     )
     // Nothing failed, so it is a status with no agent hand-off, not an error.
     expect(busy.closest('[role="status"]')).not.toBeNull()

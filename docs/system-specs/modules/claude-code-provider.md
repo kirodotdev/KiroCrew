@@ -357,7 +357,13 @@ pushes them out, so the session refuses to start. The message says to shorten th
 project's settings, and to upgrade claude-agent-acp to 0.114.0 only where the adapter's
 version is all that keeps the settings off stdin (not on the shared runtime, nor after
 a launcher refused stdin)
-(`client_claude_session._credential_asks_over_argv_budget`).
+(`client_claude_session._credential_asks_over_argv_budget`). Neither that warning nor
+that refusal applies where the folder's own rules hold every credential-path ask, as
+an ask or a deny rule, because those rules keep each one. The only warning there is
+for a write-protected ask that was cut. A seed whose provenance record is
+gone is such a file: its rules are Crew's own. Such settings can still exceed one
+argument's limit. The check under "In the flag" below refuses that session's start for an
+old adapter that would put them in `--settings`.
 The 11,071 bytes left under Linux's limit with 4 KiB pages
 (`_CLAUDE_SETTINGS_ARG_LIMIT`) are for what the adapter merges into that argument
 itself (`CLAUDE_MODEL_CONFIG` from its environment) and the keys the envelope adds
@@ -413,7 +419,13 @@ warning, and keeps the credential-path rules, and the reverse. They ride where t
 credential-path rules ride, and a sibling Crew seed's copy counts as Crew's the same
 way. The command-line copy drops these first: past the budget the credential-path rules
 stay when they alone fit, with one warning, and otherwise neither does. Before a set is
-dropped, its repeats are (`_ask_cuts`). Where the home folder is a symlink, both sets name
+dropped, its repeats are (`_ask_cuts`). Before any other cut, the write-protected rules of
+the rows `native_allow_stores.ASK_CUT_FIRST_LEAVES` and `ASK_CUT_FIRST_PROJECT_STORES` name
+go, their repeats first, and every later cut leaves them out too, so settings past the
+budget keep each rule they kept before those rows were added
+(`_claude_cut_first_write_asks`). A cut that leaves out more than their repeats logs one
+warning that they are left out (`_log_cut_first_write_asks_over_argv_budget`), and then
+the warning, if any, the same cut gives without them. Where the home folder is a symlink, both sets name
 each row under the home as written and as resolved. The rule under the resolved spelling
 repeats the other (`_respelled_home_asks`): Claude Code matches a rule under the written
 spelling against a file opened by either one (measured on 2.1.331 and 2.1.333 for `Read`,
@@ -537,6 +549,17 @@ In the flag:
 - Settings past `_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET` go without the key: one argument
   that long can fail the spawn, so the adapter's own choice stands, which on 0.114.0 is
   stdin and has no such limit. Behind such a launcher that session is still refused.
+  Below 0.114.0 Crew never names stdin. With the key left out, the adapter picks the
+  flag when a per-session launch names its CLI in `CLAUDE_CODE_EXECUTABLE`
+  (`cliDelivery`). In that case an envelope whose settings exceed
+  `_CLAUDE_SETTINGS_ARG_LIMIT` is refused before the spawn fails (`E2BIG` on Linux), with a
+  message that says to upgrade claude-agent-acp or shorten the project's settings
+  (`client_claude_file_asks._refuse_settings_past_arg_limit`). That refusal and the
+  credential-ask one above are `AcpToolGateUnroutable` (not transient, user-worded),
+  so `ensure_ready` starts no second adapter and a channel shows the message as it is. With no
+  `CLAUDE_CODE_EXECUTABLE` the adapter picks stdin for its own bundled CLI (checked
+  in 0.110.0 and 0.113.0). That session, an adapter whose version is not plain x.y.z,
+  and the shared runtime keep the delivery described above.
   The exclusion's envelope grows past the budget when a project file's own
   `permissions.deny`/`permissions.ask` rules are long. Those rules cannot be dropped,
   so such a session sends them over stdin, which a plain `claude` takes: the exclusion
@@ -881,8 +904,10 @@ This is documented, intended Claude Code behaviour, not a defect introduced by m
 the harness selectable — the harness was already implemented and reachable by any
 edition that registered it. But it means the guarantee differs per harness, so the
 dashboard states the difference on the Claude row
-(`claude_uses_its_own_permissions`) rather than leaving an operator to discover it
-from a shell command that never asked. Kiro CLI and KAS have no equivalent
+(`claude_uses_its_own_permissions`: file reads and the MCP tools the user's own Claude
+settings allow run unasked, commands, edits and web fetches do not), and picking Claude
+Code anywhere in the dashboard is confirmed with the same facts (`useToolUseConfirm`),
+rather than leaving an operator to discover it from a call that never asked. Kiro CLI and KAS have no equivalent
 settings file that can pre-approve past Crew's gate, and deliberately carry no such
 line.
 
@@ -3005,8 +3030,11 @@ compaction restart. A Side Chat or reply thread opened on an incognito or tempor
 chat starts its own session with `include_memory=False`, so it gets the same envelope;
 the Side Chat's binding carries that restriction, so a side session kept from before
 the parent was tightened is destroyed and cold-started (a thread cold-starts every
-turn). Not covered: a live chat tightened to incognito or temporary while its claude
-session runs, which keeps the envelope it started with until its next `session/new`.
+turn). A chat that others read (`is_shared_session_key`: a group's on Webex, Feishu or
+WhatsApp, or a channel guest's) gets the same envelope on every start and never takes a
+warm-pool child, so what the owner's own chats saved for a project stays out of it. Not
+covered: a live chat tightened to incognito or temporary while its claude session runs,
+which keeps the envelope it started with until its next `session/new`.
 Contract tests: `test_claude_auto_memory_envelope.py`.
 
 ### `/clear` is answered by the dashboard
@@ -3097,14 +3125,20 @@ single-valued and **no provider selector is re-added**. The harness switch is
 ### Clearing effort live
 
 The adapter's `effort` select offers `default` beside the levels. A write of it
-clears the adapter's flag layer, which hands effort back to the CLI's own per-model
-resolution. That is what a cold start with no slot level runs, so `clear_effort`
-writes `default` (`EFFORT_CONFIG_OPTION_CLEAR_VALUES`) instead of asking the
-dashboard to reset the session. `test/fixtures/acp_frames/claude/effort-clear-live.jsonl`
-is the evidence: `high` and then `default` written on one 0.115.0 session, each read
-back. A session that did not advertise `default`, or refused the write, keeps the
-reset, with the slot's level put back first. So does a session with an inherited
-level (`agent.reasoning_effort`, a crew pin or a role effort, handed over by the
+clears the adapter's flag layer, and the CLI then runs its own default for the
+model. That is what a cold start with no slot level runs when Claude Code's own
+settings name no level, so `clear_effort` writes `default`
+(`EFFORT_CONFIG_OPTION_CLEAR_VALUES`) instead of asking the dashboard to reset the
+session. `test/fixtures/acp_frames/claude/effort-clear-live.jsonl` is the evidence:
+`high` and then `default` written on one 0.115.0 session, each read back. When those
+settings do name one (`modelSettings.<model>.effortLevel`), the select's
+`currentValue` names it at `session/new`, and a cold start runs it while a `default`
+write runs the CLI's own default for the model. So the provider records that level
+before its first effort write (`_started_effort`, `AcpProvider.harness_default_effort`)
+and the clear writes it back on the model the session started on; any other model
+keeps the `default` write. A session that did not advertise the value the clear writes,
+or refused the write, keeps the reset, with the slot's level put back first. So does a
+session with an inherited level (`agent.reasoning_effort`, a crew pin or a role effort, handed over by the
 factory as `inherited_effort`): a cold start applies that level, not the adapter's
 default. A slot clear (`every_model=True`) also drops the levels stored for models
 the session ran before, so a fallback restore does not re-apply one; a refused

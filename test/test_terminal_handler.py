@@ -140,7 +140,9 @@ class TestResolveFenceShells:
         self._foreign_uid(monkeypatch)
         assert terminal._resolve_fence_shells(str(d / "bash")) == {"bash": str(d / "bash")}
 
-    def test_probes_the_directory_rather_than_the_search_path(self, tmp_path, monkeypatch, request):
+    def test_probes_the_directory_rather_than_the_search_path(
+        self, tmp_path, monkeypatch, request, umask_022
+    ):
         shims = self._sysdir(tmp_path / "s", ("fish",), request)
         d = self._sysdir(tmp_path / "r", ("bash", "fish"), request)
         monkeypatch.setenv("PATH", str(shims))

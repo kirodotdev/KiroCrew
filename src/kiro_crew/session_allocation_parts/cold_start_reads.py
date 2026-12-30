@@ -64,6 +64,17 @@ def _claude_spawn_ask_needs_cold_start(
     return bool(asks) and asks != claude_spawn_ask_rules("", name)
 
 
+def _claude_auto_memory_needs_cold_start(key: str) -> bool:
+    """Whether others read *key*'s chat, so it must not take a pooled claude process.
+
+    That one started for no session, with Claude Code's auto-memory on. The caller asks it
+    only when the pool's backend is claude.
+    """
+    from kiro_crew.messaging.dispatch import is_shared_session_key
+
+    return is_shared_session_key(key)
+
+
 def _session_masks_need_cold_start(key: str) -> bool:
     """Whether *key*'s agent has masks or a folder of its own, which a pooled process
     lacks: the edition's masks, or its conversation's working directory.

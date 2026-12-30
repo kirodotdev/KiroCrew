@@ -539,6 +539,9 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
             async with asyncio.timeout(info.timeout_secs or None) as info._exec_timeout:
                 await self._manager._run_inner(info, session_key)
         finally:
+            if info._late_approvals is not None:
+                info._late_approvals.close()
+                info._late_approvals = None
             background_settle.release(session_key)
             info._exec_timeout = None
             trace_turns.release_turn_root(_trace_root)
@@ -764,7 +767,14 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
                 keep_streamed_partial(info, self._manager)
                 detail = _redact(str(exc))[:MAX_ERROR_DETAIL_LEN]
                 if info._session_not_found_retry_used:
-                    info.error = f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {detail}"
+                    from kiro_crew.llm_helpers import acp_error_needs_fresh_credentials
+
+                    # A credential failure lost no session: its own words are the error.
+                    info.error = (
+                        detail
+                        if acp_error_needs_fresh_credentials(exc)
+                        else f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {detail}"
+                    )
                 elif info.tool_count:
                     info.error = f"{SESSION_NOT_FOUND_NOT_REPLAYED_TEXT} {detail}"
                 else:

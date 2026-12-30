@@ -356,7 +356,8 @@ def cron_prior_result_context(job: CronJob) -> str:
     so carried-over text keeps no boundary of its own.
 
     Pure, like :func:`build_cron_session_context`: a stateless job, or one
-    with no result yet, gets ``""``.
+    with no result yet, gets ``""``. So does a one-time job: a result it already has
+    is from a run before its time, and the run at that time owes the whole message.
     """
     from kiro_crew.context_assembly.markers import (
         UNTRUSTED_CRON_RESULT_FENCE_CLOSE,
@@ -368,6 +369,8 @@ def cron_prior_result_context(job: CronJob) -> str:
     last = job.last_result
     # Only a stored text result is carried; anything else is no result.
     if not job.persistent_session or not isinstance(last, str) or not last:
+        return ""
+    if job.schedule.kind == "at":
         return ""
     if job.minimal_context and len(last) > 2000:
         last = "[truncated]…" + last[-2000:]
@@ -398,7 +401,8 @@ def cron_acked_items_context(job: CronJob) -> str:
     fences with every fence, bracket boundary marker and dashed turn fence
     neutralized.
 
-    Pure: a job with no acknowledged items gets ``""``.
+    Pure: a job with no acknowledged items gets ``""``, and so does a one-time job, as
+    for its previous result.
     """
     from kiro_crew.context_assembly.markers import (
         UNTRUSTED_CRON_RESULT_FENCE_CLOSE,
@@ -407,7 +411,7 @@ def cron_acked_items_context(job: CronJob) -> str:
         neutralize_untrusted_text,
     )
 
-    if not job.acked_items:
+    if not job.acked_items or job.schedule.kind == "at":
         return ""
     listed = "\n".join(f"- {item}" for item in job.acked_items)
     safe = _neutralize_dashed_turn_fences(neutralize_untrusted_text(listed))
@@ -757,6 +761,48 @@ def _differs_in_selection_only(current: ExecutionContext, capture: ExecutionCont
             selection_name=capture.selection_name,
         )
     return aligned == capture
+
+
+def cron_run_session_key(session_key: str, execution: ExecutionContext, agent: str) -> str:
+    """*session_key*, or ``cron:<id>:<agent>`` while the job's chat holds another picked agent.
+
+    The run leaves the record and the live session on ``cron:<id>`` to the pick. Every pick
+    mints a ``selection_revision``; a run's record carries the capture's. An unreadable
+    record, or one on another store (a Bot was picked), is left to dispatch, which refuses it.
+    """
+    from kiro_crew.execution_context import read_session_execution
+    from kiro_crew.memory_stores import UnknownMemoryStore
+
+    try:
+        current = read_session_execution(session_key)
+    except UnknownMemoryStore:
+        return session_key
+    if (
+        current is None
+        or current.selection_revision in ("", execution.selection_revision)
+        or current.store != execution.store
+        or (
+            current.template_id == execution.template_id == agent
+            and _differs_in_selection_only(current, execution)
+        )
+    ):
+        return session_key
+    return f"{session_key}:{agent}"
+
+
+def cron_run_principal(crons: Any, session_key: str) -> str:
+    """``cron:<id>`` for a run on the key :func:`cron_run_session_key` gave it, else *session_key*.
+
+    That run keeps the job's schedules, and the job those the run makes. A
+    sequence's step and a stateless run keep their own key.
+    """
+    if is_stateless_cron_run_key(session_key):
+        return session_key  # also once its job has a lasting session
+    job_id, _, own = session_key.removeprefix("cron:").partition(":")
+    job = crons.get_job(job_id) if own and crons and session_key.startswith("cron:") else None
+    if job and job.persistent_session and not agent_sequence_dispatches(job.agent_sequence):
+        return f"cron:{job_id}"
+    return session_key
 
 
 def rebind_cron_session_template(

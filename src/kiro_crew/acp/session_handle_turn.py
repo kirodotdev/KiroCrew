@@ -9,7 +9,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster``,
 ``_awaiting_permission``, ``_between_turn_credits``, ``_cancel_ts``, ``_cancel_unacked``,
-``_cancelled``, ``_compaction_terminal_seen``, ``_counted_tool_call_ids``, ``_first_event_due_since``, ``_goose_active_run_id``,
+``_cancelled``, ``_codex_bare_failure``, ``_compaction_terminal_seen``, ``_counted_tool_call_ids``, ``_first_event_due_since``, ``_goose_active_run_id``,
 ``_goose_steers``, ``_held_steers_unanswered``, ``_host_refusals_dropped``, ``_input_wait_emitted``,
 ``_kas_compact_turn``, ``_kas_prompt_row``, ``_kas_subagent_roster``, ``_last_stop_reason``,
 ``_legacy_subagent_tool_ids``, ``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``,
@@ -23,7 +23,7 @@ Instance fields written: ``_abandoned_prompt_id``, ``_announced_subagent_roster`
 ``_tool_call_input_redacted``, ``_tool_call_inputs``, ``_tool_call_is_shell``,
 ``_tool_call_kind``, ``_tool_call_mcp_server``, ``_tool_call_raw_params``,
 ``_tool_call_tool_name``, ``_tool_dispatched``, ``_tool_output_seen``,
-``_tool_tracker``, ``_turn_done``, ``_turn_steering_denied``, ``_working_logged_ts``,
+``_tool_tracker``, ``_turn_done``, ``_turn_steering_denied``, ``_working_logged_ts``, ``_working_seen_ts``,
 ``holds_engine_state``, ``last_compaction_transient``, ``last_infra_error``,
 ``last_prompt_stats``, ``prompts_written``, ``undelivered_host_refusals``.
 
@@ -47,6 +47,7 @@ from kiro_crew import platform_compat
 from kiro_crew.acp import (
     batch_guard,
     kas_approve_for_me,
+    kas_background_jobs,
     kas_profile,
     kas_wire,
     mcp_block_refresh,
@@ -62,6 +63,7 @@ from kiro_crew.acp._dispatch import (
     redact_text,
     reject_option_id,
     unattributed_terminal_error,
+    with_codex_status,
 )
 from kiro_crew.acp.client import (
     AcpError,
@@ -76,6 +78,7 @@ from kiro_crew.acp.elicitation import (
 )
 from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.failure_text_hold import hold_read_receipts
+from kiro_crew.acp.kas_refused_sign_in import raise_prompt_error
 from kiro_crew.acp.prompt_blocks import (
     SentImageLedger,
     StagedImages,
@@ -342,6 +345,13 @@ async def prompt(
         # that connected since must not be named as still starting. Last, so
         # the servers are read as close to the write as the build allows.
         await mcp_block_refresh.refresh(self, prompt_blocks)
+        kas = getattr(self._runtime, "acp_backend", "") == ACP_BACKEND_KAS
+        if kas and isinstance(self._queue, KasJobsFrameQueue):
+            # What a failed turn left unread rides this prompt (``kas_background_jobs``).
+            # Only a jobs queue's reader sees the turn start that lets it go.
+            kas_background_jobs.carry_owed_notices(
+                self._session_id, prompt_blocks, message, self.advertised_commands()
+            )
         batch_guard.note_prompt(getattr(self, "_batch_window", None), prompt_blocks)
         params: dict[str, Any] = {
             "sessionId": self._session_id,
@@ -353,7 +363,7 @@ async def prompt(
             # tool-openable reference rather than being dropped.
             "prompt": prompt_blocks,
         }
-        if getattr(self._runtime, "acp_backend", "") == ACP_BACKEND_KAS:
+        if kas:
             # The engine's per-turn context breakdown and time to first token
             # (see ``kas_profile``). Positive KAS gate: no other harness is sent a
             # ``_meta`` it never defined.
@@ -671,6 +681,7 @@ async def _run_turn(
     self._prompt_written = False
     self._retire_liveness_state()
     self._working_logged_ts = _WORKING_NEVER_LOGGED
+    self._working_seen_ts = _WORKING_NEVER_LOGGED
     self._tool_call_inputs.clear()
     self._tool_call_input_redacted.clear()
     self._tool_call_is_shell.clear()
@@ -1111,8 +1122,8 @@ async def _run_turn(
         # An accepted start leaves the wanted set; the prompt built below is
         # told of it (see ``_tell_sign_in_started``).
         _wanted_before = self._mcp_sign_in_wanted & self._mcp_sign_in_needed
+        _asked_before = set(self._mcp_sign_in_asked)
         self._offer_mcp_sign_in()
-        _sign_in_started = tuple(sorted(_wanted_before - self._mcp_sign_in_wanted))
         # A server that failed for want of a credential, or lost its
         # connection, is connected again here, after the sign-in offer: the
         # offer takes the runtime's one consent-URL slot first, and a
@@ -1140,6 +1151,11 @@ async def _run_turn(
             req_id = AGENT_STARTED_REQUEST_ID
         else:
             _method, _params = await build_request()
+            # Read after the build: one put off for a re-attempt, or asked for by a
+            # probe or a saved sign-in's try, may have started since the offer above.
+            # No status is read meanwhile, so only a start leaves the wanted set.
+            _wanted_before |= self._mcp_sign_in_asked - _asked_before
+            _sign_in_started = tuple(sorted(_wanted_before - self._mcp_sign_in_wanted))
             _tell_sign_in_started(_method, _params, _sign_in_started)
             _mark = getattr(self._runtime, "mark_turn_active", None)
             if _mark is not None:
@@ -1198,6 +1214,7 @@ async def _run_turn(
         self._runtime, "acp_backend", ""
     ) in ACP_BACKENDS_UNATTRIBUTED_TERMINAL_ERROR and not prompt_is_adapter_command(_params)
     _held: list[AcpEvent] = []
+    self._codex_bare_failure = None
     _turn_events = (
         self._dispatch_events(req_id, timeout, extract_command_result=extract_command_result)
         if observe_idle is None
@@ -1373,9 +1390,8 @@ async def _run_turn(
                 # no stop reason, because the turn did not complete.
                 self._last_stop_reason = ""
                 # Under KAS machine mode a refused credential is the host token's.
-                from kiro_crew.agent_sdk.kas_machine import raise_turn_error
-
-                raise_turn_error(
+                # Under Crew's sign-in one is checked before it reads as signed out.
+                await raise_prompt_error(
                     self._runtime,
                     _failure,
                     self._advertised_model_ids(),
@@ -1389,6 +1405,29 @@ async def _run_turn(
         # Reached only when the dispatch loop returned on its own — not on a
         # close, a cancel, or an exception.
         _exhausted_clean = True
+    except AcpError:
+        # codex-acp from 2.16.1 answers a failed turn with a bare ``Codex turn failed.``
+        # Read the preceding error text as the turn's failure, as in the ``end_turn`` case.
+        _bare, self._codex_bare_failure = self._codex_bare_failure, None
+        if _bare is None:
+            raise
+        _codex_settle = self._settle_codex_compaction("")
+        if _codex_settle is not None:
+            yield _codex_settle
+        _written = unattributed_terminal_error(
+            [e.text for e in _held if is_unattributed_error_candidate(e)]
+        )
+        if _written is None:
+            raise
+        _held = []
+        from kiro_crew.agent_sdk.kas_machine import raise_turn_error
+
+        raise_turn_error(
+            self._runtime,
+            with_codex_status(_written, _bare),
+            self._advertised_model_ids(),
+            backend=getattr(self._runtime, "acp_backend", ""),
+        )
     except (asyncio.CancelledError, GeneratorExit):
         if not _yielded_terminal and not agent_started and observe_idle is None:
             # The consumer left before the turn ended (a caller's timeout, a

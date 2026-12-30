@@ -59,7 +59,7 @@ _READ_STAGE_DEPARTURES = {
     ("skills", "project_skills_enabled"): False,
     # Fail closed: a feature-preview map that is not an object reads every
     # default-on preview as off, never as the on default.
-    ("dashboard", "feature_previews"): {"installed_app_crew_api": False},
+    ("dashboard", "feature_previews"): dict.fromkeys(sections.FEATURE_PREVIEW_DEFAULT_ON, False),
     # Fail closed: a present non-bool must not ride the on default back into
     # local recording.
     ("telemetry", "enabled"): False,
@@ -68,6 +68,7 @@ _READ_STAGE_DEPARTURES = {
     # (``config/sections_app_hosts.fail_closed_app_hosts``).
     ("app_hosts", "max_live_per_app"): 0,
     ("app_hosts", "lifetime_hours"): 1,
+    ("app_hosts", "max_attached_per_app"): 0,
     ("app_hosts", "sizes"): [],
     # Resolved by the loader's own degradation rule before the enum check runs.
     ("stt", "provider"): "off",

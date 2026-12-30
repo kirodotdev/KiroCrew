@@ -11,7 +11,8 @@ reports a capability it cannot confirm, so a feature is ``true`` only when it is
 named in :data:`SERVED_FEATURES`, and an agent's row carries only the abilities
 ``POST /v1/responses`` serves today.
 
-Both routes serve the machine owner and an app credential, the way
+Both routes serve the machine owner and an app credential (``info`` also the owner's
+remote credential, ``crew_api_owner_remote.ROUTES``), the way
 ``GET /v1/models`` does: each passes its own key as ``app_route``, so a verified
 app credential is judged by that route's row in the scope table and every other
 caller passes the owner gate. A caller that is not a verified app credential is
@@ -39,6 +40,7 @@ from kiro_crew.dashboard.crew_api_errors import CREW_API_VERSION, contract_error
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_models import models_for_grant, usable_models_off_loop
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.crew_api_result_agents import without_result_tool_off_loop
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.openai_compat import _MAX_PROMPT_BYTES
 
@@ -63,27 +65,56 @@ FEATURES: Final = (
     "webhooks",
     "file_uploads",
     "tool_call_details",
+    "chat_close",
     "chat_create",
     "chat_edit",
+    "inbound_webhooks",
+    "bot_health",
+    "chat_cancel",
+    "gateway_settings",
 )
 #: The features a Crew API route on this gateway serves. A name is added here by the
 #: change that makes the route serve it.
 SERVED_FEATURES: Final[frozenset[str]] = frozenset(
-    {"background", "chat_create", "chat_edit", "file_uploads", "tool_call_details"}
+    {
+        "background",
+        "bot_health",
+        "chat_cancel",
+        "chat_close",
+        "chat_create",
+        "chat_edit",
+        "file_uploads",
+        "gateway_settings",
+        "inbound_webhooks",
+        "mid_turn_question",
+        "tool_call_details",
+    }
 )
 #: The served features only the machine owner's routes give: ``false`` to an app.
-OWNER_FEATURES: Final[frozenset[str]] = frozenset({"chat_create", "chat_edit", "tool_call_details"})
+OWNER_FEATURES: Final[frozenset[str]] = frozenset(
+    {
+        "bot_health",
+        "chat_cancel",
+        "chat_close",
+        "chat_create",
+        "chat_edit",
+        "gateway_settings",
+        "inbound_webhooks",
+        "mid_turn_question",
+        "tool_call_details",
+    }
+)
 
 
-def _agent() -> dict[str, Any]:
+def _agent(structured_output: bool) -> dict[str, Any]:
     """One agent's abilities: text and text files in (``input_file``, read by the
-    gateway into the prompt, so every agent takes them), plain text or a
-    ``json_schema`` result out (the gateway gives every such turn its result tool,
-    ``crew_api_structured_output``), no reasoning summary. No image: no turn takes
-    ``input_image`` yet."""
+    gateway into the prompt, so every agent takes them), plain text or, with
+    *structured_output*, a ``json_schema`` result out
+    (``crew_api_result_agents.without_result_tool``), no reasoning summary. No image:
+    no turn takes ``input_image`` yet."""
     return {
         "input_modalities": ["text", "file"],
-        "structured_output": True,
+        "structured_output": structured_output,
         "reasoning_summary": [],
     }
 
@@ -124,6 +155,7 @@ async def _capabilities(request: web.Request) -> web.Response:
                 "the Bot roster is unavailable",
                 request_id_for(request),
             )
+    no_result = await without_result_tool_off_loop(row["id"] for row in models)
     limits: dict[str, int] = {"max_input_bytes": _MAX_PROMPT_BYTES}
     if credential is not None:
         limits["rate_limit_per_minute"] = request_limit(credential.rate_limit_per_minute)
@@ -134,7 +166,7 @@ async def _capabilities(request: web.Request) -> web.Response:
         {
             "api_version": {"current": CREW_API_VERSION},
             "features": {name: name in served for name in FEATURES},
-            "agents": {row["id"]: _agent() for row in models},
+            "agents": {row["id"]: _agent(row["id"] not in no_result) for row in models},
             "limits": limits,
         }
     )

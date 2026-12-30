@@ -44,9 +44,7 @@ if TYPE_CHECKING:
         _previous_chat_carry,
         _previous_chat_source,
         _read_model_field,
-        _rebase_rehydrated_refresh_mark,
         _record_explicit_agent_selection,
-        _rehydrate_slot_title,
         _requested_nest_parent,
         _slot_switch_session_lock,
         _sync_dashboard_slots,
@@ -252,6 +250,12 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         name = await chat_names.usable(state, name, request.get("app", ""), own=True)
         if not name:
             return chat_names.refuse("chat_slot_create", request.get("app", ""))
+    # Both name an open chat this one is made from, which a start may still bring back.
+    from kiro_crew.dashboard.slot_ownership import hold_for_chats
+
+    loading = await hold_for_chats(request, nest_parent, body.get("project_from_slot"))
+    if loading is not None:
+        return loading
     # An app's page opening a person's chat it declares (`permissions.chatLaunch`):
     # held to that declaration before anything else is read.
     if "app_launch" in body:
@@ -319,6 +323,21 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     model, model_warning, model_refusal = _read_model_field(body)
     if model_refusal is not None:
         return model_refusal
+    # Same constructor-only rule as *model*, checked before anything is
+    # allocated. Only the canonical levels: a level a backend advertised at
+    # runtime gets no restore marker here, so a restart would discard it.
+    reasoning_effort = body.get("reasoning_effort", "")
+    if reasoning_effort != "":
+        from kiro_crew.effort import EFFORT_LEVELS, EFFORT_VALUES
+
+        if not isinstance(reasoning_effort, str) or reasoning_effort not in EFFORT_VALUES:
+            return web.json_response(
+                {
+                    "error": "reasoning_effort must be one of: " + ", ".join(EFFORT_LEVELS),
+                    "code": "effort_rejected",
+                },
+                status=400,
+            )
     # Folder membership at BIRTH. Assigning it afterwards (client PATCH) is
     # visibly too late: get_or_create_slot broadcasts the new slot before this
     # handler returns, so the dashboard renders it at the top level for a frame
@@ -570,11 +589,13 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             else None
         )
         try:
-            # Project scope only for a carried project: otherwise a create carries
-            # no slot yet, and the catalog offers a slot-less chat global rows
-            # only. The staleness check below covers the rescan's extra await.
+            # Project scope only for a project the chat is born in (a recreate's, a
+            # picked one, the previous chat's, its folder's), in the order the slot's
+            # project is assigned below: a slot-less chat gets global rows only. The
+            # staleness check below covers the rescan's extra await.
+            born_in = carried_project or birth_project or carry.project or folder_project
             bindings = await _resolved_birth_bindings(
-                cfg, agent, project_dir=carried_project or birth_project, agent_kind=agent_kind
+                cfg, agent, project_dir=born_in, agent_kind=agent_kind
             )
             workspace = _workspace_name_for_dir(cfg, bindings.workspace_dir)
             if request_app and (bot_reason := app_agent_refusal(cfg, bindings, named=named)):
@@ -800,6 +821,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 agent=agent,
                 workspace=workspace,
                 model=model,
+                reasoning_effort=reasoning_effort,
                 mode=_mode,
                 memory_mode=memory_mode,
                 ephemeral=body.get("ephemeral"),
@@ -856,19 +878,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             # it from the committed resolution, and a non-owner create would
             # otherwise leave a template-stamped slot reading as a bare name.
             slot.agent_kind = agent_kind
-        if reopening_persisted_cron:
-            # The creator fence already loaded and authorized this metadata
-            # snapshot. Reuse it so a closed-session reopen restores the user's
-            # saved title provenance without a second store read.
-            persisted_title = persisted_cron_meta.get("title")
-            if isinstance(persisted_title, str) and persisted_title:
-                _rehydrate_slot_title(
-                    slot,
-                    persisted_title,
-                    titled=True,
-                    metadata=persisted_cron_meta,
-                )
-                _rebase_rehydrated_refresh_mark(slot)
         if cron_creator and is_new_slot:
             # Same attribution as the send auto-create: a cron-opened slot
             # carries its creator and never reads as a person's own tab.
@@ -970,14 +979,15 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         if isinstance(artifact_slug, str) and ARTIFACT_SLUG_RE.match(artifact_slug):
             slot._artifact = artifact_slug
         if reopening_persisted_cron:
-            # The closed session's own folder, tags, pin and colour, as a re-minted
-            # cron tab takes them; a folder the request names is applied below.
+            # The closed session's saved title, folder, tags, pin and colour, from the
+            # snapshot the creator fence already loaded and authorized, as the send
+            # route's reopen takes them; a folder the request names is applied below.
             # Seeded after the refile check, so a reopen that names a folder is
             # judged as a first open of the same name is, and the saved folder is
             # checked against the store this route gives the slot.
-            from kiro_crew.dashboard.cron_inject import seed_minted_cron_tab
+            from kiro_crew.dashboard.cron_inject import seed_reopened_cron_chat
 
-            seed_minted_cron_tab(state, slot, persisted_cron_meta)
+            seed_reopened_cron_chat(state, slot, persisted_cron_meta)
         # File the slot before the coalesced broadcast, so its first appearance
         # in every client is already inside the folder.
         folder_applied = False

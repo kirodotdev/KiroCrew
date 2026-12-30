@@ -182,6 +182,18 @@ export const CONFIRM_OPERAND_KEY_EXEMPTIONS: Record<string, string> = {
   'pages.membersPage.dashboard_download_confirm_body':
     'kind-word form: the {{name}} operand is the bot\'s display name, joined to its kind '
     + 'word ("{{name}}\'s Dashboard"), in a confirm for a download, which removes nothing',
+  'components.toolUseConfirm.title':
+    'the {{name}} operand is a harness\'s product name from the catalog (Claude Code), never typed by a user',
+  'components.toolUseConfirm.claude_body':
+    'the {{name}} operand is a harness\'s product name from the catalog (Claude Code), never typed by a user',
+  'components.toolUseConfirm.unverified_body':
+    'the {{name}} operand is a harness\'s product name from the catalog (Claude Code), never typed by a user',
+  'components.toolUseConfirm.applies_to_default':
+    'the {{name}} operand is a harness\'s product name from the catalog (Claude Code), never typed by a user',
+  'components.toolUseConfirm.applies_to_bot':
+    'the {{name}} operand is a harness\'s product name; {{bot}} is the bot\'s display name, alone at '
+    + 'the end of its own last sentence ("This applies to {{bot}}."), after the whole warning, so '
+    + 'it cannot reword what is being accepted',
   'components.redaction.link_open_confirm_title':
     'the {{host}} operand is a hostname the blocked-link record already passed through a '
     + 'strict host shape (letters, digits, dots, hyphens, underscores, or a bracketed IPv6 '
@@ -204,20 +216,11 @@ export const CONFIRM_OPERAND_KEY_EXEMPTIONS: Record<string, string> = {
   'pages.schedulePage.late_save_unconfirmed':
     'not a confirmation prompt: a non-interactive notice that a save sent from the closed '
     + 'job dialog was never confirmed; it offers no destructive action',
-  'apps.awsControl.console.library_remove_confirm_slug':
-    'the {{folder}} operand is an S3 key prefix rendered inside a <folder> tag as a '
-    + 'monospace <code> chip, so the tag already delimits it and glyph quotes would '
-    + 'double-decorate a path whose own slashes are the delimiter a reader checks',
   'apps.mochi.approval.inline_ask':
     'the {{tool}} operand renders as a styled <code> chip via renderAroundTool, '
     + 'so glyph quotes would double-decorate it (#5725)',
   'pages.kiroCrewAgentsPage.delete_crew_named_confirm':
     'kind word "crew" sits next to the operand (#4657)',
-  'apps.awsControl.console.backup_restore_foreign_confirm':
-    'the {{install}} operand is the first 8 hex characters of an install id this app '
-    + 'mints itself (uuid4, never user-supplied text), and it already sits inside '
-    + 'parentheses after the words "another install" -- so the risk glyph quotes exist '
-    + 'to close, a crafted operand blending into the sentence, cannot arise here (#9554)',
   'pages.overview.workflowLibrary.remove_confirm_name':
     'the {{slug}} operand is the ref /workflow reaches the workflow by, its slash-command '
     + 'slug or else its id, both written by the workflow library itself (lowercase letters, '

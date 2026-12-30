@@ -817,6 +817,68 @@ def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
     return run
 
 
+#: The most waivable rules one extra text is judged past; then it adds nothing.
+_HASH_READING_KEYS = 8
+
+
+def _refused_for_good(judge, text: str, args: tuple, kwargs: dict) -> bool:  # type: ignore[type-arg,no-untyped-def]
+    """Whether *judge* refuses *text* by a rule no override lifts.
+
+    A rule an owner could waive is stepped past and the text judged again, so it
+    never counts. A key that comes back (its waiver did not take) ends the search.
+    """
+    waivers = _submodule("deny_waiver")
+    lifted: set[str] = set()
+    while len(lifted) <= _HASH_READING_KEYS:
+        reason = judge(text, *args, **{**kwargs, "waived": frozenset(lifted)})
+        if reason is None:
+            return False
+        key = waivers.deny_reason_key(reason)
+        if key is None or waivers.deny_key_is_self_guard(key):
+            return True
+        if key in lifted:
+            return False
+        lifted.add(key)
+    return False
+
+
+def _reading_hashes_as_text(judge):  # type: ignore[no-untyped-def]
+    """Also refuse a command that a ``hash_readings`` text of it is refused for good.
+
+    The extra texts are judged first and silently, so only the added refusal or the
+    command as written records anything. Only a refusal no override lifts counts, and
+    only for a command the reading as written allows; a refused one keeps its own.
+    """
+
+    @functools.wraps(judge)
+    def run(tool_name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
+        # Without a ``#`` there is no extra text, and the module stays unloaded.
+        if "#" not in tool_name:
+            return judge(tool_name, *args, **kwargs)
+        hashes = _submodule("hash_readings")
+        texts = hashes.extra_readings(tool_name)
+        # The depth cap holds for every text, before a floor walks the command.
+        if any(map(_nested_past_cap, texts)):
+            _emit_deny_event(tool_name, _DEPTH_REFUSAL, tool_name.lower())
+            rules = _submodule("denied_rules")
+            return rules._deny_reason(_DEPTH_REFUSAL, None, note_override=_DEPTH_NOTE)
+        muted = _AUDIT_MUTED.set(True)
+        try:
+            added = any(_refused_for_good(judge, text, args, kwargs) for text in texts) and (
+                judge(tool_name, *args, **kwargs) is None
+            )
+        finally:
+            _AUDIT_MUTED.reset(muted)
+        if not added:
+            return judge(tool_name, *args, **kwargs)
+        key = "comment-or-text-reading"
+        _emit_deny_event(tool_name, key, tool_name, rule=key, component="deny-gate")
+        return hashes.REFUSAL
+
+    return run
+
+
+@_reading_hashes_as_text
 @_reading_script_blocks
 @sharing_views
 @_refusing_uncheckable_characters
@@ -1090,7 +1152,9 @@ def is_denied(
     if publish_sources:
         floor_tags: frozenset[str] = frozenset()
         for publish_source in publish_sources:
-            floor_tags |= _argv._git_publish_floor_tags(publish_source, posix_shell)
+            floor_tags |= _argv._git_publish_floor_tags(
+                publish_source, posix_shell, posix_shell_only
+            )
         # The ungated tag denies regardless of opt-out: it marks a command whose
         # target could not be verified at all, which is what keeps the gated
         # rules below non-bypassable. Report it under the brace-expansion rule,
@@ -1412,7 +1476,20 @@ def _deny_pattern_passes(
     # (``curl .* \| sh``) is in no segment's view, so the full input is also matched
     # with its program words unsuffixed, nested shell payloads included, after the raw
     # string.  The narrowings still read the command as written, as Pass 2 does.
-    for whole in (lower, *_submodule("deny_gate_windows")._unsuffixed_whole_views(lower)):
+    # On Windows, unless only a POSIX ``sh`` runs it, each of those is matched once more
+    # with its environment reads spelt as POSIX ones (``env_read_view``), after them:
+    # ``Get-ChildItem Env: | Select-String AWS_SECRET`` spans a separator too.
+    from kiro_crew import platform_compat
+
+    _windows = _submodule("deny_gate_windows")
+    windows = platform_compat.IS_WINDOWS and not posix_shell_only
+    wholes = [lower, *_windows._unsuffixed_whole_views(lower)]
+    if windows:
+        try:
+            wholes += [r for r in map(_windows.env_read_view, wholes) if r not in wholes]
+        except Exception:
+            logger.debug("windows env whole view failed; other views only", exc_info=True)
+    for whole in wholes:
         for pattern, is_regex in all_patterns:
             if _rules._deny_pattern_matches(pattern, whole, is_regex):
                 whole_string_exception_match = _rules._exception_applies(
@@ -1492,6 +1569,18 @@ def _deny_pattern_passes(
     if win_folded != folded:
         extra = [s.strip() for s in _split_segments(win_folded)]
         segments += [s for s in extra if s and s not in segments]
+    # Windows environment reads (``env_read_view``), read on the whole command BEFORE
+    # the split, which would cut a quoted ``'a; $env:X'`` away from its opening quote.
+    # Extra segments only, like the escapes above.
+    if windows:
+        try:
+            env_read = _windows.env_read_view(folded.lower())
+        except Exception:
+            logger.debug("windows env segment view failed; other views only", exc_info=True)
+            env_read = folded.lower()
+        if env_read != folded.lower():
+            extra = [s.strip() for s in _split_segments(env_read)]
+            segments += [s for s in extra if s and s not in segments]
     for seg_raw in segments:
         work.append((seg_raw.lower(), _deny_segment_views(seg_raw)))
     for seg_lower, segment_views in work:
@@ -1533,6 +1622,7 @@ def is_denied_synthesized_target(
     reason_notes: dict[str, str] | None = None,
     segments: bool = False,
     waived: "frozenset[str]" = frozenset(),
+    posix_shell_only: bool = False,
 ) -> str | None:
     """Evaluate a SYNTHESIZED target against the patterns that participate in one.
 
@@ -1592,6 +1682,7 @@ def is_denied_synthesized_target(
         reason_notes: Optional ``{pattern: operator note}`` map, presentation only.
         segments: Also run the per-segment pass (see above).  Default ``False``.
         waived: Refusal keys a person overrode, as on :func:`is_denied`.
+        posix_shell_only: :func:`is_denied`'s, for a ``segments=True`` title.
 
     Returns:
         Denial reason string (mentioning the matched pattern), or ``None`` if allowed.
@@ -1612,6 +1703,7 @@ def is_denied_synthesized_target(
             all_patterns,
             lambda matched: _denied_rules._deny_reason(matched, reason_notes),
             waive=waive,
+            posix_shell_only=posix_shell_only,
         )
     for pattern, is_regex in all_patterns:
         if not _denied_rules._deny_pattern_matches(pattern, lower, is_regex):

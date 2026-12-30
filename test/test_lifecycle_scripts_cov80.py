@@ -128,6 +128,34 @@ async def test_app_directory_check_runs_off_the_event_loop(monkeypatch, tmp_path
 
 
 @pytest.mark.asyncio
+async def test_a_linked_app_directory_is_refused_by_an_off_loop_check(
+    monkeypatch, tmp_path
+) -> None:
+    target = tmp_path / "real-app"
+    target.mkdir()
+    (tmp_path / "linked-app").symlink_to(target, target_is_directory=True)
+    monkeypatch.setattr(lifecycle_scripts, "apps_dir", lambda: tmp_path)
+    monkeypatch.setattr(lifecycle_scripts, "app_execution_denied", lambda *a, **k: None)
+    loop_thread = threading.current_thread()
+    seen: list[threading.Thread] = []
+    real_check = platform_compat.is_link_or_junction
+
+    def _recording_check(path) -> bool:
+        seen.append(threading.current_thread())
+        return real_check(path)
+
+    monkeypatch.setattr(lifecycle_scripts.platform_compat, "is_link_or_junction", _recording_check)
+
+    async def _unexpected(*a, **k):
+        pytest.fail("spawned a lifecycle script in a linked app dir")
+
+    monkeypatch.setattr(lifecycle_scripts, "create_subprocess_limited", _unexpected)
+    result = await lifecycle_scripts.run_lifecycle_script("linked-app", "echo hi")
+    assert result["failed"] is True and "is a link" in result["output"]
+    assert seen and loop_thread not in seen, "the link check ran on the event loop thread"
+
+
+@pytest.mark.asyncio
 async def test_extra_env_is_merged_into_the_minimal_env(admit, tmp_path) -> None:
     (tmp_path / "demo-app").mkdir()
     calls = admit(_Process(output=b"ok\n"))
@@ -141,6 +169,102 @@ async def test_extra_env_is_merged_into_the_minimal_env(admit, tmp_path) -> None
     assert calls[0]["kwargs"]["cwd"] == str(tmp_path / "demo-app")
     assert calls[0]["argv"][:2] == ["/bin/bash", "-c"]
     assert calls[0]["argv"][2].startswith("set -euo pipefail\n")
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="the fresh HOME is a POSIX sandbox layer")
+async def test_the_script_reads_no_user_config_a_shell_could_write(
+    admit, tmp_path, monkeypatch
+) -> None:
+    """The script writes its app folder, so ``~/.npmrc``, the user ``pip.conf``,
+    ``~/.gitconfig`` and a user-site ``.pth`` are out of reach; HOME and system config
+    stay."""
+    import os
+
+    (tmp_path / "demo-app").mkdir()
+    real_home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(real_home))
+    calls = admit(_Process(output=b"ok\n"))
+    await lifecycle_scripts.run_lifecycle_script(
+        "demo-app", "echo ok", extra_env={"HOME": str(real_home)}
+    )
+    env = calls[0]["kwargs"]["env"]
+    assert env["HOME"] == str(real_home)
+    assert env["PYTHONNOUSERSITE"] == "1"
+    # Not the shared system temp folder or the real caches, which a sandboxed shell can
+    # write: one dot-folder inside the app folder, read-only to every other sandbox.
+    app = os.path.realpath(tmp_path / "demo-app")
+    keys = ("npm_config_userconfig", "PIP_CONFIG_FILE", "GIT_CONFIG_GLOBAL", "PIP_CACHE_DIR")
+    for key in (*keys, "NPM_CONFIG_USERCONFIG", "npm_config_cache"):
+        base = os.path.dirname(env[key])
+        assert os.path.realpath(os.path.dirname(base)) == app, (key, env[key])
+        assert os.path.basename(base).startswith(".kirocrew-spawn-")
+    assert not os.path.exists(os.path.dirname(env["PIP_CACHE_DIR"])), "scratch removed after"
+
+
+@pytest.mark.asyncio
+async def test_a_launch_hook_keeps_the_real_home_and_the_app_folder_sealed(
+    admit, tmp_path, monkeypatch
+) -> None:
+    """``writes_app=False`` (a client app's onEnable) finds ``~/Applications``."""
+    (tmp_path / "demo-app").mkdir()
+    real_home = tmp_path / "home"
+    calls = admit(_Process(output=b"ok\n"))
+    wrapped: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        lifecycle_scripts, "wrap_argv", lambda argv, **k: (wrapped.append(k), (argv, None))[1]
+    )
+    await lifecycle_scripts.run_lifecycle_script(
+        "demo-app", "echo ok", extra_env={"HOME": str(real_home)}, writes_app=False
+    )
+    assert calls[0]["kwargs"]["env"]["HOME"] == str(real_home)
+    assert not wrapped[0].get("extra_writable_dirs")
+    assert not list((tmp_path / "demo-app").iterdir()), "no fresh-HOME folder is made"
+
+
+@pytest.mark.asyncio
+async def test_the_fresh_home_is_made_and_removed_off_the_event_loop(
+    admit, tmp_path, monkeypatch
+) -> None:
+    """A script can fill its fresh HOME with a cache; removing it must not stall the loop."""
+    import contextlib
+
+    (tmp_path / "demo-app").mkdir()
+    threads: list[str] = []
+
+    @contextlib.contextmanager
+    def _cfg(_env):
+        threads.append(threading.current_thread().name)
+        yield {}
+        threads.append(threading.current_thread().name)
+
+    monkeypatch.setattr(lifecycle_scripts, "isolated_user_config", _cfg)
+    admit(_Process(output=b"ok\n"))
+    loop_thread = threading.current_thread().name
+    await lifecycle_scripts.run_lifecycle_script("demo-app", "echo ok")
+    assert len(threads) == 2 and loop_thread not in threads
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_home_that_cannot_be_made_is_a_failed_script(
+    admit, tmp_path, monkeypatch
+) -> None:
+    """Enable rolls back on ``failed``; a raise here left the app enabled without setup."""
+    import contextlib
+
+    (tmp_path / "demo-app").mkdir()
+
+    @contextlib.contextmanager
+    def _full_disk(_env):
+        raise OSError(28, "No space left on device")
+        yield {}
+
+    monkeypatch.setattr(lifecycle_scripts, "isolated_user_config", _full_disk)
+    calls = admit(_Process(output=b"ok\n"))
+    result = await lifecycle_scripts.run_lifecycle_script("demo-app", "echo ok")
+    assert result["failed"] is True
+    assert result["output"].startswith("script could not be started:")
+    assert calls == []
 
 
 @pytest.mark.asyncio

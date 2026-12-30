@@ -134,7 +134,8 @@ async def _reaper_loop(self: CronService) -> None:
                 continue
             # A claim cancel() or an earlier reap has taken is theirs to
             # finish, so a sweep inside their kill awaits never reaps it twice.
-            if claim.taken:
+            # One that waits for the app that owns the job has begun nothing.
+            if claim.taken or claim.waits_for_app:
                 continue
             # A done() task whose claim is still here never reached
             # _run_job_isolated's finally, so the job still reads as running.

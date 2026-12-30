@@ -219,6 +219,7 @@ class TaskRunner:
     cancel_paused = _run_lifecycle.cancel_paused
     pause = _run_lifecycle.pause
     _ensure_resumable_workspace = _run_lifecycle._ensure_resumable_workspace
+    _finalize_git = _run_lifecycle._finalize_git
 
     def __init__(
         self,
@@ -321,6 +322,8 @@ class TaskRunner:
         self._start_ids_in_flight: set[str] = set()
         self._plan_task: asyncio.Task | None = None  # type: ignore[type-arg]
         self._on_tool_approval: Callable[[LLMEvent], Awaitable[bool]] | None = None
+        # Told the id of a run the person deleted, or cancelled while it was paused.
+        self._on_run_dropped: Callable[[str], None] | None = None
         self._stall_cancelled_ids: set[str] = set()
         # Set once by ``begin_shutdown`` when the gateway starts to stop; a run
         # driver then leaves its run for the next gateway instead of ending it.
@@ -379,6 +382,7 @@ class TaskRunner:
         workspace_dir: str = "",
         auto_approve: bool = False,
         adopting: bool = False,
+        app_agent: str = "",
     ) -> str:
         self._require_workflow_ready()
         run = self._runs.get(task_id)
@@ -424,6 +428,14 @@ class TaskRunner:
             # Resume too) or adopting it after a restart cannot switch it.
             if agent and run.status == "planned":
                 run.agent = agent
+            # *app_agent* is the one agent an app's execute may run. Compared here, under the
+            # reservation: no cancel or other start can change the run's status or agent now.
+            if app_agent and run.agent != app_agent:
+                from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
+
+                raise AgentTurnRefused(
+                    f"run {task_id} keeps agent {run.agent!r}, not {app_agent!r}"
+                )
 
             # Guard: limit concurrent running tasks — check BEFORE mutating state.
             # With the task queue attached the cap is the lane's: excess steps
@@ -565,10 +577,7 @@ class TaskRunner:
                         await self._apersist_runs()
                         await self._taskq_end_run(run)
                         if run.branch_name and not workspace_lost:
-                            try:
-                                await git_coord.finalize(run)
-                            except Exception:
-                                logger.debug("Git finalize failed", exc_info=True)
+                            await self._finalize_git(run)
                         await self._workflow_finalize(run)
                         if self._consolidator:
                             self._consolidator.maybe_consolidate(history_key)
@@ -742,10 +751,7 @@ class TaskRunner:
                         await self._apersist_runs()
                         await self._taskq_end_run(run)
                         if run.branch_name and not workspace_lost:
-                            try:
-                                await git_coord.finalize(run)
-                            except Exception:
-                                logger.debug("Git finalize failed", exc_info=True)
+                            await self._finalize_git(run)
                         await self._workflow_finalize(run)
                         if self._consolidator:
                             self._consolidator.maybe_consolidate(history_key)

@@ -9,15 +9,16 @@ The backend has the sibling mechanism, Composed Platform Providers: see
 [`docs/system-specs/modules/platform-context.md`](../../docs/system-specs/modules/platform-context.md).
 The two are independent. Nothing here reads `CONTRACT_VERSION`.
 
-## The twenty-one registry seams
+## The twenty-two registry seams
 
 Each entry is one registrar the edition may call, paired with the reader the core
-already calls. `src/extensions.ts` names exactly these twenty-one in its header.
+already calls. `src/extensions.ts` names exactly these twenty-two in its header.
 `src/test/extensionSeams.test.tsx` exercises each one except the source-provider
 seam (`src/test/sourceProviderSeam.test.ts`), the Feature Preview row seam
 (`src/pages/settings/FeaturePreviewsEditionRows.test.tsx`), the document-tab
-seam (`src/pages/chat/DocumentPanelTabs.test.tsx`) and the side-panel tab seam
-(`src/test/editionPanelTab.test.tsx`), which have their own suites.
+seam (`src/pages/chat/DocumentPanelTabs.test.tsx`), the side-panel tab seam
+(`src/test/editionPanelTab.test.tsx`) and the connect-page seam
+(`src/pages/ConnectPage.test.tsx`), which have their own suites.
 
 File/tree/folder menu rows are **not** a composition-root seam: an installed app
 declares them in its manifest under `contributes.fileMenuItems[]` and core
@@ -45,6 +46,7 @@ core POSTs `{ item_id }` to the app's endpoint and creates the session on the
 | Non-app route prefixes | `components/MigrationCheck.tsx` | `registerNonAppPrefix()`, read by `MigrationCheck` |
 | Source providers (Changes panel + sidebar chips) | `utils/pullRequestLinks.ts` | `registerSourceProvider()` to `sourceProviderDescriptor()` |
 | Phone-connection method renderers | `components/mobileConnectRenderers.tsx` | `registerMobileConnectRenderer()` to `getMobileConnectRenderers()` / `canRenderMobileConnectKind()` |
+| Connect pages for a `kirocrew://connect/<provider>?n=<nonce>` link (kebab-case provider of at most 64 characters; refuses any other kind and a duplicate; an unregistered provider shows a notice) | `components/connectRenderers.tsx` | `registerConnectRenderer()` to `getConnectRenderer(provider)`, rendered by `pages/ConnectPage.tsx` at `/connect/:provider` |
 | Remote-instance provisioner forms | `components/remoteProvisionerRenderers.tsx` | `registerRemoteProvisionerRenderer()` to `getRemoteProvisionerRenderer()` / `canRenderRemoteProvisionerKind()` |
 | Remote-crew row actions (keyed by the row's `provisioner_id`; refuses `aws_ec2`, a chained row, an empty contribution and a duplicate) | `components/remoteCrewRowActions.tsx` | `registerCrewRowActions()` to `getCrewRowActions(inst)` |
 | Artifact actions on library entries and the viewer (menu items and a detail line; refuses an empty or padded id, no component and a duplicate) | `components/library/artifactActions.tsx` | `registerArtifactActions()` to `ArtifactActionsMenu` / `ArtifactActionMenuItems` / `ArtifactActionDetails` |
@@ -60,9 +62,9 @@ methods" and "Highlighting languages" below.
 
 Other `register*()` functions in `src/` (built-in surfaces, command-palette
 providers, tool pills, terminal sockets) are core-internal wiring, not edition
-seams. Only the twenty-one above are called from the composition root.
+seams. Only the twenty-two above are called from the composition root.
 
-Twenty of the twenty-one are **additive** — the edition contributes a surface. The
+Twenty-one of the twenty-two are **additive** — the edition contributes a surface. The
 remaining one is **subtractive**: `suppressOverviewBuiltin()` removes a built-in
 Overview surface for a distribution whose environment makes it permanently
 inapplicable, which no additive seam can express. It is named `suppress*` rather
@@ -627,6 +629,8 @@ step and the QR mint still refuses a pinned install with `governance_pinned`), s
 hiding a card cannot grant access the backend would otherwise deny. At the render
 site the gate sits outside both the `ErrorBoundary` and the spacing wrapper, so a
 suppressed build emits no element at all rather than an empty, still-spaced one.
+`settingEntryOffered` reads the same registry, so Settings search and the command
+palette do not offer a card the build removed.
 
 **Non-app route prefixes.** `registerNonAppPrefix(prefix)` tells `MigrationCheck`
 that a route can never host a migratable app, so the migration banner does not
@@ -890,7 +894,7 @@ are core-only and deliberately absent from `ApiTransport` above: each opts one
 specific benign denial on one core route out of the error journal (a disabled
 instances control plane's 403, a conductor with no ledger's 404 `no_ledger`, a
 remote-artifact provider's 400 `scope_unsupported` for a browse scope it does not list, and
-the slot-environment, Shared Crew preview, members roster, config-pending and Kiro sign-in reads' 403 `owner_only`
+the slot-environment, Shared Crew preview, members roster, config-pending, bots-missing and Kiro sign-in reads' 403 `owner_only`
 for a caller that is not the dashboard owner, the app list's 403
 `relay_apps_teammate` for a teammate reaching the Crew through the relay, the
 relay viewer's routine refusals of `GET /api/relay-viewer/crews`, and the 503

@@ -70,8 +70,11 @@ export function kiroPrerequisiteIsBlocking(
 export function useKiroPrerequisite({
   kiroGated = () => false,
   poll = true,
-}: { kiroGated?: () => boolean; poll?: boolean } = {}) {
+  leftSetup = false,
+}: { kiroGated?: () => boolean; poll?: boolean; leftSetup?: boolean } = {}) {
   const queryClient = useQueryClient()
+  // Left for Settings, no setup screen is waiting on the host; a closed LTS gate still is.
+  const latchOnly = (status?: KiroPrerequisiteStatus) => leftSetup && status?.lts_login_required !== true
   const statusQuery = useQuery({
     queryKey: KIRO_PREREQUISITE_KEY,
     queryFn: () => {
@@ -79,16 +82,14 @@ export function useKiroPrerequisite({
       // kiroPrerequisiteIsBlocking for why a latch-reading poll cannot lift that
       // gate on its own. The automatic poll is coalesced server-side so several
       // open tabs do not multiply the gateway's kiro-cli spawns.
-      const refresh = kiroPrerequisiteIsBlocking(
-        queryClient.getQueryData<KiroPrerequisiteStatus>(KIRO_PREREQUISITE_KEY),
-        kiroGated(),
-      )
+      const status = queryClient.getQueryData<KiroPrerequisiteStatus>(KIRO_PREREQUISITE_KEY)
+      const refresh = !latchOnly(status) && kiroPrerequisiteIsBlocking(status, kiroGated())
         ? 'auto' as const
         : false
       return api.kiroPrerequisite(refresh)
     },
     refetchInterval: poll
-      ? (query) => kiroPrerequisiteRefetchInterval(query.state.data, kiroGated())
+      ? (query) => (latchOnly(query.state.data) ? 30_000 : kiroPrerequisiteRefetchInterval(query.state.data, kiroGated()))
       : false,
   })
   // Resolves to the explicit probe's own answer, or null when it failed or was

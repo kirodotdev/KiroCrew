@@ -642,7 +642,7 @@ class TestLifecycle:
 
         monkeypatch.setattr(gateway_mod, "warm_backend", _next_boot_step)
         monkeypatch.setattr(gateway_mod.platform_compat, "probe_file_persistence", lambda d: None)
-        monkeypatch.setattr(gateway_mod, "_run_signing_key_preflight_bounded", _no_preflight)
+        monkeypatch.setattr(gateway_mod, "refuse_unusable_signing_key", _no_preflight)
         monkeypatch.setattr(session_mod, "cleanup_orphaned_sessions", _cleanup)
         monkeypatch.setattr(metrics_sessions, "backfill_crashed_sessions", lambda _cutoff: 0)
         monkeypatch.setattr(kas_env_launch, "sweep_stale", _slow_sweep)

@@ -2,7 +2,7 @@
  * Graceful gateway stop, extracted from main.js for testability.
  *
  * The embedded Python gateway is a long-running child process. Before quit
- * (and before any Squirrel auto-update bundle swap) it must be stopped
+ * (and before any auto-update swaps the bundle) it must be stopped
  * cleanly: POST /api/shutdown so it flushes session/memory/cron state and
  * exits itself, falling back to SIGTERM then SIGKILL. main.js injects the live
  * child process + module-level config; tests inject a real spawned process and
@@ -734,6 +734,8 @@ function syncDir(dir, fsMod) {
  *   (`gateway_shutdown_budget.GRACEFUL_SHUTDOWN_SECS`). Worst case this adds
  *   that much to the stop: only when a shim outlived timeoutMs AND its gateway
  *   ignores SIGTERM -- the case where the alternative is a lost flush.
+ * @param {() => void} [opts.onAccepted] called when the gateway accepted
+ *   /api/shutdown: from then on it ends itself, whether or not the caller waits.
  * @returns {Promise<void>}
  */
 async function stopGatewayGracefully(
@@ -759,6 +761,7 @@ async function stopGatewayGracefully(
     userStop = false,
     // A stop before the app's own relaunch: passed to postShutdown, see there.
     restart = false,
+    onAccepted = () => {},
   } = {}
 ) {
   // A Quit marks its stop first, before anything is sent, and also when the child
@@ -860,6 +863,7 @@ async function stopGatewayGracefully(
     proc.once("exit", () => { clearTimeout(killTimer); clearTimeout(hardTimer); });
     // Prefer the clean endpoint; kill only if it didn't take.
     postShutdownFn({ backendUrl, kirocrewHome, httpMod, fsMod, pathMod, userStop, restart }).then((ok) => {
+      if (ok) onAccepted();
       if (ok || proc.exitCode !== null) return;
       killWith("SIGTERM");
     });

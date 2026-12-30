@@ -1841,12 +1841,13 @@ TURN_STARTS = {
     ("dashboard/chat_regenerate.py", "api_chat_slot_regenerate"): "regenerate: opens, new id",
     ("dashboard/chat_regenerate.py", "_edit_resend_dispatch"): "edit-resend, slot copy: opens",
     ("dashboard/chat_rewind.py", "_rewind_dispatch"): "rewind, slot copy: opens",
-    ("dashboard/chat_turn/agent_started.py", "_on_agent_turn"): "agent-started: opens",
+    ("dashboard/chat_turn/agent_started.py", "_spawn_agent_turn"): "agent-started: opens",
     ("dashboard/chat_turn/queue_cycle.py", "_run_pending_synthesis"): "subagent synthesis: opens",
     ("dashboard/chat_turn/queue_drain.py", "_start_next_queued_turn"): (
         "queued send, nudge, inject, cron message: opens"
     ),
     ("dashboard/chat_turn/slash_commands.py", "_turn_slash_gate"): "a command's turn: opens",
+    ("channel_host/deliver.py", "_start_loop_turn"): "loop job's wake: opens",
     ("dashboard/crew_api_bot_wake.py", "_run_turn"): "Bot wake: opens",
     ("dashboard/crew_api_responses.py", "_run"): "a /v1/responses turn's chat: not listed",
     (

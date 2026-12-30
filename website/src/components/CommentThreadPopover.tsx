@@ -13,6 +13,7 @@ import { spliceDictationText } from '../lib/dictationText'
 
 import { i18nT } from '../i18n/t'
 import { SUBMIT_COMMENTS_PRESS_EVENT } from './submitCommentsShortcut'
+import { isMacPlatform } from '../hooks/useKeyboardShortcuts'
 /**
  * Floating thread popover (document-comment style): clicking a gutter bubble / highlight in
  * the doc opens this card right at the anchor, showing the whole conversation
@@ -178,6 +179,14 @@ export function CommentThreadPopover({
       // host and `closest` cannot see it: read the composed path instead, so a
       // chip click switches threads like a bubble click does, not a close.
       if (e.composedPath?.().some(n => n instanceof Element && n.hasAttribute('data-mc-code-chip'))) return
+      // A press that starts a close through the host's draft guard (a tab or
+      // panel ×, a tab's middle-click or its close menu) leaves the card to
+      // that guard, so the guard can ask about an unsent reply before it goes.
+      // The close menu opens on a secondary press, or Control with the primary
+      // button on a Mac, anywhere on the tab's menu trigger (its separator
+      // included). A plain primary press on a tab switches tabs and closes the card.
+      const menuPress = e.button !== 0 || (e.ctrlKey && isMacPlatform())
+      if (t?.closest?.('[data-guarded-close]') || (menuPress && t?.closest?.('[role="tab"], [data-tab-menu-trigger]'))) return
       onClose()
     }
     // The submit chord has no pointer to land outside the card: a card with
@@ -205,6 +214,7 @@ export function CommentThreadPopover({
         className="fixed z-[1000] w-[360px] max-w-[calc(100vw-16px)] max-h-[70vh] flex flex-col rounded-xl border-2 border-border-strong bg-bg-elevated shadow-2xl ring-1 ring-accent/30 overflow-hidden"
         style={{ top: pos?.top ?? -9999, left: pos?.left ?? -9999 }}
         role="dialog"
+        data-escape-owner=""
         aria-label={i18nT('components.commentThreadPopover.comment_thread')}
       >
         <div className="flex items-center gap-2 px-3 py-2 border-b border-border bg-bg-elevated shrink-0">

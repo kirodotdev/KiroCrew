@@ -43,16 +43,16 @@ def _committed() -> dict[str, Any]:
     return json.loads(ui_index.INDEX_PATH.read_text(encoding="utf-8"))
 
 
-def test_aws_control_answers_with_its_app_page() -> None:
-    d = ui_index.find_ui("AWS Control", "en")
+def test_a_shipped_app_answers_with_its_app_page() -> None:
+    d = ui_index.find_ui("Workflows", "en")
     assert d["status"] == "ok", d
     top = d["results"][0]
-    assert top["id"] == "apppage.aws-control.aws-control"
+    assert top["id"] == "apppage.workflows.workflows"
     assert top["kind"] == "page"
-    assert top["label"] == "AWS Control"
-    assert top["app"] == "AWS Control"
+    assert top["label"] == "Workflows"
+    assert top["app"] == "Workflows"
     (placement,) = top["placements"]
-    assert placement["route"] == "/aws-control"
+    assert placement["route"] == "/workflows"
     assert placement["entry"] == "rail"
     # find_ui never reads live state: a page of an app that is off or not
     # installed is answered with the prerequisite that says so.
@@ -69,11 +69,11 @@ def test_app_pages_answer_in_the_label_the_rail_shows() -> None:
     pages = [loc for loc in index["locations"] if loc["id"].startswith(APP_PAGE_PREFIX)]
     assert pages
     assert [loc["id"] for loc in pages if loc["label_key"].startswith("literal:")] == []
-    aws = next(loc for loc in pages if loc["id"] == "apppage.aws-control.aws-control")
-    zh_label = index["labels"]["zh-CN"][aws["label_key"]]
+    page = next(loc for loc in pages if loc["id"] == "apppage.workflows.workflows")
+    zh_label = index["labels"]["zh-CN"][page["label_key"]]
     d = ui_index.find_ui(zh_label, "zh-CN")
     assert d["status"] == "ok", d
-    assert d["results"][0]["id"] == aws["id"]
+    assert d["results"][0]["id"] == page["id"]
     assert d["results"][0]["label"] == zh_label
 
 
@@ -119,7 +119,7 @@ def test_committed_index_matches_the_packaged_manifests() -> None:
 def test_app_pages_are_in_the_apps_area() -> None:
     idx = ui_index.load_index()
     members = ui_index.area_members(idx, "apps")
-    assert "apppage.aws-control.aws-control" in members
+    assert "apppage.workflows.workflows" in members
 
 
 def test_loader_refuses_a_malformed_app_name() -> None:

@@ -19,11 +19,13 @@ from kiro_crew.dashboard.background_tasks import (
     creator_vouches,
     end_outside_mark,
     is_kas_wake_slot,
+    note_jobs_outside,
     wake_withholds_grants,
 )
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
 from kiro_crew.dashboard.chat_utils import RecoveryProvenance, has_recovery_provenance
 from kiro_crew.dashboard.deny_override import note_turn_opener, opener_is_outside
+from kiro_crew.dashboard.external_turns import turn_saves_nothing
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
@@ -66,7 +68,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.segment_flush import _reset_segment_copy
     from kiro_crew.dashboard.chat_turn.steer_queue import _mark_held_steers_possibly_delivered
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
-    from kiro_crew.dashboard.chat_turn.turn_stats import _turn_clock
+    from kiro_crew.dashboard.chat_turn.turn_stats import _note_unrecorded_billing, _turn_clock
 
 
 def _session_stop_generation(turn) -> int:
@@ -231,9 +233,13 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     slot._run_automation_started = (
         getattr(slot, "_run_automation_started", True) and _turn_is_automation
     )
+    from kiro_crew.cron_service import run_mode
     from kiro_crew.dashboard import responsive_chat, steer_retract
 
     if _prompt_depth == 0:
+        if _crew_log_actor not in run_mode.ROUTINE_TURNS:
+            # Every new turn passes here, whichever way its words came in.
+            run_mode.taken_over(slot.key)
         responsive_chat.begin_turn(slot, protected=_responsive_protected)
         # Before this turn can be steered: a take-back still offered on a row now
         # belongs to a turn that ended without settling it (a hard Stop, a restart).
@@ -380,17 +386,25 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # the depth-1 re-entry runs inside the same turn and must keep a narrowing
         # the turn already took.
         slot._turn_channel_narrowed = False
+        slot._turn_out_of_memory = turn._saves_nothing = turn_saves_nothing(turn)
         slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
+        slot._turn_steered = False
         # One of a Bot's own check-ins, from this turn's own dispatch
         # (``mate_welcome.dispatch_hidden_turn``), never from the slot.
         slot._turn_goal_checkin = turn._goal_checkin is True
         bind_turn_slot(slot)
         slot._turn_channel_origin = bool(_directive_channel_origin)
         slot._turn_user_sent = bool(_directive_user_origin) and not _directive_channel_origin
-        # A retry or continuation the runner queued carries user origin but is
-        # not a new message; a cron's turn is never counted, whatever it carries.
-        if slot._turn_user_sent and not _synthetic_recovery_turn and _turn_actor != "cron":
+        slot._turn_person_asked = slot._turn_user_sent
+        # A retry or continuation the runner queued, or a late approval passed on,
+        # carries user origin but is not a new message; a cron's turn is never
+        # counted, whatever it carries.
+        if (
+            slot._turn_user_sent
+            and not (_synthetic_recovery_turn or turn._approval_opener)
+            and _turn_actor != "cron"
+        ):
             Stats().inc_message_admitted()
         # The owner mark comes from THIS turn's own call (`_directive_owner_origin`,
         # passed by a dashboard handler or the queue drain), never from the slot: a
@@ -399,13 +413,47 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # with it, and whatever the previous turn left in `_turn_owner_sent` is
         # overwritten here. Adopted only for a turn the person sent.
         slot._turn_owner_sent = turn._directive_owner_origin is True and slot._turn_user_sent
+        # A Shared Crew teammate's turn holds the owner's turn rights in a session,
+        # never in a Bot's chat, and never `_turn_owner_sent`: a crew-scoped read and
+        # `crew=` dispatch stay the owner's (``deny_override.turn_is_owners``).
+        from kiro_crew.dashboard import deny_override as _rights
+        from kiro_crew.shared_crew import turn_sender
+
+        # Who sent it rides beside the mark: each tool call asks again whether they
+        # are still admitted, and a mark with nobody named gives no rights.
+        slot._turn_teammate_sent = (
+            bool(turn._directive_teammate_origin)
+            and slot._turn_user_sent
+            and not slot._turn_owner_sent
+            and _rights.is_teammate_session(slot)
+        )
+        # Every teammate whose words this turn runs, whatever gave it its mode: a
+        # batch whose other entries are not the owner's or a teammate's, or a retry
+        # of a turn someone else opened. Each is checked again at every call.
+        # Text read back from disk names nobody: where a teammate may have written, the
+        # turn rests on words nobody here can name (``turn_sender.UNNAMED``).
+        _unnamed = bool(_turn_provenance_restored) and _rights.teammate_wrote_in_slot(state, slot)
+        turn_sender.start_turn(
+            slot,
+            turn_sender.merge(
+                turn._directive_teammate_origin,
+                turn._directive_rests_on,
+                turn_sender.UNNAMED if _unnamed else (),
+            ),
+            turn._queued_entries,
+        )
+        slot._running_turn = turn
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
-        _kas_wake_turn = turn._agent_started and is_kas_wake_slot(state, slot)
+        # A job's wake Kiro Crew started itself counts as one KAS started.
+        _kas_wake_turn = turn._job_wake is True or (
+            turn._agent_started and is_kas_wake_slot(state, slot)
+        )
         slot._turn_job_wake = bool(_kas_wake_turn)
         if turn._card_origin or _crew_log_actor == "app":
             # A job this turn starts runs work a card, an untrusted sender or an app asked for.
             slot._wake_card_wrote = True
+            note_jobs_outside(slot)
         elif not (_kas_wake_turn or _synthetic_recovery_turn):
             # A recovery goes on with the work of the turn before it, an outside one's too.
             end_outside_mark(state, slot, turn.message)
@@ -414,9 +462,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         note_turn_opener(
             slot,
             _crew_log_actor,
-            slot._turn_owner_sent,
+            slot._turn_owner_sent or slot._turn_teammate_sent,
             background=_kas_wake_turn,
             creator_sent=_vouched,
+            teammate_sent=slot._turn_teammate_sent,
             outside_text=opener_is_outside(turn),
         )
         if _kas_wake_turn and wake_withholds_grants(slot):
@@ -439,6 +488,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         from kiro_crew.autonudge import release_approval_hold_for
 
         release_approval_hold_for(slot.key, why="a new turn started in the session", arm=False)
+    else:
+        # The outermost frame asked whether the sender is the creator, and handed it on.
+        turn._vouched_sender = turn._live_sender_key
     # Dispatch appends the triggering row before entering this runner. Freeze
     # that row now, before await points, prompt expansion or new deliveries.
     _current_replay_message = _current_message
@@ -465,8 +517,11 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         slot._turn_row = _current_replay_message
         _record_withheld_person_authority(turn, _current_replay_message)
         from kiro_crew.dashboard import outside_text
+        from kiro_crew.shared_crew import turn_sender
 
         outside_text.note_row(turn, _current_replay_message)
+        # Who it rests on, for a Continue or Regenerate of this row.
+        turn_sender.note_row(slot, _current_replay_message, turn_sender.of_turn(slot))
 
     # One recovery owner may act only on turns carrying host-minted provenance.
     # Queue drain copies the queue entry's tag onto the persisted current row.
@@ -590,6 +645,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     #: at a single choke point and a future terminal arm is covered by setting
     #: this flag rather than by remembering a scattered call.
     turn.died_notice = None
+    #: An error arm ended the turn and queued no retry. Unlike ``died_notice`` it is set
+    #: where no bell rings too: a coded refusal, and a give-up inside a nested turn.
+    turn._gave_up = False
 
     # Time-to-first-token clock: starts when the user's message reaches the
     # runner, stops at the first visible model output (text OR thinking chunk).
@@ -666,8 +724,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # own (kiro_crew.kas_workflows.router.observe_from_turn); read after the stream.
     turn._kas_observe = False
     # Set when this agent-started turn is one KAS began for a background job
-    # (``dashboard.background_tasks``); read by the approval gate.
-    turn._kas_wake = False
+    # (``dashboard.background_tasks``), and from the open for a job's wake Kiro Crew
+    # started itself (``dispatch_hidden_turn``); read by the approval gate.
+    turn._kas_wake = turn._job_wake is True
     # A typed turn's mark of the wakes already taken, in a Bot's chat only.
     turn._kas_wake_mark = None
     # Continues the slot's counter rather than starting at 0: seqs are ordered
@@ -959,6 +1018,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # signal is the applier's structured ``DirectiveOutcome.ends_turn``, never a
     # match on the outcome prose.
     turn._terminal_directive_applied = False
+    turn._held_after_job_notice = None
     # A terminal directive the applier REFUSED this turn (a quiet end a person's
     # turn may not take). The empty-response continuation then names the
     # refusal, so the model replies in text instead of repeating the call.
@@ -986,7 +1046,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # it had read the steer — so the post-terminal text drop in _on_text_chunk (stream_chunks)
     # is off for the rest of the turn: a stray bubble is recoverable, a dropped answer is
     # not. The runner's own in-band notices never register in
-    # ``_pending_steers``, so they do not lift it.
+    # ``_pending_steers``, so they do not lift it. A background job's notice lifts it
+    # another way: its output ends the quiet end itself (``leave_quiet_end``).
     _person_steered_turn = False
     turn._person_steered_turn = _person_steered_turn
     turn._steer_break_owed = None
@@ -1056,6 +1117,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # cards return for the fresh one (_run_chat's ``_native_session_lacks_the_prompt``).
     needs_conversation_discard = False
     turn.needs_conversation_discard = needs_conversation_discard
+    turn.strip_images_sid = ""
     _escalation = PoisonedConversationEscalation(slot)
     turn._escalation = _escalation
     _auth_required = False
@@ -1179,6 +1241,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # Set by _queue_recovery: this turn queued its own retry or continuation, whose
     # reply still belongs to the item a held section marker closes.
     turn._queued_own_recovery = False
+    turn._landed_end_row = None
     # Set when the L1 run for this slot ran out of attempts and the turn was
     # given up. Distinct from _recovering_infra, which also marks the turn
     # un-landed and so suppresses turn settlement, budget resets and
@@ -1284,6 +1347,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     _native_tracker = turn._native_tracker
     slot = turn.slot
     state = turn.state
+    _note_unrecorded_billing(turn)
     # Completion can be bypassed by cancellation, provider errors, or timeouts.
     # Close cards idempotently and retain only bounded terminal records for
     # reconnect replay until the next turn installs a fresh tracker.
@@ -1327,15 +1391,19 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     # reports a Stop holds; a kindless one is a person's message put back), or it is a
     # turn that did not land and queued nothing (a tool call written as text, a
     # promise-only notice), whose counters the landed reset keeps too. A cancel reaches
-    # none of the exits that reset the cycle's state, so it is reset here.
+    # none of the exits that reset the cycle's state, so it is reset here. A Stop in a
+    # job's turn cancels the retry that waits behind it (``agent_started``).
     if (
         turn._prompt_depth == 0
         and not (turn._noticed_leak or turn._recovering_promise)
-        and not any(
-            item.get("kind")
-            and isinstance(item.get("meta"), dict)
-            and _RECOVERY_TURN_META_KEY in item["meta"]
-            for item in (*slot._queue, *slot._held_reports)
+        and (
+            not any(
+                item.get("kind")
+                and isinstance(item.get("meta"), dict)
+                and _RECOVERY_TURN_META_KEY in item["meta"]
+                for item in (*slot._queue, *slot._held_reports)
+            )
+            or (turn._agent_started and _stop_pressed(turn))
         )
     ):
         slot._transient_5xx_retries = 0

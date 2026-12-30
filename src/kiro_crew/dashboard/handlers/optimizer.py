@@ -26,7 +26,7 @@ from kiro_crew.dashboard.handlers.optimizer_prompt import (
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.image_refs import strip_image_refs
-from kiro_crew.llm_helpers import _steer_host_deny
+from kiro_crew.llm_helpers import AcpTimeoutError, _steer_host_deny, unfinished_turn_error
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
 from kiro_crew.security import (
     contains_injection,
@@ -214,6 +214,20 @@ def _build_pasted_content_block(pastes: object, referenced_seqs: set[str], nonce
     return "\n".join(lines)
 
 
+def _sent_no_result(event: object) -> bool:
+    """Whether a completion event is flagged as one the session layer made with no backend result.
+
+    The flags are ``synthetic_completion`` and ``tool_interrupted``. Only the boolean ``True``
+    counts: an absent attribute, ``False`` and a mock's truthy attribute do not. The stop
+    reason is not read: a turn the session layer ends with a stop reason of its own is
+    ``unfinished_turn_error``'s to classify.
+    """
+    return (
+        getattr(event, "synthetic_completion", False) is True
+        or getattr(event, "tool_interrupted", False) is True
+    )
+
+
 async def handle_optimizer_instructions(request: web.Request) -> web.Response:
     """GET /api/optimizer/instructions — what Settings needs to edit the instructions.
 
@@ -393,6 +407,17 @@ async def handle_optimize(request: web.Request) -> web.Response:
                         )
                         await client.reject_tool(event.request_id)
                     elif event.kind == EVENT_COMPLETE:
+                        # A rewrite the backend never finished, cut at a limit or
+                        # sent no result for can stop in the middle of the prompt.
+                        # It is a failure: the arm below answers 502, on which the
+                        # composer keeps the draft.
+                        unfinished = unfinished_turn_error(event, text, limits_fail=True)
+                        if unfinished is None and _sent_no_result(event):
+                            unfinished = AcpTimeoutError(
+                                text, message="The backend sent no result for the rewrite"
+                            )
+                        if unfinished is not None:
+                            raise unfinished
                         break
                 # kiro-cli's [STEERING steer-…] ack is protocol, not the rewrite.
                 from kiro_crew.messaging.driver import strip_steering_markers

@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import mmap
 import os
+import threading
 from array import array
 from pathlib import Path
 
@@ -118,6 +119,39 @@ def warm_row_offsets(path: Path) -> None:
     _row_offsets(path)
 
 
+#: How long after a chat's newest page its segment is indexed.
+_WARM_DELAY_SECS = 0.25
+
+
+def warm_newest_offsets(base_dir: Path, stem: str) -> None:
+    """Index *stem*'s newest segment with archived rows in the background, unless it is held.
+
+    The index is memory only, so after a restart the first page of older rows
+    would pay for scanning the whole segment. BLOCKING (a directory listing and
+    the chat's record); raises ``OSError`` when the archive directory cannot be
+    listed, and may raise on a malformed record entry.
+    """
+    _head, known = _load_record(_record_file(base_dir, stem))
+    # A newer segment of another reason is recorded with 0 rows and never indexed.
+    newest = next(
+        (
+            path
+            for path in reversed(rotated_segment_paths(base_dir, stem))
+            if (entry := known.get(path.name)) and entry[2] > 0
+        ),
+        None,
+    )
+    if newest is None:
+        return
+    key = _segment_key(newest)
+    if key is None or _offsets_memo.get(key) is not None:
+        return
+    # Not at once: the scan would take turns with the page that asked for it.
+    worker = threading.Timer(_WARM_DELAY_SECS, warm_row_offsets, (newest,))
+    worker.name, worker.daemon = "archive-offsets", True
+    worker.start()
+
+
 def read_rotated_range(base_dir: Path, live: Path, start: int, end: int) -> list[dict] | None:
     """Rows ``[start, end)`` of the rows size rotation archived from the transcript *live*.
 
@@ -156,4 +190,4 @@ def read_rotated_range(base_dir: Path, live: Path, start: int, end: int) -> list
     return rows if len(rows) == min(end, first) - start else None
 
 
-__all__ = ["read_rotated_range", "warm_row_offsets"]
+__all__ = ["read_rotated_range", "warm_newest_offsets", "warm_row_offsets"]

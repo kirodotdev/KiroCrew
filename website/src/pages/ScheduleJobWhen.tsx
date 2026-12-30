@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 
+import { JobApprovalLink, useJobApproval } from '../components/JobApproval'
 import { NextRunIn } from '../components/NextRunIn'
 import { useSecondClock } from '../hooks/useSecondClock'
 import { Badge } from '../components/ui'
@@ -11,9 +12,11 @@ import { i18nT } from '../i18n/t'
 import type { CronJob } from '../types'
 import { isCancelledByUser } from '../utils/cronCancelled'
 import { isPartlyBlocked } from '../utils/cronPartlyBlocked'
+import { isPausedOneShot } from '../utils/cronOneShot'
 import { runWaitingUntil } from '../utils/cronRunWait'
 import { isTimedOut } from '../utils/cronTimedOut'
 import { FailedRunReason } from './SchedulePageFailedRunReason'
+import { pausedOneShotNote } from './scheduleOneShot'
 
 /** A state pill: the shared Badge, one line (its own whitespace-nowrap); the
  *  Next Run column's width is set so the longest English pill fits, and a
@@ -48,6 +51,13 @@ function UsageLimitWait({ until, ranAt }: { until?: number | null; ranAt: number
     : <span className="block truncate text-[11px]"><Ago ts={ranAt} word={time => i18nT('pages.schedulePage.last_ran_at', { time })} /></span>
 }
 
+/** `pausedOneShotNote` read against the shared clock, so the line appears when
+ *  the job's time passes on a page left open. */
+export function PausedOneShotNote({ job }: { job: CronJob }) {
+  const note = useSecondClock(nowMs => pausedOneShotNote(job, nowMs / 1000), isPausedOneShot(job))
+  return note ? <span className="block whitespace-normal text-[11px] leading-tight text-muted" data-testid="cron-one-shot-note">{note}</span> : null
+}
+
 /** Why the next run sits later than the schedule says: a job with auto-pause
  *  off (or a raised limit) that keeps failing backs off, and `next_run_ts`
  *  already carries the shift. The gateway sends `failure_backoff_until` only
@@ -75,6 +85,14 @@ export function JobWhenCell({ job: j, pillInRow, onOpenLog, children }: { job: C
   return <TableCell title={title}><div className="text-muted"><JobWhen job={j} pillInRow={pillInRow} onOpenLog={onOpenLog} />{children}</div></TableCell>
 }
 
+/** A run in flight. An open request stands beside it: the run may wait for the answer or go on. */
+function RunningPill({ jobId }: { jobId: string }) {
+  const request = useJobApproval(jobId, true)
+  const running = <Badge variant="ok"><span aria-hidden="true" className="inline-block w-1.5 h-1.5 shrink-0 rounded-full bg-ok motion-safe:animate-pulse" />{i18nT('pages.schedulePage.running')}</Badge>
+  if (!request) return running
+  return <span className="flex flex-wrap items-center gap-1.5">{running}<OneLinePill variant="warn" text={i18nT('pages.chat.backgroundTasks.waiting_for_approval')} /><JobApprovalLink to={request} /></span>
+}
+
 /** The state that stands in for the next run (Waiting, Running, Paused, Paused
  *  after N failures, Waiting for sign-in, Never runs) as its `Badge`, or null
  *  when the next run itself shows. */
@@ -82,12 +100,7 @@ export function jobStatePill(j: CronJob): ReactNode {
   if (runWaitingUntil(j) !== null) {
     return <Badge variant="muted" title={i18nT('pages.schedulePage.waiting_to_start_hint')} data-testid="cron-waiting-badge">{i18nT('pages.schedulePage.waiting_to_start')}</Badge>
   } else if (j.is_running) {
-    return (
-      <Badge variant="ok">
-        <span aria-hidden="true" className="inline-block w-1.5 h-1.5 shrink-0 rounded-full bg-ok motion-safe:animate-pulse" />
-        {i18nT('pages.schedulePage.running')}
-      </Badge>
-    )
+    return <RunningPill jobId={j.id} />
   } else if (!j.enabled) {
     return isAutoPaused(j)
       ? <OneLinePill variant="err" text={i18nT('pages.membersPage.schedule_state_auto_paused', { count: j.consecutive_failures })} />

@@ -8,8 +8,8 @@ starts that turn when nobody else does:
   turn that started first (the user's message, a queued one) took it, so nothing
   starts. Runs that end close together, or during one turn, share a turn.
 * **Never into a running turn.** It waits for the chat to be idle: no turn, no
-  queued message, no open approval or question, no sub-agent holding messages,
-  no Pause.
+  queued message, no open approval or question (a card its turn went on without is
+  not waited for), no sub-agent holding messages, no Pause.
 * **Not at all** after a person's Stop or while a usage limit is spent: the output
   stays queued and a row says it goes with the next message. A closed chat and a
   stopping gateway start nothing. The wake lives in memory, so a restart starts
@@ -206,7 +206,7 @@ def _idle(state: Any, slot: Any) -> bool:
         _free(slot)
         and idle_slot_admits_drain(state, slot)
         and not slot._queue
-        and not crew_pause.holds_slot(slot)
+        and not crew_pause.holds_automatic(slot)
         and not has_open_decision(state, slot)
         and not has_pending_approval(state, slot)
         and not subagents_hold_user_messages(state, effective_session_key(slot))

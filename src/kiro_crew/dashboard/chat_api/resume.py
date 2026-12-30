@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
@@ -19,8 +18,6 @@ if TYPE_CHECKING:
         _REOPEN_REREAD_EXTRA_ATTEMPTS,
         _REOPEN_REREAD_RETRY_SECS,
         _RESUME_APP_NOT_FOUND,
-        _STRUCTURED_CONTENT_MAX_CHARS,
-        _STRUCTURED_CONTENT_PLACEHOLDER,
         MERGED_FROM_MAX_CREATED_AT_CHARS,
         METADATA_LINE_CORRUPT,
         DashboardState,
@@ -43,6 +40,7 @@ if TYPE_CHECKING:
         _normalize_slot_key,
         _pinned_live_outcome,
         _prepare_messages,
+        _redact_history_rows,
         _redact_meta_for_role,
         _restore_model_fields,
         _restored_agent_name,
@@ -63,8 +61,6 @@ if TYPE_CHECKING:
         queue_view,
         read_bounded_json,
         record_deferred_dismissal,
-        redact_credentials,
-        redact_exfiltration_urls,
         refused_durable_ids,
         remember_unknown_row_fields,
         retry_owed_unstamp,
@@ -74,97 +70,6 @@ if TYPE_CHECKING:
         string_field_error,
         time,
     )
-
-
-def _normalise_structured_content(value: object) -> str:
-    """Return a redacted STRING for a non-string ``content`` value.
-
-    Serialises the value to JSON (so nested dict keys AND values are captured as
-    text), then runs the same exfil-URL + credential redaction applied to a
-    plain string ``content``. Never raises and never returns a non-string: a
-    value that cannot be serialised (or is unexpectedly huge) collapses to a
-    fixed placeholder, which is fail-closed (no unredacted bytes escape) and
-    keeps the row serialisable by every downstream path.
-    """
-    try:
-        text = json.dumps(value, ensure_ascii=False, default=str)
-    except Exception:
-        # Must never raise: ``default=str`` invokes ``str()``/``__repr__`` on
-        # unknown objects, which a hostile/corrupt row can make raise anything
-        # (not just TypeError/ValueError). Any failure collapses to the
-        # placeholder -- fail-closed, no unredacted bytes escape.
-        return _STRUCTURED_CONTENT_PLACEHOLDER
-    # A pathologically large serialisation is dropped rather than run through the
-    # GIL-held redactors: the row is malformed either way, and a placeholder is
-    # the safe, cheap result.
-    if len(text) > _STRUCTURED_CONTENT_MAX_CHARS:
-        return _STRUCTURED_CONTENT_PLACEHOLDER
-    text, _ = redact_exfiltration_urls(text)
-    text, _ = redact_credentials(text)
-    return text
-
-
-def _redact_history_rows(rows: list[dict], *, window_limit: int | None = None) -> list[dict]:
-    """Content-redact non-user rows BEFORE construction, returning new rows.
-
-    Redaction is regex-heavy and holds the GIL, so it must run where a yield
-    corrupts nothing -- BEFORE any slot exists -- and it must be bounded by the
-    rows that actually enter the live window, not the whole transcript.
-
-    ``window_limit`` mirrors the materialiser's own windowing: only the newest
-    ``window_limit`` rows become the live window that is re-serialized on the next
-    save, so only those need redacting here. The older prefix is the FROZEN
-    prefix -- already redacted at the write boundary, left verbatim on disk, and
-    used only for ``_disk_older_count`` accounting (its content is never
-    re-serialized) -- so redacting it would be transcript-sized GIL work on the
-    loop for bytes that are never rewritten. Resume passes 500, so its cost is
-    bounded by the window regardless of transcript length; import passes ``None``
-    (every row enters the window and is persisted by its own save), and runs this
-    off the loop (``asyncio.to_thread``) so its larger pass yields freely.
-
-    Read-side redaction is DEFENSE-IN-DEPTH, not the primary protection: non-user
-    content is redacted at the write boundary (``chat_runner``), so this covers
-    rows written before a redaction rule existed, a hand-edited or legacy JSONL,
-    or any write path that bypassed the boundary. It must not be dropped.
-
-    User rows are left untouched (matching the write boundary, which redacts
-    non-user text). A non-string ``content`` (legacy/corrupt JSONL, or nested
-    multi-part content) is NORMALISED to a single redacted string by
-    ``_normalise_structured_content`` rather than being passed through
-    unredacted or kept as structure: resume is reachable for such rows precisely
-    because this pass is defense-in-depth for transcripts a write-time rule never
-    covered, so leaving a non-string row unscrubbed would let a credential in
-    nested content (a value OR a dict key) reach a broadcaster, and keeping the
-    structure would crash the downstream save/display paths that redact
-    ``content`` as a string. Row dicts in the redacted window are shallow-copied so the
-    caller's input is not mutated; a normalised structured row replaces only the
-    top-level ``content`` on the copy, so no shared nested object is touched
-    either. Prefix rows are returned as-is.
-    """
-    if window_limit is None or len(rows) <= window_limit:
-        prefix: list[dict] = []
-        window = rows
-    else:
-        prefix = rows[:-window_limit]
-        window = rows[-window_limit:]
-    out: list[dict] = list(prefix)
-    for m in window:
-        if m.get("role", "assistant") != "user":
-            content = m.get("content", "")
-            if isinstance(content, str):
-                content, _ = redact_exfiltration_urls(content)
-                content, _ = redact_credentials(content)
-                m = {**m, "content": content}
-            else:
-                # Legacy/corrupt or nested multi-part content: normalise it to a
-                # single redacted STRING (scrubbing dict keys and values alike)
-                # rather than passing the structure through. Keeping the structure
-                # would (a) leave dict keys unredacted and (b) crash the downstream
-                # save/display paths, which call the string-only redactors on
-                # ``content``. See ``_normalise_structured_content``.
-                m = {**m, "content": _normalise_structured_content(content)}
-        out.append(m)
-    return out
 
 
 def _materialise_slot_from_history(
@@ -181,7 +86,6 @@ def _materialise_slot_from_history(
     folder_checked_id: str = "",
     window_limit: int | None = 500,
     disk_meta_observed: bool = True,
-    broadcast_rows: bool = True,
     mint_missing_mids: bool = False,
     keeps_mode: bool = True,
     first_row_at: str | None = None,
@@ -225,18 +129,16 @@ def _materialise_slot_from_history(
     gates the delete-won disk-identity bookkeeping that only means something for a
     real disk read.
 
-    ``broadcast_rows`` and ``mint_missing_mids`` are likewise facts about the
-    rows. ``broadcast_rows`` is whether hydrating a row should emit a live
-    ``chat_message`` SSE event: resume is an interactive open (True), import is a
-    silent replay of a bundle onto a slot that stays REGISTERED and under
-    construction throughout its (synchronous) hydration and is retracted from
-    ``_slots`` only afterwards, for the async finalization tail; import passes
-    False (matching the tunnel importer and the ``append`` docstring's
-    list of replay callers) — broadcasting would push an under-construction
-    slot's peer content to every client and retire live question cards. ``mint_missing_mids``
-    is whether these rows need message ids minted: resume's disk rows already
-    carry mids (False), import's bundle rows have none, so it passes True or the
-    imported rows land permanently id-less and drop out of mid-keyed features.
+    ``mint_missing_mids`` is likewise a fact about the rows: whether they need
+    message ids minted. Resume's disk rows already carry mids (False), import's
+    bundle rows have none, so it passes True or the imported rows land permanently
+    id-less and drop out of mid-keyed features.
+
+    The rows are replayed SILENTLY, for both callers. A client appends a
+    ``chat_message`` frame below the rows it holds, and the window (500 rows)
+    reaches further back than the page the resume route answers with (200), so an
+    old row sent live after that answer would stand under the newest question. A
+    page reads the rows from that answer or from slot detail.
 
     Loads NOTHING itself: ``all_messages`` is handed in ALREADY CONTENT-REDACTED
     by the caller's pre-construction pass (``_redact_history_rows``), because the
@@ -329,7 +231,6 @@ def _materialise_slot_from_history(
             folder_checked_id=folder_checked_id,
             window_limit=window_limit,
             disk_meta_observed=disk_meta_observed,
-            broadcast_rows=broadcast_rows,
             mint_missing_mids=mint_missing_mids,
             keeps_mode=keeps_mode,
             first_row_at=first_row_at,
@@ -379,7 +280,6 @@ def _hydrate_slot_from_history(
     folder_checked_id: str = "",
     window_limit: int | None = 500,
     disk_meta_observed: bool = True,
-    broadcast_rows: bool = True,
     mint_missing_mids: bool = False,
     keeps_mode: bool = True,
     first_row_at: str | None = None,
@@ -460,12 +360,11 @@ def _hydrate_slot_from_history(
             content,
             cls,
             ts=m.get("ts", ""),
-            broadcast=broadcast_rows,
+            broadcast=False,  # replayed history is not new writing
             meta=(
                 _redact_meta_for_role(role, m["meta"]) if isinstance(m.get("meta"), dict) else None
             ),
             mint_mid=mint_missing_mids,
-            note_participant=False,  # replayed history is not new writing
         )
         # Resume loads the window the next save re-serializes (see _rehydrate_slot_from_history).
         carry_provenance(slot.messages[-1], m)
@@ -572,7 +471,7 @@ async def api_chat_slot_resume(request: web.Request) -> web.Response:
         total,
         recent,
         window_may_predate_rotation=False,
-        generation=slot._disk_older_generation,
+        generation=outcome.generation,
     )
     next_before, total = next_before + archived, total + archived
     from kiro_crew.dashboard.responsive_chat import written_queue_ids
@@ -636,8 +535,11 @@ async def resume_slot_from_history(
     deletion landing there retires the slot it published, so a hydrate arm's
     slot that held the key as the body returned is re-read afterwards and
     answered ``resume_session_deleted`` when gone (the dedup arm's slot predates
-    this resume and may live under another key); nothing is retracted for it.
+    this resume and may live under another key); nothing is retracted for it. A chat the
+    startup restore still owes is waited for, then answered as live (``tab_waits.until_free``).
     """
+    from kiro_crew.dashboard import tab_waits
+
     if not request_app and state.conversation_log:
         # A cron transcript reopens as its job's own tab, which ``slot_args`` binds
         # to the transcript's own ``cron:`` key, so the cron paths that look that tab up by
@@ -650,6 +552,7 @@ async def resume_slot_from_history(
         with contextlib.suppress(OSError):  # a path that cannot be read is no cron match
             meta = await asyncio.to_thread(state.conversation_log.get_metadata, key)
         if link := own_cron_link(meta, key):
+            await tab_waits.until_free(state, cron_tab_name(link))
             if app_holds_gateway_key(state, cron_tab_name(link), "cron.resume", caller_label):
                 unavailable = "this job's chat tab is unavailable"
                 return ResumeOutcome(
@@ -657,6 +560,7 @@ async def resume_slot_from_history(
                 )
             name, history_key = cron_tab_name(link), key
     noted_key = _normalize_slot_key(_normalize_slot_key(name))  # `dashboard notes` is `notes`
+    await tab_waits.until_free(state, noted_key, app=request_app)
     noted: dict[str, TakeoverNote | None] = {"note": None}
 
     def _noted(note: TakeoverNote) -> None:
@@ -725,6 +629,14 @@ async def resume_slot_from_history(
         # is retried by every exit on the key.
         await asyncio.shield(asyncio.to_thread(retry_owed_unstamp, state, noted_key))
     assert outcome is not None  # the body returned, or the finally re-raised
+    if registered:
+        # A chat the startup restore could not read still waits for its approval mode.
+        from kiro_crew.dashboard import chat_trust_restart
+
+        await chat_trust_restart.chat_opened_late(state, noted_key)
+    from kiro_crew.dashboard import unsaved_notice
+
+    outcome = await unsaved_notice.after_reopen(state, outcome, history_key)
     if registered and state._slots.get(noted_key) is not outcome.slot:  # after the last await
         deleted = "the session was deleted while it was being resumed"
         return ResumeOutcome(refusal=ResumeRefusal(deleted, "resume_session_deleted", 409))
@@ -1544,10 +1456,6 @@ async def _resume_slot_from_history_noted(
         member_binding=_member_binding,
         folder_unhidden=folder_unhidden,
         folder_checked_id=folder_checked_id,
-        # A reserved build must not reach any client before its tail has
-        # passed: a refused build is discarded, and frames already pushed for it
-        # would describe a session that never appears.
-        broadcast_rows=not reserved,
         keeps_mode=keeps_mode,
         first_row_at=first_row_at,
     )
@@ -1614,17 +1522,14 @@ async def _resume_slot_from_history_noted(
             relinked = True
         # A job's tab (its own ``cron:`` link) and a task's review tab (its own
         # ``taskrunner:`` link, line names no app) are never a channel's, whatever the line says.
-        from kiro_crew.dashboard.slot_persistence.restore_inputs import (
-            is_cron_link,
-            is_task_review_link,
-        )
+        from kiro_crew.dashboard.slot_persistence import restore_inputs as restore
 
         own_link = getattr(slot, "linked_session_key", "") or ""
         # An app's review tab keeps the mark. This reopen takes the slot's app from the
         # request, not from the line, so the mark is what keeps that chat off the chat list.
-        review_tab = is_task_review_link(own_link) and not post_read_meta.get("app")
-        unattended_tab = is_cron_link(own_link) or review_tab
-        if not unattended_tab and (fresh_link or post_read_meta.get("channel_origin")):
+        review_tab = restore.is_task_review_link(own_link) and not post_read_meta.get("app")
+        unattended_tab = restore.is_cron_link(own_link) or review_tab
+        if not unattended_tab and restore.marks_channel(post_read_meta, slot.key, fresh_link):
             slot.channel_origin = True
     except BaseException:
         state.end_slot_construction(slot.key)
@@ -1635,6 +1540,7 @@ async def _resume_slot_from_history_noted(
     # unsaved interruption row, and the wrapper's paging cursor has to account
     # for it or the next older page repeats a row.
     total = restored_rows.chained_older(slot) + len(slot.messages)
+    generation = slot._disk_older_generation
     if reserved:
         # Retract while the tail awaits, keep the construction mark: a lookup
         # finds nothing, the payload shows nothing, and a create on this key is
@@ -1996,4 +1902,4 @@ async def _resume_slot_from_history_noted(
         from kiro_crew.coder.retention import schedule_reopened
 
         schedule_reopened((history_key, effective_session_key(slot)))
-    return ResumeOutcome(slot=slot, total=total)
+    return ResumeOutcome(slot=slot, total=total, generation=generation)

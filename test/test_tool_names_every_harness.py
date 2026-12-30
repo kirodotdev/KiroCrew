@@ -100,6 +100,25 @@ def test_the_block_names_this_harness_loader_and_no_other(label):
             assert text not in block, (label, other)
 
 
+@pytest.mark.parametrize("windows", [True, False])
+def test_only_a_harness_behind_the_windows_mask_reads_its_write_limit(monkeypatch, windows):
+    """Windows refuses these four a write to a protected folder, approved or not."""
+    monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", windows)
+    masked = {
+        PROVIDER_LABEL_CODEX,
+        PROVIDER_LABEL_COPILOT,
+        PROVIDER_LABEL_OPENCODE,
+        PROVIDER_LABEL_STRANDS,
+    }
+    for label in _EXPECTED:
+        block = tool_names_block(label)
+        told = "prepares the session's project folder, its session scratch folder" in block
+        assert told is (windows and label in masked), label
+        assert ("approval cannot make a protected folder" in block) is told, label
+        assert block.count("[End of tool names]") == 1
+        assert block.endswith("[End of tool names]\n\n")
+
+
 def test_only_kiro_cli_and_codex_name_tool_search():
     """``tool_search`` is kiro-cli's loader and Codex's own search for the MCP tools it
     defers; no other block may send a model there."""

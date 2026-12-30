@@ -45,6 +45,7 @@ import yarl
 if TYPE_CHECKING:  # `ResolveResult` only exists from aiohttp 3.10; see resolve() below.
     from aiohttp.abc import ResolveResult
 
+from kiro_crew.browser_harness.url_gate import _NAT64  # RFC 6052 well-known prefix
 from kiro_crew.security import _IMDS_IPV6, canonicalize_ip
 
 logger = logging.getLogger(__name__)
@@ -159,6 +160,18 @@ class UnfurlRejected(Exception):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+class UnfurlUnresolved(UnfurlRejected):
+    """Every other check passed, and this computer cannot look the host up.
+
+    A refusal like any other ``blocked_url``. Its own type is for the one caller that has
+    another way there: a configured HTTP proxy looks the name up itself
+    (:func:`kiro_crew.mcp_remote_route.route_remote_url`).
+    """
+
+    def __init__(self) -> None:
+        super().__init__("blocked_url")
 
 
 @dataclass(frozen=True)
@@ -349,7 +362,10 @@ def _literal_is_metadata(
 
     The rule :func:`vet_unfurl_url` applies under ``allow_private``. Tunnel
     encodings are unwrapped as :func:`_literal_is_not_public` unwraps them, so an
-    IPv4-mapped or 6to4 spelling of a link-local address is refused too.
+    IPv4-mapped or 6to4 spelling of a link-local address is refused too. So is
+    its NAT64 spelling (``64:ff9b::a9fe:a9fe``): a DNS64/NAT64 host translates it
+    to the IPv4 address in its low 32 bits. The default rule needs no such step,
+    because ``64:ff9b::/96`` is not ``is_global`` and is refused whole.
     """
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:
@@ -357,6 +373,9 @@ def _literal_is_metadata(
     sixtofour = getattr(ip, "sixtofour", None)
     if sixtofour is not None and sixtofour.is_link_local:
         return True
+    if ip.version == 6 and ip in _NAT64:
+        if ipaddress.IPv4Address(ip.packed[-4:]).is_link_local:
+            return True
     # ``.packed`` is the address bytes with no scope id, so a scoped spelling of
     # the metadata endpoint (``fd00:ec2::254%0``, which ``==`` treats as a
     # different, non-link-local address) is caught like the bare form. The
@@ -474,7 +493,7 @@ def vet_unfurl_url(
         resolver = resolve or _default_resolve
         try:
             addresses: Sequence[str] = resolver(host, port)
-        except (OSError, UnicodeError):
+        except (OSError, UnicodeError) as exc:
             # NXDOMAIN, no route, resolver timeout. Fail CLOSED: an unresolvable
             # host is one whose addresses we could not check, and the vet's
             # contract is "safe to connect to", not "probably fine".
@@ -486,9 +505,11 @@ def vet_unfurl_url(
             # entirely and surface as a 500. A host the resolver cannot encode is
             # a host whose addresses were never checked: the same answer as
             # NXDOMAIN, for the same reason.
+            if isinstance(exc, OSError):
+                raise UnfurlUnresolved() from None
             raise UnfurlRejected("blocked_url") from None
         if not addresses:
-            raise UnfurlRejected("blocked_url")
+            raise UnfurlUnresolved()
         for address in addresses:
             reject_address(address)
     else:

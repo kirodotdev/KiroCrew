@@ -277,6 +277,18 @@ function buildMenuTemplate(params, platform, webContents, deps = {}) {
     }
   }
 
+  // ── Speech block (macOS) ──
+  //
+  // Native macOS apps offer Speech -> Start Speaking / Stop Speaking on a
+  // selection. Electron has the two as menu roles, so the OS does the work.
+  if (platform === "darwin" && typeof params.selectionText === "string" && params.selectionText.trim()) {
+    items.push({ type: "separator" });
+    items.push({
+      label: "Speech",
+      submenu: [{ role: "startSpeaking" }, { role: "stopSpeaking" }],
+    });
+  }
+
   // Strip trailing separators
   while (items.length && items[items.length - 1].type === "separator") {
     items.pop();

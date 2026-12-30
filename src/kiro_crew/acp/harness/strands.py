@@ -72,7 +72,9 @@ from kiro_crew.acp.harness.strands_presets import (
     strands_preset_flags,
 )
 from kiro_crew.acp.harness.strands_project_pin import project_pin_issue
+from kiro_crew.acp.mcp_relay_note import NOTES_ENV
 from kiro_crew.acp.mcp_startable import PrunedServer, prune_unstartable
+from kiro_crew.acp.mcp_tool_relay import RELAY_MODULE
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import write_frames_blocking
 from kiro_crew.agent_sdk.backends import (
@@ -824,6 +826,9 @@ def strands_mcp_config(elements: list[Any]) -> dict[str, Any] | None:
             for pair in element.get("env") or []
             if isinstance(pair, dict) and isinstance(pair.get("name"), str)
         }
+        if isinstance(args, list) and RELAY_MODULE in args:
+            # The CLI passes a server few of its own variables, and fills this in from them.
+            env[NOTES_ENV] = f"${{{NOTES_ENV}}}"
         servers[name] = {
             "command": command,
             "args": [str(arg) for arg in args] if isinstance(args, list) else [],

@@ -758,20 +758,30 @@ async def test_a_regenerate_passes_the_mark_to_its_dispatch(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("subject", "row_mark", "outside"),
+    ("subject", "row_mark", "bot_chat", "outside"),
     [
-        (None, {}, False),
-        (TEAMMATE, {}, True),
-        (RELAY_TEAMMATE_KIND, {}, True),
-        (None, {"outsideText": True}, True),
+        (None, {}, False, False),
+        (TEAMMATE, {}, False, False),
+        (RELAY_TEAMMATE_KIND, {}, False, False),
+        (TEAMMATE, {}, True, True),
+        (None, {"outsideText": True}, False, True),
     ],
-    ids=["owner", "teammate", "relay_teammate", "owner_on_an_apps_message"],
+    ids=[
+        "owner",
+        "teammate",
+        "relay_teammate",
+        "teammate_in_a_bots_chat",
+        "owner_on_an_apps_message",
+    ],
 )
 async def test_a_regenerate_of_text_nobody_typed_is_the_pressers(
-    tmp_path, monkeypatch, subject: str | None, row_mark: dict, outside: bool
+    tmp_path, monkeypatch, subject: str | None, row_mark: dict, bot_chat: bool, outside: bool
 ) -> None:
     """A row its first run withheld the person's authority from (a peer's send, an app's
-    message) re-runs as no person's turn, so who pressed is what the dispatch must say."""
+    message) re-runs as no person's turn, so who pressed is what the dispatch must say.
+    In a session a teammate's press is the owner's (the decision record "a Shared Crew
+    teammate gets the owner's permission settings and turn rights in a session"); in a
+    Bot's chat it is not."""
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     seen: list[tuple[bool, bool]] = []
     ran = asyncio.Event()
@@ -784,6 +794,8 @@ async def test_a_regenerate_of_text_nobody_typed_is_the_pressers(
     monkeypatch.setattr("kiro_crew.dashboard.chat_regenerate._run_chat", fake_run_chat)
     state = _make_state(tmp_path)
     slot = _conversation(state)
+    if bot_chat:
+        slot.mode = "member"
     slot.messages[0].setdefault("meta", {}).update({"personAuthorityWithheld": True, **row_mark})
 
     async with TestClient(TestServer(_app(state, subject))) as client:
@@ -945,3 +957,77 @@ async def test_a_send_from_an_allow_listed_channel_user_is_refused_before_any_ma
         assert (await resp.json())["code"] == "owner_only"
     ran.assert_not_called()
     assert not slot._queue
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remembered", [True, False], ids=["remembered", "restarted"])
+async def test_the_owners_regenerate_of_a_row_a_teammates_words_reached(
+    tmp_path, monkeypatch, remembered: bool
+) -> None:
+    """The rerun names them (``turn_sender.of_row``); with nobody named here it takes
+    neither the chat's mode nor the owner's turn rights."""
+    from kiro_crew.shared_crew import turn_sender
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    seen: list[dict] = []
+
+    async def fake_run_chat(_st, _sl, _msg, **kwargs):
+        seen.append(kwargs)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_regenerate._run_chat", fake_run_chat)
+    state = _make_state(tmp_path)
+    slot = _conversation(state)
+    who = ("ssm:a11ce0000001",)
+    turn_sender.note_row(slot, slot.messages[0], who)
+    if not remembered:
+        slot._row_senders.clear()
+
+    async with TestClient(TestServer(_app(state, None))) as client:
+        resp = await client.post("/api/chat/slots/s1/regenerate")
+        assert resp.status == 200
+        await async_wait_until(lambda: bool(seen), describe=lambda: "the regenerated turn")
+    (kwargs,) = seen
+    assert kwargs["_directive_owner_origin"] is remembered
+    assert kwargs["_directive_teammate_origin"] == (who if remembered else turn_sender.UNNAMED)
+    assert kwargs.get("_outside_text", False) is (not remembered)
+
+
+@pytest.mark.asyncio
+async def test_a_regenerate_by_a_caller_with_no_turn_rights_lends_no_teammate_rights(
+    tmp_path, monkeypatch
+) -> None:
+    """A caller with no turn rights (an agent's internal caller) presses
+    Regenerate on a row a teammate's turn ran: the rerun takes no teammate's rights, and
+    still rests on the teammate (``_directive_rests_on``), as ``continue_turn`` does."""
+    from kiro_crew.shared_crew import turn_sender
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    seen: list[dict] = []
+
+    async def fake_run_chat(_st, sl, _msg, **_kwargs):
+        seen.append(_kwargs)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_regenerate._run_chat", fake_run_chat)
+    state = _make_state(tmp_path)
+    slot = _conversation(state)
+    who = ("ssm:a11ce0000001",)
+    turn_sender.note_row(slot, slot.messages[0], who)
+
+    @web.middleware
+    async def _internal(request: web.Request, handler):
+        # An agent's own internal caller: neither the owner nor a teammate.
+        request["internal_auth"] = True
+        request.pop("app", None)
+        request["user"] = "internal"
+        return await handler(request)
+
+    app = _make_app(state)
+    app.middlewares.append(_internal)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post("/api/chat/slots/s1/regenerate")
+        assert resp.status == 200, await resp.text()
+        for _ in range(3):
+            await asyncio.sleep(0)
+    (kwargs,) = seen
+    assert kwargs["_directive_teammate_origin"] == ()
+    assert kwargs.get("_directive_rests_on") == who

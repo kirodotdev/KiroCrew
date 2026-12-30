@@ -12,16 +12,18 @@ These tests drive the real save, ``_save_slot_to_history``, against a real file.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from test_transcript_file_change_bound import KEY, _make_state, _write
 
 from kiro_crew import atomic_write as atomic_write_module
-from kiro_crew.dashboard import chat_persistence, display_verdicts
+from kiro_crew.dashboard import chat_persistence, display_verdicts, row_digests
 from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history, _save_slot_to_history
 from kiro_crew.dashboard.slot_persistence import transcript_merge
 from kiro_crew.history import ConversationLog
@@ -189,16 +191,88 @@ def test_a_trim_at_the_window_cap_still_appends(
     _full_rewrite_keeps(state, slot, path, monkeypatch)
 
 
-def test_a_trim_that_moves_a_file_change_row_into_the_prefix_rewrites(
+def _never_saved(role: str, text: str = "") -> dict[str, Any]:
+    return {"role": role, "content": text, "ts": (_BASE + timedelta(hours=1)).isoformat()}
+
+
+def test_a_save_while_a_reply_streams_does_not_make_the_next_one_rewrite(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Only a prefix read applies the file-change bound, so this trim must not append."""
+    """A piece of a streaming reply is in the window, never in the file, then gone."""
+    state, slot, path = _primed(tmp_path, monkeypatch, 250)
+    before = path.read_bytes()
+    with monkeypatch.context() as mp:
+        meter = _Meter(mp, path)
+        for step in range(3):
+            slot.messages.extend(_never_saved("chunk", piece) for piece in ("half ", "and "))
+            slot._dirty = True
+            assert _save_slot_to_history(state, slot) is True
+            # A tool starts: the pieces so far become one finished row beside the tool's.
+            del slot.messages[-2:]
+            slot.messages.append(_row(1_000 + 2 * step, role="tool"))
+            slot.messages.append(_row(1_001 + 2 * step, role="assistant"))
+            slot._dirty = True
+            assert _save_slot_to_history(state, slot) is True
+
+    assert meter.full_writes == 0
+    after = path.read_bytes()
+    assert after.startswith(before)
+    assert [json.loads(ln)["meta"]["mid"] for ln in after[len(before) :].splitlines()] == [
+        f"m-{1_000 + n}" for n in range(6)
+    ]
+    _full_rewrite_keeps(state, slot, path, monkeypatch)
+
+
+def test_a_trim_past_a_row_that_was_never_saved_still_appends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each turn leaves a ``done`` in the window. A trim counts the file's lines, not those."""
     window = 300
     state, slot, path = _primed(tmp_path, monkeypatch, window)
-    slot.messages[0]["meta"]["file_changes"] = [{"path": "/repo/a.py", "before": "x", "after": "y"}]
+    slot.messages.insert(1, _never_saved("done"))
+    slot._disk_window_len = len(slot.messages)
+    slot._dirty = True
+    assert _save_slot_to_history(state, slot) is True
+    monkeypatch.setattr("kiro_crew.dashboard.state._MAX_SLOT_MESSAGES", window - 2)
+    before = path.read_bytes()
+    older = slot._disk_older_count
+
+    row = slot.append("assistant", "past the cap", ts=(_BASE + timedelta(days=1)).isoformat())
+    assert slot._disk_older_count == older + 3  # four rows left the window, one never saved
+    with monkeypatch.context() as mp:
+        meter = _Meter(mp, path)
+        assert _save_slot_to_history(state, slot) is True
+
+    assert meter.full_writes == 0
+    after = path.read_bytes()
+    assert after.startswith(before)
+    assert [json.loads(ln)["meta"]["mid"] for ln in after[len(before) :].splitlines()] == [
+        row["meta"]["mid"]
+    ]
+    _full_rewrite_keeps(state, slot, path, monkeypatch)
+
+
+@pytest.mark.parametrize("behind_a_done", [False, True])
+def test_a_trim_that_moves_a_file_change_row_into_the_prefix_rewrites(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, behind_a_done: bool
+) -> None:
+    """Only a prefix read applies the file-change bound, so this trim must not append.
+
+    With a never-saved ``done`` first, the row is counted by its place in the file.
+    """
+    window = 300
+    state, slot, path = _primed(tmp_path, monkeypatch, window)
+    row = int(behind_a_done)
+    slot.messages[row]["meta"]["file_changes"] = [
+        {"path": "/repo/a.py", "before": "x", "after": "y"}
+    ]
+    if behind_a_done:
+        slot.messages.insert(0, _never_saved("done"))
+        slot._disk_window_len = len(slot.messages)
     slot._dirty = True
     assert _save_slot_to_history(state, slot) is True  # an old-row edit: full path
-    monkeypatch.setattr("kiro_crew.dashboard.state._MAX_SLOT_MESSAGES", window)
+    # The next row pushes out everything up to the one with file changes.
+    monkeypatch.setattr("kiro_crew.dashboard.state._MAX_SLOT_MESSAGES", window - row)
 
     slot.append("assistant", "past the cap", ts=(_BASE + timedelta(days=1)).isoformat())
     meter = _Meter(monkeypatch, path)
@@ -283,3 +357,28 @@ def test_a_torn_tail_is_skipped_on_load_and_repaired_by_the_next_save(
     assert all(json.loads(ln) for ln in lines)
     assert b"cut sho" not in path.read_bytes()
     assert [json.loads(ln).get("meta", {}).get("mid") for ln in lines[-2:]] == ["m-9000", "m-9001"]
+
+
+def test_a_long_rows_digest_keeps_the_gil(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``hashlib`` lets go of the GIL for more than 2047 bytes at once. A save digests its
+    window under the transcript lock, and would wait for the GIL again after each long row."""
+    sizes: list[int] = []
+
+    class Spy:
+        def __init__(self, data: bytes = b"", *, digest_size: int) -> None:
+            self._real = hashlib.blake2b(digest_size=digest_size)
+            self.update(data)
+
+        def update(self, data: bytes) -> None:
+            sizes.append(len(data))
+            self._real.update(data)
+
+        def digest(self) -> bytes:
+            return self._real.digest()
+
+    monkeypatch.setattr(row_digests, "hashlib", SimpleNamespace(blake2b=Spy))
+    row = {"role": "tool", "content": "a line\n" * 2000}
+    edited = {**row, "content": row["content"][:-1] + "."}
+
+    assert row_digests.row_digest(row) != row_digests.row_digest(edited), "the end counts too"
+    assert max(sizes) <= 2047

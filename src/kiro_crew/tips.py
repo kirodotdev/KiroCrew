@@ -322,8 +322,16 @@ def _load_state() -> TipsState:
             pool_id=_typed("pool_id", str, PUBLIC_POOL_ID) or PUBLIC_POOL_ID,
             last_generated=_finite(data.get("last_generated")) or 0.0,
             last_shown_ts=_finite(data.get("last_shown_ts")) or 0.0,
+            # Saved generated tips: an older version kept a model-written
+            # http(s) doc_link, which the card would render as an off-site
+            # link. A .md doc_link (the relink migration's shape) stays: it
+            # resolves only to the shipped docs.
             tips=[
-                st_t
+                (
+                    {**st_t, "doc_link": ""}
+                    if re.match(r"^https?://", st_t.get("doc_link", ""))
+                    else st_t
+                )
                 for t in _typed("tips", list, [])
                 if (st_t := _sanitize_persisted_tip(t)) is not None
             ],
@@ -1088,6 +1096,11 @@ def _parse_tips(
                 # LLM (including nested dicts) would bypass _redact_tips's
                 # string-only redaction and reach persistence + the dashboard.
                 t = {k: t[k] for k in _TIP_ALLOWED_FIELDS}
+                # The dashboard renders an http(s) doc_link as an off-site
+                # "Learn more" link, so only hand-authored tips may carry one: a
+                # generated tip keeps a docs-filename doc_link and loses a URL.
+                if re.match(r"^https?://", t["doc_link"]):
+                    t["doc_link"] = ""
                 _sanitize_tip_links(t)
                 # Applied AFTER link sanitization, so a doc this rejects cannot
                 # be smuggled past in a shape the sanitizer would have blanked.
@@ -1322,13 +1335,17 @@ def _offer_to_replay(
     fallback tip is replayed when it equals what the catalog builds for its id. Any
     other saved offer is replayed only with ``dashboard.tips_generated`` on; with it
     off it is dropped and a new tip is picked, since it may be model-written (its id
-    can be one a catalog fallback tip also uses).
+    can be one a catalog fallback tip also uses). An offer with no hand-written
+    match is replayed without an http(s) ``doc_link``, which only a hand-written tip
+    may set.
     """
     offered_id = offered.get("id", "")
     for t in cache.curated:
         if isinstance(t, dict) and t.get("id") == offered_id:
             return t
     if generated_on:
+        if re.match(r"^https?://", str(offered.get("doc_link", ""))):
+            return {**offered, "doc_link": ""}
         return offered
     for fallback in _redact_tips(_fallback_tips(cache.catalog, cache.state)):
         if fallback == offered:
@@ -1463,8 +1480,14 @@ async def maybe_refresh(state: DashboardState, cache: TipsCache) -> None:
 async def api_tips_next(request: web.Request) -> web.Response:
     """GET /api/tips/next — return the next tip + glow flag.
 
-    Returns JSON: {"tip": <tip-or-null>, "glow": <bool>}
+    Returns JSON: {"tip": <tip-or-null>, "glow": <bool>}, plus
+    "doc_link_urls": true whenever a tip is served.
     - glow=true ONLY when cadence gate is open AND eligible tip exists.
+    - doc_link_urls=true says this gateway serves an http(s) doc_link only
+      from a hand-authored pool (generated tips have theirs cleared), so the
+      dashboard may render it as a URL. Without it (an older gateway, during
+      an update that stages the new dashboard first) the dashboard resolves
+      doc_link as a docs filename only.
     - 204 only for flag-off / optout.
 
     Offered-tip persistence: once a tip is selected, it is persisted as state["offered"]
@@ -1541,7 +1564,7 @@ async def api_tips_next(request: web.Request) -> web.Response:
             replay = _offer_to_replay(cache, st.offered, cfg.dashboard.tips_generated is True)
             if replay is not None and offered_id and _is_eligible(replay, st, now, snooze_hours):
                 offered_tip = _redact_tips([replay])[0]
-                return web.json_response({"tip": offered_tip, "glow": True})
+                return web.json_response({"tip": offered_tip, "glow": True, "doc_link_urls": True})
             # Offered tip became ineligible (dismissed/snoozed externally) — clear it
             st.offered = None
             await loop.run_in_executor(None, _save_state, st)
@@ -1658,7 +1681,7 @@ async def api_tips_next(request: web.Request) -> web.Response:
             await loop.run_in_executor(None, _save_state, st)
             record_context_pick(cache, tip_id, signals is not None, match)
 
-    return web.json_response({"tip": tip, "glow": True})
+    return web.json_response({"tip": tip, "glow": True, "doc_link_urls": True})
 
 
 async def api_tips_status(request: web.Request) -> web.Response:

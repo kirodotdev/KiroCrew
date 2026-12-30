@@ -30,6 +30,7 @@ from kiro_crew.dashboard.handlers.sessions import (
     _resolve_history_delete_claim,
 )
 from kiro_crew.history import ConversationLog, transcript_stem
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 class _LedgerExclusionError(RuntimeError):
@@ -134,6 +135,11 @@ class TestSessionLedgerOnPermanentDelete:
 
         _guard_work_ledger_cleanup(monkeypatch)
         monkeypatch.setenv(emit.CREW_LOG_ENV, "1")
+        # The funnel leaves the unit to retention when the close takes longer than this to
+        # land, which one slow disk write can do; here it waits for the close itself.
+        monkeypatch.setattr(
+            sessions_module, "_CREW_LOG_TEARDOWN_FLUSH_SECONDS", FALLBACK_TIMEOUT_SECS
+        )
         emit.reset_caches()
         try:
             emit.on_session_opened(

@@ -294,6 +294,20 @@ def _search(
     return output
 
 
+def _partial_note(resp: dict[str, Any]) -> str:
+    """What an add's reply says when the stored copy lacks the document's end, else ``""``."""
+    total = resp.get("document_lines")
+    if not total:
+        return ""
+    # Whole lines only: a cut inside a line leaves that line's start stored too.
+    lines = resp.get("indexed_lines") or 0
+    kept = f"the first {lines} of its {total} lines are" if lines else "the start of its text is"
+    return (
+        f" Only {kept} stored in full; the document's end was left out and is NOT searchable. "
+        f"To cover the end, add it as separate smaller documents, each with its own source_uri."
+    )
+
+
 def knowledge_add_document(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, KNOWLEDGE_ADD_DOCUMENT_SCHEMA)
     title = args["title"]
@@ -338,7 +352,7 @@ def knowledge_add_document(name: str, args: dict[str, Any]) -> str:
     if add_status == "duplicate":
         return (
             f"Already in the knowledge library, nothing added "
-            f"({resp.get('reason', 'duplicate content')})."
+            f"({resp.get('reason', 'duplicate content')}).{_partial_note(resp)}"
         )
     if add_status == "deferred":
         # The cross-file import budget refused this add, and the route reports that
@@ -356,11 +370,8 @@ def knowledge_add_document(name: str, args: dict[str, Any]) -> str:
     # enough to carry a credential, and this string is rendered into chat and
     # persisted in the transcript -- a wider audience than the audit log that
     # already takes the redacted form. Redaction is a no-op for an ordinary name.
-    return (
-        f"Added {audit_title!r} to the knowledge library "
-        f"({resp.get('items', 0)} chunk(s)). It is now searchable via "
-        f"local_knowledge_search."
-    )
+    added = f"Added {audit_title!r} to the knowledge library ({resp.get('items', 0)} chunk(s))."
+    return added + (_partial_note(resp) or " It is now searchable via local_knowledge_search.")
 
 
 def knowledge_dedup(name: str, args: dict[str, Any]) -> str:

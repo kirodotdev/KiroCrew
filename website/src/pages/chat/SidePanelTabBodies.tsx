@@ -43,6 +43,7 @@ import McpAppFrame from '../../components/McpAppFrame'
 import { dashboardPreviewTargetFromRef } from '../../utils/dashboardPreview'
 import { DocumentPanelTabs } from './DocumentPanelTabs'
 import { openFilePopout } from '../../utils/filePopout'
+import { isHostedDesktopWindow } from '../../desktopWindow/desktopWindowTarget'
 import { i18nT } from '../../i18n/t'
 
 // A chunk that fails to load shows its notice in the tab, with Try Again, never
@@ -134,12 +135,23 @@ function AppPanelTabsErrorNotice() {
  *  read as a broken render, so say what happened instead. (A page reload cannot
  *  reach this: `serializeBucket` drops app tabs precisely because the payload
  *  never persists.) */
-function McpAppTabBody({ tab, slot }: { tab: PanelTab; slot: string }) {
+function McpAppTabBody({ tab, slot, mayStart = false }: {
+  tab: PanelTab
+  slot: string
+  /** The host lets this chat's apps start now. Only a tab bound to one render
+   *  (`appSpoolId`, the Bots page's) asks: a frame it already runs goes on. */
+  mayStart?: boolean
+}) {
   const sk = tab.slot || slot
   const payload = useAppSelector(s =>
     tab.appToolCallId && sk ? s.chat.mcpApps?.[mcpAppKey(sk, tab.appToolCallId)] : undefined,
   )
-  if (!payload) {
+  // A later render under the call id waits until the host opens the tab on it.
+  const [running, setRunning] = useState<string>()
+  const runs = !!payload && (!tab.appSpoolId || (tab.appSpoolId === payload.spool_id && (mayStart || running === payload.spool_id)))
+  const next = runs ? payload.spool_id : undefined
+  if (next !== running) setRunning(next)
+  if (!runs) {
     return (
       <div className="flex items-center justify-center h-full px-6">
         <div className="text-[13px] text-muted text-center max-w-[280px]">
@@ -231,7 +243,7 @@ function FileTabBody({ tab, active, slot, projectDir, scrollMemoryKey, onContent
       onFileOpen={onFileOpen ? (p, opts) => onFileOpen(p, opts?.line != null ? { line: opts.line, endLine: opts.endLine } : undefined) : undefined}
       // A working-tree diff tab is a view of the plain file tab's path; the pop-out
       // window shows that file, so only the file tab offers it.
-      onPopout={tab.kind === 'file' ? () => openFilePopout(tab.path || '', tab.slot || slot) : undefined}
+      onPopout={tab.kind === 'file' && !isHostedDesktopWindow() ? () => openFilePopout(tab.path || '', tab.slot || slot) : undefined}
       railOpen={railUsable && railOpen}
       onRailToggle={railUsable ? () => setRailOpen(v => !v) : undefined}
       browserRail={railUsable ? (

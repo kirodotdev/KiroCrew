@@ -212,6 +212,12 @@ describe('CrewGoalsPane', () => {
     expect(switchTab).toHaveBeenLastCalledWith('schedule')
   })
 
+  it.each(['weekly', 'monthly'])('does not ask to turn on a %s check-in that is on before its first report', async (cadence) => {
+    memberGoals.get.mockResolvedValue(record({ reports: [], schedules: { ...record().schedules, [cadence]: true } }))
+    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    expect((await screen.findByTestId('crew-goals-reports-none')).textContent).toBe('No report yet')
+  })
+
   it('opens a milestone page with its earlier updates and its actions, and comes back', async () => {
     memberGoals.get.mockResolvedValue(record())
     renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)

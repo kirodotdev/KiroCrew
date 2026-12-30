@@ -8,11 +8,11 @@ module's guard, store and audit helpers.
 
 from __future__ import annotations
 
-import time
 from typing import TYPE_CHECKING, Tuple, Union
 
 from aiohttp import web
 
+from kiro_crew.dashboard.handlers.owner_action_answer import action_response
 from kiro_crew.dashboard.handlers_cloud import (
     _astore,
     _audit,
@@ -107,25 +107,14 @@ async def api_cloud_launch_forget(request: web.Request) -> web.Response:
     refused, because an app that could forget its own host could launch past the
     owner's limit while the machines it lost track of keep billing.
     """
-    from kiro_crew.apps import hosts_sdk
+    from kiro_crew.owner_actions.executor import perform
+    from kiro_crew.owner_actions.model import Actor
 
     owned = await _owned_job(request, "launch_forget")
     if isinstance(owned, web.Response):
         return owned
-    store, job = owned
-    allowed_at = hosts_sdk.forget_allowed_at(job)
-    if not allowed_at or time.time() < allowed_at:
-        return _kept(job, "launch_forget", "forget not allowed yet")
-    if hosts_sdk.tearing_down(request.app["state"], job.id):
-        # A teardown of this host is asking the lane right now: its outcome decides.
-        return _kept(job, "launch_forget", "a removal of this host is running")
-    names = hosts_sdk.may_remain(job)
-    if not await _in_executor(store.delete, job.id):
-        return _not_found()
-    _audit(
-        "launch_forget",
-        "success",
-        request_id=job.id,
-        error=f"may remain: {names.get('stack') or names.get('tag') or job.id}",
+    _store, job = owned
+    status, answer = await perform(
+        request.app["state"], "host.forget", {"job_id": job.id}, Actor.on_page(request)
     )
-    return web.json_response({"deleted": job.id, "forgotten": True, "may_remain": names})
+    return action_response(status, answer)

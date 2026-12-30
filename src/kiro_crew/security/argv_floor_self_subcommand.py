@@ -4,7 +4,8 @@ Each predicate refuses the product CLI as the argv's own program with its leadin
 subcommand words, behind interposed global options and the shell dressing the self floor
 reads (``_matches_self_subcommand``). ``restart``, ``update``, ``gateway restart``,
 ``stop``, ``service uninstall``, ``cloud <destructive>``, ``skills authority-retire``,
-``cron remove`` and ``grants approve|resume`` each run a privileged self-action.
+``cron remove`` and ``grants approve|resume|create-remote|renew-remote`` each run a
+privileged self-action.
 
 ``kiro_crew.security.argv_floor`` serves every name defined here. This module reads the
 self floor's subcommand matcher below it, and nothing else of the floor.
@@ -17,7 +18,9 @@ from .argv_floor_self import _matches_self_subcommand
 _SELF_CLOUD_DESTRUCTIVE_VERBS: frozenset[str] = frozenset(
     {"destroy", "stop", "start", "launch", "connect", "tunnel", "login", "logout"}
 )
-_SELF_GRANTS_OWNER_VERBS: frozenset[str] = frozenset({"approve", "resume"})
+_SELF_GRANTS_OWNER_VERBS: frozenset[str] = frozenset(
+    {"approve", "resume", "create-remote", "renew-remote"}
+)
 
 
 def _is_self_restart(text_lower: str) -> bool:
@@ -94,7 +97,8 @@ def _grants_words_reach_owner_verb(words: "list[str]") -> bool:
 
 
 def _is_self_grants_approve(text_lower: str) -> bool:
-    """``kirocrew grants approve|resume`` (an app's credential, a paused grant back)."""
+    """``kirocrew grants approve|resume|create-remote|renew-remote`` (an app's credential,
+    a paused grant back, a credential of the owner's own for another machine)."""
     return _matches_self_subcommand(
         text_lower, ("grants", _SELF_GRANTS_OWNER_VERBS), _grants_words_reach_owner_verb
     )

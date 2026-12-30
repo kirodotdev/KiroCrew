@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Iterator, NamedTuple
 
 import pytest
+import source_corpus
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -182,6 +183,9 @@ SAFE_SITES: dict[str, str] = {
     "src/kiro_crew/slack/code_channels/workspace/diff.py::_header_paths::patch-header": (
         "a quoted header withholds its section, the diff --git line must read a/<n> b/<n>"
         " exactly, and the TAB after a spaced name is cut"
+    ),
+    ".github/scripts/review_rounds.py::edits::patch-header": (
+        "a finding whose file is not in the list keeps blocking, so a name read wrong hides none"
     ),
     "test/prepare_pr_status_helpers.py::_fake_git_with::names:diff": (
         "a fake git's argv pattern; it runs nothing"
@@ -418,12 +422,14 @@ def scan_source(rel: str, source: str) -> list[Site]:
     return sites
 
 
+@source_corpus.untraced()
 def scan(paths: list[str]) -> list[Site]:
     return [
         site for rel in paths for site in scan_source(rel, (ROOT / rel).read_text(encoding="utf-8"))
     ]
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_git_name_guard")
 def test_every_git_name_reader_reads_names_safely() -> None:
     adopted = _adopted_copies()
     sites = scan([path for path in _tracked() if in_scope(path, adopted)])

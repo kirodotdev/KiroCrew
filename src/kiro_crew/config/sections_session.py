@@ -151,6 +151,19 @@ class SessionConfig:
             "Context usage percentage at which auto-compaction triggers (5-90).",
         ),
     )
+    background_compaction: bool = field(
+        default=True,
+        metadata=_meta(
+            "Background Compaction",
+            "On a Kiro Agent dashboard chat (not a scheduled job's chat) whose Auto-Compact "
+            "Threshold is 50% or more and whose model window is 400K tokens or more, write "
+            "the summary in the background while the chat keeps working, starting 10 points "
+            "below the lower of the threshold and 80%, and move the chat to a new session "
+            "seeded with it between two turns, instead of stopping a turn to compact. Other "
+            "chats keep the usual "
+            "compaction. Read at each turn, so a change needs no restart.",
+        ),
+    )
     context_cap: bool = field(
         default=True,
         metadata=_meta(

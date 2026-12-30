@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import context_omissions, injection_receipts
 from kiro_crew import memory_lesson_fold as _lesson_fold
 from kiro_crew import memory_lesson_topic_index as _topic_index
+from kiro_crew import memory_lesson_words as _lesson_word_rules
 from kiro_crew import memory_relevance_rule as _relevance_rule
 from kiro_crew import memory_rule_authority as _rule_authority
 from kiro_crew import memory_usage
@@ -36,7 +37,6 @@ from kiro_crew.config.memory_sections import (
 from kiro_crew.constants import MAX_SHORT_STRING
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE
 from kiro_crew.lesson_validation import (
-    _NON_WORD_TO_SPACE,
     LESSON_APPLIES_ON_TOPIC,
     LESSON_APPLIES_UNSTATED,
     LESSON_APPLIES_VALUES,
@@ -535,46 +535,10 @@ def lesson_keywords(text: str) -> set[str]:
     A word is a run of letters, digits, underscores and combining marks, so a word whose
     vowel signs or virama are combining marks (Devanagari, Tamil) is one keyword, and the
     "longer than 2" rule counts its code points, marks included. Text with no combining
-    mark splits exactly as ``\\W+`` splits it.
+    mark splits exactly as ``\\W+`` splits it (``memory_lesson_words.keywords``, which the
+    dedup checks also read, through a folded copy).
     """
-    stop = {
-        "always",
-        "never",
-        "use",
-        "do",
-        "dont",
-        "don't",
-        "the",
-        "a",
-        "an",
-        "to",
-        "in",
-        "for",
-        "and",
-        "or",
-        "not",
-        "is",
-        "it",
-        "my",
-        "i",
-        "me",
-        "should",
-        "must",
-        "that",
-        "this",
-        "with",
-        "be",
-        "of",
-        "on",
-        "no",
-        "yes",
-    }
-    if text.isascii():
-        words = re.split(r"\W+", text)
-    else:
-        # The shared table spaces an underscore, which ``\w`` keeps inside a word.
-        words = "_".join(part.translate(_NON_WORD_TO_SPACE) for part in text.split("_")).split()
-    return {w for w in words if len(w) > 2 and w not in stop}
+    return _lesson_word_rules.keywords(text)
 
 
 def _lesson_words(text: str) -> set[str]:
@@ -1068,7 +1032,7 @@ def get_lessons_context(
     ``rank_lessons``), then emitted until *cap* characters are used. Ranking is
     relevance-only — neither ``source`` nor ``confidence`` contributes — so an
     unrelated user-taught rule cannot displace a relevant inferred one, unless
-    *authority_order* is ``enforce``.
+    *authority_order* is ``enforce`` or ``newest_first``.
 
     Args:
         query_text: Request to rank against. Empty keeps recency order for
@@ -1095,7 +1059,9 @@ def get_lessons_context(
         authority_order: ``memory.rule_authority_order`` for a background
             read (:mod:`kiro_crew.memory_rule_authority`). ``off`` keeps the
             rule block's order; ``enforce`` orders the rule block by authority level, keeping the
-            authored-before-untagged split and request relevance inside a level.
+            authored-before-untagged split and request relevance inside a level;
+            ``newest_first`` does the same and then puts the newest user-taught
+            rules at the head (``memory_rule_authority.newest_taught_first``).
         lesson_fold: ``memory.lesson_fold`` for a background read
             (:mod:`kiro_crew.memory_lesson_fold`). ``off`` keeps the rule block;
             ``enforce`` leaves folded rows out of the rule block and says how
@@ -1188,11 +1154,11 @@ def get_lessons_context(
             else:
                 authored.append(entry)
         order_mode = rule_authority_order_mode_from(authority_order)
-        # ``enforce`` puts the authority level ahead of the authored-first split,
-        # which still holds inside a level, as does request relevance. Same rows,
-        # so the room below is the same under every mode.
+        # Every mode but ``off`` puts the authority level ahead of the authored-first
+        # split, which still holds inside a level, as does request relevance. Same
+        # rows, so the room below is the same under every mode.
         directives = authored + untagged
-        if order_mode == _rule_authority.MODE_ENFORCE:
+        if order_mode != _rule_authority.MODE_OFF:
             directives = _rule_authority.by_authority(directives)
         fold_header = ""
         if fold_space is not None:
@@ -1212,6 +1178,9 @@ def get_lessons_context(
                 would_drop=sorted(folded),
                 pairs=pairs,
             )
+        if order_mode == _rule_authority.MODE_NEWEST_FIRST:
+            # The fold keeps every user-taught rule, so each rule that leads is in *directives*.
+            directives = _rule_authority.newest_taught_first(directives, entries)
         unclassified = len(untagged)
         # Scrubbed for the block only: ranking, the fold and the topic index read
         # the stored text.
@@ -1245,7 +1214,7 @@ def get_lessons_context(
                 if not hard_cap or len(whole) <= hard_cap
                 else tighter_lesson_budget(cap, hard_cap)
             )
-        if order_mode == _rule_authority.MODE_ENFORCE:
+        if order_mode != _rule_authority.MODE_OFF:
             injection_receipts.record_stage(
                 injection_receipts.RULE_AUTHORITY_ORDER,
                 mode=order_mode,

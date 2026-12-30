@@ -131,10 +131,16 @@ class _TerminalSession:
     shell_ready: bool = False
     # Bash inherits a PROMPT_COMMAND that emits this randomized OSC marker once,
     # after its login profiles return. ``ready_probe`` retains the small suffix
-    # needed when the marker straddles two PTY reads; output itself is still
-    # forwarded byte-for-byte.
+    # needed when the marker straddles two PTY reads; the marker itself is still
+    # forwarded.
     ready_marker: bytes | None = None
     ready_probe: bytearray = field(default_factory=bytearray)
+    #: This tab's own Bash marks each command's end (``terminal_bash_prompt``): the token
+    #: it says its id with ("" for another shell), the id, once said, and the start of a
+    #: mark held back until the next read.
+    end_mark_token: str = ""
+    end_mark_id: str = ""
+    end_mark_held: bytes = b""
     # True for a shell in a remote Session Environment workspace (the provider
     # CLI's login shell). This gateway cannot see that shell's directory or
     # files, so path and command completion answer nothing for it.
@@ -168,9 +174,22 @@ class _TerminalSession:
     run_editor_reading: bool = False
     #: Whether the shell read at its prompt when ``run_output_next`` was recorded.
     run_editor_reading_at_next: bool = False
-    #: Ctrl-Z was typed after the command: a prompt then may leave it suspended.
+    #: Ctrl-Z was typed after the command, or its end mark says it was stopped: a prompt
+    #: then may leave it suspended.
     run_suspended: bool = False
     run_accept_probe: bytes = b""
+    #: How many lines the run was sent as, and how many end marks came for them. No mark
+    #: counts for it (any more) when it is 0: its text, typing or a stop says so.
+    run_lines: int = 0
+    run_marks: int = 0
+    #: The last of those: the output offset it came at, the exit status, if known, and the
+    #: output held up to it (a scrollback's worth and one read). None again once the run
+    #: is read.
+    run_end: tuple[int, int | None, bytes] | None = None
+    #: Whether the line editor has taken a line since the last end mark, and how many
+    #: since the command was sent (a program's own paste marks, vim's, count too).
+    run_took_line: bool = False
+    run_lines_taken: int = 0
     #: The gateway ended this shell (a closed tab, a sweep): it did not exit itself.
     killed: bool = False
     #: Whether the shell read at its prompt when the gateway ended it.
@@ -182,6 +201,10 @@ class _TerminalSession:
     # signals it at publication, releasing the reader even when the displaced
     # socket is blocked on its old send lock or inside flow control.
     output_send_cancel: asyncio.Event | None = None
+    # The reader records and sends what it has read, and reads no more until that is
+    # done: more may wait in the PTY. ``output_done_at`` is the loop time it last was.
+    output_busy: bool = False
+    output_done_at: float = 0.0
     # Counts PTY output bytes over the session lifetime. Reconnect uses it to
     # catch output produced while replay awaits the candidate socket.
     output_bytes: int = 0
@@ -227,12 +250,22 @@ def line_editor_reading(sess: _TerminalSession) -> bool:
     return os.path.basename(sess.shell) == "zsh" or not mode[0] & termios.ICRNL
 
 
+def run_part_done(sess: _TerminalSession) -> bool:
+    """Whether this tab's own end marks came for some lines of the run, but not for all:
+    also once typing has ended their count."""
+    return 0 < sess.run_marks != sess.run_lines
+
+
 def run_editor_open(sess: _TerminalSession) -> bool:
     """Whether the tab's shell took the command and reads a line again now.
 
     A shell that writes bracketed-paste marks says so with them, too: a command it has
-    not taken yet waits at a prompt that is reading.
+    not taken yet waits at a prompt that is reading. Not known part way through a block
+    while a slow browser holds the reader up: those marks may be of the prompt between
+    two of its lines.
     """
+    if sess.output_busy and run_part_done(sess):
+        return False
     said = sess.run_editor_reading if sess.run_output_accepted else sess.run_line_ended
     return said and line_editor_reading(sess)
 

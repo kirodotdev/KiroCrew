@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import history_index_worker
-from kiro_crew.agent import _load_crew_config, _load_json
+from kiro_crew.agent import CrewConfigUnreadable, _load_crew_config, _load_json
 from kiro_crew.cli_logging import _setup_cli_logging, _stop_log_queue_listener
 from kiro_crew.config import live, loosening_provenance, syntax_report
 from kiro_crew.config.loader import (
@@ -76,7 +76,9 @@ def test_all_readers_together_log_each_file_once(caplog: pytest.LogCaptureFixtur
         for _ in range(3):
             KiroCrewConfig.load()
             assert _load_json(config_path()) == {}
-            assert _load_crew_config(config_path()) == {}
+            # A spec is never built from a file it could not read.
+            with pytest.raises(CrewConfigUnreadable):
+                _load_crew_config(config_path())
 
     readers = ("kiro_crew.config.loader", "kiro_crew.agent")
     logged = [r.getMessage() for r in caplog.records if r.name in readers]

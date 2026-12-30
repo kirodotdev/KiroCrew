@@ -753,6 +753,7 @@ def with_engine_subagents(
     mounted_out: list[str] | None = None,
     own_agents: Callable[[], tuple[list[dict[str, Any]], str]] | None = None,
     own_agents_keep_servers: bool = False,
+    as_parent: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """*custom_agents* with the session agent's entry mounted and the helper appended.
 
@@ -768,6 +769,9 @@ def with_engine_subagents(
     called only once the mount is accepted. *own_agents_keep_servers* is
     :func:`own_agents_keep_their_servers`'s answer for the session: without it, each
     keeps only the MCP servers it shares with the session agent.
+
+    *as_parent* gives the session agent's entry as it is with sub-agents beside it
+    (``kas_user_only_skills.as_subagent_parent``). Called once, on an accepted mount.
 
     The helper runs inside the session agent's turn, so that agent's own spec
     PreToolUse hooks meet its requests: its entry withholds auto-approval for what
@@ -795,6 +799,9 @@ def with_engine_subagents(
         logger.info("KAS sub-agents stay off for %s: %s", agent, unmirrored)
         return custom_agents
     # Before the helper is built, so it excludes their servers as a target's.
+    if as_parent is not None:
+        bare, parent = parent, as_parent(parent)
+        custom_agents = [parent if a is bare else a for a in custom_agents]
     children = _held_children(own_agents, parent, own_agents_keep_servers)
     custom_agents = [*custom_agents, *children]
     # The helper holds its parent's servers. Every other entry's own servers can

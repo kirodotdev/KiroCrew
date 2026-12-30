@@ -118,7 +118,7 @@ mcpServers[acme] [d] the server resolves its program against the source package
   resource so it is not copied -- package-relative: args[0], cwd
 ```
 
-**The source root's ANCESTORS are checked before the root itself.** A leaf-only link
+**On Windows the source root's ANCESTORS are checked before the root itself.** On Linux and macOS a linked ancestor (a home at `/home/u` linked to `/data/u`) is accepted and only a linked root is refused. A leaf-only link
 test still resolves through a linked PARENT, and the `is_dir()` that follows is the
 probe that does it: on Windows an ancestor junction whose target is a UNC share turns
 that call on a local-looking path into an outbound SMB connection authenticating as
@@ -295,10 +295,14 @@ declared more than once is walked once and named in one warning. Two spellings
 name the same root when their path strings match, or when `st_dev`, a nonzero
 `st_ino` and the case-folded folder name all match; a bind mount under another
 name is a second root. Once the 200-skill cap is reached no later root is walked,
-and at most one cap warning is written. That warning appears only when the walk
-meets another skill or root after the cap: one root that holds more than 200
-skills keeps the first 200 and writes no warning, because the walk of a root
-stops at 200.
+and one warning says that later roots are not read, unless the walk of the root
+before had already met one skill too many.
+
+The search of one root (`_discover_skill_dirs`) names each ceiling it hits, once a
+root: 200 skills found with folders still to search, a folder at the 8-level limit
+that is not empty, a folder with more than `MAX_DIR_ENTRIES` entries, and
+`MAX_SKILL_TREE_DIRS` folders. A root of exactly 200 skills and nothing else writes
+no warning.
 
 **The skip-description allowance is spent ON APPEND, and it is shared across the
 whole tree.** `MAX_SKIP_DESCRIPTIONS` bounds what the copy walk retains to describe

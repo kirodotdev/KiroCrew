@@ -670,6 +670,7 @@ class TestHookGateKwargs:
         "stated_mcp_name": "harness_tool_id",
         # Derived, not verbatim: ``is_claude_file_write`` reads this id.
         "stated_file_write": "harness_tool_id",
+        "stated_commands": "stated_commands",
         "spawn_target": "spawn_target",
         # Derived, not verbatim: ``names_subagent_tool`` reads this id together with
         # ``tool_name``, ``mcp_server_name`` and ``kas_builtin_ids``.
@@ -714,6 +715,7 @@ class TestHookGateKwargs:
             harness_builtin_tool="web_fetch",
             deepseek_tool_name="read",
             harness_tool_id="claude#mcp__ops__delete",
+            stated_commands=("cat a",),
             spawn_target="helper",
         )
         kwargs = hook_gate_kwargs(event)
@@ -748,6 +750,7 @@ class TestHookGateKwargs:
             "deepseek_tool_name": "read",
             "stated_mcp_name": "mcp__ops__delete",
             "stated_file_write": False,
+            "stated_commands": ("cat a",),
             "spawn_target": "helper",
             "subagent_tool": False,
         }
@@ -796,6 +799,7 @@ class TestHookGateKwargs:
             "deepseek_tool_name": "",
             "stated_mcp_name": "",
             "stated_file_write": False,
+            "stated_commands": (),
             "spawn_target": "",
             "subagent_tool": False,
         }
@@ -904,6 +908,7 @@ class TestHookGateKwargs:
         probe.scratch_binding = "<scratch_binding>"
         probe.spec_denied_grant = _denied_grant()
         probe.spec_unjudged_denies = ("<spec_unjudged_denies>",)
+        probe.stated_commands = ("<stated_commands>",)
         probe.spec_shell_readonly = True
         probe.spec_granted_paths = ("<spec_granted_paths>",)
         probe.spec_granted_read_paths = ("<spec_granted_read_paths>",)
@@ -966,6 +971,7 @@ class TestHookGateKwargs:
                 "spec_granted_paths",
                 "spec_granted_read_paths",
                 "spec_unjudged_denies",
+                "stated_commands",
             ):
                 assert got[kwarg] == (f"<{attr}>",)
             elif kwarg == "spec_denied_grant":

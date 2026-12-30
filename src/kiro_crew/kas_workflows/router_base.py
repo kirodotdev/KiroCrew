@@ -176,9 +176,11 @@ class KasRuntime(Protocol):
         result: dict[str, Any],
         *,
         withdrawal_check: Callable[[], None] | None = None,
+        on_written: Callable[[bytes], None] | None = None,
     ) -> None:
         """``withdrawal_check`` runs under the write lock right before the write and
-        may raise to withdraw it (``AcpRuntime.send_response``)."""
+        may raise to withdraw it; ``on_written`` once the pipe took the frame, before
+        the drain (``AcpRuntime.send_response``)."""
 
     async def send_notification(self, method: str, params: dict[str, Any]) -> None: ...
 
@@ -371,6 +373,10 @@ def _reject_result(params: Mapping[str, Any]) -> dict[str, Any]:
     return {"outcome": {"outcome": "selected", "optionId": option_id}}
 
 
+#: A teammate's answer whose access ended while it waited: nothing was recorded or sent.
+ACCESS_ENDED = "Your access to this Crew ended, so nothing was answered."
+
+
 def _alive(ref: "weakref.ReferenceType[Any] | None") -> Any:
     runtime = ref() if ref is not None else None
     return runtime if runtime is not None and runtime.is_alive() else None
@@ -422,9 +428,26 @@ class RunOrigin(enum.IntEnum):
     OUTSIDE = 2
 
 
-#: ``() -> RunOrigin``: whose work the owning chat's running turn does NOW; read when a run
-#: is first seen (``note_chat_session``).
-TurnChannelReader = Callable[[], RunOrigin]
+@dataclass(frozen=True)
+class HeldOrigin:
+    """A run's origin, the chat's own or a channel's, that holds only while *holds* answers
+    True.
+
+    A run a Shared Crew teammate's turn started, or one whose turn ran a teammate's
+    words (*senders*, ``turn_sender.Senders``): *holds* asks whether each of them is
+    still admitted, at every read of the run's origin (``router_gate._run_origin``), and
+    the run is another's from the first read it does not. The turn that reads the run's
+    end runs their words too (``KasWorkflowRouter.observe_senders``).
+    """
+
+    origin: RunOrigin
+    senders: tuple[str, ...]
+    holds: Callable[[], bool]
+
+
+#: ``() -> RunOrigin | HeldOrigin``: whose work the owning chat's running turn does NOW;
+#: read when a run is first seen (``note_chat_session``).
+TurnChannelReader = Callable[[], "RunOrigin | HeldOrigin"]
 
 #: ``() -> (agent, app, session_key)``: the owning chat's agent alias, app and the
 #: session key its turns run on NOW, as its turn passes them to the tool gate, the

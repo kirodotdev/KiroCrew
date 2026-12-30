@@ -239,6 +239,7 @@ async def _memory_write_gate(
         operation,
         blocks_persisted_mode=is_incognito_transcript,
         memory_route=True,
+        memory_write=True,
     )
     if refusal is not None:
         return refusal
@@ -271,10 +272,20 @@ async def _memory_write_gate(
     return None
 
 
-def _store_unavailable_response(store: str, error: Exception | None = None) -> web.Response:
-    """A redacted, named 503 for unavailable memory, including startup recovery."""
+def _store_unavailable_response(
+    store: str, error: Exception | None = None, *, document: str = ""
+) -> web.Response:
+    """A redacted, named 503 for unavailable memory, including startup recovery.
+
+    *document* is the file the call was about. An OSError's own text names it only by
+    its path, which the redaction hides, so the answer names the file itself.
+    """
     message = f"the vector store for memory store {store!r} is unavailable"
-    if error is not None:
+    if document and isinstance(error, OSError):
+        # The guarded reader's own refusal (a hard link, a size over the cap) has only a text.
+        reason = error.strerror or str(error) or type(error).__name__
+        message = f"{document} of memory store {store or 'default'!r} is unavailable: {reason}"
+    elif error is not None:
         message = f"memory store {store or 'default'!r} is unavailable: {error}"
     message, _ = redact_local_paths(message)
     return web.json_response(
@@ -339,10 +350,9 @@ def _validate_private_profile_update(
     state: DashboardState, store: str, filename: str, content: str
 ) -> None:
     """Validate the candidate anchors before either profile file is replaced."""
-    from datetime import datetime
-
     from kiro_crew.config.loader import resolve_agent_bindings
     from kiro_crew.member_essential_context import ESSENTIAL_MAX_CHARS, MemberEssentialContextError
+    from kiro_crew.memory import memory_now
     from kiro_crew.memory_provider.contract import MAX_DOCUMENT_TEXT
 
     # A profile file is also a memory-provider document, so it must fit both
@@ -357,7 +367,7 @@ def _validate_private_profile_update(
     if builder is None:
         raise MemberEssentialContextError("The member context cannot be validated right now")
     if filename == "projects.md":
-        content = normalize_projects_document(content, today=datetime.now().strftime("%Y-%m-%d"))
+        content = normalize_projects_document(content, today=memory_now().strftime("%Y-%m-%d"))
     cfg = KiroCrewConfig.load()
     record = cfg.memory_stores.get(store)
     if record is None:
@@ -477,14 +487,14 @@ async def api_memory_preferences(request: web.Request) -> web.Response:
                 except UnicodeDecodeError:
                     return _memory_document_undecodable_response("preferences.md")
                 except (UnknownMemoryStore, OSError) as exc:
-                    return _store_unavailable_response(store, exc)
+                    return _store_unavailable_response(store, exc, document="preferences.md")
         return web.json_response({"ok": True})
     try:
         content = await asyncio.to_thread(mem.read_preferences)
     except UnicodeDecodeError:
         return _memory_document_undecodable_response("preferences.md")
     except (UnknownMemoryStore, OSError) as exc:
-        return _store_unavailable_response(store, exc)
+        return _store_unavailable_response(store, exc, document="preferences.md")
     return _memory_document_response(content)
 
 
@@ -575,10 +585,11 @@ async def api_memory_projects(request: web.Request) -> web.Response:
                 except UnicodeDecodeError:
                     return _memory_document_undecodable_response("projects.md")
                 except (UnknownMemoryStore, OSError) as exc:
-                    return _store_unavailable_response(store, exc)
-                from datetime import datetime
+                    return _store_unavailable_response(store, exc, document="projects.md")
+                from kiro_crew.memory import memory_now
 
-                today = datetime.now().strftime("%Y-%m-%d")
+                # Off the loop: finding the zone can read the host's zone files.
+                today = (await asyncio.to_thread(memory_now)).strftime("%Y-%m-%d")
                 overflow = projects_cap_overflow(normalize_projects_document(content, today=today))
                 if overflow:
                     # Saved whole, but session startup injects only the head: say so.
@@ -596,7 +607,7 @@ async def api_memory_projects(request: web.Request) -> web.Response:
     except UnicodeDecodeError:
         return _memory_document_undecodable_response("projects.md")
     except (UnknownMemoryStore, OSError) as exc:
-        return _store_unavailable_response(store, exc)
+        return _store_unavailable_response(store, exc, document="projects.md")
     return _memory_document_response(content)
 
 
@@ -1289,7 +1300,13 @@ async def api_memory_stats(request: web.Request) -> web.Response:
     # Offload: it reads two markdown files, globs history/ and stats lessons.jsonl.
     from kiro_crew.memory import legacy_memory_present  # noqa: F811
 
-    stats["has_legacy_memory"] = await asyncio.to_thread(legacy_memory_present)
+    try:
+        stats["has_legacy_memory"] = await asyncio.to_thread(legacy_memory_present)
+    except OSError:
+        # A markdown file that is there but can't be opened. It fails its own card on
+        # the page, by name; the rest of the statistics still hold.
+        logger.warning("could not read the markdown memory files for the statistics", exc_info=True)
+        stats["has_legacy_memory"] = True
     # Every markdown reader skips such a file with only a log line; the Memory
     # page names them from this. Offloaded like the probe above: it reads each file.
     from kiro_crew.memory_undecodable import undecodable_memory_files

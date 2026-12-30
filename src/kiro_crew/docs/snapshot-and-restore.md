@@ -33,7 +33,7 @@ default, the guard also checks the default (5476, or `KIROCREW_PORT` as read whe
 the command started), so a gateway still on the default port is seen too. Pass
 `--force` only if you know the gateway on those ports is not this instance.
 
-Both commands refuse to run on a platform that cannot open a directory relative to a file descriptor, because every component would then be re-opened by name and an ancestor swapped mid-walk could redirect the copy into a credential store. `--allow-unpinned-staging` accepts that by-name traversal instead; a snapshot taken that way records the weaker staging mode in its `MANIFEST.json`.
+Both commands refuse to run on a platform that cannot open a directory relative to a file descriptor, Windows for one, because every component would then be re-opened by name and an ancestor swapped mid-walk could redirect the copy into a credential store. `--allow-unpinned-staging` accepts that by-name traversal instead; a snapshot taken that way records the weaker staging mode in its `MANIFEST.json`.
 
 ### Installs larger than 4 GiB
 
@@ -70,7 +70,9 @@ declares more than the free space where it extracts.
 | members | `members/` directory: each Bot's `briefing.md` and Dashboard tab — `--mode replace` only |
 | app-data | each installed app's `apps/<name>/data/` folder (its items, settings and records; not the app's code) — an app the target has not installed keeps its folder until it is. A data folder holding files Kiro Crew hides from its agents (AWS Control's, a folder with an app's declared credential files) is not carried and a restore leaves it as it is; copy it by hand |
 | named-workspaces | named workspace folders at `workspace-<name>/` in the data home — **opt-in**: only when `--components` names it |
+| *(not included)* | the tools, MCP servers and skills each Bot was given, in `~/.kiro/mates/` — set them again for each Bot, see below |
 | *(not included)* | a named workspace folder placed anywhere else (an absolute `dir`, or a relative one not named `workspace-<name>`) — copy by hand, see below |
+| *(not included)* | chat history and the wake-ups set in chats — set the wake-ups again on the new machine |
 
 **Named workspace folders ride only when you ask.** A workspace made with `kirocrew
 workspace create <name>` keeps its files in `workspace-<name>/` under the data home. One
@@ -114,6 +116,20 @@ No component carries chat history (`sessions/*.jsonl`, the dashboard's chats).
 Creating a bundle that carries `config` prints a notice that chat history is not
 in it, while the source machine is still there, and restoring `config` prints a
 warning that chats from the source machine will not appear.
+
+No component carries what you gave each Bot either: its own tools, MCP servers and skills
+are files in `~/.kiro/mates/`, outside the data home. On another machine the restored Bots
+come back without them, and without the record of the approvals you took back. Set both
+again for each Bot. Do not copy the folder by hand: its files name the data home they were
+made for, and a Bot under another data home then refuses to save a change.
+
+Both commands say so when `config`, which carries the Bots themselves, is in the bundle or
+the restore.
+
+No component carries webhook connections, their tokens or your watches (`webhooks/`),
+and both commands say so too. On a new machine make the connections and watches again,
+and give each program that posts to a connection its new token, and its new signing
+secret if the connection asks for signatures.
 
 A chat an app's schedule opened belongs to that app and schedule, by name, so the
 same schedule reaches it on another machine where the app's install gave it a new id.
@@ -322,6 +338,14 @@ Two consequences worth knowing before you turn it on:
   The shape is complete and the databases are valid; the fields that authenticate are not.
   Re-enter them after restoring. The restore prints what was redacted, so you are told
   rather than left to discover it.
+- **A backup that an app made can go without some files.** A picture or another file that
+  Kiro Crew cannot check for credentials is not in it. The restore names those files. On a
+  new computer they are missing. On the same computer a Replace stops while one of them is
+  still there, because it would remove it. Close the programs that use them, move all the
+  files it names out of the Kiro Crew home, run the Replace, and put them back. `--mode merge`
+  removes nothing, but it does not bring uploads, artifacts and Bot folders.
+  A file or folder whose name holds a key or another credential stops such a backup. The app
+  shows where it is, with the credential hidden. Rename it, then back up again.
 - **Redaction is pattern-based, so it can over-reach.** A note holding something that
   merely looks like a key can lose that text in the off-host copy. The local archive is
   unaffected, and the per-path replacement counts are printed at upload and again at
@@ -385,7 +409,11 @@ result.
 A restored `mcp.json` (a replace, or a merge into an install that has none) comes back
 with every server entry that can run a command, connect to a URL or change a server
 another file declares switched off. The command
-names them; turn each one back on from the MCP Servers page after reading it. The
+names them; turn each one back on from the MCP Servers page after reading it. A server
+you already have with the same settings stays on or off as it is, so on a new computer
+every server comes back switched off, and on the same one only what changed. The restore can
+also replace a file that such a server runs, for example a script in your workspace, so the
+result names each server that is still on: check the ones that run a file of yours. The
 dashboard import does the same when a replace installs the file and lists the names in
 `disabled_mcp_servers`. If switching a server off would discard comments or trailing
 commas, the restore or import refuses the bundle before installing it.
@@ -459,8 +487,10 @@ this home (not the home itself, the data home or a folder holding it, or a
 protected folder); otherwise this install's copy stays and the result names it.
 A settings file in the archive that is not
 usable is named in the result and never installed, in either mode.
-Memory, crons, workspace files and skills follow the never-overwrite rules
-above in both tools.
+Memory, crons and workspace files follow the never-overwrite rules above in
+both tools. Skills do not: a dashboard Merge installs none of the archive's
+skills, even ones this install lacks, and the result names the skills it held
+back. Only the dashboard's Replace, or `kirocrew restore`, installs them.
 
 **Restore only a bundle you made.** The settings files a restore installs are the
 bundle's own, with its approval, hook and sandbox settings, such as the tools and
@@ -632,6 +662,11 @@ whose bucket held it.
 Other `.db` files inside a restored folder are only checked when they open as a
 database at all, so a file that was never SQLite — a Windows `Thumbs.db`, say —
 does not block a restore.
+
+On Windows a file that names one of the databases above in another case, such as
+`workspace/knowledge/KNOWLEDGE.DB` or `memory_stores/Alpha/memory.db`, is checked
+as that database, because Windows opens it under that name. On Linux and macOS
+only the lower-case name is checked this way.
 
 `merge` mode validates its own source before importing rows and skips a component
 whose incoming database is unsound, rather than failing the whole command: a merge

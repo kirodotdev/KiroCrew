@@ -938,9 +938,39 @@ so the audience is the person the conversation belongs to.
 
 ### 4.1 Read budget
 
-Every fold is meant to resume from its delta. `crew_log/read_budget.py` counts what a
-read on the gateway really decodes, so a read that walks a unit from its first record
-shows up. Only the gateway process counts: `cli.py`'s gateway dispatch calls
+**The rule.** The crew log is append-only, so a saved state plus a watermark always
+lets a read cost only what was appended since. Every fold, carry, projection and
+maintenance read MUST continue from its saved state and watermark and read only the
+entries appended after it. A read, or a writer job a read queues, whose count grows
+with the history a slot has kept (the units or entries it holds) is NOT allowed on any
+path. That includes:
+
+- the slot carry: what it reads and what it hands the writer is bounded by what was
+  appended since the carry before it, never by the number of units the slot ran under;
+- maintenance and sweep passes, and the writer jobs they queue (closing a unit, for
+  example): the number of jobs follows the delta, so a unit already closed queues
+  nothing;
+- every fallback and cold path: a fold with no usable savepoint (missing, damaged, or
+  invalidated by a `state_version` change) MUST NOT walk the slot from its first record
+  on a read. It does less instead: it keeps serving the last good value, or skips, or
+  carries nothing, and logs why. A rebuild from the newest savepoint may run off the
+  read path.
+
+The rule binds every change that adds or touches such a read. The paths that
+already read from the first record (a session's first cold fold, the restart refold in
+7.1, a fold pass "0 when cold" in the table below) are known gaps tracked in #58388,
+not precedent. When state is missing the code does less; it never reads more to make up
+for it. A
+change that adds a read or a writer job whose count grows with retained units or
+entries is a defect, however correct its result and however small the store it was
+tested on; the review lanes block it. The test for it is the same slot at N units and
+at 4N units with the same delta: entries read and writer jobs queued must be equal
+(that test is not in the tree yet; it ships with the carry fix tracked in #58388).
+
+`crew_log/read_budget.py` counts what a read on the gateway really decodes, so a read
+that walks a unit from its first record shows up. It counts decoded records per read at
+a call site; it does not count the writer jobs a read queues, so those are held to the
+rule by review and by that test, not by the budget. Only the gateway process counts: `gateway_entry.start` calls
 `mark_gateway_process()`, and a child process (a fresh interpreter) or another
 subcommand never does.
 
@@ -1422,7 +1452,8 @@ revision yet -- and `crew_log/slot_prime.py` schedules one background prime for 
 (home, slot, fold): one worker thread, one fold per cell at a time however many
 subscribers and wakes ask, published on the bus as an ordinary `FoldAdvanced` when it
 ends. A subscriber registered before that publish receives it through the hold-and-replay
-above; one registered after reads the now-warm cell. A failed prime is logged; the next
+above; one registered after reads the now-warm cell. A prime that cannot be queued is
+logged and forgotten, so the next request asks again. A failed prime is logged; the next
 request retries once, and after two failures in a row the cell waits 60 s before another
 attempt. The eager worker's `_advance` takes the same path, so a cold cell never stalls
 the fold worker either, and `eager.drain` (the shutdown barrier) also waits for primes.
@@ -1825,8 +1856,8 @@ creating to the ancestor would name a session that did not do it. A created row 
 could NOT be nested (nothing open above it, a cycle)
 says who opened it as VISIBLE text under its name, and the text names the
 creator by its display name, never by a raw slot id. A creator that still has a
-live row reads "Created by {name} (not running, so shown top-level)"; the
-parenthetical names the one reason a created row is top-level that real creation
+live row reads "Created by {name}, shown at the top level while it is not running"; the
+trailing clause names the one reason a created row is top-level that real creation
 order can produce (a cycle is the other, and cannot arise from ``session_create``,
 which never lets a child create its own ancestor). A creator that has closed is
 named by its LAST-KNOWN title when the payload carries one: "Created by {title}

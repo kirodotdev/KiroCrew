@@ -75,6 +75,13 @@ export interface DecisionsConsentData {
    */
   desktop_text?: boolean
   /**
+   * Whether the owner consented to sending THE TEXT OF THE APP WINDOW a fast desktop run
+   * works in, with the request -- which `computer.task` needs. It also turns those runs
+   * on, and they act without asking at each step. Absent reads as not consented, and
+   * `desktop_text` above does not stand for it.
+   */
+  desktop_app_text?: boolean
+  /**
    * The two `browser.step` scopes, page outlines and screenshots. Both are reported
    * true when the keystone does not mention them -- on by default once consent
    * stands -- and false only for an explicit no.

@@ -8,7 +8,7 @@ you changed.
 |---|---|---|---|
 | Unit and integration | vitest | `happy-dom`, network mocked by MSW | `integration/**/*.test.{ts,tsx}`, `src/**/*.test.{ts,tsx}` |
 | Browser end-to-end | Playwright | real Chromium against a real gateway | `playwright/*.spec.ts` |
-| Desktop shell | node:test | Node, no DOM | `electron/test/`, `electron/mochi/test/`, `electron/crew-companion/test/` |
+| Desktop shell | node:test | Node, no DOM | `electron/test/`, `electron/mochi/test/` |
 | Component stories | Storybook | real Chromium, no gateway, every shipped theme | `src/**/*.stories.tsx`, config in `.storybook/` |
 
 ## Commands

@@ -9,6 +9,7 @@ import { useEffect, useMemo } from 'react'
 import { api } from '../../api/client'
 import { failedWithNoData } from '../../api/queryState'
 import { readQueryAfterRenewal } from '../../api/readAfterRenewal'
+import { asFrontRead, frontUntilRead } from '../../api/readGate'
 import { noteSendRevision } from '../../api/sendRace'
 import { editRuleViewer, type EditRuleViewer } from '../../api/editRule'
 import type { SendState } from '../../api/sharedCrew'
@@ -17,11 +18,13 @@ import { ALL_UNAVAILABLE, capabilityUsable, sharedAccessConfigured, sharedCrewPr
 import { timedPoll } from '../../lib/pollRule'
 import { latestSendState, PEOPLE_POLL_ID, sharedCrewKeys } from './sharedCrewSocket'
 
-/** The Crew's capabilities; all unavailable until the gateway says otherwise. */
+/** The Crew's capabilities; all unavailable until the gateway says otherwise. This read and
+ *  the mode go ahead of the other reads: a page that remembers no chat opens its first one,
+ *  and so its composer, only when both have answered (pages/chat/sharedCrewLanding). */
 export function useSharedCrewCapabilities({ fetchOnMount = true }: { fetchOnMount?: boolean } = {}) {
   const query = useQuery({
     queryKey: sharedCrewKeys.capabilities,
-    queryFn: () => api.sharedCrewCapabilities(),
+    queryFn: () => asFrontRead(() => api.sharedCrewCapabilities()),
     staleTime: 60_000,
     retry: false,
     refetchOnMount: fetchOnMount,
@@ -49,7 +52,7 @@ export function useViewerIds(enabled = true): readonly string[] {
 export function useSharedCrewMode(enabled = true, { fetchOnMount = true }: { fetchOnMount?: boolean } = {}) {
   return useQuery({
     queryKey: sharedCrewKeys.mode,
-    queryFn: () => api.sharedCrewMode(),
+    queryFn: () => asFrontRead(() => api.sharedCrewMode()),
     enabled,
     staleTime: 60_000,
     retry: false,
@@ -117,6 +120,26 @@ export function useViewerIsNotOwner(client?: QueryClient, enabled = true) {
     refusal: failed ? authRefusalOf(query.error) : null,
     fetching: query.isFetching,
     error: query.error,
+    retry: query.refetch,
+  }
+}
+
+/** Whether the gateway admits this tab's viewer as a Shared Crew teammate now
+ *  (`/api/auth/me`'s `teammate_admitted`). False until the gateway says so, and on a
+ *  failed read; `failed` is a read that failed with no answer yet. */
+export function useViewerIsAdmittedTeammate(client?: QueryClient, enabled = true) {
+  const query = useQuery({
+    queryKey: [...sharedCrewKeys.viewer, 'teammate-admitted'],
+    queryFn: context => readQueryAfterRenewal(context, () => api.viewerTeammateAdmitted()),
+    staleTime: 60_000,
+    retry: false,
+    // `false` reads only the cached answer and sends no request.
+    enabled,
+  }, client)
+  return {
+    admitted: query.data === true,
+    // Held through a re-read that is still running, so a notice does not flicker off.
+    failed: query.data === undefined && (!!query.error || query.errorUpdateCount > 0),
     retry: query.refetch,
   }
 }
@@ -200,12 +223,14 @@ export function useSessionDecisions(sessionKey: string | null | undefined, enabl
 
 /** The session's send revision, read on open and after every reconnect (the
  *  socket's open invalidates `shared-crew`), then kept current by frames. The
- *  revision it reads is what this tab's next send is based on. */
+ *  revision it reads is what this tab's next send is based on, and a send pressed
+ *  before the first answer waits for it (`sendRevisionSeed`), so that first read goes
+ *  ahead of the thirty or so a page load has in line. */
 export function useSessionSendState(sessionKey: string | null | undefined, enabled = true) {
   const client = useQueryClient()
   const query = useQuery({
     queryKey: sharedCrewKeys.sendState(sessionKey ?? ''),
-    queryFn: () => api.sharedCrewSendState(sessionKey ?? ''),
+    queryFn: ctx => frontUntilRead(ctx, () => api.sharedCrewSendState(sessionKey ?? '')),
     structuralSharing: latestSendState,
     enabled: enabled && !!sessionKey,
     retry: false,

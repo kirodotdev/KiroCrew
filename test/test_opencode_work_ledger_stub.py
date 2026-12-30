@@ -213,8 +213,8 @@ def test_every_other_identity_bound_stub_stays_withheld(agents_dir):
     assert not set(others) & set(mounted)
 
 
-# The harnesses that share opencode's placement but withhold a narrowed server whole.
-_WHOLE_SERVER_HARNESSES = {
+# The harnesses that share opencode's placement but leave a switched-off tool to the relay.
+_RELAY_HARNESSES = {
     "goose": goose_projection,
     "copilot": copilot_projection,
     "deepseek": deepseek_projection,
@@ -222,9 +222,7 @@ _WHOLE_SERVER_HARNESSES = {
 }
 
 
-@pytest.mark.parametrize(
-    "project", list(_WHOLE_SERVER_HARNESSES.values()), ids=list(_WHOLE_SERVER_HARNESSES)
-)
+@pytest.mark.parametrize("project", list(_RELAY_HARNESSES.values()), ids=list(_RELAY_HARNESSES))
 def test_every_single_binary_harness_admits_only_the_work_ledger_stub(agents_dir, project):
     others = sorted(identity_bound_crew_servers() - {_WORK})
     _grant(agents_dir, _WORK, *others)
@@ -232,13 +230,15 @@ def test_every_single_binary_harness_admits_only_the_work_ledger_stub(agents_dir
     mounted = _mounted([stub, *(_stub(name) for name in others)], project=project)
     assert mounted.get(_WORK) == stub
     assert not set(others) & set(mounted)
-    # No per-tool deny channel here, so a narrowed work-ledger server is withheld whole.
+    # A switched-off tool is left to the relay, and the server keeps its other tools.
     entry = {"command": "/opt/kirocrew", "disabledTools": ["work_report"]}
     _write_spec(agents_dir, servers={_WORK: entry}, tools=[f"@{_WORK}"])
-    assert _WORK not in _mounted([_stub()], project=project)
+    projection = _project([_stub()], project=project)
+    assert [e["name"] for e in projection.params["mcpServers"]] == [_WORK]
+    assert projection.hidden_tools == {(_WORK, "work_report")}
 
 
-_EVERY_HARNESS = {"opencode": opencode_projection, **_WHOLE_SERVER_HARNESSES}
+_EVERY_HARNESS = {"opencode": opencode_projection, **_RELAY_HARNESSES}
 
 
 @pytest.mark.parametrize("project", list(_EVERY_HARNESS.values()), ids=list(_EVERY_HARNESS))

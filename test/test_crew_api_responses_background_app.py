@@ -36,7 +36,8 @@ BACKGROUND = {**ASK, "background": True}
 def _grant_works(grants) -> None:
     """The grant works, and its token is still good when a long poll is answered."""
     names = ["bots_a_turn_may_run", "memory_setting", "holds_scope", "works_now", "verify"]
-    grants.mock_add_spec([*names, "update", "_working_grant"])
+    grants.mock_add_spec([*names, "update", "_working_grant", "revoke_asked"])
+    grants.revoke_asked.return_value = False
     grants._working_grant.return_value = {"kind": "local", "status": "active"}
     grants.holds_scope.return_value = True
     grants.works_now.return_value = True

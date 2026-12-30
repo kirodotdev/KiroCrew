@@ -4,7 +4,7 @@ A build before the hold stored a built-in's ``permissions.pods`` entry and every
 entry with the rest of what its copy shipped, so the set it left holds both with no
 approval of the owner's. ``builtin_owner_held`` reads each such entry as waiting until the
 owner approves it on the app's page, which records it beside the set. These tests store
-that base-shaped set, run the start's rewrite (``register_builtin_apps``'s own line), and
+that base-shaped set, run the rewrite an adoption makes (``deleted_copy_baseline``'s own line), and
 check the app token and ``ctx.pods`` refuse both until the owner's approval admits them; a
 record that cannot be read holds them again, and a third-party app's install approval is
 left as it is. A fresh install whose trust card listed both asks the owner once, on that
@@ -21,6 +21,7 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew.apps import (
+    builtin_adoption_pins,
     builtin_host_grants,
     builtin_owner_held,
     manager,
@@ -92,21 +93,22 @@ def _stored() -> dict:
 
 
 def _ship_as_built_in(monkeypatch) -> None:
-    """APP's shipped host-grants row holds HELD_API: from here APP is a built-in's name."""
+    """APP's pin row holds HELD_API: from here APP is a former built-in's name."""
     row = (builtin_host_grants.HostGrants(app=APP, owner_held_api_entries=(HELD_API,)),)
-    monkeypatch.setattr(builtin_host_grants, "builtin_host_grants", lambda: row)
-    monkeypatch.setattr(builtin_host_grants, "_frozen_or_none", lambda: ())
+    monkeypatch.setattr(builtin_host_grants, "_frozen_or_none", lambda: row)
+    names = builtin_adoption_pins.adoption_pin_names() | {APP}
+    monkeypatch.setattr(builtin_adoption_pins, "adoption_pin_names", lambda: names)
 
 
 def _start() -> None:
-    """The rewrite a start makes of a built-in's set (``register_builtin_apps``)."""
+    """The rewrite an adoption makes of a built-in's set (``deleted_copy_baseline``)."""
     manifest = manager.get_app_manifest(APP)
     manager._write_approved_grants(
         APP,
         manager.builtin_approved_grants(
             grant_source(manifest),
             manager._read_approved_grants(APP),
-            builtin_host_grants.owner_held_api_entries(APP),
+            frozenset({HELD_API}),
         ),
     )
 
@@ -180,7 +182,6 @@ def test_a_record_of_the_approval_that_cannot_be_read_holds_them_again(home, mon
 
 
 def test_a_third_party_app_keeps_what_its_install_approved(home, monkeypatch) -> None:
-    monkeypatch.setattr(builtin_host_grants, "builtin_host_grants", lambda: ())
     monkeypatch.setattr(builtin_host_grants, "_frozen_or_none", lambda: ())
 
     approved = manager._read_approved_grants(APP)

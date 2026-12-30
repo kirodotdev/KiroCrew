@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { compile } from '@tailwindcss/node'
@@ -298,7 +298,7 @@ describe('four-edge safe-area utilities compile to every edge', () => {
     const body = rule('.p-safe ')
     expect(body).toContain('padding-top: var(--safe-area-top, env(safe-area-inset-top))')
     expect(body).toContain('padding-right: env(safe-area-inset-right)')
-    expect(body).toContain('padding-bottom: env(safe-area-inset-bottom)')
+    expect(body).toContain('padding-bottom: var(--safe-area-bottom, env(safe-area-inset-bottom))')
     expect(body).toContain('padding-left: env(safe-area-inset-left)')
   })
 
@@ -309,7 +309,7 @@ describe('four-edge safe-area utilities compile to every edge', () => {
     const body = rule(selector)
     expect(body).toContain(`padding-top: max(var(--safe-area-top, env(safe-area-inset-top)), ${gutter})`)
     expect(body).toContain(`padding-right: max(env(safe-area-inset-right), ${gutter})`)
-    expect(body).toContain(`padding-bottom: max(env(safe-area-inset-bottom), ${gutter})`)
+    expect(body).toContain(`padding-bottom: max(var(--safe-area-bottom, env(safe-area-inset-bottom)), ${gutter})`)
     expect(body).toContain(`padding-left: max(env(safe-area-inset-left), ${gutter})`)
     expect(body.match(/padding-/g)).toHaveLength(4)
   })
@@ -369,7 +369,7 @@ describe('side-rail utilities split the side insets', () => {
   it('p-safe-shell keeps top and bottom and clears the shell part of each side', () => {
     const body = rule('.p-safe-shell')
     expect(body).toContain('padding-top: var(--safe-area-top, env(safe-area-inset-top))')
-    expect(body).toContain('padding-bottom: env(safe-area-inset-bottom)')
+    expect(body).toContain('padding-bottom: var(--safe-area-bottom, env(safe-area-inset-bottom))')
     expect(body).toContain('padding-left: var(--safe-area-shell-left, env(safe-area-inset-left))')
     expect(body).toContain('padding-right: var(--safe-area-shell-right, env(safe-area-inset-right))')
     expect(body.match(/padding-/g)).toHaveLength(4)
@@ -604,7 +604,7 @@ describe('fixed surfaces inset themselves from the safe area', () => {
       'A `fixed` style-module object pinned to a screen edge lands under the Dynamic Island / '
         + 'home indicator, and neither the className nor the inline-style scan can see it.\n'
         + "Wrap the offset — top: 'calc(var(--safe-area-top, 0px) + 18px)' (top goes through the "
-        + "display-mode-gated variable), other edges: 'calc(env(safe-area-inset-bottom, 0px) + 18px)'.\n\n"
+        + "display-mode-gated variable), bottom: 'calc(var(--safe-area-bottom) + 18px)', sides: 'calc(env(safe-area-inset-left, 0px) + 18px)'.\n\n"
         + `Violations:\n${violations.join('\n')}`,
     ).toEqual([])
   })
@@ -646,5 +646,100 @@ describe('fixed surfaces inset themselves from the safe area', () => {
     expect(indexCss).toMatch(
       /@media\s*\(display-mode:\s*standalone\),\s*\(display-mode:\s*fullscreen\)\s*\{\s*:root\s*\{\s*--safe-area-top:\s*env\(safe-area-inset-top,\s*0px\)/,
     )
+  })
+})
+
+/**
+ * The BOTTOM inset is read through `--safe-area-bottom`, never bare env(). The
+ * AEA browser's Android WebView reports a ~37px bottom inset while the page ends
+ * above the system bar, which painted a dead band below the app.
+ * index.html marks that WebView by its user agent, and design-tokens.css zeroes
+ * the token under the mark. Every other UA keeps the real inset: iOS browsers
+ * put the home indicator over the page once the toolbar minimizes. A surface
+ * that reads env(safe-area-inset-bottom) itself skips the mark and brings the
+ * band back, so the source is pinned: jsdom has no env() to measure.
+ */
+describe('the bottom inset goes through --safe-area-bottom', () => {
+  const TOKENS = 'src/styles/design-tokens.css'
+  const TOKEN_FALLBACK = 'var(--safe-area-bottom, env(safe-area-inset-bottom))'
+  const MARK = 'data-false-safe-area'
+
+  /** Every shipped source the browser can read the inset from. */
+  function sources(dir: string): string[] {
+    return readdirSync(dir).flatMap(entry => {
+      const full = join(dir, entry)
+      if (statSync(full).isDirectory()) return entry === 'test' ? [] : sources(full)
+      return /\.(tsx?|css)$/.test(entry) && !/\.test\.tsx?$/.test(entry) ? [full] : []
+    })
+  }
+
+  it('has no raw env(safe-area-inset-bottom) outside the tokens file', () => {
+    const files = [...sources(SRC), join(WEBSITE_ROOT, 'index.html')]
+    const violations: string[] = []
+    for (const file of files) {
+      const rel = repoRelative(file)
+      if (rel === TOKENS) continue
+      // The var()'s own fallback (tailwind-theme.css, a stylesheet-load race) is the token.
+      const text = readFileSync(file, 'utf8').split(TOKEN_FALLBACK).join('')
+      text.split('\n').forEach((line, i) => {
+        if (line.includes('env(safe-area-inset-bottom')) violations.push(`${rel}:${i + 1}: ${line.trim().slice(0, 140)}`)
+      })
+    }
+    expect(
+      violations,
+      'Read the bottom inset as var(--safe-area-bottom): it is zeroed for the AEA Android WebView, '
+        + 'whose bottom env() inset is false.\n\n'
+        + `Violations:\n${violations.join('\n')}`,
+    ).toEqual([])
+  })
+
+  it('declares the token as the real inset, zeroed only under the mark', () => {
+    const tokens = readFileSync(join(WEBSITE_ROOT, TOKENS), 'utf8')
+    const root = tokens.match(/:root\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
+    expect(root).toContain('--safe-area-bottom: env(safe-area-inset-bottom, 0px);')
+    expect(tokens).toMatch(new RegExp(`html\\[${MARK}\\]\\s*\\{\\s*--safe-area-bottom:\\s*0px;\\s*\\}`))
+    // Nothing else zeroes it: a second rule would take the inset from every UA.
+    expect(tokens.match(/--safe-area-bottom:/g)).toHaveLength(2)
+    // And the stylesheet the browser gets carries both.
+    expect(readIndexCss()).toContain(`html[${MARK}]`)
+  })
+
+  describe('index.html marks the AEA Android WebView only', () => {
+    const html = readFileSync(join(WEBSITE_ROOT, 'index.html'), 'utf8').split('%BASE_URL%').join('/')
+    const parsed = new DOMParser().parseFromString(html, 'text/html')
+    const script = () => {
+      const found = Array.from(parsed.querySelectorAll('script')).find(s => s.textContent?.includes(MARK))
+      expect(found, `no script sets ${MARK}`).toBeDefined()
+      return found!
+    }
+    const runWith = (ua: string) => {
+      document.documentElement.removeAttribute(MARK)
+      const spy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(ua)
+      try { new Function(script().textContent ?? '')() } finally { spy.mockRestore() }
+      return document.documentElement.hasAttribute(MARK)
+    }
+    afterEach(() => document.documentElement.removeAttribute(MARK))
+
+    it('runs as a plain head script, before first paint', () => {
+      const s = script()
+      expect(s.parentElement?.tagName).toBe('HEAD')
+      for (const attr of ['src', 'type', 'defer', 'async']) expect(s.hasAttribute(attr)).toBe(false)
+    })
+
+    it('marks the AEA browser on Android', () => {
+      // The reporting device's shape (Pixel, Android 17, AEA 3.451, WebView Chromium 151).
+      expect(runWith('Mozilla/5.0 (Linux; Android 17; Pixel 11 Pro Build/AP4A; wv) AppleWebKit/537.36 '
+        + '(KHTML, like Gecko) Version/4.0 Chrome/151.0.0.0 Mobile Safari/537.36 AEAMobile/3.451.3.5598')).toBe(true)
+    })
+
+    it('leaves iOS Safari, AEA on iOS and other Android browsers on the real inset', () => {
+      for (const ua of [
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/19.0 Mobile/15E148 Safari/604.1',
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 AEAMobile/3.451.3',
+        'Mozilla/5.0 (Linux; Android 17; Pixel 11 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Mobile Safari/537.36',
+        'Mozilla/5.0 (Linux; Android 17; Pixel 11 Pro; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/151.0.0.0 Mobile Safari/537.36',
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36',
+      ]) expect(runWith(ua), ua).toBe(false)
+    })
   })
 })

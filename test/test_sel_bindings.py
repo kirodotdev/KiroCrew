@@ -107,7 +107,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_writer_loop": ("function", False, "b60c5fea256e", "sel"),
     "flush": ("function", False, "a9c45e0c08a5", "sel"),
     "log": ("function", False, "105f9e23f712", "sel"),
-    "log_api_access": ("function", False, "0144e5c4e26e", "sel"),
+    "log_api_access": ("function", False, "8a1e81408cf9", "sel"),
     # `redact` added for the context-less MCP gateway daemon (OTLP host audit).
     "log_governance_decision": ("function", False, "e8cd16882ec6", "sel"),
     "log_governance_degraded": ("function", False, "9b129b9270d1", "sel"),

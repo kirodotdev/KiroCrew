@@ -10,12 +10,13 @@
 import type { ChatMessage, ChatSlot } from '../../types'
 import type { ElicitationField, ElicitationMeta } from '../chat/ElicitationCard'
 import { offeredReplyOptions } from '../chat/command-center/model'
+import type { QuestionOptionBrief, QuestionRecommendation } from '../../types/questionBrief'
 
 /** One question of a question card, as `chat.pendingQuestions` stores it. */
-export interface CardQuestion {
+export interface CardQuestion extends QuestionRecommendation {
   question: string
   header?: string
-  options: Array<{ label: string; description?: string }>
+  options: Array<{ label: string; description?: string } & QuestionOptionBrief>
   multiSelect?: boolean
   choicesOnly?: boolean
 }
@@ -34,6 +35,8 @@ export type NeedsMeAsk =
       command: string
       /** What a yes covers for the rest of the session (`sessionAllowLabel`). */
       sessionAllow?: string
+      /** The catalog row of a cloud command that cannot be undone (`isIrreversible`). */
+      softConfirm?: string
       /** The row was already settled when it was read (another tab, the session). */
       resolved?: string
     }
@@ -80,7 +83,7 @@ function approvalTool(meta: Record<string, unknown>): string {
 /** The exact input the person approves: the shell command when there is one,
  *  else the tool's raw arguments. Never a summary. */
 function approvalCommand(meta: Record<string, unknown>): string {
-  const full = str(meta.full_command)
+  const full = str(meta.full_command) || str(meta.shown_command)
   if (full) return full
   const input = meta.tool_input
   if (typeof input === 'string') return input
@@ -110,7 +113,7 @@ export function collectAsks(
       const resolved = str(meta.resolved)
       const key = approvalKey(requestId, requestMid)
       if (resolved && !opts.settled?.has(key)) continue
-      asks.push({ kind: 'approval', requestId, requestMid, tool: approvalTool(meta), purpose: str(meta.tool_purpose), command: approvalCommand(meta), ...(str(meta.session_allow) ? { sessionAllow: str(meta.session_allow) } : {}), ...(resolved ? { resolved } : {}) })
+      asks.push({ kind: 'approval', requestId, requestMid, tool: approvalTool(meta), purpose: str(meta.tool_purpose), command: approvalCommand(meta), ...(str(meta.session_allow) ? { sessionAllow: str(meta.session_allow) } : {}), ...(str(meta.soft_confirm) ? { softConfirm: str(meta.soft_confirm) } : {}), ...(resolved ? { resolved } : {}) })
     } else if (m.role === 'elicitation') {
       const em = meta as ElicitationMeta
       if (em.resolved) continue

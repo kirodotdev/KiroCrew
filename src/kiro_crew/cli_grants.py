@@ -56,9 +56,10 @@ import urllib.request
 from typing import Any, Final
 
 from kiro_crew.cli_server_peer import (
-    _CLI_LOOPBACK,
     _GatewayPeerRefused,
     _owner_verified_secret_urlopen,
+    loopback_dial_host,
+    loopback_url_host,
 )
 from kiro_crew.config.loader import read_local_secret
 from kiro_crew.port_resolution import resolve_client_port
@@ -74,6 +75,11 @@ _REQUESTS: Final = "/v1/crew/owner/grant-requests"
 _BOTS_CHAT: Final = "bots:chat"
 #: The memory settings an approval may name, as the route accepts them.
 MEMORY_SETTINGS: Final = ("read", "read_write", "none")
+#: The scopes ``create-remote`` may name, as the route accepts them
+#: (``crew_api_owner_remote.SCOPES``), and the days it accepts.
+REMOTE_SCOPES: Final = ("responses:write", "approvals:answer", "bots:manage", "owner:read")
+REMOTE_DAYS: Final = 30
+REMOTE_DAYS_MAX: Final = 90
 #: Line and paragraph separators that safe_terminal_line leaves as written.
 #: Format characters go through drop_format_chars; tabs become spaces in _shown.
 _NEVER_SHOWN: Final = frozenset({"Zl", "Zp"})
@@ -83,6 +89,9 @@ _NOT_VERIFIED: Final = "reported by the app, not verified"
 #: socket before any request bytes were written. Any other failure is unknown.
 _NOT_APPROVED: Final = frozenset({"gateway-refused", "gateway-not-verified"})
 _AUDIT_TEXT_MAX: Final = 64
+#: The same for a row that names a credential by its name: the longest name the gateway
+#: takes (``local_authorization.CLIENT_NAME_MAX``).
+_AUDIT_NAME_MAX: Final = 80
 
 
 class _Refused(Exception):
@@ -165,11 +174,11 @@ def _send(req: urllib.request.Request, port: int) -> Any:
 
 def _credential(port: int) -> str:
     """A two-minute owner credential for the Crew API, minted for this one use."""
-    secret = read_local_secret(port, dial_host=_CLI_LOOPBACK)
+    secret = read_local_secret(port, dial_host=loopback_dial_host(port))
     if not secret:
         raise _Refused("gateway not running; start it with: kirocrew gateway")
     mint = urllib.request.Request(
-        f"http://{_CLI_LOOPBACK}:{port}/api/token/local?ttl=2m&kind=session",
+        f"http://{loopback_url_host(port)}:{port}/api/token/local?ttl=2m&kind=session",
         headers={"X-Local-Secret": secret},
     )
     try:
@@ -199,7 +208,7 @@ def _call_with(
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(
-        f"http://{_CLI_LOOPBACK}:{port}{path}", data=data, headers=headers, method=method
+        f"http://{loopback_url_host(port)}:{port}{path}", data=data, headers=headers, method=method
     )
     try:
         return _send(req, port)
@@ -364,8 +373,9 @@ def _described(row: dict[str, Any], now: float, giving: dict[str, Any] | None) -
     return lines
 
 
-def _audit_text(value: str) -> str:
-    return "".join(c for c in value if " " <= c <= "~")[:_AUDIT_TEXT_MAX]
+def _audit_text(value: str, kind: str) -> str:
+    most = _AUDIT_NAME_MAX if kind == "name" else _AUDIT_TEXT_MAX
+    return "".join(c for c in value if " " <= c <= "~")[:most]
 
 
 def _audit_refused(
@@ -381,7 +391,7 @@ def _audit_refused(
             operation=f"{OPERATION}.{verb}",
             outcome="denied",
             source="cli",
-            resources=f"{kind}={_audit_text(target_id)}",
+            resources=f"{kind}={_audit_text(target_id, kind)}",
             error=reason,
         )
     except Exception:  # noqa: BLE001 -- the audit row must never change the outcome

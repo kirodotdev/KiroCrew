@@ -308,6 +308,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         "learn_add",
         blocks_persisted_mode=is_incognito_transcript,
         memory_route=True,
+        memory_write=True,
     )
     if refusal is not None:
         return refusal
@@ -376,7 +377,7 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     try:
         cleaned = validate_tool_args(fields, LEARN_ADD_SCHEMA)
     except ValidationError as exc:
-        return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"error": str(exc), "code": "validation_error"}, status=400)
     rule = cleaned["rule"]
     if not rule:
         return web.json_response({"error": "rule is required"}, status=400)
@@ -1022,6 +1023,7 @@ async def api_lessons_delete(request: web.Request) -> web.Response:
         "lessons.delete",
         blocks_persisted_mode=is_incognito_transcript,
         memory_route=True,
+        memory_write=True,
     )
     if refusal is not None:
         return refusal
@@ -1254,6 +1256,7 @@ async def api_lessons_update(request: web.Request) -> web.Response:
         "lessons.update",
         blocks_persisted_mode=is_incognito_transcript,
         memory_route=True,
+        memory_write=True,
     )
     if refusal is not None:
         return refusal
@@ -1395,7 +1398,11 @@ async def api_lessons_trigger(request: web.Request) -> web.Response:
     state: DashboardState = request.app["state"]
     sk = request.headers.get("X-Session-Key", "")
     refusal = await _recognize_session(
-        state, sk, "lessons.trigger", blocks_persisted_mode=is_incognito_transcript
+        state,
+        sk,
+        "lessons.trigger",
+        blocks_persisted_mode=is_incognito_transcript,
+        memory_write=True,
     )
     if refusal is not None:
         return refusal

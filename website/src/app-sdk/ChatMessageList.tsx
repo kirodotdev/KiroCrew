@@ -26,7 +26,7 @@ import { useStableMessageKey } from '../chat-core/transcript/useStableMessageKey
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import CollapsibleToolGroup from '../pages/chat/CollapsibleToolGroup'
 import TurnBlock from '../pages/chat/TurnBlock'
-import { createDisplayItemReconciler, hasToolStep, isSynthesisInjection, opensDisplayTurn, REASONING_ROLES } from '../pages/chat/groupDisplayItems'
+import { createDisplayItemReconciler, CREWMATE_MCP_APP_ROLE, hasToolStep, isSynthesisInjection, opensDisplayTurn, REASONING_ROLES } from '../pages/chat/groupDisplayItems'
 import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { isHiddenSupersededSteer } from '../pages/chat/groupDisplayItems'
 import { isJumpTarget, useJumpReveal } from '../hooks/JumpRevealContext'
@@ -243,6 +243,9 @@ export type { TranscriptEarlierPaging, VirtualTranscriptHandle }
 
 const NO_DRIVING_RUNS: readonly DrivingRun[] = []
 
+/** An MCP App's row in a Bot's chat: its iframe holds what the person typed. */
+const isMcpAppRow = (item: DisplayItem): boolean => item.kind === 'single' && item.msg.role === CREWMATE_MCP_APP_ROLE
+
 /** One virtualized row's content. memo(): a settled row gets the SAME `item`
  *  object back from the reconcile and the same `renderItem` while nothing it
  *  draws from has moved, so a streaming flush or a keystroke in the host's
@@ -367,7 +370,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
       if (item.kind === 'single' && isSynthesisInjection(item.msg)) {
         flushTurn(true)
         turnItems.push(item)
-      } else if (item.kind === 'single' && opensDisplayTurn(item.msg)) {
+      } else if (item.kind === 'single' && (opensDisplayTurn(item.msg) || item.msg.role === CREWMATE_MCP_APP_ROLE)) {
         flushTurn(true)
         turns.push(item)
       } else {
@@ -686,6 +689,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
         onTopReached={transcript.onTopReached}
         prefetchStartIndex={transcript.prefetchStartIndex}
         announcement={transcript.announcement}
+        keepMounted={displayItems.some(isMcpAppRow) ? isMcpAppRow : undefined}
         isRowHidden={hiddenRow != null ? isRowHidden : undefined}
         hiddenRowStripUncovered={hiddenRow?.stripUncovered === true}
       />

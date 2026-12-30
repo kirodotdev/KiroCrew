@@ -52,6 +52,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import { SettingsLink } from '../../components/SettingsLink'
 import type { ExternalTerminalFallbackNote } from '../../lib/externalTerminal'
 import { TOGGLE_SIDE_TERMINAL_EVENT } from '../../lib/panelToggleShortcuts'
+import { usePaneOnline } from '../../lib/offlineReading'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { lazyRetry } from '../../components/lazyRetry'
 import { fetchFileRead } from '../../utils/fileReadQuery'
@@ -219,6 +220,8 @@ interface SidePanelProps {
    *  refused chat never writes into the session that owns the key. Unset, the
    *  panel treats `slot` as confirmed. */
   persistSlot?: string
+  /** The chat whose bound app tabs may start now (`McpAppTabBody`'s `mayStart`). */
+  appStartSlot?: string
   /** A storage key for ONE width the host keeps whatever the slot (the Bots
    *  page's `BOTS_SIDE_PANEL_WIDTH_KEY`). Set, the width is read from and saved
    *  to that key alone, never per chat and never the shared seed the chats
@@ -375,7 +378,7 @@ interface SidePanelProps {
  * documents live as tabs instead of replacing the panel.
  */
 export default function SidePanel({
-  tabsCtl, slot, slotOwner, persistSlot, widthKey, onFileOpen, onOpenWorkingTreeDiff, onArtifactOpen, onAddToContext, onComposerInsert,
+  tabsCtl, slot, slotOwner, persistSlot, appStartSlot, widthKey, onFileOpen, onOpenWorkingTreeDiff, onArtifactOpen, onAddToContext, onComposerInsert,
   projectDir, navLinks, navResolving, sources, selectedSourceUrl, onSelectSource, onReconcileSource, onDismissSource,
   issues, selectedIssueUrl, onSelectIssue, onReconcileIssue,
   onAddSourceToChat, onSubmitComments, connected = true, onFileSave, onClose, panelHidden,
@@ -449,7 +452,7 @@ export default function SidePanel({
   // would close.
   const { data: summaryMeta } = useQuery({
     queryKey: ['session-summary', slot],
-    queryFn: () => api.sessionSummary(slot),
+    queryFn: ({ signal }) => api.sessionSummary(slot, signal),
     // No slot (a host whose thread is not confirmed yet) ⇒ nothing to ask about.
     enabled: !!slot,
     staleTime: Infinity,
@@ -700,9 +703,16 @@ export default function SidePanel({
   // rendered by the always-mounted BottomTerminalPanel root — this tab is
   // already gone by then.
   const deleteTerminalSession = useDeleteTerminalSession()
+  const paneOnline = usePaneOnline()
+  // Read when the close runs: a batch close awaits its confirm, and the link
+  // can drop before the user answers it.
+  const paneOnlineRef = useRef(paneOnline)
+  paneOnlineRef.current = paneOnline
   const handleCloseTab = useCallback((id: string) => {
     const t = tabs.find(x => x.id === id)
     if (t?.kind === 'terminal' && t.sessionId) {
+      // An embedded pane offline cannot stop the shell, so the tab stays.
+      if (!paneOnlineRef.current) return
       deleteTerminalSession.mutate(t.sessionId)
       disposeTerminalSession(t.sessionId)
     }
@@ -767,14 +777,25 @@ export default function SidePanel({
     const dirtyIds = new Set(dirty.map(t => t.id))
     const lastCopyLive = lastCopy.filter(t => !dirtyIds.has(t.id))
     const unreadLive = unread.filter(t => !dirtyIds.has(t.id))
+    // A mounted file or artifact tab's comment draft, or comments a full
+    // localStorage refused, are lost or left behind when the batch unmounts its
+    // panel without that panel's own close guard. They are named here and,
+    // once confirmed, discarded through that panel so a draft's saved copy
+    // does not come back on reopen.
+    const withComments = liveTargets.flatMap(tab => {
+      const handle = panelHandles.current.get(tab.id)
+      return handle?.hasUnsavedComments() ? [{ tab, handle }] : []
+    })
     const ask = batchCloseConfirm(
       dirty.map(tab => ({ name: tab.title, path: tab.path })),
       shells,
       lastCopyLive.map(tab => ({ name: tab.title, path: tab.path })),
       unreadLive.map(tab => ({ name: tab.title, path: tab.path })),
+      withComments.map(({ tab }) => ({ name: tab.title, path: tab.path })),
     )
     if (ask && !await confirm(ask)) return
     if (currentSlotRef.current !== slot) return
+    withComments.forEach(({ handle }) => handle.discardComments())
     liveTargets.forEach(tab => handleCloseTab(tab.id))
   }
   // The chip's × and middle-click. A file or artifact tab whose panel is
@@ -965,7 +986,7 @@ export default function SidePanel({
               separator={i > 0 && t.id !== activeId && dynamicTabs[i - 1].id !== activeId}
               instantLayout={resizing || slotSwitched || dimAnimating}
               onSelect={() => { void requestActive(t.id, activeId) }}
-              onClose={() => handleCloseTabs([t])}
+              onClose={() => closeTabFromChip(t)}
               onCloseDirect={() => closeTabFromChip(t)}
               closeOthersDisabled={dynamicTabs.length === 1}
               closeRightDisabled={i === dynamicTabs.length - 1}
@@ -1468,7 +1489,7 @@ export default function SidePanel({
           return (
             <div key={`${tabSlot}\u001F${t.id}`} className="absolute inset-0" style={{ display: shown ? 'block' : 'none' }} aria-hidden={!shown}>
               {t.kind === 'app'
-                ? <McpAppTabBody tab={t} slot={tabSlot} />
+                ? <McpAppTabBody tab={t} slot={tabSlot} mayStart={tabSlot === appStartSlot} />
                 /* `active` means visible to the USER, so it carries `panelHidden` for the
                    reason the `TabBody` above gives: a hidden panel still has a selected
                    tab, and `shown` alone would leave a collapsed panel's app polling and

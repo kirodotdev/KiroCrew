@@ -177,6 +177,7 @@ def _interrupted_opener_kind(row: dict) -> str:
         "cron": "a scheduled job",
         "mcp_app": "an app message",
         "resource": "a resource subscription wake",
+        "webhook": "a webhook message",
         "synthesis": "a sub-agent synthesis",
     }.get(kind if isinstance(kind, str) else "", "an automated message")
 
@@ -228,6 +229,14 @@ def _partial_turn_output(rows: list[dict], *, user_cap: int, assist_cap: int) ->
     return "\n".join(assistant_parts)
 
 
+def opens_turn(row: dict, opener_inject_kinds: AbstractSet[str]) -> bool:
+    """Whether *row* opened a turn: a request, or an automated delivery of one of the kinds."""
+    if row.get("role") == "inject":
+        meta = row.get("meta")
+        return isinstance(meta, dict) and meta.get("injectKind") in opener_inject_kinds
+    return row.get("role") in _TURN_OPENER_ROLES and not _is_steer_row(row)
+
+
 def build_interrupted_turn_preamble(
     messages: list[dict],
     current: dict | None = None,
@@ -268,13 +277,7 @@ def build_interrupted_turn_preamble(
                 break
     opener_idx = -1
     for i in range(end - 1, -1, -1):
-        role = messages[i].get("role")
-        meta = messages[i].get("meta")
-        if (role in _TURN_OPENER_ROLES and not _is_steer_row(messages[i])) or (
-            role == "inject"
-            and isinstance(meta, dict)
-            and meta.get("injectKind") in opener_inject_kinds
-        ):
+        if opens_turn(messages[i], opener_inject_kinds):
             opener_idx = i
             break
     if opener_idx < 0:

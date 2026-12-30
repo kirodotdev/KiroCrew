@@ -93,6 +93,7 @@ from kiro_crew.acp.types import (
     EVENT_SUBAGENT_ACTIVITY,
     EVENT_SUBAGENT_LIST,
     LIMIT_STOP_REASONS,
+    MAX_STEERING_TEXT_CHARS,
     PROMPT_ANSWER_EVENTS,
     PROVIDER_LABEL_DEFAULT,
     PROVIDER_LABEL_KAS,
@@ -150,6 +151,7 @@ __all__ = [
     "EVENT_TOOL_CALL_UPDATE",
     "EVENT_TOOL_RESULT",
     "LIMIT_STOP_REASONS",
+    "MAX_STEERING_TEXT_CHARS",
     "NATIVE_CHILD_NOT_RESUMABLE",
     "NATIVE_CHILD_RUNNING_STATUSES",
     "PROMPT_ANSWER_EVENTS",
@@ -269,11 +271,11 @@ def is_user_worded_failure(exc: BaseException) -> bool:
 
     True for an ``AcpError`` with ``user_worded`` set (a curated formatter
     branch, or a raise site with fixed recovery wording such as an unavailable
-    model or a signed-out harness) whose ``transient`` verdict is not True. An
-    ``AcpPromptBusy`` follows the same bit: its text is the formatter's busy
-    wording only when that curated branch matched, and the fallback's provider
-    text otherwise. A retryable failure keeps a chat surface's generic "try
-    again" reply.
+    model or a signed-out harness), a retryable one included: a throttle's text
+    says what happened and to wait or pick another model, which a chat surface's
+    generic "try again" reply does not. An ``AcpPromptBusy`` follows the same bit:
+    its text is the formatter's busy wording only when that curated branch matched,
+    and the fallback's provider text otherwise.
 
     ``transient`` alone is not the test: it is a retry verdict set on every
     error frame, including the formatter's fallback that passes the provider's
@@ -288,4 +290,4 @@ def is_user_worded_failure(exc: BaseException) -> bool:
         return True
     if not isinstance(exc, AcpError) or isinstance(exc, (AcpTimeoutError, AcpProcessDied)):
         return False
-    return exc.user_worded and exc.transient is not True
+    return exc.user_worded

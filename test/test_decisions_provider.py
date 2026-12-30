@@ -311,6 +311,8 @@ class TestResolutionMatchesLegacy:
         scopes = {"tool_args": True, "compaction": True, STATE_KEY_MEMORY_TEXT: True}
         scopes[STATE_KEY_NUDGE_EVIDENCE] = True
         scopes["desktop_text"] = True
+        scopes["desktop_app_text"] = True
+        scopes["desktop_app_text_endpoint"] = DECISION_PROVIDER_ENDPOINT_DEFAULT
         scopes["moved_scopes_endpoint"] = DECISION_PROVIDER_ENDPOINT_DEFAULT
         keystone(
             {"enabled": True, "endpoint": DECISION_PROVIDER_ENDPOINT_DEFAULT, **scopes}

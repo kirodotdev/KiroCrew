@@ -25,6 +25,7 @@ const renderGeneral = () => renderWithProviders(<GeneralSettings />, { route: '/
 const zoomCtx = {
   zoom: 100,
   zoomSupported: true,
+  pageZoom: false,
   zoomIn: vi.fn(),
   zoomOut: vi.fn(),
   reset: vi.fn(),
@@ -57,6 +58,7 @@ const { mockUseTheme, DEFAULT_THEME } = vi.hoisted(() => {
     deleteCustomTheme: vi.fn(),
     loadCustomThemes: vi.fn(),
     installedThemeLoadFailed: false,
+    installedThemeLoadReason: null as string | null,
     customThemeDataMap: new Map(),
   }
   return { mockUseTheme: vi.fn(() => DEFAULT_THEME), DEFAULT_THEME }
@@ -813,6 +815,8 @@ describe('DisplayPanel – zoom setting', () => {
 
     expect(screen.getByText('Zoom Level')).toBeInTheDocument()
     expect(zoomInput().value).toBe('125')
+    // The keyboard hint the touch-browser test expects to be absent.
+    expect(screen.getByTitle(/Native window zoom/)).toBeInTheDocument()
     // Single zoom control only — the legacy Font Size stepper must be gone.
     expect(screen.queryByText('Font Size')).not.toBeInTheDocument()
 
@@ -823,6 +827,40 @@ describe('DisplayPanel – zoom setting', () => {
     await user.clear(zoomInput())
     await user.type(zoomInput(), '113{Enter}')
     expect(zoomCtx.setZoom).toHaveBeenCalledWith(113)
+  })
+
+  it('touch browser: renders the page-scale stepper (100–200%) with no keyboard hint', async () => {
+    const user = userEvent.setup()
+    zoomCtx.pageZoom = true
+    zoomCtx.zoom = 100
+    try {
+      renderPanel()
+      expect(zoomInput().value).toBe('100')
+      expect(zoomInput().min).toBe('100')
+      expect(zoomInput().max).toBe('200')
+      // A phone has no Cmd/Ctrl +/- to point at, and no browser-zoom hint either.
+      expect(screen.queryByTitle(/Native window zoom/)).not.toBeInTheDocument()
+      expect(screen.queryByTitle(/Use your browser's zoom/)).not.toBeInTheDocument()
+      // At 100% there is nothing smaller to step to.
+      expect(zoomRow().getByLabelText('Decrease')).toBeDisabled()
+      await user.click(zoomRow().getByLabelText('Increase'))
+      expect(zoomCtx.zoomIn).toHaveBeenCalledTimes(1)
+    } finally {
+      zoomCtx.pageZoom = false
+    }
+  })
+
+  it('touch browser: Increase is off at 200%, the top of the page-scale ladder', () => {
+    zoomCtx.pageZoom = true
+    zoomCtx.zoom = 200
+    try {
+      renderPanel()
+      expect(zoomRow().getByLabelText('Increase')).toBeDisabled()
+      expect(zoomRow().getByLabelText('Decrease')).not.toBeDisabled()
+    } finally {
+      zoomCtx.pageZoom = false
+      zoomCtx.zoom = 100
+    }
   })
 
   it('browser: shows the shortcut hint instead of a stepper', () => {
@@ -1081,6 +1119,19 @@ describe('DisplayPanel – theme load-error notice', () => {
     renderPanel()
     expect(screen.getByText(INSTALLED_COPY)).toBeInTheDocument()
     expect(screen.queryByText(EDITOR_COPY)).not.toBeInTheDocument()
+  })
+
+  it('shows why the gateway refused the pack under the notice', () => {
+    mockUseTheme.mockImplementation(() => ({
+      ...DEFAULT_THEME,
+      colorTheme: 'custom-manrope',
+      allThemes: THEMES,
+      installedThemeLoadFailed: true,
+      installedThemeLoadReason: 'overrides.css: 1 unclosed block',
+    }))
+    renderPanel()
+    expect(screen.getByText(INSTALLED_COPY)).toBeInTheDocument()
+    expect(screen.getByText('overrides.css: 1 unclosed block')).toBeInTheDocument()
   })
 
   it('shows the edit-or-swap copy for an unstyled editor-created theme', () => {

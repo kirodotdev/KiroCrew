@@ -239,6 +239,11 @@ def test_a_question_card_lists_its_options_and_says_why_was_not_written():
     assert "- Which name? (question card)\n  - Ada\n  - Bea\n  - Why it needs you" in text
 
 
+def test_a_thread_with_no_goal_has_no_goal_line():
+    text = _render([_item(1)], goal="  ")
+    assert "Goal" not in text and text.startswith("**Needs you**")
+
+
 def test_a_closed_item_is_left_out():
     assert "Item 1" not in _render([_item(1, state="accepted")])
 

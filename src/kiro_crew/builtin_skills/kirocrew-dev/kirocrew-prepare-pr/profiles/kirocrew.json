@@ -98,7 +98,7 @@
       "model_tier": "gpt-6.2-sol",
       "contract": ".github/workflows/codex-review.yml",
       "rubric": null,
-      "samples": 3
+      "samples": 4
     },
     {
       "name": "opus",

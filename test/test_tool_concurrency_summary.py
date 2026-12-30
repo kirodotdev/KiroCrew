@@ -1,0 +1,89 @@
+"""The red line of the tool concurrency bench (test/perf/tool_concurrency/summary.py)."""
+
+from __future__ import annotations
+
+import importlib.util
+from types import ModuleType
+
+import pytest
+from source_corpus import repo_root
+
+
+@pytest.fixture(scope="module")
+def summary() -> ModuleType:
+    path = repo_root() / "test" / "perf" / "tool_concurrency" / "summary.py"
+    spec = importlib.util.spec_from_file_location("tool_concurrency_summary", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _rows(tool: str, x1: int, x20: int, *, failures: int = 0, reasons=()) -> list[dict]:
+    rows = [
+        {"tool": tool, "shape": "per-session", "level": level, "p50_ms": p95, "p95_ms": p95}
+        for level, p95 in ((1, x1), (20, x20))
+    ]
+    rows[-1].update(failures=failures, reasons=list(reasons))
+    return rows
+
+
+def _result(*tools: list[dict]) -> dict:
+    # nothing_to_do at 300 ms sets the floor at 900 ms.
+    return {"cpus": 4, "rows": _rows("nothing_to_do", 30, 300) + [r for t in tools for r in t]}
+
+
+def test_a_tool_over_the_line_and_unlisted_turns_the_check_red(summary):
+    _, red, take_off = summary.table([_result(_rows("slow_tool", 100, 1000))], set())
+    assert red == ["slow_tool"] and take_off == []
+
+
+def test_a_listed_tool_over_the_line_stays_green(summary):
+    _, red, _ = summary.table([_result(_rows("slow_tool", 100, 1000))], {"slow_tool"})
+    assert red == []
+
+
+@pytest.mark.parametrize(
+    "x1, x20",
+    [(100, 800), (400, 850)],  # under 3x the baseline; then also under 3x its own x1
+)
+def test_a_listed_tool_under_the_line_is_printed_as_take_it_off(summary, x1, x20):
+    text, red, take_off = summary.table([_result(_rows("fixed", x1, x20))], {"fixed"})
+    assert red == [] and take_off == ["fixed"]
+    assert "Take it off `known_slow.txt`: fixed." in text
+
+
+def test_a_slow_single_call_does_not_make_a_listed_tool_look_fixed(summary):
+    # 2,800 ms is under 3x its own 1,300 ms, but over 3x the baseline's 300 ms.
+    text, red, take_off = summary.table([_result(_rows("slow_alone", 1300, 2800))], {"slow_alone"})
+    assert red == [] and take_off == []
+    assert "Take it off" not in text
+
+
+def test_take_it_off_needs_every_run_under_the_baseline_line(summary):
+    runs = [_result(_rows("fixed", 400, x20)) for x20 in (500, 600, 1000)]
+    _, _, take_off = summary.table(runs, {"fixed"})
+    assert take_off == []
+
+
+def test_a_timeout_is_red_even_for_a_listed_tool(summary):
+    rows = _rows("slow_tool", 100, 200, failures=1, reasons=["timed out after 60 s"])
+    _, red, take_off = summary.table([_result(rows)], {"slow_tool"})
+    assert red == ["slow_tool"] and take_off == []
+
+
+def test_the_line_takes_the_median_of_the_runs(summary):
+    runs = [_result(_rows("tool", 100, x20)) for x20 in (950, 400, 500)]
+    _, red, _ = summary.table(runs, set())
+    assert red == []
+
+
+def test_no_baseline_is_a_harness_error_and_the_verdict_is_unknown(summary):
+    text, red, _ = summary.table([{"rows": _rows("tool", 100, 1000)}], set())
+    assert red == ["harness"]
+    assert "| unknown |" in text
+
+
+def test_the_repo_list_names_real_bench_tools(summary):
+    listed = summary.known_slow()
+    assert listed and all(name.isidentifier() for name in listed)

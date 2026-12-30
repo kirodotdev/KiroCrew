@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import unicodedata
 from typing import Any
 
 from aiohttp import web
@@ -22,6 +23,7 @@ from kiro_crew.dashboard.handlers.cron_shared import _sel
 from kiro_crew.dashboard.state import DashboardState, append_and_surface
 from kiro_crew.lesson_events import LESSON_SOURCE_USER, lesson_writer_is_automatic
 from kiro_crew.llm_helpers import run_bg_oneliner
+from kiro_crew.vector_memory_constants import _DEFAULT_IGNORABLE_RE as _INVISIBLE_RE
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.cron")
 
@@ -125,7 +127,8 @@ async def _show_removal_in_saving_chat(
     is on (off by default: the agent's own notice is unchanged either way). Called only
     when ``show_in_chat`` is set: the agent's own save (the ``internal_auth`` test
     ``_surface_lesson_saved`` uses) on the default store. A key with no live chat (the Memory tab's own ``dashboard:ui``, a
-    sub-agent, a cron turn) draws nothing.
+    sub-agent, a cron turn) draws nothing. A conversation that others read gets the row
+    without the removed lesson's text, as its lesson replies do.
 
     While that chat runs turns the row waits until it stops, so a follow-up already queued
     runs first: a row under a turn's open chunk or tool rows stops ``_flush_segment``'s
@@ -138,6 +141,8 @@ async def _show_removal_in_saving_chat(
             return
         from kiro_crew.dashboard import chat_cards
         from kiro_crew.dashboard.session_control import caller_slot_key
+        from kiro_crew.dashboard.shared_conversation import SHARED_CONVERSATION_TEXT
+        from kiro_crew.messaging.dispatch import is_shared_session_key
 
         slot_key = caller_slot_key(state, sk)
         if not slot_key:
@@ -146,6 +151,8 @@ async def _show_removal_in_saving_chat(
         slot = state.get_slot(slot_key)
         if slot is None:
             return
+        if is_shared_session_key(sk):
+            removed = SHARED_CONVERSATION_TEXT
         turn = slot.task
         if turn is not None and not turn.done():
 
@@ -223,12 +230,27 @@ def _contradiction_verdict(text: str) -> str:
         and set(reply) == {"verdict", "situation", "old", "new"}
         and reply["verdict"] == "CONTRADICTORY"
         and all(
-            isinstance(reply[name], str) and reply[name].strip()
+            isinstance(reply[name], str) and _verdict_words(reply[name])
             for name in ("situation", "old", "new")
         )
+        # The two rules saying the same thing there is no contradiction.
+        and _verdict_words(reply["old"]) != _verdict_words(reply["new"])
     ):
         return "CONTRADICTORY"
     return "KEEP"
+
+
+def _verdict_words(value: str) -> str:
+    """*value* as the words it shows: split at whitespace first (a line break or tab
+    separates words), then control, format and other invisible characters dropped from
+    each word, and case folded: two rules that differ only in case do not contradict,
+    and keeping a lesson is the safe answer. A value of only invisible characters reads
+    as blank."""
+    words = (
+        _INVISIBLE_RE.sub("", "".join(ch for ch in word if unicodedata.category(ch)[0] != "C"))
+        for word in value.split()
+    )
+    return unicodedata.normalize("NFC", " ".join(word for word in words if word).casefold())
 
 
 async def _resolve_contradictions(

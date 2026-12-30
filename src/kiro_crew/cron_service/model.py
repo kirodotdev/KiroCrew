@@ -17,7 +17,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from kiro_crew.cron_service.schedule import _ahead_of_clock, _job_tz
+from kiro_crew.cron_service.schedule import _ahead_of_clock, _cron_occurrence_ts, _job_tz
 
 # The cron subsystem logs on one channel whichever owner emits the record, so an
 # operator's logger filter and the tests' caplog targets keep matching.
@@ -31,7 +31,7 @@ _AUTO_PAUSE_MAX = 10000
 # A job that has not paused by the default limit, because its limit is 0 or
 # above the default, is not left firing at full rate while it keeps failing.
 # From the failure that would have paused it at the default limit, each further
-# run waits at least this long after the previous run, doubling per failure up
+# run waits this long from the previous run's start or slot, doubling per failure up
 # to the cap, so such a job runs at most about once an hour instead of on its
 # own schedule. A success resets the counter and with it the backoff.
 _NEVER_PAUSE_BACKOFF_BASE_SECS = 300
@@ -227,6 +227,13 @@ class CronSchedule:
     cron_expr: str | None = None  # "min hour dom month dow"
 
 
+#: Shown on the Schedule page for a routine (``CronJob.works_in_apps``) that a change paused.
+ROUTINE_CHANGED_NOTE = (
+    "Paused: this job was changed, so it no longer works in apps as the routine you asked for. "
+    "Ask for it again in the Ask Kiro Crew panel, or resume it as an ordinary job."
+)
+
+
 @dataclass
 class CronJob:
     """A scheduled job."""
@@ -299,6 +306,10 @@ class CronJob:
     # ``delete_after_run`` one-shot is still retained by ``run_never_started``.
     # Reset at the start of every run.
     refusal_cannot_clear: bool = False
+    # Runtime-only (never serialized): THIS run is a person's Run of an ``at`` job
+    # before its time (``execution.starts_before_due``), so the job is kept, enabled,
+    # for that time. Set at the start of every run.
+    run_before_due: bool = False
     # Runtime-only (never serialized): set by the gateway when THIS run did
     # nothing a person would look for in the run history (a gateway job's quiet
     # tick, which woke no one, or a wait for the host sign-in that its notice
@@ -314,6 +325,10 @@ class CronJob:
     # previous run's outcome and the failure count as they were. Reset at the
     # start of every run.
     run_skipped: bool = False
+    # Runtime-only (never serialized): with ``run_skipped``, what THIS run's history row says
+    # when it did start: ``stopped`` by the person, or ``success`` for one that only could not
+    # record what it did. Reset at the start of every run.
+    run_row: str = ""
     # Runtime-only (never serialized): set by ``usage_limit_cron_hold`` when THIS
     # run met a spent usage limit and held the job for its reset, so the run's
     # history row is ``held`` and its kind ``usage_limit_held``, not a failure.
@@ -396,6 +411,10 @@ class CronJob:
     # writer that changed the items without the ids (an older build) leaves a
     # digest that does not match them, so the ids then name no entry.
     acked_item_ids_digest: str = ""
+    # Ids of saved acks whose notification does not say so yet. They outlive the
+    # last-20 trim, so an ack cut short by a restart is not added a second time
+    # (``dashboard/cron_note_ack.py``). Emptied as the notifications settle.
+    ack_receipts: list[str] = field(default_factory=list)
     created_by: str = ""  # Slack user ID of the creator (for DM fallback)
     # Provenance of a job seeded from a Schedule-page template, written once
     # by the dashboard create path only (other surfaces leave both ""):
@@ -456,6 +475,9 @@ class CronJob:
     # the Bot's live Profile, so the job never runs above either. "" = no grant.
     owner_member_id: str = ""
     owner_approval_mode: str = ""
+    # The person asked for it in the desktop agent's panel, so it works in their apps as a run of
+    # that agent (``dashboard.desktop_routine``). A change of its words or time clears it and pauses the job.
+    works_in_apps: bool = False
     last_posted_hash: str = ""  # hash of last result posted to Slack (dedup)
     consecutive_dupes: int = 0  # count of suppressed duplicate results
     last_posted_at: float = 0.0  # epoch when last Slack post was delivered (dedup reminder)
@@ -604,6 +626,22 @@ class CronJob:
     # keyed HMAC under an epoch kept beside the grant epochs, verifies.
     deny_rule_allows: list[str] = field(default_factory=list)
     deny_rule_allows_pin: str = ""
+
+    @property
+    def destination(self) -> tuple[str, str, str, str]:
+        """Where a run's result is posted. The ``last_posted_*`` and
+        ``last_failure_*`` anchors hold for it alone."""
+        return self.channel or "", self.thread_ts or "", self.channel_type, self.target_id
+
+    def end_routine(self) -> None:
+        """No routine any more (:attr:`works_in_apps`): it is not what the person asked the
+        panel for. Paused too, so it never works in apps by itself with nothing to stop it,
+        and off the owner's Trust, which was for what it did."""
+        self.works_in_apps = self.enabled = False
+        self.approval_mode = ""
+        self.user_paused = self.user_pause_requested = True
+        self.user_pause_generation += 1
+        self.last_error = ROUTINE_CHANGED_NOTE
 
     def set_run_result(self, value: str) -> None:
         """Record a result produced by the CURRENT run.
@@ -766,7 +804,9 @@ class CronJob:
 
         The delay counts from ``last_run_ts``. For an ``every`` job that is the
         start of the last run, because ``close_run`` restores the start time;
-        for a cron-expression job it is the last run's completion. Given *now*,
+        for a cron-expression job it is the last run's completion, so the delay
+        counts from the slot that run belongs to: from the completion, an hourly
+        job at the cap would miss every second slot. Given *now*,
         a ``last_run_ts`` more than one timer poll after it and after the clock
         counts no backoff: the host clock stepped back since the run, and the delay
         would add the step.
@@ -788,6 +828,8 @@ class CronJob:
             _NEVER_PAUSE_BACKOFF_BASE_SECS * 2 ** min(excess, 16),
             _NEVER_PAUSE_BACKOFF_MAX_SECS,
         )
+        if self.schedule.kind == "cron" and self.schedule.cron_expr:
+            last = _cron_occurrence_ts(self.schedule.cron_expr, last, _job_tz(self)) or last
         return float(last) + delay
 
     def audit_auto_pause_limit_change(self, previous: int | None, actor: str = "") -> None:

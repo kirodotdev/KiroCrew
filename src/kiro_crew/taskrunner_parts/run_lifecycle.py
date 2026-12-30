@@ -12,7 +12,7 @@ Instance fields written: ``_last_id_suffix``, ``_run_session_keys``, ``_runs``,
 ``_shutdown_started``, ``_stall_cancelled_ids``, ``_start_ids_in_flight``, ``_stop_frozen``,
 ``_stop_settles``, ``_tasks``.
 
-Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_sessions``,
+Instance fields read: ``_consolidator``, ``_ctx``, ``_fresh``, ``_on_run_dropped``, ``_sessions``,
 ``_start_lock``, ``_task_admission``, ``_work_dir``, ``_workspace_dir``.
 """
 
@@ -323,10 +323,7 @@ async def run(
                 await self._apersist_runs()
                 await self._taskq_end_run(run)
                 if run.branch_name:
-                    try:
-                        await git_coord.finalize(run)
-                    except Exception:
-                        logger.debug("Git finalize failed", exc_info=True)
+                    await self._finalize_git(run)
                 await self._workflow_finalize(run)
                 if self._consolidator:
                     self._consolidator.maybe_consolidate(history_key)
@@ -596,6 +593,8 @@ async def delete_run(self: TaskRunner, task_id: str) -> bool:
         )
     except Exception:
         logger.debug("SEL audit failed for delete_run %s", task_id)
+    if self._on_run_dropped is not None:
+        self._on_run_dropped(task_id)
     return True
 
 
@@ -682,6 +681,8 @@ async def cancel_paused(self: TaskRunner, task_id: str) -> bool:
                 for step, status in steps:
                     step.status = status
                 raise
+            if self._on_run_dropped is not None:
+                self._on_run_dropped(task_id)
             # A cancelled plan never runs, so the runtime its decomposition started is
             # freed here; a paused run's driver already freed its own.
             await release_unexecuted_run_runtime(self._sessions, task_id)
@@ -744,13 +745,21 @@ async def _settle_stopped_run(self: TaskRunner, run: Project, *, finalize_git: b
         await self._apersist_runs()
         await self._taskq_end_run(run)
         if run.branch_name and finalize_git:
-            try:
-                await git_coord.finalize(run)
-            except Exception:
-                logger.debug("Git finalize failed", exc_info=True)
+            await self._finalize_git(run)
         await self._workflow_finalize(run)
     finally:
         self._stop_settles.pop(run.task_id, None)
+
+
+async def _finalize_git(self: TaskRunner, run: Project) -> None:
+    """Clean up the run's worktree; a folder that is kept is named in the saved ``run.error``."""
+    error = run.error
+    try:
+        await git_coord.finalize(run)
+    except Exception:
+        logger.debug("Git finalize failed", exc_info=True)
+    if run.error != error:
+        await self._apersist_runs()
 
 
 async def _ensure_resumable_workspace(self: TaskRunner, run: Project, verb: str) -> bool:
@@ -768,17 +777,20 @@ async def _ensure_resumable_workspace(self: TaskRunner, run: Project, verb: str)
     """
     if not run.branch_name or await git_coord.workspace_is_valid(run):
         return True
+    run.error = ""
     if await git_coord.reinit_workspace_for_retry(run):
         return True
+    reason = f": {run.error}" if run.error else ""
     run.status = "failed"
     run.error = (
-        "Task Runner workspace worktree was lost and " f"could not be restored before {verb}"
+        "Task Runner workspace worktree was lost and "
+        f"could not be restored before {verb}{reason}"
     )
     run.finished_at = time.time()
     await self._apersist_runs()
     await self._notify(
         f"Error: {verb.capitalize()} failed",
-        "Workspace could not be restored",
+        f"Workspace could not be restored{reason}",
         run=run,
     )
     return False

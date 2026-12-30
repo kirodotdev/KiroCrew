@@ -22,6 +22,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from real_data_home import refuse_real_home
+
 from kiro_crew.config import loader
 from kiro_crew.memory_provider import app_client, resolver
 from kiro_crew.testing.wait import default_timeout
@@ -160,7 +162,9 @@ def _stored(data_path: Path, store: str) -> list[dict]:
 
 def set_provider(mode: str, provider_id: str = "", **extra: Any) -> None:
     """Write ``memory.provider`` into the isolated data home's config.json."""
+    refuse_real_home()
     path = loader.config_path()
+    refuse_real_home(path)  # what is written, when a test patched the resolver
     data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     memory = data.setdefault("memory", {})
     memory["provider"] = {"mode": mode, "id": provider_id, **extra}

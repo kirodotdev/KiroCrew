@@ -918,6 +918,47 @@ class TestChatTagApplier:
         assert slot.tags == ["a1b2c3d4-uuid"]  # stored by id, resolved by name
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("twin", [False, True])
+    async def test_a_tag_stored_decomposed_is_found_by_its_name(self, twin):
+        """The tool hands on a composed name; a tag stored composed goes first."""
+        vocab = list(_VOCAB) + [{"id": "cafe-1", "name": "Cafe\u0301", "agent": "add-remove"}]
+        if twin:
+            vocab.append({"id": "cafe-2", "name": "Caf\u00e9", "agent": "add-remove"})
+        _seed_grants(vocab)
+        slot = _FakeSlot(tags=[])
+        await _apply(_FakeState(vocab), slot, {"add": ["Caf\u00e9"]})
+        assert slot.tags == ["cafe-2" if twin else "cafe-1"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "stored, asked",
+        [
+            # Lowering "H" + U+0331 leaves two characters that compose to U+1E96.
+            pytest.param("\u1e96", "H\u0331", id="composed-in-lower-case-only"),
+            pytest.param("Later ", "later", id="blank-at-the-end"),
+        ],
+    )
+    async def test_a_stored_name_is_found_past_case_and_a_blank(self, stored, asked):
+        vocab = list(_VOCAB) + [{"id": "tag-1", "name": stored, "agent": "add-remove"}]
+        _seed_grants(vocab)
+        slot = _FakeSlot(tags=[])
+        await _apply(_FakeState(vocab), slot, {"add": [asked]})
+        assert slot.tags == ["tag-1"]
+
+    @pytest.mark.asyncio
+    async def test_two_tags_of_one_composed_name_are_refused(self):
+        """Neither is stored composed, so the name does not say which one is meant."""
+        vocab = list(_VOCAB) + [
+            {"id": "one", "name": "Re\u0301sum\u00e9", "agent": "add-remove"},
+            {"id": "two", "name": "R\u00e9sume\u0301"},
+        ]
+        _seed_grants(vocab)
+        slot = _FakeSlot(tags=[])
+        result = await _apply(_FakeState(vocab), slot, {"add": ["R\u00e9sum\u00e9"]})
+        assert result.startswith("Error: ambiguous_tag_name:")
+        assert slot.tags == []
+
+    @pytest.mark.asyncio
     async def test_id_wins_a_name_collision(self):
         """A name equal to a DIFFERENT tag's id resolves to the id's tag."""
         vocab = list(_VOCAB) + [

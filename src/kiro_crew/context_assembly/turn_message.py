@@ -32,6 +32,7 @@ from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
+from kiro_crew.context_assembly import scratch_moved as _scratch_moved
 from kiro_crew.context_assembly import sections as _sections
 from kiro_crew.context_assembly import session_start as _session_start
 from kiro_crew.context_assembly import store_admission as _store_admission
@@ -43,6 +44,7 @@ from kiro_crew.context_assembly import worker_mcp as _worker_mcp
 if TYPE_CHECKING:
     from kiro_crew.agent_sdk import ContextPromptProvider
     from kiro_crew.hooks import HookResult
+    from kiro_crew.slack.sender_label import ChannelServerDoor
 
 logger = logging.getLogger("kiro_crew.context")
 
@@ -96,6 +98,7 @@ def build_message(
     *,
     runtime_source: str | None = None,
     request_prefix_context: str | None = None,
+    once_prefix_context: str = "",
     exclude_last_n: int = 0,
     thread_replies_text: str | None = None,
     code_channel_text: str | None = None,
@@ -121,14 +124,15 @@ def build_message(
     tab_notices: list[Callable[[bool], None]] | None = None,
     include_channel_history: bool = True,
     quick_prompts: bool = True,
+    message_hooks: bool = True,
     shared_crew: bool = False,
     conductor_thread: bool = False,
     judge_reply: bool = False,
     sender_tags: bool = False,
     sender_tags_from: int | None = None,
-    auto_approves: bool = False,
     auto_reply_language: str = "",
     slack_sender: str | None = None,
+    slack_door: "ChannelServerDoor | None" = None,
     from_trusted_bot: bool = False,
     spawns_forbidden: bool = False,
     prompt_agent: str | None = None,
@@ -148,7 +152,10 @@ def build_message(
 
     Pass *request_prefix_context* for generated procedure/persona context
     that must appear before the current-request boundary while the actual
-    user slice remains the final prompt bytes.
+    user slice remains the final prompt bytes. Pass *once_prefix_context*
+    for the standing guidance *request_prefix_context* starts with: like the
+    ``[RUNTIME]`` line, it is sent once per conversation and again after
+    anything drops it, on a provider that reports its compactions.
 
     Set *shared_crew* on a turn of a Crew several people use: the message then
     says, before the request (after the ``[CURRENT USER]`` line when
@@ -172,6 +179,9 @@ def build_message(
     ``None``, every other caller's value, adds none of these. A sender also marks
     the turn as one a person sent (see *directive_user_origin*), unless it is a
     trusted bot's post. Set *from_trusted_bot* on such a post; its sender label stays.
+    Pass *slack_door* with it for a channel server's row
+    (``sender_label.channel_server_door``): the line and block then follow the
+    host's own owner answer and the Bot's own sender list, not the built-in Slack's.
 
     Set *spawns_forbidden* on a sub-agent run its spawn told not to create agents
     (``_SYSTEM_PREFIX``, a run that names no agent): every render of Kiro Crew's own
@@ -179,13 +189,6 @@ def build_message(
     block and a post-compaction one agree, and the skill index leaves out the packaged
     skills that start agents. A custom agent's own prompt keeps its span, and a
     crewmate's conductor its delegation rule; both keep every row.
-
-    Set *auto_approves* when the chat's own grant (YOLO or "Trust all tools")
-    answers this turn's tool approvals, read from the helpers the tool gate
-    decides by. A turn a person sent then carries the ``[APPROVAL MODE]`` note
-    (``turn.approval_mode_part``), which tells the model not to ask for
-    confirmation in prose. It changes nothing the gate decides. A conversation
-    that holds the note is sent its first line alone.
 
     *auto_reply_language* is the chat's stored reply language while
     ``dashboard.preferred_language`` is Auto (``reply_language.turn_language``):
@@ -216,9 +219,11 @@ def build_message(
     also change the rest of its prompt. It defaults to *session_key*.
 
     Pass *prompt_agent* when the session runs an agent the build is not told in
-    *agent*: the message then carries that agent's own prompt, and every other block
-    is the one *agent* gets. The heartbeat does this, because a named agent with no
-    skill mapping gets no triggered skill and no skills index.
+    *agent*: the message then carries that agent's own prompt, a minimal start names it
+    in ``[CURRENT AGENT]``, and every other block is the one *agent* gets. The heartbeat
+    does this, because a named agent with no skill mapping gets no triggered skill and no
+    skills index, and a channel guest's turn does it for a prompt the owner wrote
+    (``dispatch_tools.toolless_prompt_agent``).
 
     Pass *skill_trigger_text* to match skill triggers against it instead of
     *text*: the person's own request without the context the caller prefixed,
@@ -260,6 +265,9 @@ def build_message(
     *quick_prompts* off sends a leading quick-prompt token as written: the
     dashboard passes it for a chat option tap, whose label the model wrote.
 
+    *message_hooks* off leaves out what the owner's declarative message hooks (context
+    rules and transforms) add: the dashboard passes it for a channel guest's session.
+
     Pass *code_channel_text* for a Slack code channel the session did not open
     (``slack.code_channels.joined``): the channel's record and its earlier
     messages, screened when they were read. It is fenced as untrusted data, and
@@ -295,8 +303,8 @@ def build_message(
     _resend_steering = False
     from kiro_crew.agent_sdk import context_provider_of
     from kiro_crew.essential_delivery import (
-        APPROVAL_SLOT,
         FOLLOWUP_SLOT,
+        PREFIX_GUIDANCE_SLOT,
         PROJECT_SLOT,
         RULES_SLOT,
         RUNTIME_SLOT,
@@ -399,7 +407,7 @@ def build_message(
                     and not _session_head.restored(provider_native_documents)
                 ):
                     native_documents = provider_native_documents
-    from kiro_crew.agent_files import is_kirocrew_default_agent
+    from kiro_crew.agent_files import TOOL_LESS_AGENT_NAMES, is_kirocrew_default_agent
     from kiro_crew.agent_sdk.served_model_identity import crew_states_served_model
 
     # The model the live session reports serving, on a harness whose own system
@@ -424,7 +432,7 @@ def build_message(
         agent, project or template_dir, session_key
     )
     store_groups = _inclusion._spec_scoped_groups(keeps_stored, context_groups)
-    hook_result = self.hooks.on_message(text)
+    hook_result = self.hooks.on_message(text) if message_hooks else ctx.HookResult.passthrough()
 
     parts: list[str] = []
     # Set together with the user's text part when user_text_range is given.
@@ -532,6 +540,8 @@ def build_message(
             own_library=_own_library,
             own_worker=_own_worker,
             user_memory_loaded=user_memory_loaded,
+            recalls=agent not in TOOL_LESS_AGENT_NAMES,
+            session_key=session_key or "",
         )
     if _essentials and not is_new_session:
         parts.append(_essentials)
@@ -600,7 +610,11 @@ def build_message(
         #
         # Read from the chokepoint's lifecycle, not re-spelled here, so the
         # member re-injection below cannot drift onto a stale [PERMANENT RULES].
-        slim_resume = _member_turn.lifecycle is ctx.MemberLifecycle.SLIM_RESUME
+        # A minimal turn resumes the same way. Its lifecycle stays MINIMAL: it
+        # carries no member section.
+        slim_resume = _member_turn.lifecycle is ctx.MemberLifecycle.SLIM_RESUME or (
+            minimal_context and resumed
+        )
         reinject_on_resume = slim_resume and needs_reinjection
         # Preferences, lessons, steering and the member's essentials leave a native
         # conversation only through a compaction. On a harness that reports its
@@ -660,6 +674,18 @@ def build_message(
         _shown = (_history or {}) if _claude_resume else {}
         if _claude_resume:
             resend_agent_prompt = _session_head.history_may_lack(_shown, _prompt_agent)
+        # The third is a minimal turn whose history may have been compacted unseen: its
+        # session holds nothing else of Crew's that would tell the agent how to work.
+        # Or one that carries the prompt of an agent its session does not run (a channel
+        # guest's): the engine never learns that agent, so only a message can bring the
+        # prompt as it is now.
+        if (
+            minimal_context
+            and slim_resume
+            and not reinject_on_resume
+            and (not _held_resume or _prompt_agent != agent)
+        ):
+            resend_agent_prompt = True
         _fork: list[bool] = []
         agent_prompt = (
             ""
@@ -746,7 +772,7 @@ def build_message(
                 agent_prompt_block=sent_agent_prompt,
                 user_memory_loaded=user_memory_loaded,
                 # The next turn reads there whose prompt the conversation follows.
-                current_agent=_prompt_agent if _claude_resume else None,
+                current_agent=(_prompt_agent if _claude_resume or prompt_agent != agent else None),
                 spawns_forbidden=spawns_forbidden,
             )
         if session_ctx:
@@ -784,12 +810,15 @@ def build_message(
                 # ask-held twin only beside an agent prompt this message re-sends: a
                 # resume has no other record of that prompt (``native_documents`` is
                 # filled on a fresh start only, and a KAS load writes none).
-                # A re-injecting resume gets them from the post-compaction parts below.
+                # A re-injecting resume gets them from the post-compaction parts below,
+                # and a minimal session started without them.
                 _resume_rules = (
                     ctx._critical_rules_for(
                         session_key, runtime_source, agent_prompt=sent_agent_prompt
                     )
-                    if ctx._agent_includes_crew_context(agent) and not reinject_on_resume
+                    if ctx._agent_includes_crew_context(agent)
+                    and not reinject_on_resume
+                    and not minimal_context
                     else ""
                 )
                 # SLIM_RESUME leg of the member lifecycle (see the
@@ -811,6 +840,7 @@ def build_message(
                         dispatch_mounted=member_dispatch_mounted,
                         own_library=_own_library,
                         own_worker=_own_worker,
+                        session_key=session_key or "",
                     )
                     if _member_section:
                         _resume_member = (
@@ -833,21 +863,25 @@ def build_message(
                     "again. "
                     + (
                         f"{_session_head.CURRENT_PROMPT_NOTE} "
-                        if _claude_resume and sent_agent_prompt
+                        if (_claude_resume or minimal_context) and sent_agent_prompt
                         else ""
                     )
-                    + "The critical rules and date/identity follow"
                     + (
-                        "; the owner's preferences and standing lessons are still in the "
-                        "stored history, and still apply, and the steering is re-sent "
-                        "after them.]\n"
-                        if _resend_steering
-                        else (
-                            "; the owner's preferences, standing lessons and steering "
-                            "are still in the stored history, and still apply.]\n"
-                            if _held_resume
-                            else ", and the owner's preferences, standing lessons and steering, "
-                            "when there are any, are re-sent after them.]\n"
+                        "The date and identity follow.]\n"
+                        if minimal_context
+                        else "The critical rules and date/identity follow"
+                        + (
+                            "; the owner's preferences and standing lessons are still in the "
+                            "stored history, and still apply, and the steering is re-sent "
+                            "after them.]\n"
+                            if _resend_steering
+                            else (
+                                "; the owner's preferences, standing lessons and steering "
+                                "are still in the stored history, and still apply.]\n"
+                                if _held_resume
+                                else ", and the owner's preferences, standing lessons and "
+                                "steering, when there are any, are re-sent after them.]\n"
+                            )
                         )
                     )
                     + _resume_rules
@@ -1165,6 +1199,7 @@ def build_message(
                 spawns_forbidden=spawns_forbidden,
                 history=_history,
                 agent_prompt_sent=bool(_switched),
+                tool_names_sent=is_new_session,
             )
         )
         # A conductor lost the goal-conductor body it read; the index above only
@@ -1221,6 +1256,7 @@ def build_message(
                 dispatch_mounted=member_dispatch_mounted,
                 own_library=_own_library,
                 own_worker=_own_worker,
+                session_key=session_key or "",
             )
             if _member_section:
                 parts.append(ctx._neutralize_structural_markers(_member_section))
@@ -1366,6 +1402,10 @@ def build_message(
         )
     ):
         parts.append(_worker_block)
+    # A resumed chat whose scratch directory changed, once, even in a minimal context:
+    # its history names paths the sandbox now refuses.
+    if _scratch_block := _scratch_moved.turn_block(session_key):
+        parts.append(_scratch_block)
 
     # Reset the per-session skill-body record on any turn that owns the one-shot
     # window-rebuild flag (fresh session or first turn after a compaction), match
@@ -1472,13 +1512,12 @@ def build_message(
     if slack_sender:
         from kiro_crew.slack.sender_label import turn_sender
 
-        _slack = turn_sender(slack_sender, user_display_name)
+        _slack = turn_sender(slack_sender, user_display_name, door=slack_door)
     _guidance_precedes_request = bool(parts) or _has_native_history or _slack is not None
     # The marked rules block as this message carries it, "" when it carries none,
     # and its suggest_followup paragraph, which follows it and has its own slot.
     _rules_block = ""
     _followup_block = ""
-    _approval_note = ""
 
     # The actual message (possibly modified by transform hook)
     if _guidance_precedes_request:
@@ -1516,17 +1555,6 @@ def build_message(
         # non-interactive automation and markers split across adjacent
         # sources are covered without relying on per-call-site memory.
         parts[:] = [ctx._neutralize_reply_format_markers("".join(parts))]
-        # Minted after every scrub, like the request header: a copy of the
-        # opener in an untrusted source was turned into ``[marker-removed]``.
-        _approval_note = _turn.approval_mode_part(
-            auto_approves=auto_approves,
-            directive_user_origin=directive_user_origin,
-            interactive=interactive,
-            minimal_context=minimal_context,
-            session_key=session_key,
-        )
-        if _approval_note:
-            parts.append(_approval_note)
         if _slack is not None:
             # Written after every scrub, like the request header, and from the two
             # Slack records only: a copy of the block's head or end in an untrusted
@@ -1729,12 +1757,22 @@ def build_message(
         _once_lines = (
             (RULES_SLOT, _rules_block),
             (FOLLOWUP_SLOT, _followup_block),
-            (APPROVAL_SLOT, _turn.APPROVAL_MODE_RULES if _approval_note else ""),
             (RUNTIME_SLOT, _runtime_line),
             (
                 PROJECT_SLOT,
                 _turn.project_line(
                     project=project, context_groups=context_groups, session_key=session_key
+                ),
+            ),
+            # Bound only as the head of the prefix the message carries, so a
+            # caller's other prefix text (a skill body, a recovery) still goes out.
+            (
+                PREFIX_GUIDANCE_SLOT,
+                (
+                    _markers._neutralize_context_payload(once_prefix_context)
+                    if once_prefix_context
+                    and (request_prefix_context or "").startswith(once_prefix_context)
+                    else ""
                 ),
             ),
             (THREAD_SLOT, _turn.thread_ids_block(channel_id, thread_ts)),
@@ -1793,10 +1831,6 @@ def build_message(
             # rules a cron turn or a task step does not carry): a later build that
             # carries it sends it in full.
             delivery.forget(*_unbound)
-        elif directive_user_origin and not _approval_note:
-            # This turn follows the normal ask rules, so the mode turned on again
-            # after it is a change, and the whole note goes out.
-            delivery.forget(APPROVAL_SLOT)
         # A block this build did not bind goes out as built, never stripped by an
         # earlier build's candidate (a turn whose caller did not read the mark, say).
         delivery.withdraw(*_unbound)

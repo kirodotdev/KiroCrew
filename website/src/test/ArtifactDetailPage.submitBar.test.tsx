@@ -148,6 +148,36 @@ describe('ArtifactDetailPage comment submit bar', () => {
     expect([marked('h1'), marked('h2'), marked('a1'), marked('s1')]).toEqual([true, true, false, false])
   })
 
+  it.each(['Hide comments', 'Collapse comments', 'Toggle agent chat'])('keeps a typed instruction when %s closes the panel', async (name) => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue({ ...ARTIFACT, kind: 'text' })
+    renderPage([mkComment('h1')])
+    await bar()
+    fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Overall instruction' }), { target: { value: 'keep it short' } })
+    fireEvent.click(screen.getByRole('button', { name }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Show comments' }))
+    expect(screen.getByRole('textbox', { name: 'Overall instruction' })).toHaveValue('keep it short')
+  })
+
+  it('keeps a typed instruction while the last pending thread is resolved elsewhere and reopened', async () => {
+    vi.mocked(api).artifact = vi.fn().mockResolvedValue({ ...ARTIFACT, kind: 'text' })
+    const { queryClient } = renderPage([mkComment('h1')])
+    await bar()
+    fireEvent.click(screen.getByRole('button', { name: 'Add overall instruction' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Overall instruction' }), { target: { value: 'keep it short' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Hide comments' }))
+    const refetchAs = async (status: 'open' | 'resolved') => {
+      vi.mocked(api).artifactComments = vi.fn().mockResolvedValue({ comments: [mkComment('h1', { status })] })
+      await act(async () => { await queryClient.invalidateQueries({ queryKey: ['artifact-comments', 'cr-queue'] }) })
+    }
+    await refetchAs('resolved')
+    await waitFor(() => expect(screen.queryByText(/to send to this chat/)).toBeNull())
+    await refetchAs('open')
+    await bar()
+    fireEvent.click(screen.getByRole('button', { name: 'Show comments' }))
+    expect(screen.getByRole('textbox', { name: 'Overall instruction' })).toHaveValue('keep it short')
+  })
+
   it('unmarks the rows once the batch is sent', async () => {
     renderPage([mkComment('h1')])
     await bar()
