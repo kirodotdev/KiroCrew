@@ -1520,6 +1520,7 @@
       "account_details_unavailable": "Kontodetails sind nicht verfügbar",
       "credit_usage_sign_in_to_see": "Keine aktive Kiro-Anmeldung. Melde dich an, um dein Konto und deine Credits zu sehen.",
       "credit_usage_sign_in_lapsed": "Deine Kiro-Anmeldung ist nicht mehr gültig. Melde dich erneut an, um dein Konto und deine Credits zu sehen.",
+      "load_failed": "Die Kiro-Kontodetails konnten nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es erneut.",
       "sign_in_in_settings": "In den Einstellungen bei Kiro anmelden",
       "balance_checked_at": "Geprüft um {{time}}",
       "forecast_lasts": "Beim Tempo dieses Zyklus sollten deine Credits bis zum Zurücksetzen reichen.",
@@ -3161,6 +3162,7 @@
       "inherit_named": "Übernehmen ({{agent}})",
       "inherited_dir": "Leer lassen, um das Verzeichnis des nächsten übergeordneten Ordners zu übernehmen.",
       "inherited_placeholder": "Übernommen: {{path}}",
+      "load_failed": "Die Ordnereinstellungen konnten nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es erneut.",
       "name": "Name",
       "name_placeholder": "z. B. Zahlungen überarbeiten",
       "new_folder": "Neuer Ordner",
@@ -5265,6 +5267,7 @@
       "close_cell": "Zelle schließen",
       "fork": "Verzweigen",
       "fork_child_session": "{{name}} verzweigen (untergeordnete Sitzung)",
+      "load_failed": "Die geteilte Ansicht konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es erneut.",
       "loading": "Wird geladen…",
       "msgs": "Nachr.",
       "new_session": "Neue Sitzung",
@@ -8239,6 +8242,10 @@
       "applies_to_default": "Mit dem Akzeptieren erlaubst du {{name}}, diese Tools ohne Genehmigungsanfrage in {{productName}} auszuführen. Das gilt für Chats und Bots, die den Standard-Harness nutzen.",
       "applies_to_bot": "Mit dem Akzeptieren erlaubst du {{name}}, diese Tools ohne Genehmigungsanfrage in {{productName}} auszuführen. Das gilt für {{bot}}.",
       "accept": "Akzeptieren"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} Feld",
+      "heading_other": "Frontmatter · {{count}} Felder"
     }
   },
   "hooks": {
@@ -10671,6 +10678,7 @@
         "program_wake_failed": "Dieser Bot ist an der Anfrage deines Programms (ref: {{ref}}) gescheitert und versucht es nicht erneut. Prüfe, was er bereits getan hat, und lass dein Programm die Anfrage dann erneut senden.",
         "decision_card_save_failed": "Deine Antwort auf „{{title}}“ hat diesen Bot nicht erreicht, und dieser Chat konnte nicht gespeichert werden. Prüfe unter Einstellungen > Entwickler > System, ob noch Speicherplatz frei ist, und antworte noch einmal, sobald die Karte zurück ist.",
         "background_job_memory_stopped": "Der Arbeitsspeicher ist fast voll, daher stoppt {{productName}} die Hintergrundaufgabe „{{description}}“ in diesem Chat. Sie gehörte zu den Hintergrundaufgaben, die den meisten Speicher belegten ({{mb}} MB).",
+        "worker_stop_unsaved": "Ein Worker wurde gestoppt, aber das ist noch nicht gespeichert. Wenn seine Arbeit nach einem Neustart wieder anläuft, stoppe sie.",
         "queue_removal_unsaved": "Eine wartende Nachricht wurde entfernt, aber das ist noch nicht gespeichert. Wenn sie nach einem Neustart ausgeführt wird, stoppe sie.",
         "webhook_message_waiting": "Eine Webhook-Nachricht wartet, weil die Webhook-Einstellungen nicht gelesen werden können. Sie wird ausgeführt, sobald das wieder geht."
       },
@@ -15984,6 +15992,7 @@
         "run_skipped_more": "+{{n}} weitere",
         "run_skipped_paused": "{{name}} (pausiert)",
         "run_skipped_running": "{{name}} (läuft bereits)",
+        "run_skipped_owner": "{{name}} (nur der Besitzer kann ihn ausführen)",
         "batch_failed_one": "{{action}}: {{failed}} von {{count}} Job fehlgeschlagen. Fehlgeschlagene Jobs bleiben ausgewählt.",
         "batch_failed_other": "{{action}}: {{failed}} von {{count}} Jobs fehlgeschlagen. Fehlgeschlagene Jobs bleiben ausgewählt.",
         "batch_failed_reason_one": "{{action}}: {{failed}} von {{count}} Job fehlgeschlagen ({{reason}}). Fehlgeschlagene Jobs bleiben ausgewählt.",
@@ -16063,6 +16072,7 @@
       "render_in": "Rendern in",
       "resume": "Fortsetzen",
       "resume_to_run": "Zum Ausführen fortsetzen",
+      "routine_ended": "Pausiert, weil er geändert wurde: Es ist nicht mehr die Routine, um die du gebeten hast. Bitte in „{{ask}}“ erneut darum oder setze ihn als normalen Job fort.",
       "retry": "Wiederholen",
       "run": "Ausführen",
       "run_now": "Jetzt ausführen",
@@ -23911,7 +23921,8 @@
       "context_leave_out": "{{name}} weglassen",
       "live_voice_not_ready": "Das Live-Gespräch ist nicht eingerichtet. Einstellungen → Computer Use zeigt, was fehlt.",
       "live_voice_no_permission": "Dieses AWS-Profil ist nicht berechtigt, Amazon Nova Sonic zu verwenden. Füge ihm die Berechtigung bedrock:InvokeModel hinzu.",
-      "live_voice_no_answer": "Drücke „Erneut versuchen“ oder schalte das Live-Gespräch unter Einstellungen → Computer Use aus."
+      "live_voice_no_answer": "Drücke „Erneut versuchen“ oder schalte das Live-Gespräch unter Einstellungen → Computer Use aus.",
+      "live_voice_account_waits": "Dein AWS-Profil antwortet noch nicht. Wenn es nach einer Anmeldung fragt, melde dich an und drücke dann „Erneut versuchen“."
     },
     "step": {
       "an_app": "einer App",

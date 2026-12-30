@@ -1553,6 +1553,7 @@
       "account_details_unavailable": "Los detalles de la cuenta no están disponibles",
       "credit_usage_sign_in_to_see": "No hay ninguna sesión activa de Kiro. Inicia sesión para ver tu cuenta y tus créditos.",
       "credit_usage_sign_in_lapsed": "Tu inicio de sesión en Kiro ya no es válido. Vuelve a iniciar sesión para ver tu cuenta y tus créditos.",
+      "load_failed": "No se pudieron cargar los datos de la cuenta de Kiro. Comprueba la conexión con el gateway y vuelve a intentarlo.",
       "sign_in_in_settings": "Iniciar sesión en Kiro en Configuración",
       "balance_checked_at": "Comprobado a las {{time}}",
       "forecast_lasts": "Al ritmo de este ciclo, tus créditos deberían durar hasta el reinicio.",
@@ -3230,6 +3231,7 @@
       "inherit_named": "Heredar ({{agent}})",
       "inherited_dir": "Déjalo vacío para heredar el directorio de la carpeta superior más cercana.",
       "inherited_placeholder": "Heredado: {{path}}",
+      "load_failed": "No se pudo cargar la configuración de la carpeta. Comprueba la conexión con el gateway y vuelve a intentarlo.",
       "name": "Nombre",
       "name_placeholder": "p. ej. Reescritura de pagos",
       "new_folder": "Nueva carpeta",
@@ -5367,6 +5369,7 @@
       "close_cell": "Cerrar la celda",
       "fork": "Fork",
       "fork_child_session": "Crear un fork de {{name}} (sesión hija)",
+      "load_failed": "No se pudo cargar la vista dividida. Comprueba la conexión con el gateway y vuelve a intentarlo.",
       "loading": "Cargando…",
       "msgs": "msjs",
       "new_session": "Nueva sesión",
@@ -8394,6 +8397,11 @@
       "applies_to_default": "Al aceptar, permites que {{name}} ejecute esas herramientas sin una solicitud de aprobación en {{productName}}. Esto se aplica a los chats y Bots que usan el harness predeterminado.",
       "applies_to_bot": "Al aceptar, permites que {{name}} ejecute esas herramientas sin una solicitud de aprobación en {{productName}}. Esto se aplica a {{bot}}.",
       "accept": "Aceptar"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} campo",
+      "heading_many": "Frontmatter · {{count}} campos",
+      "heading_other": "Frontmatter · {{count}} campos"
     }
   },
   "hooks": {
@@ -10912,6 +10920,7 @@
         "program_wake_failed": "Este bot no pudo completar la solicitud de tu programa (ref: {{ref}}) y no volverá a intentarlo. Revisa lo que ya hizo y haz que tu programa la envíe de nuevo.",
         "decision_card_save_failed": "Tu respuesta a «{{title}}» no llegó a este bot y no se pudo guardar este chat. Comprueba si queda espacio libre en el disco en Configuración > Desarrollador > Sistema y responde de nuevo cuando vuelva la tarjeta.",
         "background_job_memory_stopped": "La memoria está en un nivel crítico, así que {{productName}} está deteniendo la tarea en segundo plano \"{{description}}\" de este chat. Era una de las tareas en segundo plano que más memoria usaban ({{mb}} MB).",
+        "worker_stop_unsaved": "Se detuvo un worker, pero esto aún no se ha guardado. Si su trabajo vuelve a empezar tras un reinicio, detenlo.",
         "queue_removal_unsaved": "Se quitó un mensaje en cola, pero esto aún no se ha guardado. Si se ejecuta tras un reinicio, detenlo.",
         "webhook_message_waiting": "Un mensaje de webhook está en espera porque no se puede leer la configuración de webhooks. Se ejecutará cuando se pueda leer de nuevo."
       },
@@ -16391,6 +16400,7 @@
         "run_skipped_more": "+{{n}} más",
         "run_skipped_paused": "{{name}} (en pausa)",
         "run_skipped_running": "{{name}} (ya en ejecución)",
+        "run_skipped_owner": "{{name}} (solo el propietario puede ejecutarla)",
         "batch_failed_many": "{{action}}: error en {{failed}} de {{count}} tareas. Las tareas con error siguen seleccionadas.",
         "batch_failed_one": "{{action}}: error en {{failed}} de {{count}} tarea. Las tareas con error siguen seleccionadas.",
         "batch_failed_other": "{{action}}: error en {{failed}} de {{count}} tareas. Las tareas con error siguen seleccionadas.",
@@ -16477,6 +16487,7 @@
       "render_in": "Renderizar en",
       "resume": "Reanudar",
       "resume_to_run": "Reanúdalo para ejecutarlo",
+      "routine_ended": "En pausa porque se modificó: ya no es la rutina que pediste. Vuelve a pedirla en «{{ask}}» o reanúdala como una tarea normal.",
       "retry": "Reintentar",
       "run": "Ejecutar",
       "run_now": "Ejecutar ahora",
@@ -24446,7 +24457,8 @@
       "context_leave_out": "No incluir {{name}}",
       "live_voice_not_ready": "La conversación en directo no está configurada. Ajustes → Computer Use muestra lo que falta.",
       "live_voice_no_permission": "Este perfil de AWS no tiene permiso para usar Amazon Nova Sonic. Añádele el permiso bedrock:InvokeModel.",
-      "live_voice_no_answer": "Pulsa «Reintentar» o desactiva la conversación en directo en Ajustes → Computer Use."
+      "live_voice_no_answer": "Pulsa «Reintentar» o desactiva la conversación en directo en Ajustes → Computer Use.",
+      "live_voice_account_waits": "Tu perfil de AWS aún no responde. Si te pide iniciar sesión, hazlo y pulsa «Reintentar»."
     },
     "step": {
       "an_app": "una app",

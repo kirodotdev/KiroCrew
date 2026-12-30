@@ -298,12 +298,14 @@ def _parked_for_run(job: CronJob, marker: cron_inflight.RunningMarker) -> bool:
 
 def _parks_cut(job: CronJob, marker: cron_inflight.RunningMarker) -> bool:
     """Whether a cut of the run *marker* names parks *job*: a dispatched run, not
-    one still in its jitter wait, of a ``delete_after_run`` one-shot whose time had come."""
+    one still in its jitter wait, of a ``delete_after_run`` one-shot whose time had come. Not
+    a routine changed during that run (``execution.routine_changed``)."""
     return (
         job.schedule.kind == "at"
         and job.delete_after_run
         and marker.phase != cron_inflight.JITTER_PHASE
         and not starts_before_due(job.schedule, marker.trigger, marker.started_at)
+        and not (marker.routine and not job.works_in_apps)
     )
 
 

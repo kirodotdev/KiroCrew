@@ -100,7 +100,21 @@ def task_run(name: str, args: dict[str, Any]) -> str:
         safe_label, _ = redact_credentials(safe_label)
     else:
         safe_label = redact_and_truncate(spec, 80)
-    return f"Task runner started: {safe_label}"
+    reply = f"Task runner started: {safe_label}"
+    folder = d.get("work_dir")
+    if isinstance(folder, str) and folder:
+        safe_folder, _ = redact_exfiltration_urls(folder)
+        safe_folder, _ = redact_credentials(safe_folder)
+        reply += (
+            f"\nIt was started for this folder: {safe_folder}\n"
+            "That is not the spec's folder or this chat's project, unless it is the same folder. "
+            "In a git repository the steps work at the top of a separate checkout of the whole "
+            "repository, on a new branch, also when the run was started for a subfolder. When that "
+            "checkout cannot be made, or outside a git repository, they work straight in this "
+            "folder. Tell the user this folder, and about the branch if it is a git "
+            "repository."
+        )
+    return reply
 
 
 #: What a ``wait`` that a job of the session ended says on waiting on. As in the tool's own
@@ -840,6 +854,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         EVENTS_UNUSED_ARGS,
         _arming_preflight_refusal,
         _compact_monitor_inspection,
+        _events_start,
         _events_watch,
         _finished_watch,
         _monitor_context_refusal,

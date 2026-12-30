@@ -137,6 +137,8 @@ def _forget_pr_watch_turns():
             ("kiro_crew.dashboard.mcp_watch_turns", "_STALLED"),
             ("kiro_crew.dashboard.mcp_watch_turns", "_SOURCE"),
             ("kiro_crew.events.pr_watch", "_ANCHORS"),
+            ("kiro_crew.events.pr_watch_gated", "_ANCHORS"),
+            ("kiro_crew.events.pr_watch_gated", "_REREADS"),
         ):
             module = _if_loaded(name)
             if module is not None:
@@ -456,6 +458,10 @@ def _forget_workers_a_person_ended():
     """
     if mod := sys.modules.get("kiro_crew.worker_ended"):
         mod._ended.clear()
+        # ``getattr``: prove.py runs these tests against the base's module too.
+        getattr(mod, "_ran", set()).clear()
+        mod._loaded_from = None
+        mod._unsaved = False
 
 
 @per_test_guard

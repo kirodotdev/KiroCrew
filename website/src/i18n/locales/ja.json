@@ -2082,6 +2082,7 @@
       "account_details_unavailable": "アカウント詳細を取得できません",
       "credit_usage_sign_in_to_see": "有効な Kiro のサインインがありません。サインインすると、アカウントとクレジットを確認できます。",
       "credit_usage_sign_in_lapsed": "Kiro のサインインが無効になりました。アカウントとクレジットを確認するには、もう一度サインインしてください。",
+      "load_failed": "Kiro アカウントの詳細を読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。",
       "sign_in_in_settings": "設定で Kiro にサインイン",
       "balance_checked_at": "{{time}} に確認",
       "forecast_lasts": "今サイクルのペースなら、クレジットはリセットまで持つ見込みです。",
@@ -3092,6 +3093,7 @@
       "inherit_named": "継承（{{agent}}）",
       "inherited_dir": "親フォルダーのディレクトリを継承するには空のままにします。",
       "inherited_placeholder": "継承：{{path}}",
+      "load_failed": "フォルダーの設定を読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。",
       "name": "名前",
       "name_placeholder": "例：支払い書き直し",
       "new_folder": "新規フォルダー",
@@ -5163,6 +5165,7 @@
       "close_cell": "セルを閉じる",
       "fork": "フォーク",
       "fork_child_session": "{{name}} をフォーク（子セッション）",
+      "load_failed": "分割表示を読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。",
       "loading": "読み込み中…",
       "msgs": "件",
       "new_session": "新しいセッション",
@@ -8084,6 +8087,9 @@
       "applies_to_default": "承諾すると、{{name}} が {{productName}} の承認プロンプトなしでそれらのツールを実行することを許可します。これは、デフォルトのハーネスを使うチャットと Bot に適用されます。",
       "applies_to_bot": "承諾すると、{{name}} が {{productName}} の承認プロンプトなしでそれらのツールを実行することを許可します。これは {{bot}} に適用されます。",
       "accept": "承諾"
+    },
+    "frontmatterCard": {
+      "heading_other": "Frontmatter · {{count}} 個のフィールド"
     }
   },
   "hooks": {
@@ -10430,6 +10436,7 @@
         "program_wake_failed": "このボットはプログラムからのリクエスト（ref: {{ref}}）に失敗し、再試行しません。ボットがすでに行った内容を確認してから、プログラムにもう一度送信させてください。",
         "decision_card_save_failed": "「{{title}}」への回答はこのボットに届いておらず、このチャットも保存できませんでした。「設定 > デベロッパー > システム」でディスクの空き容量を確認し、カードが戻ったらもう一度回答してください。",
         "background_job_memory_stopped": "メモリが極端に不足しているため、{{productName}} はこのチャットのバックグラウンドタスク「{{description}}」を停止しています。このタスクは、メモリ使用量が最も多いバックグラウンドタスクの1つでした（{{mb}} MB）。",
+        "worker_stop_unsaved": "メンバーを停止しましたが、この停止はまだ保存されていません。再起動後に作業が再び始まった場合は、停止してください。",
         "queue_removal_unsaved": "キュー内のメッセージを削除しましたが、この削除はまだ保存されていません。再起動後に実行された場合は、停止してください。",
         "webhook_message_waiting": "Webhook の設定を読み取れないため、Webhook メッセージが待機しています。再び読み取れるようになると実行されます。"
       },
@@ -15577,6 +15584,7 @@
         "run_skipped_more": "他 {{n}} 件",
         "run_skipped_paused": "{{name}}（一時停止中）",
         "run_skipped_running": "{{name}}（実行中）",
+        "run_skipped_owner": "{{name}}（実行できるのはオーナーだけです）",
         "batch_failed_other": "{{action}}：{{count}} 件中 {{failed}} 件のジョブが失敗しました。失敗したジョブは選択されたままです。",
         "batch_failed_reason_other": "{{action}}：{{count}} 件中 {{failed}} 件のジョブが失敗しました（{{reason}}）。失敗したジョブは選択されたままです。",
         "run_confirm_body": "各ジョブが今すぐ新しい実行を開始します。一時停止中と実行中のジョブはスキップされます。",
@@ -15649,6 +15657,7 @@
       "render_in": "レンダリング:",
       "resume": "再開",
       "resume_to_run": "再開して実行",
+      "routine_ended": "変更されたため一時停止中です。依頼されたルーチンではなくなりました。「{{ask}}」でもう一度依頼するか、通常のジョブとして再開してください。",
       "retry": "再試行",
       "run": "実行",
       "run_now": "今すぐ実行",
@@ -23376,7 +23385,8 @@
       "context_leave_out": "{{name}} を含めない",
       "live_voice_not_ready": "ライブ会話の設定が完了していません。不足しているものは「設定 → コンピューター使用」に表示されます。",
       "live_voice_no_permission": "この AWS プロファイルには Amazon Nova Sonic の使用が許可されていません。bedrock:InvokeModel の権限を追加してください。",
-      "live_voice_no_answer": "「再試行」を押すか、「設定 → コンピューター使用」でライブ会話をオフにしてください。"
+      "live_voice_no_answer": "「再試行」を押すか、「設定 → コンピューター使用」でライブ会話をオフにしてください。",
+      "live_voice_account_waits": "AWS プロファイルの応答をまだ待っています。サインインを求められたら、サインインしてから「再試行」を押してください。"
     },
     "step": {
       "an_app": "アプリ",

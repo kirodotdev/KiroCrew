@@ -55,7 +55,7 @@ _STALLED: set[str] = set()
 def approval_stalled(slot_key: str) -> None:
     """An approval in *slot_key* went unanswered: its wake turn ends as an approval stall.
     A slot running no watch wake keeps nothing."""
-    if slot_key in _RUNNING:
+    if any(key == slot_key for key, _ in _RUNNING):
         _STALLED.add(slot_key)
 
 
@@ -75,9 +75,11 @@ def _totals(slot: Any) -> tuple["int | None", "int | None"]:
 #: The source this process's watch turns report to: the one being started or started
 #: (:func:`bind`), until it is closed (:func:`unbind`). One observer pair serves it.
 _SOURCE: "list[McpSource]" = []
-#: Slot key -> the turn running there that took MCP events: a :func:`_turn` record. Its
-#: end moves it to :data:`_KEPT`.
-_RUNNING: dict[str, dict[str, Any]] = {}
+#: ``(slot key, slot object id)`` -> the turn running there that took MCP events: a
+#: :func:`_turn` record. Keyed by the slot object too, so a chat closed and opened again
+#: under the same key while its old turn is still cancelling keeps both records, and the
+#: old turn's end still reaches its row. Its end moves it to :data:`_KEPT`.
+_RUNNING: dict[tuple[str, int], dict[str, Any]] = {}
 #: Turns that ended with a fact not yet stored on their row. :func:`flush` stores them:
 #: when a source is bound, when a turn starts or ends, and on a bounded retry after a
 #: failed write. In memory: a gateway restart drops them, and the watch stops at its
@@ -101,13 +103,16 @@ def _wakes_of(delivered: tuple[str, ...]) -> list[tuple[str, str]]:
     return found
 
 
-def _turn(wakes: list[tuple[str, str]], chat: str, billed: Any) -> dict[str, Any]:
+def _turn(wakes: list[tuple[str, str]], chat: str, billed: Any, slot: Any = None) -> dict[str, Any]:
     """One turn's facts: the wakes it may have taken (one once its row confirmed it),
-    whether that row recorded its start, its end once it ended, and a claim flag."""
+    whether that row recorded its start, its end once it ended, and a claim flag; and the
+    slot and turn generation it runs as, so :func:`holds` can tell it still runs."""
     return {
         "wakes": wakes,
         "chat": chat,
         "billed": billed,
+        "slot": slot,
+        "generation": getattr(slot, "_turn_in_flight_generation", None),
         "started": False,
         "end": None,
         "stored": False,
@@ -186,7 +191,7 @@ async def admitted(slot: Any, row: "dict[str, Any] | None") -> None:
         billed: tuple["int | None", "int | None"] = (
             (0, 0) if getattr(slot, "_billed_usage", None) is None else _totals(slot)
         )
-        _RUNNING[key] = _turn(wakes, chat, billed)
+        _RUNNING[(key, id(slot))] = _turn(wakes, chat, billed, slot)
     await flush()
 
 
@@ -196,7 +201,7 @@ def retired(slot: Any) -> None:
     from kiro_crew.monitoring.models import MonitorActionDisposition
 
     key = str(getattr(slot, "key", ""))
-    turn = _RUNNING.pop(key, None)
+    turn = _RUNNING.pop((key, id(slot)), None)
     stalled = key in _STALLED
     _STALLED.discard(key)
     if turn is None:
@@ -208,6 +213,31 @@ def retired(slot: Any) -> None:
     turn["end"] = (disposition, *_totals(slot))
     _KEPT.append(turn)
     _flush_soon()
+
+
+def holds(row_id: str, occurrence: str) -> bool:
+    """Whether the turn that took watch row *row_id*'s wake *occurrence* may still report:
+    it runs in its slot as the turn it started as, or it ended and its end waits to be
+    stored. ``False`` once no such turn is known here, so the row stops waiting for it.
+
+    A running record whose slot has moved on to another turn, or has none, is a turn whose
+    end will never be told: the slot's in-flight generation is the turn marker's own
+    (``chat_turn.turn_marker``), retired only by that turn.
+    """
+    wake = (row_id, occurrence)
+    for turn in _KEPT:
+        if wake in turn["wakes"] and not turn["stored"]:
+            return True
+    for turn in _RUNNING.values():
+        if wake not in turn["wakes"]:
+            continue
+        slot = turn.get("slot")
+        generation = turn.get("generation")
+        if slot is None or not generation:
+            return True  # No marker to read: trust the record, as before.
+        if getattr(slot, "_turn_in_flight_generation", None) == generation:
+            return True
+    return False
 
 
 async def bind(source: "McpSource") -> None:
@@ -238,12 +268,61 @@ def stop_notice(orch: Any) -> Any:
     from kiro_crew.autonudge_service.model import NudgeLoop
 
     async def told(row: dict[str, Any], monitor: Any) -> None:
+        from kiro_crew.events import pr_watch_gated
+
         notify = getattr(orch, "_notify_nudge_expired", None)
         slot_key = str((row.get("state") or {}).get("slot") or "")
         if notify is None or monitor is None or not slot_key:
             return
         loop = NudgeLoop(id=row["id"], slot_key=slot_key, message="", monitor=monitor)
+        gated = (row.get("state") or {}).get("loop")
+        if (
+            (row.get("state") or {}).get("policy") == "gated"
+            and isinstance(gated, dict)
+            and str(monitor.stopped_reason or "") in pr_watch_gated.LOOP_STOP_REASONS
+        ):
+            # A gated row is told as the gated loop it runs for: its own stop reason and
+            # bounds, not a typed monitor's review-readiness words. A stop the provider
+            # caused (access lost, the subscription ended) keeps the monitor's words,
+            # which name the remedy.
+            loop.gate = True
+            loop.message = str(gated.get("message") or "")
+            loop.stopped_reason = str(monitor.stopped_reason or "")
+            for name in ("cycle_count", "max_cycles", "max_runtime_secs", "created_ts"):
+                if isinstance(gated.get(name), (int, float)):
+                    setattr(loop, name, type(getattr(loop, name))(gated[name]))
         loop.active = False
         notify(loop)
 
     return told
+
+
+def watch_notice(orch: Any) -> Any:
+    """The callback that writes a gated watch's notice line to its chat, as a judge
+    notice of a loop is written (``nudge_wiring._emit_judge_notice``): one ``notice`` row,
+    scrubbed, costing no turn."""
+
+    async def told(row: dict[str, Any], line: str) -> None:
+        from kiro_crew.dashboard.state import append_and_surface
+        from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+        state = getattr(orch, "dashboard_state", None)
+        slot_key = str((row.get("state") or {}).get("slot") or "")
+        if state is None or not slot_key:
+            return
+        slot = state.get_slot(slot_key)
+        if slot is None:
+            return
+        text, _ = redact_exfiltration_urls(line)
+        text, _ = redact_credentials(text)
+        await asyncio.to_thread(append_and_surface, state, slot, "notice", text, "msg msg-info")
+
+    return told
+
+
+async def wake_body(message: str, slot_key: str) -> str:
+    """A gated watch's wake body, from the loop's own composer: the session-ledger
+    snapshot when the chat has one, then the message (``compose_nudge_body``)."""
+    from kiro_crew.dashboard.handlers.autonudge import compose_nudge_body
+
+    return await compose_nudge_body(message, None, slot_key)
