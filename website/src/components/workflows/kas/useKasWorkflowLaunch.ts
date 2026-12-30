@@ -18,9 +18,12 @@ import { agentSwitchFailureMessage } from '../../../utils/agentSwitchFeedback'
 
 type SelectionCapabilities = Awaited<ReturnType<typeof api.chatSlotSelectionCapabilities>>
 
+/** The prefix of every chat's `selection-capabilities` read. */
+const SELECTION_CAPABILITIES_PREFIX = ['slot-selection-capabilities'] as const
+
 /** The key of a chat's `selection-capabilities` read, which the composer's pickers share. */
 function selectionCapabilitiesKey(slot: string | null) {
-  return ['slot-selection-capabilities', slot] as const
+  return [...SELECTION_CAPABILITIES_PREFIX, slot] as const
 }
 
 /** What {@link useKasWorkflowLaunch} gives a surface that draws the choice. */
@@ -35,8 +38,8 @@ export interface KasWorkflowLaunch {
   pending: boolean
   /** What to tell the person about a refused pick, which leaves the chat's value as it was. */
   errorMessage: string | null
-  /** The chat took the last pick, but the gateway could not save it, so it does not
-   *  carry to later new sessions. No refusal: `errorMessage` stays `null`. */
+  /** The chat took and keeps the last pick, but the gateway could not save it as the
+   *  value new chats start on. No refusal: `errorMessage` stays `null`. */
   notSaved: boolean
 }
 
@@ -45,33 +48,44 @@ export function useKasWorkflowLaunch(slot: string | null): KasWorkflowLaunch {
   const queryClient = useQueryClient()
   const read = useQuery({
     queryKey: selectionCapabilitiesKey(slot),
-    queryFn: () => api.chatSlotSelectionCapabilities(slot as string),
+    queryFn: ({ signal }) => api.chatSlotSelectionCapabilities(slot as string, signal),
     enabled: !!slot,
     // Same key as the composer's pickers and the Context panel, so the same retry:
     // whichever observer fetches decides how a gateway restart is ridden out.
     retry: retryThroughRestart,
   })
+  // The pick names its chat: the surface can move to another chat before the answer.
   const write = useMutation({
-    mutationFn: (value: string) => api.chatSlotWorkflowLaunch(slot as string, value),
-    onSuccess: async answer => {
+    mutationFn: (pick: { slot: string; value: string }) => api.chatSlotWorkflowLaunch(pick.slot, pick.value),
+    onSuccess: async (answer, pick) => {
+      const queryKey = selectionCapabilitiesKey(pick.slot)
       // A read that started before the write must not land on top of the read-back.
-      await queryClient.cancelQueries({ queryKey: selectionCapabilitiesKey(slot) })
-      queryClient.setQueryData<SelectionCapabilities>(selectionCapabilitiesKey(slot), prev => {
+      await queryClient.cancelQueries({ queryKey })
+      queryClient.setQueryData<SelectionCapabilities>(queryKey, prev => {
         if (!prev) return prev
         const next = { ...prev }
         delete next.workflow_launch
         if (answer.workflow_launch) next.workflow_launch = answer.workflow_launch
         return next
       })
+      // The saved pick is what new chats start on, which every other chat with no
+      // session yet shows. A chat no view reads is only marked stale.
+      if (answer.not_saved !== true) {
+        void queryClient.invalidateQueries({
+          queryKey: SELECTION_CAPABILITIES_PREFIX,
+          predicate: query => query.queryKey[1] !== pick.slot,
+        })
+      }
     },
   })
   const setting = read.data?.workflow_launch ?? null
+  const own = write.variables?.slot === slot
   return {
     setting,
-    shownValue: write.isPending ? (write.variables ?? null) : (setting?.value ?? null),
-    choose: value => { write.mutate(value) },
-    pending: write.isPending,
-    errorMessage: write.isError ? agentSwitchFailureMessage(write.error) : null,
-    notSaved: write.data?.not_saved === true,
+    shownValue: own && write.isPending ? write.variables.value : (setting?.value ?? null),
+    choose: value => { if (slot) write.mutate({ slot, value }) },
+    pending: own && write.isPending,
+    errorMessage: own && write.isError ? agentSwitchFailureMessage(write.error) : null,
+    notSaved: own && write.data?.not_saved === true,
   }
 }

@@ -48,11 +48,12 @@ nobody claimed.
 | `src/kiro_crew/kas_workflows/mirror.py` | `RunMirror`, the pure reducer that folds list rows, `load`/`inspect` answers and notifications into bounded run rows. |
 | `src/kiro_crew/kas_workflows/engine.py` | The gate above. |
 | `src/kiro_crew/kas_workflows/chat.py` | Which sessions get KAS's model-facing surface, the workflow tool allowlist, the rewind guard. |
-| `src/kiro_crew/kas_workflows/launch_setting.py` | A dashboard chat's "Use workflows" option (`workflowLaunch`): reading it, the person's remembered pick, and setting it on a new session ("Use workflows, per chat", below). |
-| `src/kiro_crew/kas_workflows/router.py` | `KasWorkflowRouter`, the one gateway-wide router, its sinks, step admission, held approvals and questions, launches, reconnect and observe turns, `reattach`, the redaction sites. |
+| `src/kiro_crew/kas_workflows/launch_setting.py` | A dashboard chat's "Use workflows" option (`workflowLaunch`): reading it, the person's remembered pick for new chats, and setting it on a session a start brings up ("Use workflows, per chat", below). |
+| `src/kiro_crew/kas_workflows/router.py` | `KasWorkflowRouter`, the one gateway-wide router, its sinks, step admission, held approvals and questions, reconnect and observe turns, `reattach`, the redaction sites. |
 | `src/kiro_crew/kas_workflows/router_base.py` | The router's types, limits and pure helpers (`WorkflowLaunch`, `PendingApproval`, `DashboardHooks`, `session_binding`). |
 | `src/kiro_crew/kas_workflows/router_gate.py` | The judgement on a step's request: one identity event, the chat turn's checks, the mode-change sweep `recheck_pending`. |
 | `src/kiro_crew/kas_workflows/router_answers.py` | Exactly one answer per step request, and no allow after the step's Stop. |
+| `src/kiro_crew/kas_workflows/router_launch.py` | A launch: its bounds, the run's creation and start, and the launches whose outcome is unknown. |
 | `src/kiro_crew/kas_workflows/router_reads.py` | Reads: run rows, recipes, a project's runs, a chat's runs, a run's project, a step transcript. |
 | `src/kiro_crew/kas_workflows/router_controls.py` | Run and step controls on the process that drives the run. |
 | `src/kiro_crew/kas_workflows/router_recovery.py` | Which chat a run belongs to, reconnects and boot recovery. |
@@ -210,22 +211,29 @@ dashboard chats; Kiro Crew sends nothing for it in `session/new` or `session/loa
   session is written with `session/set_config_option {sessionId, configId, value}`
   through the session's generic `set_config_option`, and the answer is the agent's
   read-back; a refusal answers 502 `workflow_launch_refused` and the chat keeps its
-  value. When the session took the pick and the file write then fails, the answer is
-  still that 200 read-back, with `not_saved: true` beside it. A chat with no session
-  yet keeps the pick for its first session (500 `workflow_launch_not_saved` when the
-  file write fails, since nothing took it).
-- Only the person's pick is remembered (`record_pick`, called by that route alone):
-  for the chat, in memory, and as the value new chats start on, as
-  `workflow_launch_pick.json` in the data home's `pinned-order` directory, which
-  only the gateway reads and writes and the sandbox masks (`sandbox_leaves`), so an
-  agent cannot rewrite it. A live pick is remembered only when the agent's
-  read-back is the picked value; when the file write then fails, the session runs
-  the pick but neither the chat's earlier pick nor the new-chat value changes
-  (`not_saved`, above). A
-  value the agent reports or restores is never written. Picks are kept one at a
-  time, in the order they arrive (`_PICK_LOCK`): the file is written first and the
-  chat's pick changes only after that write succeeded, so a pick whose write fails
-  never undoes a later one, and two picks reach the file in the order they came.
+  value. A write that gets no reply (a timeout, a dead process) answers 502
+  `workflow_launch_unconfirmed`, whose text says that the chat's value could not be
+  confirmed, since Kiro Agent may have taken it; nothing is kept or remembered. When
+  the session took the pick and the file write then fails, the answer is
+  still that 200 read-back, with `not_saved: true` beside it: the chat keeps the pick
+  and new chats start on the earlier value. A chat with no session running keeps the
+  pick for its next session (500 `workflow_launch_not_saved` and the chat's earlier
+  pick when the file write fails).
+- Only the person's pick is kept, by that route alone, and in two places. A value the
+  agent reports or restores is written to neither.
+  - The chat's own pick is a setting of its slot (`_ChatSlot.workflow_launch`), saved on
+    the chat's metadata line and restored with it as the model is, so it has no cap of
+    its own and outlives a gateway restart. The line is agent-writable: a restore takes
+    only a value id (`valid_value`), and the value says no more than how readily the
+    model starts runs. A live pick is kept only when the agent's read-back is the picked
+    value.
+  - The value new chats start on is `workflow_launch_pick.json` in the data home's
+    `pinned-order` directory, which only the gateway reads and writes and the sandbox
+    masks (`sandbox_leaves`), so an agent cannot rewrite it. Each pick takes its place
+    as it arrives (`accept_pick`), and `remember_pick` writes the file under
+    `_PICK_LOCK`, skipping a pick that arrived before the one the file holds. So the
+    last pick made is the one kept, also when an earlier one waited longer for its
+    chat's session.
 - The value new chats start on is one file per gateway, not per person: on a
   shared crew every teammate who passes the owner gate writes it, so the last pick
   made by anyone is where every person's next new chat starts. Per-person storage
@@ -235,8 +243,16 @@ dashboard chats; Kiro Crew sends nothing for it in `session/new` or `session/loa
   unclaimed) runs `apply_pick`: when the session offers the option and the chat's
   own pick, else the remembered one, is an offered value other than the session's,
   it is sent, so the first prompt waits for it. A refusal is logged and the session
-  keeps the agent's value, which the dashboard then reads. A `session/load` applies
-  nothing, and neither does a late start adopted by the start collector.
+  keeps the agent's value, which the dashboard then reads. A `session/load`
+  (`runtime_session_load.load_session`) runs it for the chat's own pick alone, which
+  may be newer than the value the session was saved with; a chat with none keeps the
+  restored value. A late start adopted by the start collector applies nothing. The start
+  reads the chat's own pick through the reader the dashboard installs at boot
+  (`install_own_picks`).
+- A pick made while a background start brings the chat's session up is part of what that
+  start checks when it ends (`eager_spawn._slot_binding`), as a model or effort pick is:
+  the session read the older pick, so it is removed, and the chat's next start takes
+  the new one.
 
 ## The router
 
@@ -904,9 +920,14 @@ keeps showing that run with Stop, and where it is false asks for no run.
   500 `kas_workflow_failed`. A 409 does not say there is no run: `start_in_session`
   puts the run in the mirror once Kiro Agent created it, before it asks for its start,
   so a start that is refused or gets no answer in the request timeout leaves the run
-  held under the chat, with no Started row. The empty-session discard asks the router
-  for the chat's runs (`chat.runs_since`), finished ones included, and refuses while it
-  holds one or its rows cannot be read. The route takes no first claim: a session no turn has
+  held under the chat, with no Started row. A creation that gets no answer (a timeout, a
+  dead process) can leave a run the router cannot name, so the router notes each launch
+  before it goes out and forgets it once an answer says what came of it: an error Kiro
+  Agent answered with, or a run it holds. The empty-session discard asks the router
+  for such a launch (`chat.has_unsettled_launch`) and for the chat's runs
+  (`chat.runs_since`), finished ones included, and refuses while it holds either or its
+  rows cannot be read. A chat whose launch was refused is discarded.
+  The route takes no first claim: a session no turn has
   claimed stays a pre-warm, and the chat's next turn is its first claim, with the
   session-start context and every first-claim row (the project MCP server cards,
   the withheld-hook and session notices, the agent's welcome). While the run works
@@ -1230,10 +1251,13 @@ folder, sets its project and starts the run in it, and the form then offers Open
 chat. It answers the chat, the run id and the run's row the route sent. A launch
 into a new chat that fails removes that chat through the empty-only discard
 (`POST /api/chat/slots/{slot}/discard`), which the gateway refuses once a turn
-runs, waits or was written in the chat, or a run belongs to it (409
+runs, waits or was written in the chat, or a run belongs or may belong to it (409
 `workflow_run_held`). So a launch whose run exists keeps its chat and its run, whether
-its reply was lost or Kiro Agent created the run and gave no answer to its start; a
-refused launch into a given chat leaves that chat as it was. A run's time counts
+its reply was lost or Kiro Agent gave no answer to the run's creation or its start; a
+refused launch into a given chat leaves that chat as it was. The client takes the
+chat's row, and the selection when the person is in it, away only after the gateway
+discarded it, so a refused discard leaves the person in the chat they opened. A run's
+time counts
 from its creation (`runStartedAt`), because Kiro Agent moves a run's `startedAt` to
 each resume, and its step tally (`runStepTally`) takes done and total from one
 source: Kiro Agent's counts, else the row's when it has both, else the plan's leaf
@@ -1261,7 +1285,10 @@ Query's default structural sharing, never by the revision, which each gateway
 process starts at 0: after a restart a read at an equal number still brings the
 new process's runs and approvals. A recipe list is read again when the state's
 `recipesRevision` moves and on every socket open, because that count also starts
-at 0 in each gateway process, by the same rule. The steps of a recipe open beside the list are kept
+at 0 in each gateway process, by the same rule. A socket open reads the engine probe
+again too, since a gateway restart can change its answer and every other read here
+waits for it; where no view reads the probe, no request goes out. The steps of a recipe
+open beside the list are kept
 under the list's key and read again with it, since both come from the same files;
 a recipe delete reads the list alone, so the deleted file's steps are not asked for.
 
@@ -1275,8 +1302,10 @@ While no view reads the query, the follow-up only marks
 the answer out of date, and the next view reads it again. There is none when a newer
 read replaced that read (a recipe list's Refresh, a run control), or when the query
 left the cache. When only the follow-up
-fails, the answer stays in use with no error and stays marked out of date, so the next
-change reads again; an error still shows when no read has worked.
+fails, on the network or with a 5xx, the answer stays in use with no error and stays
+marked out of date, so the next change reads again. A 4xx is the gateway's own answer,
+such as 404 `step_unknown` after a restart: its error shows, and the earlier answer
+stays readable beside it. An error also shows when no read has worked.
 
 A step's note in its chat is drawn on one line: `noteFirstLine` gives the note's
 first line with text as plain text, and the status it shows is the step's own
@@ -1334,8 +1363,10 @@ composer's pickers share), `null` while the chat offers none, and `choose` posts
 `api.chatSlotWorkflowLaunch`. A landed write puts the agent's read-back in that
 query's cache, dropping the field when the reply no longer carries the option; a
 refused one leaves the cache as it was and gives `errorMessage`
-(`agentSwitchFailureMessage`). `notSaved` is a landed write's `not_saved`: the chat
-runs the pick, which does not carry to later new sessions. `shownValue` is the pick on
+(`agentSwitchFailureMessage`). A saved pick is also what new chats start on, so it marks
+every other chat's `selection-capabilities` read stale, which reads the one in view
+again. `notSaved` is a landed write's `not_saved`: the chat
+runs and keeps the pick, and new chats do not start on it. `shownValue` is the pick on
 its way, else the chat's value. The labels and subtitles a surface draws for each value id are that
 surface's; the hook carries only the agent's value ids and names.
 
@@ -1360,11 +1391,24 @@ leads to shows no run then.
   (`KasLaunchForm.tsx`) and the project's runs (`KasRunView.tsx`). Customize also
   holds the dock layout (`KasWorkflowSettings.tsx`): stacked or combined, kept in
   localStorage under `mc-kas-workflow-dock`, which the host settings backup
-  carries (`DURABLE_PREF_KEYS`). The switch in Customize > Workflows from Crew
-  scripts to Kiro Agent asks before it closes a script with unsaved text, with
-  the question the page's side menu asks (`WorkflowLibraryTab.tsx`). While a save
-  runs, text that differs from what it stores counts as unsaved too. Cancel puts
-  the focus on the switch.
+  carries (`DURABLE_PREF_KEYS`). Each run's card holds its steps table
+  (`KasStepsTree.tsx`), its step approvals and the run and step controls, drawn
+  only from the row's `actions`
+  (`KasRunControls.tsx`, `KasParityControls.tsx`); a click on a step opens the
+  run's chat. Until another project's runs have been read, the list says it is
+  loading; the earlier project's runs never stand in for them.
+- The switch in Customize > Workflows (`WorkflowLibraryTab.tsx`) asks before it
+  closes unsaved text on either side, with the question the page's side menu asks.
+  While a save runs, text that differs from what it stores counts as unsaved too.
+  Cancel puts the focus on the switch. When Kiro Workflows is turned on or off
+  elsewhere, no question is asked and no Crew text is lost: a script, a run input
+  or a new workflow being written stays on screen, and the switch appears or goes
+  around it.
+- The launch form asks before its typed inputs or options are lost: on the switch,
+  another recipe, a click that opens a chat, a run picked in the Task Runner's
+  list, any other in-app navigation, and a reload. Text a run has taken no longer
+  counts, until it is changed. Two losses are not asked about: another project
+  picked above the form, and Kiro Workflows turned off elsewhere.
 - In a chat: a `run_workflow` call draws its run's card across the chat column,
   like the chat's other cards (`KasInlineRunCard.tsx`;
   the run id is read from Kiro Agent's "Workflow 'wf_…' started successfully." or
@@ -1635,7 +1679,8 @@ bell note, security log row or card sees it.
 | Step grants | 64 per step, 512 step sessions | `MAX_GRANTS_PER_STEP`, `MAX_GRANT_SESSIONS` |
 | Step sessions with identity caches | 256 | `MAX_STEP_SESSIONS` |
 | Chats' sessions named on turns | 1,024 | `MAX_PARENT_SESSIONS` |
-| Chats' own Use workflows picks, in memory | 1,024, the oldest dropped first; a value id is at most 64 characters, an option read with at most 32 values and 200-character names | `launch_setting.MAX_CHAT_PICKS`, `MAX_VALUE_CHARS`, `MAX_OPTIONS`, `MAX_NAME_CHARS` |
+| A chat's Use workflows option | a value id is at most 64 characters, an option read with at most 32 values and 200-character names | `launch_setting.MAX_VALUE_CHARS`, `MAX_OPTIONS`, `MAX_NAME_CHARS` |
+| Launches whose outcome is unknown | 1,024, the oldest dropped first | `router_launch.MAX_UNSETTLED_LAUNCHES` |
 | Runs remembered as read with `inspect` | 500 | `MAX_INSPECTED_RUNS` |
 | A chat's sessions its run list asks about | 9 | `MAX_CHAT_SESSIONS_LISTED` |
 | Reconnects | one per chat per 120 s, 3 tries | `RECONNECT_INTERVAL_SECS`, `RECONNECT_MAX_TRIES` |

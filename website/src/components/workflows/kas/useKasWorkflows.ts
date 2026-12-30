@@ -10,9 +10,9 @@
  * re-reads either on a timer.
  */
 import { useSyncExternalStore } from 'react'
-import { CancelledError, useMutation, useQueries, useQuery, useQueryClient, keepPreviousData, type QueryClient } from '@tanstack/react-query'
+import { CancelledError, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 
-import { apiErrorCode } from '../../../api/apiError'
+import { ApiError, apiErrorCode } from '../../../api/apiError'
 import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot, type WorkflowEngineInfo } from '../../../api/client'
 import { queryClient } from '../../../api/queryClient'
 import { safeGetItem } from '../../../utils/safeStorage'
@@ -136,14 +136,16 @@ export function useKasRecipes(cwd: string, enabled: boolean) {
 /**
  * The project's run history from disk. Re-read whenever the live state learns
  * of a run it did not know (`knownIds` changes), so a run launched from here
- * joins the project list without a disk scan on every state read.
+ * joins the project list without a disk scan on every state read. The rows stay
+ * up for that re-read of the same project only: another project's rows would
+ * offer controls that act on that project's runs.
  */
 export function useKasProjectRuns(cwd: string, enabled: boolean, knownIds: string) {
   return useQuery({
     queryKey: [...kasRunsKey(cwd), knownIds],
     queryFn: () => api.kasRuns(cwd),
     enabled: enabled && !!cwd,
-    placeholderData: keepPreviousData,
+    placeholderData: (rows, read) => (read?.queryKey[2] === cwd ? rows : undefined),
   })
 }
 
@@ -372,6 +374,11 @@ export function useKasChatRuns(slotKey: string | null | undefined, enabled: bool
   return useQuery(chatRunsQuery(slotKey ?? '', enabled))
 }
 
+/** Whether `error` is the gateway's own answer to the read, not a lost or failed request. */
+function isRefusal(error: unknown): boolean {
+  return error instanceof ApiError && error.status >= 400 && error.status < 500
+}
+
 /** The reads whose one follow-up already waits for them (`readKasAgain`). */
 const followedReads = new WeakSet<Promise<unknown>>()
 
@@ -393,6 +400,8 @@ const followedReads = new WeakSet<Promise<unknown>>()
  *
  * A follow-up that fails leaves an answer that was shown without an error as
  * it was, still marked stale, so the next change or the next view reads again.
+ * Only a refusal the gateway spelled out (a 4xx, such as 404 `step_unknown`)
+ * shows its error beside that answer: reading again would get it again.
  */
 export function readKasAgain(client: QueryClient, queryKey: readonly unknown[]): void {
   for (const query of client.getQueryCache().findAll({ queryKey })) {
@@ -404,8 +413,8 @@ export function readKasAgain(client: QueryClient, queryKey: readonly unknown[]):
       void client.invalidateQueries({ queryKey: query.queryKey, exact: true })
       if (!answered) return
       // The promise is now the follow-up's own; one that a newer read replaced rejects with no error in the state.
-      void query.promise?.catch(() => {
-        if (query.state.status === 'error') query.setState({ status: 'success', error: null })
+      void query.promise?.catch((error: unknown) => {
+        if (query.state.status === 'error' && !isRefusal(error)) query.setState({ status: 'success', error: null })
       })
     }
     void read.then(followUp, (error: unknown) => {

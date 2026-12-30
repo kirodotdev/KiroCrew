@@ -50,7 +50,7 @@ describe('useKasWorkflowLaunch', () => {
 
     // Then: it gives the option and the value to show
     await waitFor(() => expect(result.current.setting).not.toBeNull())
-    expect(readCapabilities).toHaveBeenCalledWith('chat-1')
+    expect(readCapabilities).toHaveBeenCalledWith('chat-1', expect.any(AbortSignal))
     expect(result.current.setting).toEqual({ value: 'large-tasks', options: OPTIONS })
     expect(result.current.shownValue).toBe('large-tasks')
   })
@@ -108,6 +108,60 @@ describe('useKasWorkflowLaunch', () => {
     act(() => { result.current.choose('large-tasks') })
     await waitFor(() => expect(result.current.setting?.value).toBe('large-tasks'))
     expect(result.current.notSaved).toBe(false)
+  })
+
+  it.each([
+    ['a saved pick makes another chat with no session read its value again', false],
+    ['a pick that could not be saved leaves the other chats as they are', true],
+  ])('%s', async (_, notSaved) => {
+    // Given: this chat, another chat in view and a third one read earlier
+    readCapabilities.mockResolvedValue(capabilities('when-asked'))
+    qc.setQueryData(['slot-selection-capabilities', 'chat-3'], capabilities('when-asked'))
+    const { result } = renderHook(() => useKasWorkflowLaunch('chat-1'), { wrapper })
+    const other = renderHook(() => useKasWorkflowLaunch('chat-2'), { wrapper })
+    await waitFor(() => expect(result.current.setting?.value).toBe('when-asked'))
+    await waitFor(() => expect(other.result.current.setting?.value).toBe('when-asked'))
+    readCapabilities.mockClear()
+
+    // When: the person picks a value here, which new chats start on once it is saved
+    readCapabilities.mockResolvedValue(capabilities('delegate-all'))
+    writeLaunch.mockResolvedValue({
+      ok: true,
+      workflow_launch: { value: 'delegate-all', options: OPTIONS },
+      ...(notSaved ? { not_saved: true } : {}),
+    })
+    act(() => { result.current.choose('delegate-all') })
+    await waitFor(() => expect(result.current.setting?.value).toBe('delegate-all'))
+
+    // Then: a saved pick re-reads the chat in view and marks the other stale; this chat keeps its read-back
+    await waitFor(() => expect(other.result.current.setting?.value).toBe(notSaved ? 'when-asked' : 'delegate-all'))
+    await waitFor(() => expect(qc.isFetching()).toBe(0))
+    expect(readCapabilities.mock.calls.map(([slot]) => slot)).toEqual(notSaved ? [] : ['chat-2'])
+    expect(qc.getQueryState(['slot-selection-capabilities', 'chat-3'])?.isInvalidated).toBe(!notSaved)
+  })
+
+  it('keeps a pick with the chat it was made in when the surface moves to another chat', async () => {
+    // Given: two chats on different values, and a pick for the first still on its way
+    readCapabilities.mockImplementation(async slot => capabilities(slot === 'chat-1' ? 'when-asked' : 'large-tasks'))
+    let answer: (body: Awaited<ReturnType<typeof api.chatSlotWorkflowLaunch>>) => void = () => {}
+    writeLaunch.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const { result, rerender } = renderHook(({ slot }) => useKasWorkflowLaunch(slot), { wrapper, initialProps: { slot: 'chat-1' } })
+    await waitFor(() => expect(result.current.shownValue).toBe('when-asked'))
+    act(() => result.current.choose('delegate-all'))
+    await waitFor(() => expect(result.current.pending).toBe(true))
+
+    // When: the surface shows the second chat, then the first chat's pick is answered, unsaved
+    rerender({ slot: 'chat-2' })
+    await waitFor(() => expect(result.current.shownValue).toBe('large-tasks'))
+    expect(result.current.pending).toBe(false)
+    await act(async () => answer({ ok: true, not_saved: true, workflow_launch: { value: 'delegate-all', options: OPTIONS } }))
+
+    // Then: the second chat keeps its value and says nothing of the pick; the first took it
+    expect(result.current.shownValue).toBe('large-tasks')
+    expect(result.current.notSaved).toBe(false)
+    expect(qc.getQueryData(['slot-selection-capabilities', 'chat-1'])).toMatchObject({ workflow_launch: { value: 'delegate-all' } })
+    rerender({ slot: 'chat-1' })
+    expect(result.current.notSaved).toBe(true)
   })
 
   it('keeps the earlier value and says why when the agent refuses the pick', async () => {

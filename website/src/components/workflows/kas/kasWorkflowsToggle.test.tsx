@@ -113,7 +113,7 @@ describe('Kiro Workflows on Kiro Agent — the single Feature Previews toggle', 
     await waitFor(() => expect(api.workflowEngine).toHaveBeenCalled())
     expect(kasSwitch()).not.toHaveAttribute('aria-disabled', 'true')
   })
-  it('says open chats pick up the change on their next session (gap 28)', () => {
+  it('says open chats pick up the change on their next session', () => {
     expect(i18nT('pages.developer.featurePreviewsTab.kas_workflows_desc')).toMatch(/next session/i)
   })
 })

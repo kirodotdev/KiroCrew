@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
 
@@ -32,7 +32,7 @@ const launchBtn = () =>
     .getAllByRole('button')
     .find(b => (b as HTMLButtonElement).type === 'submit') as HTMLButtonElement
 
-describe('KasLaunchForm — required inputs (gap 17)', () => {
+describe('KasLaunchForm — required inputs', () => {
   it('blocks Launch until every declared input is filled', async () => {
     renderWithProviders(<KasLaunchForm recipe={recipe()} project="/p" idPrefix="t" />)
     await screen.findByTestId('kas-launch-form')
@@ -45,19 +45,7 @@ describe('KasLaunchForm — required inputs (gap 17)', () => {
     expect(screen.queryByTestId('kas-input-required-task')).toBeNull()
   })
 
-  it.each(['constructor', '__proto__', 'toString'])('asks for an input named %s like any other', name => {
-    // Given / When: the form of a recipe that declares that input
-    renderWithProviders(<KasLaunchForm recipe={recipe({ inputs: [{ name, type: 'string' }] })} project="/p" idPrefix="t" />)
-    // Then: its field starts empty and Launch waits for it, then the typed value counts
-    const field = screen.getByRole('textbox')
-    expect(field).toHaveValue('')
-    expect(launchBtn()).toBeDisabled()
-    fireEvent.change(field, { target: { value: 'x' } })
-    expect(field).toHaveValue('x')
-    expect(launchBtn()).toBeEnabled()
-  })
-
-  it('blocks Launch for a recipe KAS listed without a source (gap 18)', async () => {
+  it('blocks Launch for a recipe KAS listed without a source', async () => {
     renderWithProviders(
       <KasLaunchForm recipe={recipe({ source: null, launchable: false, inputs: [] })} project="/p" idPrefix="t" />,
     )
@@ -77,6 +65,28 @@ describe('KasLaunchForm — humanized input labels (CX r8)', () => {
     expect(screen.getByTestId('kas-input-hint-pr_url')).toHaveTextContent('pr_url · string')
     // The humanized name ("PR URL") is what labels the field.
     expect(screen.getByLabelText(/PR URL/)).toBeTruthy()
+  })
+})
+
+describe('KasLaunchForm: an input named like something every object inherits', () => {
+  it.each(['constructor', 'toString', '__proto__'])('%s starts empty, is required, and is sent as typed', async name => {
+    // Given: a workflow whose only input has that name, and a gateway that takes the launch
+    vi.spyOn(api, 'chatFolders').mockResolvedValue([{ id: 'f-wf', name: 'Workflows' }])
+    vi.spyOn(api, 'createChatSlot').mockResolvedValue({ key: 'chat-new' } as never)
+    vi.spyOn(api, 'chatSlotProject').mockResolvedValue({} as never)
+    const launch = vi.spyOn(api, 'kasLaunchRun').mockResolvedValue({ slot: 'chat-new', workflowId: 'wf-9' })
+    renderWithProviders(<KasLaunchForm recipe={recipe({ inputs: [{ name, type: 'string' }] })} project="/p" idPrefix="t" />)
+    // Then: the field is empty and Run waits for it
+    const field = document.getElementById(`t-input-${name}`) as HTMLInputElement
+    expect(field.value).toBe('')
+    expect(launchBtn()).toBeDisabled()
+    // When: the person fills it and runs the workflow
+    fireEvent.change(field, { target: { value: 'typed' } })
+    expect(field.value).toBe('typed')
+    fireEvent.click(launchBtn())
+    // Then: the launch carries it under its own name
+    await waitFor(() => expect(launch).toHaveBeenCalledTimes(1))
+    expect(JSON.stringify(launch.mock.calls[0][0].inputs)).toBe(`{"${name}":"typed"}`)
   })
 })
 

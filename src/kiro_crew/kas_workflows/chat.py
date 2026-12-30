@@ -338,6 +338,14 @@ def runs_since(slot_key: str, message_ts: Any) -> tuple[list[dict[str, Any]], li
     return live, ended
 
 
+def has_unsettled_launch(slot_key: str) -> bool:
+    """Whether a launch from *slot_key* may have left a run that :func:`runs_since` cannot name."""
+    from kiro_crew.kas_workflows import router as router_mod
+
+    router = getattr(router_mod, "_ROUTER", None)
+    return router is not None and router.has_unsettled_launch(_chat_id(slot_key))
+
+
 def rewind_refusal(slot_key: str, message_ts: Any) -> dict[str, Any] | None:
     """The 409 body refusing a history rewind from *message_ts*, or None to allow it.
 
@@ -379,6 +387,7 @@ __all__ = [
     "chat_workflows_enabled",
     "dashboard_wired",
     "has_kas_workflows",
+    "has_unsettled_launch",
     "note_dashboard_wiring",
     "is_chat_session_key",
     "record_session_workflows",

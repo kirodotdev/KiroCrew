@@ -2,7 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { AcceptedBodyUnreadable, ApiError } from '../../../api/apiError'
 import { api } from '../../../api/client'
+import { setActiveSlot } from '../../../store/chatSlice'
+import { addSlotOptimistic } from '../../../store/dashboardSlice'
 import { createTestStore } from '../../../test/helpers'
+import type { ChatSlot } from '../../../types'
 import { kasRow } from '../../../test/kasFixtures'
 import { i18nT } from '../../../i18n/t'
 import { cleanInputs, kasChatTitle, kasLaunchSteps, launchKasWorkflow, type KasLaunchSteps } from './launchKasWorkflow'
@@ -163,6 +166,63 @@ describe('kasLaunchSteps', () => {
     // Then: only the empty-only discard was asked for, so the chat and its run were never closed
     expect(vi.mocked(api).discardChatSlot).toHaveBeenCalledWith('chat-new')
     expect(vi.mocked(api).deleteChatSlot).not.toHaveBeenCalled()
+  })
+})
+
+describe('kasLaunchSteps rollback', () => {
+  /** A store whose sidebar lists the new empty chat beside another one, with the person in `active`. */
+  function storeIn(active: string) {
+    const store = createTestStore()
+    store.dispatch(addSlotOptimistic({ key: 'chat-other', title: 'Other' } as ChatSlot))
+    store.dispatch(addSlotOptimistic({ key: 'chat-new', title: 'Workflow: Review and fix' } as ChatSlot))
+    store.dispatch(setActiveSlot(active))
+    const rows = () => store.getState().dashboard.slots.map(slot => slot.key).sort()
+    return { store, rows, active: () => store.getState().chat.activeSlot }
+  }
+
+  it('a refused discard leaves the person in the chat they opened', async () => {
+    // Given: the person in the new chat, which the gateway keeps for a run
+    const held = new ApiError(409, 'workflow_run_held')
+    vi.mocked(api).discardChatSlot = vi.fn().mockRejectedValue(held)
+    const { store, rows, active } = storeIn('chat-new')
+
+    // When: the rollback asks for the discard
+    await expect(kasLaunchSteps(store.dispatch).discardChat('chat-new')).rejects.toBe(held)
+
+    // Then: the chat is still open and still listed
+    expect(active()).toBe('chat-new')
+    expect(rows()).toEqual(['chat-new', 'chat-other'])
+  })
+
+  it('the chat and its row stay until the gateway has discarded it', async () => {
+    // Given: the person in the new chat, and a discard on its way
+    let discarded: (body: { ok: boolean }) => void = () => {}
+    vi.mocked(api).discardChatSlot = vi.fn(() => new Promise(resolve => { discarded = resolve }))
+    const { store, rows, active } = storeIn('chat-new')
+    const rollback = kasLaunchSteps(store.dispatch).discardChat('chat-new')
+    expect(active()).toBe('chat-new')
+    expect(rows()).toEqual(['chat-new', 'chat-other'])
+
+    // When: the gateway discards it
+    discarded({ ok: true })
+    await rollback
+
+    // Then: the row is gone, and no chat is open
+    expect(active()).toBeNull()
+    expect(rows()).toEqual(['chat-other'])
+  })
+
+  it('a discard leaves the person in another chat they moved to', async () => {
+    // Given: the person in another chat
+    vi.mocked(api).discardChatSlot = vi.fn().mockResolvedValue({ ok: true })
+    const { store, rows, active } = storeIn('chat-other')
+
+    // When: the rollback discards the new chat
+    await kasLaunchSteps(store.dispatch).discardChat('chat-new')
+
+    // Then: only the row of the new chat goes
+    expect(active()).toBe('chat-other')
+    expect(rows()).toEqual(['chat-other'])
   })
 })
 

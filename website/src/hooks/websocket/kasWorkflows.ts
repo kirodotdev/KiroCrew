@@ -21,12 +21,13 @@
  *
  *  A frame sent while this tab's socket was down is not replayed, so each
  *  socket open re-reads the state, every step transcript and every recipe list
- *  (with the recipe steps kept under it) too. A query that
+ *  (with the recipe steps kept under it) too, and the engine probe, whose answer
+ *  a gateway restart can change. A query that
  *  is not mounted, or that is disabled because the gateway does not run KAS
  *  workflows, is only marked stale: no request goes out for it. */
 import type { QueryClient } from '@tanstack/react-query'
 
-import { KAS_RECIPES_PREFIX, KAS_STATE_KEY, kasStepTranscriptPrefix, readKasAgain } from '../../components/workflows/kas/useKasWorkflows'
+import { KAS_ENGINE_KEY, KAS_RECIPES_PREFIX, KAS_STATE_KEY, kasStepTranscriptPrefix, readKasAgain } from '../../components/workflows/kas/useKasWorkflows'
 
 export const KAS_WORKFLOW_REVISION_FRAME = 'kas_workflow_revision'
 export const KAS_STEP_TRANSCRIPT_FRAME = 'kas_step_transcript_changed'
@@ -47,11 +48,13 @@ export function refreshKasStepTranscript(queryClient: QueryClient, data: unknown
   readKasAgain(queryClient, kasStepTranscriptPrefix(frame.workflowId, frame.nodeId))
 }
 
-/** Re-read what a socket that was down may have missed: the state, every step
- *  transcript and every recipe list. A recipe list otherwise follows
- *  `recipesRevision`, a count a restarted gateway begins again from 0, so after
- *  a restart an equal count can stand for a different set of recipes. */
+/** Re-read what a socket that was down may have missed: the engine probe, the state,
+ *  every step transcript and every recipe list. The probe has no frame of its own, and
+ *  every other read here waits for its answer (`useKasWorkflowsEnabled`). A recipe list
+ *  otherwise follows `recipesRevision`, a count a restarted gateway begins again from 0,
+ *  so after a restart an equal count can stand for a different set of recipes. */
 export function refreshKasWorkflowReads(queryClient: QueryClient): void {
+  readKasAgain(queryClient, KAS_ENGINE_KEY)
   refreshKasWorkflowState(queryClient)
   readKasAgain(queryClient, kasStepTranscriptPrefix())
   readKasAgain(queryClient, KAS_RECIPES_PREFIX)

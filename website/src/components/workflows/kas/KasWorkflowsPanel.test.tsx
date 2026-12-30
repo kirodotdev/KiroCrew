@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
 import type { KasRecipe } from '../../../api/client'
+import { ApiError } from '../../../api/apiError'
 import { renderWithProviders } from '../../../test/helpers'
+import { kasRow } from '../../../test/kasFixtures'
 import KasWorkflowsPanel, { KAS_PROJECT_STORAGE_KEY } from './KasWorkflowsPanel'
 import KasTaskRunnerSection from './KasTaskRunnerSection'
+import { KAS_STATE_KEY } from './useKasWorkflows'
+import { i18nT } from '../../../i18n/t'
 
 function recipe(over: Partial<KasRecipe> = {}): KasRecipe {
   return {
@@ -48,7 +52,7 @@ afterEach(() => {
   localStorage.clear()
 })
 
-describe('KasWorkflowsPanel recipes (gaps 16F, 18F, 27F)', () => {
+describe('KasWorkflowsPanel recipes', () => {
   it('groups recipes, shows step prompts, and offers Refresh and New', async () => {
     renderWithProviders(<KasWorkflowsPanel />)
     // Both recipes list under their group headings, in their English text.
@@ -56,15 +60,15 @@ describe('KasWorkflowsPanel recipes (gaps 16F, 18F, 27F)', () => {
     expect(screen.getByText('Global')).toBeTruthy()
     expect(screen.getAllByText('Local').length).toBeGreaterThan(0)
     expect(screen.getByText('Shared')).toBeTruthy()
-    // The selected recipe's detail shows its per-step prompt text (gap 27F).
+    // The selected recipe's detail shows its per-step prompt text.
     expect(await screen.findByTestId('kas-recipe-steps')).toBeTruthy()
     expect(screen.getByText('Do the task.')).toBeTruthy()
-    // Refresh (gap 16F) and New (gap 18F) controls are present.
+    // Refresh and New controls are present.
     expect(screen.getByTestId('kas-recipe-refresh')).toBeTruthy()
     expect(screen.getByTestId('kas-recipe-new')).toBeTruthy()
   })
 
-  it('creates a recipe through the New form (gap 18F)', async () => {
+  it('creates a recipe through the New form', async () => {
     const create = vi.spyOn(api, 'kasCreateRecipe').mockResolvedValue({ name: 'my-wf', source: '/p/.kiro/workflows/my-wf.workflow.json' })
     renderWithProviders(<KasWorkflowsPanel />)
     fireEvent.click(await screen.findByTestId('kas-recipe-new'))
@@ -72,6 +76,27 @@ describe('KasWorkflowsPanel recipes (gaps 16F, 18F, 27F)', () => {
     fireEvent.change(name, { target: { value: 'my-wf' } })
     fireEvent.click(screen.getByTestId('kas-recipe-create'))
     await waitFor(() => expect(create).toHaveBeenCalledWith('/p', 'my-wf', 'workspace'))
+  })
+
+  it('takes no edit to the name or the scope while the workflow is being created', async () => {
+    // Given: a create request that stays out until `refuse`
+    let refuse: (error: Error) => void = () => {}
+    vi.spyOn(api, 'kasCreateRecipe').mockReturnValue(new Promise((_, reject) => { refuse = reject }))
+    renderWithProviders(<KasWorkflowsPanel />)
+    fireEvent.click(await screen.findByTestId('kas-recipe-new'))
+    const name = document.getElementById('kas-new-recipe-name') as HTMLInputElement
+    const scope = screen.getByRole('combobox', { name: i18nT('apps.workflows.kas.new_recipe_scope') })
+    fireEvent.change(name, { target: { value: 'my-wf' } })
+    // When: the person creates it
+    fireEvent.click(screen.getByTestId('kas-recipe-create'))
+    // Then: neither field takes an edit the answer would discard
+    await waitFor(() => expect(name).toBeDisabled())
+    expect(scope).toBeDisabled()
+    // When: the request is refused, both take edits again, with the name as typed
+    await act(async () => { refuse(new Error('A workflow named my-wf exists.')) })
+    await waitFor(() => expect(name).toBeEnabled())
+    expect(scope).toBeEnabled()
+    expect(name.value).toBe('my-wf')
   })
 })
 
@@ -91,6 +116,7 @@ describe('KasWorkflowsPanel: each failure under the notice, titled', () => {
     renderWithProviders(<KasWorkflowsPanel />)
     // Then: the notice's title names the failed read
     expect(await alertWith('run history unavailable')).toHaveTextContent("Couldn't load the workflow runs")
+    expect(screen.queryByText('No workflow runs yet.')).toBeNull()
   })
 
   it("a failed read of the workflow list is titled Couldn't load saved workflows", async () => {
@@ -125,6 +151,90 @@ describe('KasWorkflowsPanel: each failure under the notice, titled', () => {
     // Then: the notice carries the title and the refusal
     expect(await alertWith('The workflow file is read-only.')).toHaveTextContent('Workflow request failed')
   })
+
+  it('Dismiss takes away the notice of a refused Delete, and of a file that did not open', async () => {
+    // Given: a refused Delete under its notice
+    vi.spyOn(api, 'kasDeleteRecipe').mockRejectedValue(new Error('The workflow file is read-only.'))
+    vi.spyOn(api, 'revealPath').mockRejectedValue(new ApiError(403, 'blocked'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    renderWithProviders(<KasWorkflowsPanel />)
+    fireEvent.click(await screen.findByTestId('kas-recipe-delete'))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /delete/i }))
+    // When: the person dismisses it
+    fireEvent.click(within(await alertWith('The workflow file is read-only.')).getByRole('button', { name: 'Dismiss' }))
+    // Then: it is gone
+    await waitFor(() => expect(screen.queryByText('The workflow file is read-only.')).toBeNull())
+    // When: Edit then fails, and that notice is dismissed too
+    fireEvent.click(screen.getByTestId('kas-recipe-edit'))
+    const notice = await screen.findByText(i18nT('components.filePathMenu.reveal_blocked'))
+    fireEvent.click(within(notice.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Dismiss' }))
+    // Then: no notice is left
+    await waitFor(() => expect(screen.queryByText(i18nT('components.filePathMenu.reveal_blocked'))).toBeNull())
+  })
+})
+
+describe('KasWorkflowsPanel: the line above the project', () => {
+  const WHERE = 'Each run opens a chat in the Workflows folder, and Kiro Agent posts a summary there when the run ends.'
+
+  it.each([
+    ['Customize', <KasWorkflowsPanel key="c" />],
+    ['the Task Runner', <KasTaskRunnerSection key="t" />],
+  ])('in %s says only where a run reports', async (_where, ui) => {
+    renderWithProviders(ui)
+    expect(await screen.findByText(WHERE)).toBeInTheDocument()
+  })
+})
+
+describe('KasWorkflowsPanel: the runs of the project just picked', () => {
+  it("shows that project's loading state, never the earlier project's runs", async () => {
+    // Given: /p with a live run on screen, and /q whose runs stay out until `answer`
+    let answer: () => void = () => {}
+    vi.spyOn(api, 'kasRuns').mockImplementation(cwd =>
+      cwd === '/p'
+        ? Promise.resolve({ runs: [kasRow({ workflowId: 'wf-p', name: 'Run of p' })], approvals: [], revision: 1 })
+        : new Promise(resolve => {
+            answer = () => resolve({ runs: [kasRow({ workflowId: 'wf-q', name: 'Run of q' })], approvals: [], revision: 1 })
+          }),
+    )
+    renderWithProviders(<KasWorkflowsPanel />)
+    const runs = screen.getByRole('region', { name: 'Runs in this project' })
+    expect(await within(runs).findByRole('article', { name: 'Run of p' })).toBeInTheDocument()
+    // When: the person picks /q
+    const field = screen.getByLabelText('Project')
+    fireEvent.change(field, { target: { value: '/q' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await waitFor(() => expect(api.kasRuns).toHaveBeenCalledWith('/q'))
+    // Then: no run of /p, with its Pause and Stop, stands under it, and nothing says there are none
+    expect(within(runs).queryByRole('article')).toBeNull()
+    expect(within(runs).getByText('Loading…')).toBeInTheDocument()
+    expect(within(runs).queryByTestId('kas-runs-empty')).toBeNull()
+    // When: the answer arrives
+    await act(async () => { answer() })
+    // Then: /q's run is there
+    expect(await within(runs).findByRole('article', { name: 'Run of q' })).toBeInTheDocument()
+    expect(within(runs).queryByText('Loading…')).toBeNull()
+  })
+
+  it('keeps the runs on screen while the same project is read again for a new run', async () => {
+    // Given: /p with one run on screen
+    let answer: () => void = () => {}
+    const first = kasRow({ workflowId: 'wf-1', name: 'First run' })
+    const second = kasRow({ workflowId: 'wf-2', name: 'Second run' })
+    vi.spyOn(api, 'kasRuns')
+      .mockResolvedValueOnce({ runs: [first], approvals: [], revision: 1 })
+      .mockReturnValue(new Promise(resolve => { answer = () => resolve({ runs: [first, second], approvals: [], revision: 2 }) }))
+    const { queryClient } = renderWithProviders(<KasWorkflowsPanel />)
+    await screen.findByRole('article', { name: 'First run' })
+    await waitFor(() => expect(queryClient.getQueryState(KAS_STATE_KEY)?.status).toBe('success'))
+    expect(api.kasRuns).toHaveBeenCalledTimes(1)
+    // When: the live state learns of a second run, so the project is read again
+    act(() => { queryClient.setQueryData(KAS_STATE_KEY, { runs: [second], approvals: [], revision: 2, recipesRevision: 1 }) })
+    await waitFor(() => expect(api.kasRuns).toHaveBeenCalledTimes(2))
+    // Then: the first run stays until the answer, which adds the second
+    expect(screen.getByRole('article', { name: 'First run' })).toBeInTheDocument()
+    await act(async () => { answer() })
+    expect(await screen.findByRole('article', { name: 'Second run' })).toBeInTheDocument()
+  })
 })
 
 describe('KasTaskRunnerSection: each failed read under the notice, titled', () => {
@@ -144,5 +254,6 @@ describe('KasTaskRunnerSection: each failed read under the notice, titled', () =
     renderWithProviders(<KasTaskRunnerSection />)
     // Then: the notice's title names the failed read
     expect(await alertWith('live state unavailable')).toHaveTextContent("Couldn't load the workflow runs")
+    expect(screen.queryByText('No workflow runs yet.')).toBeNull()
   })
 })

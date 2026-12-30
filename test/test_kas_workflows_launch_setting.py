@@ -21,7 +21,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from test_acp_harness_wire_parity import _fast_no_report_ceiling  # noqa: F401 - used by name
 from test_kas_workflows_off_switch_wire import _new_and_load, _session_new
 
-from kiro_crew.acp.client import AcpError
+from kiro_crew.acp.client import AcpError, AcpProcessDied, AcpTimeoutError
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.types import (
     ACP_BACKEND_CLAUDE,
@@ -32,7 +32,10 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.dashboard.chat import api_chat_slot_selection_capabilities
 from kiro_crew.dashboard.handlers import _shared
-from kiro_crew.dashboard.handlers.chat_workflow_launch import api_chat_slot_workflow_launch
+from kiro_crew.dashboard.handlers.chat_workflow_launch import (
+    api_chat_slot_workflow_launch,
+    own_pick_reader,
+)
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.kas_workflows import launch_setting
@@ -45,12 +48,6 @@ _NAMES = {
     "large-tasks": "Large tasks only",
     "delegate-all": "Delegate all work",
 }
-
-
-@pytest.fixture(autouse=True)
-def _no_chat_picks(_floor_monkeypatch):
-    """No chat starts out with a pick of its own; the remembered one is per test home."""
-    _floor_monkeypatch.setattr(launch_setting, "_CHAT_PICKS", {})
 
 
 def _option(value: str, *, option_id: str = "workflowLaunch", **extra: str) -> dict:
@@ -88,12 +85,18 @@ def _provider(backend: str, options: list[dict]) -> AcpProvider:
     return provider
 
 
-def _app(provider: object) -> web.Application:
-    slot = _ChatSlot("test")
+def _state(*slot_keys: str) -> MagicMock:
     state = MagicMock(spec=DashboardState)
-    state._slots = {slot.key: slot}
+    state._slots = {key: _ChatSlot(key) for key in slot_keys}
+    return state
+
+
+def _app(provider: object, **providers: object) -> web.Application:
+    """The two routes over a chat ``test`` on *provider* and one per name in *providers*."""
+    live = {"dashboard:test": provider, **{f"dashboard:{k}": p for k, p in providers.items()}}
+    state = _state("test", *providers)
     state.sessions = MagicMock()
-    state.sessions.get_provider = MagicMock(return_value=provider)
+    state.sessions.get_provider = MagicMock(side_effect=live.get)
     state.sessions.try_acquire = AsyncMock(return_value=True)
     state.sessions.release = MagicMock()
     state.sessions._fold_key = MagicMock(side_effect=lambda key: key)
@@ -104,6 +107,20 @@ def _app(provider: object) -> web.Application:
     )
     app.router.add_post("/api/chat/slots/{slot}/workflow-launch", api_chat_slot_workflow_launch)
     return app
+
+
+def _own_pick(app: web.Application, slot: str = "test") -> str:
+    """The chat's own pick, as a session start of the chat reads it."""
+    return own_pick_reader(app["state"])(f"dashboard:{slot}")
+
+
+async def _remember(value: str) -> None:
+    await launch_setting.remember_pick(value, launch_setting.accept_pick())
+
+
+async def _cold(session_key: str = "dashboard:chat-new", own_pick: str = "") -> dict | None:
+    """What a chat with no session yet offers."""
+    return await launch_setting.capability(None, session_key, ACP_BACKEND_KAS, own_pick=own_pick)
 
 
 @pytest.fixture
@@ -191,6 +208,9 @@ async def test_a_pick_is_written_to_the_live_session_and_remembered(owner, live_
     app["state"].sessions.try_acquire.assert_awaited_once_with("dashboard:test")
     app["state"].sessions.release.assert_called_once_with("dashboard:test", wake_queue=True)
     assert launch_setting.load_remembered() == "delegate-all"
+    # And: the chat keeps it as a setting of its own, saved with it
+    assert _own_pick(app) == "delegate-all"
+    assert app["state"]._slots["test"]._dirty is True
 
 
 @pytest.mark.asyncio
@@ -214,15 +234,39 @@ async def test_a_refused_write_keeps_the_value_and_remembers_nothing(owner, live
         assert caps["workflow_launch"]["value"] == "when-asked"
     app["state"].sessions.release.assert_called_once_with("dashboard:test", wake_queue=True)
     assert launch_setting.load_remembered() is None
-    assert await launch_setting.pick_for("dashboard:test") is None
+    assert _own_pick(app) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", [AcpTimeoutError("no answer"), AcpProcessDied("gone")])
+async def test_a_write_that_got_no_answer_is_not_reported_as_refused(owner, live_reads, lost):
+    # Given: a session whose agent may have taken the write, but never answered it
+    provider = _provider(ACP_BACKEND_KAS, [_option("when-asked")])
+    provider._client.set_config_option = AsyncMock(side_effect=lost)
+    app = _app(provider)
+    async with TestClient(TestServer(app)) as client:
+        # When: the person picks another value
+        resp = await client.post(
+            "/api/chat/slots/test/workflow-launch", json={"value": "large-tasks"}
+        )
+        body = await resp.json()
+
+    # Then: the answer claims neither value, and nothing is kept or remembered
+    assert resp.status == 502
+    assert body["code"] == "workflow_launch_unconfirmed"
+    assert "could not be confirmed" in body["error"]
+    assert "earlier setting" not in body["error"]
+    app["state"].sessions.release.assert_called_once_with("dashboard:test", wake_queue=True)
+    assert launch_setting.load_remembered() is None
+    assert _own_pick(app) == ""
 
 
 @pytest.mark.asyncio
 async def test_a_live_pick_that_could_not_be_saved_says_so_beside_the_read_back(
     owner, live_reads, monkeypatch
 ):
-    # Given: a chat whose earlier pick was kept, and a data home that takes no write now
-    await launch_setting.record_pick("dashboard:test", "when-asked")
+    # Given: an earlier pick new chats start on, and a data home that takes no write
+    await _remember("when-asked")
     monkeypatch.setattr(
         launch_setting, "_save_remembered", MagicMock(side_effect=OSError("disk full"))
     )
@@ -242,8 +286,9 @@ async def test_a_live_pick_that_could_not_be_saved_says_so_beside_the_read_back(
         }
         caps = await (await client.get("/api/chat/slots/test/selection-capabilities")).json()
         assert caps["workflow_launch"] == _answer("delegate-all")
-    # And: a later new session of this chat, and every new chat, still start on the earlier pick
-    assert await launch_setting.pick_for("dashboard:test") == "when-asked"
+    # And: the chat keeps the value its session runs, so a later start of it does not go
+    # back to the earlier one, while new chats still start on that
+    assert _own_pick(app) == "delegate-all"
     assert launch_setting.load_remembered() == "when-asked"
 
 
@@ -265,7 +310,7 @@ async def test_an_agent_reported_value_is_never_remembered(owner, live_reads, wo
     handle.set_config_option.assert_not_awaited()
     assert launch_setting.load_remembered() is None
     assert not (launch_setting._pick_path()).exists()
-    new_chat = await launch_setting.capability(None, "dashboard:chat-new", ACP_BACKEND_KAS)
+    new_chat = await _cold()
     assert new_chat is not None and new_chat["value"] == launch_setting.DEFAULT_VALUE
 
 
@@ -347,18 +392,24 @@ async def test_only_the_dashboard_owner_may_pick(monkeypatch, live_reads):
 
 
 @pytest.mark.asyncio
-async def test_an_app_tokens_pick_is_refused_and_written_to_the_audit_log(monkeypatch):
+@pytest.mark.parametrize("warm", [True, False])
+async def test_an_app_tokens_pick_is_refused_and_written_to_the_audit_log(monkeypatch, warm):
     from aiohttp.test_utils import make_mocked_request
 
+    from kiro_crew import sel
     from kiro_crew.dashboard.handlers import workflows as workflow_handlers
 
     # Given: an installed app's token picking a value for a chat
     audited: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        workflow_handlers,
-        "_audit_authorization",
-        lambda _request, operation, outcome, **_kw: audited.append((operation, outcome)),
-    )
+    on_loop: list[bool] = []
+
+    def _audit(_request, operation, outcome, **_kw):
+        audited.append((operation, outcome))
+        on_loop.append(threading.current_thread() is loop_thread)
+
+    loop_thread = threading.current_thread()
+    monkeypatch.setattr(workflow_handlers, "_audit_authorization", _audit)
+    monkeypatch.setattr(sel, "sel_is_warm", lambda: warm)
     provider = _provider(ACP_BACKEND_KAS, [_option("when-asked")])
     request = make_mocked_request(
         "POST",
@@ -375,6 +426,8 @@ async def test_an_app_tokens_pick_is_refused_and_written_to_the_audit_log(monkey
     assert resp.status == 403 and b"dashboard_user_required" in resp.body
     provider._client.set_config_option.assert_not_awaited()
     assert audited == [("chat.slot_workflow_launch", "denied")]
+    # A cold log can retry its set-up in this call, so only a warm one runs on the loop.
+    assert on_loop == [warm]
 
 
 # ── A chat with no session yet ──
@@ -382,7 +435,7 @@ async def test_an_app_tokens_pick_is_refused_and_written_to_the_audit_log(monkey
 
 @pytest.mark.asyncio
 async def test_a_new_chat_offers_the_default_until_the_person_picks(workflows_on):
-    read = await launch_setting.capability(None, "dashboard:chat-new", ACP_BACKEND_KAS)
+    read = await _cold()
     # The agent's names are known only to a live session.
     assert read == {"value": "when-asked", "options": [{"value": v} for v in _NAMES]}
 
@@ -400,41 +453,73 @@ async def test_a_pick_in_a_new_chat_is_kept_for_it_and_for_every_new_chat(owner,
         # Then: the chat shows it, its first session will take it, and new chats start on it
         assert resp.status == 200
         assert (await resp.json())["workflow_launch"]["value"] == "large-tasks"
-    assert await launch_setting.pick_for("dashboard:test") == "large-tasks"
+        caps = await (await client.get("/api/chat/slots/test/selection-capabilities")).json()
+        assert caps["workflow_launch"]["value"] == "large-tasks"
+    assert _own_pick(app) == "large-tasks"
     assert launch_setting.load_remembered() == "large-tasks"
-    other = await launch_setting.capability(None, "dashboard:chat-other", ACP_BACKEND_KAS)
+    other = await _cold("dashboard:chat-other")
     assert other is not None and other["value"] == "large-tasks"
 
 
 @pytest.mark.asyncio
-async def test_a_pick_in_one_new_chat_leaves_another_chats_own_pick(workflows_on):
-    # Given: two new chats, each with a pick of its own
-    await launch_setting.record_pick("dashboard:chat-a", "large-tasks")
-    await launch_setting.record_pick("dashboard:chat-b", "delegate-all")
+async def test_a_pick_in_one_new_chat_leaves_another_chats_own_pick(owner, cold_kas_chat):
+    # Given: two new chats
+    app = _app(None, other=None)
+    async with TestClient(TestServer(app)) as client:
+        # When: the person picks a value in each
+        for slot, value in (("test", "large-tasks"), ("other", "delegate-all")):
+            url = f"/api/chat/slots/{slot}/workflow-launch"
+            assert (await client.post(url, json={"value": value})).status == 200
 
     # Then: each keeps its own, and a third starts on the last pick
-    assert await launch_setting.pick_for("dashboard:chat-a") == "large-tasks"
-    assert await launch_setting.pick_for("chat-a") == "large-tasks"
-    assert await launch_setting.pick_for("dashboard:chat-b") == "delegate-all"
-    third = await launch_setting.capability(None, "dashboard:chat-c", ACP_BACKEND_KAS)
+    assert _own_pick(app, "test") == "large-tasks"
+    assert _own_pick(app, "other") == "delegate-all"
+    third = await _cold("dashboard:chat-c")
     assert third is not None and third["value"] == "delegate-all"
 
 
 @pytest.mark.asyncio
-async def test_a_pick_that_could_not_be_saved_is_not_kept(monkeypatch, workflows_on):
-    def _fail(_value: str) -> None:
-        raise OSError("read-only home")
+async def test_no_number_of_other_chats_picks_drops_a_chats_own(owner, cold_kas_chat):
+    # Given: a chat with a pick, then more chats than any in-memory list would hold
+    app = _app(None)
+    slots = app["state"]._slots
+    async with TestClient(TestServer(app)) as client:
+        await client.post("/api/chat/slots/test/workflow-launch", json={"value": "large-tasks"})
+    for n in range(1100):
+        slots[f"c{n}"] = _ChatSlot(f"c{n}")
+        slots[f"c{n}"].workflow_launch = "delegate-all"
 
-    monkeypatch.setattr(launch_setting, "_save_remembered", _fail)
-    with pytest.raises(OSError):
-        await launch_setting.record_pick("dashboard:chat-a", "large-tasks")
-    assert await launch_setting.pick_for("dashboard:chat-a") is None
+    # Then: the chat still has it
+    assert _own_pick(app) == "large-tasks"
 
 
 @pytest.mark.asyncio
-async def test_a_pick_whose_save_fails_never_undoes_a_later_pick(monkeypatch, workflows_on):
-    # Given: a chat on when-asked, and a pick of large-tasks whose save is held
-    await launch_setting.record_pick("dashboard:chat-a", "when-asked")
+async def test_a_new_chats_pick_that_could_not_be_saved_leaves_its_earlier_one(
+    owner, cold_kas_chat, monkeypatch
+):
+    # Given: a chat with an earlier pick, and a data home that takes no write
+    app = _app(None)
+    app["state"]._slots["test"].workflow_launch = "when-asked"
+    monkeypatch.setattr(
+        launch_setting, "_save_remembered", MagicMock(side_effect=OSError("read-only home"))
+    )
+    async with TestClient(TestServer(app)) as client:
+        # When: the person picks another value
+        resp = await client.post(
+            "/api/chat/slots/test/workflow-launch", json={"value": "large-tasks"}
+        )
+        assert resp.status == 500
+        assert (await resp.json())["code"] == "workflow_launch_not_saved"
+
+    # Then: nothing took it
+    assert _own_pick(app) == "when-asked"
+    assert launch_setting.load_remembered() is None
+
+
+@pytest.mark.asyncio
+async def test_a_pick_whose_save_fails_never_undoes_a_later_pick(monkeypatch):
+    # Given: new chats on when-asked, and a pick of large-tasks whose save is held
+    await _remember("when-asked")
     real_save = launch_setting._save_remembered
     loop = asyncio.get_running_loop()
     first_saving = asyncio.Event()
@@ -448,12 +533,12 @@ async def test_a_pick_whose_save_fails_never_undoes_a_later_pick(monkeypatch, wo
         real_save(value)
 
     monkeypatch.setattr(launch_setting, "_save_remembered", _save)
-    first = asyncio.ensure_future(launch_setting.record_pick("dashboard:chat-a", "large-tasks"))
+    first = asyncio.ensure_future(_remember("large-tasks"))
     try:
         await await_until(first_saving, what="the first pick's save")
 
-        # When: another tab picks delegate-all, and then the first save fails
-        second_pick = launch_setting.record_pick("dashboard:chat-a", "delegate-all")
+        # When: another chat picks delegate-all, and then the first save fails
+        second_pick = _remember("delegate-all")
         second = asyncio.ensure_future(second_pick)
         # The second pick has run up to its first wait, or to its end.
         await async_wait_until(
@@ -466,8 +551,46 @@ async def test_a_pick_whose_save_fails_never_undoes_a_later_pick(monkeypatch, wo
     finally:
         release_first.set()
 
-    # Then: the chat and every new chat start on the later pick
-    assert await launch_setting.pick_for("dashboard:chat-a") == "delegate-all"
+    # Then: every new chat starts on the later pick
+    assert launch_setting.load_remembered() == "delegate-all"
+
+
+@pytest.mark.asyncio
+async def test_a_slow_live_pick_does_not_replace_a_later_pick_as_the_default(
+    owner, live_reads, cold_kas_chat
+):
+    # Given: a live chat whose agent takes its time over the person's pick
+    provider = _provider(ACP_BACKEND_KAS, [_option("when-asked")])
+    write = provider._client.set_config_option.side_effect
+    writing, answer = asyncio.Event(), asyncio.Event()
+
+    async def _slow_write(config_id: str, value: str) -> None:
+        writing.set()
+        await answer.wait()
+        await write(config_id, value)
+
+    provider._client.set_config_option = AsyncMock(side_effect=_slow_write)
+    app = _app(provider, other=None)
+    async with TestClient(TestServer(app)) as client:
+        slow = asyncio.ensure_future(
+            client.post("/api/chat/slots/test/workflow-launch", json={"value": "large-tasks"})
+        )
+        try:
+            await await_until(writing, what="the live write")
+
+            # When: the person then picks another value in a new chat, and the write ends last
+            resp = await client.post(
+                "/api/chat/slots/other/workflow-launch", json={"value": "delegate-all"}
+            )
+            assert resp.status == 200
+        finally:
+            answer.set()
+        first = await slow
+        assert first.status == 200 and "not_saved" not in await first.json()
+
+    # Then: each chat keeps its own, and new chats start on the later one
+    assert _own_pick(app, "test") == "large-tasks"
+    assert _own_pick(app, "other") == "delegate-all"
     assert launch_setting.load_remembered() == "delegate-all"
 
 
@@ -484,7 +607,7 @@ async def test_a_new_chat_that_will_not_get_the_option_exposes_none(
     monkeypatch, session_key, backend, enabled
 ):
     monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: enabled)
-    assert await launch_setting.capability(None, session_key, backend) is None
+    assert await launch_setting.capability(None, session_key, backend, own_pick="") is None
 
 
 @pytest.mark.asyncio
@@ -506,11 +629,17 @@ def _handle(value: str, *, offered: bool = True) -> SimpleNamespace:
     )
 
 
+def _chat_with_pick(value: str) -> None:
+    """``dashboard:chat-a`` is an open chat whose own pick is *value*, as the gateway wires it."""
+    state = _state("chat-a", "chat-new")
+    state._slots["chat-a"].workflow_launch = value
+    launch_setting.install_own_picks(own_pick_reader(state))
+
+
 @pytest.mark.asyncio
 async def test_a_new_session_takes_the_chats_own_pick_over_the_remembered_one():
-    await launch_setting.record_pick("dashboard:chat-b", "delegate-all")
-    await launch_setting.record_pick("dashboard:chat-a", "large-tasks")
-    await launch_setting.record_pick("dashboard:chat-b", "delegate-all")  # remembered last
+    _chat_with_pick("large-tasks")
+    await _remember("delegate-all")
 
     handle = _handle("when-asked")
     await launch_setting.apply_pick(handle, "dashboard:chat-a")
@@ -538,6 +667,48 @@ async def test_a_new_session_is_sent_nothing_without_a_pick_it_can_take(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_restored_session_takes_only_the_chats_own_pick():
+    """The person may have changed a chat's value while no session of it ran."""
+    _chat_with_pick("large-tasks")
+    await _remember("delegate-all")
+
+    # A chat whose own pick is not the value its session was saved with
+    changed = _handle("when-asked")
+    await launch_setting.apply_pick(changed, "dashboard:chat-a", restored=True)
+    changed.set_config_option.assert_awaited_once_with("workflowLaunch", "large-tasks")
+
+    # A chat with none keeps its saved value: the remembered one is for new chats
+    unchanged = _handle("when-asked")
+    await launch_setting.apply_pick(unchanged, "dashboard:chat-new", restored=True)
+    unchanged.set_config_option.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_start_gives_session_starts_the_chats_own_picks(monkeypatch):
+    # Given: a gateway whose restored chat holds a pick, and none of its other hooks
+    from kiro_crew.dashboard import background_tasks, kas_workflow_triggers
+    from kiro_crew.dashboard.handlers import kas_workflows
+    from kiro_crew.dashboard.server_runtime import workflow_startup
+    from kiro_crew.kas_workflows import router
+
+    monkeypatch.setattr(background_tasks, "read_interrupted", lambda: None)
+    monkeypatch.setattr(background_tasks, "install", lambda _state: None)
+    monkeypatch.setattr(kas_workflows, "observe_turn_starter", lambda _state: None)
+    monkeypatch.setattr(kas_workflows, "start_kas_boot_recovery", lambda _state: None)
+    monkeypatch.setattr(kas_workflow_triggers, "install_kas_workflow_triggers", lambda _state: None)
+    monkeypatch.setattr(router, "install_turn_starter", lambda _starter: None)
+    state = _state("chat-1")
+    state.workflow_startup_stopping = False
+    state._slots["chat-1"].workflow_launch = "delegate-all"
+    handle = _handle("large-tasks")
+    # When: the start installs the workflow hooks, then the chat's saved session is restored
+    await workflow_startup._install_kas_workflow_hooks(state)
+    await launch_setting.apply_pick(handle, "dashboard:chat-1", restored=True)
+    # Then: the session runs the chat's pick
+    handle.set_config_option.assert_awaited_once_with("workflowLaunch", "delegate-all")
+
+
+@pytest.mark.asyncio
 async def test_a_refused_pick_leaves_the_session_on_the_agents_value(monkeypatch):
     monkeypatch.setattr(launch_setting, "load_remembered", lambda: "delegate-all")
     handle = _handle("when-asked")
@@ -548,21 +719,24 @@ async def test_a_refused_pick_leaves_the_session_on_the_agents_value(monkeypatch
 
 @pytest.fixture
 def applied(monkeypatch):
-    """Each pick a session start applies, as ``(session id, chat's session key)``."""
-    calls: list[tuple[str, str]] = []
+    """Each pick a session start applies, as ``(session id, chat's session key, restored)``."""
+    calls: list[tuple[str, str, bool]] = []
 
-    async def _apply(handle, session_key: str) -> None:
-        calls.append((handle.session_id, session_key))
+    async def _apply(handle, session_key: str, *, restored: bool = False) -> None:
+        calls.append((handle.session_id, session_key, restored))
 
     monkeypatch.setattr(launch_setting, "apply_pick", _apply)
     return calls
 
 
 @pytest.mark.asyncio
-async def test_a_new_workflows_session_takes_the_pick_inside_its_start(monkeypatch, applied):
-    # The start awaits it before it hands the session on, so the first prompt waits.
+async def test_a_workflows_session_takes_the_pick_inside_its_start(monkeypatch, applied):
+    # Each start awaits it before it hands the session on, so the first prompt waits.
     await _new_and_load(monkeypatch, starter=True)
-    assert applied == [("pinned-new-sid", "dashboard:chat-7")], "the load restores; it applies none"
+    assert [(key, restored) for _sid, key, restored in applied] == [
+        ("dashboard:chat-7", False),
+        ("dashboard:chat-7", True),
+    ]
 
 
 @pytest.mark.asyncio
@@ -571,7 +745,7 @@ async def test_one_start_marks_a_refused_tools_notice_and_sends_the_pick(
 ):
     # Given: a chat with a pick, whose new session's start notice names a refused tool
     sid = "new-sid"
-    await launch_setting.record_pick("dashboard:chat-7", "delegate-all")
+    await _remember("delegate-all")
     runtime, _, _ = _make_runtime()
     runtime._acp_backend = ACP_BACKEND_KAS
     runtime._workflow_sink = MagicMock()

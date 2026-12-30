@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { QueryClient, QueryObserver } from '@tanstack/react-query'
 
-import { KAS_STATE_KEY, kasRecipesKey, kasStepTranscriptKey } from '../../components/workflows/kas/useKasWorkflows'
+import { KAS_ENGINE_KEY, KAS_STATE_KEY, kasRecipesKey, kasStepTranscriptKey } from '../../components/workflows/kas/useKasWorkflows'
 import { refreshKasStepTranscript, refreshKasWorkflowReads, refreshKasWorkflowState } from './kasWorkflows'
 
 const clients: QueryClient[] = []
@@ -97,5 +97,35 @@ describe('refreshKasWorkflowReads', () => {
     // Then: a second read follows, and its answer is the one kept
     await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2))
     await vi.waitFor(() => expect(client.getQueryData(key)).toEqual({ recipes: ['after'] }))
+  })
+
+  it('a socket open reads the engine probe again for a view that shows it', async () => {
+    // Given: a view on a gateway that answered with Crew's engine
+    const queryFn = vi.fn().mockResolvedValueOnce({ engine: 'crew' }).mockResolvedValue({ engine: 'kas' })
+    const client = watched(KAS_ENGINE_KEY, queryFn)
+    await vi.waitFor(() => expect(client.getQueryData(KAS_ENGINE_KEY)).toEqual({ engine: 'crew' }))
+    // When: the gateway restarts on Kiro Agent, and the socket opens again
+    refreshKasWorkflowReads(client)
+    // Then: the view follows the new answer
+    await vi.waitFor(() => expect(client.getQueryData(KAS_ENGINE_KEY)).toEqual({ engine: 'kas' }))
+    expect(queryFn).toHaveBeenCalledTimes(2)
+  })
+
+  it('a socket open sends no probe where no view shows it', async () => {
+    // Given: a probe whose view has closed, and a tab that never had one
+    const queryFn = vi.fn().mockResolvedValue({ engine: 'crew' })
+    const closed = watched(KAS_ENGINE_KEY, queryFn)
+    await vi.waitFor(() => expect(closed.getQueryData(KAS_ENGINE_KEY)).toEqual({ engine: 'crew' }))
+    for (const stop of stops.splice(0)) stop()
+    const never = new QueryClient()
+    clients.push(never)
+    // When: the socket opens again in both
+    refreshKasWorkflowReads(closed)
+    refreshKasWorkflowReads(never)
+    // Then: no request goes out; the next view that opens reads again
+    expect(queryFn).toHaveBeenCalledTimes(1)
+    expect(closed.isFetching()).toBe(0)
+    expect(closed.getQueryState(KAS_ENGINE_KEY)?.isInvalidated).toBe(true)
+    expect(never.getQueryCache().getAll()).toEqual([])
   })
 })
