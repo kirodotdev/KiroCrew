@@ -1101,15 +1101,19 @@ class KeepReportedSizes(HookProvider):
 
 
 def _compacted_tokens(reported: int | None, before: int | None, after: int | None) -> int | None:
-    """The size a model reported less the estimated cut, or ``None``.
+    """The size a model reported, changed by what the estimates say the compaction
+    changed, or ``None``.
 
-    The estimates only measure the cut. With no reported size to take it from, or
-    no estimate, there is no size to report: the estimate alone can be far from
-    what a model counts.
+    The estimates only measure the change: a cut, or growth when the summary is
+    longer than what it replaced. With no reported size to apply it to, or no
+    estimate, there is no size to report: the estimate alone can be far from what a
+    model counts. A compaction always leaves messages, so a result of zero or less
+    is no size either: the estimated cut was larger than the size it is taken from.
     """
     if reported is None or before is None or after is None:
         return None
-    return max(0, reported - max(0, before - after))
+    size = reported - (before - after)
+    return size if size > 0 else None
 
 
 async def _compact(agent: Agent, context: str) -> Any:

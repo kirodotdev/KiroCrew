@@ -798,29 +798,49 @@ def test_a_compaction_that_reports_no_size_is_the_newest_all_the_same(gated, mon
     ("reported", "before", "after", "size"),
     [
         (1000, 600, 300, 700),
-        # An estimate that grew cuts nothing.
-        (1000, 300, 600, 1000),
-        # A cut estimated larger than the reported size leaves nothing, not less.
-        (100, 600, 300, 0),
+        # An estimate that grew is growth: the summary is longer than what it replaced.
+        (1000, 300, 600, 1300),
+        # A cut estimated as large as the reported size, or larger, leaves no size:
+        # the messages a compaction leaves do not count zero.
+        (300, 600, 300, None),
+        (100, 600, 300, None),
         (None, 600, 300, None),
         (1000, None, 300, None),
         (1000, 600, None, None),
     ],
 )
-def test_the_size_is_the_reported_one_less_the_estimated_cut(
+def test_the_size_is_the_reported_one_changed_by_the_estimated_change(
     gated, reported, before, after, size
 ) -> None:
     assert gated.gate._compacted_tokens(reported, before, after) == size
 
 
-def test_a_compaction_that_leaves_nothing_leaves_a_size_of_zero(gated, monkeypatch) -> None:
+def test_a_cut_estimated_larger_than_the_reported_size_gives_no_size(gated, monkeypatch) -> None:
+    """The reported 300 less an estimated cut of 300, with three messages left. A
+    history that holds messages has no size of zero: there is no reading, and none
+    is kept as the start of the next cut."""
     _summarizer(monkeypatch)
     agent = _served(gated, turns=2)
     _exchange(agent, 3, 300)
 
-    assert _compacted_size(agent) == 0
-    # A size of 0 is a size: the next cut starts from it.
-    assert _compacted_size(agent) == 0
+    assert _compacted_size(agent) is None
+    assert len(agent.messages) == 3 and agent._kirocrew_sizes[-1][3] is None
+    assert _compacted_size(agent) is None
+
+
+def test_a_summary_estimated_longer_than_what_it_replaced_adds_to_the_size(
+    gated, monkeypatch
+) -> None:
+    _summarizer(monkeypatch)
+    agent = _served(gated, turns=3)
+    estimates = iter([300, 600])
+
+    async def count(messages: list, **_kwargs: Any) -> int:
+        return next(estimates)
+
+    agent.model.count_tokens = count
+
+    assert _compacted_size(agent) == 1300
 
 
 def test_a_history_that_cannot_be_read_gives_no_size_and_fails_no_call(gated, monkeypatch) -> None:
