@@ -207,6 +207,11 @@ def _rewrite_inputs_fingerprint(
     * ``mate_sources`` — present only on a pass that also rewrites the crewmate
       files (:mod:`kiro_crew.mcp_gateway.mate_overlays`): their folder, the
       accepted files' signatures, and whether that set was fully established.
+
+    Not an input: ``rewriter_env.session_env_overlay`` and
+    ``credential_shaped_env_key`` import the fixed ``agent.env`` name tables, but
+    only a session's own array calls them (with a session env); the pass never
+    passes one, so they change nothing it writes.
     """
     sources: dict[str, list[Any] | None] = {
         p.name: _source_sig(p)
@@ -1633,8 +1638,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_gateway.launch_approval_heal import prefold_digests  # noqa: F401
     from kiro_crew.mcp_gateway.manager import is_credential_env_key  # noqa: F401
     from kiro_crew.mcp_gateway.rewriter_env import (  # noqa: F401
+        _CAMEL_BOUNDARY,
         _ENV_NAMES_CASE_INSENSITIVE,
         _ENV_VAR_PLACEHOLDER,
+        _NON_ALNUM,
         _collision_warn_lock,
         _collision_warned_keys,
         _configured_agent_env,
@@ -1648,6 +1655,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _placeholder_value,
         _reset_collision_warnings,
         _withheld_env_count,
+        credential_shaped_env_key,
+        session_env_overlay,
+        with_session_env,
     )
     from kiro_crew.mcp_gateway.rewriter_launch import (  # noqa: F401
         _CMD_UNSAFE,

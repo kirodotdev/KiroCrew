@@ -913,7 +913,10 @@ not credential-shaped (`TOKEN`, `SECRET`, `PASSWORD`, `KEY`, `accessKey` …), a
 credential redactor would not rewrite it. So `FEATURE_X_ENABLED=true` reaches the
 server, and `LOG_LEVEL=debug`, a number, a URL or `API_KEY=…` does not; withheld keys are named in the log. A new chat shows a one-line notice only for a local (command) server Crew and the edition do not ship whose env the local launcher could not carry, and only when turning on Share for it fixes that (no lost key is one the gateway keeps from a shared server): it names the server, never a key, a value or a config term, and points to Share in MCP Servers → Sharing. A remote (url) server whose headers stay withheld (an `sse` entry, below) is named in the log only, since nothing on Crew's side supplies them. A value that is exactly `${NAME}`
 survives on any server when the edition lists `NAME` through
-`McpToolingProvider.kas_relayed_env_references()` (the public build lists none);
+`McpToolingProvider.kas_relayed_env_references()` (the public build lists none),
+or when `NAME` is in the session's own extra environment under a name `agent.env`
+would accept (no credential, no name Crew, the sandbox or the launch owns, such as
+`PATH`, `KIROCREW_*` or `CODEX_HOME`) and the agent env scrub keeps;
 KAS resolves it at spawn, so only the name crosses the wire. Any other reference
 is withheld, because KAS's own environment holds credentials such as
 `KIRO_API_KEY`. A withheld value still reaches a stdio server, as it does on
