@@ -16,7 +16,7 @@ import pytest
 from kiro_crew.acp import client as acp_client
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.mcp_session_report import McpSessionReport
-from kiro_crew.acp.mcp_sign_in_attempts import KEEPS_SHOWN_LINK
+from kiro_crew.acp.mcp_sign_in_attempts import DURING_EXPLICIT_SIGN_IN
 from kiro_crew.acp.types import (
     EVENT_MCP_SERVER_INIT_FAILURE,
     EVENT_MCP_SERVER_INITIALIZED,
@@ -26,6 +26,7 @@ from kiro_crew.acp.types import (
     METHOD_MCP_SERVER_INITIALIZED,
     JsonRpcMessage,
 )
+from kiro_crew.agent_sdk.mcp_problems import MCP_STATUS_CAP
 from kiro_crew.dashboard.chat_runner import (
     _publish_session_mcp_report,
     _record_session_mcp_event,
@@ -621,15 +622,15 @@ class TestChangeHookPublishes:
         assert first.get("completed") is True
         assert not second.get("completed")
 
-    def test_a_link_kept_out_by_an_explicit_sign_in_starts_no_attempt(self):
-        """The engine's second link during an explicit sign-in: the card shown stays its own."""
+    def test_a_link_during_an_explicit_sign_in_is_that_sign_ins_attempt(self):
+        """The engine's second link during an explicit sign-in, which the handle drops."""
         slot, _, report, acp = self._watched()
         report.fold_frame(_oauth_frame("notion", _URL_A))
         self._card(slot, "notion", acp)
         acp.mcp_signing_in.return_value = True  # the engine opened a flow for link B
-        kept_out = _oauth_frame("notion", _URL_B)
-        kept_out.params[KEEPS_SHOWN_LINK] = True
-        report.fold_frame(kept_out)
+        during = _oauth_frame("notion", _URL_B)
+        during.params[DURING_EXPLICIT_SIGN_IN] = True
+        report.fold_frame(during)
 
         report.fold_frame(_status_frame("notion", "connected"))
 
@@ -650,6 +651,82 @@ class TestChangeHookPublishes:
 
         (card,) = self._cards(slot)
         assert card.get("completed") is True
+
+    def test_the_first_link_during_an_explicit_sign_in_draws_a_card_it_settles(self):
+        """The handle shows the link when it showed none yet; that card has its attempt."""
+        slot, _, report, acp = self._watched()
+        acp.mcp_signing_in.return_value = True
+        during = _oauth_frame("notion", _URL_B)
+        during.params[DURING_EXPLICIT_SIGN_IN] = True
+        report.fold_frame(during)
+        self._card(slot, "notion", acp)
+
+        report.fold_frame(_status_frame("notion", "connected"))
+
+        (card,) = self._cards(slot)
+        assert card.get("completed") is True
+
+    def test_a_link_sent_as_url_starts_an_attempt_as_the_handle_reads_it(self):
+        slot, _, report, acp = self._watched()
+        report.fold_frame(
+            JsonRpcMessage(
+                method=METHOD_MCP_OAUTH_REQUEST, params={"name": "notion", "url": _URL_A}
+            )
+        )
+        self._card(slot, "notion", acp)
+        assert self._cards(slot)[0].get("sign_in_attempt")
+
+        report.fold_frame(_status_frame("notion", "connected"))
+
+        (card,) = self._cards(slot)
+        assert card.get("completed") is True
+
+    @pytest.mark.asyncio
+    async def test_a_settle_before_the_card_is_drawn_is_taken_by_the_card(self):
+        """The server connected while its link awaited its draw: the turn's event still closes it."""
+        slot, state, report, acp = self._watched()
+        report.fold_frame(_oauth_frame("notion"))
+        report.fold_frame(_status_frame("notion", "connected"))
+        self._card(slot, "notion", acp)
+
+        await self._turn_reads_initialized(slot, state, acp, "notion")
+
+        (card,) = self._cards(slot)
+        assert card.get("completed") is True
+
+    def test_a_watch_set_after_the_settle_closes_the_card(self):
+        """An init drain's card whose sign-in settled before the turn set the watch."""
+        slot, state, report, acp = self._watched()
+        acp.set_mcp_report_changed_hook.side_effect = None
+        report.on_change = None
+        report.fold_frame(_oauth_frame("notion"))
+        self._card(slot, "notion", acp)
+        report.fold_frame(_status_frame("notion", "connected"))
+
+        _watch_session_mcp_report(state, slot, acp)
+
+        (card,) = self._cards(slot)
+        assert card.get("completed") is True
+
+    def test_two_names_that_read_alike_do_not_close_each_others_cards(self):
+        slot, _, report, acp = self._watched()
+        report.fold_frame(_oauth_frame("Team  Docs"))
+        self._card(slot, "Team  Docs", acp)
+
+        report.fold_frame(_ready_frame("Team Docs"))
+
+        (card,) = self._cards(slot)
+        assert not card.get("completed")
+
+    def test_attempts_stay_within_the_names_the_report_tracks(self):
+        _, _, report, _ = self._watched()
+        for i in range(MCP_STATUS_CAP + 8):
+            report.fold_frame(_oauth_frame(f"server-{i}"))
+            report.fold_frame(_ready_frame(f"server-{i}"))
+
+        tracked = report._tracked()
+        assert set(report.sign_in_attempts.current) <= tracked
+        assert set(report.sign_in_attempts.settled) <= tracked
 
     def test_a_name_the_report_normalises_still_closes_its_own_card(self):
         slot, _, report, acp = self._watched()

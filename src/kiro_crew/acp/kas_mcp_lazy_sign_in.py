@@ -19,13 +19,12 @@ Instance fields read: ``_announced_children``, ``_fold_mcp_frame``, ``_mcp_conse
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text
-from kiro_crew.acp.mcp_sign_in_attempts import KEEPS_SHOWN_LINK
+from kiro_crew.acp.mcp_sign_in_attempts import DURING_EXPLICIT_SIGN_IN, LINK_DIGEST, link_digest
 from kiro_crew.acp.types import (
     METHOD_MCP_OAUTH_REQUEST,
     METHOD_MCP_SERVER_INIT_FAILURE,
@@ -212,7 +211,7 @@ async def deliver_mid_session_consent(self: AcpRuntime, params: dict[str, Any], 
     flow_id = _flow_id(params)
     # A link without an id is keyed by its owner, which no engine id can equal.
     key = flow_id or f"\0{session_id}\0{server_name}"
-    digest = hashlib.sha256(url.encode("utf-8", "surrogatepass")).hexdigest()
+    digest = link_digest(url)
     flow = LazySignInFlow(session_id, server_name, digest, queue, bool(flow_id))
     known = flows.get(key)
     if known == flow:
@@ -241,8 +240,8 @@ async def deliver_mid_session_consent(self: AcpRuntime, params: dict[str, Any], 
     if known is not None or _slot_session(self, server_name) != session_id:
         consent_params[REPLACES_LINK] = True
     else:
-        # The handle keeps the explicit sign-in's link, so this one starts no attempt.
-        consent_params[KEEPS_SHOWN_LINK] = True
+        # During this session's explicit sign-in: its attempt is that sign-in's kind.
+        consent_params[DURING_EXPLICIT_SIGN_IN] = True
     consent = JsonRpcMessage(method=METHOD_MCP_OAUTH_REQUEST, params=consent_params)
     # Made here, so the reader never saw it: folded as the reader folds one.
     self._fold_mcp_frame(session_id, consent)
@@ -303,6 +302,8 @@ async def settle_mid_session_sign_in(self: AcpRuntime, params: Any) -> None:
         return
     frame_params = {"sessionId": flow.session_id, "serverName": flow.server_name}
     if params.get("success") is True:
+        # Names the link it settles, so a newer link's card stays open.
+        frame_params[LINK_DIGEST] = flow.url_digest
         frame = JsonRpcMessage(method=METHOD_MCP_SERVER_INITIALIZED, params=frame_params)
         self._fold_mcp_frame(flow.session_id, frame)
     else:

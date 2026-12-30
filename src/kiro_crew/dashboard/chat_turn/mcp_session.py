@@ -30,11 +30,12 @@ from kiro_crew.dashboard.mcp_banner_dedupe import (
 from kiro_crew.dashboard.mcp_oauth_expiry_watch import watch_open_oauth_banners
 from kiro_crew.dashboard.mcp_oauth_provenance import record_emitted
 from kiro_crew.dashboard.mcp_sign_in_cards import (
-    new_sign_in_settles,
     note_sign_in_attempts,
+    open_sign_in_settles,
     sign_in_card_may_close,
     sign_in_card_stamp,
     sign_in_event_settle,
+    sign_in_settle_taken,
 )
 from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
@@ -205,6 +206,8 @@ async def _drain_session_init_oauth_requests(
             session_id=session_id,
             attempt=sign_in_card_stamp(client, server_name, _redact_acp_string),
         )
+    # A sign-in that settled while these cards were drawn closes its card now.
+    _close_settled_sign_in_cards(state, slot, client)
 
 
 def _starts_sign_in_when_named(provider: Any) -> bool:
@@ -774,6 +777,10 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
     """
     told = _left_out_names(provider)
     note_sign_in_attempts(slot, provider)
+    # A settle that came while no watch was set (an init drain's card) is taken now.
+    session_id = str(getattr(provider, "session_id", "") or "")
+    if session_id and slot._mcp_report_session_id == session_id:
+        _close_settled_sign_in_cards(state, slot, provider)
 
     def republish() -> None:
         # Only while the slot still shows THIS session's report: a reset clears
@@ -785,10 +792,16 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
             if left_out - told:
                 _notice_crew_left_out_mcp(state, slot, provider, frozenset(told))
                 told.update(left_out)
-            for name, attempt in new_sign_in_settles(slot, provider):
-                _mark_mcp_oauth_completed(state, slot, name, success=True, up_to=attempt)
+            _close_settled_sign_in_cards(state, slot, provider)
 
     provider.set_mcp_report_changed_hook(republish)
+
+
+def _close_settled_sign_in_cards(state: "DashboardState", slot: "_ChatSlot", provider: Any) -> None:
+    """Complete the card of each sign-in attempt the report settled that no card took yet."""
+    for name, attempt in open_sign_in_settles(slot, provider):
+        if _mark_mcp_oauth_completed(state, slot, name, success=True, up_to=attempt):
+            sign_in_settle_taken(slot, provider, name, attempt)
 
 
 def _redact_acp_string(s: str) -> str:
@@ -1276,13 +1289,14 @@ def _mark_mcp_oauth_completed(
     error: str = "",
     *,
     up_to: int | None = None,
-) -> None:
+) -> bool:
     """Patch the most recent open mcp_oauth banner for ``server_name`` to a terminal state.
 
     A success also clears the server's rejected-banner record, so a later
     sign-out is announced again even when its rejection reads the same. With
     *up_to*, the settled sign-in attempt, a card drawn for a newer attempt is
-    not touched (``mcp_sign_in_cards.sign_in_card_may_close``).
+    not touched (``mcp_sign_in_cards.sign_in_card_may_close``). True when a card
+    was patched.
     """
     safe_name = _redact_acp_string(server_name)
     if success:
@@ -1312,7 +1326,7 @@ def _mark_mcp_oauth_completed(
         target = m
         break
     if target is None:
-        return
+        return False
     # Redact the RESTORED payload before it is re-emitted. This function copies the
     # whole stored dict into both slot.messages and the `chat_message_update`
     # broadcast below, and that broadcast bypasses _prepare_messages — a genuine
@@ -1373,7 +1387,7 @@ def _mark_mcp_oauth_completed(
         mid=target_mid if isinstance(target_mid, str) else None,
     )
     if updated is None:
-        return
+        return False
     state.broadcast_ws(
         "chat_message_update",
         {
@@ -1384,6 +1398,7 @@ def _mark_mcp_oauth_completed(
             "content": new_content,
         },
     )
+    return True
 
 
 async def _show_mcp_oauth_request(
@@ -1425,6 +1440,8 @@ async def _show_mcp_oauth_request(
         session_id=_provider_session_id(client),
         attempt=sign_in_card_stamp(client, name, _redact_acp_string),
     )
+    # A sign-in that settled while this link awaited its draw closes the card now.
+    _close_settled_sign_in_cards(state, slot, client)
     if client.mcp_sign_in_ended(name):
         _expire_ended_mcp_oauth_banners(state, slot, name)
     _record_session_mcp_event(
@@ -1496,8 +1513,11 @@ async def _on_mcp_server_initialized(turn: _ChatTurn, event) -> None:
     # confirmation instead of a stale "Authorize" prompt, unless this event
     # repeats a settle already shown (``mcp_sign_in_cards.sign_in_event_settle``).
     closes, up_to = sign_in_event_settle(slot, client, event.server_name)
-    if closes:
-        _mark_mcp_oauth_completed(state, slot, event.server_name, success=True, up_to=up_to)
+    if closes and _mark_mcp_oauth_completed(
+        state, slot, event.server_name, success=True, up_to=up_to
+    ):
+        if up_to is not None:
+            sign_in_settle_taken(slot, client, event.server_name, up_to)
     _record_session_mcp_event(
         state,
         slot,

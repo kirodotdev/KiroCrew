@@ -965,15 +965,12 @@ class McpSessionReport:
     def begin_session(self, servers: Any) -> None:
         """Start a report for a new session attempt, discarding any prior one.
 
-        Named for what it does rather than for the roster it takes, because the
-        discard is the load-bearing half. A ``session/load`` that fails still
-        drains notifications first, so its frames land here; the client then
-        falls back to ``session/new``, and without this the failed attempt's
-        servers — INCLUDING ready ones — would be published as the replacement
-        session's own. That is a false all-clear, the exact reading this view
-        exists to remove, so a report must never span two attempts. Every caller
-        is a session-establishment point, which is why the clear belongs here and
-        not at any one of them.
+        The discard is the load-bearing half. A ``session/load`` that fails still
+        drains notifications first, so its frames land here; the client then falls
+        back to ``session/new``, and without this the failed attempt's servers,
+        ready ones included, would read as the replacement session's own: a false
+        all-clear. Every caller is a session-establishment point, which is why the
+        clear belongs here.
         """
         self.began_at = time.monotonic()
         self.settled_at = {}
@@ -1008,6 +1005,7 @@ class McpSessionReport:
         self._failed.clear()
         self._awaiting_auth.clear()
         self.sign_in_attempts.clear()
+        self.sign_in_attempts.note_roster(servers)
         self._sign_in_suspected.clear()
         self._failures.clear()
         self._blocked = {}
@@ -1681,7 +1679,7 @@ class McpSessionReport:
         """:meth:`_record` one folded action, then its sign-in attempt (``mcp_sign_in_attempts``)."""
         waited, changed = name not in self._ready, self._record(action, name, error, explain)
         moved = self.sign_in_attempts.note_frame(
-            action, name, waited, self._ready, self._awaiting_auth, params
+            action, name, waited, self._ready, self._awaiting_auth, self._tracked(), params
         )
         return moved or changed
 
