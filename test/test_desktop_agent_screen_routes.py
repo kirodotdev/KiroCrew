@@ -394,7 +394,7 @@ async def test_a_stop_goes_by_when_the_request_was_made_not_by_when_its_run_bega
     async def payload() -> dict:
         return {}
 
-    def ends(agent: Any, _run: Any) -> None:
+    def ends(agent: Any, _run: Any, **_more: Any) -> None:
         agent.stop = SimpleNamespace(work=asyncio.get_running_loop().create_future())
         agent.stop.work.set_result(None)
 

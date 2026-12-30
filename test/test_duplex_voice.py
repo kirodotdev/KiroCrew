@@ -634,12 +634,12 @@ async def test_the_later_of_two_presses_stands_while_the_first_still_writes(
     writes, go, choose = threading.Event(), threading.Event(), voice_choice.choose
     began: list[str] = []
 
-    def held(name: str, label: str = "") -> None:
+    def held(name: str, label: str = "", **more: bool) -> None:
         began.append(name)
         if len(began) == 1:  # before it has the file, as a worker that got no turn yet
             writes.set()
             go.wait(FALLBACK_TIMEOUT_SECS)
-        choose(name, label)
+        choose(name, label, **more)
 
     monkeypatch.setattr(voice_choice, "choose", held)
     names = [provider.name, ""] if first == "pick" else ["", provider.name]

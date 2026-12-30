@@ -490,6 +490,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _fresh_kas_workflow_dashboard_state,
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
+    _no_live_voice_memory,
     _reset_creator_titles,
     _reset_crew_workers_cache,
 )

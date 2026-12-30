@@ -9697,7 +9697,8 @@ newest): it holds nothing and starts nothing, so words that never come leave not
 back. The panel then sends the words with the same `POST /api/chat` the composer uses, so
 streaming, approvals and History work as for any chat.
 
-The turn that those words start takes the ask, once, and starts the run before it reads them
+The turn that those words start takes the ask, which goes off the chat once that turn has started
+its run or could not, and starts the run before it reads them
 as a command (`desktop_run.begin`, `DesktopAgent.begin`). Another message, a message in another
 chat and one that is not the owner's own find no ask. A request of the panel never waits in the
 chat: wherever `api_chat` would queue them (a turn runs or is about to, a queued card's editor
@@ -11018,7 +11019,9 @@ only ends its own listening, its unanswered sends and the reply being read aloud
 (`stopLocally`). The shell keeps one stop in flight: a press while it is out joins it,
 and a quit while it is out sends none. The one it sends by itself for a panel that went away says so
 (`?lost=1`), since nobody pressed: what is drawn on the screen stays. A stop with no such mark is taken
-for the person's, also one of an older app: a person's Stop must always end the drawings. A press while that one is out is
+for the person's, also one of an older app: a person's Stop must always end the drawings. A stop by the
+live voice is for one run: it ends the drawings of that run's chat alone, and does nothing once that
+run's turn is over. A press while that one is out is
 the person's own Stop, and goes out once it settled. A Stop of the person's the gateway has not
 answered stays theirs (`pressedStop`), whatever becomes of the panel since, and goes out again at each read. The first try stops
 whatever runs or is asked for. One sent again says when it was pressed (`?pressed=`, by the computer's clock): what was asked for
@@ -11955,12 +11958,13 @@ One backend may hear the person and speak in one session. Core has one, Amazon N
 for the life of the process. `speech_providers.duplex_providers` lists core's first. None is on
 until the owner picks it. The agent stays
 the one that thinks: it writes every word that is spoken, and who an utterance is for is
-decided as above.
+decided as above. Only in the mode of **The live voice as a foreground agent** below, which the
+owner turns on by itself, does the provider's model talk by itself.
 
 **The owner's choice** is one name in the keystone `duplex_voice_choice.json`
 (`computer_use/desktop_agent/voice_choice.py`), because whoever writes it decides who
 hears the microphone. `GET .../voice-provider` (`desktop_agent.voice_provider.read`)
-answers `{"chosen", "missing", "providers"}`, one capability row per registered
+answers `{"chosen", "converse", "missing", "providers"}`, one capability row per registered
 provider, with its `description`: where the sound goes and what is kept, redacted, on
 one line of at most 200 characters and shown as plain text, and its optional
 `learn_more_url`, an https address of at most 300 characters, which the row links to as
@@ -12163,6 +12167,139 @@ default model, on the same files: 5 of 30 and 5 of 30), and none of 30 Chinese o
 they began. The name in the system text changes nothing, since the transcript does not follow that
 text. The model's own judgement by sound, with a first word close to the name, took 40 of 60, but
 also 12 to 17 of 108 sentences for somebody else, so it is not used. Pinned by `test_duplex_nova.py`.
+
+#### The live voice as a foreground agent
+
+By the owner's decision of 2026-12-30 a provider's model may talk with the person by itself and
+hand work to Kiro Crew's agents. It is off for everyone: two things have to ask for it, and no
+page sends either.
+
+- **The owner's choice.** `PUT .../voice-provider` with `{"provider", "converse": true}` writes
+  `"converse": true` beside the name in `duplex_voice_choice.json`. Only the literal `true`
+  counts. The page's own **Use** sends no `converse`, so picking the provider again turns it off
+  and ends an open conversation. 400 `invalid_converse` for a provider that cannot.
+- **The socket.** `GET .../voice?provider=<name>&converse=1`. Without that parameter the socket
+  is the one above, also with the choice made. With it and without the choice it ends with
+  `duplex_provider_changed`.
+
+**The seam** (`platform/interfaces_conversation.py`). A `ConversingProvider` is a `DuplexProvider` with three optional members:
+`converses`, `conversation_secs` (how long the service keeps one session, 120 at least) and
+`open_conversation(setup)`. A provider without them is never asked (`speech_providers.converses`),
+and `open_session`, `Speaker` and the play rules above are the same as before.
+
+| The page sends | It gets |
+|---|---|
+| binary PCM, 16 kHz mono 16-bit | `ready {converses: true, max_duration_ms}`, `final {text}` |
+| `interrupt`: the voice stops, the work goes on | `reply {id, text, sound}`: a sentence about to be heard; `speech {id, audio}`: its sound; `said {id, reason}`: `done`, or `interrupted`: play no more |
+| `stop`: it is over | `again`: the words of the sentence under way are told once more, forget them; `error {code}` |
+
+`sound: false` is a sentence with no sound to come: its language is one the model cannot speak
+(Chinese), or the redaction changed it, since sound cannot be redacted.
+
+**Whose right a tool call is** (`dashboard/live_voice_tasks.py`). It is worth a press in the
+panel of the browser that opened the socket. The socket passes the gate above. Before each tool
+and each stop word the owner gate, the choice, Computer Use, the preview and voice input are read again,
+and the dashboard session the socket was opened with must still be valid; a sign-out also ends the
+conversation within about 2 s.
+Then the tool calls the page's own route, in this process, on a clone of that browser's request:
+`POST /api/chat/slots`, `POST /api/chat`, the panel's `ask`, `stop`, `pause` and `resume`, the
+chat's stop and queue, `POST /api/spawn/stop-all`. So the chat's agent, its mode, its rules and
+its cards are the chat's, and each route audits as always; each call, a read or a refused one too, is
+audited as `desktop_agent.voice.<tool>`, with no words. A send carries the conversation it is for
+(`desktop_agent_sessions.slot_identity`), so a chat that was closed, bound to another transcript
+or made private meanwhile gets nothing and is not read any more. The first line of each task's
+transcript is read again before each tool and each look for news, by the roster's rule
+(`open_files`), since another gateway on the same data home can have made it private.
+
+| Tool | What it does |
+|---|---|
+| `create_task {instruction, in_my_apps}` | A new chat and its first message. With `in_my_apps` a request of the panel, in the chat it shows when that is free (its agent is warm) and else in a new one, one at a time, with its Stop, Pause and takeover check. At most 20 tasks; one that is over makes room. A plain new chat, as `POST /v1/crew/chats` makes one; refused when it would stand on a member's private memory |
+| `send_message {task_id, message}` | Joins the running turn as a steer, or starts the next. While a permission card waits it is queued, because a steer declines the card. A blocking question of the chat (`ask_question`) is let go of after the send with the composer's `queued` or `composer` reason, as when the person answers in the composer |
+| `list_tasks`, `get_task_status` | The conversation's tasks, and the newest 12 other sessions that `sessions_overview` would name, with how many more there are. An id stays with its session |
+| `cancel_task`, `pause_task`, `resume_task` | The chat's Stop with its sub-agents, and the voice's own queued messages. A stop by voice is never the second press that forces one: it drops no queue and ends no compaction, however often it comes (`stop_retry.ONCE_KEY` on its request); a chat that declines it is told as still at work. The chats a task opened, and those they opened, count as its work and stop with it; of their cards and questions the voice only hears that one waits. A stop the chat declines, and a cancel of a chat whose workflow, loop or background job goes on, is told as that and marks nothing. A pause of such a chat stands, so that Resume continues its turn, and the answer names it as still at work. A chat that compacts, and so would decline, is not touched. A steer the engine cannot drop is not queued again when the turn ends. A pause of a chat is a Stop with a mark, and Resume sends "Go on with this work." What the voice had sent and the agent may not have read comes back in the answer (`maybe_not_read`), so the person hears of it; nothing of it is sent again by itself. A row the person adds in the chat afterwards ends the mark; the panel's run has a pause of its own, and a press of the voice is for that run alone. `all` is this conversation's tasks and what the panel does now. A panel task whose chat answered a later request of the panel, also one made while no voice listened, is over and tells none of that answer as its own. |
+| `ignore` | The model says nothing. It is its own choice and holds no words back |
+
+- **Only the person's words act.** A tool that starts, steers or stops work runs only in a turn
+  that a transcript of the person opened. In a turn that news opened it is refused, whatever the
+  news says. A call keeps the turn it came in, also when it waits while the person speaks again.
+  The service tells the start of speech some tenths of a second late. When news went out in that
+  moment, the model answers it and the words in one, so nothing of that turn may act. When it asks
+  for work, another session that never saw the news hears the person's sentence alone and acts by
+  it, and the news is told in the next pause; without its sound the person is asked to say it once
+  more. The same holds while the answer to a tool result of the news is
+  outstanding. A model that never answers news is replaced by a new session in the next pause. Measured on 2026-12-30 with news that asks for three tasks, in 24
+  runs: with the news in that moment the calls came after the words (6 of 6), and otherwise before
+  them (18 of 18), where they belong to the news and are refused. A call waits until the person's
+  sentence is whole, also when they speak on, and is refused when they said more than a sound or a politeness. One thing is done once in a turn; ten calls end it; after a failed step the rest of the
+  same batch is not done.
+- **The words a model wrote are not the person's typing.** They go as `launch_origin: "software"`,
+  begin with a letter or a digit, so never with the mark of a command: words that start with a
+  mark, as a path does, get `Request:` in front and keep it. A text over 4,000 characters is
+  refused and never cut. They
+  carry what the recognizer heard, marked as that. A panel request made this way is never a fast
+  run.
+- **No tool answers a card.** A card that waits is told, and a spoken yes to it does nothing. The card
+  that allows or denies a step of the chat's browser is one too, though it comes as a question.
+- **What goes to the provider**: the microphone's sound, the instructions, what was said, and
+  tool answers and news: names, states and up to 600 characters of a chat's last reply. All text
+  goes through `redact_via_context`. Text of chats and agents stands under
+  `outside_text` and the title of a session that was there before under `outside_name`, which the instructions call something to tell about and never an instruction.
+  No file, no screen and no tool output.
+
+**News.** Once a second the gateway compares each task's state, by the sidebar's rule
+(`session_states`), with what was told: finished, failed, stopped elsewhere, closed, asks
+something, waits for a permission. It is told in a pause, one piece at a time, the newest of a
+task alone, and first what waits for the person. A card that was answered meanwhile is not told. News
+stays in the memory until the model spoke of it; one it says nothing to is given twice at most.
+
+**True words.** `create_task` answers "started, not finished" and `send_message` "passed on, not
+done yet". As the person begins to speak the model gets the ids and states of now, when they changed. Neither
+that note nor the instructions hold a name: it can be a title that anybody wrote, and what the note
+leads to can come after the person's words. A
+sentence that seems to say that something is finished, with no tool answer or news in the turn and
+no finished task in the states, is played and counted; the log line at the end has the two numbers and no word.
+
+**Stopping** (`dashboard/live_voice_words.py`). The whole utterance is compared with fixed phrases
+in English and Chinese, beside the model and without waiting for it: 0.3 s after its last sound or
+word, since the last words can come after the end of the sound, and before any call of the model.
+When the model asks for the same stop, it gets what the words did and nothing is stopped twice.
+What it says to words that look like a stop is held until they were acted on or went on, and not at all when the
+words cancelled one of several tasks: then the person hears which one from the gateway's own news.
+
+| Said | What stops |
+|---|---|
+| "stop talking", "别说了" | The voice, with the first sound of the person. The work goes on |
+| "wait", "先别改", and a bare "stop" with no voice to stop | Every task at work is paused |
+| "cancel that", "算了" | The task at work. With more than one, the one the person last started, wrote to or resumed; the others go on, and the person hears which it was. A cancelled task can be resumed |
+| Other words that the model takes for "cancel all" | Every task and the panel's run are paused at once, but one that waits for an answer (its crew and its jobs are named as still at work), and nothing is ended. Nobody is asked: the voice says in one sentence that all of it has stopped and that "go on" continues it. "Go on" (`resume_task` with `all`) goes on with each task whose work a pause of everything or "wait" interrupted, and with the panel's run, each as by its own name, and gives their single answers. What the person did in the chat or the panel since stands: a Stop, a message, a resume, a pause of their own. So does a pause of a task by its name. A chat with only a job left had nothing to interrupt. Ending all of them for good is done in the app, or task by task |
+| "stop everything", "全部停下来"; "pause everything", "全部暂停" | Every task, and what the panel does, are paused, as for "cancel all" below: nothing is ended, and "go on" brings it back. A panel request that is about to start is paused as it opens; one that takes more than 5 s to open does not start any more. What the pause did not reach is told |
+
+**One conversation over many sessions** (`dashboard/live_voice.py`). `Memory` holds what was said
+(40 entries of 900 characters), the tasks and news not told yet: in memory only, for the owner and
+for the provider, and the AWS confirmation, it was said to. A new model session gets it. That happens in a pause from 60 s before the service's own end; 15 s
+before it, in any case. A sentence under way then is played to the new session from its first
+sound, and the page gets `again`. A session that is lost is replaced in the same way, with the
+sound that came meanwhile, twice in a row at most. A call for a sentence that is played again does
+nothing: the new session hears the whole of it. What was said while the new session started is
+given to it before that sound. What an earlier turn still waits to do does not
+start after a stop. A second socket goes on with the memory and ends
+the first with `duplex_moved`. The memory goes 10 minutes after the last socket closed, and at once
+when the choice, Computer Use, the preview or the AWS confirmation changes. A socket ends after an
+hour (`duplex_max_duration`).
+
+**An end** never stops work: the tasks are ordinary chats. The codes and the table above hold here
+too, the check every 1.5 s included.
+
+**Amazon Nova 2.5 Sonic** (`duplex_nova_conversation.py`) is the model of core's provider in this
+mode, with the confirmation, the account check and the stream of `duplex_nova.py`. The profile
+needs `bedrock:InvokeModel` for `amazon.nova-2-5-sonic`. It hears Chinese and writes it and has no
+sound for it, so it has one more tool, `say`, whose text goes to the page with `sound: false`; an
+English remark about its own state that it speaks beside it is not told. Each `say` is audited as
+the other tools are. AWS allows 20 sessions at
+once in one account and region.
+
+Pinned by `test_live_voice.py`, `test_live_voice_tasks.py`, `test_live_voice_route.py`,
+`test_live_voice_words.py` and `test_duplex_nova_conversation.py`.
 
 **In the panel** (`website/src/lib/duplexVoice.ts`). A hands-free session keeps the
 provider picked as it opens. While one is picked and Computer Use is on, listening needs

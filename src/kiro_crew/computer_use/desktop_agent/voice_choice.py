@@ -4,6 +4,10 @@ Kept in the keystone ``duplex_voice_choice.json``, not in ``config.json``: whoev
 it decides who hears the microphone. READONLY in every sandbox mode, written only by the
 owner's ``PUT .../voice-provider``. It stands until the owner changes it, also while the
 edition lacks that provider.
+
+``converse`` beside the name says that the owner also lets that provider's model talk by itself
+and start work (``dashboard.live_voice``). Only the literal ``true`` does, and picking the
+provider again without it takes it back.
 """
 
 from __future__ import annotations
@@ -22,10 +26,11 @@ _write_lock = threading.Lock()
 
 @dataclass(frozen=True)
 class Choice:
-    """The record: the picked provider and its label then."""
+    """The record: the picked provider, its label then, and whether its model may converse."""
 
     name: str = ""
     label: str = ""
+    converse: bool = False
 
 
 def read() -> Choice:
@@ -41,14 +46,15 @@ def read() -> Choice:
     name, label = (raw.get("provider"), raw.get("label")) if isinstance(raw, dict) else (None, None)
     if not isinstance(name, str) or not name or not isinstance(label, str):
         return Choice()
-    return Choice(name, label)
+    return Choice(name, label, raw.get("converse") is True)
 
 
-def choose(name: str, label: str = "") -> None:
-    """BLOCKING. Record that the owner picked *name*, or no provider for ``""``. Raises
-    ``OSError``."""
+def choose(name: str, label: str = "", *, converse: bool = False) -> None:
+    """BLOCKING. Record that the owner picked *name*, or no provider for ``""``, and with
+    *converse* that its model may talk by itself. Raises ``OSError``."""
+    record = {"provider": name, "label": label, **({"converse": True} if converse else {})}
     with _write_lock:
-        _write({"provider": name, "label": label} if name else {})
+        _write(record if name else {})
 
 
 def _write(document: dict[str, object]) -> None:

@@ -125,6 +125,8 @@ RUN_STATES: tuple[str, ...] = (RUN_IDLE, RUN_RUNNING, RUN_PAUSED, RUN_STOPPED)
 
 REASON_NONE = ""
 REASON_PERSON = "person"
+#: The live voice, for them: its "go on" ends only a pause of its own. The panel shows it as theirs.
+REASON_VOICE = "voice"
 REASON_TAKEOVER = "takeover"
 REASON_COMPUTER_USE_OFF = "computer_use_off"
 REASON_DONE = "done"
@@ -272,7 +274,8 @@ class RunState:
 
     def as_payload(self) -> dict[str, str | bool | int]:
         """The ``run`` object of the routes' ``State``; ``helpers`` is there while it is so."""
-        run = {"state": self.state, "reason": self.reason, "target_app": self.target_app}
+        reason = REASON_PERSON if self.reason == REASON_VOICE else self.reason
+        run = {"state": self.state, "reason": reason, "target_app": self.target_app}
         return {**run, "stops": self.stops, **({"helpers": True} if self.helpers else {})}
 
 

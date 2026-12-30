@@ -141,9 +141,10 @@ class RunStop:
     (:meth:`press_again`).
     """
 
-    def __init__(self, state: Any, run: Any, slot: Any) -> None:
+    def __init__(self, state: Any, run: Any, slot: Any, *, escalate: bool = True) -> None:
         """No await: what is owned is taken in the moment of the press. *slot* is the chat of
-        *run*, or ``None`` when it is closed: then only its sub-agents are left to end."""
+        *run*, or ``None`` when it is closed: then only its sub-agents are left to end.
+        *escalate*: whether it can be the second press on the chat's Stop."""
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
         from kiro_crew.subagent_manager import spawn_tree
 
@@ -161,7 +162,7 @@ class RunStop:
             self._waited = {entry.get("id") for entry in slot._queue}
         self._bound = asyncio.get_running_loop().call_later(STOP_KEEP_SECS, self._let_go)
         self._discard()
-        self._stopping = _track(state, self._stop_turn(escalate=True))
+        self._stopping = _track(state, self._stop_turn(escalate=escalate))
         self.work = _track(state, self._end())
 
     def _discard(self) -> None:
