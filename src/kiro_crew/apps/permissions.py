@@ -10,7 +10,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
-from kiro_crew.apps import harness_requirements, host_data_grants
+from kiro_crew.apps import harness_requirements, host_data_grants, kas_session_grant
 from kiro_crew.apps.manager import _read_installed, get_app_manifest, is_app_enabled
 from kiro_crew.apps.manifest import AppManifest
 
@@ -583,6 +583,12 @@ def format_permissions_summary(manifest: AppManifest) -> str:
         lines.extend(f"             {words}" for words in host_data)
     if harness_requirements.declared_requirements(perms.harnessRequirements):
         lines.append(f"  Harness:   {harness_requirements.INSTALL_WORDS}")
+    kas_session = kas_session_grant.declared(perms.kasSession)
+    if kas_session["modes"] or kas_session["settings"]:
+        lines.append("  KAS sessions: its own chats may start in these KAS modes, with")
+        lines.append("             these KAS session settings, which change what the agent does:")
+        lines.extend(f"             mode {mode}" for mode in kas_session["modes"])
+        lines.extend(f"             setting {key}" for key in kas_session["settings"])
 
     if not lines:
         return "  No special permissions required"

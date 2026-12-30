@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 MODE_READ_ONLY = "read_only"
 MODE_DISABLED = "disabled"
 MEMORY_TOOL_ID = "memory"
+#: The ``_meta.kiro.settings`` key KAS reads a session's native memory policy from.
+MEMORY_SETTING = "memory"
 _REFLECTION_CONFIG_ID = "memoryReflection"
 _RECALLING_SESSION_MODES = frozenset({"persistent", "incognito"})
 
@@ -141,7 +143,7 @@ def runtime_memory_mode(backend: str, requested: str | None) -> str:
 
 def memory_settings(mode: str) -> dict[str, Any]:
     """State both native memory fields so no device default can fill either one."""
-    return {"memory": {"mode": mode, "reflection": False}}
+    return {MEMORY_SETTING: {"mode": mode, "reflection": False}}
 
 
 def sent_memory_mode(params: dict[str, Any]) -> str:
@@ -149,7 +151,7 @@ def sent_memory_mode(params: dict[str, Any]) -> str:
     meta = params.get("_meta")
     kiro = meta.get("kiro") if isinstance(meta, dict) else None
     settings = kiro.get("settings") if isinstance(kiro, dict) else None
-    memory = settings.get("memory") if isinstance(settings, dict) else None
+    memory = settings.get(MEMORY_SETTING) if isinstance(settings, dict) else None
     mode = memory.get("mode") if isinstance(memory, dict) else None
     return mode if isinstance(mode, str) else ""
 

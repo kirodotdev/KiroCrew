@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 #: read through the shared :func:`kiro_crew.kas_workflows.engine.kas_workflows_enabled`
 #: gate so the backend-is-Kiro-Agent half is applied too.
 CONFIG_PATH = "agent.kas_workflows"
+#: The ``_meta.kiro.settings`` key KAS reads a session's workflow surface switch from.
+WORKFLOWS_SETTING = "workflows"
 
 
 def chat_workflows_enabled() -> bool:
@@ -219,7 +221,7 @@ def workflow_settings(enabled: bool) -> dict[str, Any]:
     ``workflows?.enabled ?? persisted ?? false``, so a load that stated nothing
     would keep a value saved while the switch was on.
     """
-    return {"workflows": {"enabled": enabled}}
+    return {WORKFLOWS_SETTING: {"enabled": enabled}}
 
 
 # ── Editing an earlier message while a run is live (gap 3) ──

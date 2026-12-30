@@ -517,6 +517,7 @@ class AcpSessionProvider(LLMProvider):
     kas_client_origin_notice = _handle_str("kas_client_origin_notice")
     kas_telemetry_notice = _handle_str("kas_telemetry_notice")
     kas_withheld_credentials_notice = _handle_str("kas_withheld_credentials_notice")
+    kas_session_mode_notice = _handle_str("kas_session_mode_notice")
     shell_refused_notice = _handle_str("shell_refused_notice")
     model_pin_scoped_out = _handle_str("model_pin_scoped_out")
     kas_notice_names_refusal = property(

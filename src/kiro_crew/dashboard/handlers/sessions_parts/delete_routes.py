@@ -67,6 +67,9 @@ async def _forget_saved_copies(state: DashboardState, keys: Iterable[str]) -> No
 
     names = {name for key in keys for name in _history_delete_candidate_keys(key)}
     await asyncio.to_thread(short_list.forget, state, names)
+    from kiro_crew import kas_session_request
+
+    await asyncio.to_thread(kas_session_request.forget, names)
 
 
 async def api_session_delete(request: web.Request) -> web.Response:

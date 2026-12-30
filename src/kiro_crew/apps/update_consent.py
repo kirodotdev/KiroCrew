@@ -35,6 +35,8 @@ from kiro_crew.apps.desktop_manifest import (
     DesktopWindow,
     canonical_accelerator,
 )
+from kiro_crew.apps.kas_session_grant import GRANT_FAMILY as KAS_SESSION
+from kiro_crew.apps.kas_session_grant import declared_entries as declared_kas_session_entries
 
 #: Error code an update refused for new consent answers with. The automatic
 #: updater keys its needs-consent note on it; the route returns it unchanged.
@@ -117,6 +119,7 @@ _NOT_PERMISSIONS = (
     "bad_host_data",
     "bad_connection_calls",
     "bad_harness_requirements",
+    "bad_kas_session",
     "unknown_keys",
 )
 #: ``permissions.memory`` from narrowest to widest.
@@ -197,6 +200,11 @@ def widened_permissions(old: Any, new: Any) -> list[str]:
     )
     if new_calls - old_calls:
         widened.append(CONNECTION_CALLS)
+    # ``kasSession`` names modes and settings keys: each is an entry the owner approves.
+    new_kas = set(declared_kas_session_entries(_get(new, KAS_SESSION)))
+    old_kas = set() if old is None else set(declared_kas_session_entries(_get(old, KAS_SESSION)))
+    if new_kas - old_kas:
+        widened.append(KAS_SESSION)
     new_launch = parsed_chat_launch(_get(new, "chatLaunch"))
     if new_launch is not None and (
         old is None or not new_launch.within(parsed_chat_launch(_get(old, "chatLaunch")))

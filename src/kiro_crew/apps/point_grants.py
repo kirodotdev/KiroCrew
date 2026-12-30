@@ -456,6 +456,19 @@ def _crew_api_grant_entries(permissions: Any) -> dict[str, list[str]]:
 register_permission_grants(("crewApi",), _crew_api_grant_entries, explicit_only=True)
 
 
+def _kas_session_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.kas_session_grant import kas_session_grant_entries  # noqa: PLC0415
+
+    return kas_session_grant_entries(permissions)
+
+
+#: ``kas_session_grant.GRANT_FAMILY`` (``permissions.kasSession``), named here so
+#: registering it imports nothing. Explicit-only: a set stored before this host knew the
+#: key approves no mode or setting, because the owner was never shown one.
+register_permission_grants(("kasSession",), _kas_session_grant_entries, explicit_only=True)
+
+
 def _workflows_grant_entries(permissions: Any) -> dict[str, list[str]]:
     # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
     from kiro_crew.apps.app_workflows import workflows_grant_entries  # noqa: PLC0415

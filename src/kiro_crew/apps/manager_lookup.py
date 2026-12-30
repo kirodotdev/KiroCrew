@@ -533,6 +533,7 @@ def list_apps(*, grant_rows: bool = True, manifests: bool = True) -> list[dict[s
     )
     from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
     from kiro_crew.apps.hosts_grant import hosts_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.kas_session_grant import kas_session_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
     from kiro_crew.apps.owner_actions_manifest import owner_actions_grant_row  # noqa: PLC0415
@@ -629,6 +630,7 @@ def list_apps(*, grant_rows: bool = True, manifests: bool = True) -> list[dict[s
                         **crew_api_grant_row(entry.name, manifest_data),
                         **aws_cli_grant_row(entry.name, manifest_data),
                         **workflows_grant_row(entry.name, manifest_data),
+                        **kas_session_grant_row(entry.name, manifest_data),
                         **owner_actions_grant_row(entry.name, manifest_data),
                         **host_data_grant_row(entry.name, manifest_data),
                         **harness_requirements_grant_row(entry.name, manifest_data),
@@ -675,6 +677,7 @@ def get_app(name: str, *, grant_rows: bool = True) -> dict[str, Any] | None:
     )
     from kiro_crew.apps.host_data_grants import host_data_grant_row  # noqa: PLC0415
     from kiro_crew.apps.hosts_grant import hosts_grant_row  # noqa: PLC0415
+    from kiro_crew.apps.kas_session_grant import kas_session_grant_row  # noqa: PLC0415
     from kiro_crew.apps.kiro_operations import kiro_operations_grant_row  # noqa: PLC0415
     from kiro_crew.apps.members_grant import members_grant_row  # noqa: PLC0415
     from kiro_crew.apps.owner_actions_manifest import owner_actions_grant_row  # noqa: PLC0415
@@ -733,6 +736,7 @@ def get_app(name: str, *, grant_rows: bool = True) -> dict[str, Any] | None:
                 **crew_api_grant_row(name, manifest_data),
                 **aws_cli_grant_row(name, manifest_data),
                 **workflows_grant_row(name, manifest_data),
+                **kas_session_grant_row(name, manifest_data),
                 **owner_actions_grant_row(name, manifest_data),
                 **host_data_grant_row(name, manifest_data),
                 **harness_requirements_grant_row(name, manifest_data),

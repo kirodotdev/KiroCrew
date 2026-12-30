@@ -52,6 +52,7 @@ import { declaredOwnerActions, type DeclaredOwnerAction } from './ownerActions'
 import { OwnerActionList } from './OwnerActionList'
 import { browserVerbLine, knownBrowserVerbs } from './browserVerbs'
 import { knownHarnessRequirements } from './harnessRequirements'
+import { knownKasSession } from './kasSession'
 import { PODS_GRANT_ENTRIES } from './stagedGrants'
 import { usePreviewFlag } from '../../hooks/usePreviewFlag'
 import { PREVIEW_APP_BROWSER_SDK } from '../../utils/previewFlags'
@@ -130,6 +131,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   awsCli?: string[]
   /** The `permissions.workflows` ids: the workflows it ships and runs as itself. */
   workflows?: string[]
+  /** The `permissions.kasSession` modes and settings keys its own chats may start with. */
+  kasSession?: { modes: string[]; settings: string[] }
   /** The app declares `permissions.members`: it creates, runs and retires Bots of its own. */
   members?: boolean
   /** The app declares `permissions.unattended`: its own agents run tasks with nobody watching. */
@@ -855,6 +858,7 @@ export default function TrustAppModal({
   const crewApi = crewApiInstallEntries(Array.isArray(app?.crewApi) ? app.crewApi.filter(scope => typeof scope === 'string') : [], app?.members === true)
   const awsCli = Array.isArray(app?.awsCli) ? app.awsCli.filter(op => typeof op === 'string') : []
   const workflows = Array.isArray(app?.workflows) ? app.workflows.filter(id => typeof id === 'string') : []
+  const kasSession = knownKasSession(app?.kasSession)
   const browserRecipes = recipeLines(app?.browserRecipes)
   const browserPreview = usePreviewFlag(PREVIEW_APP_BROWSER_SDK)
   // The badge's own rule (`sourceLabel`): a listing tag outranks the origin.
@@ -1222,6 +1226,21 @@ export default function TrustAppModal({
                 ))}
               </div>
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.workflows_note')}</p>
+            </div>
+          )}
+          {/* `permissions.kasSession`: the KAS modes and settings its own chats may start with. */}
+          {kasSession && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-kas-session">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Cpu size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.kas_session_heading')}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {[...kasSession.modes.map(m => `mode ${m}`), ...kasSession.settings.map(k => `setting ${k}`)].map(entry => (
+                  <code key={entry} className="max-w-full break-all bg-bg-elevated border border-border px-1.5 py-0.5 rounded text-[11px] text-text">{entry}</code>
+                ))}
+              </div>
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.kas_session_note')}</p>
             </div>
           )}
           {/* `permissions.browserRecipes`: every click in words, as it will run. Installing approves none of it; the app's page does. */}

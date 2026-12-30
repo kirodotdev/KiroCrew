@@ -951,6 +951,13 @@ class Permissions:
     harnessRequirements: list[str] = field(default_factory=list)  # noqa: N815
     #: ``harnessRequirements`` present but not a list of strings. Not serialized.
     bad_harness_requirements: bool = False
+    #: The KAS modes and session settings keys the app's own chats may ask for on
+    #: create (``{"modes": [...], "settings": [...]}``, ``apps/kas_session_grant.py``),
+    #: kept raw. A staged grant family: shown at the trust prompt, approved by an
+    #: install, held on an update that adds an entry. Validated by ``AppManifest.validate``.
+    kasSession: dict[str, Any] = field(default_factory=dict)  # noqa: N815
+    #: ``kasSession`` present but not an object. Not serialized.
+    bad_kas_session: bool = False
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
@@ -1042,6 +1049,8 @@ class Permissions:
             d["hostData"] = list(self.hostData)
         if self.harnessRequirements:
             d["harnessRequirements"] = list(self.harnessRequirements)
+        if self.kasSession:
+            d["kasSession"] = dict(self.kasSession)
         if self.exposeToApps:
             d["exposeToApps"] = self.exposeToApps
         return d
@@ -1093,6 +1102,8 @@ class Permissions:
         host_ok = isinstance(raw_host, list) and all(isinstance(e, str) for e in raw_host)
         raw_reqs = data.get("harnessRequirements", [])
         reqs_ok = isinstance(raw_reqs, list) and all(isinstance(e, str) for e in raw_reqs)
+        raw_kas_session = data.get("kasSession", {})
+        kas_session_ok = isinstance(raw_kas_session, dict)
         raw_recipes = data.get("browserRecipes", [])
         recipes_ok = isinstance(raw_recipes, list)
         return cls(
@@ -1144,6 +1155,8 @@ class Permissions:
             bad_host_data=not host_ok,
             harnessRequirements=list(raw_reqs) if reqs_ok else [],  # noqa: N815
             bad_harness_requirements=not reqs_ok,
+            kasSession=dict(raw_kas_session) if kas_session_ok else {},  # noqa: N815
+            bad_kas_session=not kas_session_ok,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
             # The ``bad_*`` fields and this one are parse state, not manifest keys.
             unknown_keys=sorted(

@@ -2467,6 +2467,33 @@ background run's `thinking` is bounded. The read omits it
 when the turn has not reasoned and once the turn ends: reasoning is not saved as
 a row, so a finished turn's reasoning is not in the read.
 
+#### KAS session of an app's own chat
+
+A create of your app's own chat (`POST /api/chat/slots` with your app token) may name
+`kas_session`, so the chat's Kiro Agent (KAS) session starts in a KAS mode and with KAS
+session settings (level 130):
+
+```json
+{"name": "myapp-1", "kas_session": {"mode": "spec", "settings": {"_specWorkflowTasks": {"enabled": true}}}}
+```
+
+`settings` is KAS's own `_meta.kiro.settings` shape: an object whose values are objects,
+at most 32 keys and 8 KiB of JSON. Kiro Crew sends it as written on the chat's every
+`session/new` and `session/load`, so it survives a Gateway restart, and KAS validates the
+values. Kiro Crew's own settings are merged after yours and always win. `mode` is
+switched to right after the chat's agent is activated, and only when the session lists
+that mode; otherwise the chat stays in its default mode and shows a notice row saying
+so. Every mode and key must be in your approved `permissions.kasSession`. The request
+is kept per chat until the chat is deleted; a later create of the same chat replaces
+it, from that chat's next session start, and an empty `kas_session` (`{}`) removes it.
+Only a session on Kiro Agent reads it.
+
+| Status | `code` | When |
+|--------|--------|------|
+| 400 | `invalid_kas_session` | not an object of `mode` and `settings`, a bad mode id or key, a value that is not an object, too large, or a key Kiro Crew sets itself |
+| 400 | `kas_session_not_declared` | a mode or key your installed, approved `permissions.kasSession` does not hold, or a create that is not an app's |
+| 503 | `kas_session_unpersisted` | the chat was created but its request could not be saved; send the create again |
+
 ### WebSocket Events
 
 These are methods of the `WsClient` that `create_ws()` returns.
