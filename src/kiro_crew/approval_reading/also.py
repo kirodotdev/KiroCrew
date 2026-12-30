@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Sequence
 
+from .sentences import UNIQ_VALUED, _split
 from .sentences import name as said_name
 from .sentences import names as said_names
 
@@ -162,8 +163,9 @@ def also(program: str, values: Sequence[str]) -> list[Effect]:
         return _git(values)
     if program == "sort":
         return [e for path in _given(values, "o", "--output") for e in _wrote(path)]
-    if program == "uniq" and len(words) > 1:
-        return _wrote(words[1])
+    if program == "uniq":
+        files = _split(values, UNIQ_VALUED)[1]
+        return _wrote(files[1]) if len(files) > 1 else []
     if program == "awk" and "inplace" in _given(values, "i", "--include"):
         return [Effect("s.change_file", {"path": said_name(words[-1])})] if words else []
     if program == "gh":

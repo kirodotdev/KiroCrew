@@ -31,6 +31,8 @@ class Context:
     found: bool = False
     #: Its result goes into a file, which the redirect's line words.
     saved: bool = False
+    #: Every part is proven, so a line may say that it only looks.
+    calm: bool = False
     #: It reads text written in the command.
     fed: bool = False
     #: What it prints goes into the next command.
@@ -247,8 +249,12 @@ def _simple(key: str) -> Callable[[list[str], Context], list[Say]]:
     return say
 
 
+#: ``uniq`` options whose next word is a number, not a file.
+UNIQ_VALUED = ("-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars")
+
+
 def _uniq(values: list[str], context: Context) -> list[Say]:
-    flags, files = _split(values)
+    flags, files = _split(values, UNIQ_VALUED)
     counted = _has(flags, "c", "--count")
     return _source(files[:1], context, "d.unique_counted" if counted else "d.unique")
 
@@ -403,11 +409,12 @@ def _unzip(values: list[str], context: Context) -> list[Say]:
 
 def _kill(values: list[str], context: Context) -> list[Say]:
     _, rest = _split(values, ("-s", "--signal"))
-    # Signal 0 is only a check; any other dash word may be a signal that is sent.
-    skip = 1 if values[:1] == ["-0"] else 2 if values[:2] in (["-s", "0"], ["-n", "0"]) else 0
-    if skip and values[skip:] and not any(v.startswith("-") for v in values[skip:]):
-        key = "d.check_id" if all(v.isdigit() for v in values[skip:]) else "d.check_named"
-        return _one(key, name=names(values[skip:]))
+    # ``context.calm``: signal 0, proven for this program, is only a check.
+    if context.calm:
+        skip = 1 if values[0] in ("-0", "--signal=0") else 2
+        asked = [v for v in values[skip:] if v not in ("-f", "-x")]
+        key = "d.check_id" if all(v.isdigit() for v in asked) else "d.check_named"
+        return _one(key, name=names(asked))
     if not rest:
         return _one("d.stop_some")
     key = "d.stop_id" if all(v.isdigit() for v in rest) else "d.stop_named"
@@ -562,7 +569,8 @@ def _git(ident: str) -> Callable[[list[str], Context], list[Say]]:
         elif sub == "apply" and rest:
             # "--apply" changes the files even beside a check.
             checks = {"--check", "--stat"} & set(flags) and "--apply" not in flags
-            out = _one("d.git_apply_check" if checks else "d.git_apply", path=names(rest))
+            key = "d.git_apply_check" if checks and context.calm else "d.git_apply"
+            out = _one(key, path=names(rest))
         if out and folder:
             out = [*out, ("d.in_folder", {"path": folder_name(folder)})]
         return out
@@ -610,12 +618,14 @@ def _gh(values: list[str], context: Context) -> list[Say]:
     if rest[:1] == ["api"]:
         if gh_deletes(values):
             return _one("d.github_delete")
-        return _one("d.github_edit" if gh_changes(values) else "d.github_read")
+        if context.calm:
+            return _one("d.github_read")
+        return _one("d.github_edit" if gh_changes(values) else "d.github")
     verb = rest[1] if len(rest) > 1 else ""
     if verb == "archive":
         verb = "edit"
     if verb in ("view", "list", "status", "diff", "checks"):
-        return _one("d.github_read")
+        return _one("d.github_read" if context.calm else "d.github")
     if verb in ("create", "merge", "close", "delete", "comment", "edit", "review", "reopen"):
         return _one(f"d.github_{verb}")
     return _one("d.github")
@@ -739,8 +749,8 @@ _CLOUD_VALUED = (
 )  # fmt: skip
 
 
-def cloud(service: str, operation: str, values: Sequence[str]) -> list[Say]:
-    """The line for one cloud operation that is not a deletion."""
+def cloud(service: str, operation: str, values: Sequence[str], calm: bool = False) -> list[Say]:
+    """The line for one cloud operation that is not a deletion; *calm* allows "look up"."""
     flags, rest = _split(values, _CLOUD_VALUED)
     paths = rest[rest.index(operation) + 1 :] if operation in rest else []
 
@@ -775,7 +785,7 @@ def cloud(service: str, operation: str, values: Sequence[str]) -> list[Say]:
     if service == "sts" and operation == "get-caller-identity":
         return _one("d.cloud_who")
     verb, _, thing = operation.partition("-")
-    if verb in ("list", "describe", "get") and thing:
+    if verb in ("list", "describe", "get") and thing and calm:
         return _one("d.cloud_read", name=name(f"{service} {thing.replace('-', ' ')}"))
     return _one("d.cloud_other", name=name(service), text=name(operation.replace("-", " ")))
 

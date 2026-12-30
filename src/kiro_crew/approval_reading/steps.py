@@ -98,6 +98,8 @@ class _Reading:
     path_changed: bool = False
     #: A variable was set that may change what a program runs or reads.
     configured: bool = False
+    #: A variable was set that may change what a command does, not only for whom.
+    odd: bool = False
     #: Variables set to plain text by the command itself.
     values: dict[str, str] = field(default_factory=dict)
     folder: str | None = ""

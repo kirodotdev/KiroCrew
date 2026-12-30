@@ -440,7 +440,9 @@ class _Destroys:
 
     # -- cloud ------------------------------------------------------------
 
-    def _cloud(self, values: list[str], step: _Step, word_of: dict[int, ShellWord]) -> None:
+    def _cloud(
+        self, values: list[str], step: _Step, word_of: dict[int, ShellWord], calm: bool = False
+    ) -> None:
         reading = self.reading
         valued = soft_confirm._VALUE_FLAGS["aws"]
         plain: list[tuple[int, str]] = []
@@ -479,7 +481,7 @@ class _Destroys:
         if row:
             self._cloud_delete(row, values, plain, step, word_of)
         elif command and len(plain) > 1:
-            for key, args in cloud(service, plain[1][1], values):
+            for key, args in cloud(service, plain[1][1], values, calm):
                 step.say(key, _CLOUD, **args)
             if command == "s3 sync" and "--delete" in values:
                 paths = [v for _, v in plain[2:4]]

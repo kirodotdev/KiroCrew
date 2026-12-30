@@ -23,7 +23,7 @@ class _Dry:
     flag: str = r"--dry-run|-[A-Za-z]*n[A-Za-z]*"
 
 
-_GIT_PATHS = ("--pathspec-from-file",)
+#: An option that reads its words from a file is in no row: that file is not read here.
 _DRY = {
     "rsync": _Dry(
         "s.try_copy",
@@ -31,31 +31,23 @@ _DRY = {
         r"|--(?:dry-run|delete(?:-(?:after|before|during|delay|excluded))?|archive|verbose"
         r"|recursive|compress|progress|partial|human-readable|stats|itemize-changes|checksum"
         r"|update|quiet|remove-source-files)",
-        ("--exclude", "--include", "--exclude-from", "--include-from"),
+        ("--exclude", "--include"),
     ),
     "kubectl delete": _Dry(
         "s.try_delete",
         r"--dry-run=(?:client|server)|--(?:all|force|now|ignore-not-found|all-namespaces|recursive)"
         r"|-[AR]|--(?:wait|cascade|grace-period)=\w+",
-        ("-n", "--namespace", "-l", "--selector", "-f", "--filename", "-k", "--kustomize",
-         "--context", "--cluster", "--kubeconfig", "--field-selector"),
+        ("-n", "--namespace", "-l", "--selector", "--context", "--cluster", "--field-selector"),
         r"--dry-run=(?:client|server)",
     ),
-    "git rm": _Dry(
-        "s.try_delete",
-        r"-[rfqn]+|--(?:dry-run|force|cached|quiet|ignore-unmatch|sparse)",
-        _GIT_PATHS,
-    ),
-    "git add": _Dry(
-        "s.try_add",
-        r"-[Aufvn]+|--(?:dry-run|all|update|force|verbose|ignore-errors|sparse)",
-        _GIT_PATHS,
-    ),
+    "git rm": _Dry("s.try_delete", r"-[rfqn]+|--(?:dry-run|force|cached|quiet|ignore-unmatch|sparse)"),
+    "git add": _Dry("s.try_add", r"-[Aufvn]+|--(?:dry-run|all|update|force|verbose|ignore-errors|sparse)"),
     "git clean": _Dry("s.try_delete", r"-[dfqxXn]+|--(?:dry-run|force|quiet)", ("-e", "--exclude")),
+    # Not ``--no-verify``: the line says the project's own checks still run.
     "git push": _Dry(
         "s.try_push",
         r"-[fqvnud]+|--(?:dry-run|force|force-with-lease(?:=.*)?|quiet|verbose|tags|all|delete"
-        r"|mirror|prune|porcelain|set-upstream|follow-tags|atomic|no-verify)",
+        r"|mirror|prune|porcelain|set-upstream|follow-tags|atomic)",
     ),
     # ``git commit -n`` skips the checks; only the long form is a dry run.
     "git commit": _Dry(
@@ -125,7 +117,15 @@ def looks_only(base: str, values: Sequence[str]) -> str:
     if _help(base, values):
         return "s.help_only"
     if base == "aws" and values[:1] == ["ec2"]:
-        return "s.try_cloud" if "--dry-run" in values and "--no-dry-run" not in values else ""
+        unsure = any(
+            # A shortened spelling of the option that undoes it, or words read from a file.
+            (v.startswith("--no-d") and "--no-dry-run".startswith(v))
+            or v.startswith("--cli-input")
+            or "file://" in v
+            or "fileb://" in v
+            for v in values
+        )
+        return "s.try_cloud" if "--dry-run" in values and not unsure else ""
     args = list(values)
     if base == "git" and args[:1] == ["-C"]:
         args = args[2:]

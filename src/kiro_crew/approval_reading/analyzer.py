@@ -17,6 +17,7 @@ from kiro_crew.security import soft_confirm
 from kiro_crew.security.shell_commands import SUBST, HereDoc, ShellCommand, ShellWord, read_commands
 
 from .also import RUNS_PROGRAM, also, wget_as_curl
+from .calm import calm_commands, place_of, proven, safe_variable
 from .chips import chips, has_row, merged, option
 from .destroys import _Destroys
 from .functions import PassThrough, pass_throughs
@@ -86,6 +87,8 @@ _LOOKS = frozenset(
     {"s.try_copy", "s.try_delete", "s.try_add", "s.try_push", "s.try_commit", "s.try_cloud",
      "s.help_only"}
 )  # fmt: skip
+#: Programs with a line that says they only look, proven word by word.
+_SAYS_ONLY = frozenset({"kill", "pkill", "killall", "gh", "aws", "git"})
 #: Programs whose own work is project code this reading never opens.
 _OPAQUE = frozenset(
     {
@@ -286,6 +289,11 @@ class _Shell(_Destroys):
         self.plain = False
         #: The text of a script file that runs on this host.
         self.local = False
+        #: Whether the command that runs this text leaves a calm line possible,
+        #: the commands here whose own pipe does, and whether this one's does.
+        self.calm_around = True
+        self.calm: frozenset[tuple[int, int]] = frozenset()
+        self.command_calm = False
 
     # -- grouping ---------------------------------------------------------
 
@@ -316,6 +324,7 @@ class _Shell(_Destroys):
             # A backtick cuts a word short, so no name after it can be trusted.
             raise _Too
         groups = self._groups(top)
+        self.calm = calm_commands(top) if self.calm_around else frozenset()
         self.reading.steps += len(groups)
         if self.reading.steps > MAX_STEPS:
             raise _Too
@@ -489,6 +498,7 @@ class _Shell(_Destroys):
 
     def _command(self, command: ShellCommand, step: _Step) -> None:
         reading = self.reading
+        self.command_calm = place_of(command) in self.calm
         argv = list(command.argv)
         while argv and argv[0].raw in _KEYWORDS:
             argv.pop(0)
@@ -527,6 +537,7 @@ class _Shell(_Destroys):
                     else option(word, "saved", name=name)
                 )
             reading.configured = True
+            reading.odd = reading.odd or not safe_variable(name)
             if RUNS_PROGRAM.fullmatch(name):
                 reading.unread(step, "u.unknown", name=name)
             if name in ("PATH", "BASH_ENV", "LD_PRELOAD", "PYTHONPATH"):
@@ -949,6 +960,7 @@ class _Shell(_Destroys):
             step.say("s.folder", 15, path=said_name(target))
         elif (
             not doubted
+            and self.command_calm
             # A word the shell rewrites, a variable or ``xargs`` may undo the dry run.
             and not reading.configured
             and all(map(_as_written_word, args))
@@ -959,7 +971,7 @@ class _Shell(_Destroys):
         elif base == "python" or base in _SHELLS:
             self._interpreter(command, base, values, word_of, step)
         elif base == "aws":
-            self._cloud(values, step, word_of)
+            self._cloud(values, step, word_of, self._proven(command))
         elif base in ("rm", "unlink", "shred", "rmdir", "truncate"):
             self._remove(command, base, values, args, step)
         elif base == "docker" and self._docker_prune(values, step):
@@ -1095,6 +1107,7 @@ class _Shell(_Destroys):
                 for op, target in command.redirects
             ),
             fed=bool(command.heredocs),
+            calm=self._proven(command),
             piped=command.separator in ("|", "|&"),
             made=frozenset(reading.made),
             loops=dict(reading.loops),
@@ -1109,6 +1122,28 @@ class _Shell(_Destroys):
             step.say("d.on_found", rank)
         if ident == "mkdir":
             reading.made.update(v.rstrip("/") for v in values if not v.startswith("-"))
+
+    def _proven(self, command: ShellCommand) -> bool:
+        """Whether a line that says *command* only looks may be said."""
+        reading = self.reading
+        if not self.command_calm or reading.odd or reading.path_changed:
+            return False
+        argv = list(command.argv)
+        at = next(
+            (i for i, w in enumerate(argv) if posixpath.basename(_shown(w)) in _SAYS_ONLY), None
+        )
+        if at is None:
+            return True
+        base, words = posixpath.basename(_shown(argv[at])), argv[at + 1 :]
+        values = [_value(w) for w in words]
+        # ``{owner}`` is gh's own placeholder; a brace the shell expands has a comma or "..".
+        if base in ("gh", "aws") and not all(
+            _as_written_word(w) or ("{" in w.raw and not re.search(r"[*?\[$`,]|\.\.", w.raw))
+            for w in words
+        ):
+            return False
+        known = [v if v is not None else w.raw for v, w in zip(values, words)]
+        return proven(base, known, reading.configured, [w.raw for w in words])
 
     def _remote(self, values: list[str], step: _Step) -> None:
         index = 0
@@ -1129,6 +1164,7 @@ class _Shell(_Destroys):
             return
         saved = self.reading.folder, self.reading.cd_end
         inner = _Shell(code, self.reading, self.depth + 1, Numbering())
+        inner.calm_around = self.command_calm
         entries = inner.steps()
         self.reading.folder, self.reading.cd_end = saved
         for entry in entries:
@@ -1320,6 +1356,7 @@ class _Shell(_Destroys):
         else:
             inner = _Shell(text, reading, self.depth + 1, Numbering())
             inner.local = True
+            inner.calm_around = self.command_calm
             entry["blocks"] = [
                 {
                     "title": e["title"],
