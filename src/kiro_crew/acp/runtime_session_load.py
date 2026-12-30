@@ -414,7 +414,6 @@ async def load_session(
             launch_spec,
             session_key or "",
         )
-        # As create: one answer for both halves of the array, with the start's origin.
         if runtime_fabric_on():
             from kiro_crew.acp.fabric_runtime_session_create import placed_pooled_servers
 
@@ -1018,10 +1017,12 @@ async def load_session(
     except Exception:
         await self.terminate_session(resume_sid)
         raise
-    scope = getattr(mirrored, "ref_scope", (None, False)) if runtime_fabric_on() else (None, False)
-    self._guard_unresolved_mcp_refs(
-        handle, ref_spec, active_agent, wire_servers, mcp_json, ref_scope=scope
-    )
+    refs = (handle, ref_spec, active_agent, wire_servers, mcp_json)
+    if runtime_fabric_on():
+        scope = getattr(mirrored, "ref_scope", (None, False))
+        self._guard_unresolved_mcp_refs(*refs, ref_scope=scope)
+    else:
+        self._guard_unresolved_mcp_refs(*refs)
     # Mirrors create_session: load re-declares the servers, so re-record them.
     handle.record_mcp_launches(ref_spec, wire_servers)
     await self._harness.note_mcp_servers(handle, active_agent, ref_spec, wire_servers, kas_agents)
