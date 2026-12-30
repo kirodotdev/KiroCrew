@@ -180,6 +180,93 @@ def test_a_binary_lesson_row_is_left_out_and_the_store_opens(
     assert value.decode("latin-1") not in warnings[0]  # names the row, never its value
 
 
+def test_a_named_store_with_a_lesson_that_is_not_utf8_opens(tmp_path, monkeypatch, in_process):
+    """Its ``semantic_memory`` is a view, so the value is stored in ``memory_items``."""
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    path = tmp_path / "memory_stores" / "team" / "memory.db"
+    path.parent.mkdir(parents=True)
+    bad_key = _seed_lessons(path)
+    damage = "UPDATE memory_items SET value_json = CAST(? AS TEXT) WHERE key = ?"
+    _raw(path, (damage, (b'"never \xff force push"', bad_key)))
+
+    store = _open(path)
+    try:
+        assert GOOD in store.get_lessons_context() and store.count_lessons() == 1
+    finally:
+        store.close()
+
+
+@FULL
+@pytest.mark.parametrize("column", ["value_json", "source", "updated_at"])
+def test_a_lesson_that_is_not_utf8_costs_only_its_own_row(path, caplog, in_process, full, column):
+    bad_key, damaged = _seed_lessons(path), b'"never \xff force push"'
+    _damage(path, bad_key, column, damaged, full=full)
+    as_text = f"UPDATE semantic_memory SET {column} = CAST({column} AS TEXT) WHERE key = ?"
+    _raw(path, (as_text, (bad_key,)))
+
+    with caplog.at_level(logging.WARNING, logger=meta.__name__):
+        store = _open(path)  # raised OperationalError: Could not decode to UTF-8 column
+    try:
+        assert GOOD in store.get_lessons_context()
+        assert bad_key not in [row["key"] for row in store.get_lessons()]
+        assert len(store.get_lessons()) == store.count_lessons() == 1
+    finally:
+        store.close()
+
+    assert _stored(path, "semantic_memory", "key", bad_key, column) == ("blob", damaged)
+    (warning,) = _binary_warnings(caplog)
+    assert bad_key in warning and f"({column})" in warning and "never" not in warning
+
+
+def test_a_damaged_lesson_vector_is_cleared_and_the_lesson_stays(path, caplog, in_process):
+    """As a BLOB the bytes would be read as float32 values and scored."""
+    bad_key = _seed_lessons(path)
+    _damage(path, bad_key, "embedding", b"\xff" * 16, full=True)
+    _raw(path, ("UPDATE semantic_memory SET embedding = CAST(embedding AS TEXT)", ()))
+
+    with caplog.at_level(logging.WARNING, logger=meta.__name__):
+        store = _open(path)
+    try:
+        assert BAD in store.get_lessons_context() and store.count_lessons() == 2
+    finally:
+        store.close()
+    assert _stored(path, "semantic_memory", "key", bad_key, "embedding") == ("null", None)
+    assert [r for r in caplog.records if "cleared 1 damaged lesson vector" in r.getMessage()]
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["own-transaction", "callers-transaction"])
+def test_a_lesson_journalled_before_the_damaged_one_is_still_counted_and_named(
+    path, caplog, nested
+):
+    """The pass that met the damage had adopted it already; the second one reports it."""
+    bad_key = _seed_lessons(path)
+    _damage(path, bad_key, "value_json", b"\xff", full=True)
+    _raw(
+        path,
+        ("UPDATE semantic_memory SET value_json = CAST(value_json AS TEXT)", ()),
+        ("DELETE FROM memory_revisions", ()),
+        ("DELETE FROM memory_record_meta", ()),
+    )
+    db = sqlite3.connect(path)
+    try:
+        with caplog.at_level(logging.WARNING, logger=meta.__name__), db:
+            if nested:  # as ``kirocrew doctor --reconcile-memory`` runs it
+                db.execute("BEGIN IMMEDIATE")
+            assert meta.reconcile(db, full=True) == 1
+    finally:
+        db.close()
+    assert [r for r in caplog.records if "adopted 1 lesson(s)" in r.getMessage()]
+
+
+def test_another_database_error_is_raised_as_it_is():
+    db = sqlite3.connect(":memory:")
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="no such table"):
+            meta.reconcile(db)
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize("value", [b"", b"0", b"\xef\xbb\xbf"], ids=["empty", "zero", "bom"])
 def test_a_binary_deleted_flag_leaves_the_row_out_of_the_journal(path, in_process, value):
     """SQL reads ``is_deleted = 0``, which a BLOB never equals; the journal is not asked."""

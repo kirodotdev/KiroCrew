@@ -183,6 +183,198 @@ async def test_internal_secret_caller_keeps_agent_document(monkeypatch):
     add_doc.assert_awaited_once()
 
 
+def _member_scope(session, verified, member=None, mode="persistent"):
+    from types import SimpleNamespace
+
+    execution = SimpleNamespace(member_id=member, memory_mode=mode) if member else None
+    return SimpleNamespace(session=session, verified=verified, store="", execution=execution)
+
+
+def _delegate_scope():
+    """A session a bot handed work to on another template: it keeps the bot's member id."""
+    from types import SimpleNamespace
+
+    from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+    from kiro_crew.mate_worker import is_told_of_own_library
+
+    bot = ExecutionContext(
+        "member-a", MemoryStoreRef("store-a", "member-a"), "member", "bot-a", selection_name="bot-a"
+    )
+    delegate = bot.with_template("critic", "critic")
+    assert not is_told_of_own_library(delegate)  # no prompt tells it to add; the route lets it
+    return SimpleNamespace(session="chat-1", verified=True, store="store-a", execution=delegate)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("scope", "status", "code"),
+    [
+        (_member_scope("chat-1", True, "member-a"), 200, None),
+        (_delegate_scope(), 200, None),
+        (_member_scope(None, True), 403, "auto_add_documents_disabled"),
+        (_member_scope("chat-1", False), 409, "member_identity_unavailable"),
+        (_member_scope("chat-1", True, "member-a", "incognito"), 403, "restricted_session"),
+        (_member_scope("chat-1", True, "member-a", "temporary"), 403, "restricted_session"),
+    ],
+    ids=["bot", "delegate", "no-session", "unproven-session", "incognito-bot", "temporary-bot"],
+)
+async def test_a_bot_adds_to_its_own_library_with_the_switch_off(monkeypatch, scope, status, code):
+    """``knowledge.auto_add_documents`` keeps the Global library to what the owner
+    asked it to hold. A bot's document goes to that bot's own source, searched only by
+    the bot, its workers and the owner, so the switch does not stop it. A caller
+    that is no bot still needs the switch, a session the gateway cannot vouch for
+    is refused before the switch is read, and an incognito or temporary bot chat
+    adds nothing."""
+
+    async def scope_of(_request):
+        return scope
+
+    monkeypatch.setattr(
+        kh.KiroCrewConfig,
+        "load",
+        classmethod(lambda cls: MagicMock(knowledge=MagicMock(auto_add_documents=False))),
+    )
+    monkeypatch.setattr("kiro_crew.dashboard.handlers._shared.member_request_scope", scope_of)
+    add_doc = AsyncMock(return_value={"status": "added", "title": "t"})
+    monkeypatch.setattr(kh, "add_agent_document", add_doc)
+    app = _make_app(MagicMock(), {"internal_auth": True}, [])
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            "/api/knowledge/agent-document",
+            json={"title": "t", "content": "c", "source_uri": "sop/t"},
+        )
+        body = await resp.json()
+    assert resp.status == status, body
+    if code is None:
+        assert add_doc.await_args.kwargs["member_id"] == "member-a"
+    else:
+        assert body["code"] == code
+        add_doc.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("member", "restricted", "status", "code"),
+    [
+        ("member-a", {"dashboard:x"}, 403, "restricted_session"),
+        ("member-a", set(), 200, None),
+        (None, {"dashboard:x"}, 200, None),
+    ],
+    ids=["bot", "persistent-bot", "plain-chat"],
+)
+async def test_a_live_incognito_chat_with_the_switch_on(
+    monkeypatch, member, restricted, status, code
+):
+    """A bot chat the dashboard tracks as incognito adds nothing, also when its
+    execution record does not say so; a persistent bot chat adds. A plain chat is
+    under the switch alone."""
+
+    async def scope_of(_request):
+        return _member_scope("dashboard:x", True, member)
+
+    monkeypatch.setattr(
+        kh.KiroCrewConfig,
+        "load",
+        classmethod(lambda cls: MagicMock(knowledge=MagicMock(auto_add_documents=True))),
+    )
+    monkeypatch.setattr("kiro_crew.dashboard.handlers._shared.member_request_scope", scope_of)
+    add_doc = AsyncMock(return_value={"status": "added", "title": "t"})
+    monkeypatch.setattr(kh, "add_agent_document", add_doc)
+    app = _make_app(MagicMock(), {"internal_auth": True}, [])
+    state = app["state"]
+    state._restricted_keys = restricted
+    # Real maps: a mock slot reads as restricted whatever the key.
+    state._slots = {}
+    state.context_builder._session_memory_modes = {}
+    state.subagents.running = []
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            "/api/knowledge/agent-document",
+            json={"title": "t", "content": "c", "source_uri": "sop/t"},
+            headers={"X-Session-Key": "dashboard:x"},
+        )
+        body = await resp.json()
+    assert (resp.status, body.get("code")) == (status, code)
+    assert add_doc.await_count == (0 if code else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("lost", "code"),
+    [
+        ("grant", "grant_memory_read_only"),
+        ("incognito", "restricted_session"),
+        ("switch", "auto_add_documents_disabled"),
+        ("", None),
+    ],
+    ids=["grant-revoked", "turned-incognito", "switch-off", "nothing-lost"],
+)
+async def test_a_right_lost_during_the_upload_adds_nothing(monkeypatch, lost, code):
+    """The route decides after the whole body is in: a grant revoked, a bot chat
+    turned incognito, or the switch turned off while a document uploads stops it.
+    The switch is read off the event loop: a slow config file must not hold it."""
+    import threading
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import crew_api_app_turn as app_turn
+    from kiro_crew.dashboard import local_authorization as la
+    from kiro_crew.dashboard.handlers import knowledge_agent_context as route_module
+
+    grants = MagicMock()
+    grants.memory_setting.return_value = "read_write"
+    switch = SimpleNamespace(auto_add_documents=True)
+    # A plain chat for the switch, which stops no bot; a bot's chat for the rest.
+    member = None if lost == "switch" else "member-a"
+
+    async def scope_of(_request):
+        return _member_scope("dashboard:x", True, member)
+
+    loaded_on: list[int] = []
+
+    def load(_cls):
+        loaded_on.append(threading.get_ident())
+        return MagicMock(knowledge=switch)
+
+    monkeypatch.setattr(la, "gateway_local_authorization", lambda: grants)
+    monkeypatch.setattr(kh.KiroCrewConfig, "load", classmethod(load))
+    monkeypatch.setattr("kiro_crew.dashboard.handlers._shared.member_request_scope", scope_of)
+    add_doc = AsyncMock(return_value={"status": "added", "title": "t"})
+    monkeypatch.setattr(kh, "add_agent_document", add_doc)
+    claims: dict = {"internal_auth": True}
+    if lost == "grant":
+        claims["app"] = f"{app_turn.LOCAL_GRANT_APP_PREFIX}grt_0123456789abcdef"
+    app = _make_app(MagicMock(), claims, [])
+    state = app["state"]
+    state._restricted_keys = set()
+    state._slots = {}
+    state.context_builder._session_memory_modes = {}
+    state.subagents.running = []
+    read_body = route_module.read_bounded_json
+
+    async def read_then_lose(request, **kwargs):
+        read = await read_body(request, **kwargs)
+        if lost == "grant":
+            grants.memory_setting.return_value = "none"
+        elif lost == "incognito":
+            state._restricted_keys.add("dashboard:x")
+        elif lost == "switch":
+            switch.auto_add_documents = False
+        return read
+
+    monkeypatch.setattr(kh, "read_bounded_json", read_then_lose)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            "/api/knowledge/agent-document",
+            json={"title": "t", "content": "c", "source_uri": "sop/t"},
+            headers={"X-Session-Key": "dashboard:x"},
+        )
+        body = await resp.json()
+    assert (resp.status, body.get("code")) == (403 if code else 200, code)
+    assert threading.get_ident() not in loaded_on
+    assert bool(loaded_on) is (lost == "switch")
+    assert add_doc.await_count == (0 if code else 1)
+
+
 @pytest.mark.asyncio
 async def test_internal_secret_caller_keeps_source_delete(real_store):
     sid = real_store.add_source(name="n", source_type="url", uri="https://example.com/b")

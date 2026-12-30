@@ -402,7 +402,7 @@ export function useVirtualChat<T>(
       // something this refactor should quietly change.
       const cached = heightIndex.readMeasured(i)
       const height = cached !== undefined ? Math.max(cached, 1) : estimatedHeight
-      out.push({ data: it, index: i, key, mounted: true, height })
+      out.push({ data: it, index: i, key, mounted: true, height, ...(i < start || i >= end ? { offWindow: true as const } : undefined) })
     }
     if (!isSticky) {
       // Fast path: only the contiguous mounted window.

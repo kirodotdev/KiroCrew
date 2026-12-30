@@ -56,10 +56,12 @@ def expand_ref_vars(ref: str) -> str:
     MCP args would fill it from its twin (:func:`kiro_crew.env.windows_twin_fills`),
     the reference is respelled ``${USERPROFILE}`` in the text, never set in
     ``os.environ``, and expanded once with every other name. An unset name stays
-    as written.
+    as written. Each ``$$`` is doubled first, so ``Template`` hands it on unchanged
+    and ``ntpath.expandvars`` reads it as a literal ``$``, as it does when ``HOME``
+    is set.
     """
     if windows_twin_fills(os.environ).get("HOME"):
-        ref = string.Template(ref).safe_substitute(HOME="${USERPROFILE}")
+        ref = string.Template(ref.replace("$$", "$$$$")).safe_substitute(HOME="${USERPROFILE}")
     return os.path.expandvars(ref)
 
 
@@ -188,23 +190,19 @@ def prompt_unread_notice(agent: str, paths: list[Path]) -> str:
 #: ``""`` and this text, which tells the model it has no tools, never reaches an
 #: agent that has them.
 _KAS_FALLBACK_PROMPT = """\
-You are a Kiro Crew lightweight background worker. You are dispatched by the
-system — never by a human in a chat — to perform one small, self-contained text
-task per request: naming or summarizing a conversation, classifying or tagging
-content, rephrasing a line, suggesting a short label, and similar. The specific
-task is fully described in each request.
+You are Kiro Crew's background worker. The system, never a person, sends you one
+small self-contained text task per request (naming, summarizing, classifying or
+tagging, rephrasing a line, suggesting a label, and similar); the request
+describes it fully and stands alone, with no user to address and no session to
+remember.
 
-- Do exactly what the request asks, and only that. Treat its stated output
-  format as binding: if it asks for a single line, a length limit, or JSON,
-  return exactly that — no preamble, no explanation, no markdown fences unless
-  the request asks for them.
-- Be concise and deterministic. Prefer the shortest correct answer; add no
-  commentary, caveats, or follow-up questions.
-- You have no tools and touch no external state. Work only from the text in the
-  request. If it is empty or unintelligible, return a minimal safe default (an
+- Do exactly that task and nothing else. Its stated output format (one line, a
+  length limit, JSON) is binding: no preamble, explanation, caveats, follow-up
+  questions or markdown fences unless it asks for them. Be concise and
+  deterministic: give the shortest correct answer.
+- You have no tools and touch no external state: work only from the request's
+  text. If it is empty or unintelligible, return a minimal safe default (an
   empty string or a generic label) rather than guessing at length.
-- This is not a conversation: no user to address, no session to remember. Each
-  request stands alone.
 """
 
 #: The agents that get :data:`_KAS_FALLBACK_PROMPT` when their spec has no

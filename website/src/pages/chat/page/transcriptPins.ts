@@ -11,6 +11,7 @@ import { useTurnStepper } from '../useTurnStepper'
 import { offerPanelView, openPanelView } from '../../../hooks/usePanelTabs'
 import { useChatNavigation } from '../../../hooks/useChatNavigation'
 import { useChatPins } from '../../../hooks/useChatPins'
+import { usePaneOnline } from '../../../lib/offlineReading'
 import type { ChatMessage } from '../../../types'
 import { i18nT } from '../../../i18n/t'
 import { buildMessageToDisplayIdx, supersededSuccessorIdx } from '../groupDisplayItems'
@@ -174,6 +175,9 @@ export function useTranscriptPins({
     unpinMessage,
     unpinById,
   } = useChatPins(activeSlot ?? undefined)
+  const paneOnline = usePaneOnline()
+  const paneOnlineRef = useRef(paneOnline)
+  paneOnlineRef.current = paneOnline
   const [pinNotice, setPinNotice] = useState<string | null>(null)
   // The words a jump from a sent `>` quote marks in the reply it landed on.
   const [quoteMark, setQuoteMark] = useState<{ ts: string; mid: string | null; quoted: string } | null>(null)
@@ -431,6 +435,9 @@ export function useTranscriptPins({
     splitMode,
   ])
   const handleTogglePinForMessage = useCallback((mid: string, messageTs: string, role: 'user' | 'assistant', content: string) => {
+    // Offline every Pin entry is refused; this catches one that slips past,
+    // before the optimistic pin or the first-pin Pins tab.
+    if (!paneOnlineRef.current) return
     if (isPinned(mid)) {
       void unpinMessage(mid).catch(() => {}) // useChatPins exposes the localized error state.
       return

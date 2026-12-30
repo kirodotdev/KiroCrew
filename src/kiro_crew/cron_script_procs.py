@@ -66,6 +66,11 @@ _SPAWNING_JOBS: set[str] = set()
 
 _KILL_ESCALATION_GRACE_SECS = 5.0
 
+#: How long a child may take to end on SIGTERM when the cron service stops. Shorter than
+#: a cancel's: the stop of a planned restart is cut after ``cron._RESTART_STOP_SECS``.
+_CHILD_STOP_GRACE_SECS = 2.0
+_CHILD_STOP_POLL_SECS = 0.05
+
 
 def _begin_spawn(job_id: str | None) -> bool:
     """Claim the spawn slot for *job_id*. False means REFUSED, do not proceed.
@@ -185,7 +190,14 @@ def _resolve_safe_pgid(proc: subprocess.Popen) -> int | None:
         return None
     try:
         pgid = os.getpgid(pid)
-    except (ProcessLookupError, PermissionError, OSError):
+    except ProcessLookupError:
+        if proc.returncode is not None:
+            return None
+        # macOS answers this for a child that has ended and is not collected yet.
+        # Both runners start their child with start_new_session=True, so its group's
+        # id is its pid, which cannot be reused until the child is collected.
+        pgid = pid
+    except OSError:
         return None
     if pgid <= 1 or pgid == os.getpgid(0):
         logger.error("kill guard: refusing broadcast/self pgid %d for pid %d", pgid, pid)
@@ -197,13 +209,21 @@ def kill_running_process(job_id: str) -> bool:
     """SIGTERM the sandboxed subprocess group for a running script/command cron.
 
     Escalates to SIGKILL after a grace period from a daemon thread so the
-    caller (the async cancel path) never blocks. Returns True when a live
-    subprocess was found and signalled; on Windows a registered child that has
-    already exited still has its tree ended, and False is returned.
+    caller (the async cancel path) never blocks. Returns True when a running
+    subprocess was found and signalled. On POSIX a child that has ended counts as
+    running until its run collects it, and a process it left in its group is
+    SIGKILLed at once; on Windows a registered child that has already exited still
+    has its tree ended, and False is returned.
     """
     with _PROCS_LOCK:
         maybe_proc = _RUNNING_PROCS.get(job_id)
-        if maybe_proc is None or maybe_proc.poll() is not None:
+        # Not poll() on POSIX: it collects an ended child, and with it goes the id
+        # of the group that a process the child started may still run in.
+        if (
+            maybe_proc is None
+            or (maybe_proc.returncode if platform_compat.IS_POSIX else maybe_proc.poll())
+            is not None
+        ):
             # No live child to signal. If a spawn is in flight the cancellation
             # must still be RECORDED, or it is lost: the spawn's retry backoff
             # would finish, launch the command, and the run would report ok
@@ -220,6 +240,13 @@ def kill_running_process(job_id: str) -> bool:
             _CANCELLED_PROC_JOBS.add(job_id)
         proc: subprocess.Popen = maybe_proc
     pgid = _resolve_safe_pgid(proc)
+    if pgid is not None and platform_compat.pid_is_zombie(proc.pid) is True:
+        # A leader that has ended pins the group's id only until the run collects it,
+        # which it does as soon as the output pipes close. A process that outlives a
+        # SIGTERM without holding them could then not be found again: no grace here.
+        _kill_proc_group(proc, pgid=pgid)
+        logger.info("Cancel: killed the group that cron %s's ended child left", job_id)
+        return True
     if pgid is not None:
         try:
             os.killpg(pgid, signal.SIGTERM)
@@ -266,6 +293,45 @@ def kill_running_process(job_id: str) -> bool:
     threading.Thread(target=_escalate, name=f"cron-cancel-{job_id}", daemon=True).start()
     logger.info("Cancel: sent SIGTERM to subprocess group of cron %s (pid %d)", job_id, proc.pid)
     return True
+
+
+def end_children(job_ids: list[str], grace: float = _CHILD_STOP_GRACE_SECS) -> None:
+    """End the children of *job_ids*' runs, before the gateway that started them exits.
+
+    Each runs in a session (and, under systemd, a scope) of its own, so it outlives the
+    gateway unless it is ended here. SIGTERM to each group as a cancel sends it, then
+    SIGKILL to what still runs after *grace* seconds: ``kill_running_process``'s own
+    escalation comes later than a gateway exit. For the same reason a child that a cancel
+    has already signalled is ended here too, although its run holds no claim any more.
+    A group counts as ended when it is empty, not when its first process is: a worker that
+    ignores SIGTERM can outlive the shell that started it. Blocks until every group ended
+    or that SIGKILL was sent, so call it off the loop.
+    """
+    deadline = time.monotonic() + grace
+    asked: set[str] = set()
+    groups: dict[int, subprocess.Popen] = {}
+    while True:
+        with _PROCS_LOCK:
+            wanted = {*job_ids, *_CANCELLED_PROC_JOBS}
+            running = {j: proc for j, proc in _RUNNING_PROCS.items() if j in wanted}
+            live = {*running, *(_SPAWNING_JOBS & wanted)}
+        for job_id in live - asked:
+            asked.add(job_id)
+            pgid = _resolve_safe_pgid(running[job_id]) if job_id in running else None
+            if pgid is not None:
+                groups[pgid] = running[job_id]
+            kill_running_process(job_id)
+        groups = {g: proc for g, proc in groups.items() if platform_compat.pgroup_exists(g)}
+        if not live and not groups:
+            return
+        if time.monotonic() >= deadline:
+            for proc in running.values():
+                if proc.returncode is None and proc not in groups.values():
+                    _kill_proc_group(proc)
+            for group, proc in groups.items():
+                _kill_proc_group(proc, pgid=group)
+            return
+        time.sleep(_CHILD_STOP_POLL_SECS)
 
 
 def _kill_proc_group(proc: subprocess.Popen, *, pgid: int | None = None) -> None:

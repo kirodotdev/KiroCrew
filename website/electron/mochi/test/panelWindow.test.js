@@ -161,6 +161,14 @@ test("the panel is a non-activating panel on macOS only", () => {
   }
 });
 
+test("the panel is not fullscreenable, so it gets no full-screen Space of its own", () => {
+  const { mod, ipcHandlers, created } = loadModule();
+  mod.bindPanelIpc(BASE);
+  ipcHandlers["mochi-pet:open-chat"]();
+
+  assert.strictEqual(created[0].opts.fullscreenable, false);
+});
+
 test("the panel goes on every Space without changing the process type", () => {
   const { mod, ipcHandlers, created } = loadModule();
   mod.bindPanelIpc(BASE);

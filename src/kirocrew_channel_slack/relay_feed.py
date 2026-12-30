@@ -32,7 +32,7 @@ from typing import Any
 import anyio
 from slack_sdk.web import WebClient
 
-from kirocrew_channel_slack.owner import read_state
+from kirocrew_channel_kit.owner import read_state
 from kirocrew_channel_slack.socket_feed import REPLAY_VIA, SocketFeed
 
 #: The longest one ``events.poll`` to the gateway waits.

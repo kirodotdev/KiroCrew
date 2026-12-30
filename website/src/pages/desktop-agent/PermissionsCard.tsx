@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Check, ExternalLink } from 'lucide-react'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -8,7 +8,7 @@ import { CARD_BUTTON_SM } from '../../components/compactCard'
 import { ArmFade, COMMITS, usePressArm, type PressArm } from '../../components/pressArm'
 import { useAppRelaunch } from '../../hooks/useAppRelaunch'
 import { i18nT } from '../../i18n/t'
-import { GrantAnswerLine, useGrantRequest } from '../settings/ComputerUseSetupStatus'
+import { GrantAnswerLine, useGrantRequest, type KeptGrantAnswers } from '../settings/ComputerUseSetupStatus'
 import { STEP_ACTION_LABEL, grantAnswerFailed, openSystemSettings, type AskableGrant } from '../settings/computerUseSetup'
 import {
   GRANT_ROWS,
@@ -37,6 +37,8 @@ export interface PermissionsCardProps {
   /** The panel's compact card, under the summoned row: 30 pt rows on the
    *  panel's columns, Allow as the card's primary pill. */
   compact?: boolean
+  /** Each row's last answer and the relaunch, held by a host that takes the card off the screen. */
+  kept?: { answers: KeptGrantAnswers; relaunch: ReturnType<typeof useAppRelaunch> }
   className?: string
 }
 
@@ -56,14 +58,20 @@ function useGrantState() {
   return { bridged, grants }
 }
 
-/** Whether an `onlyWhenNeeded` card shows: the grants read failed, or a grant
- *  needs the person. The panel reads it to size the row above the card, and
+/** Why an `onlyWhenNeeded` card shows, in a few words, or '': the grants read
+ *  failed, a grant needs the person, or a restart. The panel reads it to size the row above the card, and
  *  its rereads run here, for as long as the panel does: the orb it folds to
  *  mounts no card. *summons*: the panel's. */
-export function useGrantsNeedPerson(summons?: number): boolean {
+export function useGrantsNeedPerson(summons?: number): string {
   const { bridged, grants } = useGrantState()
   useGrantRereads(bridged, summons)
-  return bridged && (grants.isError || (!!grants.data && grantNeedsPerson(grants.data, false)))
+  const words = !bridged ? '' : grants.isError ? i18nT('desktopAgent.permissions.read_failed')
+    : !grants.data || !grantNeedsPerson(grants.data, false) ? ''
+      : i18nT(GRANT_ROWS.some(grant => grantRowView(grant, grants.data[grant]) === 'allow') ? 'pages.settings.computerUseSetup.readiness_needs_permission' : 'desktopAgent.permissions.restart_app')
+  // A read again after a failed one says nothing until it answers.
+  const [last, setLast] = useState('')
+  if (!grants.isPending && last !== words) setLast(words)
+  return grants.isPending ? last : words
 }
 
 /**
@@ -118,13 +126,14 @@ function GrantAction({ arm, act, held, primary, testId, children }: { arm: Press
   return arm ? <ArmFade arm={arm}>{button}</ArmFade> : button
 }
 
-function GrantRow({ grant, view, handoff, onAsked, arm }: { grant: AskableGrant; view: GrantRowView; handoff: boolean; onAsked: () => void; arm: PressArm | null }) {
+function GrantRow({ grant, view, handoff, onAsked, arm, kept }: { grant: AskableGrant; view: GrantRowView; handoff: boolean; onAsked: () => void; arm: PressArm | null; kept: PermissionsCardProps['kept'] }) {
   const compact = arm !== null
-  const { asking, answer, ask } = useGrantRequest(grant, onAsked)
+  const { asking, answer, ask } = useGrantRequest(grant, onAsked, kept?.answers)
   // A grant that waits for a restart: macOS applies it only to an app started
   // after it, so the row quits and reopens this app. A relaunch the app accepted
   // is the app quitting, so the button stays held from then on.
-  const relaunch = useAppRelaunch()
+  const own = useAppRelaunch()
+  const relaunch = kept?.relaunch ?? own
   const restarting = relaunch.isPending || relaunch.isSuccess
   const allowLabel = i18nT('desktopAgent.card.allow')
   // An ask the app refused or could not make leaves the pane: its line says to use it.
@@ -199,7 +208,7 @@ function GrantRow({ grant, view, handoff, onAsked, arm }: { grant: AskableGrant;
  * window renders nothing here. A read that fails, where the bridge is there,
  * shows the card's error line and Retry in place of the rows, in the panel too.
  */
-export default function PermissionsCard({ onlyWhenNeeded = false, screenRecordingRestart = false, onAsked, handoff = false, compact = false, className = '' }: PermissionsCardProps) {
+export default function PermissionsCard({ onlyWhenNeeded = false, screenRecordingRestart = false, onAsked, handoff = false, compact = false, kept, className = '' }: PermissionsCardProps) {
   const { bridged, grants } = useGrantState()
   const queryClient = useQueryClient()
   // The panel's card leaves them to its page, whose orb shows no card.
@@ -244,6 +253,7 @@ export default function PermissionsCard({ onlyWhenNeeded = false, screenRecordin
           handoff={handoff}
           onAsked={asked}
           arm={compact ? arm : null}
+          kept={kept}
         />
       ))}
     </div>

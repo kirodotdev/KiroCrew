@@ -240,8 +240,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "when the run hit its time limit, or `skipped` with the reason. Fix a "
                 "failed page and save again BEFORE you dashboard_apply it. The run is "
                 "offline: a library the page loads from the CDN allowlist is not fetched, "
-                "and a page whose script stops at that library's name is `skipped`, not "
-                "`failed`. The page is checked as the dashboard shows it: the gateway's "
+                "and a page whose script stops at that library's name is `failed`: the "
+                "Dashboard tab loads no CDN script either, so ship the library in "
+                "`view.html` as inline script. "
+                "The page is checked as the dashboard shows it: the gateway's "
                 "secret filter rewrites text in a page that looks like a key (a long run "
                 "of letters and digits can), and when it did the reply says how many "
                 "places and which line the first is on. One page is checked at a time "
@@ -305,6 +307,38 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             "address that needs the network is refused. Omitting theme or "
                             "tokens stores an empty tokens object. The page can still "
                             "define its own complete design in view.html."
+                        ),
+                    },
+                    "refresh": {
+                        "type": "array",
+                        "maxItems": 4,
+                        "items": {"type": "object"},
+                        "description": (
+                            "Optional refresh scripts that keep outside data (CI, "
+                            "tickets) current with no model turn. Leave it out to "
+                            "keep the stored ones; pass [] to remove them. Each is "
+                            '`{"type", "every_min", "script"}`: `script` is Python '
+                            "source defining `def refresh(ctx)` that calls "
+                            "`ctx.crew_log_append(<type>, data, max_age_s=...)`; the "
+                            "page binds `custom.latest.<type>`. It runs every "
+                            "`every_min` minutes (5-1440) and on each Heartbeat, once "
+                            "the page is applied and "
+                            "its owner has turned it on in Schedule (a new or "
+                            "changed script waits for that): it is versioned with "
+                            "the page."
+                        ),
+                    },
+                    "summaries": {
+                        "type": "array",
+                        "maxItems": 4,
+                        "items": {"type": "object"},
+                        "description": (
+                            "Optional summaries of your refresh data; leave it out to "
+                            "keep them, [] removes them. Each is "
+                            '`{"name", "from": [refresh types], "prompt"}` (up to 400 '
+                            "characters). Crew writes `custom.latest.<name>.data.text`, "
+                            "calling a model only when that data changed, at most 24 "
+                            "calls an hour for all of them, once your owner turns each on."
                         ),
                     },
                     "widgets": {

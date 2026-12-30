@@ -140,6 +140,12 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         **{
             site: reservation
             for site in {
+                # The desktop agent's run: a turn, also one still in admission, ends it
+                # itself, so the watch waits for that end.
+                ("desktop_run_end.py", "_watch"),
+                # A Stop on the chat page: the end of the turn it finds ends the desktop
+                # run, and with none this does.
+                ("stop_report_hold.py", "hold"),
                 # A crewmate's first greeting (Mate's, or a new crewmate's goal
                 # question) must not land on a slot a send has already reserved,
                 # so it reads the reservation, not the turn.
@@ -150,6 +156,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A worker report, the upgrade notice or an app's wake waits for
                 # the crewmate's thread to be free, reservation included.
                 ("mate_thread_wakes.py", "_idle"),
+                # So does the turn a finished terminal command starts.
+                ("terminal_run_wake.py", "_free"),
                 # The app's Bot list reports a reserved thread as busy, like the
                 # owner's roster does.
                 ("handlers/members_app.py", "app_bot_list"),
@@ -161,6 +169,15 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # A cron run opens no stream record in a tab running a turn of its
                 # own, reserved included.
                 ("crew_api_chat_stream.py", "open_run"),
+                # A routine is skipped while a desktop chat has a turn, or a send that
+                # reserved one.
+                ("desktop_routine.py", "_in_use"),
+                # A summon starts the panel's chat ahead only while no send has
+                # reserved it: that send starts the session itself.
+                ("handlers/computer_use_desktop_agent.py", "_start_ahead"),
+                # The Crew API's stop asks what the dashboard's Stop asks: a turn holds
+                # the slot. Which turn it is, its open stream record says.
+                ("crew_api_chat_cancel.py", "_stopped"),
                 ("chat_folders.py", "_switch_slot_mode"),
                 ("chat_api/slot_guards.py", "_switch_target_busy"),
                 ("chat_turn/session_reset.py", "_arm_pending_reset_retry"),
@@ -180,6 +197,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("app_chat_launch_resume.py", "_newborn_taken_reason"),
                 ("handlers/members_thread_turns.py", "_turn_busy"),
                 ("handlers/members_thread_turns.py", "_turn_ends_within"),
+                # A webhook message to a busy chat is kept on disk first, and a new chat
+                # that cannot start its turn is released only while nothing runs on it.
+                ("handlers/webhook_connections.py", "_deliver_kept"),
+                ("handlers/webhook_connections.py", "_refuse_new_chat"),
                 # The agent route's transaction; the in-turn /agent command shares it.
                 ("chat_api/agent_switch.py", "switch_slot_agent"),
                 ("chat_api/turn_stop.py", "api_chat_slot_interrupt"),
@@ -216,6 +237,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # error card says how that went, so the reload posts no row. It
                 # reads the reservation because that turn may not execute yet.
                 ("chat_api/session_relaunch.py", "_report_reload_respawn"),
+                # The owner's restart reloads through the same _switch_target_busy
+                # check as the dashboard's Reload session.
+                ("crew_api_owner_bot_restart.py", "_reload"),
                 # A crewmate's worker reload waits for a reserved worker slot the
                 # same way, through _switch_target_busy.
                 ("crewmate_worker_reload.py", "_is_busy"),
@@ -247,6 +271,8 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # The held-queue drain Resume and a member's Continue share starts
                 # a turn only on an unreserved slot, under its lock.
                 ("handlers/crew_pause.py", "drain_held_queue"),
+                # What waited for a Resume starts at its end only on an unreserved slot.
+                ("handlers/crew_pause.py", "_drain_waiting"),
                 ("chat_api/slot_note.py", "deliver_note"),
                 # A held merge card is delivered at once only to a slot no turn owns.
                 ("chat_api/slot_note.py", "_flush_held_notes_if_idle"),
@@ -274,6 +300,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # slot while its bindings are read.
                 ("chat_turn/eager_spawn.py", "_slot_session_start"),
                 ("chat_turn/eager_spawn.py", "_prefetch_ttl"),
+                # The context cap's idle check trims only a chat no turn runs in
+                # or has reserved, and reads it again under the switch lock.
+                ("chat_turn/context_cap.py", "_idle_cap_held"),
                 # The launch route lands an owed reset only while no turn holds
                 # or has reserved the chat, as the background start does.
                 ("handlers/kas_workflows.py", "_live_chat_provider"),
@@ -291,17 +320,20 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # with no reserved or running turn has nothing to stop.
                 ("handlers/background_tasks.py", "_stop_wake"),
                 ("handlers/members_thread_turns.py", "api_member_fresh_start"),
-                ("handlers/members_thread.py", "open_member_thread"),
+                ("handlers/members_thread.py", "_open_thread"),
                 ("handlers/members_roster.py", "_build_roster"),
                 # The session-side delivery entry point: idle queues and drains,
                 # a reserved slot gets the queue or a steer.
                 ("session_deliver.py", "deliver"),
                 # A peer's steer needs a running turn to cut into.
                 ("session_deliver.py", "_deliver_peer"),
+                # A resource steer that did not land queues as deliver's
+                # running path does, and only while that path still applies.
+                ("session_deliver.py", "_steer_resource_wake"),
                 ("session_control_parts/session_create.py", "create_session"),
                 # A ready worker is handed to a dispatch only while nothing has
                 # reserved it: a send that has begun makes it a used session.
-                ("ready_worker.py", "take"),
+                ("ready_worker.py", "_fresh"),
                 # The queue verb reports liveness beside the listing, for the
                 # same reason.
                 ("session_control_queue.py", "queue_target"),
@@ -347,11 +379,25 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # (chat_resume_all.collect_interrupted_idle) reads this same
                 # predicate, so the banner's count and the server's total agree.
                 ("slot_projection.py", "turn_in_flight"),
+                # Size rotation waits for a slot no send has reserved, so the turn
+                # on its way does not wait for the rotation's transcript lock.
+                ("chat_persistence_parts/save_transaction.py", "_save_slot_to_history"),
+                ("dashboard_persistence.py", "DashboardPersistenceCoordinator.flush_slot_now"),
             }
         },
         **{
             site: execution
             for site in {
+                # A conductor's close asks whether the turn that runs answers the person.
+                ("person_message_open.py", "person_message_running"),
+                # Health tells whether a turn runs. A reservation alone has no turn to
+                # describe.
+                ("crew_api_owner_bot_health.py", "_turn"),
+                ("crew_api_owner_bot_health.py", "_watch"),
+                # The owner's restart stops only a turn that executes; a reservation
+                # alone has no turn to stop.
+                ("crew_api_owner_bot_restart.py", "_restarted"),
+                ("crew_api_owner_bot_restart.py", "_stop_then_reload"),
                 # A card send is refused while a turn executes. It also reads the
                 # reservation directly (`_turn_admission_reserved`), which this
                 # table does not enumerate.
@@ -360,18 +406,29 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("chat_slack.py", "drain_slack_backfill"),
                 # A Bot's home channel row says whether its own chat runs a turn now.
                 ("crew_api_bot_messaging.py", "_working"),
+                # A Crew API send asks to join the turn executing now, as the composer
+                # does; ``chat_send`` still settles the reservation.
+                ("crew_api_chat_send.py", "_through_the_dashboard"),
                 # The gateway's Connect card is raised for the refused tool call of
                 # the turn executing now, the same admission as the guide caller's.
                 ("connect_card_raise.py", "dashboard_user_turn_slot"),
                 # The synthesis outage re-check fires only on an idle slot: a
                 # running TURN, not a reservation, is what it must not overlap.
                 ("chat_turn/queue_cycle.py", "_arm_synthesis_recheck"),
+                # A sub-agent's card stands under a row of the turn that spawned it,
+                # which is one executing now: a reservation has spawned nothing.
+                ("computer_use_live_runs.py", "spawn_place"),
                 # A guide or card tool call is admitted only from the turn this
                 # slot is executing; a reservation has no tool call yet.
                 ("handlers/guide.py", "_resolve_agent_caller"),
+                # A schedule is set from inside the turn that calls, not from a reservation.
+                ("handlers/automation.py", "_running_slots"),
                 # A responsive steer needs a turn executing now; a reserved
                 # slot keeps the queue path.
                 ("responsive_chat.py", "_steer_ready"),
+                # A choice is open only while no turn runs: the send that asks has the
+                # slot reserved itself, so the reservation says nothing here.
+                ("chat_api/send_gates.py", "_wait_over_refusal"),
                 # A restored note hold is flushed only while no turn executes:
                 # the caller's own reservation must not hold the note back.
                 ("slot_buffers.py", "flush_restored_hold"),
@@ -407,11 +464,17 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # through the same snapshot's `turn` kind.
                 ("handlers/work_ledger_worker.py", "_in_job_wake_turn"),
                 ("session_activity.py", "session_activity_for_key"),
+                # A conductor's close preview asks the same snapshot whether the
+                # workers its close takes still own work.
+                ("chat_api/conductor_close.py", "_workers_busy"),
+                # The desktop agent's report reads the snapshot's workflow, sub-agent and
+                # loop kinds only: a running turn it takes from the row, as the sidebar.
+                ("desktop_agent_sessions_state.py", "session_states"),
                 # The side panel's steer into a Crew Mode worker: a RUNNING turn takes
                 # it as a steer, and only an unreserved slot has its queued text
                 # started now, the composer's own two questions.
                 ("handlers/crew_workers.py", "_deliver_as_person"),
-                ("chat_api/slot_detail.py", "api_chat_slot_detail"),
+                ("chat_api/slot_detail.py", "_slot_detail"),
                 ("chat_api/chat_send.py", "_api_chat_send"),
                 ("responsive_chat.py", "accept"),
                 ("chat_regenerate.py", "_destructive_history_busy"),
@@ -432,7 +495,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         ("chat_regenerate.py", "api_chat_slot_regenerate"),
         ("chat_rewind.py", "api_chat_slot_rewind"),
         # A turn the agent started between prompts, claimed like a drained one.
-        ("chat_turn/agent_started.py", "_on_agent_turn"),
+        ("chat_turn/agent_started.py", "_spawn_agent_turn"),
         ("chat_turn/queue_cycle.py", "_launch_synthesis"),
         # The cycle end of a dispatch that never ran a turn's tail holds the
         # floor the way the synthesis launch does.

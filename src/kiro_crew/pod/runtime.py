@@ -55,7 +55,7 @@ from kiro_crew.atomic_write import atomic_write, retry_read_sharing_window
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
 from kiro_crew.dashboard.urls import dashboard_socket_name
 from kiro_crew.platform_compat import IS_LINUX, IS_MACOS, IS_WINDOWS, file_lock, open_lock_file
-from kiro_crew.pod import env_overrides, launchd
+from kiro_crew.pod import detached, env_overrides, launchd
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import windows as win_backend
 from kiro_crew.pod.config import PodConfig
@@ -398,6 +398,12 @@ def _decode_env_file(path: Path, raw: bytes) -> dict[str, str]:
                 f"({exc.reason}); save it as UTF-8"
             ) from exc
     return _parse_env_text(text)
+
+
+def check_env_file_writable(cfg: PodConfig, name: str) -> None:
+    """Raise :class:`PodError` when :func:`write_env_file` would refuse the file as it is
+    now (a link, or one that cannot be read), so a caller can refuse before it acts."""
+    _read_env_bytes_for_write(cfg.env_file(name))
 
 
 def write_env_file(cfg: PodConfig, name: str, updates: dict[str, str]) -> None:
@@ -1005,6 +1011,16 @@ def require_systemd() -> None:
         )
 
 
+def uses_systemd() -> bool:
+    """Whether pods here are ``systemd --user`` units: not launchd, Windows or detached."""
+    return not (IS_MACOS or IS_WINDOWS or detached.selected())
+
+
+def _record_backend() -> ModuleType:
+    """The backend that keeps its own process record: Task Scheduler, or detached."""
+    return win_backend if IS_WINDOWS else detached
+
+
 def require_backend() -> None:
     """Gate on whatever service manager THIS host uses for pods.
 
@@ -1033,6 +1049,9 @@ def require_backend() -> None:
                 f"Task Scheduler did not answer within {exc.timeout}s; run "
                 "`sc.exe query Schedule` to check the Task Scheduler service"
             ) from exc
+        return
+    if detached.selected():
+        detached.require_backend()
         return
 
     require_systemd()
@@ -1069,8 +1088,8 @@ def is_active(cfg: PodConfig, name: str) -> bool:
             # Fail closed as the documented pod error, not a traceback: the
             # probe REFUSES to call a pod absent when launchctl cannot answer.
             raise PodError(str(exc)) from exc
-    if IS_WINDOWS:
-        return win_backend.is_active(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().is_active(cfg, name)
     cp = systemctl("is-active", "--quiet", pod_unit(cfg, name))
     return cp.returncode == 0
 
@@ -1101,8 +1120,8 @@ def main_pid(cfg: PodConfig, name: str) -> int | None:
     """
     if IS_MACOS:
         return launchd.main_pid(cfg, name)
-    if IS_WINDOWS:
-        return win_backend.main_pid(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().main_pid(cfg, name)
     cp = systemctl("show", pod_unit(cfg, name), "-p", "MainPID")
     for ln in cp.stdout.splitlines():
         if ln.startswith("MainPID="):
@@ -1132,8 +1151,8 @@ def unit_state(cfg: PodConfig, name: str) -> tuple[str, int]:
     """
     if IS_MACOS:
         return launchd.unit_state(cfg, name)
-    if IS_WINDOWS:
-        return win_backend.unit_state(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().unit_state(cfg, name)
     cp = systemctl("show", pod_unit(cfg, name), "-p", "ActiveState", "-p", "NRestarts")
     state, restarts = "unknown", 0
     for ln in cp.stdout.splitlines():
@@ -1163,8 +1182,8 @@ def journal_mark(cfg: PodConfig, name: str) -> dict[str, int]:
     """
     if IS_MACOS:
         return launchd.journal_mark(cfg, name)
-    if IS_WINDOWS:
-        return win_backend.journal_mark(cfg, name)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().journal_mark(cfg, name)
     return {JOURNAL_SINCE_USEC: time_ns() // 1000}
 
 
@@ -1181,8 +1200,8 @@ def recent_journal(
     """
     if IS_MACOS:
         return launchd.recent_journal(cfg, name, lines=lines, since=since)
-    if IS_WINDOWS:
-        return win_backend.recent_journal(cfg, name, lines=lines, since=since)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().recent_journal(cfg, name, lines=lines, since=since)
     # journalctl is a sibling of systemctl, not routed through it — gate it too,
     # or this one call still raises a bare FileNotFoundError off-Linux.
     require_systemd()
@@ -1214,8 +1233,8 @@ def active_names(cfg: PodConfig) -> set[str]:
             return launchd.active_names(cfg)
         except launchd.LaunchdError as exc:
             raise PodError(str(exc)) from exc
-    if IS_WINDOWS:
-        return win_backend.active_names(cfg)
+    if IS_WINDOWS or detached.selected():
+        return _record_backend().active_names(cfg)
     pat = f"{cfg.unit_prefix}@*.service"
     cp = systemctl("list-units", pat, "--state=active", "--no-legend", "--plain", "--no-pager")
     if cp.returncode != 0:
@@ -1435,7 +1454,20 @@ def sanitized_seed_config(seed_dir: Path) -> dict | None:
     # pod's tab and its transfers would claim to be that gateway.
     if isinstance(data.get("dashboard"), dict):
         data["dashboard"].pop("instance_label", None)
+        # Favorites belong to the seed's owner and can name projects on their host.
+        data["dashboard"].pop("session_favorites", None)
     return data
+
+
+#: Name endings :func:`build_pod_env` scrubs from the inherited environment (outside
+#: ``AWS_*`` and :data:`_POD_ENV_SCRUB_PASS_THROUGH`): a secret the pod's gateway has no
+#: use for, such as ``OPENAI_API_KEY`` or ``DB_PASSWORD``, must not ride into a pod.
+_POD_ENV_SCRUB_SUFFIXES: tuple[str, ...] = ("_TOKEN", "_API_KEY", "_SECRET", "_PASSWORD", "_PAT")
+
+#: Keys that match :data:`_POD_ENV_SCRUB_SUFFIXES` but a pod needs. ``KIRO_API_KEY``
+#: is the pod agent's model credential (``auth.provider`` reads it; the credential
+#: roster scrub below keeps it for the same reason).
+_POD_ENV_SCRUB_PASS_THROUGH: frozenset[str] = frozenset({"KIRO_API_KEY"})
 
 
 def build_pod_env(
@@ -1452,19 +1484,19 @@ def build_pod_env(
     Scrubs messaging-identity creds so the pod can't inherit and re-use the live
     plane's Slack / WeCom / Telegram / Teams / Feishu identity via the systemd
     --user manager env: ``SLACK_*``, ``WECOM_*`` (WECOM_BOT_ID / WECOM_SECRET),
-    ``MICROSOFT_APP_*``, ``FEISHU_*`` and non-AWS ``*_TOKEN`` (covers
-    ``TELEGRAM_BOT_TOKEN``). Teams and Feishu each need their own prefix because
-    none of ``MICROSOFT_APP_ID`` / ``MICROSOFT_APP_PASSWORD`` /
-    ``MICROSOFT_APP_TENANT_ID`` / ``FEISHU_APP_ID`` / ``FEISHU_APP_SECRET`` ends
-    in ``_TOKEN``, so the generic suffix rule that catches every other channel's
-    bot credential passes the Azure Bot secret and the Feishu app secret straight
-    through. The loader's complete credential roster is then scrubbed except for
+    ``MICROSOFT_APP_*``, ``FEISHU_*`` and every non-AWS name ending in
+    ``_TOKEN``, ``_API_KEY``, ``_SECRET``, ``_PASSWORD`` or ``_PAT`` (covers
+    ``TELEGRAM_BOT_TOKEN``, ``OPENAI_API_KEY``, ``AZURE_DEVOPS_EXT_PAT``), except
+    the keys in ``_POD_ENV_SCRUB_PASS_THROUGH`` that a pod needs. Teams and Feishu
+    each keep their own prefix because ``MICROSOFT_APP_ID`` /
+    ``MICROSOFT_APP_TENANT_ID`` / ``FEISHU_APP_ID`` match no suffix. The loader's
+    complete credential roster is then scrubbed except for
     ``KIRO_API_KEY`` (the pod agent's model credential) and ``KIROCREW_OWNER_ID``
     (dashboard ownership, not a channel or source-provider identity). Provider CLI
     config roots are redirected beneath the pod home so ``gh``, ``glab`` and ``az``
     cannot reuse the operator's persisted login sessions through the deliberately
     inherited real ``HOME``. ``AWS_*`` is kept on purpose (pods run agent turns),
-    and the generic ``_TOKEN`` scrub deliberately excludes ``AWS_`` so
+    and the generic suffix scrub deliberately excludes ``AWS_`` so
     ``AWS_SESSION_TOKEN`` survives intact. Config-level channel enables are
     additionally forced off by ``sanitized_seed_config`` (defense-in-depth).
 
@@ -1572,7 +1604,11 @@ def build_pod_env(
         or k.startswith("MICROSOFT_APP_")
         or k.startswith("FEISHU_")
         or k.startswith("JIRA_TOKEN_")
-        or (k.endswith("_TOKEN") and not k.startswith("AWS_"))
+        or (
+            k.endswith(_POD_ENV_SCRUB_SUFFIXES)
+            and not k.startswith("AWS_")
+            and k not in _POD_ENV_SCRUB_PASS_THROUGH
+        )
     ]:
         env.pop(key, None)
     from kiro_crew.config.loader import CRED_KIRO_API_KEY, CRED_OWNER_ID, CREDENTIAL_KEYS

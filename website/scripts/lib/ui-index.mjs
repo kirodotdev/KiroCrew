@@ -472,7 +472,7 @@ export function buildUiIndex(inputs) {
         parent_ids: ['page.settings', tabId, ...(subId ? [subId] : [])], entry_kind: 'tab',
         requires: [
           ...previewRequires(inputs.settingPreview?.[e.id] ?? inputs.settingsTabPreview[tab], `setting '${e.id}'`),
-          ...(inputs.settingCondition?.[e.id] ? [{ kind: 'condition', id: inputs.settingCondition[e.id] }] : []),
+          ...[inputs.settingCondition?.[e.id] ?? []].flat().map((id) => ({ kind: 'condition', id })),
         ],
       }],
     }, 'setting')

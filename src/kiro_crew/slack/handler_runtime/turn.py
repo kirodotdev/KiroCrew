@@ -95,6 +95,7 @@ if TYPE_CHECKING:
         context_template,
         continue_timed_out_calls,
         credential_give_up_text,
+        credential_retry_notice,
         drop_echo,
         enter_turn,
         exit_turn,
@@ -113,6 +114,7 @@ if TYPE_CHECKING:
         redact_local_paths,
         reinjection_landed,
         resolve_channel_crew,
+        retry_refused_model,
         rollback_skill_bodies,
         run_in_embed_pool,
         runtime_death,
@@ -981,6 +983,9 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 channel_id=channel,
                 thread_ts=thread_ts or msg_ts,
                 agent=_context_agent,
+                # After `!ta off` with no default agent configured this turn names none:
+                # it runs on the default one, never on the one the history names.
+                prompt_agent=_context_agent or "kirocrew",
                 memory_store=_memory_store,
                 resumed=resumed,
                 needs_reinjection=_needs_reinjection,
@@ -1118,8 +1123,17 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # replay below reads a notice-only answer as nothing landed.
         _notice_text = ""
         _model_text = False
-        async for event in continue_timed_out_calls(
-            lambda prompt: drop_echo(client.stream(prompt)), full_message
+        async for event in retry_refused_model(
+            lambda message: continue_timed_out_calls(
+                lambda prompt: drop_echo(client.stream(prompt)), message
+            ),
+            client,
+            full_message,
+            session_key=session_key,
+            switched=answer.switched,
+            stopped=lambda: session_stop_generation(sessions, session_key) != _stop_gen_at_entry
+            or sessions.is_cancelled(session_key, msg_ts),
+            gate=lambda: sessions.begin_turn(session_key),
         ):
             # A harness that switches this session's agent in place ends the Trust
             # a shared user set for their own turns, before any later call asks.
@@ -1347,7 +1361,7 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # process running, so this ending is handled like the stop-reason one:
         # the text that streamed (or the partial output the error carries) is
         # kept with the notice after it, and the session this turn held is reset.
-        _partial = e.partial_output or answer.accumulated
+        _partial = answer.switched.above(e.partial_output) or answer.accumulated
         answer.accumulated = f"{_partial}\n\n{_TIMEOUT_REPLY}" if _partial else _TIMEOUT_REPLY
         task.fail("timeout")
         # As in the unfinished-turn branch: the breaker that trips here has reset
@@ -1481,7 +1495,11 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             _had_error = False
             task.complete()
             await _replay_abandoned(
-                SESSION_NOT_FOUND_RETRY_NOTICE,
+                (
+                    credential_retry_notice(e)
+                    if acp_error_needs_fresh_credentials(e)
+                    else SESSION_NOT_FOUND_RETRY_NOTICE
+                ),
                 _CompactionReplay(
                     attempt=_compaction_replay.attempt if _compaction_replay is not None else 0,
                     stop_gen_at_entry=_stop_gen_at_entry,
@@ -1520,10 +1538,18 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         task.fail("memory_unavailable")
         Stats().inc_message_failed()
         _delivery_pending = True
-    except Exception:
+    except SessionClosingError:  # shutdown began before a refused message's second send
+        await turn.clear_working_indicators()
+        return False
+    except Exception as exc:
+        # Circular import: dashboard boot imports the channel transports.
+        from kiro_crew.dashboard.host_sandbox_refusal import channel_text
+
         _had_error = True
         logger.exception("Unexpected error handling message")
-        answer.accumulated = answer.accumulated or "🔧 Something went wrong. Please try again."
+        answer.accumulated = (
+            answer.accumulated or channel_text(exc) or "🔧 Something went wrong. Please try again."
+        )
         task.fail("unexpected")
         await sessions.record_failure(session_key)
         Stats().inc_message_failed()

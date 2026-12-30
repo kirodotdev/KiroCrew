@@ -91,7 +91,8 @@ def _build(rows: list[dict], slots: dict | None = None, **kw: Any) -> list[dict]
 
 def test_the_allowlist_is_the_schema() -> None:
     schema = _COMPONENTS["schemas"][names.SCHEMA]
-    assert set(rows_mod.FIELDS) == set(schema["properties"]) == set(schema["required"])
+    # ``crew`` is only in the answer to a change of a chat (test_crew_api_chat_edit.py).
+    assert set(rows_mod.FIELDS) == set(schema["properties"]) - {"crew"} == set(schema["required"])
     assert schema["additionalProperties"] is False
     assert schema["properties"]["object"]["const"] == names.OBJECT
     assert schema["properties"]["id"]["pattern"].startswith("^" + names.ID_PREFIX)

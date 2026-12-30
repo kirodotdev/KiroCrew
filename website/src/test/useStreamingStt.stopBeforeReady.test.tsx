@@ -25,6 +25,7 @@ vi.mock('../hooks/mic', () => ({
   createLevelMeter: () => () => {},
   setPreferredMicId: () => {},
   activeDeviceId: () => 'dev-1',
+  watchTrackHealth: () => () => {},
 }))
 
 const trackStops: ReturnType<typeof vi.fn>[] = []
@@ -753,6 +754,19 @@ describe('streaming errors reach the user', () => {
     // model-download copy.
     expect(shown).not.toBe(unavailableMessage('stt_model_missing'))
     expect(shown.length).toBeGreaterThan(0)
+  })
+
+  it('a registered provider that did not start says its reason and what to sign in to', async () => {
+    const { onError } = await startWithHandlers()
+    const ws = lastSocket()
+    await act(async () => {
+      ws.onmessage?.({
+        data: JSON.stringify({ type: 'error', code: 'stt_provider_unavailable', message: 'Not signed in to Acme.', account: 'Acme account' }),
+      })
+    })
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      'Not signed in to Acme. Sign in with your Acme account to use it.', 'stt_provider_unavailable',
+    )
   })
 
   it('keeps the error visible when the backend closes right after it', async () => {

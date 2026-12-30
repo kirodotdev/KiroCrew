@@ -143,7 +143,8 @@ def test_an_apps_agent_turn_billed_then_failed_writes_its_row_undelivered(monkey
     with pytest.raises(_Failure) as raised:
         asyncio.run(asyncio.wait_for(turn, _BOUND))
 
-    assert raised.value is failure
+    # The app gets a clean copy (``app_redaction.masks_errors``), of the same type and words.
+    assert str(raised.value) == str(failure)
     # The Usage page counts an undelivered row as the prompt alone, never a reply.
     assert rows == [
         {

@@ -6,7 +6,8 @@ Body ``{"value": <a value id the chat offers>}``. What a chat offers is the
 
 - A chat whose live Kiro Agent session offers the option is written at once with
   ``session/set_config_option``, and the answer is the option as the agent's reply
-  reads back. The pick is remembered only when the read-back is the picked value.
+  reads back. The pick is remembered only when the read-back is the picked value; when
+  it could not be saved, the answer says so with ``"not_saved": true``.
 - A chat with no session yet keeps the pick for its first session, which takes it
   before its first prompt (:func:`launch_setting.apply_pick`), and remembers it.
 
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from typing import Any
 
 from aiohttp import web
 
@@ -42,7 +44,10 @@ async def api_chat_slot_workflow_launch(request: web.Request) -> web.Response:
     """POST /api/chat/slots/{slot}/workflow-launch — set one chat's "Use workflows" value.
 
     Answers ``{"ok": true, "workflow_launch": {...}}`` with the chat's option as it now
-    reads (no ``workflow_launch`` key when the agent's reply dropped the option).
+    reads (no ``workflow_launch`` key when the agent's reply dropped the option), and
+    ``"not_saved": true`` beside it when the live session took the value but the pick
+    could not be saved: this session runs it, and later new sessions, this chat's
+    included, start as if it had not been picked.
     """
     from kiro_crew.dashboard import chat_handlers as ch
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
@@ -143,6 +148,7 @@ async def api_chat_slot_workflow_launch(request: web.Request) -> web.Response:
             )
         finally:
             state.sessions.release(lease_key, wake_queue=True)
+    not_saved = False
     if option is not None and option.value == value:
         try:
             await launch_setting.record_pick(session_key, value)
@@ -151,8 +157,13 @@ async def api_chat_slot_workflow_launch(request: web.Request) -> web.Response:
             # earlier pick and the value new chats start on stay as they were, so a
             # later new session of this chat starts on those, not on this value.
             logger.warning("Workflow use pick for new chats not saved: %s", exc)
+            not_saved = True
     logger.info(
         "Slot %s workflow use set to %s", name, option.value if option is not None else "(none)"
     )
-    answer = {} if option is None else {"workflow_launch": option.answer()}
-    return web.json_response({"ok": True, **answer})
+    answer: dict[str, Any] = {"ok": True}
+    if option is not None:
+        answer["workflow_launch"] = option.answer()
+    if not_saved:
+        answer["not_saved"] = True
+    return web.json_response(answer)

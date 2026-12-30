@@ -234,3 +234,47 @@ class TestDeleteRoute:
         state = _state(tmp_path)
         resp = await close_route.api_cloud_launch_delete(_req(state, "0" * 32))
         assert resp.status == 404
+
+
+@pytest.mark.parametrize(
+    ("raw", "masked"),
+    [
+        (
+            "User: arn:aws:iam::123456789012:user/pat.signin is not authorized",
+            "User: arn:aws:iam::<account>:user/<user> is not authorized",
+        ),
+        (
+            "User: arn:aws:iam::123456789012:user/team/pat is not authorized",
+            "User: arn:aws:iam::<account>:user/<user> is not authorized",
+        ),
+        (
+            "User: arn:aws:sts::123456789012:federated-user/pat is not authorized",
+            "User: arn:aws:sts::<account>:federated-user/<user> is not authorized",
+        ),
+        (
+            "User: arn:aws:sts::123456789012:assumed-role/Admin/team,pat is not authorized",
+            "User: arn:aws:sts::<account>:assumed-role/Admin/<session> is not authorized",
+        ),
+        (
+            "User: arn:aws:iam::123456789012:user/ops/pat,lee@x.io is not authorized",
+            "User: arn:aws:iam::<account>:user/<user> is not authorized",
+        ),
+        (
+            "User: arn:aws:iam::123456789012:user/team:prod/pat is not authorized",
+            "User: arn:aws:iam::<account>:user/<user> is not authorized",
+        ),
+        (
+            "User: arn:aws:iam::123456789012:user/o'neil\"s/pat is not authorized",
+            "User: arn:aws:iam::<account>:user/<user> is not authorized",
+        ),
+        (
+            "User: arn:aws:sts::123456789012:assumed-role/Admin/pat-signin is not authorized",
+            "User: arn:aws:sts::<account>:assumed-role/Admin/<session> is not authorized",
+        ),
+        ("userId AROAEXAMPLEID1234567:pat-signin", "userId AROAEXAMPLEID1234567:<session>"),
+    ],
+)
+def test_an_app_never_reads_who_signed_in(raw: str, masked: str) -> None:
+    from kiro_crew.cloud.launch_failure_log import masked_for_app
+
+    assert masked_for_app(raw) == masked

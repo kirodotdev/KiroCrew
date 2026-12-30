@@ -1781,8 +1781,9 @@ as text, and nothing frames it as an instruction to an agent.
 Kind `session`, `src` `gateway`. Written by the gateway's scheduler
 (`slack/gateway_runtime/cron_fire.py` through `agent_panel_record.record_cron_failure`)
 when a run of a script cron bound to this Bot ends with `last_status` `error`: an
-exception, a refused `ctx.crew_log_append` (`quota_exceeded` among them), a timeout or a
-denial. Best-effort: a Bot with no crew log yet gets none. No script can write one,
+exception, a refused `ctx.crew_log_append` (`quota_exceeded` among them; the error
+names the record door's code in parentheses, `crew_log_append() failed (<code>): ...`,
+and `gateway_unreachable` when the gateway gave no answer), a timeout or a denial. Best-effort: a Bot with no crew log yet gets none. No script can write one,
 because the record route only appends `dashboard/custom_value`. Folded by `custom`: each
 latest record the same `writer` wrote before it gains `failed_at` and `last_error`, until
 that writer's next record replaces the row, and `custom.failures` lists the writer.
@@ -1795,7 +1796,7 @@ that writer's next record replaces the row, and `custom.failures` lists the writ
 | `crew_key` | string | digest of that Bot's exact name |
 
 ```json
-{"type":"dashboard/custom_failed","seq":97,"time":1789000004600,"src":"gateway","data":{"writer":"cron:nightly-build","error":"crew_log_append() failed: this cron job has sent 30 records in the last minute; wait before sending more","member":"conductor","crew_key":"04b27504d7cf4733ace180d2bd7123c36aebb36fcfdb2aebc6525affd6383c02"}}
+{"type":"dashboard/custom_failed","seq":97,"time":1789000004600,"src":"gateway","data":{"writer":"cron:nightly-build","error":"crew_log_append() failed (quota_exceeded): this cron job has sent 30 records in the last minute; wait before sending more","member":"conductor","crew_key":"04b27504d7cf4733ace180d2bd7123c36aebb36fcfdb2aebc6525affd6383c02"}}
 ```
 
 ### `dashboard/stale_wake`

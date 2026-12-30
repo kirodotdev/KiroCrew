@@ -80,6 +80,7 @@ from urllib.parse import quote, urlencode
 
 from kiro_crew.mcp_core_parts.gateway import _get
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key, require_strict_session_key
+from kiro_crew.mcp_reply_limit import length, limited, page_limit, reply_limit
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.validation import MCP_CREW_LOG_SCHEMAS, validate_tool_args
@@ -443,7 +444,8 @@ def _fit(envelope: dict[str, Any], rows: list[dict[str, Any]]) -> str:
     single row, and a single row can be larger than the whole budget on its own --
     a crew log carries message bodies -- so the last step trims that row's data to
     what is left and says so. Otherwise the one shape a caller reaches for to see a
-    row whole would be the one shape that ignores the cap.
+    row whole would be the one shape that ignores the cap. An engine with a limit of its
+    own (``mcp_reply_limit``) gets that row through the dispatcher, which saves it first.
     """
     kept = list(rows)
     while True:
@@ -454,7 +456,13 @@ def _fit(envelope: dict[str, Any], rows: list[dict[str, Any]]) -> str:
             body["returned"] = len(kept)
             body["next_from"] = int(kept[-1]["seq"] or 0) + 1
         rendered = json.dumps(body, indent=2, ensure_ascii=False)
-        if len(rendered.encode("utf-8")) <= MAX_READ_BYTES:
+        most = page_limit() if len(kept) < len(rows) else reply_limit()
+        if limited() and len(kept) <= 1:
+            fits = True  # Whole, past the cap too: the dispatcher saves it and says where.
+        else:
+            fits = not limited() or length(rendered) <= most
+            fits = fits and len(rendered.encode("utf-8")) <= MAX_READ_BYTES
+        if fits:
             if body.get("truncated_to_fit"):
                 logger.debug("crew log page cut to fit: %d of %d rows", len(kept), len(rows))
             return redact(rendered)

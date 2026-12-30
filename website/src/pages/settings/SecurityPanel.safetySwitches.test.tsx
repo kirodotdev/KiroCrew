@@ -25,6 +25,8 @@ vi.mock('../../api/client', async () => ({
     tailnetStatus: vi.fn(),
     safetySwitches: vi.fn(),
     setSafetySwitch: vi.fn(),
+    viewerOwnerOk: vi.fn(),
+    viewerOwnerOnlyActions: vi.fn(),
   },
 }))
 
@@ -54,6 +56,8 @@ describe('SecurityPanel - safety switches', () => {
   beforeEach(() => {
     cleanup()
     vi.clearAllMocks()
+    mock(api.viewerOwnerOk).mockResolvedValue(true)
+    mock(api.viewerOwnerOnlyActions).mockResolvedValue(null)
     mock(api.deniedCommands).mockResolvedValue({ builtins: [], user_added: [], disable_all: false, effective_count: 0, governance_locked: false })
     mock(api.securityPosture).mockResolvedValue({ controls: [], counts: {} })
     mock(api.governancePolicy).mockResolvedValue({ version: null, has_policy: false, profile: null, unavailable: false, scopes: [] })
@@ -116,6 +120,19 @@ describe('SecurityPanel - safety switches', () => {
     fireEvent.click(protectSwitch())
     await waitFor(() => expect(protectSwitch()).toHaveAttribute('aria-checked', 'false'))
     expect(within(screen.getByTestId('safety-switch-honour')).getByTestId('safety-switch-restart-note')).toBeTruthy()
+  })
+
+  it('a teammate whose read succeeds still gets both toggles disabled, under one notice', async () => {
+    mock(api.viewerOwnerOk).mockResolvedValue(false)
+    mock(api.viewerOwnerOnlyActions).mockResolvedValue(['security_policy.write'])
+    mock(api.safetySwitches).mockResolvedValue(state(true, false))
+    render()
+    await screen.findByTestId('owner-only-notice')
+    expect(protectSwitch()).toHaveAttribute('aria-disabled', 'true')
+    expect(honourSwitch()).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.queryByTestId('safety-switches-owner-only')).toBeNull()
+    fireEvent.click(protectSwitch())
+    expect(api.setSafetySwitch).not.toHaveBeenCalled()
   })
 
   it('a non-owner sees both toggles disabled, from the config they can read, with the owner-only notice', async () => {

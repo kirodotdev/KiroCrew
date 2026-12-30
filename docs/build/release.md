@@ -107,7 +107,7 @@ mechanism:
   running-version fold wired, and users then reported the raw stamp on four other
   surfaces one by one (the About panel's available-update line, the version chip,
   the Settings footer,
-  and the proactive update popup), each needing its own hotfix.
+  and the update popup, since removed), each needing its own hotfix.
 
   The contract:
 
@@ -122,12 +122,11 @@ mechanism:
     `__version__` and the status frame's `version` (the SPA compares it across
     pushes to force a reload over a gateway upgrade), `latest_version` /
     `update_latest_version` (the arm target `verify_shadow_venv` compares
-    byte-for-byte, and the update popup's per-version snooze/skip keys),
+    byte-for-byte),
     Electron's `info.version` (`versionLooksPrerelease` derives the update lane
     from the `-` suffix, an edition's numeric `-N` build excepted), and every
     `_is_newer` / floor comparison. Folding one of these in place broke the
-    entire stable in-app apply path once (caught in review); folding the snooze
-    key would make dismissing `0.4.0` swallow the next release's rc candidate.
+    entire stable in-app apply path once (caught in review).
   - *Display therefore always reads a folded SIBLING field, never the raw one*:
     `version_display` and `update_latest_version_display` on the status frame,
     `latest_version_display` on `/api/update/check` and the channel-switch
@@ -193,7 +192,9 @@ mechanism:
   pip installs the newest one listed, so an insider line already ahead still
   resolves to its own build. `publish-docker.yml` moves `:insider` to a stable
   release's digest as its last alias write, behind the same guard run against
-  the repo's tags, which are pushed before any run publishes them.
+  the repo's tags, which are pushed before any run publishes them. Its own
+  channel alias (`:insider`, or `:stable` and `:latest`) moves behind the guard
+  too, so a hotfix RC publishes its version tag and leaves `:insider` alone.
 
 ### Runbook: promoting an RC to stable
 
@@ -253,8 +254,8 @@ code.
    name was checked); the display-fold
    contract above is fully present (run the regression gates:
    `test_stable_version_display.py` + the `version_display` tests — a stamped
-   stable build must show `X.Y.Z` on the version chip, the Settings footer, the
-   available-update line, AND the update popup); no existing bare
+   stable build must show `X.Y.Z` on the version chip, the Settings footer AND
+   the available-update line); no existing bare
    `vX.Y.Z` tag. Also run `cd website && npm ci && npm run gen:ui -- --check`
    on the target commit: release builds are strict about the committed find_ui
    index (`ui_index_strict: true`), while `main` and nightly only warn, so a
@@ -321,7 +322,7 @@ Release-adjacent, deliberately outside the release path:
 
 | Workflow | Role |
 |---|---|
-| `ota-test.yml` | End-to-end macOS auto-update proof: builds two real app versions signed with one throwaway self-signed identity in a temp keychain, serves a local feed, drives consent over the Chrome DevTools Protocol, and asserts the on-disk bundle version flips and the app relaunches. A second leg pads the update ZIP past 1.1 GiB with incompressible bytes, the size at which the macOS updater once crashed mid-install. Nightly at `40 8 * * *` plus dispatch. A `universal-to-arm64` leg installs the universal build and asserts the local feed log shows a `feed/<channel>/arm64/latest-mac.yml` request and none for the channel root, and the swapped binary is arm64. Proves the **swap mechanism**, not Gatekeeper acceptance. Needs no secrets. |
+| `ota-test.yml` | End-to-end macOS auto-update proof: builds two real app versions signed with one throwaway self-signed identity in a temp keychain, serves a local feed, drives consent over the Chrome DevTools Protocol, and asserts the on-disk bundle version flips and the app relaunches. A second leg pads the update ZIP past 1.1 GiB with incompressible bytes, the size at which the macOS updater once crashed mid-install. A `prepared` leg carries a Python in place of the backend, so the app itself puts the update in, as in a real build; the other legs have none and prove Squirrel's way. Nightly at `40 8 * * *` plus dispatch. A `universal-to-arm64` leg installs the universal build and asserts the local feed log shows a `feed/<channel>/arm64/latest-mac.yml` request and none for the channel root, and the swapped binary is arm64. Proves the **swap mechanism**, not Gatekeeper acceptance. Needs no secrets. |
 | `docker-smoke.yml` | PR gate on the container contract (amd64, load-to-daemon, no push). |
 | `pages.yml` | Deploys the marketing site in `site/` to GitHub Pages on `main`, path-scoped to `site/**`. |
 | `ship-report.yml` | Daily (3am PDT) merged-PR summary to Slack. Not a release step. |
@@ -571,10 +572,12 @@ to npm as `@aws/kiro-crew` by `publish-crew-sdk-ts.yml`. A maintainer releases i
 by pushing a `kiro-crew-ts-v<version>` tag; the run fails unless the tag version
 equals the `version` in `packages/crew-sdk/typescript/package.json`. The `build`
 job, which holds only `contents: read`, runs the offline tests, copies the
-repository's `LICENSE` and `NOTICE` into the package, packs it, and fails unless
+repository's `LICENSE` into the package, packs it, and fails unless
 the tarball holds only `package.json`, `README.md`, `LICENSE`, `NOTICE` and the
-built `dist/src` files, with `LICENSE` and `NOTICE` byte for byte the
-repository's own and no source maps. The `publish` job holds only
+built `dist/src` files, with `LICENSE` byte for byte the repository's own,
+`NOTICE` byte for byte the package's own and no source maps. Each client
+package keeps its own `NOTICE` beside its manifest. It names only what that
+package ships, and `test/test_client_package_notices.py` checks it. The `publish` job holds only
 `id-token: write`, runs in the `npm` environment, never checks out code, and
 publishes that tarball with `--provenance`. npm keeps the README that the
 package page shows only from a publish to `latest`; a publish to another
@@ -656,12 +659,13 @@ the signed wheel by direct URL with `#sha256=`
 ([install guide](../guides/install.md#installing-a-published-wheel-with-pip)):
 
 ```bash
-# kirocrew-uv.toml: [[index]] url = ".../feed/stable/simple/", ignore-error-codes = [403]
+# kirocrew-uv.toml: [[index]] url = ".../feed/stable/simple/"
 uv tool install --config-file kirocrew-uv.toml kirocrew
 ```
 
-The CDN answers 403 for a package it does not host, which is why the index needs
-`ignore-error-codes`. Each link carries a `#sha256=` fragment that the installer
+The CDN answers 404 for a project the index does not host (a CloudFront Function
+on `feed/*`; S3 alone would answer 403), so uv moves on to PyPI for the
+dependencies. Each link carries a `#sha256=` fragment that the installer
 verifies, giving the same fail-closed integrity as the feed. Because CloudFront with OAC does not resolve directory
 indexes, the workflow uploads both `.../simple/kirocrew/index.html` and the
 literal trailing-slash key `.../simple/kirocrew/` that pip requests, using
@@ -695,8 +699,8 @@ so a release bumps them with `pyproject.toml`;
 `publish-client-py.yml` runs on a pushed `kirocrew-client-v<version>` tag, and
 fails unless the tag version equals the `version` in
 `packages/kirocrew-client-py/pyproject.toml`. It copies the repository's
-`LICENSE` and `NOTICE` into the package, builds the sdist and the wheel, fails
-unless both carry those two files unchanged, runs `twine check --strict`, and uploads them with PyPI Trusted
+`LICENSE` into the package, beside the package's own `NOTICE`, builds the sdist
+and the wheel, fails unless both carry those two files unchanged, runs `twine check --strict`, and uploads them with PyPI Trusted
 Publishing from the `pypi` environment. No API token is stored. To retry a
 failed upload, a maintainer uses "Re-run failed jobs" on the original run, which
 reuses the files the `build` job checked. The upload sets `skip-existing`, so a
@@ -725,8 +729,8 @@ crates.io as `kiro-crew` by `publish-crew-sdk-rs.yml`. A maintainer releases it
 by pushing a `kiro-crew-rs-v<version>` tag; the run fails unless the tag version
 equals the `version` in `packages/crew-sdk/rust/Cargo.toml`. The `build` job,
 which holds only `contents: read`, runs the offline tests, copies the
-repository's `LICENSE` and `NOTICE` into the crate, fails unless those two are
-the only uncommitted files and the crate holds only the library sources, the
+repository's `LICENSE` into the crate, beside the crate's own `NOTICE`, fails
+unless that copy is the only uncommitted file and the crate holds only the library sources, the
 spec stamp and the top-level files, packages it (which also builds the packaged
 copy), and records the `.crate`'s SHA-256. The `publish` job runs in the
 `crates-io` environment with `id-token: write`. It packages the same commit
@@ -1116,10 +1120,8 @@ What each consumer does with it:
   dashboard hostage. Versions are folded per channel first (a promoted
   stable build's `0.3.0rc13` stamp IS the `0.3.0` release). Below the floor,
   `update_required` turns true on the status frame and
-  `GET /api/update/check`, and the dashboard's proactive update modal drops
-  its snooze/skip/Escape affordances — the prompt stays up until the install
-  is updated. The gateway itself keeps running, and every verification or
-  parse failure degrades to the ordinary dismissible prompt: the floor fails
+  `GET /api/update/check`. The gateway itself keeps running, and every
+  verification or parse failure degrades to an ordinary update: the floor fails
   toward freedom, never toward coercion.
 - **Desktop bundles and containers** take no update verdict from the CLI
   feed, and read it for this one field. Neither has a channel file, so the
@@ -1127,12 +1129,8 @@ What each consumer does with it:
   `lts`; a promoted stable build with an rc stamp reads stable). The gateway
   verifies that lane's `latest-cli.json` the same way and keeps the floor
   only when it is below it. A desktop bundle's offer and bytes stay the
-  app's own feed's, which is published apart from the CLI's: while the build
-  the app offers is still below the floor, the prompt stays an ordinary one
-  that can be closed. That holds for this feed floor alone: when the policy
-  floor (`updates.min_version`) binds the install, the prompt stays locked. A
-  container keeps the floor only once the newer image can be pulled from
-  GHCR: the prompt then shows the `docker pull` command for that image.
+  app's own feed's, which is published apart from the CLI's. A container keeps
+  the floor only once the newer image can be pulled from GHCR.
   Before the image is published the container shows nothing, because a floor
   with nothing to pull asks for what nobody can do. The signature check runs
   `openssl` from fixed folders only: on Windows, which has none in its system
@@ -1149,11 +1147,6 @@ What each consumer does with it:
 - **The enterprise governance pin** (`updates.min_version` in
   `security_policy.json`) is independent and OR'd with the feed floor;
   either alone makes the update mandatory.
-- **The desktop app's "Update ready" dialog**, shown once the app has
-  downloaded a build, reads the same `update_required` verdict: for a build
-  that reaches the floor it cannot be closed until the person sets the build
-  to install on quit
-  ([governance.md](../system-specs/modules/governance.md#update-pins-updates--policy-only)).
 
 Rules for setting the floor:
 
@@ -1231,7 +1224,8 @@ exactly `{darwin, linux, win32}`.
 On macOS electron-updater's `MacUpdater` downloads the archive itself and serves
 it to Electron's built-in `autoUpdater` (Squirrel.Mac) over a loopback proxy, so
 the atomic bundle swap is unchanged and `NSURLCache` is no longer in the feed
-path. On Linux the install shape decides: an AppImage is replaced in place (so
+path. That way is for an update the app could not prepare; see "A macOS update is
+unpacked before the quit" below. On Linux the install shape decides: an AppImage is replaced in place (so
 the directory holding it must be writable, which `bundle-location.js`'s
 `canUpdateLinuxInstall` gates on), while a deb or rpm is handed to
 `dpkg`/`rpm` behind an elevation prompt by electron-updater's `DebUpdater` /
@@ -1254,21 +1248,121 @@ Two Windows details do not generalise from the other platforms:
   Windows arch is a second entry inside that one file, never a second feed, and
   it also has to contend with `Provider.findFile()` disambiguating entries by
   matching `process.arch` against the URL path.
-- **Windows updates are visible but non-interactive.** `quitAndInstall` passes
-  `isSilent=false` and `isForceRunAfter=false` (see "Updates install on the
-  user's quit" below), so the installer does not start the app again; the one
-  exception is a Restart now the user asked for. The assisted installer
-  (`nsis.oneClick: false`) uses update-only hooks in `installer.nsh` to skip the
-  Welcome, install-mode, and Finish decisions, leaving only the native
-  extraction page and its real progress visible. At completion it exits
-  successfully, running the locked electron-builder `StartApp` contract only
-  when the update was started with `--force-run`. The same
-  hooks call `SetSilent normal` for `/S --updated`, so a client released before
-  this behavior change also gets visible progress on its first upgrade into it.
-  The downloaded installer owns this UI contract: a downgrade or channel
-  switch-back to an installer that predates these hooks shows that release's
-  legacy assisted wizard instead, so operators and users must retain the
-  install scope detected by that wizard.
+- **A Windows update is unpacked before the quit and switched in by it.** After
+  `update-downloaded` the feed lane has the verified installer unpack the new version
+  beside the running one (`runtime/update/win-prepare.js`, `--prepare`) and reports
+  `downloaded` when that is done; until then it reports `downloading` with
+  `stage: "preparing"`, and the page says that the update is prepared. The quit then
+  runs it with `--updated /S`: two renames and no window. An all-users install cannot be
+  prepared, because the app may not write its folder. The quit passes `/allusers` for it: by
+  itself the installer would update a person's own install that is there too. When nobody
+  consents to the administrator prompt, the run ends there: no box, and the app stays closed. The app knows from the file
+  `resources\INSTALLED-FOR-ALL-USERS`, which the installer puts there, also when `--prepare`
+  has not answered yet or failed. Without the file, exit code 4 of `--prepare` says so. Every
+  other Windows update goes through `quitAndInstall` with `isSilent=false`: an installer that
+  does not carry the `KiroPrepare` mark, or one whose preparation could not even be started. For
+  these, for all users and after a preparation that failed `build/installer.nsh` skips the
+  Welcome, install-mode and Finish pages, shows the unpacking and ends by itself. The app
+  comes back after every quit that puts one in (`--force-run`; for `quitAndInstall`
+  `autoRunAppAfterInstall` decides it, see "Updates install on the user's quit" below): in
+  front after a restart, and after a plain quit behind the other windows (`--open-behind`,
+  `opened-behind.js`). An update that could not go in brings back the version that is there,
+  once in a row. Two runs do not carry that option: `quitAndInstall`, which cannot pass it,
+  and that of an older installer, which does not know it. The app then opens as after a
+  restart. After an update that did not go in, the start with `--updated` and the record of
+  the install tell (`noteWithoutUpdate`), and the plain quit after that leaves the app closed
+  with these two, whether the update goes in or not. An older app does not give `--force-run`
+  at a plain quit and stays closed. `/S --updated` from a released app also gets the visible
+  form.
+  The downloaded installer owns this contract: one from before it, after a downgrade
+  or a channel switch-back, shows its own older flow.
+
+**A macOS update is unpacked before the quit too, and the quit exchanges the two
+versions.** After `update-downloaded` the feed lane reports `stage: "preparing"` as on
+Windows while `runtime/update/mac-prepare.js` unpacks the zip into a new folder
+`~/Library/Caches/<app>-update.noindex/unpacked-*`, checks the unpacked app the way Squirrel
+does (`codesign --verify --deep --strict --all-architectures` against the running app's
+designated requirement, then the version), and only then runs its main program once as Node
+with an empty script. That run is what the preparation is for: macOS looks through a new app
+for malware before its first program runs, 5 s for a copy of this one on a fast disk and
+17 s on a slow one, and keeps the answer by volume and file id (`policy_scan_cache` in its
+`ExecPolicy` database). A rename keeps the file id. A copy does not, and Squirrel's ShipIt
+installs a copy, so an update that goes in through ShipIt waits for that look at its first
+start whatever was done before. For the run the folder is called `.app`, or macOS looks at
+the one program only; after it the folder is called `next`, so that LaunchServices never
+opens the waiting version for a link. Somebody can have changed the program since its check,
+an agent in its sandbox too, so it runs where it can do nothing (`apart()` in
+`mac-switch.py`): in a sandbox (`sandbox-exec`) that lets it read itself and the system and
+denies everything else, without the environment of this app, which can hold a key, and as an
+app of its own (`responsibility_spawnattrs_setdisclaim`),
+because macOS counts any other child as a part of the app that starts it, with the person's
+leave for the microphone and the screen. A macOS that cannot do this leaves the update to
+Squirrel. All of it runs with the `utility` clamp of
+`taskpolicy`, so the person's own work goes first. `-b` made it four times longer, and 15
+times on a busy Mac, for a person who has clicked Download.
+
+The quit checks the signature again beside the gateway stop, because the folder is the
+person's own and hours can lie between. That takes 2 to 3 s, and 4 to 6 s from a fast disk
+when the files are no longer in memory; after 60 s it is ended and Squirrel installs the
+download. Then the quit starts
+`runtime/update/mac-switch.py` in the running app's bundled Python. It waits for the app's
+process to end, exchanges the two bundles with one rename (`renamex_np`, `RENAME_SWAP`), so
+there is an app at every moment, opens the app again, and deletes the
+old version half a minute later. Nothing is armed before
+the quit: an app that is quit, killed or crashes without the install stays as it is, and a
+withdrawn update is deleted. A quit ends an unpacking that still runs. After a crash it goes
+on, which is why every attempt has a folder of its own; the next one deletes the others.
+The folder's name also has the zip's in it, which says for which processor the update is.
+
+**What goes in is what that check saw.** Any program of this person can write to the folder,
+so just before the check the quit takes a stamp of the unpacked app: the name, the file id and
+the change time of everything in it (`stamp()` in `mac-switch.py`, 0.2 s). Every write sets a
+file's change time, and no program can set it back. `mac-switch.py` compares the stamp after
+the exchange, because then nothing lies between the look and the use any more. If it differs,
+the old version is put back and opened, and Squirrel installs this update the next time. What
+could be changed later from another place gets no stamp and is left to Squirrel as well: a
+file with a second name, a disk that is mounted in the app. What stays open is a program that
+has had a file of the update open for writing since before the check, or that changes one and
+also stops `mac-switch.py` in the fifth of a second between the exchange and the look.
+
+Squirrel still installs, as before, what cannot be prepared: an app that this person may not
+change (Squirrel asks for an administrator), an app on another disk than the home folder,
+too little free disk space (four times the zip), a quit during the preparation, a
+preparation that the repeated install at the start (`install-retry.js`) has waited 3 minutes
+for, and a version that an exchange did not get in once (`refused` in the same folder),
+because macOS refused it or because the update had been changed. It is never both: the lane
+hands Squirrel the zip only when the preparation does not take the install.
+
+**On macOS every quit that puts in an update opens the app again.** After a restart it comes
+back in front. After a plain quit the person does something else by then, so it comes back
+behind that: `open -g` starts it in the background, and with `KIROCREW_OPENED_BEHIND` in its
+environment the app shows its window behind every other one and never takes the keyboard
+(`opened-behind.js`; `open -g` alone is not enough, because a window that Electron shows the
+ordinary way activates the app). Saved fullscreen and "always on top" wait until the person
+comes to the window, and Mochi's chat panel stays away on such a start. Somebody who clicks
+the app gets it back in front, up to the moment in which the quit hands the update over, well
+under a second before the app ends. An update that Squirrel installs always comes back in
+front: its ShipIt opens the app and knows no other way. Windows does all of this
+through its installer (above). On macOS a Crew home or a port that was chosen for this start
+alone (`KIROCREW_HOME`, `KIROCREW_PORT`) holds for the next one too, but not after Squirrel;
+nothing else of the app's environment is taken over.
+
+- An update that could not go in brings the version that is there back in the same way,
+  whether the exchange or Squirrel refused it, a gateway of this app could not be stopped,
+  or another person has the app open in their own login of this Mac. No install window opens at such a start: the update waits for the next
+  quit. If that one fails too, the app stays closed, or nobody could quit it.
+- A quit that has no update to put in leaves the app closed: none is waiting, a newer one
+  has replaced it, or the switch for automatic updates is off by now.
+- A log-out, a restart or a shut-down of the Mac installs nothing, opens nothing and is not
+  held up, also when it comes while a quit is putting an update in. macOS tells the app in the quit
+  request itself (`powerMonitor`'s `shutdown` comes just before `before-quit`). The update
+  waits for the next quit.
+- An update that waits is on record (`waits` in `install-retry.js`). The first check after the
+  next start stages it again, without another click when the person had chosen it, the card
+  says that it installs at the quit, and no start opens the install window for it.
+- An externally managed install does none of this. Its own lane decides
+  ([desktop-app.md](desktop-app.md#externally-managed-installs-repackagers)), pinned by
+  `website/electron/test/managed-as-before.test.js`.
 
 `SUPPORTED_PLATFORMS` is necessary but not sufficient: a channel can lack a
 desktop publish lane entirely, which is what `KNOWN_CHANNELS` and
@@ -1315,9 +1409,9 @@ The zip is the update payload (the updater's `findFile` skips dmg/pkg); the DMG
 entry is listed for tooling parity and stays the human first-install download,
 which is why it also gets its own `desktop/<channel>/latest/KiroCrew.dmg`
 permalink. Downloads are verified fail-closed against the feed's `sha512` before
-install, and on macOS Squirrel.Mac additionally validates the swapped bundle's
-code signature, which is precisely why the feed may only ever point at signed
-artifacts.
+install, and on macOS the unpacked bundle's code signature is validated as well, by
+the app for a prepared update and by Squirrel.Mac for any other, which is precisely
+why the feed may only ever point at signed artifacts.
 
 `feed/<channel>/latest-mac.json` is a transition bridge for installs fielded
 before the electron-updater migration, which poll that flat JSON and know
@@ -1368,10 +1462,9 @@ window runs that night and names none. A managed `checkCommand` that honours `KI
 makes no remote lookup for these looks; one that ignores it runs its full check,
 and the feed lane skips them. It runs on macOS, Windows
 and a Linux AppImage (`overnight.installsUnattended`); a .deb or .rpm asks for a
-password, so it installs on the person's quit. On Windows the NSIS installer
-asks nothing but shows its own progress window for the update (an update's `/S`
-is turned back into that visible mode by `build/installer.nsh`), an accepted
-known limit.
+password, so it installs on the person's quit. On Windows a prepared update shows
+no window at night; any other shows the installer's progress window and asks
+nothing, an accepted known limit.
 Otherwise a downloaded update lands on the user's own next quit. `autoInstallOnAppQuit` stays false on every
 platform — on macOS that flag stages eagerly, which arms ShipIt to swap the
 bundle on ANY exit (including exits that skip the gateway teardown) and cannot
@@ -1385,13 +1478,26 @@ state. The renderer reads that as finished, not as an install still in flight:
 `useInstallDispatch` releases its latch, the modal and the About card say the
 update installs when the user quits, and a Restart now action calls
 `updateAPI.relaunch()`. An armed stage installs even when the auto-download preference is off,
-because the user chose it. The install itself runs only from the `before-quit`
-handler, after the gateway has fully stopped, and that handler calls
-`quitAndInstall(false, false)`: the app is not relaunched by it. Squirrel.Mac
-brings the app back after its swap whatever that argument says; that is the
-platform's behavior. `updateAPI.relaunch()` (Restart now) is a plain quit and
-relaunch: with an armed stage the quit's install runs and then relaunches
-(`quitAndInstall(false, true)`), otherwise it is `app.relaunch()`. The maintainer's
+because the user chose it. On Windows that choice outlives one start: when the person
+opens the app while the installer of their quit still unpacks, it leaves the app alone,
+and the next check stages the same version again without a click
+(`waitsForQuit` in `runtime/update/install-retry.js`). So it does when a quit left the update
+out because a gateway did not stop. When Windows ends the session the choice is mostly lost and
+has to be made again: Windows ends the app without a quit, and seldom leaves a quit that has
+begun the time to note it. An update that the installer could not put in brings back the version
+that is there, and About says so. The install itself runs only from the `before-quit` handler, after the gateway has fully stopped, and that handler calls
+`quitAndInstall(false, false)`. With
+`isSilent=false` electron-updater ignores the second argument and reads
+`autoRunAppAfterInstall` (default true), so the handler sets that property
+first: false on Linux, where a plain quit's install does not relaunch the app. On Windows it
+stays true, because the app comes back after every update. On macOS it stays true: Squirrel.Mac
+brings the app back after
+its swap anyway, and electron-updater hands Squirrel the update only when it is
+true. A prepared update on macOS or Windows does not go through `quitAndInstall`. After a
+plain quit the app comes back behind the other windows (above). `updateAPI.relaunch()` (Restart now) is a plain quit and
+relaunch: with a stage, armed or automatic, the quit's install runs and then
+relaunches (`quitAndInstall(false, true)`); when the quit installs nothing it is
+`app.relaunch()`. The maintainer's
 rulings are
 the 2026-11-10 decision "updates never restart a running gateway".
 The managed lane follows the same rule with its own commands; see
@@ -1477,8 +1583,9 @@ nothing to re-download.
 **The desktop updater raises no notification and no dialog.** A found update, a
 download, a staged build ready to install, a canceled or skipped install and a
 Windows session end are written to the update log and shown in Settings → About
-only (decision 2026-12-08, updates never pop up). The installer window Windows'
-NSIS installer draws while it swaps is the installer's, not an app prompt.
+only (decision 2026-12-08, updates never pop up). The progress window of an
+unprepared Windows update and the box that says why one did not go in are the
+installer's, not app prompts.
 
 **The desktop app and the gateway read one switch.** The app has no update
 preference of its own: it reads the gateway's `overnight_update`. Which gateways

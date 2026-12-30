@@ -204,7 +204,10 @@ restored panel draws the stopped turn as the live one did; a cancel the stop did
 not make (a shutdown) stores nothing. The queue is held, not drained, until the
 next submit. The panel's Stop
 control (`SideChat`) calls this route; `website/src/test/SideChat.stop.test.tsx`
-pins it.
+pins it. It also ends a question that would start a turn and has no answer yet, in the
+page: one the panel still asks again because the chat is loading is not asked any more.
+A question that never went out has its text back in the composer without a notice, and the
+route's refusal is not shown for that press (`website/src/test/SideChat.sendReceipt.test.tsx`).
 
 **Reload.** A page reload empties the panel, but the sidecar lives on the slot
 until it is closed or the gateway restarts, and the next question joins it. So

@@ -48,6 +48,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
 )
 from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
+from kiro_crew.dashboard.deferred_approvals import retire_cut_cards
 from kiro_crew.dashboard.handlers import source_providers
 from kiro_crew.dashboard.kiro_readiness import (
     refuse_rerun_after_signed_out_turn,
@@ -55,7 +56,9 @@ from kiro_crew.dashboard.kiro_readiness import (
     rerun_signs_in_via_kiro_cli,
     turn_gate_target,
 )
+from kiro_crew.dashboard.queue_removal import save_removal, unsaved_removal_warning
 from kiro_crew.dashboard.relay_archive import relay_archive_refusal
+from kiro_crew.dashboard.restored_rows import chained_older
 from kiro_crew.dashboard.slot_buffers import flush_restored_hold
 from kiro_crew.dashboard.slot_ownership import (
     audit_app_slot_denial,
@@ -69,6 +72,7 @@ from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.sel import sel
 from kiro_crew.session_map import _kiro_sessions_dir
+from kiro_crew.shared_crew.turn_sender import sender_of
 
 logger = logging.getLogger(__name__)
 
@@ -220,17 +224,42 @@ def _save_refused_by_rotation(
 ) -> bool:
     """Whether a refused truncating save was the rotation guard's; unreadable counts.
 
-    An edit allowed on a rotated chat (*tail*) is the guard's only when the files moved.
+    An edit allowed on a rotated chat (*tail*) is the guard's only when the files
+    moved. Otherwise the chat had no archived rows when the edit read it, and every
+    rotation leaves some.
     """
     if tail is not None:
         return _rotated_since(conv_log, key, basis, tail)
-    if _rotated(conv_log, key):
-        return True
-    try:
-        headerless = conv_log is not None and not conv_log.get_metadata(key)
-    except Exception:  # noqa: BLE001 - unreadable metadata refuses as rotated
-        return True
-    return headerless and _near_rotation(conv_log, key)
+    return _rotated(conv_log, key)
+
+
+async def refused_save_answer(
+    conv_log,
+    slot,
+    expected_history_key: str,
+    rebound_code: str,
+    basis: int | None,
+    tail: rotated_edit.LiveTail | None,
+) -> web.Response | None:
+    """The answer to a refused truncating save, or ``None`` for the caller's generic 503.
+
+    A tab that now points at another transcript was rebound while saving, whatever
+    that file holds: the route's *rebound_code*, as its commit-side check answers.
+    Otherwise the rotation is read on the transcript the edit pinned.
+    """
+    if slot_history_key(slot) != expected_history_key:
+        return web.json_response(
+            {
+                "error": "the conversation changed while saving; retry the edit",
+                "code": rebound_code,
+            },
+            status=503,
+        )
+    if await asyncio.to_thread(
+        _save_refused_by_rotation, conv_log, expected_history_key, basis, tail
+    ):
+        return _rotated_chat_refusal()
+    return None
 
 
 def _slot_rebound_refusal() -> web.Response:
@@ -383,9 +412,9 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         # The generation is read first: a rotation between the two reads then
         # shows in one of them, and the truncating save refuses on a newer one.
         rotation_key = slot_history_key(slot)
-        # A swap cannot be undone if the save then refuses. A file with no
-        # metadata line records no generation, so a rotation of it during the
-        # swap could not be seen: read that before anything else.
+        # A swap cannot be undone if the save then refuses, so a file with no
+        # metadata line keeps its refusal until the swap can wait for the save:
+        # read that before anything else.
         swap_headerless = keep_children and await asyncio.to_thread(
             _headerless, state.conversation_log, rotation_key
         )
@@ -464,7 +493,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         # chained DISK read plus the raw window, so on-disk-line units are the
         # ones that line up (the durable-only counter measures a different,
         # role-filtered space).
-        disk_older = getattr(slot, "_disk_older_count", 0)
+        disk_older = chained_older(slot)
         chained_len = disk_older + len(msgs)
 
         # Resolve the index. ``ts`` takes precedence over ``at_message_index``
@@ -580,6 +609,17 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         if not_author is not None:
             return not_author
 
+        # A background job of this conversation ends with it, on the swap path too. Only a
+        # turn starts one, and none runs here.
+        if state.sessions is not None:
+            from kiro_crew.dashboard.chat_handlers import _background_jobs_response
+
+            jobs_409 = _background_jobs_response(
+                state.sessions.get_provider(session_key), "edit the message"
+            )
+            if jobs_409 is not None:
+                return jobs_409
+
         # A hold a restart restored into this idle slot is owed to this turn, above
         # its user row. Flushed on the LIVE slot, not the scratch copy below: the
         # copy shares the hold and its note dicts, so a flush there would retire
@@ -596,7 +636,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
         # The flush's append can trim the window's front, which moves the index
         # and the archived count it is offset by.
         index = next((i for i, row in enumerate(slot.messages) if row is rewound_row), -1)
-        disk_older = getattr(slot, "_disk_older_count", 0)
+        disk_older = chained_older(slot)
         if index < 0:
             return web.json_response(
                 {"error": "user message not found", "code": "user_message_not_found"},
@@ -726,6 +766,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
 
         # Decided at request time, carried by the dispatch: see ``api_chat``.
         _owner_sent = source_providers.is_host_owner_dashboard_request(request)
+        _teammate_sent = sender_of(request)
 
         async def _rewind_dispatch() -> None:
             await dispatch_ready.wait()
@@ -738,6 +779,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                     redacted_content,
                     _directive_user_origin=not bool(request_app),
                     _directive_owner_origin=_owner_sent,
+                    _directive_teammate_origin=_teammate_sent,
                     # See ``api_chat``: an observed app must be NAMED, because the
                     # actor resolver's fallback is ``user``. ``""`` is the
                     # parameter's own default and reads as "not named".
@@ -1028,6 +1070,8 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 )
                 return slot_not_found()
 
+            removal: asyncio.Task[bool] | None = None
+
             def _commit_live_state() -> None:
                 """Adopt the prepared state on the live slot (synchronous).
 
@@ -1071,6 +1115,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                     if slot._question_pending.pop(question_id, None) is not None
                 ]
                 slot.messages = prospective_slot.messages + arrived_rows
+                retire_cut_cards(slot, slot.messages)
                 # Remove only the entries captured in the pre-await snapshot:
                 # an entry queued while the boundaries were pending belongs to
                 # the NEW timeline and must survive for the teardown drain.
@@ -1078,6 +1123,15 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                 slot._queue[:] = [
                     entry for entry in slot._queue if entry["id"] not in discarded_queue_ids
                 ]
+                nonlocal removal
+                removal = save_removal(state, slot, removed_queue)
+                # A discarded webhook message the webhook inbox keeps never runs again from
+                # this process, and the drop is written to disk at once (``webhook_inbox``).
+                from sys import modules as _loaded
+
+                _webhook_inbox = _loaded.get("kiro_crew.dashboard.webhook_inbox")
+                if _webhook_inbox is not None:
+                    _webhook_inbox.note_dropped(slot.key, removed_queue)
                 from kiro_crew.dashboard import stop_report_hold
 
                 stop_report_hold.drop(state, slot, discarded_queue_ids)
@@ -1400,15 +1454,17 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                     "history_save_refused", native_cleared=await _restore_native_pointer()
                 )
                 state.push_slots_update()
-                if await asyncio.to_thread(
-                    _save_refused_by_rotation,
+                answer = await refused_save_answer(
                     state.conversation_log,
-                    slot_history_key(slot),
+                    slot,
+                    expected_history_key,
+                    "rewind_slot_rebound",
                     rotation_basis,
                     live_tail,
-                ):
-                    # A rotation won the race with this rewind.
-                    return _rotated_chat_refusal()
+                )
+                if answer is not None:
+                    # The tab was rebound, or a rotation won the race with this rewind.
+                    return answer
                 return web.json_response(
                     {
                         "error": "could not save edited conversation; retry the edit",
@@ -1477,4 +1533,5 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
             dispatch_ready.set()
 
     state.push_slots_update()
-    return web.json_response({"ok": True, "at_message_index": index + disk_older})
+    unsaved = await unsaved_removal_warning(state, slot, removal)
+    return web.json_response({"ok": True, "at_message_index": index + disk_older, **unsaved})

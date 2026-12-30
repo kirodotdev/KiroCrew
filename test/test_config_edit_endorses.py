@@ -329,11 +329,11 @@ def _hold_config_json(
     real_read = cli_config.read_endorsed_config_text
     left = [0 if after_the_editor else reads]
 
-    def read(path: Path) -> str:
+    def read(path: Path, **how: bool) -> str:
         if left[0]:
             left[0] -= 1
             raise PermissionError(13, "being used by another process", str(path))
-        return real_read(path)
+        return real_read(path, **how)
 
     def edit(path: Path) -> None:
         _edit_bot_name(path, "Beta")

@@ -50,8 +50,9 @@ export interface KasLaunchSteps {
     model?: string
     effort?: string
   }) => Promise<KasLaunchResult>
-  /** Remove the new chat while it is still empty. The server refuses once a turn
-   *  runs, waits or was written in it, which is how a launch it accepted keeps its chat. */
+  /** Remove the new chat while it is still empty. The server refuses once a run belongs
+   *  to it, or a turn runs, waits or was written in it, which is how a launch that
+   *  created its run keeps its chat. */
   discardChat: (slot: string) => Promise<unknown>
 }
 
@@ -122,10 +123,11 @@ export async function launchKasWorkflow(steps: KasLaunchSteps, args: KasLaunchAr
     // run, so keep it and pass the error on (as `appSendWire.ts` does).
     if (err instanceof AcceptedBodyUnreadable) throw err
     // A refused launch leaves the chat empty, and an empty "Workflow: …" chat
-    // left behind would read as a run that started. A lost reply can hide a
-    // launch the server accepted, so the discard is the server's empty-only one:
-    // it keeps a chat whose launch turn runs, waits or was written. A failed or
-    // refused cleanup must not mask the error the user needs to see.
+    // left behind would read as a run that started. But an error does not say
+    // there is no run: a reply can be lost, and Kiro Agent can create the run and
+    // then not answer its start (a 409 here). Only the server knows, so the
+    // discard is its empty-only one, which keeps a chat a run belongs to. A failed
+    // or refused cleanup must not mask the error the user needs to see.
     await steps.discardChat(slot).catch(() => {})
     throw err
   }

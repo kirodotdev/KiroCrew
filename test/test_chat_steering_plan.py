@@ -1079,3 +1079,35 @@ def test_the_switch_follows_the_capability_not_the_label(home, monkeypatch, hono
     )
     row = next(r for r in rows if r["name"] == "always.md")
     assert row["switch"] == (plan.SWITCH_ON if honours else plan.SWITCH_NONE)
+
+
+def test_a_document_past_the_load_budget_does_not_read_as_included(home):
+    """The list reads the budget the turn's load applies: the 64-document cap
+    leaves the last documents out, so their rows say they do not reach the chat."""
+    for n in range(64):
+        _write(home / ".kiro" / "steering" / f"d{n:03d}.md", f"R{n:03d}\n")
+    rows = chat_steering._plan_blocking(_ChatSlot("main"), "main", None, (), "codex", False)
+    reaches = {r["name"]: (r["reaches"], r["reason"]) for r in rows}
+    # always.md and d000..d062 fill the 64 documents; d063 is past the budget.
+    assert reaches["always.md"] == (plan.REACHES_YES, "")
+    assert reaches["d062.md"] == (plan.REACHES_YES, "")
+    assert reaches["d063.md"] == (plan.REACHES_NO, plan.REASON_NOT_LOADED)
+
+
+def test_a_loader_document_past_the_budget_still_always_applies(home, tmp_path):
+    """A budget omission changes whether a file is sent, not when it applies."""
+    rules = _write(tmp_path / "rules.md", "# Rules\n").resolve()
+    rows = plan.chat_steering_plan(
+        listed=[],
+        folder_documents=(),
+        loader_documents=[("~/rules.md", rules, True)],
+        loader_omitted=frozenset({rules}),
+        provider_type="codex",
+        native_steering=False,
+        project=None,
+        agent=None,
+        is_member=False,
+    )
+    assert [(r["reaches"], r["reason"], r["applies"]) for r in rows] == [
+        (plan.REACHES_NO, plan.REASON_NOT_LOADED, "always")
+    ]

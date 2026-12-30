@@ -569,11 +569,11 @@ class HeartbeatService:
         def copy_active_stores():
             if self._memory_backup_stop.is_set():
                 return None
-            cfg = KiroCrewConfig.load().memory
+            cfg = KiroCrewConfig.load()
             result = None
-            if cfg.backup_enabled:
+            if cfg.memory.backup_enabled:
                 result = memory_backup.back_up_all_stores(
-                    int(cfg.backup_keep),
+                    memory_backup.configured_keep(cfg),
                     should_stop=self._memory_backup_stop.is_set,
                 )
             # After the copy, so the newest backup is the one left uncompressed.

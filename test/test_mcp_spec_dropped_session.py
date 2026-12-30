@@ -73,7 +73,7 @@ def test_the_default_agent_and_the_worker_read_the_drop(dropped_store):
         assert server.name == "p-dead"
         assert server.reason == (
             "command not found (install it, or fix the command on the MCP Servers page): "
-            f"{_MISSING}"
+            f"{_MISSING}; restart Kiro Crew if you installed it after the gateway started"
         )
 
 
@@ -157,7 +157,9 @@ async def test_every_harness_session_names_the_dropped_server_as_failed(
     report = client.mcp_session_report()
     payload = report.payload() or {}
     assert payload["failed"] == ["p-dead"]
-    assert payload["failures"]["p-dead"].endswith(f"MCP Servers page): {_MISSING}")
+    assert payload["failures"]["p-dead"].endswith(
+        f"{_MISSING}; restart Kiro Crew if you installed it after the gateway started"
+    )
     assert report.crew_left_out == ("p-dead",)
     # Configured, so not also "declared by the agent spec but not configured".
     assert "@p-dead" not in payload["unresolved_refs"]
@@ -331,7 +333,9 @@ async def test_a_shared_runtime_session_names_the_dropped_server_as_failed(
     report = handle.mcp_session_report()
     payload = report.payload() or {}
     assert payload["failed"] == ["p-dead"]
-    assert payload["failures"]["p-dead"].endswith(f"MCP Servers page): {_MISSING}")
+    assert payload["failures"]["p-dead"].endswith(
+        f"{_MISSING}; restart Kiro Crew if you installed it after the gateway started"
+    )
     assert report.crew_left_out == ("p-dead",)
     # Configured, so not also "declared by the agent spec but not configured".
     assert "@p-dead" not in payload["unresolved_refs"]
@@ -425,6 +429,7 @@ def test_doctor_is_clean_once_every_dropped_server_is_switched_off(dropped_store
 # ── The session, for a server switched off since the rebuild ─────────────────
 
 _NOT_FOUND = "command not found (install it, or fix the command on the MCP Servers page): "
+_RESTART_HINT = "; restart Kiro Crew if you installed it after the gateway started"
 
 
 @pytest.mark.parametrize("agent", ["kirocrew", "kirocrew-worker"])
@@ -458,7 +463,9 @@ def test_the_session_read_leaves_out_a_server_switched_off_since_the_rebuild(
 
     # Still on, so named exactly as it was.
     servers = spec_dropped_servers(agent, {"mcpServers": {}})
-    assert [(s.name, s.reason) for s in servers] == [("p-kept", _NOT_FOUND + _MISSING)]
+    assert [(s.name, s.reason) for s in servers] == [
+        ("p-kept", _NOT_FOUND + _MISSING + _RESTART_HINT)
+    ]
 
 
 def test_the_session_read_follows_the_switch_not_the_record(dropped_store, scopes):
@@ -523,7 +530,7 @@ async def test_a_session_still_names_the_server_left_on_beside_a_switched_off_on
     report = client.mcp_session_report()
     payload = report.payload() or {}
     assert payload["failed"] == ["p-kept"]
-    assert payload["failures"]["p-kept"] == _NOT_FOUND + _MISSING
+    assert payload["failures"]["p-kept"] == _NOT_FOUND + _MISSING + _RESTART_HINT
     assert report.crew_left_out == ("p-kept",)
     assert payload["unresolved_refs"] == []
     summary = report.problem_summary()

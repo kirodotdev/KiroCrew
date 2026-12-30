@@ -150,10 +150,18 @@ def test_the_credential_tool_hint_still_follows_the_class(compose) -> None:
     assert dg.remediation_for(_refusal(), _MINT_TITLE, credential_tool_hint=hint) == _NOTE
 
 
+#: Built-in rows whose category prose would leave out an allowed route.
+_NOTED_BUILT_INS = {"self-protection-grants-approve-argv"}
+
+
 def test_no_built_in_rule_carries_a_note_or_changes_its_guidance(compose) -> None:
     compose()
     assert security.BUILTIN_DENIED_RULES
     for rule in security.BUILTIN_DENIED_RULES:
+        if rule.id in _NOTED_BUILT_INS:
+            reason = security._deny_reason(rule.pattern, None)
+            assert rule.note and dg.remediation_for(reason) == rule.note, rule.id
+            continue
         assert rule.note == "", rule.id
         reason = security._deny_reason(rule.pattern, None)
         expected = dg.REMEDIATION.get(dg.classify_deny(reason), "")

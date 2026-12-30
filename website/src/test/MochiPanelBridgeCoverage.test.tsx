@@ -956,6 +956,12 @@ describe('panelBridge history', () => {
     route('/api/sessions/', { ok: false, status: 500 }, 'DELETE')
     const again = await loadBridge()
     await expect(again.deleteHistory()).rejects.toThrow(/deleteHistory failed: 500/)
+
+    // A chat whose files are in use is refused; one that never was is a finished delete.
+    route('/api/sessions/', { ok: false, status: 409 }, 'DELETE')
+    await expect((await loadBridge()).deleteHistory()).rejects.toThrow(/deleteHistory failed: 409/)
+    route('/api/sessions/', { body: { ok: false } }, 'DELETE')
+    await expect((await loadBridge()).deleteHistory()).resolves.toBeUndefined()
   })
 })
 

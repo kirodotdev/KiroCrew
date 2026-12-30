@@ -64,6 +64,8 @@ export interface CardRef {
   status: string
   /** A guide's recorded end reason, when it changes the result line. */
   reason?: string
+  /** The gateway's recorded summary of how a change card ended. */
+  summary?: string
 }
 
 const str = (v: unknown, max = 300) => (typeof v === 'string' ? v.slice(0, max) : '')
@@ -165,7 +167,8 @@ export function readCardRef(m: Pick<ChatMessage, 'role' | 'meta'>): CardRef | nu
   const id = str(c.id, 64)
   if (!surface || !id) return null
   const reason = str(c.reason, 32)
-  return { surface, id, slot: str(c.slot, 256), kind: str(c.kind, 64), title: str(c.title), status: str(c.status, 32), ...(reason ? { reason } : {}) }
+  const summary = str(c.summary)
+  return { surface, id, slot: str(c.slot, 256), kind: str(c.kind, 64), title: str(c.title), status: str(c.status, 32), ...(reason ? { reason } : {}), ...(summary ? { summary } : {}) }
 }
 
 /** Whether a later row of *messages* draws the same change card again (a repeated proposal). */
@@ -188,7 +191,7 @@ export function CardRecordLine({ card, moved = false }: { card: CardRef; moved?:
   const title = card.title || card.kind
   const text = status === 'moved' ? i18nT('components.changeCards.result_moved', { title })
     : status === 'applied' ? i18nT('components.changeCards.result_applied', { title })
-    : status === 'partial' ? i18nT('components.changeCards.result_partial', { title })
+    : status === 'partial' ? card.summary || i18nT('components.changeCards.result_partial', { title })
     : status === 'undone' ? i18nT('components.changeCards.result_undone', { title })
     : status === 'cancelled' ? i18nT('components.changeCards.result_cancelled', { title })
     : status === 'failed' ? i18nT('components.changeCards.result_failed', { title })

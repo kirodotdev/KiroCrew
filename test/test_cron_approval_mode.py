@@ -880,7 +880,7 @@ class TestNoCronsFlag:
             patch("kiro_crew.slack.gateway.GatewayOrchestrator") as mock_cls,
         ):
             mock_orch = MagicMock()
-            mock_orch.run = AsyncMock()
+            mock_orch.run_until_stopped = AsyncMock()
             mock_cls.return_value = mock_orch
             asyncio.run(run_gateway(cfg, no_crons=True))
             mock_cls.assert_called_once_with(
@@ -894,6 +894,7 @@ class TestNoCronsFlag:
                 approval_mode=None,
                 test_mode=False,
                 credentials=cfg.load_credentials.return_value,
+                listener=None,
             )
 
     def test_cli_gateway_passes_no_crons(self, monkeypatch, tmp_path) -> None:
@@ -904,16 +905,16 @@ class TestNoCronsFlag:
 
         # ``_gateway`` runs the gateway-boot toolchain probes before it reaches
         # ``run_gateway``: ``activate_mise`` merges the host's mise environment
-        # INTO ``os.environ`` (a PATH leak past the test) and ``_node_ok`` resolves
-        # and spawns the host's real ``node``. Neither is what this test is about,
-        # so both seams are pinned, as are the dist-symlink and launchd reconcile
-        # steps that would otherwise touch the install tree, and the developer
-        # usage fake's switch, whose install nothing undoes.
+        # INTO ``os.environ`` (a PATH leak past the test), ``_node_ok`` resolves
+        # and spawns the host's real ``node``, and the resolver pool starts real child
+        # interpreters. None is what this test is about, so all three seams are pinned,
+        # as are the dist-symlink step that would otherwise touch the install tree, and
+        # the developer usage fake's switch, whose install nothing undoes.
         monkeypatch.setattr(cli_server, "activate_mise", lambda: [])
         monkeypatch.setattr("kiro_crew.cli._node_ok", lambda **_: True)
+        monkeypatch.setattr("kiro_crew.executors.path_resolve_executor", lambda: None)
         monkeypatch.delenv(ENV_FAKE_USAGE_FILE, raising=False)
         monkeypatch.setattr(cli_server, "ensure_dev_dist_symlink", lambda: tmp_path / "dist")
-        monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: False)
         with (
             patch("kiro_crew.cli_server.config_path") as mock_cp,
             patch("kiro_crew.cli_server.KiroCrewConfig") as mock_cfg_cls,

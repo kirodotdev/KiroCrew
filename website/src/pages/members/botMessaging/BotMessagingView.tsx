@@ -3,6 +3,8 @@
  * New channel dialog. Data and actions come from `useBotMessaging.ts`, which reads
  * everything through `botMessagingApi`.
  */
+import { useComposerSendMode } from '../../../hooks/useComposerSendMode'
+import { useComposerSpellcheck } from '../../../hooks/useComposerSpellcheck'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AtSign, Hash, Info, Lock, Plus, SmilePlus, X } from 'lucide-react'
@@ -22,7 +24,7 @@ import { reportForError } from '../../../utils/errorReport'
 import type { BotMessagingStatus, Conversation as Channel, ListenMode, Msg } from './botMessagingApi'
 import { REACTION_EMOJI } from './reactionEmoji'
 import {
-  botMessagingView, isBotMessagingBlocked, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages, useTimeline,
+  botMessagingView, useConversation, useBotMessagingActions, useBotMessagingDraftHeld, useBotMessagingReadError, getBotMessagingDraft, setBotMessagingDraft, useBotMessagingDraft, setBotMessagingSendFailed, useBotMessagingSendFailed, useBotMessagingStatus, useBotMessagingStatusFailed, useBotMessagingUsers, useBotMessagingView, useMessages, useTimeline,
 } from './useBotMessaging'
 
 /** An action whose failure the surface shows: `run` starts it, `failed` says it failed. */
@@ -227,6 +229,8 @@ function MessageRow({ m, channelId, run }: { m: Msg; channelId: string; run: (p:
 const MENTION_QUERY = /(?<![A-Za-z0-9_@])@([a-z0-9_-]*)$/i
 
 function Composer({ c, bot }: { c: Channel; bot: string }) {
+  const sendMode = useComposerSendMode()
+  const spellCheck = useComposerSpellcheck()
   const { t } = useTranslation()
   const { me, name, isBot } = useBotMessagingUsers()
   const actions = useBotMessagingActions()
@@ -309,8 +313,10 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
   // reopened mid-send never offers it again; a failed send puts it back, ahead
   // of anything typed meanwhile, to retry.
   const send = async () => {
-    const v = text.trim()
-    if (!v || sending) return
+    // Posted as typed: an indented first line stays a code block. Only the
+    // blank check trims, and trailing blank lines are left out.
+    if (!text.trim() || sending) return
+    const v = text.trimEnd()
     const sent = text
     setSending(true)
     setSendFailed(false)
@@ -369,6 +375,7 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
           aria-label={t('pages.botMessaging.composer_placeholder', { target })}
           placeholder={t('pages.botMessaging.composer_placeholder', { target })}
           className="flex-1 resize-none bg-transparent text-[14px] text-text outline-none placeholder:text-muted"
+          spellCheck={spellCheck}
           data-testid="bot-messaging-input"
           {...ime.bindComposition<HTMLTextAreaElement>()}
           onChange={e => { edit(e.target.value); readQuery(e.target.value, e.target.selectionStart) }}
@@ -393,7 +400,21 @@ function Composer({ c, bot }: { c: Channel; bot: string }) {
               if (e.key === 'Escape') { if (ime.claimKey(e)) setQuery(null); return }
             }
             // Nor a send: an IME commit Enter would post a half-typed message.
-            if (e.key === 'Enter' && !e.shiftKey) { if (ime.claimEnter(e)) void send() }
+            // The reader's send key (Settings > Chat; Return is a new line on a
+            // phone): with Ctrl/Cmd+Enter chosen, a plain Return is a new line;
+            // with Ctrl/Cmd+Enter as the new-line key, it adds one and never sends.
+            if (sendMode === 'enter-ctrl-newline' && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+              // An Enter that commits an IME candidate is the IME's.
+              if (!ime.claimEnter(e)) return
+              const box = e.currentTarget
+              const at = box.selectionStart
+              const next = box.value.slice(0, at) + '\n' + box.value.slice(box.selectionEnd)
+              edit(next)
+              requestAnimationFrame(() => { box.selectionStart = box.selectionEnd = at + 1 })
+              return
+            }
+            const sendKey = sendMode !== 'ctrl-enter' || e.ctrlKey || e.metaKey
+            if (e.key === 'Enter' && !e.shiftKey && sendKey) { if (ime.claimEnter(e)) void send() }
           }}
         />
         <SendBtn onClick={() => void send()} disabled={!text.trim() || sending}>{t('pages.botMessaging.send')}</SendBtn>
@@ -792,11 +813,6 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
       </div>
     )
   }
-  // Either list's policy refusal is the dialog's state: it says why, hides the
-  // pickers and turns Create off. Otherwise the Bot list's own failure shows.
-  const readError = useBotMessagingReadError(null)
-  const usersBlocked = isBotMessagingBlocked(readError)
-  const shownError = usersBlocked ? readError : usersError
   return (
     <Modal
       open={newOpen}
@@ -807,7 +823,7 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
       footer={(
         <div className="flex justify-end gap-2">
           <Btn onClick={close}>{t('pages.botMessaging.cancel')}</Btn>
-          <Btn primary disabled={!name.trim() || creating || usersBlocked || !loaded} onClick={() => void create()} data-testid="bot-messaging-create">
+          <Btn primary disabled={!name.trim() || creating || !loaded} onClick={() => void create()} data-testid="bot-messaging-create">
             {t('pages.botMessaging.create')}
           </Btn>
         </div>
@@ -824,19 +840,18 @@ export function NewChannelDialog({ bot }: { bot: string | null }) {
           message={error === 'name_taken' ? t('pages.botMessaging.new_name_taken') : error === 'bad_name' ? t('pages.botMessaging.new_name_bad') : error === 'failed' ? t('pages.botMessaging.create_failed') : null}
           testId="bot-messaging-create-error"
         />
-        {shownError && (
-          // No hand-off: the half-filled dialog would be lost. Blocking: here the
-          // policy's refusal turns Create off, which is what this dialog is for.
+        {usersError && (
+          // No hand-off: the half-filled dialog would be lost.
           <ErrorNotice
-            title={usersBlocked ? t('pages.botMessaging.policy_off_title') : t('pages.botMessaging.new_users_failed')}
-            message={usersBlocked ? t('pages.botMessaging.policy_off_body') : shownError.message || t('pages.botMessaging.new_users_failed')}
-            report={reportForError(shownError)}
+            title={t('pages.botMessaging.new_users_failed')}
+            message={usersError.message || t('pages.botMessaging.new_users_failed')}
+            report={reportForError(usersError)}
             testId="bot-messaging-new-users-error"
           />
         )}
         {/* A failed refresh keeps the list it had, so what is picked stays in view;
-            with no list, or under the policy, there is nothing to pick. */}
-        {usersBlocked || (usersError && !loaded) ? null : (
+            with no list there is nothing to pick. */}
+        {usersError && !loaded ? null : (
           <>
             <div className="flex flex-col gap-1 text-[12.5px] text-muted">{t('pages.botMessaging.new_bots')}{pickRow('bot')}</div>
             <div className="flex flex-col gap-1 text-[12.5px] text-muted">{t('pages.botMessaging.new_people')}{pickRow('person')}</div>

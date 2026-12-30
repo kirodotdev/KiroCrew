@@ -942,3 +942,61 @@ class TestContinueKeepsWhoseRequestItIs:
         state.conversation_log = object()
         await continue_slot_turn(state, slot, directive_user_origin=True)
         assert self._entry_takes_no_mode(slot) is marked
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("remembered", [True, False], ids=["remembered", "restarted"])
+    async def test_a_request_a_teammates_words_reached(self, _patched, remembered):
+        """The Continue names whose words the request ran (``turn_sender.of_rows``); with
+        nobody named here (a restart) it takes no chat mode and no owner rights."""
+        from kiro_crew.dashboard.chat_handlers import continue_slot_turn
+        from kiro_crew.shared_crew import turn_sender
+
+        who = ("ssm:a11ce0000001",)
+        slot = _ChatSlot("s")
+        row = slot.append("user", "do the thing", "msg msg-u")
+        turn_sender.note_row(slot, row, who)
+        if not remembered:
+            slot._row_senders.clear()
+        await continue_slot_turn(
+            _mock_state(slot), slot, directive_user_origin=True, directive_owner_origin=True
+        )
+        (entry,) = list(slot._queue)
+        assert self._entry_takes_no_mode(slot) is (not remembered)
+        # Nobody named here: it rests on words no one can name, never admitted.
+        assert entry.get("_directive_teammate_origin", ()) == (
+            who if remembered else turn_sender.UNNAMED
+        )
+        assert entry.get("_directive_owner_origin", False) is remembered
+
+    @pytest.mark.asyncio
+    async def test_a_request_out_of_the_window_with_its_steer_still_in_it(
+        self, _patched, monkeypatch
+    ):
+        """The saved request is read back past the steer that stayed in the window."""
+        from kiro_crew.dashboard import card_send, prompt_above
+        from kiro_crew.dashboard.chat_handlers import continue_slot_turn
+        from kiro_crew.shared_crew import turn_sender
+
+        request = {
+            "role": "user",
+            "content": "do it",
+            "meta": {"mid": "m-req", turn_sender.TEAMMATE_WORDS_META_KEY: True},
+        }
+        steer = {"role": "user", "content": "also this", "meta": {"steer": True, "mid": "m-s"}}
+        found = {3: (2, steer), 2: (0, request)}
+        monkeypatch.setattr(card_send, "older_request_is_card", lambda *_a: False)
+        monkeypatch.setattr(
+            prompt_above,
+            "newest_durable_prompt_before",
+            lambda _log, _key, before, **_k: found.get(before),
+        )
+        slot = _ChatSlot("s")
+        slot.append("user", "and more", "msg msg-u", meta={"steer": True})
+        slot.append("assistant", "working on it", "msg msg-a")
+        slot._disk_older_count = slot._disk_older_durable_count = 3
+        state = _mock_state(slot)
+        state.conversation_log = object()
+        await continue_slot_turn(
+            state, slot, directive_user_origin=True, directive_owner_origin=True
+        )
+        assert self._entry_takes_no_mode(slot) is True, "nobody here names the request's"

@@ -42,9 +42,10 @@ export function ghostMood(statusKey: string | null, live: boolean): GhostMood {
 }
 
 /** The ghost's mood once a run has ended: the done pose for a run that was
- *  done, the stopped pose for one stopped or not done; *mood* until then. */
+ *  done, the waving one for a step left to the person, the stopped pose for one stopped or not done; *mood* until then. */
 export function markMood(mood: GhostMood, ending: IslandEnding | null): GhostMood {
   if (ending === 'done') return 'done'
+  if (ending === 'needs-you') return 'waiting'
   if (ending) return 'stopped'
   return mood
 }
@@ -57,6 +58,7 @@ export function markWordKey(mood: GhostMood, live: boolean, ending: IslandEnding
     if (mood === 'stopped') return 'desktopAgent.panel.status_stopping'
     return 'desktopAgent.panel.status_working'
   }
+  if (ending === 'needs-you') return 'pages.chatSidebar.needsMeCard.needs_you'
   if (ending === 'not-done') return 'desktopAgent.panel.step_not_done'
   if (ending === 'stopped') return 'desktopAgent.panel.status_stopped'
   return 'desktopAgent.panel.status_done'

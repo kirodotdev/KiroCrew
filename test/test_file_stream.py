@@ -9,6 +9,7 @@ symlinks, size cap).
 
 from __future__ import annotations
 
+import asyncio
 import os
 from unittest.mock import MagicMock, patch
 
@@ -24,6 +25,7 @@ from kiro_crew.dashboard.handlers.files import (
     _resolve_project_relative,
     _sniff_media_type,
 )
+from kiro_crew.testing.wait import finished
 
 
 def _make_app() -> web.Application:
@@ -243,6 +245,45 @@ async def test_unsatisfiable_range_416_with_star_size(tmp_path, mock_sel):
             assert resp.status == 416
             assert resp.headers["Content-Range"] == f"bytes */{len(_MP4_BYTES)}"
             assert (await resp.json())["code"] == "bad_range"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("range_header", "status", "length"),
+    [(None, 200, len(_WEBM_BYTES)), ("bytes=0-0", 206, 1)],
+)
+async def test_head_sends_headers_without_a_body(tmp_path, mock_sel, range_header, status, length):
+    """HEAD answers with the GET headers and no body bytes.
+
+    aiohttp drops a HEAD body only for ``web.Response``; this route streams,
+    so any body it writes reaches the socket. A keep-alive client then reads
+    the file's bytes as the start of its next response. Two requests sent on
+    one raw connection show it: the bytes right after the HEAD headers must
+    be the second status line, not the file.
+    """
+    f = tmp_path / "clip.webm"
+    f.write_bytes(_WEBM_BYTES)
+    range_line = f"Range: {range_header}\r\n" if range_header else ""
+    head = (
+        f"HEAD /api/file-stream?path=clip.webm HTTP/1.1\r\nHost: t\r\n{range_line}\r\n"
+        "GET /api/file-stream?path=clip.webm HTTP/1.1\r\nHost: t\r\n"
+        "Range: bytes=0-3\r\nConnection: close\r\n\r\n"
+    ).encode()
+    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
+        async with TestClient(TestServer(_make_app())) as client:
+            reader, writer = await asyncio.open_connection(client.host, client.port)
+            try:
+                writer.write(head)
+                await writer.drain()
+                raw = await finished(reader.read(-1), "the HEAD then GET exchange")
+            finally:
+                writer.close()
+    head_headers, sep, rest = raw.partition(b"\r\n\r\n")
+    assert sep, raw
+    assert head_headers.startswith(f"HTTP/1.1 {status} ".encode())
+    assert f"Content-Length: {length}".encode() in head_headers
+    assert rest.startswith(b"HTTP/1.1 206 "), rest[:16]
+    assert rest.endswith(_WEBM_BYTES[:4])
 
 
 # --- endpoint: refusals ---
@@ -537,7 +578,7 @@ async def test_an_open_past_its_ceiling_answers_and_closes_the_late_file_off_the
             closed.set()
 
     def held_fdopen(fd, mode="r", *a, **k):
-        if mode != "rb":
+        if mode != "rb" or not os.path.samestat(os.fstat(fd), os.stat(f)):
             return real_fdopen(fd, mode, *a, **k)
         opening.set()
         release.wait()
@@ -576,8 +617,14 @@ async def test_an_open_past_its_ceiling_answers_and_closes_the_late_file_off_the
 _FILES = "kiro_crew.dashboard.handlers.files"
 
 
-async def _get_stream_body(path, *, read_started=None, **kwargs):
-    """GET a media stream; returns (status, bytes received, ended short)."""
+async def _get_stream_body(path, *, read_started=None, closed=None, **kwargs):
+    """GET a media stream; returns (status, bytes received, ended short).
+
+    With *closed*, the client of a stream (200 or 206) stays connected until that
+    event is set. The test server cancels a handler whose client leaves, which the
+    gateway never does, so leaving first can cancel the route's close while it
+    still waits for a worker. Any other status returns at once.
+    """
     import asyncio
 
     import aiohttp
@@ -612,6 +659,10 @@ async def _get_stream_body(path, *, read_started=None, **kwargs):
                     received.extend(chunk)
             except aiohttp.ClientPayloadError:
                 short = True
+            if closed is not None and resp.status in (200, 206):
+                await async_wait_until(
+                    closed.is_set, describe=lambda: "the streamed file was never closed"
+                )
             return resp.status, bytes(received), short
 
     with (
@@ -695,7 +746,7 @@ async def test_after_a_stall_the_close_is_deferred_to_its_own_thread(tmp_path, m
             super().close()
 
     def locked_fdopen(fd, mode="r", *a, **k):
-        if mode == "rb":
+        if mode == "rb" and os.path.samestat(os.fstat(fd), os.stat(f)):
             return _Locked(io.FileIO(fd, "r"))
         return real_fdopen(fd, mode, *a, **k)
 
@@ -739,6 +790,7 @@ async def test_a_healthy_stream_reads_and_closes_on_the_transfer_pool(tmp_path, 
     f = tmp_path / "long.mp4"
     f.write_bytes(payload)
     threads: list[str] = []
+    closed = threading.Event()
     real_fdopen = os.fdopen
 
     class _Spy(io.BufferedReader):
@@ -753,18 +805,50 @@ async def test_a_healthy_stream_reads_and_closes_on_the_transfer_pool(tmp_path, 
         def close(self):
             threads.append(threading.current_thread().name)
             super().close()
+            closed.set()
 
     def spy_fdopen(fd, mode="r", *a, **k):
-        if mode == "rb":
+        # os.fdopen is the whole worker's: wrap only this test's file.
+        if mode == "rb" and os.path.samestat(os.fstat(fd), os.stat(f)):
             return _Spy(io.FileIO(fd, "r"))
         return real_fdopen(fd, mode, *a, **k)
 
     with patch("os.fdopen", spy_fdopen):
-        status, body, short = await _get_stream_body(f, headers={"Range": "bytes=100-"})
+        status, body, short = await _get_stream_body(
+            f, closed=closed, headers={"Range": "bytes=100-"}
+        )
     assert status == 206 and not short
     assert body == payload[100:]
     # The open-and-sniff runs on the probe pool; everything after it on the
-    # transfer pool. No call lands on the loop's default executor.
+    # transfer pool. No call lands on the loop's default executor. A str
+    # message, so pytest prints every name and not only the first six.
     assert threads
-    assert all(n.startswith(("mc-pathprobe", "mc-pathxfer")) for n in threads), threads
-    assert threads[-1].startswith("mc-pathxfer")
+    assert all(n.startswith(("mc-pathprobe", "mc-pathxfer")) for n in threads), str(threads)
+    assert threads[-1].startswith("mc-pathxfer"), str(threads)
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_shrinks_while_streamed_closes_the_connection(tmp_path, mock_sel):
+    """A body cut short by a shrinking file ends its connection, as the static route does.
+
+    The head already announced the whole length, so a kept-alive connection would
+    leave the player waiting for bytes that never come.
+    """
+    from kiro_crew.dashboard.file_api import transfer
+
+    payload = b"\x00\x00\x00\x20ftypisom" + bytes(range(256)) * 2048
+    f = tmp_path / "recording.mp4"
+    f.write_bytes(payload)
+    real_read = transfer._media_read_chunk
+
+    def read_then_shrink(fobj, offset, n):
+        chunk = real_read(fobj, offset, n)
+        with open(f, "r+b") as same_inode:
+            same_inode.truncate(offset + len(chunk))
+        return chunk
+
+    with patch(f"{_FILES}._media_read_chunk", read_then_shrink):
+        status, body, short = await _get_stream_body(f)
+    assert status == 200
+    assert short
+    assert body == payload[: len(body)] and len(body) < len(payload)

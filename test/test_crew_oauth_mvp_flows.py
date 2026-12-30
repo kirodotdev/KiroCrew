@@ -194,6 +194,8 @@ async def _with_vendor(monkeypatch, answers, seen):
     ("answer", "code"),
     [
         ((400, "{}"), "token_http_400"),
+        ((400, '{"error": "invalid_grant"}'), "invalid_grant"),
+        ((503, '{"error": "invalid_grant"}'), "token_http_503"),
         ((200, "not json"), "token_bad_answer"),
         ((200, "[1]"), "token_bad_answer"),
     ],
@@ -255,25 +257,25 @@ def _seal_under_another_key(tmp_path, name: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_pair_that_does_not_decrypt_asks_for_a_reconnect_and_disconnect_removes_it(
+async def test_a_pair_that_does_not_decrypt_is_unreadable_and_disconnect_removes_it(
     tmp_path,
 ):
-    """An entry sealed under another key reads as not connected; the rest of the vault opens."""
+    """An entry sealed under another key is no absent grant; the rest of the vault opens."""
     vault = SecretVault(tmp_path)
     vault.set_sync("OTHER_SECRET", "opens")
     _seal_under_another_key(tmp_path, crew_oauth.token_entry_name("github"))
     store = TokenStore(vault)
     with pytest.raises(Exception) as err:
         await crew_oauth.access_grant("github", store=store)
-    assert isinstance(err.value, CrewOAuthError) and err.value.code == "needs_auth"
+    assert isinstance(err.value, CrewOAuthError) and err.value.code == "grant_unreadable"
     result = await crew_oauth.disconnect("github", store=store)
     assert result == {"removed": True, "revoked": False}
     assert not store.present("github")
 
 
 @pytest.mark.asyncio
-async def test_a_malformed_pair_asks_for_a_reconnect_and_disconnect_removes_it(tmp_path):
-    """A pair whose nonce is not hex reads as not connected; the rest of the vault opens."""
+async def test_a_malformed_pair_is_unreadable_and_disconnect_removes_it(tmp_path):
+    """A pair whose nonce is not hex is no absent grant; the rest of the vault opens."""
     vault = SecretVault(tmp_path)
     vault.set_sync("OTHER_SECRET", "opens")
     store = TokenStore(vault)
@@ -284,7 +286,7 @@ async def test_a_malformed_pair_asks_for_a_reconnect_and_disconnect_removes_it(t
     path.write_text(json.dumps(doc))
     with pytest.raises(Exception) as err:
         await crew_oauth.access_grant("github", store=store)
-    assert isinstance(err.value, CrewOAuthError) and err.value.code == "needs_auth"
+    assert isinstance(err.value, CrewOAuthError) and err.value.code == "grant_unreadable"
     result = await crew_oauth.disconnect("github", store=store)
     assert result == {"removed": True, "revoked": False}
     assert not store.present("github")
@@ -297,10 +299,11 @@ async def test_a_vault_key_that_opens_no_entry_keeps_the_pair_and_raises(tmp_pat
     store = TokenStore(SecretVault(tmp_path))
     store.replace("github", Tokens("a1", "r1", None, ""))
     (tmp_path / ".vault" / ".vault_key").write_bytes(b"\x07" * 32)
-    for call in (crew_oauth.access_grant, crew_oauth.disconnect):
-        with pytest.raises(Exception) as err:
-            await call("github", store=store)
-        assert isinstance(err.value, ValueError) and "Restore the original" in str(err.value)
+    with pytest.raises(CrewOAuthError) as unread:
+        await crew_oauth.access_grant("github", store=store)
+    assert unread.value.code == "grant_unreadable"
+    with pytest.raises(ValueError, match="Restore the original"):
+        await crew_oauth.disconnect("github", store=store)
     assert store.present("github")
 
 
@@ -318,6 +321,41 @@ async def test_a_failed_revoke_still_deletes_the_pair(tmp_path, monkeypatch):
         }
     finally:
         await server.close()
+    assert store.read("github") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("issued_by", "sent", "outcome"),
+    [
+        # Issued by an app the owner has since replaced: today's secret is not sent.
+        ("Iv1.old", False, "partial"),
+        ("Iv1.abc", True, "ok"),
+        # An older store kept no issuing client: revoked with today's, as before.
+        (None, True, "ok"),
+    ],
+)
+async def test_a_github_pair_is_revoked_only_as_the_client_that_issued_it(
+    tmp_path, monkeypatch, issued_by, sent, outcome
+):
+    import base64
+
+    seen: list = []
+    audits: list = []
+    server = await _with_vendor(monkeypatch, {"token": (200, "{}"), "revoke": 204}, seen)
+    monkeypatch.setattr(crew_oauth, "_client", lambda slug: _client_ns())
+    monkeypatch.setattr(crew_oauth, "_audit", lambda *args: audits.append(args))
+    store = TokenStore(SecretVault(tmp_path))
+    store.replace("github", Tokens("a1", "r1", None, "", None, issued_by))
+    try:
+        result = await crew_oauth.disconnect("github", store=store)
+    finally:
+        await server.close()
+    assert result == {"removed": True, "revoked": sent}
+    assert [(kind, base64.b64decode(auth[6:]).decode(), body) for kind, auth, body in seen] == (
+        [("revoke", "Iv1.abc:sec", {"access_token": "a1"})] if sent else []
+    )
+    assert audits == [("connections_crew_oauth_disconnect", outcome, "github")]
     assert store.read("github") is None
 
 
@@ -757,9 +795,13 @@ async def test_a_windows_tcp_peer_this_user_does_not_own_is_refused(monkeypatch,
     [
         ("needs_auth", 409, "needs_auth"),
         ("token_unreachable", 502, "refresh_unavailable"),
-        ("token_http_503", 502, "refresh_rejected"),
+        ("token_http_503", 502, "refresh_unavailable"),
+        ("token_http_429", 502, "refresh_unavailable"),
+        ("token_http_400", 502, "refresh_rejected"),
+        ("grant_unreadable", 502, "grant_unreadable"),
+        ("renewal_failed", 502, "grant_unreadable"),
         ("incorrect_client_credentials", 502, "refresh_rejected"),
-        ("token_bad_answer", 502, "refresh_rejected"),
+        ("token_bad_answer", 502, "refresh_unavailable"),
         ("client_not_configured", 409, "client_not_configured"),
     ],
 )
@@ -871,7 +913,10 @@ def test_test_is_refused_only_for_an_entry_routed_through_crew(monkeypatch, head
     monkeypatch.setattr(crew_oauth, "manages", lambda slug: True)
     monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: True)
     server = types.SimpleNamespace(
-        name="github", url="https://api.githubcopilot.com/mcp/", headers=headers
+        name="github",
+        url="https://api.githubcopilot.com/mcp/",
+        headers=headers,
+        runs_headers_helper=False,
     )
     monkeypatch.setattr(mcp_discovery, "list_servers", lambda: [server])
     assert connections._routed_through_crew_oauth("github") is routed
@@ -891,7 +936,9 @@ def test_status_custody_matches_routing(monkeypatch, headers):
     monkeypatch.setattr(crew_oauth, "manages", lambda slug: True)
     monkeypatch.setattr(crew_oauth, "custody_on", lambda slug: True)
     url = "https://api.githubcopilot.com/mcp/"
-    server = types.SimpleNamespace(name="github", url=url, headers=headers)
+    server = types.SimpleNamespace(
+        name="github", url=url, headers=headers, runs_headers_helper=False
+    )
     monkeypatch.setattr(mcp_discovery, "list_servers", lambda: [server])
     routed = kas_env_launch.crew_connection_slug("github", {"url": url, "headers": headers}, "kas")
     crew = status._crew_managed_slugs([registry.get_provider("github")])

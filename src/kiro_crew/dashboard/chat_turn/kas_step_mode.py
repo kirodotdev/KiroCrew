@@ -5,7 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.background_tasks import running_wake_takes_no_grant
-from kiro_crew.dashboard.deny_override import slot_is_apps, turn_follows_chat_mode
+from kiro_crew.dashboard.deny_override import (
+    contributors_admitted,
+    slot_is_apps,
+    teammate_turn_admitted,
+    turn_follows_chat_mode,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -15,7 +20,7 @@ if TYPE_CHECKING:
         _auto_approve_reason,
         _slot_is_trusted,
     )
-    from kiro_crew.kas_workflows.router_base import RunOrigin
+    from kiro_crew.kas_workflows.router_base import HeldOrigin, RunOrigin
 
 
 def _kas_step_mode_reader(state: Any, slot: Any) -> Callable[[bool], tuple[str, str]]:
@@ -59,12 +64,18 @@ def _turn_works_for_another(slot: Any) -> bool:
     is not the owner, a job's wake one of those may stand behind, and a turn that took such
     text after it opened. Not a listed channel sender's own message, whose turn takes the
     chat's tool grants. An app's own chat has only its own grants to take, so there only a
-    card's turn counts.
+    card's turn counts. A turn that runs the words of a teammate who is not admitted now,
+    its sender's or a steer's, whoever opened it, works for another too
+    (``deny_override.contributors_admitted``, ``teammate_turn_admitted``).
     """
     from kiro_crew.dashboard import card_send
     from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 
     if card_send.card_turn_running(effective_session_key(slot)):
+        return True
+    if not contributors_admitted(slot) or (
+        getattr(slot, "_turn_teammate_sent", False) is True and not teammate_turn_admitted(slot)
+    ):
         return True
     if slot_is_apps(slot):
         return False
@@ -80,7 +91,7 @@ def _turn_works_for_another(slot: Any) -> bool:
     )
 
 
-def _kas_turn_channel_reader(slot: Any) -> Callable[[], RunOrigin]:
+def _kas_turn_channel_reader(slot: Any) -> Callable[[], RunOrigin | HeldOrigin]:
     """Whose work a run does that the chat's model starts now, read when it is first seen.
 
     The router keeps the answer with the run for its whole life
@@ -89,11 +100,13 @@ def _kas_turn_channel_reader(slot: Any) -> Callable[[], RunOrigin]:
     running turn or was steered into it, or the turn reads the end of a channel's run (the
     flags ``yolo_reaches`` reads during a turn), on any other turn that does not follow the
     chat's mode, and when no turn runs: a run first seen then cannot be put on a dashboard
-    turn. Else the chat's own.
+    turn. Else the chat's own. Either answer on a turn that runs a teammate's words is held
+    on those teammates (``router_base.HeldOrigin``), so a revoke reaches the run's next step.
     """
-    from kiro_crew.kas_workflows.router_base import RunOrigin
+    from kiro_crew.kas_workflows.router_base import HeldOrigin, RunOrigin
+    from kiro_crew.shared_crew.turn_sender import of_turn, rights_hold
 
-    def read() -> RunOrigin:
+    def read() -> RunOrigin | HeldOrigin:
         if getattr(slot, "turn_running", False) is not True:
             return RunOrigin.CHANNEL
         if _turn_works_for_another(slot):
@@ -103,7 +116,11 @@ def _kas_turn_channel_reader(slot: Any) -> Callable[[], RunOrigin]:
             for name in ("_turn_channel_origin", "_turn_channel_narrowed", "_turn_run_from_channel")
         )
         own = slot_is_apps(slot) or turn_follows_chat_mode(slot)
-        return RunOrigin.CHAT if own and not from_channel else RunOrigin.CHANNEL
+        origin = RunOrigin.CHAT if own and not from_channel else RunOrigin.CHANNEL
+        senders = of_turn(slot)
+        if not senders:
+            return origin
+        return HeldOrigin(origin, senders, lambda: rights_hold(senders))
 
     return read
 

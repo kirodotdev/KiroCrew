@@ -113,6 +113,7 @@ CRON_ADD_SCHEMA = ToolSchema(
         FieldSpec("timeout_secs", int, min_val=1, max_val=86400),
         FieldSpec("auto_pause_after_failures", int, min_val=0, max_val=_AUTO_PAUSE_MAX),
         FieldSpec("alert_after_failures", int, min_val=1, max_val=_AUTO_PAUSE_MAX),
+        FieldSpec("works_in_apps", bool),
     ],
     custom_validator=_validate_cron_add_requires_message_or_script,
 )

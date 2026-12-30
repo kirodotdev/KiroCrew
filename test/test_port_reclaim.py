@@ -46,6 +46,24 @@ async def test_lsof_unavailable_returns_unavailable() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("windows", "tool"), [(True, "netstat"), (False, "lsof")])
+async def test_unavailable_warning_names_this_platforms_lookup_tool(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, windows: bool, tool: str
+) -> None:
+    """Windows looks the holder up with netstat, so its warning must not say lsof."""
+    # Through the facade: it carries the flag to ``platform_compat_ports``, whose
+    # ``listening_pid_tool`` names the tool.
+    monkeypatch.setattr(pr.platform_compat, "IS_WINDOWS", windows)
+    with caplog.at_level("WARNING", logger=pr.logger.name):
+        await pr.reclaim_stale_gateway_port(
+            5476, list_listeners=lambda _p: None, probe_healthy=_unhealthy
+        )
+    assert f"({tool} unavailable)" in caplog.text
+    other = "lsof" if windows else "netstat"
+    assert other not in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_no_listeners_returns_no_holder() -> None:
     outcome = await pr.reclaim_stale_gateway_port(
         5476, list_listeners=lambda _p: [], probe_healthy=_unhealthy
@@ -427,12 +445,6 @@ async def test_ps_unavailable_during_identity_check_is_unavailable() -> None:
 # _probe_gateway_healthy — real sockets
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 @pytest.mark.asyncio
 async def test_probe_healthy_true_for_responsive_server() -> None:
     async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -516,8 +528,13 @@ async def test_reclaim_leaves_a_live_v6_only_gateway_alone(
 
 @pytest.mark.asyncio
 async def test_probe_healthy_false_when_nothing_listening() -> None:
-    # Nothing is listening on a just-freed ephemeral port → connect refused.
-    assert await pr._probe_gateway_healthy(_free_port(), timeout=0.5) is False
+    # Bound and never listening, so a connect is refused and no other process can start
+    # listening on the port meanwhile, as one could on a picked and released number.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as held:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            held.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        held.bind(("127.0.0.1", 0))
+        assert await pr._probe_gateway_healthy(held.getsockname()[1], timeout=0.5) is False
 
 
 @pytest.mark.asyncio

@@ -371,7 +371,7 @@ class TestEgress:
     def test_the_state_carries_the_message_excerpt_and_the_candidates_only(self):
         state = mr.build_state("hello", [{"key": "a", "snippet": "s"}])
         assert set(state) == {"message", "candidates"}
-        assert state["candidates"] == [{"key": "a", "snippet": "s"}]
+        assert state["candidates"] == [{"key": "Memory 1", "snippet": "s"}]
 
     def test_there_is_no_history_key(self):
         """The candidates ARE the prior conversation, already ranked for this message.
@@ -461,7 +461,7 @@ class TestEgress:
         answers = _answers(("drop", 0.9), ("keep", 0.9))
         kept = _kept(rows, loop=bg_loop, monkeypatch=monkeypatch, answers=answers)
         (_point, state, questions), _kwargs = mr.core.decide.call_args
-        assert state["candidates"][0] == {"key": "a", "snippet": "w " * 95 + "\u2026"}
+        assert state["candidates"][0] == {"key": "Memory 1", "snippet": "w " * 95 + "\u2026"}
         assert len(questions) == 2
         assert [row["id"] for row in kept] == ["b"]
 
@@ -545,6 +545,80 @@ class TestEgress:
 
 
 # ── the gate still owns the refusals ──────────────────────────────────────────
+
+
+class TestTheRowAndItsQuestionShareALabel:
+    """The model matches a question to its state row by name, so both carry the same one."""
+
+    CAPS = pytest.mark.parametrize(
+        ("endpoint", "offered", "count"),
+        [
+            (DECISION_PROVIDER_ENDPOINT_DEFAULT, 1, 1),
+            (local_models.endpoint_for(8102), mr.LOCAL_MAX_CANDIDATES, 5),
+            (DECISION_PROVIDER_ENDPOINT_DEFAULT, mr.MAX_CANDIDATES, mr.MAX_CANDIDATES + 5),
+        ],
+        ids=["one", "local-cap", "hosted-cap"],
+    )
+
+    @pytest.fixture(autouse=True)
+    def hosted(self, _floor_monkeypatch):
+        _floor_monkeypatch.setattr(
+            gate, "configured_endpoint", lambda config=None: DECISION_PROVIDER_ENDPOINT_DEFAULT
+        )
+
+    @CAPS
+    def test_each_question_names_its_own_row(self, monkeypatch, endpoint, offered, count):
+        monkeypatch.setattr(gate, "configured_endpoint", lambda config=None: endpoint)
+        rows = mr.screen_candidates(
+            [_episode(f"ep-{i:04d}", f"memory text {i}") for i in range(count)]
+        )
+        state = mr.build_state("hi", rows)
+        questions = mr.build_questions(rows)
+        assert len(state["candidates"]) == len(questions) == offered
+        for index, (row, question) in enumerate(zip(state["candidates"], questions)):
+            assert row == {"key": f"Memory {index + 1}", "snippet": f"memory text {index}"}
+            assert question.prompt.startswith(f"{row['key']} is offered")
+
+    @CAPS
+    def test_no_episode_id_reaches_the_request(self, monkeypatch, endpoint, offered, count):
+        monkeypatch.setattr(gate, "configured_endpoint", lambda config=None: endpoint)
+        rows = mr.screen_candidates([_episode(f"ep-{i:04d}", "an episode") for i in range(count)])
+        questions = mr.build_questions(rows)
+        body = json.dumps([mr.build_state("hi", rows), [[q.id, q.prompt] for q in questions]])
+        assert len(rows) == offered
+        assert "ep-" not in body
+
+    def test_two_memories_with_one_text_are_told_apart_by_their_label(self):
+        rows = mr.screen_candidates([_episode("a", "same words"), _episode("b", "same words")])
+        state = mr.build_state("hi", rows)
+        assert [row["key"] for row in state["candidates"]] == ["Memory 1", "Memory 2"]
+        assert mr.read_answer(_answers(("drop", 0.9), ("keep", 0.9)), rows) == ["b"]
+        assert mr.read_answer(_answers(("keep", 0.9), ("drop", 0.9)), rows) == ["a"]
+
+    def test_an_empty_snippet_is_dropped_and_leaves_no_gap_in_the_labels(self):
+        rows = mr.screen_candidates([_episode("a", ""), _episode("b", "s")])
+        state = mr.build_state("hi", rows)
+        assert state["candidates"] == [{"key": "Memory 1", "snippet": "s"}]
+        assert mr.read_answer(_answers(("keep", 0.9)), rows) == ["b"]
+
+    def test_a_row_the_screen_drops_leaves_no_gap_in_the_labels(self):
+        rows = mr.screen_candidates([_episode("a", "x"), _episode("a", "dup"), _episode("b", "y")])
+        state = mr.build_state("hi", rows)
+        assert state["candidates"] == [
+            {"key": "Memory 1", "snippet": "x"},
+            {"key": "Memory 2", "snippet": "y"},
+        ]
+        assert [q.prompt.split(" is offered")[0] for q in mr.build_questions(rows)] == [
+            "Memory 1",
+            "Memory 2",
+        ]
+        assert mr.read_answer(_answers(("drop", 0.9), ("keep", 0.9)), rows) == ["b"]
+
+    def test_answers_in_any_order_map_to_the_same_memories(self):
+        rows = mr.screen_candidates([_episode(f"e{i}") for i in range(4)])
+        answers = _answers(("keep", 0.9), ("drop", 0.9), ("drop", 0.9), ("keep", 0.9))
+        shuffled = dict(reversed(list(answers.items())))
+        assert mr.read_answer(answers, rows) == mr.read_answer(shuffled, rows) == ["e0", "e3"]
 
 
 class TestTheGateOwnsRefusals:

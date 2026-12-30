@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_files import is_kirocrew_default_agent, is_owned_agent_name
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
+from kiro_crew.agent_sdk.checkout_agent_limits import session_projected_spec
 from kiro_crew.agent_sdk.hook_file_conversion import unread_hook_file_matchers
 from kiro_crew.agent_sdk.kas_engine import (
     discards_mcp_oauth,
@@ -27,6 +28,7 @@ from kiro_crew.agent_sdk.spec_hooks import (
     kas_project_hooks_state,
     kas_session_folder,
     merge_user_hook_files,
+    names_per_tool_exclusions_of,
     observer_spec_hooks,
     overlong_spec_hook_commands,
     post_tool_matchers_no_builtin_meets,
@@ -78,6 +80,7 @@ from kiro_crew.dashboard.state import (
     should_queue_hook_continuation,
     should_queue_refusal_recovery,
 )
+from kiro_crew.hook_event_governance import PolicyRefusal
 from kiro_crew.hooks import (
     HOOK_EVENT_AGENT_SPAWN,
     HOOK_EVENT_POST_TOOL_USE,
@@ -120,6 +123,11 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.host_refusals import _owed_refusal_reasons
     from kiro_crew.dashboard.chat_turn.mcp_oauth_notice import _notice_dropped_mcp_oauth
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import _stop_mirror_stream_renewal
+    from kiro_crew.dashboard.chat_turn.pre_tool_gate import (
+        _CUT_HOOK_NOTE,
+        _pre_tool_hook_note,
+        _pre_tool_hook_note_cut,
+    )
     from kiro_crew.dashboard.chat_turn.project_hook_texts import (
         _project_hooks_blocked_text,
         _project_hooks_notice_text,
@@ -334,6 +342,8 @@ async def _prepare_spec_hooks(
                 # The session and app the KAS projection judged `trustedAgents` for.
                 governance_session_key=provider_session_key(client),
                 governance_app=app if isinstance(app, str) else None,
+                # Strands withholds a server only whole (``mirrors.strands``).
+                names_per_tool_exclusions=names_per_tool_exclusions_of(client),
                 kas_checkout=kas_hook_checkout(client),
                 kas_folder=kas_session_folder(client),
                 **by_session,
@@ -951,6 +961,8 @@ async def _notice_tools_settings_applied_nowhere(
                 spec_project_dir(client),
                 gate_allowlists=capabilities_of(client).backend
                 in ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
+                # The projected spec, for a checkout-only agent the spec reader answers {}.
+                session_spec=session_projected_spec(client),
             )
         )
     except Exception:  # noqa: BLE001 - an informational row must never fail a turn
@@ -1055,6 +1067,7 @@ def _notice_steer_upgrade(state: "DashboardState", slot: "_ChatSlot", client: An
         "telemetry_unconfirmed_notice",
         "kiro_cli_model_notice",
         "mode_pinned_notice",
+        "listed_model_notice",
         "zero_tool_ban_notice",
     ):
         notice = getattr(client, name, "")
@@ -1178,6 +1191,12 @@ async def _fire(
     slot = turn.slot
     state = turn.state
     injected: list[str] = []
+    if event == HOOK_EVENT_PRE_TOOL_USE:
+        # The notes exit-0 hooks leave for the model (``_pre_tool_hook_note``), apart
+        # from ``injected``: a note never joins the list a BLOCKED: marker is read
+        # from, and is steered only once the call is approved.
+        notes: list[tuple[str, str]] = []
+        turn._pre_tool_hook_notes = notes
     if state._hook_store is None:
         if event == HOOK_EVENT_PRE_TOOL_USE:
             injected.append("BLOCKED:system:hook store not initialized")
@@ -1246,14 +1265,23 @@ async def _fire(
             # ``r.stdout``/``r.stderr`` are already redacted over the full
             # stream by run_script_hook, so slicing here cannot cut a secret.
             if r.exit_code == 0 and r.stdout:
+                if event == HOOK_EVENT_PRE_TOOL_USE:
+                    note = _pre_tool_hook_note(r.stdout)
+                    if not note and _pre_tool_hook_note_cut(r.stdout):
+                        # Cut at the stream cap: say so rather than drop it.
+                        note = _CUT_HOOK_NOTE
+                    if note:
+                        notes.append((r.hook_name, note))
                 injected.append(r.stdout)
                 logger.info("Hook %s stdout: %s", r.hook_name, r.stdout[:200])
+                # Nothing a hook prints goes into a session that others read.
+                fate = "withheld" if turn._shared_session else "injected"
                 state.broadcast_ws(
                     "activity_event",
                     {
                         "slot": slot.key,
                         "kind": "hook",
-                        "text": f"Hook {r.hook_name}: injected {len(r.stdout)} chars",
+                        "text": f"Hook {r.hook_name}: {fate} {len(r.stdout)} chars",
                     },
                 )
             elif event == HOOK_EVENT_PRE_TOOL_USE and r.exit_code != 0 and not r.pre_tool_blocks:
@@ -1282,7 +1310,14 @@ async def _fire(
                 # the policy is the cause, so the notice names the rule and keeps its
                 # remediation (``_pre_tool_block_hook_name``). Other events keep the name.
                 who = "system" if event == HOOK_EVENT_PRE_TOOL_USE else r.hook_name
-                injected.append(f"BLOCKED:{who}:{r.failure_detail}")
+                # Who refused rides on the marker, for the cron tab's Fork offer.
+                injected.append(
+                    PolicyRefusal(
+                        f"BLOCKED:{who}:{r.failure_detail}",
+                        bind=getattr(r, "governance_bind", ""),
+                        layer=getattr(r, "governance_layer", ""),
+                    )
+                )
                 logger.warning(
                     "Hook %s refused by policy: %s",
                     r.hook_name,
@@ -1535,7 +1570,10 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # (streaming, completion persistence, or the hook _fire above) may have
     # resolved already -- stop_turn() reporting "idle" resets _stop_state --
     # and only the generation counter still says it happened.
-    if should_queue_hook_continuation(needs_session_reset, user_stopped=_stop_pressed(turn)):
+    # A session others read takes no hook's words (``_turn_dispatch_gates``), so none is queued.
+    if not turn._shared_session and should_queue_hook_continuation(
+        needs_session_reset, user_stopped=_stop_pressed(turn)
+    ):
         _hook_reasons = parse_hook_continuations(_stop_hook_out)
         # No block decision -> nothing to queue; skip the cap load and
         # arithmetic on the common empty path (also what the old
@@ -1896,29 +1934,6 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
             # Same quiet end as the Slack leg above: the outcome line is the reply.
             _xs_reply = turn._terminal_directive_text
         await _deliver_cross_surface_reply(state, session_key, _xs_reply, slot=slot)
-
-
-async def _fallback_turn_project(
-    turn_project: str, session_cwd: Any, session_key: str, backend_override: str | None
-) -> str:
-    """The folder a turn runs in when its start fell back from a hidden scratch folder.
-
-    The chat keeps storing the earlier run's scratch folder, so the turn's own project
-    still names it while the session runs in the default folder. Returns that folder,
-    or ``""`` when the turn's project is the one the session runs in. *session_key*
-    and *backend_override* are the ones the turn's claim started the session with.
-    """
-    if not turn_project or not isinstance(session_cwd, str) or not session_cwd:
-        return ""
-    if session_cwd == turn_project:
-        return ""
-    from kiro_crew.session_allocation_parts.get_or_create import _stored_cwd_is_hidden_scratch
-
-    if await asyncio.to_thread(
-        _stored_cwd_is_hidden_scratch, turn_project, None, session_key, backend_override
-    ):
-        return session_cwd
-    return ""
 
 
 def _surface_startup_notice(state: DashboardState, slot: _ChatSlot, provider: Any) -> None:

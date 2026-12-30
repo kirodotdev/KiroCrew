@@ -46,7 +46,8 @@ worse than no diagnostic:
   around.
 * Nothing here raises into its caller. A field that cannot be read is ``None``
   — on macOS and Windows, where ``/proc/self/task`` does not exist, the kernel
-  columns are ``None`` rather than a guess.
+  columns are ``None`` rather than a guess. Windows alone fills ``cpu_delta_ms``,
+  from ``GetThreadTimes`` (:mod:`kiro_crew.diag.thread_cpu`).
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ from collections import deque
 from typing import Any, Callable
 
 from kiro_crew import perf_sampler, platform_compat
+from kiro_crew.diag.thread_cpu import MAX_SLACK_FRAC, thread_times
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +97,10 @@ MAX_SAMPLE_SECONDS = 60.0
 #: recorder's ~1.7 MB/day budget), so the periodic path keeps the extremes and
 #: the totals.
 LEDGER_SUMMARY_TOP_N = 8
+
+#: Where only CPU is measured (Windows), the summary ranks threads once one of
+#: them used at least this share of a core over the window.
+LEDGER_BUSY_CPU_FRAC = 0.5
 
 #: ``/proc/self/task/<tid>/stat`` field numbers (1-based, as ``proc(5)`` numbers
 #: them) for the two CPU columns. Resolved against the remainder after the comm
@@ -565,18 +571,25 @@ def main_thread_stack(max_depth: int = 40) -> dict[str, Any]:
     }
 
 
+#: ``(read_at, cpu_ms, run_ns, runqueue_wait_ns, slack)``; the slack is 0 on Linux.
+_Reading = tuple[float, float | None, int | None, int | None, float]
+
 #: Previous CPU/schedstat reading per tid, so the ledger can report a DELTA.
 #: A cumulative counter answers "how much CPU since boot", which is never the
 #: question; the delta since the last sample is.
-_prev_reading: dict[int, tuple[float, int | None, int | None, int | None]] = {}
+#: The CPU figure is cumulative milliseconds, from procfs ticks on Linux and
+#: ``GetThreadTimes`` on Windows, where the key is ``(tid, creation time)``: an
+#: exited thread's id is soon reused, and its reading is no baseline for the next.
+_prev_reading: dict[int | tuple[int, int], _Reading] = {}
 #: The on-demand reads' own baseline (:func:`ledger_now`). Only the recorder's
 #: samples write ``_prev_reading``, so a ``debug_threads mode=now`` read between
 #: two samples leaves the next row covering its whole window. Each sample also
 #: refreshes this one, so an on-demand read still measures from the newest
-#: reading of either kind. shortcut: a read that overlaps a sample can put its
-#: older reading back here, so the next read measures a longer window; serialize
-#: the builds if a read must start at the newest sample.
-_ondemand_prev: dict[int, tuple[float, int | None, int | None, int | None]] = {}
+#: reading of either kind.
+_ondemand_prev: dict[int | tuple[int, int], _Reading] = {}
+#: Held for a whole ledger build, by both callers of :func:`_build_ledger`: a
+#: baseline published between a build's timestamp and its baseline read would be
+#: newer than that timestamp and turn a small CPU delta into a huge ``cpu_frac``.
 _prev_lock = threading.Lock()
 
 
@@ -601,15 +614,36 @@ def _interpret(gil_wait_p95: float | None, runqueue_wait_pct: float | None) -> s
     return "no contention signal"
 
 
+def _fill_cpu_delta(
+    entry: dict[str, Any],
+    read_at: float,
+    cpu_ms: float | None,
+    prior: _Reading,
+    slack: float = 0.0,
+) -> None:
+    """Set ``cpu_delta_ms`` and ``cpu_frac`` from this and the prior reading.
+
+    ``cpu_frac`` stays unset when the two readings are too loosely timed for it.
+    """
+    if cpu_ms is None or prior[1] is None:
+        return
+    elapsed = max(1e-6, read_at - prior[0])
+    entry["cpu_delta_ms"] = round(max(0.0, cpu_ms - prior[1]), 3)
+    if slack + prior[4] <= elapsed * MAX_SLACK_FRAC:
+        entry["cpu_frac"] = round(entry["cpu_delta_ms"] / 1000.0 / elapsed, 4)
+
+
 def _build_ledger(gil_wait: dict[str, Any], *, on_demand: bool = False) -> dict[str, Any]:
     """Build the thread ledger around the caller's one probe distribution.
 
     A recorder sample measures from the recorder's previous sample; an
     *on_demand* read measures from the newest reading of either kind and moves
     only its own baseline. Only :func:`window_stats`, the recorder's source,
-    leaves *on_demand* false.
+    leaves *on_demand* false. The caller holds ``_prev_lock``.
     """
     now = time.time()
+    # Deltas are timed on the monotonic clock: a wall-clock step would skew cpu_frac.
+    read_at = time.monotonic()
     frames = _top_frames()
     threads: list[dict[str, Any]] = []
     have_procfs = platform_compat.IS_LINUX
@@ -617,10 +651,10 @@ def _build_ledger(gil_wait: dict[str, Any], *, on_demand: bool = False) -> dict[
     total_run_ns = 0
     measured_any = False
 
-    with _prev_lock:
-        previous = dict(_ondemand_prev if on_demand else _prev_reading)
+    previous = dict(_ondemand_prev if on_demand else _prev_reading)
 
-    fresh: dict[int, tuple[float, int | None, int | None, int | None]] = {}
+    have_thread_times = platform_compat.IS_WINDOWS
+    fresh: dict[int | tuple[int, int], _Reading] = {}
     for thread in threading.enumerate():
         tid = getattr(thread, "native_id", None)
         entry: dict[str, Any] = {
@@ -652,17 +686,13 @@ def _build_ledger(gil_wait: dict[str, Any], *, on_demand: bool = False) -> dict[
                 }
             )
             cpu_ticks = stat.get("cpu_ticks")
+            cpu_ms = cpu_ticks / _CLOCK_TICKS * 1000.0 if cpu_ticks is not None else None
             run_ns = sched.get("run_ns")
             wait_ns = sched.get("runqueue_wait_ns")
-            fresh[tid] = (now, cpu_ticks, run_ns, wait_ns)
+            fresh[tid] = (read_at, cpu_ms, run_ns, wait_ns, 0.0)
             prior = previous.get(tid)
             if prior is not None:
-                elapsed = max(1e-6, now - prior[0])
-                if cpu_ticks is not None and prior[1] is not None:
-                    entry["cpu_delta_ms"] = round(
-                        max(0, cpu_ticks - prior[1]) / _CLOCK_TICKS * 1000.0, 3
-                    )
-                    entry["cpu_frac"] = round((entry["cpu_delta_ms"] or 0.0) / 1000.0 / elapsed, 4)
+                _fill_cpu_delta(entry, read_at, cpu_ms, prior)
                 if run_ns is not None and prior[2] is not None:
                     entry["run_delta_ms"] = round(max(0, run_ns - prior[2]) / 1e6, 3)
                 if wait_ns is not None and prior[3] is not None:
@@ -674,17 +704,27 @@ def _build_ledger(gil_wait: dict[str, Any], *, on_demand: bool = False) -> dict[
                     measured_any = True
                     total_run_ns += int((entry["run_delta_ms"] or 0.0) * 1e6)
                     total_runqueue_ns += int((entry["runqueue_wait_delta_ms"] or 0.0) * 1e6)
+        elif have_thread_times and tid is not None:
+            # CPU time only: Windows exposes no run-queue wait, so those
+            # columns, and the interpretation built on them, stay unmeasured.
+            times = thread_times(tid)
+            if times is not None:
+                # Timed at its own read: a delay since read_at would count as CPU only.
+                key = (tid, times.created)
+                fresh[key] = (times.read_at, times.cpu_ms, None, None, times.slack)
+                prior = previous.get(key)
+                if prior is not None:
+                    _fill_cpu_delta(entry, times.read_at, times.cpu_ms, prior, times.slack)
         threads.append(entry)
 
     if fresh:
         baselines = (_ondemand_prev,) if on_demand else (_prev_reading, _ondemand_prev)
-        with _prev_lock:
-            for baseline in baselines:
-                baseline.update(fresh)
-                # Drop exited threads so a long-lived gateway's dict does not grow
-                # by one entry per short-lived worker thread.
-                for stale in set(baseline) - set(fresh):
-                    baseline.pop(stale, None)
+        for baseline in baselines:
+            baseline.update(fresh)
+            # Drop exited threads so a long-lived gateway's dict does not grow
+            # by one entry per short-lived worker thread.
+            for stale in set(baseline) - set(fresh):
+                baseline.pop(stale, None)
 
     runqueue_pct: float | None = None
     if measured_any and (total_run_ns + total_runqueue_ns) > 0:
@@ -716,9 +756,12 @@ def ledger_now() -> dict[str, Any]:
     ``None`` where ``/proc/self/task`` does not exist, which is the whole of
     macOS and Windows — those platforms get the Python-level columns (name,
     ident, daemon, top frame) and the probe distribution, and are not handed a
-    fabricated substitute.
+    fabricated substitute. Windows also gets ``cpu_delta_ms`` and ``cpu_frac``,
+    read from ``GetThreadTimes``.
     """
-    return _build_ledger(_probe.recent(30.0), on_demand=True)
+    gil_wait = _probe.recent(30.0)
+    with _prev_lock:
+        return _build_ledger(gil_wait, on_demand=True)
 
 
 def window_stats() -> dict[str, Any]:
@@ -740,14 +783,20 @@ def window_stats() -> dict[str, Any]:
     call away.
     """
     gil_wait = _probe.window()
-    ledger = _build_ledger(gil_wait)
+    with _prev_lock:
+        ledger = _build_ledger(gil_wait)
     threads: list[dict[str, Any]] = ledger.get("threads") or []
     interpretation = ledger["interpretation"]
     # "no contention signal" and "not measured" are the two quiet answers.
     detailed = interpretation.startswith(("CPU contention", "GIL contention"))
+    # Windows measures CPU but no run-queue wait, so its interpretation is always
+    # "not measured"; there a thread that used half a core is what earns the rows.
+    busy = not ledger["procfs_available"] and any(
+        (t.get("cpu_frac") or 0.0) >= LEDGER_BUSY_CPU_FRAC for t in threads
+    )
 
-    def rank(key: str) -> list[dict[str, Any]]:
-        if not detailed:
+    def rank(key: str, show: bool) -> list[dict[str, Any]]:
+        if not show:
             return []
         scored = [t for t in threads if t.get(key) is not None]
         scored.sort(key=lambda t: t.get(key) or 0.0, reverse=True)
@@ -780,8 +829,8 @@ def window_stats() -> dict[str, Any]:
         "interpretation": interpretation,
         # Empty on a quiet window rather than absent: a consumer reads the same
         # keys on every row, and an empty list is 2 bytes.
-        "top_cpu": rank("cpu_delta_ms"),
-        "top_runqueue_wait": rank("runqueue_wait_delta_ms"),
+        "top_cpu": rank("cpu_delta_ms", detailed or busy),
+        "top_runqueue_wait": rank("runqueue_wait_delta_ms", detailed),
     }
 
 

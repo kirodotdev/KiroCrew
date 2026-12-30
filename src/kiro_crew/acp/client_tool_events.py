@@ -27,10 +27,9 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.acp import batch_guard
+from kiro_crew.acp import batch_guard, tool_output_facts
 from kiro_crew.acp._dispatch import (
     _dumps_degraded,
-    _measure_tool_output,
     _without_image_data,
     classify_tool_call,
     claude_mcp_stamp,
@@ -324,7 +323,7 @@ async def _maybe_audit_unasked_tool_call(self: AcpClient, tool_result_event: "Ac
     prompt by ``_apply_claude_requested_mode``), or one that requested no mode while
     both Crew's confirmed mode for it (its start, until the Auto mode switch moves it)
     and its latest mode report (``_claude_reported_mode``) are ``auto``; never one on
-    the exclusion path (pinned to ``default``), and never an ``audit_source`` client
+    the exclusion path that is held to ``default``, and never an ``audit_source`` client
     (``_maybe_audit_tool_call`` already records each of its calls). The row names
     what approved the call (``_unasked_call_attribution``): Claude's classifier on
     ``AcpClient``, and on a claude session the mode it is
@@ -519,6 +518,7 @@ def _emit_tool_interrupted_sel(self: AcpClient, site: str) -> None:
     correlation — covers all three call sites so none of them fire silently.
     """
     logger.warning("kiro-cli cancelled tool use(s) [site=%s session=%s]", site, self._session_id)
+    self._owed_prompt = None  # kiro-cli ended this prompt and never answers it
     try:
         # Re-imported at call time on purpose: the module-level binding is
         # captured at import time, so only this rebind resolves the CURRENT
@@ -902,6 +902,67 @@ def _recover_copilot_mcp_identity(self: AcpClient, tool_call_id: str, update: di
         unclassified[tool_call_id] = False
 
 
+def _result_output_parts(update: dict[str, Any]) -> list[str]:
+    """The RAW output parts of a tool-result *update*, in the order they are joined.
+
+    Pure: it reads *update* and changes nothing, so a caller may read the joined text
+    ahead of :func:`_extract_tool_call_update` (``tool_output_facts``).
+    """
+    output_parts: list[str] = []
+
+    # Path 1: `content` blocks (arrive during tool execution / mid-stream)
+    content = update.get("content")
+    if isinstance(content, list):
+        for block in content:
+            text = tool_call_content_text(block)
+            if text:
+                output_parts.append(text)
+
+    # Path 2: `rawOutput` (arrives with status=completed) — fallback when
+    # there were no content blocks (e.g. some tools only emit rawOutput).
+    # kiro-cli tool results land here in two shapes:
+    #   items[].Text  — fs_read contents, shell-style text, etc.
+    #   items[].Json  — structured tool output (use .stdout when present)
+    if not output_parts:
+        raw_output = update.get("rawOutput")
+        if isinstance(raw_output, dict):
+            items = raw_output.get("items", [])
+            if isinstance(items, list):
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    if "Text" in item and item.get("Text"):
+                        output_parts.append(str(item["Text"]))
+                        continue
+                    j = item.get("Json")
+                    if isinstance(j, dict):
+                        if "stdout" in j and j.get("stdout"):
+                            output_parts.append(str(j["stdout"]))
+                        else:
+                            output_parts.append(
+                                _dumps_degraded(_without_image_data(j), default=str)
+                            )
+            # Path 3: an object that is not that envelope at all. Mirrors
+            # ``_dispatch._build_tool_result_event`` -- ``rawOutput`` is
+            # unstructured passthrough, so ``items[]`` is one producer's
+            # wrapper and an unrecognised object is not evidence the tool
+            # produced nothing. Returning None here is costlier than in the
+            # dispatch parser: both call sites use the result to disarm the
+            # stall watchdog and to fire PostToolUse hooks, so a dropped
+            # event leaves the watchdog armed and the hooks unfired. Gated on
+            # the ABSENCE of ``items`` so no ``items[]`` envelope changes.
+            # No per-part cut here or above: parts are collected RAW and
+            # the single bound is applied AFTER redaction at the end of this
+            # method, because a cut taken before redaction can split a
+            # credential into fragments no pattern matches. This dump and the
+            # ``Json`` one above leave an image's base64 out of the Output tab
+            # and any other binary payload (``_without_image_data``), as the
+            # dispatch parser's do.
+            if raw_output and "items" not in raw_output:
+                output_parts.append(_dumps_degraded(_without_image_data(raw_output), default=str))
+    return output_parts
+
+
 def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | None:
     """Extract a real-time tool result from a `tool_call_update` or a settled `tool_call`.
 
@@ -962,57 +1023,8 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
             getattr(self, "_batch_window", None), tool_use_id, batch_guard.update_text(update)
         )
 
-    output_parts: list[str] = []
-
-    # Path 1: `content` blocks (arrive during tool execution / mid-stream)
+    output_parts = _result_output_parts(update)
     content = update.get("content")
-    if isinstance(content, list):
-        for block in content:
-            text = tool_call_content_text(block)
-            if text:
-                output_parts.append(text)
-
-    # Path 2: `rawOutput` (arrives with status=completed) — fallback when
-    # there were no content blocks (e.g. some tools only emit rawOutput).
-    # kiro-cli tool results land here in two shapes:
-    #   items[].Text  — fs_read contents, shell-style text, etc.
-    #   items[].Json  — structured tool output (use .stdout when present)
-    if not output_parts:
-        raw_output = update.get("rawOutput")
-        if isinstance(raw_output, dict):
-            items = raw_output.get("items", [])
-            if isinstance(items, list):
-                for item in items:
-                    if not isinstance(item, dict):
-                        continue
-                    if "Text" in item and item.get("Text"):
-                        output_parts.append(str(item["Text"]))
-                        continue
-                    j = item.get("Json")
-                    if isinstance(j, dict):
-                        if "stdout" in j and j.get("stdout"):
-                            output_parts.append(str(j["stdout"]))
-                        else:
-                            output_parts.append(
-                                _dumps_degraded(_without_image_data(j), default=str)
-                            )
-            # Path 3: an object that is not that envelope at all. Mirrors
-            # ``_dispatch._build_tool_result_event`` -- ``rawOutput`` is
-            # unstructured passthrough, so ``items[]`` is one producer's
-            # wrapper and an unrecognised object is not evidence the tool
-            # produced nothing. Returning None here is costlier than in the
-            # dispatch parser: both call sites use the result to disarm the
-            # stall watchdog and to fire PostToolUse hooks, so a dropped
-            # event leaves the watchdog armed and the hooks unfired. Gated on
-            # the ABSENCE of ``items`` so no ``items[]`` envelope changes.
-            # No per-part cut here or above: parts are collected RAW and
-            # the single bound is applied AFTER redaction at the end of this
-            # method, because a cut taken before redaction can split a
-            # credential into fragments no pattern matches. This dump and the
-            # ``Json`` one above leave an image's base64 out of the Output tab
-            # (``_without_image_data``), as the dispatch parser's do.
-            if raw_output and "items" not in raw_output:
-                output_parts.append(_dumps_degraded(_without_image_data(raw_output), default=str))
 
     if not output_parts:
         if tool_status not in TERMINAL_TOOL_STATUSES:
@@ -1033,25 +1045,27 @@ def _extract_tool_call_update(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent 
     # slice keeps "://user:password" and drops the "@" the prefilter needs,
     # so the password reaches the dashboard in clear text. Same ordering as
     # `_dispatch._build_tool_result_event`.
-    _redacted = redact_text(final_joined)
-    tool_output_digest, tool_output_bytes = _measure_tool_output(_redacted)
+    # The whole-output facts: precomputed off the loop for a large result
+    # (``tool_output_facts``), computed here otherwise.
+    facts = tool_output_facts.facts_for(final_joined, update)
+    _redacted = facts.redacted
     final_output = _redacted[:8000]
     return AcpEvent(
         kind=EVENT_TOOL_RESULT,
         tool_call_id=tool_use_id,
         tool_output=final_output,
-        tool_output_digest=tool_output_digest,
-        tool_output_bytes=tool_output_bytes,
-        tool_facts=read_tool_call_facts(update).with_output(update, final_joined, _redacted, 8000),
+        tool_output_digest=facts.digest,
+        tool_output_bytes=facts.digest_bytes,
+        tool_facts=read_tool_call_facts(update).with_output(
+            update, final_joined, _redacted, 8000, full_bytes=facts.output_bytes
+        ),
         hook_tool_output=(
             _redacted[:SPEC_HOOK_OUTPUT_CHAR_CAP] if final_output != _redacted else ""
         ),
         hook_tool_output_cut=len(_redacted) > SPEC_HOOK_OUTPUT_CHAR_CAP,
         # Same contract as `_dispatch._build_tool_result_event`: only a
         # result the redactor changed can hold a credential to trace.
-        tool_output_credentials=(
-            tool_output_fingerprints(final_joined) if _redacted != final_joined else ()
-        ),
+        tool_output_credentials=facts.credentials,
         tool_final=tool_status == "completed",
         tool_status=tool_status,
     )

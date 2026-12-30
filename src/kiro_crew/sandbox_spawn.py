@@ -410,7 +410,8 @@ def _namespace_launcher_child_is_confined(pid: int, gateway_pid: int) -> bool:
       unconfined records its harness pid, never a launcher, so it cannot pass by
       exec-ing anything later;
     * *pid* has exactly one direct child, and that child names *pid* as its
-      parent. A launcher only ever forks once, so a second child refuses;
+      parent. A launcher has one child at a time (it reaps a child before it
+      forks the next), so a second child refuses;
     * that child's namespaces are not the gateway's
       (``process_namespaces_match`` is ``False``);
     * both incarnations are unchanged after the reads, so pid reuse cannot join

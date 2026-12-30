@@ -56,6 +56,18 @@ def _view(status: str = "paused") -> dict:
     }
 
 
+def _lock_comes_free() -> bool:
+    """Whether the grant record's lock can be taken; it is let go again at once.
+
+    Waits, since the gateway's start-up sweep of ended streams reads the grants under it
+    for a moment. In one call, so a cancelled caller never leaves the lock held.
+    """
+    if not la._LOCK.acquire(True, _HANG_SECS):
+        return False
+    la._LOCK.release()
+    return True
+
+
 @pytest.fixture
 def grants(monkeypatch) -> Mock:
     """The grant store: every grant asked about is there and this call pauses it."""
@@ -170,10 +182,7 @@ async def test_a_turn_that_starts_after_the_pause_is_stored_is_stopped_without_t
     async def _held_stop(request, grant_id):
         stored.set()
         await asyncio.wait_for(go_on.wait(), timeout=_HANG_SECS)
-        acquired = la._LOCK.acquire(blocking=False)
-        lock_free.append(acquired)
-        if acquired:
-            la._LOCK.release()
+        lock_free.append(await asyncio.to_thread(_lock_comes_free))
         return await real_stop(request, grant_id)
 
     monkeypatch.setattr(changes, "stop_turns_of_grant", _held_stop)

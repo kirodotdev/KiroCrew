@@ -35,6 +35,9 @@ export interface KasWorkflowLaunch {
   pending: boolean
   /** What to tell the person about a refused pick, which leaves the chat's value as it was. */
   errorMessage: string | null
+  /** The chat took the last pick, but the gateway could not save it, so it does not
+   *  carry to later new sessions. No refusal: `errorMessage` stays `null`. */
+  notSaved: boolean
 }
 
 /** The "Use workflows" setting of chat `slot` (`null` reads nothing), and its write. */
@@ -69,5 +72,6 @@ export function useKasWorkflowLaunch(slot: string | null): KasWorkflowLaunch {
     choose: value => { write.mutate(value) },
     pending: write.isPending,
     errorMessage: write.isError ? agentSwitchFailureMessage(write.error) : null,
+    notSaved: write.data?.not_saved === true,
   }
 }

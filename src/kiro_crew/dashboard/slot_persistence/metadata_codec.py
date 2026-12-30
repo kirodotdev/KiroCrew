@@ -63,7 +63,6 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.slot_buffers import (
     restore_deferred_note_hold,
     sanitize_restored_deferred_notes,
-    turn_prompt_for_line,
 )
 from kiro_crew.history import transcript_stem, transcript_stems
 from kiro_crew.memory_stores import named_store_or_empty
@@ -587,6 +586,7 @@ def _read_turn_in_flight(r: _Read) -> None:
     if r.purpose.purpose == RESTORE:
         r.applied.turn_generation = cp._local_turn_generation(r.meta)
         r.applied.turn_prompt = cp._local_turn_prompt(r.meta)
+        r.applied.turn_anchor = r.meta.get("turn_in_flight_anchor")
 
 
 #: The creator a cron's chat routes stamp on a slot they open (``cron:<job id>``, from
@@ -616,7 +616,7 @@ def _creator_line(slot: Any) -> str:
     creator = str(getattr(slot, "_created_by", "") or "")
     if creator:
         # circular import: session control imports the chat persistence facade.
-        from kiro_crew.dashboard.session_control_parts.session_revive import UNVERIFIED_CREATOR
+        from kiro_crew.dashboard.session_control_parts.caller_access import UNVERIFIED_CREATOR
 
         if creator == UNVERIFIED_CREATOR:
             return str(getattr(slot, "_saved_created_by", "") or "") or creator
@@ -1146,17 +1146,14 @@ FIELDS: tuple[Field, ...] = (
     ),
     # Restored by ``_read_project``: a pick only ever comes back beside its directory.
     Field("project_picked", _ALL, "_project_picked", _flag(_PICKED), _always(_PICKED)),
-    # Written while a local turn is between admission and teardown and omitted
-    # otherwise -- slot ownership makes the omission the durable clear; the merge,
-    # which cannot delete a key, writes the cleared ``0`` / ``None``.
+    # Kept in ``history_turn_state``, never on the line. A save clears what an earlier
+    # release left there; the merge, which cannot delete a key, writes ``0`` / ``None``.
     Field(
         "turn_in_flight_generation",
         _ALL,
         attr="_turn_in_flight_generation",
-        line=lambda s, f: (
-            s._turn_in_flight_generation if s._turn_in_flight_generation > 0 else OMIT
-        ),
-        merge=_always(lambda s: s._turn_in_flight_generation),
+        line=lambda s, f: OMIT,
+        merge=_always(lambda s: 0),
         read=_read_turn_in_flight,
         why="reconciled by ``AppliedMeta.settle`` once the window is loaded",
     ),
@@ -1164,11 +1161,8 @@ FIELDS: tuple[Field, ...] = (
         "turn_in_flight_prompt",
         _ALL,
         attr="_turn_in_flight_prompt",
-        line=lambda s, f: (
-            s._turn_in_flight_generation > 0 and turn_prompt_for_line(s._turn_in_flight_prompt)
-        )
-        or OMIT,
-        merge=_always(lambda s: turn_prompt_for_line(s._turn_in_flight_prompt)),
+        line=lambda s, f: OMIT,
+        merge=_always(lambda s: None),
         why="read with the generation",
     ),
     # The binding is written whole or not at all: a half binding (``executor`` remote
@@ -1876,9 +1870,8 @@ def slot_args(meta: dict[str, Any], purpose: Purpose) -> dict[str, Any]:
             from kiro_crew.dashboard import chat_persistence as cp
 
             own = own_linked_session_key(meta, purpose.own_transcript_key())
-            flagged = bool(meta.get("channel_origin") or own)
             unattended = cp.is_cron_link(own) or cp.is_task_review_link(own)
-            args["channel_origin"] = flagged and not unattended
+            args["channel_origin"] = not unattended and cp.marks_channel(meta, purpose.name, own)
     args["origin"] = str(meta.get("origin") or "")
     return args
 
@@ -1887,8 +1880,8 @@ def slot_args(meta: dict[str, Any], purpose: Purpose) -> dict[str, Any]:
 class AppliedMeta:
     """What :func:`apply` read for its caller to act on, and the window step.
 
-    *meta* is the line :func:`apply` read; *turn_generation* / *turn_prompt* are
-    the local-turn crash marker (parsed by ``apply`` for RESTORE, by ``settle``
+    *meta* is the line :func:`apply` read; *turn_generation* / *turn_prompt* /
+    *turn_anchor* are the local-turn crash marker (parsed by ``apply`` for RESTORE, by ``settle``
     otherwise); *minted_tab_id* is a tab id the
     line lacked, for the reader to persist after its transcript read.
     """
@@ -1899,6 +1892,7 @@ class AppliedMeta:
     meta: dict[str, Any] = field(default_factory=dict)
     turn_generation: int = 0
     turn_prompt: dict | None = None
+    turn_anchor: Any = None
     minted_tab_id: str | None = None
     restored_notes: list[dict] = field(default_factory=list)
 
@@ -1932,8 +1926,13 @@ class AppliedMeta:
         if self.purpose.purpose != RESTORE:
             self.turn_generation = cp._local_turn_generation(self.meta)
             self.turn_prompt = cp._local_turn_prompt(self.meta)
+            self.turn_anchor = self.meta.get("turn_in_flight_anchor")
         had_marker = cp._reconcile_local_turn_marker(
-            slot, self.turn_generation, self.turn_prompt, persisted=persisted
+            slot,
+            self.turn_generation,
+            self.turn_prompt,
+            persisted=persisted,
+            anchor=self.turn_anchor,
         )
         cp._rebase_rehydrated_refresh_mark(slot)
         return had_marker

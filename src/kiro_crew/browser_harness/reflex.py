@@ -64,6 +64,18 @@ from kiro_crew.browser_harness.keys import NAMED_KEYS, unknown_key_error
 from kiro_crew.browser_harness.reflex_space import Move, Space
 from kiro_crew.credential_cut import MARK, cut_head, without_unread_keys
 
+# The step, second and decision budgets and the risk stop are judgments about the
+# decision model, not about this loop: one module holds them for every caller.
+from kiro_crew.decision_thresholds import (
+    DEFAULT_DECISIONS,
+    DEFAULT_SECONDS,
+    DEFAULT_STEPS,
+    MAX_DECISIONS,
+    MAX_SECONDS,
+    MAX_STEPS,
+    RISK_STOP,
+)
+
 logger = logging.getLogger(__name__)
 
 MODES = ("step", "realtime", "virtual_time")
@@ -73,14 +85,7 @@ MODES = ("step", "realtime", "virtual_time")
 MAX_ACTIONS = 40
 #: Values the targeted ``type`` may pick from; more are dropped.
 MAX_VALUES = 20
-MAX_STEPS = 300
-DEFAULT_STEPS = 60
-MAX_SECONDS = 45.0
-DEFAULT_SECONDS = 20.0
 MAX_SETTLE_MS = 1000
-#: Decision requests per call, whatever the mode: the hard bound on spend.
-DEFAULT_DECISIONS = 600
-MAX_DECISIONS = 2000
 #: ``realtime``: the ask clock and the requests in flight.
 MIN_TICK_MS = 50
 DEFAULT_TICK_MS = 50
@@ -103,8 +108,6 @@ LEAD_WINDOW = 20
 WAIT_S = 0.1
 #: Risk questions asked per request; the rest are asked on later decisions.
 RISK_PER_REQUEST = 8
-#: A risk Noul at or above this stops the loop before the action runs.
-RISK_STOP = 0.5
 #: The grid sent as state is cut to this size.
 GRID_CELL_CAP = 64
 #: The characters of one cell a request holds, and the walker's own cap on a cell

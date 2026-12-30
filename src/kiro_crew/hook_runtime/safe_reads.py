@@ -285,14 +285,14 @@ def safe_read_file(path: str, *, canonical_gate: bool = False) -> str:
     def authorize(fd: int) -> None:
         if not _opened_file_matches_validated_path(fd, resolved, canonical_gate=canonical_gate):
             raise PermissionError(f"Blocked: opened file no longer matches safe path: {resolved!r}")
+        if canonical_gate:
+            return  # that check has just asked the same gate about the kernel's name
         fd_real = _fd_real_path(fd)
-        # The gate the read chose: the canonical gate answers inline, off the pool.
-        gate = is_sensitive_canonical_path if canonical_gate else is_sensitive_path
         if fd_real is None:
             return
         # The kernel's name for the open inode has no link left to follow.
         with caller_canonicalised(fd_real):
-            if gate(fd_real):
+            if is_sensitive_path(fd_real):
                 raise PermissionError(f"Blocked: opened sensitive path: {fd_real!r}")
 
     try:
@@ -657,9 +657,10 @@ def safe_read_file_bytes_nolink(
             if opened_real is None or not opened_path_allowed(opened_real):
                 _note_validated_read_refusal("not_allowed", st.st_nlink)
                 return None
-        with os.fdopen(fd, "rb") as fh:
+        # closefd=False: a read that raises must not leave ``finally`` closing a
+        # number fdopen already closed, which another thread may have reused.
+        with os.fdopen(fd, "rb", closefd=False) as fh:
             data = bounded_read(fh, read_limit + 1)
-        fd = -1  # consumed by fdopen
         if len(data) > read_limit:
             # ``allow_truncate`` is for callers whose contract is "show as much
             # as fits" rather than "refuse oversize" -- the artifact store

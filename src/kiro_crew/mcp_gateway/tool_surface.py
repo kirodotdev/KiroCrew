@@ -292,6 +292,33 @@ def describe_surface_change(old: Optional[ToolSurface], new: Optional[ToolSurfac
     return "; ".join(parts)
 
 
+def stale_tool_names(old: Optional[ToolSurface], new: Optional[ToolSurface]) -> frozenset[str]:
+    """The tools in *old* that *new* drops or publishes with another schema.
+
+    A tool that is gone or whose schema moved; an added tool is not stale, for
+    the reason :func:`describe_surface_change` gives. Empty when either side is
+    ``None``: with no anchor there is no claim to contradict, and an unreadable
+    replacement names nothing a caller could tell apart.
+    """
+    if old is None or new is None:
+        return frozenset()
+    return frozenset(name for name, digest in old.items() if new.get(name) != digest)
+
+
+def describe_stale_call(tool: str) -> str:
+    """The error a call to a stale *tool* is answered with.
+
+    One line, with the server-chosen name sanitised like every other name this
+    module reports. It names no other tool: the replacement's whole set is not
+    narrowed to the session's grant, and the re-list it asks for is.
+    """
+    return (
+        f"the MCP server was replaced and its tool {_sanitise(tool)!r} is gone or its "
+        f"input schema changed, so this call was not sent. Read the tool list again "
+        f"and build the call against it"
+    )
+
+
 def _named(names: list[str]) -> str:
     """Comma-joined names, sanitised and bounded, with a count for the rest."""
     shown = ",".join(_sanitise(n) for n in names[:_MAX_NAMED])

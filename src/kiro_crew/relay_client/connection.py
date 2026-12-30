@@ -217,7 +217,7 @@ class HostConnection:
     async def send_token(self, credential: HostCredential) -> None:
         self._credential = credential
         if self.serving:
-            note_host_credential(credential)
+            note_host_credential(self, credential)
         await self.send({"type": "token", "token": credential.token})
 
     async def run(self) -> ConnectionEnd:
@@ -262,6 +262,8 @@ class HostConnection:
             return self._end(ws, detail="the socket closed while sending")
         finally:
             self._ended.set()
+            # Before the cleanup below, which waits for every open stream.
+            note_host_credential(self, None)
             keepalive.cancel()
             self.handoff.cancel()
             self.cut_http_requests = sum(
@@ -275,6 +277,7 @@ class HostConnection:
         """Close this connection from the client's side."""
         self._closing_code = code
         self._ended.set()
+        note_host_credential(self, None)
         ws = self._ws
         if ws is not None and not ws.closed:
             await self._close_ws(ws, code, reason)
@@ -406,6 +409,8 @@ class HostConnection:
                 logger.info(
                     "relay connection silent for %.0f s; replacing it", self._timings.silence
                 )
+                self._ended.set()
+                note_host_credential(self, None)
                 await self._close_ws(ws, 1000)
                 return ConnectionEnd(reached_ready=self.ready.is_set(), detail="silence")
             if msg.type == aiohttp.WSMsgType.TEXT:
@@ -551,8 +556,9 @@ class HostConnection:
                 deprecation.get("minProtocolVersion"),
                 deprecation.get("effectiveAt"),
             )
-        note_host_credential(self._credential)
         self.ready.set()
+        if self.serving:  # not for a ready read after this side began to close
+            note_host_credential(self, self._credential)
         return None
 
     async def _on_ping(self, frame: Dict[str, Any]) -> None:

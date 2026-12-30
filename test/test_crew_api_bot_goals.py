@@ -17,6 +17,9 @@ import test_crew_api_bots as botkit
 import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
+from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
+    published_credential_holds,
+)
 from jsonschema import Draft202012Validator
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
@@ -121,6 +124,11 @@ async def _goals(request: web.Request) -> tuple[int, Any]:
 
 async def _reports(request: web.Request) -> tuple[int, Any]:
     return await _answer(await bot_goals.api_bot_reports(request))
+
+
+def _denied(audit: Any) -> list[dict[str, Any]]:
+    rows = [call.kwargs for call in audit.log_api_access.call_args_list]
+    return [row for row in rows if row.get("outcome") == "denied"]
 
 
 def _valid(body: Any, schema: str) -> None:
@@ -574,3 +582,90 @@ async def test_a_bot_with_no_report_lists_none(world) -> None:
         200,
         {"object": "list", "data": [], "first_id": None, "last_id": None, "has_more": False},
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path, query", [("GOALS", ""), ("REPORTS", ""), ("REPORTS", "include=content")]
+)
+async def test_a_bot_taken_away_during_the_read_is_the_404_of_one_never_given(
+    world, store, clock, audit, monkeypatch, path, query
+) -> None:
+    _three(world)
+    tokens = _grant(store, clock, [REVIEWER])
+    read_goals = member_goals.read_goals
+
+    def _read_then_taken(slug: str, member: str) -> dict[str, Any]:
+        record = read_goals(slug, member)
+        monkeypatch.setattr(store, "bots_in_range", lambda _grant_id, _now_is: [])
+        return record
+
+    monkeypatch.setattr(member_goals, "read_goals", _read_then_taken)
+    route = getattr(bot_goals, f"{path}_PATH")
+    call = _goals if path == "GOALS" else _reports
+    status, body = await call(_as_app(_request(route, REVIEWER, query), store, tokens))
+    assert world.goals == [REVIEWER]
+    assert (status, body["error"]["code"]) == (404, "not_found")
+    assert [row["error"] for row in _denied(audit)] == ["not_found"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("taken", [True, False])
+@pytest.mark.parametrize(
+    "path, query, fails, kept",
+    [
+        ("REPORTS", "after=no-such-report", False, 400),
+        ("REPORTS", "", True, 503),
+        ("GOALS", "", True, 503),
+    ],
+)
+async def test_a_failed_read_of_a_bot_taken_away_is_that_same_404(
+    world, store, clock, monkeypatch, path, query, fails, kept, taken
+) -> None:
+    """A refused cursor and a record that cannot be read tell that the Bot is there."""
+    _three(world)
+    tokens = _grant(store, clock, [REVIEWER])
+    read_goals = member_goals.read_goals
+
+    def _taken_and_read(slug: str, member: str) -> dict[str, Any]:
+        if taken:
+            monkeypatch.setattr(store, "bots_in_range", lambda _grant_id, _now_is: [])
+        if fails:
+            raise member_goals.GoalsUnreadable("private detail")
+        return read_goals(slug, member)
+
+    monkeypatch.setattr(member_goals, "read_goals", _taken_and_read)
+    route = getattr(bot_goals, f"{path}_PATH")
+    call = _goals if path == "GOALS" else _reports
+    status, body = await call(_as_app(_request(route, REVIEWER, query), store, tokens))
+    if not taken:
+        assert status == kept
+        return
+    assert (status, body["error"]["code"]) == (404, "not_found")
+    never = await call(_as_app(_request(route, "no-such-bot", query), store, tokens))
+    assert never[0] == status
+    assert never[1]["error"]["message"] == body["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_grant_that_cannot_be_read_at_the_end_is_503_without_the_goals(
+    world, store, clock, audit, monkeypatch
+) -> None:
+    _three(world)
+    tokens = _grant(store, clock, [REVIEWER])
+    read_goals = member_goals.read_goals
+
+    def _read_then_broken(slug: str, member: str) -> dict[str, Any]:
+        record = read_goals(slug, member)
+
+        def _broken(*_args: Any) -> list[str]:
+            raise OSError("private detail")
+
+        monkeypatch.setattr(store, "bots_in_range", _broken)
+        return record
+
+    monkeypatch.setattr(member_goals, "read_goals", _read_then_broken)
+    status, body = await _goals(_as_app(_request(bot_goals.GOALS_PATH, REVIEWER), store, tokens))
+    assert (status, body["error"]["code"]) == (503, "instance_unavailable")
+    assert "private detail" not in json.dumps(body)
+    assert [row["error"] for row in _denied(audit)] == ["instance_unavailable"]

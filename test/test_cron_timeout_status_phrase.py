@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 import pytest
+from slack_gateway_cron_exec_coverage_helpers import _blind_sel, _cron_cb, _job, _make_orchestrator
 from test_cron_flags_by_job_kind import _agent_job, _one_second_allowances
 
 from kiro_crew.cron import CronJob, CronService
@@ -57,6 +58,17 @@ async def test_a_reaped_run_reads_as_a_time_out(tmp_path: Path) -> None:
     reaped = CronService(base_dir=tmp_path).get_job(running.id)
     assert reaped is not None and reaped.last_status == "error"
     assert _pattern().match(reaped.last_error or ""), reaped.last_error
+
+
+@pytest.mark.asyncio
+async def test_a_command_at_its_own_limit_reads_as_a_time_out() -> None:
+    job = _job(command="sleep 60", timeout=7)  # flake-ok: the limit is the value under test
+    stopped = {"status": "error", "output": "Error: x", "exit_code": -1, "timed_out": True}
+    async with _cron_cb(_make_orchestrator(), sel_obj=_blind_sel(), command_result=stopped) as cb:
+        await cb(job)
+
+    assert job.last_status == "error"
+    assert job.last_error == "Timed out after 7s" and _pattern().match(job.last_error)
 
 
 def test_an_ordinary_failure_does_not_read_as_a_time_out() -> None:

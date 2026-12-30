@@ -204,14 +204,15 @@ test("linux: an accepted verdict stages the build as before", async () => {
 });
 
 for (const osPlatform of ["darwin", "win32"]) {
-  test(`${osPlatform}: the downloaded build is staged at once and never sent to the Linux check`, () => {
+  test(`${osPlatform}: the downloaded build is staged at once and never sent to the Linux check`, async () => {
     const { deps, emit, states } = makeDeps({ osPlatform });
     let asked = 0;
     deps.verifyLinuxUpdate = async () => { asked += 1; return { ok: false, reason: "must not be asked" }; };
     const u = initAutoUpdate(deps);
     emit("update-downloaded", { version: "1.1.0" });
-    assert.strictEqual(asked, 0);
     assert.strictEqual(u.isReady(), true);
+    await flush(); // Windows offers it once it had its try at unpacking it (win-prepare.js)
+    assert.strictEqual(asked, 0);
     assert.ok(states.some((s) => s.state === "downloaded"));
   });
 }

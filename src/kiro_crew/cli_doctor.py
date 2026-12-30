@@ -961,6 +961,8 @@ def _doctor(
         print("  config:      ❌ not found (run kirocrew setup)")
         issues.append("agent config")
 
+    agents._doctor_unusable_settings(issues)
+
     # Model pins across ALL specs, not just the default one. A pin kiro-cli
     # cannot serve kills every session and subagent using that agent seconds
     # after startup, and nothing else reports it before something spawns: the
@@ -972,7 +974,7 @@ def _doctor(
     # miss the very spec a session in this project actually runs, and report a
     # clean bill of health for it.
     _bad_pins = _agent_spec_model_problems(
-        project_dir=proj or None, provider=cfg.agent.provider, backend=cfg.agent.acp_backend
+        project_dir=proj or None, provider=cfg.agent.provider, cfg=cfg
     )
     if _bad_pins is None:
         print("  model pins:  ⚠️  could not check (agent specs unreadable)")
@@ -988,9 +990,12 @@ def _doctor(
     agents._doctor_unreadable_allowed_commands(cfg, proj or None, issues)
     # The same specs' shell and write allowlists, which a Codex session does not apply.
     agents._doctor_codex_unenforced_allowlists(cfg, proj or None, issues)
+    agents._doctor_rejected_hooks_dir(issues)
 
     # ── Config ──
-    dashboard = services._doctor_configuration(cfg, issues)
+    dashboard = services._doctor_configuration(
+        cfg, issues, platform_composed=platform_boot_error is None and ctx is not None
+    )
 
     # ── Effective model (+ which tier decided it) ──
     # After Configuration, deliberately: that section prints the global

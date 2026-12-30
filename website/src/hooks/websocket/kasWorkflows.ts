@@ -15,9 +15,9 @@
  *  re-reads that step's transcript, every loop iteration of it included.
  *
  *  A read already out when a frame arrives may answer from before the change.
- *  A read with an earlier answer is replaced; a first read, which React Query
- *  joins instead of replacing, is read once more after it answers. That rule
- *  is `readKasAgain` in `useKasWorkflows.ts`.
+ *  It is left to answer and show, and read once more after it, however many
+ *  frames arrived meanwhile. That rule is `readKasAgain` in
+ *  `useKasWorkflows.ts`.
  *
  *  A frame sent while this tab's socket was down is not replayed, so each
  *  socket open re-reads the state, every step transcript and every recipe list

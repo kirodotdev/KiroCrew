@@ -472,6 +472,19 @@ def crewmate_pin_for(config: Any, crew: str | None) -> CrewBackendPin | None:
     return CrewBackendPin(str(crew), stored.strip())
 
 
+def crewmate_pins(config: Any) -> dict[str, str]:
+    """Each crew's own harness pin by name, in the spelling the picker shows. Pinned ones only.
+
+    A stored Kiro CLI pin reads as KAS, the harness it runs on.
+    """
+    pins = {str(name): crewmate_pin_for(config, str(name)) for name in config.agents}
+    return {
+        name: str(_backends.backend_from_stored(pin.display_stored))
+        for name, pin in pins.items()
+        if pin is not None
+    }
+
+
 def crew_for_member_id(config: Any, member_id: str) -> str:
     """The ``config.agents`` key whose persisted ``member_id`` is *member_id*, or ``""``."""
     for name, record in config.agents.items():
@@ -1197,6 +1210,29 @@ def kiro_spelling_applies(backend: str | None) -> bool:
     if backend is None:
         return True
     return capabilities_for(backend).model_id_namespace == MODEL_NAMESPACE_ACP
+
+
+def agent_spec_backends(config: Any, agent: str) -> set[str]:
+    """The harnesses that run agent spec *agent*, for judging its ``model`` offline.
+
+    Each Bot that binds it, by declared or by file name, or whose chat runs it
+    (``member_template_id``) uses that Bot's own harness (:func:`crew_model_pin_backend`),
+    or the stored one when that harness cannot start now. ``agent.acp_backend`` counts for
+    the default template, and for a spec no Bot runs.
+    """
+    from kiro_crew.config.loader import default_template, dispatch_kiro_agent, member_template_id
+
+    backends: set[str] = set()
+    for crew, record in config.agents.items():
+        if agent not in (dispatch_kiro_agent(record.kiro_agent), member_template_id(record)):
+            continue
+        try:
+            backends.add(crew_model_pin_backend(config, crew))
+        except CrewmateHarnessUnavailable:
+            backends.add(record.acp_backend.strip())
+    if not backends or agent == dispatch_kiro_agent(default_template(config)):
+        backends.add(config.agent.acp_backend)
+    return backends
 
 
 def harness_for_query(value: str) -> str | None:

@@ -23,6 +23,13 @@ describe('readDesktopAgentState', () => {
     expect(readDesktopAgentState(STATE)).toEqual(STATE)
   })
 
+  it('keeps that helpers of the run still work, and a run ended because nobody could tell', () => {
+    const helped = { ...STATE, run: { ...STATE.run, helpers: true } }
+    expect(readDesktopAgentState(helped)).toEqual(helped)
+    expect(readDesktopAgentState({ ...STATE, run: { ...STATE.run, helpers: 'yes' } })).toEqual(STATE)
+    expect(readDesktopAgentState({ ...STATE, run: { state: 'idle', reason: 'activity_unreadable' } })?.run.reason).toBe('activity_unreadable')
+  })
+
   it('drops a value without a boolean available or a known run state', () => {
     expect(readDesktopAgentState(null)).toBeNull()
     expect(readDesktopAgentState([])).toBeNull()

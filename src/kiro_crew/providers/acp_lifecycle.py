@@ -33,6 +33,7 @@ from kiro_crew.agent_sdk.backends import (
 from kiro_crew.agent_sdk.claude_transcripts import delete_claude_session_files
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files, spawn_env_overrides
 from kiro_crew.agent_sdk.opencode_transcripts import delete_opencode_session_rows
+from kiro_crew.apps.starting_servers import wait_for_starting_app_servers
 from kiro_crew.config.paths import kiro_sessions_dir
 from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 from kiro_crew.providers.acp_model_effort import launch_effort_level
@@ -84,6 +85,9 @@ async def start(self: AcpProvider) -> None:
     if self.memory_mode != "persistent":
         self._client._resume_session_id = ""
     self.essential_delivery.invalidate()
+    # Before the first step that reads the MCP config or an agent file: a starting app's
+    # server is written to both.
+    await wait_for_starting_app_servers()
     if self._disposable_work_dir:
         # The ONE place the directory's provenance is written: before any
         # writer puts a file in it, on every (re)start, idempotent. The
@@ -152,6 +156,26 @@ async def start(self: AcpProvider) -> None:
     await self._bind_unbound_effort()
     if not self._start_effort_applied:
         await self._apply_initial_effort()
+
+
+async def restart(self: AcpProvider) -> None:
+    """Replace the process of a session on its own ``AcpClient``, and so its conversation.
+
+    For a caller whose ``new_conversation`` raised. Nobody continues the old conversation,
+    so its record is deleted, as ``shutdown`` deletes one.
+    """
+    replaced = self.session_id
+    if replaced and (self.is_pi_backend or self.is_goose_backend):
+        await _delete_harness_session(self._client, replaced)
+    # ``ensure_ready`` ends a process marked stalled before it starts another. The new one
+    # would load a session id kept for a reload (``acp/disposed_session.py``).
+    self._client._stdin_stalled = True
+    self._client._resume_session_id = ""
+    try:
+        await self.start()
+    finally:
+        if self.session_id != replaced:
+            await self.cleanup_session(replaced)
 
 
 async def shutdown(self: AcpProvider) -> None:

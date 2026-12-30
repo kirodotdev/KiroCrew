@@ -149,6 +149,7 @@ def test_any_reader_gets_the_rest_with_no_gap_no_repeat_and_the_same_numbers(see
         _valid(event)
     assert whole[-1]["response"]["id"] == record.response_id
     assert whole[-1]["response"]["metadata"] == {"chat": CHAT, "turn": "1"}
+    assert whole[-1]["response"]["crew"]["message_ids"] == []
 
 
 def test_one_message_item_per_segment_and_a_run_given_back_stays_in_its_item() -> None:
@@ -878,8 +879,8 @@ async def _run(events: list[Any]) -> tuple[TurnRecord, list[stream._Turn]]:
     opened: list[stream._Turn] = []
     real = stream.open_turn
 
-    def _spy(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
-        real(state, slot, turn, start_mid)
+    def _spy(state: Any, slot: Any, turn: int, *rest: Any) -> None:
+        real(state, slot, turn, *rest)
         found = stream.running(state, slot.key)
         if found is not None:
             opened.append(found)
@@ -1840,12 +1841,13 @@ TURN_STARTS = {
     ("dashboard/chat_regenerate.py", "api_chat_slot_regenerate"): "regenerate: opens, new id",
     ("dashboard/chat_regenerate.py", "_edit_resend_dispatch"): "edit-resend, slot copy: opens",
     ("dashboard/chat_rewind.py", "_rewind_dispatch"): "rewind, slot copy: opens",
-    ("dashboard/chat_turn/agent_started.py", "_on_agent_turn"): "agent-started: opens",
+    ("dashboard/chat_turn/agent_started.py", "_spawn_agent_turn"): "agent-started: opens",
     ("dashboard/chat_turn/queue_cycle.py", "_run_pending_synthesis"): "subagent synthesis: opens",
     ("dashboard/chat_turn/queue_drain.py", "_start_next_queued_turn"): (
         "queued send, nudge, inject, cron message: opens"
     ),
     ("dashboard/chat_turn/slash_commands.py", "_turn_slash_gate"): "a command's turn: opens",
+    ("channel_host/deliver.py", "_start_loop_turn"): "loop job's wake: opens",
     ("dashboard/crew_api_bot_wake.py", "_run_turn"): "Bot wake: opens",
     ("dashboard/crew_api_responses.py", "_run"): "a /v1/responses turn's chat: not listed",
     (
@@ -1875,8 +1877,8 @@ async def test_a_turn_keeps_the_row_it_opened_at_until_it_ends() -> None:
     seen: list[tuple[Any, ...]] = []
     real = stream.open_turn
 
-    def _spy(state: Any, slot: Any, turn: int, start_mid: str = "") -> None:
-        real(state, slot, turn, start_mid)
+    def _spy(state: Any, slot: Any, turn: int, *rest: Any) -> None:
+        real(state, slot, turn, *rest)
         last = row_mid(slot.messages[-1]) if slot.messages else ""
         seen.append((stream.turn_start(state, slot.key), turn, last, state, slot.key))
 

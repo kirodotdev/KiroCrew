@@ -967,6 +967,7 @@ async def _consolidate(
 
         # Local, so the facade serves no constant its owners do not define.
         from kiro_crew.constants import MAX_SHORT_STRING
+        from kiro_crew.lesson_validation import LESSON_NEGATIVE_INSTRUCTION
 
         tier_mode = _tier_policy.MODE_OFF
         if include_history:
@@ -980,6 +981,7 @@ async def _consolidate(
                 # The same instruction learn_add's schema carries, from one
                 # constant, so both writers ask the model the same question.
                 f'"applies": {LESSON_APPLIES_INSTRUCTION} '
+                f'"negative": {LESSON_NEGATIVE_INSTRUCTION} '
                 + _tier_policy.prompt_rule_for(tier_mode)
                 + '"repo_scope" is OPTIONAL: include it ONLY when the correction is '
                 "genuinely specific to one codebase worked on in the chat. Give a "
@@ -1006,7 +1008,7 @@ async def _consolidate(
         # absent from this consolidation prompt's keys.
 
         from kiro_crew.consolidation_person_facts import PERSON_FACTS_RULE, drop_unwritten_names
-        from kiro_crew.consolidation_semantic_shape import value_from_value_json
+        from kiro_crew.consolidation_semantic_shape import read_delete_flags, value_from_value_json
         from kiro_crew.memory_extraction_guidance import configured_guidance_block
 
         numbered = "\n\n".join(f"{i + 1}. {k}" for i, k in enumerate(keys))
@@ -1097,10 +1099,10 @@ async def _consolidate(
             return None
 
         # Once on the shared result, before it branches to the V1 and V2 (apply_consolidation)
-        # write paths: a fact sent as ``value_json`` is read as its ``value``; a misfiled
-        # ``lesson.*`` item moves to ``lessons`` for that path's dedup instead of a duplicate
-        # semantic row; a new name fact no user turn of the span holds is dropped.
-        result = value_from_value_json(result, self._logger)
+        # write paths: ``delete`` is read as the boolean it names, ``value_json`` as ``value``;
+        # a misfiled ``lesson.*`` item moves to ``lessons`` for that path's dedup, and a new
+        # name fact no user turn of the span holds is dropped.
+        result = value_from_value_json(read_delete_flags(result, self._logger), self._logger)
         result = _reroute_lesson_semantic_keys(result, self._logger)
         held = frozenset(semantic_snapshot) if has_vector else frozenset()
         result = drop_unwritten_names(result, _prompt_rows(chunk), self._logger, held)
@@ -1365,7 +1367,7 @@ async def _consolidate(
                 visible_keys=semantic_visible,
                 # A prefs-only pass verifies a correction quote against the
                 # chunk the model read, not the whole window.
-                messages=unconsolidated if include_history else chunk,
+                messages=_prompt_rows(unconsolidated if include_history else chunk),
                 commit_state=commit_state,
             )
             # Its own hold: an answer with no semantic or episodic row took none.
@@ -1614,13 +1616,10 @@ async def _consolidate(
             # The pending queue's TTL needs the same autonomous step, or an expired
             # candidate leaves only when someone opens the review list. The TTL is
             # read from config at call time, on the worker thread with the prune.
-            from kiro_crew.config.loader import KiroCrewConfig
+            from kiro_crew.skills import prune_pending_by_ttl
 
-            loader = self._skills_loader
             try:
-                await asyncio.to_thread(
-                    lambda: loader.prune_pending(KiroCrewConfig.load().skills.pending_ttl_days)
-                )
+                await asyncio.to_thread(prune_pending_by_ttl, self._skills_loader)
             except Exception:
                 self._logger.debug("Periodic pending-skill prune failed", exc_info=True)
 
@@ -1644,7 +1643,7 @@ async def _consolidate(
         # sub-offset (the head is only partly extracted) and everything else
         # to the whole-message marker.
         if include_history:
-            await self._advance_history_marker(key, attempted, lease)
+            await self._advance_history_marker(key, attempted, lease, ends=lease_heartbeat)
 
     except TranscriptWithheld as exc:
         if not commit_state.committed:

@@ -158,9 +158,9 @@ class TestRunScriptSandboxedErrorPaths:
         real_redact = cron_script.redact
         real_tail = cron_script._output_tail
 
-        def _spy(text: str) -> str:
+        def _spy(text: str, **kw: bool) -> str:
             (kept if in_output[0] else seen).append(len(text))
-            return real_redact(text)
+            return real_redact(text, **kw)
 
         def _tail_spy(text: str) -> str:
             in_output[0] = True
@@ -212,9 +212,9 @@ class TestRunScriptSandboxedErrorPaths:
         seen: list[int] = []
         real_redact = cron_script.redact
 
-        def _spy(text: str) -> str:
+        def _spy(text: str, **kw: bool) -> str:
             seen.append(len(text))
-            return real_redact(text)
+            return real_redact(text, **kw)
 
         monkeypatch.setattr(cron_script, "redact", _spy)
         fake_key = github_classic(seed=63)  # 40 chars, redacted by the plan
@@ -232,9 +232,9 @@ class TestRunScriptSandboxedErrorPaths:
             result = run_script_sandboxed("/f.py:run", "j1", "")
         assert result["status"] == "error"
         assert fake_key not in result["error"]
-        # The head of the replacement marker survives the slice, proving the
-        # straddling key was whole inside the window when redaction ran.
-        assert "[REDACTED:" in result["error"]
+        # No part of the straddling key survives the slice, which shows it was
+        # whole inside the window when redaction ran.
+        assert not any(fake_key[i : i + 8] in result["error"] for i in range(len(fake_key) - 7))
         assert seen, "redact was never called on the captured stdout"
         assert max(seen) <= _MAX_BAD_OUTPUT_HEAD + _REDACT_STRADDLE_MARGIN
 
@@ -734,10 +734,17 @@ class TestKillBroadcastGuard:
         # nosemgrep: kirocrew.mock-pid-allocatable -- pre-existing literal pid on a mocked process moved verbatim; tracked for a de-flake pass
         proc.pid = 2**22 + 54321  # nonexistent real int pid
         proc.poll.return_value = None  # "still running"
+        proc.returncode = None
         proc.terminate.side_effect = OSError("terminate failed")
         _RUNNING_PROCS["flagleak"] = proc
         try:
-            assert kill_running_process("flagleak") is False
+            # No group and no tree to signal, so terminate() is what is left to try.
+            with (
+                patch("kiro_crew.cron_script._resolve_safe_pgid", return_value=None),
+                patch.object(pc, "kill_process_tree", side_effect=ProcessLookupError),
+            ):
+                assert kill_running_process("flagleak") is False
+            proc.terminate.assert_called_once_with()
             assert "flagleak" not in _CANCELLED_PROC_JOBS
         finally:
             _RUNNING_PROCS.pop("flagleak", None)
@@ -891,7 +898,9 @@ class TestPostKillDrainTimeoutHardening:
         with (
             patch("kiro_crew.cron_script.resolve_script_path", return_value=("/f.py", "run")),
             patch("kiro_crew.cron_script.wrap_argv", return_value=(["true"], None)),
-            patch("subprocess.Popen", return_value=mock_proc),
+            # This thread's spawn only: the path resolver's pool spawns its children on
+            # its own thread, and a mock there would count their pipe closes here.
+            patch_on_this_thread("subprocess.Popen", return_value=mock_proc),
             patch(
                 # Stub the reap at the shim, NOT via the subprocess.Popen patch above:
                 # same reason as TestRunScriptSandboxedTimeout.
@@ -944,7 +953,8 @@ class TestPostKillDrainTimeoutHardening:
         mock_proc.pid = 2**22 + 12345  # > PID_MAX default, never a real pid
         mock_proc.communicate.side_effect = sp.TimeoutExpired("cmd", 30)
         with (
-            patch("subprocess.Popen", return_value=mock_proc),
+            # This thread's spawn only, as in the script test above.
+            patch_on_this_thread("subprocess.Popen", return_value=mock_proc),
             patch("kiro_crew.platform_compat.kill_process_tree", return_value=True),
         ):
             result = run_command_sandboxed("sleep 30", timeout=30)
@@ -953,6 +963,7 @@ class TestPostKillDrainTimeoutHardening:
             "status": "error",
             "output": "Error: Command timed out after 30s",
             "exit_code": -1,
+            "timed_out": True,
         }
         mock_proc.stdout.close.assert_called_once()
         mock_proc.stderr.close.assert_called_once()

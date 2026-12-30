@@ -383,8 +383,9 @@ def test_the_ledger_reports_procfs_as_available_on_linux(probe) -> None:
 def test_a_platform_without_procfs_gets_nulls_not_guesses(
     probe, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """macOS and Windows keep the Python columns and null the kernel ones."""
+    """macOS keeps the Python columns and nulls the kernel ones."""
     monkeypatch.setattr(dt.platform_compat, "IS_LINUX", False)
+    monkeypatch.setattr(dt.platform_compat, "IS_WINDOWS", False)
     ledger = dt.ledger_now()
     assert ledger["procfs_available"] is False
     assert ledger["runqueue_wait_pct"] is None

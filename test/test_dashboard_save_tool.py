@@ -810,7 +810,7 @@ def test_the_tool_is_on_the_panel_server_and_takes_no_target():
 
     tool = next(t for t in mcp_panel._tool_definitions() if t["name"] == "dashboard_save")
     props = tool["inputSchema"]["properties"]
-    assert set(props) == {"model", "view", "view_file", "theme", "widgets"}
+    assert set(props) == {"model", "view", "view_file", "theme", "widgets", "refresh", "summaries"}
     # Theme and widgets are optional: an MCP client can drop an empty object before
     # it arrives, and a save without widgets keeps the stored ones. The page is
     # `view` or `view_file`, one of the two, which the route checks.
@@ -1340,8 +1340,9 @@ def test_the_tool_description_tells_the_agent_about_the_check():
 
     assert "`verification`" in tool["description"]
     assert "offline" in tool["description"]
-    # A page that stops at an unfetched library is not a page to fix.
-    assert "`skipped`, not `failed`" in tool["description"]
+    # A page that stops at an unfetched library is a page to fix: the tab loads none either.
+    assert "stops at that library's name is `failed`" in tool["description"]
+    assert "ship the library in `view.html` as inline script" in tool["description"]
     # The page never sees the record, and the agent is told what it ran over instead.
     assert "SYNTHETIC copy" in tool["description"]
     assert "never sees the record" in tool["description"]

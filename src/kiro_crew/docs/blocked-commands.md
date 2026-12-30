@@ -26,8 +26,8 @@ Whether your setup reaches the agent depends on what its chat can see:
 | The chat runs on | What `aws` in the chat can read |
 |---|---|
 | The `standard` sandbox tier (the default) | `~/.aws`. Your setup works as it does in your terminal. |
-| The `strict` tier | Nothing of `~/.aws`. No file route works. |
-| The `cc` tier | Only `~/.aws/config`. The supported route is a `credential_process` in that file. |
+| The `strict` tier, on Linux with user namespaces or macOS under Kiro Crew's Seatbelt | Nothing of `~/.aws`. No file route works. |
+| The `cc` tier, on Linux with user namespaces or macOS under Kiro Crew's Seatbelt | Only `~/.aws/config`. The supported route is a `credential_process` in that file. |
 | An agent harness Kiro Crew masks | Nothing of `~/.aws` on any tier; on `codex` only `~/.aws/config`. |
 
 `strict` comes from your sandbox settings (`agent.sandbox`,
@@ -35,10 +35,11 @@ Whether your setup reaches the agent depends on what its chat can see:
 from such a floor, and your settings do not lower a floor. Something outside
 Kiro Crew can hide your AWS files too, such as a sandbox the host runs agents
 in. When `aws` in a chat finds no credentials, or says a profile could not be
-found, the agent is told not to retry that command: a
+found, and the chat can see your AWS files (as on the `standard` tier), the
+agent is told to refresh the credentials with your own credential command and
+run `aws` again. Where your files are hidden, it is told not to retry that command: a
 profile flag does not help there, and neither does a credential command run in
-the chat's shell (such as `ada`), which cannot reach your files or sign-in from
-there.
+the chat's shell, which cannot reach your files or sign-in from there.
 
 The agent can then ask Kiro Crew for access instead, with the `aws_access`
 tool. It does not matter what hides the files: a sandbox tier of Kiro Crew's,
@@ -73,9 +74,15 @@ the sandbox tier, Kiro Crew does not hand out AWS credentials, and no sign-in
 changes that. The agent is told so, and asks you which way to AWS that host's
 administrator set up. You get no AWS confirm card for it.
 
-Each chat is also told this once, before any refusal, in an `[AWS ACCESS]` note
-on its first turn and again after a compaction. A Bot's own chat is told that
-its worker does AWS work.
+Each chat is also told the first steps once, before any refusal, in an
+`[AWS ACCESS]` note on its first turn and again after a compaction: run `aws`
+plainly, refresh with your own credential command where the chat can see your
+AWS files, and otherwise do not retry it but ask once with `aws_access`. When
+that tool gives no access, its answer says what can hide your AWS files. An agent that does not
+have the tool is told all of this in the note. A Bot's own chat is told that
+its worker does AWS work. A dispatch-only conductor's chat (the goal, pipeline
+and security conductors) is told AWS work is a work item, with the plain-`aws`,
+profile, own-credential-command, no-retry, `aws_access` and `aws login` rules.
 
 AWS keys set in the environment the gateway runs in are not passed to agents:
 the key id, the secret key, the session token and the older security token
@@ -100,7 +107,7 @@ pins it.
 | Enterprise SSO session | the SSO cookie store on a corporate host | A live session token. Fenced for reading as well as writing, so it cannot be copied into a cookie jar either. |
 | The governance trust root | `security_policy.json`, `profiles/`, `admission_policy.json`, `denied_commands.json` | This is the ceiling the agent is governed by. File tools and the tool gate refuse these files, and the OS sandbox makes them read-only to agent code, so the agent cannot write (and so cannot disable) its own ceiling. Reading them is allowed by design. |
 | Exfiltration shapes | `curl -d @file`, `wget --post-file`, `/dev/tcp/` redirects | Reading a local file into an outbound request body is indistinguishable from exfiltration, whatever the destination. |
-| Destructive operations | `rm -rf /opt/build`, `terraform destroy`, `TRUNCATE TABLE`, `aws … delete-*` | Irreversible. These rules are off until you turn them on (see below). One part is always on: deleting the filesystem root or your home directory itself (`rm -rf /`, `rm -rf ~`, in any spelling, `sudo` included) is refused with no switch and no override; paths under them follow the rules' switches. The SQL rules match the statement's text anywhere on the line, so a heredoc or `printf` that merely writes the words is refused too — see **Statement text, not just statements** below. |
+| Destructive operations | `rm -rf /opt/build`, `terraform destroy`, `TRUNCATE TABLE`, `aws … delete-*` | Irreversible. These rules are off until you turn them on (see below). One part is always on: deleting the filesystem root or your home directory itself, in a spelling it reads as one of them, is refused with no switch and no override, `sudo` included; paths under them follow the rules' switches. For example, it refuses the root written `/` and your home written `~`, `~/`, `$HOME`, `${HOME}` or `"$HOME"`, after `rm -rf`, `rm -Rf`, `rm -fr`, `rm -r -f`, `rm -R -f`, `rm --recursive --force` or `rm -rf --`. It does not read your home written as its full path, such as `/home/<you>` or `/root`: with the `local-destructive-rm-rf-root` rule on, `rm -rf /home/<you>` is refused, and so are `rm -Rf`, `rm -rF` and `RM -RF` on it, because the rule ignores letter case; `rm -fr`, `rm -r -f`, `rm -R -f`, `rm --recursive --force` and `rm -rf --` on that path are not. The SQL rules match the statement's text anywhere on the line, so a heredoc or `printf` that merely writes the words is refused too — see **Statement text, not just statements** below. |
 | Self-protection | minting a dashboard token, killing the gateway, an inline interpreter that imports Kiro Crew | Prevents the agent from escalating its own access or shutting down its supervisor. |
 | ssh to this machine | `ssh` to `localhost`, `scp`/`sftp`/`rsync` to a loopback address or one of this host's own names; `git` or `tar` over an ssh transport to the same targets (`git clone localhost:repo`, `git fetch ssh://127.0.0.1/repo`, `tar -cf localhost:out.tar dir`, or a `GIT_SSH_COMMAND`/`core.sshCommand`/`ext::`/`--rsh-command` value that dials this host) | sshd runs outside the agent sandbox, so a connection back to this host is an unsandboxed login shell. A target not yet classified as remote is refused too. A loopback port you listed as a tunnel to another machine is allowed (see below). Local `git` work, a clone of a local path or an http(s) URL, a fetch from another host and a local `tar` archive are not affected. |
 | Very deep nesting | a command with more than 32 `$( )`, `<( )` or `>( )` substitutions open inside each other | Each rule re-reads every nested body, so the cost grows with the depth; past 32 no rule can read the command in bounded time. The refusal says `substitution nesting deeper than 32` and asks for a flatter command. No session override waives it. Backticks and plain `( )` groups do not count. |
@@ -485,8 +492,8 @@ rows you turned off, and turning one back on makes it ask again.
 **Turn all off** stops every row from asking at once, after a confirm step;
 you can still turn single rows back on, and **Turn all on** makes every row ask
 again.
-Only commands typed through a CLI are seen; SDK calls (boto3, Terraform, CDK) are
-not.
+Only commands typed through a CLI are seen, also through a function or a variable the
+same command line sets. SDK calls (boto3, Terraform, CDK) are not.
 
 ## Related
 

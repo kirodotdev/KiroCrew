@@ -51,6 +51,7 @@ from kiro_crew.monitoring.pull_request import (
     comment_body_fingerprint,
     opaque_provider_check_identity,
     provider_error_result,
+    provider_timestamp,
 )
 from kiro_crew.security import redact
 
@@ -96,7 +97,9 @@ _MAX_SUBJECTS_PER_QUERY = 25
 # interpolated into a query document. Every one of those travels as a typed
 # GraphQL variable instead.
 _ALIAS_RE = re.compile(r"^s(\d+)$")
-_PR_CORE_SELECTION = "number state isDraft headRefOid mergeable mergeStateStatus reviewDecision"
+_PR_CORE_SELECTION = (
+    "number state isDraft headRefOid mergeable mergeStateStatus reviewDecision mergedAt closedAt"
+)
 _ROLLUP_SELECTION = """
 headRefOid
 commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:PAGE_SIZE,after:$CURSOR){
@@ -242,6 +245,9 @@ class GitHubPullRequestResponse:
     pr_comment_body_digest: str = ""
     #: ``PullRequestFacts.person_comment_digest``, set from the same read.
     person_comment_digest: str = ""
+    #: ``mergedAt`` for a merged pull request, ``closedAt`` for a closed one
+    #: (``provider_timestamp``); "" while open or when GitHub sent none.
+    ended_at: str = ""
 
 
 GitHubPullRequestProbeResult = PullRequestProbeResult
@@ -1111,6 +1117,9 @@ def _normalize_response(
         checks_complete=checks_complete,
         unresolved_review_threads=unresolved_review_threads,
         review_threads_complete=review_threads_complete,
+        ended_at=provider_timestamp(
+            raw.get("mergedAt") if raw["state"] == "MERGED" else raw.get("closedAt")
+        ),
     )
 
 
@@ -1439,6 +1448,8 @@ def _rest_primary_node(raw: Mapping[str, Any]) -> dict[str, Any]:
         "mergeable": _REST_MERGEABLE[mergeable] if isinstance(mergeable, bool) else "UNKNOWN",
         "mergeStateStatus": _rest_enum(raw.get("mergeable_state")),
         "reviewDecision": _REST_ABSENT_REVIEW_DECISION,
+        "mergedAt": raw.get("merged_at"),
+        "closedAt": raw.get("closed_at"),
     }
 
 
@@ -1617,6 +1628,7 @@ def _build_result(
         previous_observation=previous_observation,
         response=response,
         supplemental_provider_error=supplemental_provider_error,
+        ended_at=response.ended_at,
     )
 
 

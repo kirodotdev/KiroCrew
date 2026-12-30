@@ -75,6 +75,17 @@ _TEXT = {
         (("GitHub-এ {n}টি PR",) * 2, ("{n}টি কাজ",) * 2, ("{n}টি চ্যাট",) * 2),
     ),
 }
+# The same two lines for a thread with no goal to name: with counts, and without.
+_NO_GOAL = {
+    "en": ("Checking {parts}.", "Catching you up."),
+    "zh": ("正在查看{parts}。", "正在整理进展。"),
+    "ja": ("{parts}を確認しています。", "進み具合をまとめています。"),
+    "ko": ("{parts} 확인 중이에요.", "진행 상황을 정리하고 있어요."),
+    "ru": ("Проверяю: {parts}.", "Подвожу итоги."),
+    "uk": ("Перевіряю: {parts}.", "Підсумовую стан справ."),
+    "hi": ("{parts} जाँचे जा रहे हैं।", "आपके लिए हाल तैयार हो रहा है।"),
+    "bn": ("{parts} দেখা হচ্ছে।", "খবর গোছানো হচ্ছে।"),
+}
 
 
 def _goal_cut(short: str) -> int:
@@ -88,9 +99,12 @@ def _goal_cut(short: str) -> int:
 def checking_text(language: str, goal: str, prs: int, tasks: int, chats: int) -> str:
     """The indicator caption in *language* (English when unknown).
 
-    Zero counts are left out; with none left the line names only the goal.
+    Zero counts are left out; with none left the line names only the goal. An
+    empty *goal* is left out of the line, never drawn as empty quotes.
     """
     with_parts, goal_only, joiner, forms = _TEXT.get(language, _TEXT["en"])
+    if not goal.strip():
+        with_parts, goal_only = _NO_GOAL.get(language, _NO_GOAL["en"])
     short = " ".join(goal.split())
     if len(short) > _MAX_GOAL_CHARS:
         short = short[: _goal_cut(short)].rstrip() + "…"

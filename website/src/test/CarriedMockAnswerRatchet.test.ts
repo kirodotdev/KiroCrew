@@ -33,6 +33,20 @@
  *    relative import names (`resetCase()` from `'../test/setup'`) counts as the
  *    assignment that function makes, itself or through a function of its own
  *    module it calls, to an exported `let` the test file imports too.
+ * A hook's assignment to a holder clears an answer only when it drops the mock: a
+ * new mock, a literal, a function or a factory's result. Putting a saved mock back
+ * (`api.x = original`) undoes a test's own mock on `api.x` but keeps the answer
+ * set on `original`; reset it after the put-back through the holder
+ * (`vi.mocked(api.x).mockReset()`) or with `vi.resetAllMocks()`, since resets are
+ * matched by the holder path. Putting a saved whole holder back (`api = saved`)
+ * undoes neither. Accepted limits: a reset through the saved alias
+ * (`vi.mocked(original).mockReset()`) is not credited, a hook that sets an answer
+ * and then puts that mock back is flagged even when no test touches the mock (a
+ * deliberate over-flag), a put-back under a condition is not seen, and a
+ * `vi.resetAllMocks()` after a put-back forgets it, so a renewal above the put-back
+ * still undoes a test's own mock stored below it.
+ * A put-back is a value read off a module-level `const` saved from a holder
+ * (`const original = api.listInstances`); any other value counts as a new one.
  * A hook keeps an answer only with a statement that runs every time the hook
  * does: not under a branch, after an early `return` or `throw`, or inside a
  * callback. A name means the mock its own `describe` declares, so a hook's
@@ -51,7 +65,9 @@
  * unconditional `beforeEach` sets into the tests of another `describe`, nor a
  * mock a test stores on a global (`window`, `Element.prototype`), nor a mock a
  * helper stores that no test or hook visibly calls (`H.install()`). It credits a
- * test's put-back without checking that it comes after the store. Upgrade if a
+ * test's put-back without checking that it comes after the store, and takes a
+ * factory's result or an object literal a hook assigns to a holder to hold new
+ * mocks (`api = { ...saved }` keeps the old ones). Upgrade if a
  * carried answer slips through that way.
  *
  * The baseline freezes the files that carried answers when this ratchet landed.
@@ -113,6 +129,30 @@ function rootIdentifier(expr: ts.Expression, sf: ts.SourceFile): string | null {
   return ts.isIdentifier(e) ? e.text : null
 }
 
+/**
+ * The name a value is read off: `api` for `api.x`, `vi.mocked(api).x` or `api.x.mockClear()`, which hand back the
+ * mock itself; null for anything else (a call, a literal, a function, an expression).
+ */
+function readRoot(value: ts.Expression, sf: ts.SourceFile): string | null {
+  let e = unwrap(value)
+  for (;;) {
+    if (isViMocked(e, sf)) e = unwrap(e.arguments[0])
+    else if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && /^mock[A-Z]/.test(e.expression.name.text)) {
+      e = unwrap(e.expression.expression)
+    } else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = unwrap(e.expression)
+    else break
+  }
+  return ts.isIdentifier(e) && e.text !== 'undefined' ? e.text : null
+}
+
+/**
+ * A module-level `const` whose value is read off a holder (`const original = api.listInstances`) is a saved copy:
+ * assigning it, or a read off it, to a holder puts the old mock back. Any other value may be new, so it counts as one.
+ */
+const savedCopyName = (node: ts.VariableDeclaration, sf: ts.SourceFile): string | null =>
+  ts.isIdentifier(node.name) && node.initializer && ts.isVariableDeclarationList(node.parent)
+    && (node.parent.flags & ts.NodeFlags.Const) !== 0 && readRoot(node.initializer, sf) !== null ? node.name.text : null
+
 /** A `vi.fn()` or `vi.spyOn()` made right there, under any setter chain, is new to the test. */
 function isFreshMock(expr: ts.Expression, sf: ts.SourceFile): boolean {
   let e = unwrap(expr)
@@ -168,19 +208,26 @@ function capturedNames(holder: ts.Expression, sf: ts.SourceFile): { prefixes: st
 }
 
 type Context = 'module' | 'helper' | 'hook' | 'test'
+type ResetCreditStep =
+  | { kind: 'call' | 'putBack' | 'renew' | 'reset' | 'sureSet'; name: string }
+  | { kind: 'resetAll' }
+  /** An assignment, a renewal or a put-back once the file's saved copies are all known; `own` are the names its function declares. */
+  | { kind: 'assign'; name: string; value: ts.Expression; own: Set<string> }
 
 /** What one test, hook or module-level helper does to mocks. */
 interface MockWrites {
   /** Persistent answers it sets. */
   sets: Set<string>
-  /** Persistent answers it sets every time it runs. */
+  /** A hook's persistent answers it sets every time it runs, as its replayed steps leave them. */
   sureSets: Set<string>
   /** One-shot (`...Once`) answers it queues. */
   queues: Set<string>
-  /** Mocks it resets (`mockReset`, `mockRestore`) or replaces by assignment, every time it runs. */
+  /** A hook's mocks it resets (`mockReset`, `mockRestore`) or renews by assignment, every time it runs, as its replayed steps leave them. */
   resets: Set<string>
   /** Holders it assigns, every time it runs: `api.x = ...` or `api = ...`. */
   reassigns: Set<string>
+  /** Holders a hook assigns a new value or empties, every time it runs, as its replayed steps leave them: not a put-back such as `api.x = original`. */
+  renews: Set<string>
   /** Holders a test, or a helper it calls, points at a new mock (`api.x = vi.fn()`); only a reassignment undoes that. */
   replaces: Set<string>
   /** Identifiers it calls: helpers and `captureMockDefaults` restorers. */
@@ -189,11 +236,17 @@ interface MockWrites {
   sureCalls: Set<string>
   /** Holders a test puts back every time it runs, in a `finally` or an `onTestFinished` callback. */
   restores: Set<string>
-  /** Whether it runs `vi.resetAllMocks()` every time it runs. */
+  /** Guaranteed reset-like effects in source order for hooks and helpers. */
+  resetSteps: ResetCreditStep[]
+  /** Whether a hook runs `vi.resetAllMocks()` every time it runs, itself or through its helpers. */
   resetsAll: boolean
 }
 
-interface Hook extends MockWrites { scope: number; kind: 'before' | 'after' }
+interface Hook extends MockWrites {
+  scope: number; kind: 'before' | 'after'
+  /** Holders it puts back that no later step renews, resets or sets again, as its replayed steps leave them. */
+  putBacks: Set<string>
+}
 interface TestCase extends MockWrites { scope: number }
 
 /**
@@ -202,11 +255,13 @@ interface TestCase extends MockWrites { scope: number }
  */
 interface Locals {
   names: Set<string>; freshMocks: Set<string>; aliases: Map<string, string>
+  /** Every name the hook or helper declares, parameters included: one shadows a saved copy of that name. */
+  own: Set<string>
   /** A test's guaranteed assignments in a `finally` or `onTestFinished`, judged once the whole test is read. */
   putBack: { name: string; value: ts.Expression }[]
 }
 
-const noLocals = (names = new Set<string>()): Locals => ({ names, freshMocks: new Set(), aliases: new Map(), putBack: [] })
+const noLocals = (names = new Set<string>()): Locals => ({ names, freshMocks: new Set(), aliases: new Map(), own: new Set(), putBack: [] })
 
 /** A function's parameter names: a mock passed in is the caller's to name, not this scan's. */
 function paramNames(fn: ts.Node | undefined): Set<string> {
@@ -250,9 +305,19 @@ function branches(node: ts.Node): (child: ts.Node) => boolean {
 /** The identifier a mock name starts from: `api` for `api.listInstances`. */
 const nameRoot = (name: string) => /^[A-Za-z_$][\w$]*/.exec(name)?.[0] ?? ''
 
+const isHolderOrDescendant = (name: string, holder: string) =>
+  name === holder || name.startsWith(`${holder}.`) || name.startsWith(`${holder}[`)
+
+/** A put-back invalidates reset-like credit earned on that holder or anything below it. */
+function dropResetCredits(name: string, ...credits: Set<string>[]) {
+  for (const credit of credits) {
+    for (const candidate of credit) if (isHolderOrDescendant(candidate, name)) credit.delete(candidate)
+  }
+}
+
 const noWrites = (): MockWrites => ({
-  sets: new Set(), sureSets: new Set(), queues: new Set(), resets: new Set(), reassigns: new Set(), replaces: new Set(),
-  calls: new Set(), sureCalls: new Set(), restores: new Set(), resetsAll: false,
+  sets: new Set(), sureSets: new Set(), queues: new Set(), resets: new Set(), reassigns: new Set(), renews: new Set(), replaces: new Set(),
+  calls: new Set(), sureCalls: new Set(), restores: new Set(), resetSteps: [], resetsAll: false,
 })
 
 /** The assignments `body` makes every time it runs: its expression statements up to one that can exit. */
@@ -270,22 +335,30 @@ function sureAssignments(body: ts.ConciseBody): ts.BinaryExpression[] {
   return found
 }
 
+type ModuleReassignStep = { kind: 'call' | 'putBack' | 'renew'; name: string }
+/** One assignment a module function makes to an exported `let`: a new value, or a saved one put back. */
+export type ModuleReassign = { kind: 'putBack' | 'renew'; name: string }
+
 /**
- * The module-level `let`s each function of a module assigns every time it runs, itself or through a
- * function of the same module it calls every time (one level): `installBridge` and a reset that calls it
- * both give `bridge` a new value. Only exported names, the ones a test file can import.
+ * The assignments to module-level `let`s each function of a module makes every time it runs, in source
+ * order, itself or through a function of the same module it calls every time (one level): `installBridge`
+ * and a reset that calls it both give `bridge` a new value, and `putBack` puts a saved one back. Only
+ * exported names, the ones a test file can import.
  */
-export function moduleReassigns(source: string, fileName = 'x.ts'): Map<string, Set<string>> {
+export function moduleReassigns(source: string, fileName = 'x.ts'): Map<string, ModuleReassign[]> {
   const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true,
     fileName.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
   const exported = (s: ts.Statement) => ts.canHaveModifiers(s) && !!ts.getModifiers(s)?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)
   const lets = new Set<string>()
+  const saved = new Set<string>()
   const bodies = new Map<string, ts.ConciseBody>()
   for (const statement of sf.statements) {
     if (ts.isVariableStatement(statement)) {
       const isLet = (statement.declarationList.flags & ts.NodeFlags.Let) !== 0
       for (const d of statement.declarationList.declarations) {
         if (isLet && exported(statement)) for (const name of declaredNames(d.name)) lets.add(name)
+        const savedName = savedCopyName(d, sf)
+        if (savedName) saved.add(savedName)
         if (ts.isIdentifier(d.name) && d.initializer && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer))) {
           bodies.set(d.name.text, d.initializer.body)
         }
@@ -293,25 +366,49 @@ export function moduleReassigns(source: string, fileName = 'x.ts'): Map<string, 
     }
     if (ts.isFunctionDeclaration(statement) && statement.name && statement.body) bodies.set(statement.name.text, statement.body)
   }
-  const direct = new Map<string, { assigns: Set<string>; calls: Set<string> }>()
+  const direct = new Map<string, ModuleReassignStep[]>()
   for (const [name, body] of bodies) {
-    const assigns = new Set<string>()
-    for (const a of sureAssignments(body)) { const left = unwrap(a.left); if (ts.isIdentifier(left) && lets.has(left.text)) assigns.add(left.text) }
-    const calls = new Set<string>()
+    const steps: ModuleReassignStep[] = []
+    // A parameter or local of the function's own shadows a saved copy of the same name.
+    const own = paramNames(body.parent)
+    if (ts.isBlock(body)) {
+      for (const statement of body.statements) {
+        if (ts.isVariableStatement(statement)) for (const d of statement.declarationList.declarations) for (const n of declaredNames(d.name)) own.add(n)
+        if (ts.isFunctionDeclaration(statement) && statement.name) own.add(statement.name.text)
+      }
+    }
+    // A call counts only as a statement of a block body, as on main, and only when it names no parameter or local.
+    const take = (expression: ts.Expression, isStatement: boolean) => {
+      const e = unwrap(expression)
+      if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const left = unwrap(e.left)
+        if (ts.isIdentifier(left) && lets.has(left.text)) {
+          const root = readRoot(e.right, sf)
+          steps.push({ kind: root && saved.has(root) && !own.has(root) ? 'putBack' : 'renew', name: left.text })
+        }
+      } else if (isStatement && ts.isCallExpression(e) && ts.isIdentifier(e.expression) && !own.has(e.expression.text)) {
+        steps.push({ kind: 'call', name: e.expression.text })
+      }
+    }
     if (ts.isBlock(body)) {
       for (const statement of body.statements) {
         if (mayExit(statement)) break
-        const e = ts.isExpressionStatement(statement) ? unwrap(statement.expression) : undefined
-        if (e && ts.isCallExpression(e) && ts.isIdentifier(e.expression)) calls.add(e.expression.text)
+        if (ts.isExpressionStatement(statement)) take(statement.expression, true)
       }
-    }
-    direct.set(name, { assigns, calls })
+    } else take(body, false)
+    direct.set(name, steps)
   }
-  const result = new Map<string, Set<string>>()
-  for (const [name, { assigns, calls }] of direct) {
-    const all = new Set(assigns)
-    for (const callee of calls) for (const v of direct.get(callee)?.assigns ?? []) all.add(v)
-    if (all.size) result.set(name, all)
+  const flatten = (steps: ModuleReassignStep[], into: ModuleReassign[], includeCalls: boolean) => {
+    for (const step of steps) {
+      if (step.kind !== 'call') into.push({ kind: step.kind, name: step.name })
+      else if (includeCalls) flatten(direct.get(step.name) ?? [], into, false)
+    }
+  }
+  const result = new Map<string, ModuleReassign[]>()
+  for (const [name, steps] of direct) {
+    const effects: ModuleReassign[] = []
+    flatten(steps, effects, true)
+    if (effects.length) result.set(name, effects)
   }
   return result
 }
@@ -332,6 +429,7 @@ export function carriedMockAnswers(source: string, fileName = 'x.test.tsx', impo
   const declared = new Map<number, Set<string>>()
   const helpers = new Map<string, MockWrites>()
   const restorers = new Map<string, { prefixes: string[]; names: string[] }>()
+  const savedCopies = new Map<string, true>()
   const named = (expr: ts.Expression, locals: Locals) => {
     const name = mockName(expr, sf)
     const alias = locals.aliases.get(nameRoot(name))
@@ -357,10 +455,14 @@ export function carriedMockAnswers(source: string, fileName = 'x.test.tsx', impo
         return
       }
       if (HOOKS.has(fn) && ts.isIdentifier(node.expression)) {
-        const hook: Hook = { ...noWrites(), scope, kind: fn === 'beforeEach' ? 'before' : 'after' }
+        const hook: Hook = { ...noWrites(), scope, kind: fn === 'beforeEach' ? 'before' : 'after', putBacks: new Set() }
         hooks.push(hook)
-        for (const arg of node.arguments) if (ts.isIdentifier(arg)) { hook.calls.add(arg.text); hook.sureCalls.add(arg.text) }
-        if (body) visit(body.body, 'hook', scope, hook, noLocals(new Set(locals.names)))
+        for (const arg of node.arguments) if (ts.isIdentifier(arg)) {
+          hook.calls.add(arg.text)
+          hook.sureCalls.add(arg.text)
+          hook.resetSteps.push({ kind: 'call', name: arg.text })
+        }
+        if (body) visit(body.body, 'hook', scope, hook, { ...noLocals(new Set(locals.names)), own: paramNames(body) })
         return
       }
       if (body && TEST_FNS.has(fn)) {
@@ -382,20 +484,26 @@ export function carriedMockAnswers(source: string, fileName = 'x.test.tsx', impo
       }
       if (ctx !== 'module' && writes && ts.isIdentifier(node.expression)) {
         writes.calls.add(node.expression.text)
-        if (!maybe) writes.sureCalls.add(node.expression.text)
+        if (!maybe) {
+          writes.sureCalls.add(node.expression.text)
+          if (ctx === 'hook' || ctx === 'helper') writes.resetSteps.push({ kind: 'call', name: node.expression.text })
+        }
       }
       if (ctx !== 'module' && writes && ts.isPropertyAccessExpression(node.expression)) {
         const method = node.expression.name.text
         const receiver = node.expression.expression
-        if (node.expression.getText(sf) === 'vi.resetAllMocks' && !maybe) writes.resetsAll = true
+        if (node.expression.getText(sf) === 'vi.resetAllMocks' && !maybe && (ctx === 'hook' || ctx === 'helper')) {
+          writes.resetSteps.push({ kind: 'resetAll' })
+        }
         const once = ONCE_SETTERS.has(method)
-        if (RESETTERS.has(method)) { if (!maybe) writes.resets.add(named(receiver, locals)) }
-        else if (SETTERS.has(method) || once) {
+        if (RESETTERS.has(method)) {
+          if (!maybe && (ctx === 'hook' || ctx === 'helper')) writes.resetSteps.push({ kind: 'reset', name: named(receiver, locals) })
+        } else if (SETTERS.has(method) || once) {
           const root = rootIdentifier(receiver, sf)
           if (!isFreshMock(receiver, sf) && !(root && locals.names.has(root))) {
             const name = named(receiver, locals)
             ;(once ? writes.queues : writes.sets).add(name)
-            if (!once && !maybe) writes.sureSets.add(name)
+            if (!once && !maybe && (ctx === 'hook' || ctx === 'helper')) writes.resetSteps.push({ kind: 'sureSet', name })
           }
         }
       }
@@ -412,15 +520,17 @@ export function carriedMockAnswers(source: string, fileName = 'x.test.tsx', impo
         if (module !== undefined && named && ts.isNamedImports(named)) {
           // The module's own names, as this file imports them: `{ bridge as b }` reads `bridge` as `b`.
           const local = new Map(named.elements.map(e => [(e.propertyName ?? e.name).text, e.name.text]))
-          for (const [fnName, vars] of moduleReassigns(module, specifier)) {
+          for (const [fnName, effects] of moduleReassigns(module, specifier)) {
             const as = local.get(fnName)
-            const holders = [...vars].flatMap(v => local.has(v) ? [local.get(v)!] : [])
-            if (!as || !holders.length) continue
-            helpers.set(`${scope}:${as}`, { ...noWrites(), resets: new Set(holders), reassigns: new Set(holders) })
+            const steps = effects.flatMap(({ kind, name }) => local.has(name) ? [{ kind, name: local.get(name)! }] : [])
+            if (!as || !steps.length) continue
+            helpers.set(`${scope}:${as}`, { ...noWrites(), reassigns: new Set(steps.map(s => s.name)), resetSteps: steps })
           }
         }
       }
       if (ts.isVariableDeclaration(node)) for (const name of declaredNames(node.name)) declare(scope, name)
+      const savedName = ts.isVariableDeclaration(node) ? savedCopyName(node, sf) : null
+      if (savedName) savedCopies.set(`${scope}:${savedName}`, true)
       if (ts.isFunctionDeclaration(node) && node.name) declare(scope, node.name.text)
       const helper = ts.isFunctionDeclaration(node) && node.name ? { name: node.name.text, fn: node, body: node.body }
         : ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
@@ -429,7 +539,7 @@ export function carriedMockAnswers(source: string, fileName = 'x.test.tsx', impo
       if (helper?.body) {
         const helperWrites = noWrites()
         helpers.set(`${scope}:${helper.name}`, helperWrites)
-        visit(helper.body, 'helper', scope, helperWrites, noLocals(paramNames(helper.fn)))
+        visit(helper.body, 'helper', scope, helperWrites, { ...noLocals(paramNames(helper.fn)), own: paramNames(helper.fn) })
         return
       }
       if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
@@ -439,15 +549,17 @@ export function carriedMockAnswers(source: string, fileName = 'x.test.tsx', impo
       }
     }
     if (writes && ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-      if ((ctx === 'hook' || ctx === 'helper') && !maybe) {
-        writes.resets.add(named(node.left, locals))
-        writes.reassigns.add(named(node.left, locals))
-      }
-      // A test's own mock, or one a helper it calls makes, stored on a holder the file imports or declares
-      // outlives the test.
       const root = rootIdentifier(node.left, sf)
       const value = unwrap(node.right)
       const name = named(node.left, locals)
+      // Putting the original mock back undoes a test's replacement but keeps the answer set on that mock,
+      // and a reset or answer the hook gave the holder's mock before then went to the one it replaced.
+      if ((ctx === 'hook' || ctx === 'helper') && !maybe) {
+        writes.reassigns.add(name)
+        writes.resetSteps.push({ kind: 'assign', name, value, own: locals.own })
+      }
+      // A test's own mock, or one a helper it calls makes, stored on a holder the file imports or declares
+      // outlives the test.
       if ((ctx === 'test' || ctx === 'helper') && root && !locals.names.has(root) && bindingOf(nameRoot(name), scope) >= 0
         && (isFreshMock(value, sf) || (ts.isIdentifier(value) && locals.freshMocks.has(value.text)))) {
         writes.replaces.add(name)
@@ -458,8 +570,13 @@ export function carriedMockAnswers(source: string, fileName = 'x.test.tsx', impo
     if ((ctx === 'hook' || ctx === 'helper') && writes && !maybe
       && (ts.isForOfStatement(node) || ts.isCallExpression(node))) {
       const holder = emptiedHolder(node, sf)
-      if (holder) { writes.resets.add(holder); writes.reassigns.add(holder) }
+      if (holder) {
+        writes.reassigns.add(holder)
+        writes.resetSteps.push({ kind: 'renew', name: holder })
+      }
     }
+    if (ctx !== 'module' && ts.isVariableDeclaration(node)) for (const name of declaredNames(node.name)) locals.own.add(name)
+    if (ctx !== 'module' && ts.isFunctionDeclaration(node) && node.name) locals.own.add(node.name.text)
     if (ctx !== 'module' && ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)
       && node.initializer && isViMocked(unwrap(node.initializer), sf)) {
       locals.aliases.set(node.name.text, named((unwrap(node.initializer) as ts.CallExpression).arguments[0], locals))
@@ -512,7 +629,7 @@ export function carriedMockAnswers(source: string, fileName = 'x.test.tsx', impo
     return all
   }
 
-  // A helper's writes count where it is called; its resets count only where it is called every time.
+  // A test charges a helper it calls with the answers it sets and the mocks it stores; resets matter only in hooks.
   // One nobody visibly calls (a callback, a helper of a helper) is charged to a test of its own at the top scope.
   const called = new Set<MockWrites>()
   const absorb = (into: MockWrites & { scope: number }) => {
@@ -523,12 +640,47 @@ export function carriedMockAnswers(source: string, fileName = 'x.test.tsx', impo
       called.add(helper)
       for (const k of ['sets', 'queues'] as const) for (const m of helper[k]) into[k].add(m)
       for (const m of replacesOf(helper, found.scope)) into.replaces.add(m)
-      if (!into.sureCalls.has(name)) continue
-      for (const k of ['sureSets', 'resets', 'reassigns'] as const) for (const m of helper[k]) into[k].add(m)
-      into.resetsAll ||= helper.resetsAll
     }
   }
-  hooks.forEach(absorb)
+  // Read off a saved copy the assignment's own function does not shadow.
+  const putsBack = (step: { value: ts.Expression; own: Set<string> }, scope: number) => {
+    const root = readRoot(step.value, sf)
+    return root !== null && !step.own.has(root) && resolve(savedCopies, root, scope) !== undefined
+  }
+  const absorbHook = (hook: Hook) => {
+    for (const name of hook.calls) {
+      const found = resolve(helpers, name, hook.scope)
+      if (!found) continue
+      called.add(found.value)
+      for (const k of ['sets', 'queues'] as const) for (const m of found.value[k]) hook[k].add(m)
+      for (const m of replacesOf(found.value, found.scope)) hook.replaces.add(m)
+    }
+    // A put-back stays live until the same holder, or one above it, is renewed or reset.
+    const clearPutBacks = (name: string) => {
+      for (const p of hook.putBacks) if (isHolderOrDescendant(p, name)) hook.putBacks.delete(p)
+    }
+    // A helper the hook calls is credited with its own steps only, as on main; a helper it calls in turn is not.
+    const replay = (steps: ResetCreditStep[], scope: number, nested = false) => {
+      for (const assigned of steps) {
+        const step = assigned.kind === 'assign' ? { kind: putsBack(assigned, scope) ? 'putBack' as const : 'renew' as const, name: assigned.name } : assigned
+        if (step.kind === 'renew') { hook.resets.add(step.name); hook.renews.add(step.name); clearPutBacks(step.name) }
+        else if (step.kind === 'reset') { hook.resets.add(step.name); clearPutBacks(step.name) }
+        else if (step.kind === 'sureSet') { hook.sureSets.add(step.name) }
+        else if (step.kind === 'putBack') {
+          dropResetCredits(step.name, hook.resets, hook.sureSets, hook.renews)
+          hook.putBacks.add(step.name)
+        } else if (step.kind === 'resetAll') { hook.resetsAll = true; hook.putBacks.clear() }
+        else if (!nested) {
+          const found = resolve(helpers, step.name, scope)
+          if (!found) continue
+          for (const k of ['sets', 'queues', 'reassigns'] as const) for (const m of found.value[k]) hook[k].add(m)
+          replay(found.value.resetSteps, found.scope, true)
+        }
+      }
+    }
+    replay(hook.resetSteps, hook.scope)
+  }
+  hooks.forEach(absorbHook)
   tests.forEach(absorb)
   for (const helper of helpers.values()) {
     if (!called.has(helper) && (helper.sets.size || helper.queues.size)) tests.push({ ...helper, replaces: new Set(), calls: new Set(), sureCalls: new Set(), scope: 0 })
@@ -543,14 +695,17 @@ export function carriedMockAnswers(source: string, fileName = 'x.test.tsx', impo
     if (!restorer || !sameMock(name, restorer.scope, scope)) return false
     return restorer.value.names.includes(name) || restorer.value.prefixes.some(p => name.startsWith(p))
   })
-  // A hook that assigns `api` or `api.x`, or empties `api`, gives every test a fresh `api.x` and `api[k]`.
-  const holderReassigned = (hook: Hook, name: string) =>
-    [...hook.reassigns].some(r => name === r || name.startsWith(`${r}.`) || name.startsWith(`${r}[`))
+  // A hook that assigns `api` or `api.x` a new value, or empties `api`, gives every test a fresh `api.x` and
+  // `api[k]`. One that only puts a value back (`api.x = original`) leaves the answer that value carries.
+  // Replay leaves a put-back live only when it came after every renewal at or above it, so only a put-back
+  // between the renewal and the name brings back an old value.
+  const holderRenewed = (hook: Hook, name: string) => [...hook.renews].some(r => isHolderOrDescendant(name, r)
+    && ![...hook.putBacks].some(p => isHolderOrDescendant(name, p) && isHolderOrDescendant(p, r)))
   // A reset or restore clears a queued one-shot answer; a hook that only sets an answer does not.
   // `scope` is the test's: the hook must name the mock that test names.
   const keeps = (hook: Hook, name: string, once: boolean, scope: number) =>
     hook.resetsAll || restoredBy(hook, name, scope)
-    || (sameMock(name, hook.scope, scope) && (holderReassigned(hook, name) || hook.resets.has(name) || (!once && hook.sureSets.has(name))))
+    || (sameMock(name, hook.scope, scope) && (holderRenewed(hook, name) || hook.resets.has(name) || (!once && hook.sureSets.has(name))))
   const before = tests.map(t => applicable(t.scope, 'before'))
   const after = tests.map(t => applicable(t.scope, 'after'))
   // The answer `from` leaves is gone before `to` runs when `from`'s afterEach or `to`'s beforeEach clears
@@ -562,15 +717,17 @@ export function carriedMockAnswers(source: string, fileName = 'x.test.tsx', impo
   const reaches = (from: number, to: number, name: string, once: boolean, setter?: Hook) =>
     to !== from && !(!once && tests[to].sets.has(name)) && !cleared(from, to, name, once, setter)
 
-  // A reset or restorer clears a mock a test put on a holder but leaves it there: only a reassignment undoes it.
-  const undoes = (hook: Hook, name: string, scope: number) => sameMock(name, hook.scope, scope) && holderReassigned(hook, name)
+  // A reset or restorer clears a mock a test put on a holder but leaves it there: only a reassignment undoes it,
+  // of that holder with any value, or of its root with a new one (`api = saved` may be the same object).
+  const undoes = (hook: Hook, name: string, scope: number) => sameMock(name, hook.scope, scope)
+    && (hook.reassigns.has(name) || holderRenewed(hook, name))
 
   const carried = new Set<string>()
   tests.forEach((test, i) => {
     for (const name of test.sets) if (tests.some((_t, j) => reaches(i, j, name, false))) carried.add(name)
     for (const name of test.queues) if (tests.some((_t, j) => reaches(i, j, name, true))) carried.add(name)
     for (const name of test.replaces) {
-      if ([...test.restores].some(r => name === r || name.startsWith(`${r}.`) || name.startsWith(`${r}[`))) continue
+      if ([...test.restores].some(r => isHolderOrDescendant(name, r))) continue
       if (tests.some((other, j) => j !== i && !other.replaces.has(name)
         && !after[i].some(h => undoes(h, name, test.scope)) && !before[j].some(h => undoes(h, name, other.scope)))) carried.add(name)
     }
@@ -918,11 +1075,23 @@ describe('inner', () => { const write = vi.fn(); ${two('write.mockResolvedValue(
       'export let bridge: { setPanelSize: () => void }',
       'export let quiet = 0',
       'let hidden = {}',
+      'const saved = bridge',
+      'let current',
       'export function installBridge() { bridge = { setPanelSize: vi.fn() } }',
       'export function resetCase() { quiet = 1; installBridge() }',
       'export function maybeInstall(flag: boolean) { if (flag) return; installBridge() }',
       'export function deep() { resetCase() }',
       'export function hide() { hidden = {} }',
+      'export function putBack() { bridge = saved }',
+      'export function renewThenPutBack() { bridge = { setPanelSize: vi.fn() }; bridge = saved }',
+      'export function installFresh() { const m = vi.fn(); bridge = m }',
+      'export function installLiteral() { const m = { setPanelSize: vi.fn() }; bridge = m }',
+      'export function installMocked() { const m = vi.fn(); bridge = vi.mocked(m) }',
+      'export function install(m) { bridge = m }',
+      'export function installCurrent() { current = { setPanelSize: vi.fn() }; bridge = current }',
+      'export function installMade() { const { m } = make(); bridge = m }',
+      'export const run = (installBridge: () => void) => installBridge()',
+      'export function runBlock(installBridge: () => void) { installBridge() }',
     ].join('\n')
     const read = (specifier: string) => specifier === './setup' ? setup : undefined
     const store = 'bridge.setPanelSize = vi.fn(() => 1)'
@@ -933,6 +1102,12 @@ describe('inner', () => { const write = vi.fn(); ${two('write.mockResolvedValue(
       ['through a function of its module', 'bridge, resetCase', 'beforeEach(() => { resetCase() })'],
       ['under a local name', 'bridge, resetCase as fresh', 'beforeEach(() => { fresh() })'],
       ['in an afterEach', 'bridge, installBridge', 'afterEach(() => { installBridge() })'],
+      ['that assigns a new mock it holds in a local', 'bridge, installFresh', 'beforeEach(() => { installFresh() })'],
+      ['that assigns a new holder it holds in a local', 'bridge, installLiteral', 'beforeEach(() => { installLiteral() })'],
+      ['that assigns a new mock through vi.mocked', 'bridge, installMocked', 'beforeEach(() => { installMocked() })'],
+      ['that assigns the value it is handed', 'bridge, install', 'beforeEach(() => { install({ setPanelSize: vi.fn() }) })'],
+      ['that assigns a module-level let it gave a new holder', 'bridge, installCurrent', 'beforeEach(() => { installCurrent() })'],
+      ['that assigns a local it destructures from a factory', 'bridge, installMade', 'beforeEach(() => { installMade() })'],
     ])('keeps a test\'s own mock on it when the hook calls the helper %s', (_label, imports, hook) => {
       expect(carriedMockAnswers(file(imports, hook), 'x.test.tsx', read)).toEqual([])
     })
@@ -943,14 +1118,220 @@ describe('inner', () => { const write = vi.fn(); ${two('write.mockResolvedValue(
       ['after the helper\'s early return', 'bridge, maybeInstall', 'beforeEach(() => { maybeInstall(true) })', read],
       ['two levels down', 'bridge, deep', 'beforeEach(() => { deep() })', read],
       ['for a holder of another name', 'bridge, hide', 'beforeEach(() => { hide() })', read],
+      ['that puts a saved value back', 'bridge, putBack', 'beforeEach(() => { putBack() })', read],
+      ['that calls a parameter named like a module function', 'bridge, run', 'beforeEach(() => { run(() => {}) })', read],
+      ['whose block calls a parameter named like a module function', 'bridge, runBlock', 'beforeEach(() => { runBlock(() => {}) })', read],
     ])('flags a test\'s own mock on it when the hook calls the helper %s', (_label, imports, hook, reader) => {
       expect(carriedMockAnswers(file(imports, hook), 'x.test.tsx', reader)).toEqual(['bridge.setPanelSize'])
     })
 
-    it('reads only the exported lets each function assigns every time', () => {
+    it('drops an imported helper renewal that the helper puts back', () => {
+      const source = file('bridge, renewThenPutBack', 'beforeEach(() => { renewThenPutBack() })')
+        .replace(store, 'bridge.setPanelSize.mockResolvedValue(1)')
+      expect(carriedMockAnswers(source, 'x.test.tsx', read)).toEqual(['bridge.setPanelSize'])
+    })
+
+    it('flags an answer the hook renews before an imported helper puts the holder back', () => {
+      const source = file('bridge, putBack', 'beforeEach(() => { bridge = { setPanelSize: vi.fn() }; putBack() })')
+        .replace(store, 'bridge.setPanelSize.mockResolvedValueOnce(1)')
+      expect(carriedMockAnswers(source, 'x.test.tsx', read)).toEqual(['bridge.setPanelSize'])
+    })
+
+    it('credits an imported helper renewal after an imported helper puts the holder back', () => {
+      const source = file('bridge, putBack, installBridge', 'beforeEach(() => { putBack(); installBridge() })')
+        .replace(store, 'bridge.setPanelSize.mockResolvedValueOnce(1)')
+      expect(carriedMockAnswers(source, 'x.test.tsx', read)).toEqual([])
+    })
+
+    it('reads the exported lets each function assigns, in order', () => {
       // `deep` reaches `resetCase`'s own `quiet` but not the `bridge` it gets one call further down.
-      expect(Object.fromEntries([...moduleReassigns(setup)].map(([k, v]) => [k, [...v].sort()])))
-        .toEqual({ installBridge: ['bridge'], resetCase: ['bridge', 'quiet'], deep: ['quiet'] })
+      expect(Object.fromEntries(moduleReassigns(setup))).toEqual({
+        installBridge: [{ kind: 'renew', name: 'bridge' }],
+        resetCase: [{ kind: 'renew', name: 'quiet' }, { kind: 'renew', name: 'bridge' }],
+        deep: [{ kind: 'renew', name: 'quiet' }],
+        putBack: [{ kind: 'putBack', name: 'bridge' }],
+        renewThenPutBack: [{ kind: 'renew', name: 'bridge' }, { kind: 'putBack', name: 'bridge' }],
+        installFresh: [{ kind: 'renew', name: 'bridge' }],
+        installLiteral: [{ kind: 'renew', name: 'bridge' }],
+        installMocked: [{ kind: 'renew', name: 'bridge' }],
+        install: [{ kind: 'renew', name: 'bridge' }],
+        installCurrent: [{ kind: 'renew', name: 'bridge' }],
+        installMade: [{ kind: 'renew', name: 'bridge' }],
+      })
+    })
+  })
+
+  describe('a hook that puts the original mock back on its holder', () => {
+    const saved = 'const original = api.listInstances\nconst savedApi = api\nconst defaults = vi.mocked(api)\n'
+    const once = 'vi.mocked(api.listInstances).mockResolvedValueOnce({ instances: [] })'
+
+    it.each([
+      ['a persistent answer', 'beforeEach(() => { api.listInstances = original })', persistent],
+      ['a one-shot answer', 'beforeEach(() => { api.listInstances = original })', once],
+      ['through vi.mocked', 'beforeEach(() => { vi.mocked(api).listInstances = original })', persistent],
+      ['as vi.mocked of the original', 'beforeEach(() => { api.listInstances = vi.mocked(original) })', persistent],
+      ['read off a saved holder', 'beforeEach(() => { api.listInstances = defaults.listInstances })', persistent],
+      ['with a setter chain on the original', 'beforeEach(() => { api.listInstances = vi.mocked(original).mockClear() })', persistent],
+      ['as the whole holder', 'beforeEach(() => { api = savedApi })', persistent],
+      ['in a helper the hook calls', 'function putBack() { api.listInstances = original }\nbeforeEach(() => { putBack() })', persistent],
+      ['in an afterEach', 'afterEach(() => { api.listInstances = original })', persistent],
+      ['after it resets the mock', 'beforeEach(() => { vi.mocked(api.listInstances).mockReset(); api.listInstances = original })', persistent],
+      ['after it sets the answer', `beforeEach(() => { ${persistent}; api.listInstances = original })`, persistent],
+    ])('flags %s it never clears', (_label, hook, answer) => {
+      expect(carriedMockAnswers(`${header}${saved}${hook}\n${two(answer)}`)).toEqual(['api.listInstances'])
+    })
+
+    it.each([
+      ['a renewed holder', 'beforeEach(() => { api.listInstances = vi.fn(); api.listInstances = original })'],
+      ['a renewed descendant of a restored holder', 'beforeEach(() => { api.listInstances = vi.fn(); api = savedApi })'],
+      ['a reset descendant of a restored holder', 'beforeEach(() => { vi.mocked(api.listInstances).mockReset(); api = savedApi })'],
+      ['an emptied restored holder', 'beforeEach(() => { for (const key of Object.keys(api)) delete api[key]; api = savedApi })'],
+      ['through a same-file helper', 'function renewThenPutBack() { api.listInstances = vi.fn(); api.listInstances = original }\nbeforeEach(() => { renewThenPutBack() })'],
+      ['a renewed root of the restored holder', 'beforeEach(() => { api = { listInstances: vi.fn() }; api.listInstances = original })'],
+      ['an emptied root of the restored holder', 'beforeEach(() => { for (const key of Object.keys(api)) delete api[key]; api.listInstances = original })'],
+    ])('flags an answer after %s is put back', (_label, hook) => {
+      expect(carriedMockAnswers(`${header}${saved}${hook}\n${two(once)}`)).toEqual(['api.listInstances'])
+    })
+
+    it('flags a renewal before a same-file helper puts the mock back', () => {
+      const hook = 'function putBack() { api.listInstances = original }\nbeforeEach(() => { api.listInstances = vi.fn(); putBack() })'
+      expect(carriedMockAnswers(`${header}${saved}${hook}\n${two(once)}`)).toEqual(['api.listInstances'])
+    })
+
+    it('credits a renewal after a same-file helper puts the mock back', () => {
+      const hook = 'function putBack() { api.listInstances = original }\nbeforeEach(() => { putBack(); api.listInstances = vi.fn() })'
+      expect(carriedMockAnswers(`${header}${saved}${hook}\n${two(once)}`)).toEqual([])
+    })
+
+    it('credits a renewal of the root after a put-back below it', () => {
+      const hook = 'beforeEach(() => { api.listInstances = original; api = { listInstances: vi.fn() } })'
+      expect(carriedMockAnswers(`${header}${saved}${hook}\n${two(once)}`)).toEqual([])
+    })
+
+    it('credits a renewal of a part after the root is put back', () => {
+      const hook = 'beforeEach(() => { api = savedApi; api.ns = { list: vi.fn() } })'
+      expect(carriedMockAnswers(`${header}${saved}${hook}\n${two('vi.mocked(api.ns.list).mockResolvedValue(1)')}`)).toEqual([])
+    })
+
+    it('flags a renewal of a part before the root is put back', () => {
+      const hook = 'beforeEach(() => { api.ns = { list: vi.fn() }; api = savedApi })'
+      expect(carriedMockAnswers(`${header}${saved}${hook}\n${two('vi.mocked(api.ns.list).mockResolvedValue(1)')}`)).toEqual(['api.ns.list'])
+    })
+
+    it('credits a renewal after a put-back', () => {
+      const hook = 'beforeEach(() => { api.listInstances = original; api.listInstances = vi.fn() })'
+      expect(carriedMockAnswers(`${header}${saved}${hook}\n${two(once)}`)).toEqual([])
+    })
+
+    it('flags a queued answer when a hook renews its holder, puts the mock back, then sets a default', () => {
+      const source = `${header}const original = api.x
+beforeEach(() => { api = { x: vi.fn() }; api.x = original; api.x.mockReturnValue(0) })
+${two('api.x.mockReturnValueOnce(1)')}`
+      expect(carriedMockAnswers(source)).toEqual(['api.x'])
+    })
+
+    it('credits a persistent answer when that hook sets a default', () => {
+      const source = `${header}const original = api.x
+beforeEach(() => { api = { x: vi.fn() }; api.x = original; api.x.mockReturnValue(0) })
+${two('api.x.mockReturnValue(1)')}`
+      expect(carriedMockAnswers(source)).toEqual([])
+    })
+
+    it.each([
+      ['and resets it', 'beforeEach(() => { api.listInstances = original; vi.mocked(api.listInstances).mockReset() })'],
+      ['and resets every mock', 'beforeEach(() => { api.listInstances = original; vi.resetAllMocks() })'],
+      ['and sets the answer again', `beforeEach(() => { api.listInstances = original; ${persistent} })`],
+    ])('keeps an answer when the hook puts the mock back %s', (_label, hook) => {
+      expect(carriedMockAnswers(`${header}${saved}${hook}\n${two(persistent)}`)).toEqual([])
+    })
+
+    it.each([
+      ['after the put-back', 'beforeEach(() => { api.listInstances = original; vi.mocked(original).mockReset() })'],
+      ['as the put-back value', 'beforeEach(() => { api.listInstances = vi.mocked(original).mockReset() })'],
+    ])('flags a reset through the saved alias %s, on purpose: resets are matched by the holder path', (_label, hook) => {
+      expect(carriedMockAnswers(`${header}${saved}${hook}\n${two(persistent)}`)).toEqual(['api.listInstances'])
+    })
+
+    it('keeps an answer a hook only resets', () => {
+      expect(carriedMockAnswers(`${header}beforeEach(() => { vi.mocked(api.listInstances).mockReset() })\n${two(persistent)}`)).toEqual([])
+    })
+
+    it.each([
+      ['a new mock', 'api.listInstances = vi.fn()'],
+      ['a new mock it holds in a local', 'const fresh = vi.fn(); api.listInstances = fresh'],
+      ['nothing', 'api.listInstances = undefined'],
+      ['a factory\'s mock', 'api.listInstances = makeMock()'],
+      ['a new whole holder', 'api = { listInstances: vi.fn() }'],
+      ['a factory\'s mock it holds in a local', 'const m = makeMock(); api.listInstances = m'],
+      ['a new whole holder it holds in a local', 'const m = { listInstances: vi.fn() }; api = m'],
+      ['a new mock through vi.mocked', 'const fresh = vi.fn(); api.listInstances = vi.mocked(fresh)'],
+      ['an arrow function', 'api.listInstances = async () => ({ instances: [] })'],
+      ['a function expression', 'api.listInstances = function () { return 1 }'],
+      ['a local it gives a value after declaring it', 'let m; m = vi.fn(); api.listInstances = m'],
+      ['a property of a new holder it holds in a local', 'const mocks = { listInstances: vi.fn() }; api.listInstances = mocks.listInstances'],
+      ['one of two values', 'api.listInstances = flag ? makeMock() : other'],
+      ['a fallback value', 'api.listInstances = other ?? vi.fn()'],
+      ['a local it destructures from a factory', 'const { listInstances } = makeApiMocks(); api.listInstances = listInstances'],
+      ['a local it destructures from an array', 'const [m] = [vi.fn()]; api.listInstances = m'],
+      ['a function it declares', 'function fake() { return 1 }; api.listInstances = fake'],
+      ['a local it gives a new value after a saved one', 'let m = api.listInstances; m = vi.fn(); api.listInstances = m'],
+      ['vi.mocked of a local holding a new mock', 'const f = vi.fn(); const m = vi.mocked(f); api.listInstances = m'],
+      ['a name the file does not declare', 'api.listInstances = other'],
+      ['a value read off an undeclared holder', 'api.listInstances = defaults.listInstances'],
+      ['a value read off this', 'api.listInstances = this.mock'],
+    ])('keeps an answer when the hook assigns the holder %s', (_label, assign) => {
+      expect(carriedMockAnswers(`${header}beforeEach(() => { ${assign} })\n${two(persistent)}`)).toEqual([])
+    })
+
+    it.each([
+      ['in the hook', 'let listMock\nbeforeEach(() => { listMock = vi.fn(); api.listInstances = listMock })'],
+      ['in a same-file helper', 'let listMock\nfunction install() { listMock = vi.fn(); api.listInstances = listMock }\nbeforeEach(() => { install() })'],
+      ['declared after the hook', 'beforeEach(() => { listMock = vi.fn(); api.listInstances = listMock })\nlet listMock'],
+    ])('keeps an answer when a module-level let given a new mock %s is put on the holder', (_label, hook) => {
+      expect(carriedMockAnswers(`${header}${hook}\n${two(persistent)}`)).toEqual([])
+      expect(carriedMockAnswers(`${header}${hook}\n${two(once)}`)).toEqual([])
+    })
+
+    it('flags a put-back of a saved copy declared after the hook', () => {
+      const hook = 'beforeEach(() => { api.listInstances = original })\nconst original = api.listInstances'
+      expect(carriedMockAnswers(`${header}${hook}\n${two(persistent)}`)).toEqual(['api.listInstances'])
+    })
+
+    it('flags a put-back of a saved copy a nested describe can see', () => {
+      const hook = "describe('inner', () => { beforeEach(() => { api.listInstances = original }); TESTS })"
+      expect(carriedMockAnswers(`${header}${saved}${hook.replace('TESTS', two(persistent))}`)).toEqual(['api.listInstances'])
+    })
+
+    it.each([
+      ['a local', 'beforeEach(() => { const original = vi.fn(); api.listInstances = original })'],
+      ['a parameter of a helper', 'function setMock(original) { api.listInstances = original }\nbeforeEach(() => { setMock(vi.fn()) })'],
+    ])('keeps an answer when %s shadows the saved copy', (_label, hook) => {
+      expect(carriedMockAnswers(`${header}${saved}${hook}\n${two(persistent)}`)).toEqual([])
+    })
+
+    it('keeps an answer when a nested describe shadows the saved copy with a new mock', () => {
+      const hook = "describe('inner', () => { const original = vi.fn(); beforeEach(() => { api.listInstances = original }); TESTS })"
+      expect(carriedMockAnswers(`${header}${saved}${hook.replace('TESTS', two(persistent))}`)).toEqual([])
+    })
+
+    it('keeps an answer when the hook calls a helper that assigns the holder the value it is handed', () => {
+      const hook = 'function setMock(fn) { api.listInstances = fn }\nbeforeEach(() => { setMock(vi.fn()) })'
+      expect(carriedMockAnswers(`${header}${hook}\n${two(persistent)}`)).toEqual([])
+    })
+
+    it('flags an answer an outer test sets through a helper of the helper a nested hook calls', () => {
+      const helpers = `function seed() { ${persistent} }\nfunction setup() { seed() }\n`
+      const inner = "describe('inner', () => { beforeEach(setup)\nit('a', () => { render() }) })\n"
+      expect(carriedMockAnswers(`${header}${helpers}${inner}${two('setup()')}`)).toEqual(['api.listInstances'])
+    })
+
+    it('keeps a test\'s own mock on a holder the hook puts the original back on', () => {
+      expect(carriedMockAnswers(`${header}${saved}beforeEach(() => { api.listInstances = original })\n${two('api.listInstances = vi.fn(async () => 1)')}`)).toEqual([])
+    })
+
+    it('flags a test\'s own mock on a holder whose saved root the hook puts back', () => {
+      // `savedApi` may be the very object the test stored its mock on.
+      expect(carriedMockAnswers(`${header}${saved}beforeEach(() => { api = savedApi })\n${two('api.listInstances = vi.fn(async () => 1)')}`)).toEqual(['api.listInstances'])
     })
   })
 
@@ -958,6 +1339,13 @@ describe('inner', () => { const write = vi.fn(); ${two('write.mockResolvedValue(
     const helper = 'function seed() { const m = vi.mocked(api); m.listInstances.mockReset() }\n'
     const tests = "const m = { listInstances: vi.fn() }\nit('one', () => { m.listInstances.mockReturnValue(1) })\nit('two', () => { render() })\n"
     expect(carriedMockAnswers(`${header}${helper}beforeEach(() => { seed() })\n${tests}`)).toEqual(['m.listInstances'])
+  })
+
+  it.each([
+    ['queues a one-shot answer in an afterEach', 'function b() { vi.mocked(api.listInstances).mockResolvedValueOnce(1) }', 'afterEach'],
+    ['sets an answer under a condition in a beforeEach', 'function b() { if (flag) vi.mocked(api.listInstances).mockResolvedValue(1) }', 'beforeEach'],
+  ])('flags an answer a helper of a hook\'s helper %s', (_label, inner, hook) => {
+    expect(carriedMockAnswers(`${header}${inner}\nfunction a() { b() }\n${hook}(() => { a() })\n${two('render()')}`)).toEqual(['api.listInstances'])
   })
 
   it('flags an answer a beforeEach sets through an alias only under a condition', () => {

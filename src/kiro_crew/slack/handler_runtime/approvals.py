@@ -538,9 +538,9 @@ def _build_approval_blocks(
     from kiro_crew.slack.format import escape_mrkdwn
 
     def _esc(text: str) -> str:
-        # A code channel's card lands in a shared channel: agent-authored text
-        # must not carry <!channel>/<@U…> entities into it.
-        return escape_mrkdwn(text) if channel_trust else text
+        # Agent-authored text must not carry <!channel>/<@U…> entities into any
+        # card, a DM's included, as approval_card.py's cards already escape.
+        return escape_mrkdwn(text)
 
     footer = f":lock: {tag}*{_esc(title_safe)}*"
     if event.tool_purpose:
@@ -582,15 +582,14 @@ def _build_approval_blocks(
             if input_is_hidden(part):
                 blocks.append(input_hidden_block())
                 continue
-            # The input can close the code fence itself, so on a code channel's
-            # card its entities are escaped too, not only the footer's.
+            # The input can close the code fence itself, so its entities are
+            # escaped too, not only the footer's.
             part = _esc(part)
-            if channel_trust:
-                # A literal fence in the input would end the code block, and the
-                # rest would render as formatted text styled like the card's own.
-                from kiro_crew.slack.format import CODE_FENCE_STAND_IN
+            # A literal fence in the input would end the code block, and the
+            # rest would render as formatted text styled like the card's own.
+            from kiro_crew.slack.format import CODE_FENCE_STAND_IN
 
-                part = part.replace("```", CODE_FENCE_STAND_IN)
+            part = part.replace("```", CODE_FENCE_STAND_IN)
             # Truncate with marker if exceeds Slack limit
             if len(part) > _SLACK_SECTION_TEXT_LIMIT:
                 part = (

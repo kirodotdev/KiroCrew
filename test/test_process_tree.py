@@ -651,6 +651,30 @@ class TestSnapshotProcessTree:
         assert lines == {"200:100:2000", "300:100:3000", "400:100:4000"}
 
     @pytest.mark.asyncio
+    async def test_a_child_that_exited_before_the_capture_is_not_recorded(self, tmp_path):
+        """No start id means no row: the sweep could not tell its pid's next owner apart."""
+        client = AcpClient.__new__(AcpClient)
+        client._pid = 100
+        client._child_pids = {}
+        start_ids = {200: "2000", 300: None}
+
+        with (
+            patch("kiro_crew.acp.client._get_child_pids", return_value=[200, 300]),
+            patch("kiro_crew.platform_compat.get_process_start_id", side_effect=start_ids.get),
+            patch("kiro_crew.acp.client._read_basename", return_value=b"node"),
+            patch("kiro_crew.session_pid.config_dir", return_value=tmp_path),
+        ):
+            await client._snapshot_process_tree()
+            assert client._child_pids == {200: ("2000", b"node")}
+            assert _book(tmp_path) == {"200:100:2000"}
+
+            # The tree reuses the number: the next snapshot records the new child.
+            start_ids[300] = "3000"
+            await client._snapshot_process_tree()
+
+        assert _book(tmp_path) == {"200:100:2000", "300:100:3000"}
+
+    @pytest.mark.asyncio
     async def test_no_descendants_no_tracking(self):
         client = AcpClient.__new__(AcpClient)
         client._pid = 100
@@ -911,6 +935,42 @@ class TestRuntimeSnapshotDescendants:
 
         assert scan_threads and all(t is not loop_thread for t in scan_threads)
         assert write_threads and all(t is not loop_thread for t in write_threads)
+
+    @pytest.mark.asyncio
+    async def test_identity_reads_run_off_the_event_loop(self, tmp_path):
+        """Each start-id and root-identity check reads /proc once per pid.
+
+        On a loaded host those reads ran back to back on the loop thread and
+        stalled it past the 18 s watchdog.
+        """
+        r = _snapshot_runtime()
+        loop_thread = threading.current_thread()
+        id_threads: list[threading.Thread] = []
+        root_threads: list[threading.Thread] = []
+
+        def _start_id(pid):
+            id_threads.append(threading.current_thread())
+            return pid * 10
+
+        def _root_holds():
+            root_threads.append(threading.current_thread())
+            return True
+
+        r._root_identity_holds = _root_holds  # type: ignore[method-assign]
+        # A recorded pid outside the walk makes the replace pass vouch for it.
+        r._child_pids = {300: (3000, b"proc300")}
+        with (
+            patch("kiro_crew.acp.runtime._get_child_pids", return_value=[200]),
+            patch("kiro_crew.acp.runtime._replace_child_pids", return_value=True),
+            patch("kiro_crew.platform_compat.get_process_start_id", side_effect=_start_id),
+            patch("kiro_crew.acp.client._read_basename", side_effect=lambda p: f"proc{p}".encode()),
+            patch("kiro_crew.session_pid.config_dir", return_value=tmp_path),
+        ):
+            await r._snapshot_descendants()
+
+        assert len(root_threads) == 2
+        assert all(t is not loop_thread for t in root_threads)
+        assert id_threads and all(t is not loop_thread for t in id_threads)
 
 
 @pytest.mark.usefixtures("walk_sees_descendants")

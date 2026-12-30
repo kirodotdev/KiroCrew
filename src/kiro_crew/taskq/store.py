@@ -94,7 +94,7 @@ from .store_vocab import (
 )
 from .store_waits import _SQL_WAITING  # noqa: F401
 from .store_wal import reopen_where_wal_was_deleted  # noqa: F401
-from .store_work import WorkRow  # noqa: F401
+from .store_work import WorkRow, release_work_bytes  # noqa: F401
 
 logger = logging.getLogger(__name__)
 

@@ -573,8 +573,6 @@ EXPORTED_NAMES: tuple[str, ...] = (
     "path_resolve_executor",
     "pinned_builtin_command_ids",
     "pinned_builtin_command_ids_for_snapshot",
-    "profile_folder_held_as_written",
-    "profile_folder_refusal",
     "re",
     "redact",
     "redact_and_truncate",

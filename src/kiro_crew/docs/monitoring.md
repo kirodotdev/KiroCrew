@@ -23,6 +23,15 @@ anonymously from a channel, while private Bitbucket pull requests and Azure DevO
 pull requests that need operator authentication must be started from a dashboard
 conversation.
 
+A monitored kind that an installed edition adds follows the same fail-closed rule
+by default: started from a channel or chat, it probes without the owner's
+credentials. The edition can opt that kind in to the GitHub and GitLab behavior,
+and should only do so when its reads use the owner's own local sign-in on this
+computer, the identity the owner's own command-line tools already use. A kind
+that opts in must accept links on its own host only, as the GitHub and GitLab
+kinds do, so a watch started from a chat cannot probe another host with the
+owner's sign-in.
+
 For a private Bitbucket Cloud pull request, put one of these in the operator's
 `.env`:
 

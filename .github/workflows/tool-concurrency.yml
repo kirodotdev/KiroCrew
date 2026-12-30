@@ -1,0 +1,204 @@
+name: Tool Concurrency (nightly)
+
+# Times the agent tools that read or write shared state with 1, 5 and 20 callers at
+# once, through the worker's real path (test/perf/tool_concurrency/bench.py), on a
+# synthetic 22,000-row member store. Three runs on separate runners, so a table that
+# differs between runs shows the runner's noise next to the numbers.
+#
+# A bench run fails when the bench could not measure (no sandbox, no model, a harness
+# error). The table over all runs goes to the job summary, and that job is red on any
+# timeout, or on a tool over the line that test/perf/tool_concurrency/known_slow.txt
+# does not list (summary.py has the line).
+#
+# The sandbox stays on. The hosted runner grants unprivileged user namespaces once
+# AppArmor's restriction is lifted, and the two checks below fail the job by name if
+# it ever does not, the same as ci.yml's namespace-sandbox lane.
+
+on:
+  schedule:
+    - cron: "30 9 * * *" # 09:30 UTC, after the memory benchmark
+  workflow_dispatch: {}
+  pull_request:
+    paths:
+      - "test/perf/tool_concurrency/**"
+      - ".github/workflows/tool-concurrency.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tool-concurrency-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  bench:
+    name: Tool concurrency bench (run ${{ matrix.run }})
+    # GitHub's standard hosted runner: free for a public repository, 4 cores.
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        run: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            setup.cfg
+
+      # bench.py launches the MCP servers from this checkout's own .venv and
+      # refuses a program from anywhere else, so the install goes there.
+      - name: Install into the checkout's .venv
+        run: |
+          uv venv .venv --python 3.12
+          uv pip install --python .venv/bin/python -e . --group dev
+
+      - name: Enable unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Verify the namespace sandbox is available
+        run: unshare --mount --map-root-user true
+
+      - name: Verify Kiro Crew's own probe agrees with the kernel
+        run: |
+          .venv/bin/python -c "from kiro_crew.sandbox import userns_available, unavailable_reason; assert userns_available(), unavailable_reason()"
+
+      - name: Put every home in the runner's temp folder
+        run: |
+          base="$RUNNER_TEMP/tool-bench"
+          mkdir -p "$base/home" "$base/crew" "$base/kiro" "$base/tmp" "$base/store" "$base/out"
+          {
+            echo "BENCH_BASE=$base"
+            echo "KIROCREW_SCRATCH=$base"
+          } >> "$GITHUB_ENV"
+
+      - name: Read the pinned embedding-model digest
+        id: model
+        env:
+          HOME: ${{ env.BENCH_BASE }}/home
+          KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
+          KIRO_HOME: ${{ env.BENCH_BASE }}/kiro
+        run: |
+          echo "digest=$(.venv/bin/python -c 'from kiro_crew import embeddings; print(embeddings._GGUF_SHA256)')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the embedding model
+        id: gguf
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.BENCH_BASE }}/crew/models
+          key: gguf-${{ steps.model.outputs.digest }}
+
+      # Building the store takes 19 to 36 minutes, nearly all of it embedding.
+      # The key leaves out the docs text: an edit to the docs changes what the
+      # rows say, not how many there are or how they are searched, so it must
+      # not force a rebuild. It keeps the two schemas the store is written in.
+      - name: Cache the synthetic store
+        id: store
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.BENCH_BASE }}/store
+          key: tool-bench-store-${{ steps.model.outputs.digest }}-${{ hashFiles('test/perf/tool_concurrency/make_store.py', 'src/kiro_crew/memory_schema.py', 'src/kiro_crew/knowledge/store_parts/schema_migrations.py') }}
+
+      # The two caches can miss apart, so fetch the model on its own; the
+      # bench needs it even when the store comes from the cache.
+      - name: Fetch the embedding model
+        if: steps.gguf.outputs.cache-hit != 'true'
+        env:
+          HOME: ${{ env.BENCH_BASE }}/home
+          KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
+          KIRO_HOME: ${{ env.BENCH_BASE }}/kiro
+          TMPDIR: ${{ env.BENCH_BASE }}/tmp
+          KIROCREW_SKIP_MODEL_DOWNLOAD: ""
+        run: .venv/bin/python test/perf/tool_concurrency/make_store.py --model-only "$BENCH_BASE/store"
+
+      - name: Build the synthetic store
+        if: steps.store.outputs.cache-hit != 'true'
+        env:
+          HOME: ${{ env.BENCH_BASE }}/home
+          KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
+          KIRO_HOME: ${{ env.BENCH_BASE }}/kiro
+          TMPDIR: ${{ env.BENCH_BASE }}/tmp
+          KIROCREW_SKIP_MODEL_DOWNLOAD: ""
+        run: .venv/bin/python test/perf/tool_concurrency/make_store.py "$BENCH_BASE/store"
+
+      - name: Run the bench
+        env:
+          HOME: ${{ env.BENCH_BASE }}/home
+          KIROCREW_HOME: ${{ env.BENCH_BASE }}/crew
+          KIRO_HOME: ${{ env.BENCH_BASE }}/kiro
+          TMPDIR: ${{ env.BENCH_BASE }}/tmp
+        run: |
+          set -o pipefail
+          result="$BENCH_BASE/out/result-${{ matrix.run }}.json"
+          echo "cores $(nproc); load $(cut -d' ' -f1-3 /proc/loadavg)"
+          .venv/bin/python test/perf/tool_concurrency/bench.py \
+            --store-copy "$BENCH_BASE/store/memory.db" \
+            --member slack-bench --store member-slack-bench \
+            --models "$BENCH_BASE/crew/models" --index-mode on \
+            --shapes per-session --levels 1,5,20 \
+            --out "$result" 2>&1 | tee "$BENCH_BASE/out/bench-${{ matrix.run }}.log"
+          echo "load after $(cut -d' ' -f1-3 /proc/loadavg)"
+          if [ ! -s "$result" ]; then
+            echo "::error::the bench wrote no result"
+            exit 1
+          fi
+          if grep -q '"harness_error"' "$result"; then
+            echo "::error::the bench could not measure every tool; see the summary"
+            exit 1
+          fi
+
+      - name: Write this run's table
+        if: always()
+        run: |
+          if [ -f "$BENCH_BASE/out/result-${{ matrix.run }}.json" ]; then
+            .venv/bin/python test/perf/tool_concurrency/summary.py "$BENCH_BASE/out/result-${{ matrix.run }}.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the raw result and log
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: tool-concurrency-${{ matrix.run }}
+          path: |
+            ${{ env.BENCH_BASE }}/out/
+          retention-days: 30
+          if-no-files-found: warn
+
+  report:
+    name: Tool concurrency table (all runs)
+    needs: bench
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: test/perf/tool_concurrency
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tool-concurrency-*
+          path: results
+          merge-multiple: true
+
+      - name: Write the table over all runs
+        run: |
+          shopt -s nullglob
+          files=(results/result-*.json)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No run produced a result." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          python3 test/perf/tool_concurrency/summary.py --gate ${files[@]+"${files[@]}"} >> "$GITHUB_STEP_SUMMARY"

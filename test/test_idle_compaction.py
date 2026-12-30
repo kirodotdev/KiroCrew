@@ -950,7 +950,7 @@ class _TrackedPromptRuntime:
     def mark_turn_active(self, _session_id: str, _active: bool) -> None:
         return None
 
-    async def send_request(self, _method: str, _params: dict) -> int:
+    async def send_request(self, _method: str, _params: dict, **_kwargs: object) -> int:
         from kiro_crew.acp.types import JsonRpcMessage
 
         self._queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "end_turn"}))
@@ -1152,7 +1152,7 @@ class TestUnresolvedCompactionDelivery:
         prompts: list[dict] = []
         answer = runtime.send_request
 
-        async def _send(method: str, params: dict) -> int:
+        async def _send(method: str, params: dict, **_kwargs: object) -> int:
             prompts.append(params)
             return await answer(method, params)
 

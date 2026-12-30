@@ -8,6 +8,7 @@ import { fetchDashboardConfig } from '../api/dashboardConfigQuery'
 import { queryClient as dashboardQueryClient } from '../api/queryClient'
 import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import { guideTrustRoot } from '../guide/trustRoot'
+import { mateRootOf } from '../lib/crewMode'
 import { i18nT } from '../i18n/t'
 import { activeElementIsEditable } from '../utils/editableTarget'
 import { retireTrustDefaultTip, subscribeTrustDefaultTip, trustDefaultTipDue } from './trustDefaultTipRecord'
@@ -32,14 +33,18 @@ interface TrustDefaultTipProps {
  * keeps switching chats to Trust by hand: Trust can be the new-chat default.
  * It only opens Settings > Chat > Sessions at Default Approval Mode, where
  * the default is set; it changes no setting. Shown only to a
- * viewer the gateway confirms is the owner (a teammate cannot change the row),
- * and only while the default is not Trust and the policy offers Trust.
+ * viewer the gateway confirms is the owner (a one-time nudge for the owner alone),
+ * and only while the default is not Trust, the policy offers Trust and no approval
+ * card is open in the chat.
  */
 export default function TrustDefaultTip({ anchorRef, slotKey, remote, busy, onOpen }: TrustDefaultTipProps) {
   const due = useSyncExternalStore(subscribeTrustDefaultTip, trustDefaultTipDue, () => false)
   const ownerCheck = useViewerIsNotOwner(dashboardQueryClient)
   const { owner } = ownerCheck
   const focused = useAppSelector(s => s.chat.activeSlot) === slotKey
+  // An approval card open above the composer, this chat's own or one of its crew's
+  // (`CrewApprovalCards`): the tip would cover its warning and its command.
+  const cardOpen = useAppSelector(s => s.dashboard.slots?.some(x => x.pending_approval && (x.key === slotKey || x.crew_root === slotKey || mateRootOf(x) === slotKey)))
   const disabledModes = useAppSelector(s => s.dashboard.status?.disabled_approval_modes)
   const cfgQuery = useQuery<{ default_approval_mode?: string }>({
     queryKey: ['dashboardConfig'], queryFn: fetchDashboardConfig, staleTime: 30_000, enabled: due && owner && !remote,
@@ -47,11 +52,11 @@ export default function TrustDefaultTip({ anchorRef, slotKey, remote, busy, onOp
   const cfg = cfgQuery.data
   // Escape or a click elsewhere hides it until the picker mounts again.
   const [hidden, setHidden] = useState(false)
-  const show = due && owner && focused && !remote && !busy && !hidden && cfg !== undefined
+  const show = due && owner && focused && !remote && !busy && !cardOpen && !hidden && cfg !== undefined
     && cfg.default_approval_mode !== 'trust' && !(disabledModes ?? []).includes('trust')
   // A read the tip rests on failed while it is due: say so, with a retry,
   // rather than drop the tip without a word. The owner gate stays closed.
-  const readFailed = due && focused && !remote && !busy && !hidden && !show
+  const readFailed = due && focused && !remote && !busy && !cardOpen && !hidden && !show
     && (ownerCheck.failed || (owner && cfg === undefined && cfgQuery.isError))
   const retry = () => { if (ownerCheck.failed) void ownerCheck.retry(); else void cfgQuery.refetch() }
   const title = i18nT('components.approvalModePicker.trust_default_tip_title')

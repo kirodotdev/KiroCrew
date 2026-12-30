@@ -4,8 +4,8 @@ rules:
   # the per-turn reminder to end the reply with an [OPTIONS: ...] line and,
   # on a dashboard key, the ask_question / suggest_followup nudges. Those
   # render as buttons and cards for a person reading the turn live. A task
-  # step, a decomposition, a workflow worker, a heartbeat task, a cron run, a
-  # webhook agent turn and an auto-improvement crew turn have no such reader,
+  # step, a decomposition, a workflow worker, a heartbeat task, a cron run and a
+  # webhook agent turn have no such reader,
   # so a model that follows the reminder spends its last line on choices
   # nobody can click, and the line lands in the delivered result.
   #
@@ -32,7 +32,6 @@ rules:
         - src/kiro_crew/slack/gateway_runtime/cron_turn.py
         - src/kiro_crew/slack/gateway_runtime/cron_turn_sequence.py
         - src/kiro_crew/dashboard/handlers/hooks.py
-        - src/kiro_crew/apps/builtins/auto_improvement/spine/crew_runner.py
     message: >
       This module runs turns that no person reads live, but this build_message
       call leaves `interactive` at its True default, so the prompt tells the

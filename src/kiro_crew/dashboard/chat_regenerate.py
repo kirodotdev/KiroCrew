@@ -36,6 +36,8 @@ from kiro_crew.dashboard.chat_utils import (
     variant_from_row,
 )
 from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
+from kiro_crew.dashboard.deferred_approvals import retire_cut_cards
+from kiro_crew.dashboard.deny_override import is_teammate_session
 from kiro_crew.dashboard.handlers import source_providers
 from kiro_crew.dashboard.kiro_readiness import (
     refuse_rerun_after_signed_out_turn,
@@ -63,6 +65,9 @@ from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.shared_crew import turn_sender
+from kiro_crew.shared_crew.teammate_access import teammate_passes_owner_gate
+from kiro_crew.shared_crew.turn_sender import sender_of
 
 logger = logging.getLogger(__name__)
 
@@ -169,9 +174,13 @@ PERSON_REQUEST_META_KEY = "personRequest"
 #: it repeats the turn's first run. Regenerate refuses the other openers: their row
 #: does not keep the delivery context the turn first ran with. A health notice is
 #: one of them: it states a fact true when it was sent (the gateway checks that at
-#: dispatch), and a rerun would dispatch the stored text with no such check.
+#: dispatch), and a rerun would dispatch the stored text with no such check. A
+#: terminal run's row is another: what the command printed is not in it. So is the
+#: answer to an approval card: the approval was for one call, which may have run.
 _RERUN_INJECT_KINDS = frozenset({*GATEWAY_PROMPT_INJECT_KINDS.values(), "synthesis"}) - {
-    "subagent_health"
+    "subagent_health",
+    "terminal_run",
+    "approval_answered",
 }
 
 
@@ -322,6 +331,20 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 status=400,
             )
 
+        # The second attempt of a ``json_schema`` turn only asks for a call of a tool the
+        # re-run is not given. Deferred: that module's imports read this one.
+        from kiro_crew.dashboard import crew_api_structured_output as structured
+
+        _row_injected = (msgs[u_idx].get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True
+        if _row_injected and msgs[u_idx].get("content") == structured.NUDGE:
+            return web.json_response(
+                {
+                    "error": "a reply to an automated message cannot be regenerated",
+                    "code": "automated_turn_reply",
+                },
+                status=400,
+            )
+
         # A reply the agent started answers no prompt, so re-running the prompt
         # before it would retire that reply, and any reply between them, for a
         # variant of only the newest one.
@@ -339,6 +362,8 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             return refusal
 
         user_msg = msgs[u_idx].get("content", "")
+        if _row_injected and isinstance(user_msg, str):
+            user_msg = structured.without_instruction(user_msg)
         if not user_msg:
             return web.json_response(
                 {"error": "empty user message", "code": "empty_user_message"}, status=400
@@ -463,8 +488,22 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         # The owner's takes it, unless the row is still not theirs: an app's text, or a
         # queued card a restart handed back.
         _owner_sent = source_providers.is_host_owner_dashboard_request(request)
-        if not _owner_sent or (not _persons_row and row_is_outside(msgs[u_idx])):
+        # In a session a teammate's Regenerate is the owner's (``is_teammate_session``).
+        _rights_sent = _owner_sent or (
+            teammate_passes_owner_gate(request) and is_teammate_session(slot)
+        )
+        # Whoever's words the row's turn ran, its rerun runs again; a row whose
+        # teammates this process cannot name (a restart) takes no chat mode.
+        _reached = turn_sender.of_row(slot, msgs[u_idx])
+        if (
+            not _rights_sent
+            or _reached is None
+            or (not _persons_row and row_is_outside(msgs[u_idx]))
+        ):
             _regen_kwargs["_outside_text"] = True
+        if _reached is None:
+            # Nor the owner's turn rights: whose words these are is not known here.
+            _owner_sent = False
         # An API request's row keeps its last user message, the only part read for
         # skills: the plain text re-run here does not say where it starts.
         _carried = _request_meta.get(CARRIED_USER_SEGMENT_META_KEY)
@@ -475,6 +514,8 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         # replaces, above the new one, and stay when the swap retires that reply:
         # ``replacing`` was captured above, before these rows existed.
         request_row = msgs[u_idx]
+        # The new turn asks for its own approvals, before the swap retires those rows.
+        retire_cut_cards(slot, slot.messages[: u_idx + 1])
         flush_restored_hold(slot, logger=logger)
         task = asyncio.create_task(
             _run_chat(
@@ -489,6 +530,21 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                 # request's flattened prompt), so it never starts an MCP sign-in.
                 _message_is_typed=False,
                 _directive_owner_origin=_owner_sent,
+                # Their rights only with the presser's: a caller with no turn rights
+                # reruns the row's words as senders the turn rests on, as a Continue
+                # does (``continue_turn``).
+                _directive_teammate_origin=(
+                    (
+                        turn_sender.UNNAMED
+                        if _reached is None
+                        else turn_sender.merge(sender_of(request), _reached)
+                    )
+                    if _rights_sent
+                    else ()
+                ),
+                _directive_rests_on=(
+                    () if _rights_sent else turn_sender.UNNAMED if _reached is None else _reached
+                ),
                 # See ``api_chat``: an observed app must be NAMED, because the
                 # actor resolver's fallback is ``user``. ``""`` is the parameter's
                 # own default and reads as "not named".
@@ -681,8 +737,9 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
     # ``validation`` <-> ``artifacts`` cycle resolves only once something else
     # has pulled those in), so hoisting these two to module scope makes
     # ``import kiro_crew.dashboard.chat_regenerate`` fail on its own. Same reason
-    # ``session_control`` and ``handlers/core_config_models`` reach it this way.
+    # ``session_control`` and ``dashboard/core_config_models`` reach it this way.
     from kiro_crew.dashboard.chat_handlers import (
+        _background_jobs_response,
         _reauthorize_after_await,
         _subagents_attached_response,
     )
@@ -801,8 +858,8 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
             _rotated_chat_refusal,
             _rotated_since,
             _rotation_probe,
-            _save_refused_by_rotation,
             _slot_rebound_refusal,
+            refused_save_answer,
         )
 
         # The generation is read first: a rotation between the two reads then
@@ -861,6 +918,14 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         )
         if attached is not None:
             return attached
+        # A background job of this conversation ends with it too. Only a turn starts one,
+        # and none runs here.
+        if state.sessions is not None:
+            jobs_409 = _background_jobs_response(
+                state.sessions.get_provider(session_key), "edit the message"
+            )
+            if jobs_409 is not None:
+                return jobs_409
         # The probes awaited store reads: a Pause all that landed meanwhile would
         # drop the edited turn at dispatch after the history was already cut.
         if _crew_paused(slot):
@@ -1063,6 +1128,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
         # The edited words are whoever sent THIS request's, so the turn's owner
         # mark is this request's, not the original row's.
         _owner_sent = source_providers.is_host_owner_dashboard_request(request)
+        _teammate_sent = sender_of(request)
 
         async def _edit_resend_dispatch() -> None:
             await dispatch_ready.wait()
@@ -1073,6 +1139,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     _bc,
                     _directive_user_origin=not bool(request_app),
                     _directive_owner_origin=_owner_sent,
+                    _directive_teammate_origin=_teammate_sent,
                     # See ``api_chat``: an observed app must be NAMED, because the
                     # actor resolver's fallback is ``user``. ``""`` is the
                     # parameter's own default and reads as "not named".
@@ -1426,6 +1493,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     if slot._question_pending.pop(question_id, None) is not None
                 ]
                 slot.messages = prospective_slot.messages + arrived_rows
+                retire_cut_cards(slot, slot.messages)
                 withdraw_put_backs(state, slot, gone)
                 delivered_pending_ids = pre_await_pending_ids - {id(row) for row in slot._pending}
                 slot._pending[:] = [
@@ -1628,15 +1696,17 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     "history_save_refused", native_cleared=await _restore_native_pointer()
                 )
                 state.push_slots_update()
-                if await asyncio.to_thread(
-                    _save_refused_by_rotation,
+                answer = await refused_save_answer(
                     state.conversation_log,
-                    slot_history_key(slot),
+                    slot,
+                    expected_history_key,
+                    "edit_resend_slot_rebound",
                     rotation_basis,
                     live_tail,
-                ):
-                    # A rotation won the race with this edit.
-                    return _rotated_chat_refusal()
+                )
+                if answer is not None:
+                    # The tab was rebound, or a rotation won the race with this edit.
+                    return answer
                 return web.json_response(
                     {
                         "error": "could not save edited conversation; retry the edit",

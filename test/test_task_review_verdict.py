@@ -121,5 +121,20 @@ class TestReadReviewVerdict:
     def test_no_json_gives_none(self) -> None:
         assert read_review_verdict("looks fine to me") is None
 
+    def test_a_rejection_in_a_reply_that_ends_mid_value_still_rejects(self) -> None:
+        rejection = {"ok": False, "issue": "x"}
+        wrapped = '{"review": {"ok": false, "issue": "x"}, "notes": "the st'
+        assert read_review_verdict(wrapped) == rejection
+        after = '{"a": 1} {"ok": false, "issue": "x"} The diff adds [{"b": '
+        assert read_review_verdict(after) == rejection
+        assert read_review_verdict('{"review": {"ok": 0}, "notes": "the st') == {"ok": 0}
+
+    @pytest.mark.parametrize("fenced, first", [("[]", None), ("{}", {})])
+    def test_a_quote_after_a_fenced_value_is_not_the_verdict(
+        self, fenced: str, first: dict | None
+    ) -> None:
+        text = f'```json\n{fenced}\n```\nThe API returns {{"ok": false, "status": 404}}.'
+        assert read_review_verdict(text) == first
+
     def test_a_reply_with_no_answer_reads_as_the_first_object(self) -> None:
         assert read_review_verdict('{"a": 1} {"b": 2}') == {"a": 1}

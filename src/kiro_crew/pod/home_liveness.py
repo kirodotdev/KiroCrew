@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 from kiro_crew import gateway_lock
@@ -12,13 +13,21 @@ from kiro_crew.pod import runtime
 ProcLinks = list[tuple[int, list[str]]]
 
 
-def proc_links(proc_root: str = "/proc") -> ProcLinks:
+def proc_links(proc_root: str = "/proc") -> ProcLinks | None:
     """The ``cwd`` and open-descriptor targets of every process but this one,
-    as far as this user may read them."""
+    as far as this user may read them.
+
+    ``None`` when the process table itself cannot be listed on Linux: that is "could
+    not look", not "nothing uses it", and :func:`reclaim_blocker` refuses on it. A
+    platform with no ``/proc`` (macOS, Windows) answers ``[]``, so there the HOME's
+    ``gateway.lock`` alone decides.
+    """
+    if proc_root == "/proc" and not sys.platform.startswith("linux"):
+        return []
     try:
         pids = sorted(int(e) for e in os.listdir(proc_root) if e.isdigit())
     except OSError:
-        return []
+        return None
     out: ProcLinks = []
     for pid in pids:
         if pid == os.getpid():
@@ -39,7 +48,7 @@ def proc_links(proc_root: str = "/proc") -> ProcLinks:
     return out
 
 
-def reclaim_blocker(home: Path, links: ProcLinks) -> str | None:
+def reclaim_blocker(home: Path, links: ProcLinks | None) -> str | None:
     """Why *home* may still be in use, or ``None`` when nothing is seen using it.
 
     Two signals, both the pod's own:
@@ -54,7 +63,8 @@ def reclaim_blocker(home: Path, links: ProcLinks) -> str | None:
     A ``/proc`` entry this user cannot read (another user's process, or one that
     made itself non-dumpable) shows no links and blocks nothing. Refusing on it
     would refuse every reclaim on a host running ``systemd --user``, whose own
-    ``(sd-pam)`` is that shape.
+    ``(sd-pam)`` is that shape. *links* ``None`` (the process table could not be
+    listed, :func:`proc_links`) blocks.
     """
     try:
         holder = gateway_lock.lock_holder(home)
@@ -62,6 +72,8 @@ def reclaim_blocker(home: Path, links: ProcLinks) -> str | None:
         return f"whether a gateway still serves it cannot be determined ({exc})"
     if holder.pid is not None:
         return f"a gateway (pid {holder.pid}) still holds its {gateway_lock.LOCK_FILENAME}"
+    if links is None:
+        return "the process table could not be read, so what uses it cannot be determined"
     root = os.path.realpath(home)
     held = [
         pid

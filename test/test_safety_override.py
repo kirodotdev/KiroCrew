@@ -1031,10 +1031,11 @@ class TestDeclaredGrantGovernance:
 
 
 class TestUntilShutdownDuration:
-    """``yolo_duration: until_shutdown`` keeps an ad-hoc grant until restart.
+    """``yolo_duration: until_shutdown`` keeps an ad-hoc grant until the user stops.
 
-    Distinct from a DECLARED grant: this one is NOT re-established at startup,
-    so a restart genuinely clears it.
+    Distinct from a DECLARED grant: this one is not re-armed from config at
+    startup. A restart the user did not choose restores it from its kept record
+    (``kept_yolo``); a stop the user chose ends it.
     """
 
     def test_adhoc_grant_has_no_timed_expiry(self, override: SafetyOverride) -> None:

@@ -187,6 +187,7 @@ class _Host:
             "SSH_CONNECTION",
             "SSH_CLIENT",
             "KIROCREW_PORT",
+            "KIROCREW_BIND",
             "LLAMA_CPP_LIB_PATH",
             "KIRO_CHAT_LOG_FILE",
         ):
@@ -357,8 +358,8 @@ class _Host:
             raise cli_doctor.gateway_lock.LockProbeError("probe could not answer")
         return SimpleNamespace(pid=self.gateway_pid)
 
-    def _model_pins(self, project_dir=None, provider="acp", backend=None):
-        kwargs = {"project_dir": project_dir, "backend": backend}
+    def _model_pins(self, project_dir=None, provider="acp", cfg=None):
+        kwargs = {"project_dir": project_dir, "cfg": cfg}
         self.calls.append(("_agent_spec_model_problems", (), kwargs))
         return self.pins
 
@@ -594,7 +595,7 @@ def test_a_ready_host_prints_every_section_in_order_and_passes(host, capsys) -> 
     args, _ = host.called("_agent_spec_model_problems")
     assert host.called("_agent_spec_model_problems")[1] == {
         "project_dir": str(host.tmp / "checkout"),
-        "backend": host.cfg.agent.acp_backend,
+        "cfg": host.cfg,
     }
     # One issues list threads through every section that reports into it.
     lists = {id(_issues_arg(n, a)) for n, a, _k in host.calls if n in _TAKES_ISSUES}
@@ -1112,6 +1113,36 @@ def test_slack_and_cloud_transcription_rows(host, capsys) -> None:
     assert code == 1
     args, _ = host.called("_doctor_discord")
     assert args[1] == host.creds
+
+
+@pytest.mark.parametrize(
+    ("boot_error", "asked", "row"),
+    [
+        (
+            None,
+            ["0.0.0.0"],
+            "  bind:        0.0.0.0 (set by KIROCREW_BIND; --headless binds 127.0.0.1)",
+        ),
+        (
+            PlatformCompositionError("companion missing"),
+            [],
+            "  bind:        127.0.0.1 (local-only, SSH tunnel for remote)",
+        ),
+    ],
+)
+def test_the_bind_row_asks_the_policy_only_after_a_boot_that_composed(
+    host, capsys, boot_error, asked, row
+) -> None:
+    from kiro_crew.dashboard import urls
+
+    seen: list[str] = []
+    host.mp.setattr(urls, "bind_permitted", lambda address, **kw: seen.append(address) or not kw)
+    host.mp.setenv("KIROCREW_BIND", "0.0.0.0")
+
+    out, _code = host.run(capsys, platform_boot_error=boot_error)
+
+    assert [line for line in out.splitlines() if line.startswith("  bind:")] == [row]
+    assert seen == asked
 
 
 @pytest.mark.parametrize(

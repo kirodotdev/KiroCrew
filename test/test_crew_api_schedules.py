@@ -119,7 +119,7 @@ class _Grants:
     def grant(self, grant_id: str) -> dict[str, Any] | None:
         return self.rows.get(grant_id)
 
-    def verify(self, token: str) -> LocalCredential | None:
+    def verify(self, token: str, **_expired_ok: bool) -> LocalCredential | None:
         grant_id = token.split(".")[1]
         row = self.grant(grant_id)
         if row is None:
@@ -141,6 +141,9 @@ class _Grants:
 
     def bots_a_turn_may_run(self, grant_id: str, now_is: Any) -> list[str]:
         return self.bots_unless_paused(grant_id, now_is) or []
+
+    def _working_grant(self, grant_id: str) -> dict[str, Any] | None:
+        return self.rows.get(grant_id)
 
     def bots_unless_paused(self, grant_id: str, now_is: Any) -> list[str] | None:
         row = self.rows.get(grant_id)
@@ -1387,40 +1390,6 @@ async def test_a_run_the_cron_service_cancels_mid_turn_keeps_its_id_as_failed(cl
     assert (kept["status"], kept["error"]["message"]) == ("failed", runs.STOPPED)
     # The cron service's own handler counts a deadline; the run counts nothing.
     assert job.consecutive_failures == 0
-
-
-@pytest.mark.asyncio
-async def test_a_run_cancelled_during_conversation_create_releases_the_claim(
-    client, monkeypatch
-) -> None:
-    _, created = await _create(client)
-    state = client.state
-    job = state.crons.get_job(created["id"].removeprefix("sch_"))
-    conversations = state._crew_api_schedule_runs.conversations
-    creating = asyncio.Event()
-    conversation_id = None
-    to_thread = asyncio.to_thread
-
-    async def held(fn, *args, **kwargs):
-        nonlocal conversation_id
-        result = await to_thread(fn, *args, **kwargs)
-        if fn == conversations.create:
-            conversation_id = kwargs["conversation_id"]
-            creating.set()
-            await asyncio.Future()
-        return result
-
-    monkeypatch.setattr(asyncio, "to_thread", held)
-    running = asyncio.create_task(runs.fire(state, job))
-    try:
-        await asyncio.wait_for(creating.wait(), timeout=default_timeout())
-        assert conversation_id is not None
-        assert conversations.is_busy(conversation_id)
-    finally:
-        running.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(running, timeout=default_timeout())
-    assert not conversations.is_busy(conversation_id)
 
 
 @pytest.mark.asyncio

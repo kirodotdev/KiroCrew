@@ -253,7 +253,14 @@ def seam(tmp_path, monkeypatch):
     keystone = tmp_path / "decisions_consent.json"
     monkeypatch.setattr("kiro_crew.config.loader.decisions_consent_path", lambda: keystone)
     keystone.write_text(
-        json.dumps({"enabled": True, "endpoint": DECISION_PROVIDER_ENDPOINT_DEFAULT}),
+        json.dumps(
+            {
+                "enabled": True,
+                "endpoint": DECISION_PROVIDER_ENDPOINT_DEFAULT,
+                # What a case grants with ``write`` is granted for that same address.
+                "moved_scopes_endpoint": DECISION_PROVIDER_ENDPOINT_DEFAULT,
+            }
+        ),
         encoding="utf-8",
     )
     state = SimpleNamespace(

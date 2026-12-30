@@ -57,6 +57,8 @@ vi.mock('react-router-dom', async () => {
 // report the vector/migration state this tab branches on.
 vi.mock('../pages/overview/EmbeddingModelCard', () => ({ default: () => <div data-testid="embed-card" /> }))
 vi.mock('../pages/overview/memoryPage/MemoryList', () => ({ default: () => <div data-testid="memory-list" /> }))
+// Its own config read and notices are covered in LessonSweepNoticeToggle.test.tsx.
+vi.mock('../pages/overview/LessonSweepNoticeToggle', () => ({ default: () => null }))
 vi.mock('../pages/overview/MemoryFailuresCard', () => ({
   default: ({ onLessonSaved }: { onLessonSaved?: () => unknown }) => <button type="button" aria-label="save a failure lesson" data-testid="failures-card" onClick={() => void onLessonSaved?.()} />,
 }))
@@ -376,7 +378,7 @@ describe('MemoryTab — the three text stores', () => {
     const save = saveIn(/^Preferences$/)
     await waitFor(() => expect(save).toBeEnabled())
     fireEvent.click(save)
-    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('', undefined))
+    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('', undefined, ''))
   })
 
   it('shows a redacted document read-only and never sends its masked body', async () => {
@@ -454,17 +456,17 @@ describe('MemoryTab — the three text stores', () => {
 
     fireEvent.change(prefs, { target: { value: 'zzq-prefs-edited' } })
     await userEvent.click(saveIn(/^Preferences$/))
-    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('zzq-prefs-edited', undefined))
+    await waitFor(() => expect(api.saveMemoryPreferences).toHaveBeenCalledWith('zzq-prefs-edited', undefined, 'zzq-prefs-body'))
 
     const projects = screen.getByRole('textbox', { name: /projects/i }) as HTMLTextAreaElement
     fireEvent.change(projects, { target: { value: 'zzq-projects-edited' } })
     await userEvent.click(saveIn(/^Projects$/))
-    await waitFor(() => expect(api.saveMemoryProjects).toHaveBeenCalledWith('zzq-projects-edited', undefined))
+    await waitFor(() => expect(api.saveMemoryProjects).toHaveBeenCalledWith('zzq-projects-edited', undefined, 'zzq-projects-body'))
 
     const history = screen.getByRole('textbox', { name: /daily history/i }) as HTMLTextAreaElement
     fireEvent.change(history, { target: { value: 'zzq-history-edited' } })
     await userEvent.click(saveIn(/Daily History/i))
-    await waitFor(() => expect(api.saveMemoryHistory).toHaveBeenCalledWith('zzq-history-edited', undefined))
+    await waitFor(() => expect(api.saveMemoryHistory).toHaveBeenCalledWith('zzq-history-edited', undefined, 'zzq-history-body'))
   })
 
   it('re-reads every store when the parent bumps the refresh trigger', async () => {
@@ -711,7 +713,7 @@ describe('MemoryTab — lessons', () => {
     // nothing; confirming sends the null through (the client drops the key).
     await userEvent.click(deleteIn(broken))
     expect(await screen.findByText(dialogTitle)).toBeInTheDocument()
-    expect(screen.getByText(/every lesson with exactly this text will be removed/)).toBeInTheDocument()
+    expect(screen.getByText(/Every lesson with exactly this text will be removed/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /^Cancel$/ }))
     await waitFor(() => expect(screen.queryByText(dialogTitle)).not.toBeInTheDocument())
     expect(api.deleteLesson).not.toHaveBeenCalledWith('zzq-broken-rule', null, { scope: undefined, workspace: undefined, exact: true })
@@ -946,7 +948,7 @@ describe('MemoryTab — lesson search and edit (#17982)', () => {
 
     api.createLesson.mockResolvedValueOnce({ ok: false, outcome: 'refused', reason: 'replace_ambiguous', superseded: [] })
     await startEdit('zzq-old-rule')
-    expect(await screen.findByText(/Two lessons share this text, so this edit cannot choose one/)).toBeInTheDocument()
+    expect(await screen.findByText(/Two lessons share this text\. Add the corrected wording as a new lesson instead/)).toBeInTheDocument()
     expect(screen.queryByText(/replace_ambiguous/)).not.toBeInTheDocument()
   })
 

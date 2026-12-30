@@ -97,6 +97,21 @@ and #56767 built it, with `computer_use.live.enabled` still off. Re-audited agai
     shown on a real Wayland session where the host can run one and stated as not
     proven where it cannot;
   - the private desktop streams.
+- **Sub-agents, and a message into a running turn (added 2026-12-22, asked for by the
+  maintainer, who signs it off on its own pull request; the sign-off covers this entry
+  alone).** The panel showed a sub-agent's
+  window and the card did not. A sub-agent's window now has the same card in the parent
+  chat, in the turn that started the run, with the sub-agent's name. The gateway names the
+  chat: the tab every other frame of that run goes to, which for a nested run is the first
+  session above it that a person can open. Both routes take an optional `run`, checked
+  against that tab before the settings (404 `unknown_run`); no route, sink, audience or
+  setting is added. Each such run counts as one session under `MAX_LIVE_STREAMS` and the
+  shared duty budget. The card follows the run, so it can outlive the chat's turn, and
+  the run's end is an end of driving and of its watches; its card stands
+  under a row of the chat, and goes and comes with that row. A message sent into a running turn no longer ends the
+  card above it: the newest part of the running work that holds a call keeps its card. A
+  scheduled run shows no steps in its chat while it runs, so it gains no card; that needs a
+  surface this RFC does not propose.
 - **Unchanged:** the floor on every frame, the audience, the closed set of reasons (one
   added, `another_window`, above), the setting (off by default), part O and its defaults pull request, and every non-goal
   except Linux on X11.
@@ -234,8 +249,8 @@ No part imports the one above it.
   flow rules below, takes an injected clock and an injected sink, does no I/O and imports nothing
   from the dashboard.
 - **Backend seam.** `ComputerUseBackend.live_frame(app, req) -> DriverResult`. The base class
-  answers `unsupported`, so `UnsupportedBackend`, the downloaded driver's backend (`CuaBackend`)
-  and any remote executor refuse by inheritance. `MacOSBackend` implements it in
+  answers `unsupported`, so `UnsupportedBackend` and any remote executor
+  refuse by inheritance. `MacOSBackend` implements it in
   `computer_use/live_capture_macos.py` (part M) and `WindowsBackend` in
   `computer_use/live_capture_windows.py` (part W). `select_default_backend` stays the only platform
   branch.

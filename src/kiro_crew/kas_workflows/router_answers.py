@@ -45,7 +45,7 @@ import re
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 if TYPE_CHECKING:
     from kiro_crew.kas_workflows.router import KasWorkflowRouter
@@ -87,6 +87,11 @@ class AnswerClaim:
     def owed(self) -> bool:
         """Whether a non-cancel answer may still be sent for it (checked again under the lock)."""
         return not (self.answered or self.withdrawn or self.session_id in self.stopped)
+
+
+class AccessEnded(Exception):
+    """A teammate's recheck said no under the runtime's write lock: nothing was written,
+    and the claim is still owed (:func:`_send`)."""
 
 
 class _Withdrawn(Exception):
@@ -240,13 +245,22 @@ async def _send(
     result: dict[str, Any],
     *,
     cancel: bool = False,
+    still: Callable[[], bool] | None = None,
+    on_write: Callable[[], None] | None = None,
 ) -> bool:
     """Write *claim*'s one answer; True when it was written.
 
     The claim's own flags are read and set under the runtime's write lock, right
     before the frame is written: an answered claim is never written again, and a
     non-cancel answer for a withdrawn claim (or one whose step is stopped, which
-    latches it withdrawn) is never written. No claim, no write.
+    latches it withdrawn) is never written. No claim, no write. *still*, a teammate's
+    answer's recheck, is asked there too: False raises :class:`AccessEnded`, the claim
+    left owed. *on_write* runs once the pipe took the frame, before the drain: what the
+    answer changes holds before the step can act on it, and only for a written frame.
+    A frame the pipe took whose drain then failed counts as written, never sent again.
+    A person's answer (the one send with *on_write*, logged before this send) gets the
+    row that follows it on the same request id: ``not_delivered`` for a frame never
+    written, ``delivery_unconfirmed`` for one whose drain failed.
     """
     from kiro_crew.kas_workflows.router_base import _alive
 
@@ -256,6 +270,7 @@ async def _send(
     owed: AnswerClaim = claim
     live = _alive(owed.runtime)
     if live is None:
+        _note_delivery(self, owed, on_write is not None, "not_delivered", "session_gone")
         return False
 
     def withdrawal_check() -> None:
@@ -266,17 +281,73 @@ async def _send(
                 owed.withdrawn = True
             if owed.withdrawn:
                 raise _Withdrawn
+        if still is not None and not still():
+            raise AccessEnded
         owed.answered = True
         _forget(self, owed)
 
+    written = False
+
+    def _written(_data: bytes) -> None:
+        nonlocal written
+        written = True
+        if on_write is not None:
+            on_write()
+
     try:
-        await live.send_response(owed.request_id, result, withdrawal_check=withdrawal_check)
+        await live.send_response(
+            owed.request_id,
+            result,
+            withdrawal_check=withdrawal_check,
+            **({"on_written": _written} if on_write is not None else {}),
+        )
     except _Withdrawn:
+        _note_delivery(self, owed, on_write is not None, "not_delivered", "withdrawn")
         return False
+    except AccessEnded:
+        _note_delivery(self, owed, on_write is not None, "not_delivered", "access_ended")
+        raise
     except Exception:  # noqa: BLE001 -- a dead runtime fails every wait anyway
-        logger.debug("workflow step answer not written", exc_info=True)
-        return False
+        if not written:
+            logger.debug("workflow step answer not written", exc_info=True)
+            _note_delivery(self, owed, on_write is not None, "not_delivered", "session_gone")
+            return False
+        logger.warning("workflow step answer written, its delivery unconfirmed", exc_info=True)
+        _note_delivery(self, owed, on_write is not None, "delivery_unconfirmed", "drain_stalled")
     return True
+
+
+def _note_delivery(
+    self: KasWorkflowRouter, claim: AnswerClaim, person: bool, outcome: str, cause: str
+) -> None:
+    """:func:`_audit_delivery` for a *person*'s answer, started as its own task
+    (``_spawn``), so :func:`_send` hands its answer back with no yield: a caller
+    re-holding a refused answer does so before a Stop can run."""
+    if person:
+        self._spawn(_audit_delivery(self, claim, outcome, cause))
+
+
+async def _audit_delivery(
+    self: KasWorkflowRouter, claim: AnswerClaim, outcome: str, cause: str
+) -> None:
+    """The security-log row that follows a person's answer, logged before its send, when
+    the frame was never written (``not_delivered``) or written but not confirmed
+    (``delivery_unconfirmed``): same request id, so the earlier row reads with it."""
+    workflow = self.mirror.run_for_step_session(claim.session_id)
+    try:
+        await asyncio.to_thread(
+            self._audit,
+            session_key=(self.slot_of(workflow[0]) if workflow else None) or "kas-workflow",
+            agent="kas-workflow",
+            source="dashboard",
+            tool_name="answer_delivery",
+            tool_kind="workflow_step",
+            outcome=outcome,
+            request_id=log_id(claim.request_id),
+            metadata={"reason": cause, "workflowId": workflow[0] if workflow else None},
+        )
+    except Exception:  # noqa: BLE001 -- the answer's own outcome stands
+        logger.warning("workflow step answer delivery not logged", exc_info=True)
 
 
 async def _audit_cancels(self: KasWorkflowRouter, claims: list[AnswerClaim], cause: str) -> None:

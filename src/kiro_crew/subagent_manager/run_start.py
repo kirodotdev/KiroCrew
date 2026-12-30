@@ -130,7 +130,55 @@ def _should_use_session_sharing_impl(self: RunEventCoordinator, info: SubagentIn
     ):
         info._placement_reason = "a codex parent process a sub-agent has left"
         return False
+    masked = self._masked_host_refusal(info, host)
+    if masked:
+        info._placement_reason = masked
+        return False
     return eligible
+
+
+def _masked_host_refusal(self: RunEventCoordinator, info: SubagentInfo, host: Any) -> str:
+    """Why the Windows harness mask keeps *info* off the shared host, ``""`` if it does not.
+
+    The mask labels only the folders the host process was spawned with writable
+    for its Low-integrity child (``launch.wrap_harness_session``), once, at spawn.
+    A session opened later on that process in another folder cannot write there.
+    Such a run takes a process of its own, whose spawn labels its cwd. An
+    ``isolate`` run always does: admission prices it before its worktree exists,
+    so deciding it by the worktree's place would price one process and start
+    another. With no host started yet the run would open a companion, whose spawn
+    folder is the data home's ``bg-runtime``, so it takes its own process too.
+    Lexical: no filesystem read, so safe on the event loop.
+
+    shortcut: a run with no ``cwd`` of its own keeps today's placement, because
+    a dedicated start would move it from the pool workspace to a folder of its
+    own; give such a run its pool workspace on a dedicated start if it needs one.
+    """
+    from kiro_crew.context_assembly.tool_names import windows_write_limit
+    from kiro_crew.messaging.outbound_files import lexically_within
+
+    if not info.cwd:
+        return ""
+    if host is None:
+        provider = self._manager._sessions.get_provider(info.parent_session_key)
+        client = getattr(provider, "client", None) or getattr(provider, "_client", None)
+        backend = getattr(client, "backend", None)
+        if isinstance(backend, str) and windows_write_limit(backend):
+            return "a masked Windows parent with no process started to share"
+        return ""
+    backend = getattr(host, "acp_backend", None)
+    if not isinstance(backend, str) or not windows_write_limit(backend):
+        return ""
+    if getattr(host, "_sandbox_wrapped_by_crew", False) is not True:
+        return ""
+    if info.isolate:
+        return "an isolate run under a masked Windows parent"
+    writable = getattr(host, "_spawn_write_dirs", ())
+    if isinstance(writable, tuple) and any(
+        lexically_within(info.cwd, root) for root in writable if isinstance(root, str) and root
+    ):
+        return ""
+    return "a cwd the parent's masked Windows process cannot write"
 
 
 #: Most sub-agents of one parent placed on its KAS process at once; the next one
@@ -664,21 +712,32 @@ async def _create_shared_session_impl(
             lambda: pin,
         )
 
+    # Which attempt of the run this start belongs to: cancel recovery spends this
+    # one-shot as it ends the first attempt, before the respawn reuses the record.
+    retry_used_at_start = info._cancel_retry_used
+
     async def _late_adopter(handle: Any) -> bool:
         # A late session/new answer arrived. Keep the session only when this
-        # run is still waiting for exactly that: a run that was stopped,
-        # reaped or shut down in the meantime lets the collector tear it down.
+        # ATTEMPT is still waiting for exactly that: a run that was stopped,
+        # reaped or shut down in the meantime lets the collector tear it down,
+        # and so does one a cancel handed to a respawn, which starts its own.
         if (
             info.user_stopped
             or info.reaped
             or info._reap_started
             or info.done
             or self._manager._shutting_down
+            or info._cancel_retry_used != retry_used_at_start
         ):
             return False
         provider = await self._manager._bind_shared_handle(
             info, session_key, shared_runtime, handle
         )
+        if info._cancel_retry_used != retry_used_at_start:
+            # Cancelled while the bind was suspended: that attempt's teardown owns this
+            # provider and closes it with its record kept, so the collector must not
+            # close it again. The field below is the respawn's to fill.
+            return True
         info._late_start_provider = provider
         await _serve_cli_default(handle)
         return True
@@ -800,6 +859,7 @@ async def _bind_shared_handle_impl(
     # force-reap always takes the shared-session branch and destroys this handle
     # instead of resetting a nonexistent dedicated session.
     provider.child_fidelity_aware = True
+    retry_used_at_bind = info._cancel_retry_used
     info._session_sharing = True
     info._shared_provider = provider
     # Published first, so the shutdown that releases this hold always finds it.
@@ -852,7 +912,12 @@ async def _bind_shared_handle_impl(
             info.id,
             exc_info=True,
         )
-    if runtime.pid:
+    # A bind its attempt's cancel outran leaves the PID to the respawn.
+    if runtime.pid and info._cancel_retry_used == retry_used_at_bind:
+        # Imported here: an ``_impl`` runs on the subagent module's globals, where
+        # this module's top-level imports do not exist (``bind_component_globals``).
+        from kiro_crew.subagent_manager.pid_record import pid_incarnation
+
         info._pid = runtime.pid
         # Out of startup (see the dedicated-process PID record in
         # ``_run_inner``): wake a spawn the in-startup bound is holding.
@@ -862,7 +927,11 @@ async def _bind_shared_handle_impl(
             # write through the run-owned off-loop drain so cancellation
             # cannot detach a stale whole-file writer.
             await self._manager._write_state_off_loop(
-                info, "PID record", pid=runtime.pid, pid_recorded_at=time.time()
+                info,
+                "PID record",
+                pid=runtime.pid,
+                pid_recorded_at=time.time(),
+                pid_incarnation=pid_incarnation(runtime.pid),
             )
         except Exception:
             logger.debug(

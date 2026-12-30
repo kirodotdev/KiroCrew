@@ -306,10 +306,10 @@ def worker_live(state: Any, worker_key: str) -> tuple[str, str]:
     if ledger_wake.worker_running(state, slot.key):
         return model.LIVE_RUNNING, ""
     # A restored card nobody chose waits for a person, so a queue of only those is
-    # idle: the session status's own rule (``is_held_queue_entry``).
-    from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
+    # idle: the session status's own rule (``holds_sendable_entry``).
+    from kiro_crew.dashboard.slot_queue_repository import holds_sendable_entry
 
-    if any(not is_held_queue_entry(item) for item in getattr(slot, "_queue", ()) or ()):
+    if holds_sendable_entry(getattr(slot, "_queue", None)):
         return model.LIVE_QUEUED, ""
     return model.LIVE_IDLE, ""
 

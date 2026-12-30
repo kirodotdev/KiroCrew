@@ -413,6 +413,67 @@ def test_an_app_that_owns_branches_edits_only_its_own_pull_requests(
     assert gh["calls"] == [read, *writes]
 
 
+def _host_unlisted(monkeypatch, _granted: dict[str, Any]) -> None:
+    monkeypatch.setattr(gh_sdk, "_listed_hosts", lambda: frozenset())
+
+
+def _app_off(monkeypatch, _granted: dict[str, Any]) -> None:
+    monkeypatch.setattr(host_exec_grants, "host_exec_granted", lambda n: False)
+
+
+def _approved(*entries: str) -> Any:
+    return lambda _monkeypatch, granted: granted.update(approved=list(entries))
+
+
+def _other_prefix(_monkeypatch, granted: dict[str, Any]) -> None:
+    granted["declared"] = [e for e in granted["declared"] if e != PREFIX_ENTRY]
+    granted["declared"].append("branches elsewhere/*")
+
+
+@pytest.mark.parametrize(
+    "take, refused",
+    [
+        (_approved(PREFIX_ENTRY), gh_sdk.COMMAND_NOT_APPROVED),
+        (_approved(own.REQUEST_REVIEW, own.MARK_READY, EDIT_PULL), None),
+        (_other_prefix, own.OWNERSHIP_UNVERIFIED),
+        (_host_unlisted, gh_sdk.HOST_NOT_ALLOWED),
+        (_app_off, gh_sdk.NOT_ENABLED),
+    ],
+    ids=["command", "prefix", "other prefix", "host", "app off"],
+)
+def test_a_write_whose_approval_went_during_the_ownership_read_is_not_sent(
+    granted, rows, gh, monkeypatch, take, refused
+) -> None:
+    granted["declared"] = [*DECLARED, EDIT_PULL]
+    kept = dict(granted)
+    fake = github_runner.subprocess.run
+    for args, text, command in (
+        (REVIEW_ARGS, "{}", own.REQUEST_REVIEW),
+        (READY_ARGS, None, own.MARK_READY),
+        (EDIT_ARGS, "{}", EDIT_PULL),
+    ):
+        gh["calls"].clear()
+        rows.clear()
+        with monkeypatch.context() as during:
+
+            def _read_then_taken(argv: list[str], **kwargs: Any) -> Any:
+                answer = fake(argv, **kwargs)
+                take(during, granted)
+                return answer
+
+            during.setattr(github_runner.subprocess, "run", _read_then_taken)
+            result = _sdk().run(args, input_text=text)
+        granted.clear()
+        granted.update(kept)
+        if refused is None and command == EDIT_PULL:
+            # With no prefix the App's edits are not held to its own branches.
+            assert result.ok
+            continue
+        assert result.refused == (refused or own.BRANCH_PREFIX_MISSING)
+        assert len(gh["calls"]) == 1 and "--jq" in gh["calls"][0]
+        assert [r["error"] for r in rows if r.get("outcome") == "denied"] == [result.refused]
+
+
 def test_the_install_summary_lists_the_prefix_with_the_commands() -> None:
     manifest = AppManifest.from_dict(
         {"name": APP, "version": "1.0.0", "permissions": {"githubCli": DECLARED}}

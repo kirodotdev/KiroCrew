@@ -17,6 +17,7 @@ from kiro_crew import platform_compat
 from kiro_crew.agent_sdk import finish_suspended_spawn
 from kiro_crew.apps.registry import minimal_env
 from kiro_crew.github_runner import (
+    GH_PREVALIDATED_ENV,
     PROVIDER_CLI_OVERRIDE_ENV,
     SetupError,
     agent_writable_roots,
@@ -34,7 +35,7 @@ from kiro_crew.sandbox import (
 from kiro_crew.sel import sel
 
 _PASSTHROUGH = {
-    "glab": frozenset({"GLAB_CONFIG_DIR", "GITLAB_TOKEN"}),
+    "glab": frozenset({"GLAB_CONFIG_DIR", "GITLAB_HOST", "GITLAB_TOKEN"}),
     "az": frozenset({"AZURE_CONFIG_DIR", "AZURE_DEVOPS_EXT_PAT", "AZURE_EXTENSION_DIR"}),
 }
 _MONITOR_PROVIDER_CLIS = frozenset({"gh", *_PASSTHROUGH})
@@ -111,19 +112,37 @@ def monitors_require_system_cli() -> bool:
         return True
 
 
+#: Beside ``GH_PREVALIDATED_ENV``: the monitor rule the parent validated that ``gh``
+#: under, ``strict`` or ``relaxed`` (:func:`prevalidated_monitor_gh_env`). Private, set
+#: only by the MCP gateway daemon for a backend it owns.
+GH_PREVALIDATED_RULE_ENV = "_KIROCREW_GH_PREVALIDATED_RULE"
+
+
+def _rule_name(strict: bool) -> str:
+    return "strict" if strict else "relaxed"
+
+
 def resolve_provider_cli(executable: str) -> str:
     """Resolve the provider CLI a monitor runs, under one rule.
 
     The rule is :func:`monitors_require_system_cli` for a CLI it may relax, and the
     strict rule for any other. With the rule off, ``gh`` resolves exactly as every
     other ``gh`` caller does (:func:`resolve_gh`) and ``glab`` and ``az`` take
-    the same relaxed check through the loop below.
+    the same relaxed check through the loop below. A ``gh`` the parent validated under
+    the strict rule (:data:`GH_PREVALIDATED_RULE_ENV`) is taken under it as well, by its
+    identity pin, while the rule is strict now: inside a sandbox the ownership walk the
+    strict rule needs cannot pass for any file.
     """
     if executable not in _MONITOR_PROVIDER_CLIS:
         raise SetupError("unsupported provider CLI", reason="unsupported_provider")
     strict = executable not in _RELAXABLE_MONITOR_CLIS or monitors_require_system_cli()
+    # A parent handoff is checked against its identity pin at every read, never from
+    # the cache: the file at that path may be replaced while this process lives.
+    handoff = executable == "gh" and os.environ.get(GH_PREVALIDATED_ENV) is not None
     if executable == "gh" and not strict:
-        return resolve_gh()
+        return resolve_gh(cache=False) if handoff else resolve_gh()
+    if handoff and os.environ.get(GH_PREVALIDATED_RULE_ENV) == _rule_name(True):
+        return resolve_gh(cache=False)
     override_name = PROVIDER_CLI_OVERRIDE_ENV[executable]
     override = os.environ.get(override_name)
     candidates = (override,) if override is not None else provider_executable_candidates(executable)
@@ -152,6 +171,46 @@ def resolve_provider_cli(executable: str) -> str:
 def resolve_monitor_gh() -> str:
     """The ``gh`` a GitHub monitor runs: :func:`resolve_provider_cli` for ``gh``."""
     return resolve_provider_cli("gh")
+
+
+def prevalidated_monitor_gh_env() -> dict[str, str]:
+    """The ``gh`` handoff for a sandboxed child that reads as a monitor, or ``{}``.
+
+    Validates the file now, outside the sandbox and with no cached answer, under the
+    monitor rule in force (:func:`monitors_require_system_cli`), and pins the identity
+    of the file that check passed (``github_runner.GH_PREVALIDATED_ENV``) with the rule
+    (:data:`GH_PREVALIDATED_RULE_ENV`). The child takes it only under that rule or a
+    looser one. ``{}`` when no ``gh`` passes, so the child's own read answers the setup
+    error, or when this process itself holds a handoff, which it did not validate.
+    Blocking.
+    """
+    if os.environ.get(GH_PREVALIDATED_ENV) is not None:
+        logger.warning("gh handoff: this process holds one it did not validate; none passed on")
+        return {}
+    strict = monitors_require_system_cli()
+    try:
+        resolved = resolve_gh(cache=False) if not strict else _validated_strict_gh()
+        st = os.stat(resolved)
+    except (SetupError, OSError):
+        return {}
+    return {
+        GH_PREVALIDATED_ENV: f"{resolved}|{st.st_dev}:{st.st_ino}",
+        GH_PREVALIDATED_RULE_ENV: _rule_name(strict),
+    }
+
+
+def _validated_strict_gh() -> str:
+    """The first ``gh`` the strict rule accepts, read now, or :class:`SetupError`."""
+    override = os.environ.get(PROVIDER_CLI_OVERRIDE_ENV["gh"])
+    candidates = (override,) if override is not None else provider_executable_candidates("gh")
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            return validate_provider_executable(candidate, require_protected=True)
+        except ValueError:
+            continue
+    raise SetupError("no usable `gh` CLI found", reason="executable_untrusted")
 
 
 def provider_cli_env(

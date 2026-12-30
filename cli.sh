@@ -627,11 +627,13 @@ fi
 trap 'rm -rf "$TMP"' EXIT INT TERM
 
 # ── Free space ───────────────────────────────────────────────────────────────
-# Stop before the first download when a disk cannot hold the least an install
-# writes: the venv (~350 MiB) and the managed Python (~110 MiB) beside the data
-# home, uv and the wheel in the temp directory. A directory df cannot report on
-# is not checked. _free_mb DIR prints the free MiB on DIR's filesystem, or
-# nothing; _require_free_mb DIR MB HINT stops when that is under MB.
+# Stop before the first download when a disk cannot hold what an install writes:
+# the venv with the engine in it (~1100 MiB), the managed Python and pip's cache
+# (~110 MiB each) in the home folder, and uv, the wheel and pip's downloads
+# (~400 MiB) in the temp directory. Both are often on one disk, so the first
+# number has room for the two together. A directory df cannot report on is not
+# checked. _free_mb DIR prints the free MiB on DIR's filesystem, or nothing;
+# _require_free_mb DIR MB HINT stops when that is under MB.
 _free_mb() {
   df -Pk "$1" 2>/dev/null | awk 'NR == 2 && $4 ~ /^[0-9]+$/ { print int($4 / 1024) }'
 }
@@ -645,8 +647,8 @@ _require_free_mb() {
 _SPACE_DIR="${KIROCREW_HOME:-$HOME/.kiro/crew}"
 _SPACE_DIR="${KIROCREW_VENV:-${_SPACE_DIR%/}-venv}"
 until [ -d "$_SPACE_DIR" ]; do _SPACE_DIR="$(dirname -- "$_SPACE_DIR")"; done
-_require_free_mb "$_SPACE_DIR" 500 ""
-_require_free_mb "${TMP%/*}" 100 " (or point TMPDIR at a disk with room)"
+_require_free_mb "$_SPACE_DIR" 1800 ""
+_require_free_mb "${TMP%/*}" 400 " (or point TMPDIR at a disk with room)"
 
 # Kiro Crew needs Python >=3.12 at runtime -- that is what every release
 # artifact bundles and the only version CI tests, and older published wheels'
@@ -1438,6 +1440,9 @@ print(",".join(named))
   # `set -eu` an unguarded command would exit past the restore and leave the
   # working install orphaned at the backup path.
   if ! _run_step "$TMP/venv-create.log" "Creating virtual environment" "$PY" -m venv "$VENV"; then
+    # Stopped by Ctrl-C or a signal: no failure to explain, so no cause is named. The EXIT
+    # trap puts a moved-aside venv back.
+    if [ -n "$_rs_sig" ]; then err "the install was interrupted. Run the same command again to install Kiro Crew."; fi
     if [ -s "$TMP/venv-create.log" ]; then tail -n 20 "$TMP/venv-create.log" >&2; fi
     _report_disk_full "$TMP/venv-create.log"
     if [ -n "$_VENV_BACKUP" ] && [ -d "$_VENV_BACKUP" ]; then
@@ -1753,6 +1758,7 @@ _userns_profile_notice() {
   echo "NOTE: this host restricts unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns=1)," >&2
   echo "so agents cannot run until Kiro Crew's AppArmor profile is installed. Install it with:" >&2
   echo "  kirocrew service install    # asks for sudo itself; it also runs Kiro Crew as a service" >&2
+  _KC_NEEDS_PROFILE=1
 }
 _userns_profile_notice /proc/sys/kernel/apparmor_restrict_unprivileged_userns /etc/apparmor.d/kirocrew-userns
 # KIROCREW_HOME may be set for this command only, and a shell without it uses
@@ -1783,14 +1789,21 @@ else
   echo ""
   echo "Next steps:"
   _data_home_note
-  echo "  kirocrew gateway            # start the dashboard now (http://localhost:5476)"
+  # `service install` refuses beside a running gateway, so it goes first where agents wait for it.
+  [ "${_KC_NEEDS_PROFILE:-0}" = 1 ] ||
+    echo "  kirocrew gateway            # start the dashboard now (http://localhost:5476)"
   echo "  kirocrew service install    # asks for sudo on Linux; run it 24/7 as a service (survives logout, restarts on crash)"
+  [ "${_KC_NEEDS_PROFILE:-0}" = 0 ] ||
+    echo "  kirocrew gateway            # only without the service: start the dashboard now (http://localhost:5476)"
   echo "  kirocrew stop               # stop it (a service starts again at the next boot or login; kirocrew service uninstall removes it)"
   echo "  kirocrew --help             # everything else"
   echo ""
   echo "Need a non-default port (e.g. 5476 is already taken)?"
-  echo "  kirocrew gateway --port 5477                  # for a foreground run"
+  [ "${_KC_NEEDS_PROFILE:-0}" = 1 ] ||
+    echo "  kirocrew gateway --port 5477                  # for a foreground run"
   echo "  KIROCREW_PORT=5477 kirocrew service install   # for the service (baked into its unit)"
+  [ "${_KC_NEEDS_PROFILE:-0}" = 0 ] ||
+    echo "  kirocrew gateway --port 5477                  # only without the service: for a foreground run"
 fi
 
 # A re-run installs into the same tree a running gateway was loaded from, so

@@ -46,12 +46,17 @@ def _say(text: str, *, err: bool = False) -> None:
 
 def _call(method: str, path: str, body: dict[str, Any] | None, port: int | None) -> dict:
     from kiro_crew.cli_commands_gateway_api import _client_port, _internal_secret
-    from kiro_crew.loopback_http import deadline_expired, gateway_socket_kwargs, loopback_urlopen
+    from kiro_crew.loopback_http import (
+        deadline_expired,
+        gateway_socket_kwargs,
+        loopback_url_host,
+        loopback_urlopen,
+    )
 
     resolved = _client_port(port)
     data = json.dumps(body).encode("utf-8") if body is not None else None
     request = urllib.request.Request(
-        f"http://127.0.0.1:{resolved}{path}",
+        f"http://{loopback_url_host(resolved)}:{resolved}{path}",
         data=data,
         headers={
             "Content-Type": "application/json",

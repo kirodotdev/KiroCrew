@@ -51,7 +51,7 @@ type RemoteEnvironment = { profile: string; name: string; workdir: string; provi
 export function useSlotEnvironmentPlacement(slot: string | null | undefined) {
   const { data, isSuccess, error } = useQuery({
     queryKey: slotEnvironmentQueryKey(slot ?? ''),
-    queryFn: () => api.chatSlotEnvironment(slot ?? ''),
+    queryFn: ({ signal }) => api.chatSlotEnvironment(slot ?? '', signal),
     enabled: !!slot,
     staleTime: 30_000,
     // A chat bound from another tab must not keep reading as local here.
@@ -128,7 +128,7 @@ export function useEnvironmentStartLabel(
   const { t } = useTranslation()
   const { data, dataUpdatedAt, refetch } = useQuery({
     queryKey: slotEnvironmentQueryKey(slot ?? ''),
-    queryFn: () => api.chatSlotEnvironment(slot ?? ''),
+    queryFn: ({ signal }) => api.chatSlotEnvironment(slot ?? '', signal),
     enabled: !!slot && running,
     staleTime: 30_000,
     ...SLOT_ENVIRONMENT_RETRY,

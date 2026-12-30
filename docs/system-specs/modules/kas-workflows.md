@@ -29,8 +29,8 @@ The dashboard calls the router's entry points (`KasWorkflowRouter.launch_request
 and `start_in_session`, `router.reconnect_from_turn`,
 `router.observe_from_turn`, `KasWorkflowRouter.recover_on_boot`,
 `router.install_turn_starter` and `router.install_dashboard_hooks`) and the chat
-helpers `chat.rewind_refusal`, `chat.has_kas_workflows` and `chat.AUTHOR_REDIRECT`
-("The dashboard", below). Its workflow startup installs the turn starter and the
+helpers `chat.rewind_refusal`, `chat.runs_since`, `chat.has_kas_workflows` and
+`chat.AUTHOR_REDIRECT` ("The dashboard", below). Its workflow startup installs the turn starter and the
 dashboard hooks on every gateway, so the switch alone decides whether a dashboard
 chat gets the workflow surface. A worker thread imports their modules after the bind
 and the install runs before the workflow routes open
@@ -210,15 +210,18 @@ dashboard chats; Kiro Crew sends nothing for it in `session/new` or `session/loa
   session is written with `session/set_config_option {sessionId, configId, value}`
   through the session's generic `set_config_option`, and the answer is the agent's
   read-back; a refusal answers 502 `workflow_launch_refused` and the chat keeps its
-  value. A chat with no session yet keeps the pick for its first session (500
-  `workflow_launch_not_saved` when the file write fails).
+  value. When the session took the pick and the file write then fails, the answer is
+  still that 200 read-back, with `not_saved: true` beside it. A chat with no session
+  yet keeps the pick for its first session (500 `workflow_launch_not_saved` when the
+  file write fails, since nothing took it).
 - Only the person's pick is remembered (`record_pick`, called by that route alone):
   for the chat, in memory, and as the value new chats start on, as
   `workflow_launch_pick.json` in the data home's `pinned-order` directory, which
   only the gateway reads and writes and the sandbox masks (`sandbox_leaves`), so an
   agent cannot rewrite it. A live pick is remembered only when the agent's
   read-back is the picked value; when the file write then fails, the session runs
-  the pick but neither the chat's earlier pick nor the new-chat value changes. A
+  the pick but neither the chat's earlier pick nor the new-chat value changes
+  (`not_saved`, above). A
   value the agent reports or restores is never written. Picks are kept one at a
   time, in the order they arrive (`_PICK_LOCK`): the file is written first and the
   chat's pick changes only after that write succeeded, so a pick whose write fails
@@ -416,9 +419,9 @@ The router answers a claimed step request in this order:
 
    | Whose | Which runs | An ordinary call | A deny rule, a held limit, a first AWS use |
    |---|---|---|---|
-   | `CHAT` | one the launch route started for the machine's owner, one the chat's model started on a turn that follows the chat's mode, one an app's chat started on its own turn | the chat's mode | the chat's mode, in no app's chat (step 6) |
+   | `CHAT` | one the launch route started for the machine's owner, one the chat's model started on a turn that follows the chat's mode (a Shared Crew teammate's in a session included, while they are admitted), one an app's chat started on its own turn | the chat's mode | the chat's mode, in no app's chat (step 6) |
    | `CHANNEL` | one a channel message's turn started, or a turn such a message was steered into; one on a turn with no named author (a listed sender's, a cron delivery while the Shared Crew preview is on); one first seen while no turn runs; one with no record (read first from Kiro Agent: a reattach, boot recovery, a list) | the chat's Trust and a YOLO turned on in Settings; never the `gateway --approval yolo` grant or the chat's own YOLO | none |
-   | `OUTSIDE` | one a Dashboard card's, an untrusted channel sender's, an app's or a teammate's turn started, a job's wake one of those may stand behind, or a turn that took such text later (`kas_step_mode._turn_works_for_another`); one the launch route started for a teammate; one a teammate directs | none: each call waits for a person | none |
+   | `OUTSIDE` | one a Dashboard card's, an untrusted channel sender's, an app's, a teammate's in a Bot's chat, or a revoked teammate's turn started, a job's wake one of those may stand behind, or a turn that took such text later (`kas_step_mode._turn_works_for_another`); one the launch route started for a teammate; one a teammate directs | none: each call waits for a person | none |
 
    The router reads it from the turn that runs when the run's first notification arrives
    (`_kas_turn_channel_reader`, `router_gate._note_first_sight`). A chat's own run was judged
@@ -426,7 +429,15 @@ The router answers a claimed step request in this order:
    (`answering_mode.chat_mode`'s *granted*); a channel's run takes what a channel's turn
    takes when it asks (`yolo_reaches`, [cli.md](cli.md)). The turn that reads a
    run's end inherits the run's origin ("Observe", above), so a run its model
-   starts there is recorded as the ended run was. An auto-approval
+   starts there is recorded as the ended run was. A `CHAT` or `CHANNEL` run whose turn ran
+   a Shared Crew teammate's words when the run was first seen (the sender, or one who had steered
+   it) is kept with them (`router_base.HeldOrigin`): each read of its origin asks whether
+   they are all still admitted, and the first that finds one revoked makes the run
+   `OUTSIDE` for good, a later invite included (`router_gate._run_origin`,
+   `_note_outside`), so the next step waits for a person.
+   The turn that reads such a run's end, an observe turn or the turn Kiro Agent folds
+   the end into (`_mark_running_turn`), takes them as its contributors
+   (`observe_senders`), checked at each of its calls. An auto-approval
    selects the request's allow-once option only, passes the name-grant check every
    auto-approve tier runs, and is written to the security event log first; a write
    that fails holds the request instead.
@@ -459,7 +470,12 @@ commands and requests a person is answering are left alone.
 
 `router_answers` keeps one claim per request from the moment the reader reads it.
 Every answer is written through that claim with a check that runs under the
-runtime's stdin write lock, so a request is written at most once. A Stop marks its
+runtime's stdin write lock, so a request is written at most once. A person's answer
+is logged before its send; when its frame is never written (refused at the write, the
+claim withdrawn, the session gone) a second row on the same request id says
+`not_delivered`, and a frame the pipe took whose drain then failed counts as answered,
+is never sent again, and gets a `delivery_unconfirmed` row
+(`router_answers._audit_delivery`). A Stop marks its
 step stopped before its `session/cancel` is queued: every open claim of that step is
 answered `cancelled` (one security log row each) and no allow is written for it
 later, including a request read after the Stop.
@@ -737,6 +753,9 @@ turn has claimed is not removed by the pre-warm limit or eviction
 finished one and one with no live process hold nothing.
 The idle chat sweep reads the same list (`slot_retention.kas_run_held`, in its
 selection and in its re-check before the close), so it never archives such a chat.
+The Crew API's Bot health asks it too, and answers `unknown` for such a Bot, not `idle`;
+it does the same while a reconnect turn after a crash is due (`kas_workflow_triggers.reconnect_due`)
+and, for every Bot, until the boot recovery task has ended, however it ends.
 The restart census counts each `running` run a live process here drives as one
 `workflow` holder, as it counts a running Crew engine run; a run paused on a person
 is not counted, since a restart stops no step of it and the boot pass reconnects it
@@ -879,7 +898,12 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   session. Send a message first, then start it again.", which names no command
   because a form's Launch reaches it too), the session is
   not on Kiro Agent, a bound is passed, or Kiro Agent refused; anything else is a
-  500 `kas_workflow_failed`. The route takes no first claim: a session no turn has
+  500 `kas_workflow_failed`. A 409 does not say there is no run: `start_in_session`
+  puts the run in the mirror once Kiro Agent created it, before it asks for its start,
+  so a start that is refused or gets no answer in the request timeout leaves the run
+  held under the chat, with no Started row. The empty-session discard asks the router
+  for the chat's runs (`chat.runs_since`), finished ones included, and refuses while it
+  holds one or its rows cannot be read. The route takes no first claim: a session no turn has
   claimed stays a pre-warm, and the chat's next turn is its first claim, with the
   session-start context and every first-claim row (the project MCP server cards,
   the withheld-hook and session notices, the agent's welcome). While the run works
@@ -1000,7 +1024,9 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   only their held steps can be approved.
 - At startup the dashboard starts `start_kas_boot_recovery` once per process.
   `recover_runs_on_boot` reads the gate, waits `OWNER_ABANDON_SECS` plus
-  `BOOT_RECOVERY_SLACK_SECS`, reads the gate again, and calls `recover_on_boot` with
+  `BOOT_RECOVERY_SLACK_SECS`, reads the gate again, waits until every saved chat is back
+  (`owed_tabs.wait_for_all`: before that a chat with no slot is not a closed one; a start
+  whose restore ended early recovers nothing), and calls `recover_on_boot` with
   an open chat as *chat_exists* and the open chats' project folders as *folders*. A
   chat busy with a turn gets no extra one: that turn reattaches its runs. Nor does a
   chat Pause all holds: its runs wait for its first turn after Resume all.
@@ -1098,16 +1124,23 @@ The other stand-downs before the claim are settled by the same rule:
    read for the route's own claim). Both starts call them, with their log lines and
    their order, so the route gives the no-session refusal wherever the background
    start stands down on them. A turn refuses there too, or sets up the member's
-   context first.
+   context first. One of them stops the route alone: the owner's return to a Bot's own
+   thread starts its session on the record it has (`bot=True`,
+   `dashboard/bot_thread_start.py`), and the route never asks for that. The stand-downs
+   of that start alone (a start staggered after a crash, a paused Bot, a Bot's channel
+   servers still coming up) never reach the route for the same reason.
 5. The host-memory allowance, the memory-pressure hold
    (`_pressure_hold_blocks_prewarm`), the allowance after a start
    (`_prewarm_start_allowance`), the hold on new pre-warms after a memory trim
    (`PrewarmHold`, `dashboard/prewarm_pressure.py`), the pre-warm registration and
    the resume pre-warm's 600 s limit stay the background start's only. A turn meets
    none of them, and the idle hold keeps the run's session.
-6. Not a stand-down: a turn waits for the gateway's memory preparation before its
+6. A conversation the context cap may trim (`_context_cap_owns_start`). The background
+   start leaves it to the chat's turn. The route has run the cap itself on the idle chat
+   before its claim (row 9 above), so it asks nothing and claims what the cap left.
+7. Not a stand-down: a turn waits for the gateway's memory preparation before its
    claim, and neither the background start nor the route does.
-7. A Bot worker's project. The background start waits out a close of the worker and
+8. A Bot worker's project. The background start waits out a close of the worker and
    puts a project the close moved back in the worker's worktree before it reads it
    (`settle_worker_project`), and stands down for a worker the close ended. The route
    takes the same step before it reads the chat's project, and refuses that worker as
@@ -1186,9 +1219,10 @@ folder, sets its project and starts the run in it, and the form then offers Open
 chat. It answers the chat, the run id and the run's row the route sent. A launch
 into a new chat that fails removes that chat through the empty-only discard
 (`POST /api/chat/slots/{slot}/discard`), which the gateway refuses once a turn
-runs, waits or was written in the chat, so a launch the gateway accepted whose
-reply was lost keeps its chat and its run; a refused launch into a given chat
-leaves that chat as it was. A run's time counts
+runs, waits or was written in the chat, or a run belongs to it (409
+`workflow_run_held`). So a launch whose run exists keeps its chat and its run, whether
+its reply was lost or Kiro Agent created the run and gave no answer to its start; a
+refused launch into a given chat leaves that chat as it was. A run's time counts
 from its creation (`runStartedAt`), because Kiro Agent moves a run's `startedAt` to
 each resume, and its step tally (`runStepTally`) takes done and total from one
 source: Kiro Agent's counts, else the row's when it has both, else the plan's leaf
@@ -1208,24 +1242,28 @@ The state hooks share one read of `GET /api/workflows/kas/state`, which the
 dashboard reads again on each `kas_workflow_revision` frame and on every socket
 open, and an open step chat reads its transcript again on that step's
 `kas_step_transcript_changed` frame and on every socket open; a frame or socket
-open during a first read of either, which React Query joins instead of
-replacing, reads once more after it (`readKasAgain`, below); nothing in the
+open during a read of either lets it answer and reads once more after it
+(`readKasAgain`, below); nothing in the
 client reads on a timer ([learn-cron-dashboard.md](learn-cron-dashboard.md), the
 `kas_workflow_triggers.py` entry). Each answer replaces the cached state by React
 Query's default structural sharing, never by the revision, which each gateway
 process starts at 0: after a restart a read at an equal number still brings the
 new process's runs and approvals. A recipe list is read again when the state's
 `recipesRevision` moves and on every socket open, because that count also starts
-at 0 in each gateway process, by the same first-read rule. The steps of a recipe open beside the list are kept
+at 0 in each gateway process, by the same rule. The steps of a recipe open beside the list are kept
 under the list's key and read again with it, since both come from the same files;
 a recipe delete reads the list alone, so the deleted file's steps are not asked for.
 
-A change can arrive while a read that React Query does not replace is out: a first
-read, or one whose view has closed. That read gets one follow-up, however many
-changes arrive during it, after the query's own read answers or fails and without
-waiting for another query's. While no view reads the query, the follow-up only marks
+A change can arrive while a read of the query is out. That read is not replaced: a
+step sends up to one frame a second, so a transcript read slower than that would
+otherwise show nothing until the frames stop. It answers and shows, and gets one
+follow-up, however many changes arrive during it, after the query's own read answers
+or fails and without waiting for another query's. A change during the follow-up gets
+that read a follow-up of its own, so the last answer is from after the last change.
+While no view reads the query, the follow-up only marks
 the answer out of date, and the next view reads it again. There is none when a newer
-read replaced that read, or when the query left the cache. When only the follow-up
+read replaced that read (a recipe list's Refresh, a run control), or when the query
+left the cache. When only the follow-up
 fails, the answer stays in use with no error and stays marked out of date, so the next
 change reads again; an error still shows when no read has worked.
 
@@ -1285,8 +1323,9 @@ composer's pickers share), `null` while the chat offers none, and `choose` posts
 `api.chatSlotWorkflowLaunch`. A landed write puts the agent's read-back in that
 query's cache, dropping the field when the reply no longer carries the option; a
 refused one leaves the cache as it was and gives `errorMessage`
-(`agentSwitchFailureMessage`). `shownValue` is the pick on its way, else the chat's
-value. The labels and subtitles a surface draws for each value id are that
+(`agentSwitchFailureMessage`). `notSaved` is a landed write's `not_saved`: the chat
+runs the pick, which does not carry to later new sessions. `shownValue` is the pick on
+its way, else the chat's value. The labels and subtitles a surface draws for each value id are that
 surface's; the hook carries only the agent's value ids and names.
 
 ## The dashboard UI
