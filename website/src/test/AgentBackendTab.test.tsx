@@ -319,7 +319,8 @@ describe('AgentBackendTab opening a row is not choosing a harness', () => {
     expect(screen.getAllByText(/supports \d+ of \d+ features/)).toHaveLength(1)
     highlight('Claude Code')
     expect(screen.getAllByTestId('agent-harness-detail')).toHaveLength(1)
-    expect(screen.getAllByText(/supports \d+ of \d+ features/)).toHaveLength(1)
+    expect(screen.queryByText(/supports \d+ of \d+ features/)).toBeNull()
+    expect(screen.getAllByText('Main features')).toHaveLength(1)
   })
 
   it('opens the detail directly under its own row, not in a side pane', async () => {
@@ -948,12 +949,16 @@ describe('AgentBackendTab status strip', () => {
       'Recommended. New installs start on this agent.',
     )
 
-    // Any other harness is still Experimental.
+    // Any other harness is still Experimental, said once and in the header, so a
+    // closed row says it too. Its installed sentence stays.
+    for (const name of ['Claude Code', 'Kiro CLI'])
+      expect(within(rowLabel(name)).getByText('Experimental')).toBeInTheDocument()
+    expect(within(rowLabel('Kiro Agent')).queryByText('Experimental')).toBeNull()
+    highlight('Kiro CLI')
+    expect(detail().textContent).toContain('Kiro CLI is installed')
+    expect(panel().queryByText('Experimental')).toBeNull()
     highlight('Claude Code')
-    await waitFor(() => expect(panel().getByText('Experimental')).toBeInTheDocument())
-    expect(detail().textContent).toContain(
-      'Claude Code runs on this computer. It uses your Claude sign-in, not your Kiro account.',
-    )
+    expect(detail().textContent).toContain('Claude Code uses its own sign-in, not your Kiro account.')
     expect(detail().textContent).not.toContain('Recommended')
     expect(document.getElementById('agent-backend-row-status-claude')?.textContent).toBe(
       'Experimental',
