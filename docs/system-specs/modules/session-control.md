@@ -1214,11 +1214,69 @@ or a switched-off surface refuses the dispatch as before. The conductor's
 workspace and project are compared after those gates, right before the claim,
 so a switch that lands while they wait closes the ready worker too.
 
+A conductor keeps one spare, and never more than one. Whenever a create takes
+the ready worker, the next one is opened in the background for the same conductor
+slot, while that conductor's board holds a goal (`ready_worker._refill`). One let
+go (another create, used, stale) is not replaced until the next goal write: the
+create that let it go runs next, and a refill would race it for a seat and the
+create rate, so a conductor that always names a model never pays two creates per
+dispatch. No refill is
+tried when it would be past the conductor's creator cap or its Bot's
+`max_workers`: the create would be refused after it spent a create of the rate. A
+create that comes while the spare still opens waits for it (up to 10 s,
+`ready_worker._OPEN_WAIT_SECS`), as until its create returns it counts under the
+caps: a matching one then takes it, and any other closes it. It opens with the same
+default create, re-read for the conductor's current folder, and every gate the
+first one passed. One left untaken for 1800 s (`ready_worker._IDLE_SECS`, a fixed
+value, half the session idle sweep's default) is closed, and stays out of every list until it is gone; one whose close
+fails stays the spare and is tried again; the next goal write opens another. A ready worker is not
+handed over when what its start was built on changed since it opened: the
+worker's agent spec file as a session reads it (`agent.spec_pins` honored), at the
+user level, in the crewmate folder or in its project (its prompt, tools and
+servers; a user-level template installed as a link is read through the link), a
+Bot's own crewmate file, whose kit its worker takes, or the config's
+`agent` or `session` section or crew member rows (the default model and harness,
+a Bot's worker pins) (`ready_worker._stamp`). It is read again after the take's gates, so a
+setting saved while they wait is seen too. The config is read before the
+spare's create and again after it, and one edited in between keeps no spare. The
+create then closes it and opens its own, and the next spare is opened on the
+current settings. A notice the spare's own create wrote (a harness line) does not
+count as use. A login change
+needs no check here: it retires every session's process.
+
+A Bot's own thread gets the same spare. Its goal write must be verified as the
+create route's gate admits a Bot (`ready_worker._bot_thread`): the request's
+verified record names a Bot's private store, the thread's key names that same
+Bot, and `member_admitted_to_scoped_surface` lets a Bot reach the surface. The
+spare is opened by the very create the Bot's dispatch runs, with the caller
+fence the route carries for a Bot (`caller_fenced`), so `session_create` makes it
+the Bot's own worker (`kirocrew-mate-worker` on the Bot's store) and vouches its
+record. Its early start reads that store only as a spare
+(`schedule_eager_spawn(bot_worker=True)`), and only while three sources agree
+on the record (`bot_thread_start.settled_worker_execution`): the record a turn
+would read, this process's vouched word on the worker's session, and the
+creating thread, whose key names the same Bot. The config must still resolve
+that Bot to the same store, the Bot must not be paused, and its channel servers
+must be up. Anything else leaves the start to the worker's first turn, as for
+any other chat of a Bot. The spare holds a seat under the Bot's `max_workers`
+like every session opened as the Bot
+([decision](../../decisions/2026-11-25-a-bots-workers-at-once-counts-every-session-opened-as-the-bot-and-no-sub-agent-run.md)).
+It is opened (and refilled) only when a create as the Bot would fit. Any create,
+revive or fork as that Bot that the cap would refuse first closes the untaken
+spare and asks again (`ready_worker.free_bot_spare_seat`, awaited before the
+verb's synchronous admission window), so a seat no list shows never refuses real
+work; a dry run leaves that spare out of the count instead of closing it. The
+spare's take hands over its own seat: the take is asked the cap with the spare's
+key left out (`ready_worker._take_refusal`). A Bot's
+create that names no agent, or the stock worker as a template, is the same create
+as the spare's,
+as `session_create` opens the Bot's own worker for it. A refill for a Bot's thread
+asks the surface admission again. A Bot's thread on the Global store gets none.
+
 None is opened when pre-starts are off (`session.eager_spawn` off, or fair
 admission on a Shared Crew), for a code channel's conductor, or for a caller the
-record route cannot verify as the owner or a Global session: a Bot's creates are
-judged by the session-control gate, which that route does not run. A Bot's thread
-gets none on any store. None is opened either unless the caller's own
+record route cannot verify as the owner, a Global session or a Bot's own thread.
+None is opened either unless the caller's own
 `session_create` would run right now with no prompt
 (`ready_worker._creates_unprompted`, two halves that both fail closed): its spec
 surely grants the verb (`agent_sdk.mcp_refs.entry_grants` over the grants
@@ -1227,8 +1285,8 @@ gate (`governance.may_skip_gate_now`, which folds in the ceiling,
 `hooks.confirm_tools` and `hooks.auto_deny_tools`). A spec that cannot be read,
 or an error while asking, opens none. Where the create asks a person first or is
 refused, no session is opened ahead of it. One opened while allowed stays until
-its conductor's next create takes or closes it, its conductor closes, or the
-session idle sweep ends it, whichever a later rule leaves reachable. A broadcast to all of a conductor's sessions leaves an
+its conductor's next create takes or closes it, its conductor closes, its wait
+runs out, or the session idle sweep ends it, whichever a later rule leaves reachable. A broadcast to all of a conductor's sessions leaves an
 untaken ready worker out. A host short
 of memory refuses the early start itself, and the dispatch then starts the
 session as before.
@@ -1369,6 +1427,10 @@ under a record carrying the Bot's member id, whatever its `selection_kind`: a
 creates cannot both pass) until it is closed; a fork child `_withdraw_fork_child`
 pops stops counting with it. The Bot's own thread and the chats a person opens are
 not minted by those verbs and are not counted, nor is a session with no member id.
+A Bot thread's untaken spare worker holds a seat like every session opened as the
+Bot. It opens only when a create would fit; a create, revive or fork as that Bot
+that the cap would refuse first closes the spare and asks again
+(`ready_worker.free_bot_spare_seat`), and the spare's take hands over its own seat.
 A person's agent selection that rewrites a counted slot's record refreshes its
 entry (`refresh_bot_session`), so a session moved onto a record with no member id
 frees its seat. After a restart `count_restored_workers` reads, off the loop and one

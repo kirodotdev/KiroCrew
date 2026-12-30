@@ -10,6 +10,10 @@ claim the turn would make, on the record the turn would read, and writes no reco
 difference, and any other chat that runs a Bot, is left to the first turn, which says why.
 So is a thread whose channel servers are still coming up, which would miss their tools, and
 the thread of a paused Bot, whose messages wait for Resume.
+
+One other chat of a Bot starts early: the worker its thread opened as its spare
+(``ready_worker``). It starts on the record its create vouched, while that record, the
+thread and the config still agree on the Bot and its store.
 """
 
 from __future__ import annotations
@@ -69,6 +73,73 @@ def settled_execution(
         recorded.store,
         recorded.template_id,
     )
+    return recorded if same else None
+
+
+def settled_worker_execution(
+    slot: _ChatSlot,
+    creator: _ChatSlot | None,
+    session_key: str,
+    cfg: KiroCrewConfig,
+    bindings: ResolvedBindings,
+) -> ExecutionContext | None:
+    """The record a Bot's spare worker may start on now, or None to leave it to its turn.
+
+    The one other chat of a Bot whose identity has nothing left to settle: the worker its
+    own thread opened as that thread's spare (``ready_worker``), before any message. Its
+    record is the one the create wrote and vouched, and three sources must agree on it:
+    the record a turn would read, this process's own vouched word on the session (which no
+    session can write), and *creator*, the thread that created it, whose key names the
+    same Bot (*session_key* is the worker's own). The
+    config must still resolve that Bot to the same store, and the record must be the Bot's
+    worker template on it. Anything else is left to the first turn. Blocking.
+    """
+    from kiro_crew import crew_pause, crewmate_harness
+    from kiro_crew.execution_context import (
+        ExecutionContext,
+        member_config_for_id,
+        read_vouched_session_execution,
+        resolve_member_execution,
+    )
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+    from kiro_crew.members import slug_from_dm_slot_key
+
+    recorded = getattr(bindings, "execution_context", None)
+    if not isinstance(recorded, ExecutionContext) or not recorded.member_id:
+        return None
+    if recorded.selection_kind != "template" or recorded.template_id != MATE_WORKER_AGENT:
+        return None
+    if slot._app or recorded.app:
+        return None
+    if recorded.memory_mode != "persistent" or (slot.memory_mode or "persistent") != "persistent":
+        return None
+    vouched = read_vouched_session_execution(session_key)
+    if vouched is None or (vouched.member_id, vouched.store, vouched.template_id) != (
+        recorded.member_id,
+        recorded.store,
+        recorded.template_id,
+    ):
+        return None
+    if (
+        creator is None
+        or creator.key != slot._created_by
+        or slug_from_dm_slot_key(creator.key) != recorded.member_id
+    ):
+        return None
+    if crew_pause.holds_slot(slot) or crew_pause.holds_slot(creator):
+        logger.info("Bot worker start: %s is paused", slot.key)
+        return None
+    try:
+        name, _member = member_config_for_id(cfg, recorded.member_id)
+        if channel_servers_pending(cfg, name):
+            logger.info("Bot worker start: %s waits for its channel servers", slot.key)
+            return None
+        now = resolve_member_execution(cfg, name)
+        crewmate_harness.pinned_backend(cfg, name, "")  # raises for a pin that cannot start
+    except Exception:  # noqa: BLE001 - the first turn tells the person what is wrong
+        logger.debug("Bot worker start: %s does not resolve", slot.key, exc_info=True)
+        return None
+    same = (now.member_id, now.store) == (recorded.member_id, recorded.store)
     return recorded if same else None
 
 

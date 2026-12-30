@@ -1371,6 +1371,7 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
         "dashboard/chat_turn/queue_cycle.py",
         "dashboard/chat_turn/queue_drain.py",
         "dashboard/chat_turn/session_reset.py",
+        "dashboard/chat_turn/slot_session_start.py",
     ),
     r"is_claude_code\(": (
         "dashboard/chat_turn/model_fallback.py",

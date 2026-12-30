@@ -155,7 +155,7 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
     ("channel.py", "run_channel_agent", "get_or_create"): OUTSIDE,
     ("dashboard/chat_threads.py", "_thread_turn_body", "get_or_create"): OUTSIDE,
     (
-        "dashboard/chat_turn/eager_spawn.py",
+        "dashboard/chat_turn/slot_session_start.py",
         "_slot_session_start",
         "select_provider_backend",
     ): OUTSIDE,

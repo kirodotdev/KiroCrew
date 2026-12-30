@@ -156,11 +156,16 @@ def start(monkeypatch):
         *,
         focus_resume: bool = True,
         tokens: int = 0,
+        bot_worker: bool = False,
+        creator: _ChatSlot | None = None,
     ) -> tuple[MagicMock, list]:
         cfg = _config()
         live.watch().prime(cfg)
         state = _mock_state(slot)
         state._slots = {slot.key: slot}
+        if creator is not None:
+            state._slots[creator.key] = creator
+            state.get_slot = MagicMock(side_effect=state._slots.get)
         state.sessions.get_or_create.return_value = (MagicMock(), True, True)
         state.sessions.conversation_provider.return_value = "kas"
         # What the chat's last turn stored, longer ago than any prompt cache lives.
@@ -183,7 +188,11 @@ def start(monkeypatch):
         monkeypatch.setattr(chat_runner, "_schedule_prefetch_ttl", lambda *_a: None)
         with patch.object(chat_runner.KiroCrewConfig, "load", MagicMock(return_value=cfg)):
             await chat_runner._eager_spawn(
-                state, slot, allow_resume=True, focus_resume=focus_resume
+                state,
+                slot,
+                allow_resume=not bot_worker,
+                focus_resume=focus_resume and not bot_worker,
+                **({"bot_worker": True} if bot_worker else {}),
             )
         return state, recorded
 
@@ -320,3 +329,133 @@ class TestChannelServers:
         assert bot_thread_start.settled_execution(_thread(), cfg, _bindings()) is None
         monkeypatch.setattr(bot_messaging, "_RUNNING", MagicMock(running=lambda: True))
         assert bot_thread_start.settled_execution(_thread(), cfg, _bindings()) is _RECORD
+
+
+# A Bot thread's spare worker (``ready_worker``): started on the record its create vouched.
+
+_WORKER_RECORD = ExecutionContext(
+    "ada", MemoryStoreRef(_STORE, "ada"), "template", mate_worker.MATE_WORKER_AGENT
+)
+_WORKER_SK = "dashboard:chat-spare"
+
+
+def _spare(**changed) -> _ChatSlot:
+    slot = _ChatSlot("chat-spare")
+    slot.agent, slot.agent_kind, slot.memory_store = (
+        mate_worker.MATE_WORKER_AGENT,
+        "template",
+        _STORE,
+    )
+    slot._created_by = "member-ada"
+    for name, value in changed.items():
+        setattr(slot, name, value)
+    return slot
+
+
+def _worker_bindings(record: ExecutionContext | None = _WORKER_RECORD) -> ResolvedBindings:
+    return _bindings(
+        record,
+        kiro_agent=mate_worker.MATE_WORKER_AGENT,
+        resolved_alias=mate_worker.MATE_WORKER_AGENT,
+        selection_kind="template",
+    )
+
+
+@pytest.fixture
+def vouched(monkeypatch):
+    """This process's own word on each session, as the create wrote it."""
+    words = {_WORKER_SK: _WORKER_RECORD}
+    monkeypatch.setattr("kiro_crew.execution_context.read_vouched_session_execution", words.get)
+    return words
+
+
+def test_a_bots_spare_worker_starts_on_the_record_its_create_vouched(vouched):
+    started = bot_thread_start.settled_worker_execution(
+        _spare(), _thread(), _WORKER_SK, _config(), _worker_bindings()
+    )
+    assert started is _WORKER_RECORD
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "no vouch",
+        "vouched another store",
+        "vouched another bot",
+        "creator is another bot",
+        "creator is no bot thread",
+        "creator gone",
+        "creator is not its creator",
+        "not the worker template",
+        "no record",
+        "incognito",
+        "store moved in config",
+        "an app's session",
+    ],
+)
+def test_a_bots_worker_with_anything_left_to_settle_waits_for_its_turn(vouched, case):
+    slot, creator, cfg, bindings = _spare(), _thread(), _config(), _worker_bindings()
+    if case == "no vouch":
+        vouched.clear()
+    elif case == "vouched another store":
+        vouched[_WORKER_SK] = replace(_WORKER_RECORD, store=MemoryStoreRef("member-old", "ada"))
+    elif case == "vouched another bot":
+        vouched[_WORKER_SK] = ExecutionContext(
+            "bob",
+            MemoryStoreRef("member-bob-store", "bob"),
+            "template",
+            mate_worker.MATE_WORKER_AGENT,
+        )
+    elif case == "creator is another bot":
+        creator = _thread("member-bob")
+        slot._created_by = creator.key
+    elif case == "creator is no bot thread":
+        creator = _thread("chat-7")
+        slot._created_by = creator.key
+    elif case == "creator gone":
+        creator = None
+    elif case == "creator is not its creator":
+        slot._created_by = "chat-7"
+    elif case == "not the worker template":
+        bindings = _worker_bindings(replace(_WORKER_RECORD, template_id="kirocrew-conductor"))
+    elif case == "no record":
+        bindings = _worker_bindings(None)
+    elif case == "incognito":
+        slot.memory_mode = "incognito"
+    elif case == "store moved in config":
+        cfg.agents["Ada"].memory_store = "member-other"
+    else:
+        slot._app = "notes"
+    assert (
+        bot_thread_start.settled_worker_execution(slot, creator, _WORKER_SK, cfg, bindings) is None
+    )
+
+
+def test_a_paused_bots_spare_worker_waits(vouched, monkeypatch):
+    creator = _thread()
+    monkeypatch.setattr(crew_pause, "holds_slot", lambda asked: asked is creator)
+    assert (
+        bot_thread_start.settled_worker_execution(
+            _spare(), creator, _WORKER_SK, _config(), _worker_bindings()
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_bots_spare_worker_starts_before_its_seed(start, vouched, monkeypatch):
+    monkeypatch.setattr("kiro_crew.dashboard.crewmate_approval.seed_for_turn", lambda *_a: None)
+    slot = _spare()
+    state, recorded = await start(slot, _worker_bindings(), bot_worker=True, creator=_thread())
+    claim = state.sessions.get_or_create.await_args.kwargs
+    assert claim["speculative"] is True
+    assert recorded == [], "it starts on the record it has and writes none"
+
+
+@pytest.mark.asyncio
+async def test_any_other_start_of_a_bots_worker_waits_for_its_turn(start, vouched):
+    # The same worker, by any signal but its thread's spare.
+    state, _recorded = await start(
+        _spare(), _worker_bindings(), focus_resume=False, creator=_thread()
+    )
+    state.sessions.get_or_create.assert_not_called()

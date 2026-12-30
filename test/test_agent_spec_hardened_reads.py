@@ -1533,6 +1533,8 @@ _EXPECTED_TEMPLATE_SPEC_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
 }
 _EXPECTED_LINKED_TEMPLATE_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     "kiro_crew/acp/session_mcp.py": [("session_mcp_servers", "unknown")],
+    # Whether a conductor's ready worker still runs the worker template a start reads.
+    "kiro_crew/dashboard/ready_worker.py": [("ready_worker", "dashboard")],
     "kiro_crew/dashboard/side_readonly_spec.py": [
         ("side_readonly_reap", "unknown"),
         ("side_readonly_spec", "dashboard"),

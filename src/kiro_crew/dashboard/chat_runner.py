@@ -199,11 +199,9 @@ from kiro_crew.dashboard.chat_turn.deny_chokepoints import (  # noqa: F401
 )
 from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
     _keep_claimed_session,
-    _resolve_slot_bindings,
     _runs_on_a_session_environment,
     _slot_binding,
     _slot_claim,
-    _slot_session_start,
     eager_spawn_is_starting,
     hold_eager_spawn,
     prewarms_beyond,
@@ -354,6 +352,8 @@ from kiro_crew.dashboard.chat_turn.slash_commands import (  # noqa: F401
     _turn_slash_gate,
     compact_command_stop_wait,
 )
+from kiro_crew.dashboard.chat_turn.slot_session_start import _resolve_slot_bindings  # noqa: F401
+from kiro_crew.dashboard.chat_turn.slot_session_start import _slot_session_start  # noqa: F401
 from kiro_crew.dashboard.chat_turn.steer_queue import (  # noqa: F401
     _has_user_queued_followup,
     _on_steer_consumed,

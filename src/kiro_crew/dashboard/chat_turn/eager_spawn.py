@@ -1,20 +1,16 @@
 """Starting a dashboard slot's session before its first message: the eager spawn and the resume
 prefetch, their admission, backoff and TTL, the slot-binding snapshot a handshake is checked
-against, the bindings and claim keywords a start outside a turn allocates with, and the
-shutdown's cancel of every pending start."""
+against, the claim keywords a start outside a turn allocates with (its bindings are
+``slot_session_start``'s), and the shutdown's cancel of every pending start."""
 
 from __future__ import annotations
 
 import asyncio
-import functools
 import time
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 from kiro_crew import resource_status
 from kiro_crew.agent_capabilities import CapabilityError
-from kiro_crew.agent_sdk.tool_search import resume_takes_tool_search_replay
-from kiro_crew.config.loader import normalize_agent_model
-from kiro_crew.dashboard.bot_thread_start import seed_posture, settled_execution
 from kiro_crew.dashboard.cautious_boot import start_is_staggered
 from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
@@ -35,8 +31,6 @@ from kiro_crew.start_priority import StartPriority
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
         DashboardState,
-        KiroCrewConfig,
-        ResolvedBindings,
         SessionClosingError,
         SpeculativeResumeRefused,
         _arm_generation,
@@ -49,19 +43,9 @@ if TYPE_CHECKING:
         _superseded_starts,
         effective_session_key,
         logger,
-        record_agent_selection,
-        refresh_materialized_agents,
-        resolve_agent_bindings,
-        resolve_session_agent_bindings,
-        select_provider_backend,
         shutdown_event,
-        subprocess_executor,
     )
-    from kiro_crew.dashboard.chat_turn.app_agent_binding import (
-        _recover_app_agent_binding,
-        app_agent_binding_applies,
-        app_session_selects_bot,
-    )
+    from kiro_crew.dashboard.chat_turn.app_agent_binding import app_agent_binding_applies
     from kiro_crew.dashboard.chat_turn.context_cap import _context_cap_owns_start
     from kiro_crew.dashboard.chat_turn.crew_log_attribution import _slot_predecessor_store
     from kiro_crew.dashboard.chat_turn.model_fallback import (
@@ -74,7 +58,7 @@ if TYPE_CHECKING:
         _prewarm_allowance,
     )
     from kiro_crew.dashboard.chat_turn.session_reset import _consume_pending_reset
-    from kiro_crew.dashboard.chat_turn.turn_context import _require_session_memory_assignment
+    from kiro_crew.dashboard.chat_turn.slot_session_start import _slot_session_start
 
 # Debounce before a speculative spawn. Absorbs rapid consecutive signals
 # (a user re-picking the project or the agent) so only the settled state
@@ -521,6 +505,7 @@ def schedule_eager_spawn(
     on_ended: Callable[[Exception | None], None] | None = None,
     focus_resume: bool = False,
     debounce: float | None = None,
+    bot_worker: bool = False,
 ) -> "asyncio.Task | None":
     """Speculatively create *slot*'s session ahead of its first message.
 
@@ -556,6 +541,10 @@ def schedule_eager_spawn(
     keeps that BACKGROUND place in the queues, and the session layer is told the
     owner came back to the chat, so the re-open is done as one a person is about
     to wait on (rule: ``acp.mcp_start_wait.person_waits``).
+
+    ``bot_worker`` is set by a Bot thread's spare worker alone (``ready_worker``): its
+    start may run on the Bot's private store when the record its create vouched still
+    holds (``bot_thread_start.settled_worker_execution``).
 
     ``on_ended`` is called once the start has ended without being cancelled,
     with the exception that failed it or ``None``; a reload reads it to say how
@@ -610,6 +599,7 @@ def schedule_eager_spawn(
             on_ended=on_ended,
             focus_resume=focus_resume,
             debounce=debounce,
+            bot_worker=bot_worker,
         )
     )
     slot._eager_spawn_task = task
@@ -678,22 +668,6 @@ async def _runs_on_a_session_environment(session_key: str) -> bool:
         return True
 
 
-class _SlotSessionStart(NamedTuple):
-    """The bindings a chat's own session starts on before any turn claims it.
-
-    ``bound`` is the slot-binding snapshot (``_slot_binding``) the start is checked
-    against; ``kiro_agent``, ``crew_alias`` and ``agent_model`` are the resolver's
-    agent, canonical crew identity and default model; ``store`` is the memory store
-    the session runs on.
-    """
-
-    bound: tuple[str, str, str, str, str, str, int]
-    kiro_agent: str | None
-    crew_alias: str
-    agent_model: str
-    store: str
-
-
 class _SlotClaim(NamedTuple):
     """A speculative claim of a chat's own session: what ``get_or_create`` is passed.
 
@@ -706,244 +680,6 @@ class _SlotClaim(NamedTuple):
     kwargs: dict[str, Any]
     requested_model: str
     overlay_mark: dict[str, bool]
-
-
-class _SlotBindings(NamedTuple):
-    """A chat's bindings as a start outside a turn resolves them, before anything is recorded.
-
-    ``bound`` is the slot-binding snapshot (``_slot_binding``) they were resolved
-    from, ``cfg`` the ``KiroCrewConfig`` they were read from (typed ``Any``: tests
-    rebind that name on the runner, and a class body would hold the one it loaded
-    with), ``bindings`` the resolver's answer, and ``kiro_agent``, ``crew_alias``
-    and ``agent_model`` its agent, canonical crew identity and default model.
-    """
-
-    bound: tuple[str, str, str, str, str, str, int]
-    cfg: Any
-    bindings: ResolvedBindings
-    kiro_agent: str | None
-    crew_alias: str
-    agent_model: str
-
-
-async def _resolve_slot_bindings(slot: "_ChatSlot", session_key: str) -> _SlotBindings | None:
-    """*slot*'s bindings for *session_key*, resolved as the chat's first turn resolves them.
-
-    None where that turn refuses them before it touches the session: an app slot
-    that names a Bot or whose agent stays unresolved, an unresolved Bot, and a
-    memory assignment the resolver refuses, each logged.
-    """
-    # Snapshot the bindings the handshake is about to bake in. A
-    # switch handler (workspace, model, reasoning effort) that fires
-    # mid-handshake resets the session key — but the reset no-ops
-    # because nothing is registered yet, so without this check the
-    # eager task would register a session carrying the OLD bindings
-    # and the first real turn would silently reuse it (e.g. run tools
-    # in the wrong workspace). Agent/project changes re-arm through
-    # schedule_eager_spawn and cancel this task, but the other
-    # switches don't — the snapshot covers them all uniformly.
-    _bound = _slot_binding(slot)
-    kiro_agent: str | None = None
-    # Canonical crew identity for watchdog overrides. Seeded from the
-    # slot, replaced by the resolver's alias below. An EMPTY slot runs
-    # the default TEMPLATE (resolve_agent_bindings step 2), which is
-    # nobody's crew, so "" is its honest alias.
-    crew_alias = slot.agent or ""
-    agent_model = ""
-    resolved_ok = False
-    try:
-        # Migration writes apply a delta to a fresh document, preserving other settings.
-        cfg = await asyncio.to_thread(KiroCrewConfig.load)
-        bindings = await asyncio.to_thread(
-            functools.partial(resolve_session_agent_bindings, agent_kind=_bound[5]),
-            resolve_agent_bindings,
-            cfg,
-            session_key,
-            _bound[0] or None,
-            _bound[2] or None,
-        )
-        kiro_agent = bindings.kiro_agent
-        crew_alias = bindings.resolved_alias
-        agent_model = normalize_agent_model(bindings.model)
-        # SELF-HEAL mirror of the real turn's guard: an app-owned slot
-        # whose agent read cold from the materialized snapshot would bake
-        # the DEFAULT agent into this speculative session, forcing the
-        # first real turn to discard and cold-start it. Recover in two
-        # escalating steps — (1) RESCAN the snapshot off the loop (never
-        # raises) in case the spec is on disk but cold, re-resolve once;
-        # (2) if still unresolved, RE-REGISTER this app's agents FROM
-        # SOURCE off the loop (covers "spec never materialized though
-        # source intact") and re-resolve again — so the pre-warmed
-        # session carries the app's own agent. No fail-loud here — the
-        # eager path is best-effort and tears itself down on any miss;
-        # the real turn owns the user-facing failure.
-        if slot._app and not bindings.requested_resolved:
-            try:
-                await asyncio.get_running_loop().run_in_executor(
-                    subprocess_executor(), refresh_materialized_agents
-                )
-            except Exception:  # noqa: BLE001 — warm failure only costs a re-resolve miss
-                logger.warning(
-                    "Eager spawn: failed to warm materialized agents for slot %s",
-                    slot.key,
-                    exc_info=True,
-                )
-            bindings = await asyncio.to_thread(
-                functools.partial(resolve_session_agent_bindings, agent_kind=_bound[5]),
-                resolve_agent_bindings,
-                cfg,
-                session_key,
-                _bound[0] or None,
-                _bound[2] or None,
-            )
-            kiro_agent = bindings.kiro_agent
-            crew_alias = bindings.resolved_alias
-            agent_model = normalize_agent_model(bindings.model)
-            if not bindings.requested_resolved:
-                bindings = await _recover_app_agent_binding(cfg, slot, project=None)
-                kiro_agent = bindings.kiro_agent
-                crew_alias = bindings.resolved_alias
-                agent_model = normalize_agent_model(bindings.model)
-        if bindings.selection_kind == "template":
-            crew_alias = ""
-        resolved_ok = bindings.requested_resolved
-        if app_session_selects_bot(slot, bindings):
-            # The first real turn refuses it, so nothing starts as the Bot.
-            logger.info("Eager spawn: app slot %s names a Bot; not started", slot.key)
-            return None
-        await asyncio.to_thread(
-            _require_session_memory_assignment, session_key, bindings.memory_store_name
-        )
-    except Exception:
-        logger.warning(
-            "Eager spawn: failed to resolve agent bindings for slot %s",
-            slot.key,
-            exc_info=True,
-        )
-        return None
-    # Fail-safe mirror of the real turn's guard: if an app-owned slot
-    # STILL did not resolve (self-heal missed, or the resolve threw), do
-    # NOT register a speculative session — resolve_agent_bindings returns
-    # the DEFAULT agent on a cold miss, so registering here would bind the
-    # wrong agent and the first real turn could reuse that session instead
-    # of hitting its own _AppAgentNotLoaded guard. Bail; the first real
-    # turn self-heals and, if still cold, fails loud.
-    if slot._app and not resolved_ok:
-        logger.info(
-            "Eager spawn: app slot %s unresolved after warm; leaving to first turn",
-            slot.key,
-        )
-        return None
-    if slot.agent and not resolved_ok:
-        # The real turn refuses an unavailable explicit Crew Member.
-        # Do not pre-register the resolver's Global fallback first;
-        # doing so would leave an unrelated provider behind the error.
-        logger.info(
-            "Eager spawn: Bot %r is unresolved; leaving to first turn",
-            slot.agent,
-        )
-        return None
-    return _SlotBindings(_bound, cfg, bindings, kiro_agent, crew_alias, agent_model)
-
-
-async def _slot_session_start(
-    state: "DashboardState", slot: "_ChatSlot", session_key: str, *, allow_resume: bool, bot=False
-) -> _SlotSessionStart | None:
-    """Resolve and record the bindings *slot*'s session starts on before a turn claims it.
-
-    None leaves the start to the chat's first turn, where that turn refuses the
-    bindings or sets something up before its claim: where
-    :func:`_resolve_slot_bindings` answers None, a memory binding the resolver
-    disagrees with, a member's private context, a resume (*allow_resume*) the
-    kiro-cli harness answers with a replay, and a slot that changed or started a
-    turn while the bindings were read. Otherwise the agent selection is recorded. *bot*
-    lets a Bot's own thread start on the record it has (``bot_thread_start``).
-    """
-    resolved = await _resolve_slot_bindings(slot, session_key)
-    if resolved is None:
-        return None
-    _bound, cfg, bindings, kiro_agent, crew_alias, agent_model = resolved
-    # A restored slot's recorded store is independently authoritative. If it disagrees with
-    # today's resolver (deleted/renamed member, stale alias, or an in-flight switch), stand
-    # down rather than warming a provider with either identity. The real turn owns the
-    # fail-loud explanation. Valid named V1 stores keep the legacy eager path.
-    from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
-
-    resolved_store = bindings.memory_store_name
-    restored_store = slot.memory_store
-    if not isinstance(resolved_store, str):
-        logger.info(
-            "Eager spawn: slot %s has no resolved memory store; leaving to first turn",
-            slot.key,
-        )
-        return None
-    if restored_store and (not isinstance(restored_store, str) or restored_store != resolved_store):
-        logger.info(
-            "Eager spawn: slot %s restored memory binding disagrees with resolver; "
-            "leaving to first turn",
-            slot.key,
-        )
-        return None
-    selected_store = restored_store or resolved_store or DEFAULT_MEMORY_STORE
-    settled = None
-    if selected_store != DEFAULT_MEMORY_STORE:
-        record = cfg.memory_stores.get(selected_store)
-        version = getattr(record, "memory_version", None)
-        owner = getattr(record, "owner_member", None)
-        if version == 2 and isinstance(owner, str) and owner:
-            settled = bot and await asyncio.to_thread(settled_execution, slot, cfg, bindings)
-            if not settled:
-                logger.info("Eager spawn: member context slot %s left to first turn", slot.key)
-                return None
-        elif version != 1 or owner != "":
-            logger.info(
-                "Eager spawn: slot %s has an unavailable or inconsistent memory "
-                "binding; leaving to first turn",
-                slot.key,
-            )
-            return None
-    # A resume the provider answers with a fresh session plus replay (Tool Search on, kiro
-    # backend, direct dashboard key) can only come back ``resumed=False`` and be refused --
-    # after a whole runtime was spawned and torn down. Ask the provider's own decision before
-    # anything exists; the first real turn takes the same fresh-session path it always does.
-    # The backend is the factory's own selection for this key.
-    from kiro_crew.crewmate_harness import crewmate_backend_pin
-    from kiro_crew.members import session_backend_pick
-
-    pick = session_backend_pick(session_key)
-    if allow_resume and resume_takes_tool_search_replay(
-        tool_search=cfg.agent.tool_search,
-        backend=select_provider_backend(
-            session_key,
-            cfg.agent.member_acp_backend,
-            cfg.agent.acp_backend,
-            backend_override=pick,
-            crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
-            required_pick=None,
-        ),
-        channel_id=session_channel_id(state.sessions, slot, session_key),
-        session_key=session_key,
-    ):
-        logger.info("Eager spawn: %s left to first turn (tool-search replay)", session_key)
-        return None
-    # Agent recovery awaits. A real turn or a slot mutation may therefore have landed after the
-    # initial gate. Nothing is registered yet, so simply stand down; the current owner will
-    # allocate from its current bindings.
-    if state.get_slot(slot.key) is not slot or slot.running or _slot_binding(slot) != _bound:
-        return None
-    if settled:
-        seed_posture(state, slot, cfg, settled)
-        return _SlotSessionStart(_bound, kiro_agent, crew_alias, agent_model, selected_store)
-    await asyncio.to_thread(
-        record_agent_selection,
-        session_key,
-        _bound[0],
-        bindings,
-        memory_mode=slot.memory_mode,
-    )
-    if state.get_slot(slot.key) is not slot or slot.running or _slot_binding(slot) != _bound:
-        return None
-    return _SlotSessionStart(_bound, kiro_agent, crew_alias, agent_model, selected_store)
 
 
 async def _slot_claim(
@@ -1022,6 +758,7 @@ async def _eager_spawn(
     on_ended: Callable[[Exception | None], None] | None = None,
     focus_resume: bool = False,
     debounce: float | None = None,
+    bot_worker: bool = False,
 ) -> None:
     """Debounce, re-validate, then create the slot's session and release it.
 
@@ -1040,7 +777,8 @@ async def _eager_spawn(
        itself on the two that remove it. A private V2 session stops before
        allocation, so that the first real turn can validate and pin its trusted
        store, unless it is a Bot's own thread whose record already names that
-       store (``bot_thread_start``). For eligible sessions, a
+       store, or that thread's spare worker (``bot_thread_start``). For eligible
+       sessions, a
        first message arriving during the handshake blocks on the same
        semaphore and reuses the created session.
 
@@ -1061,6 +799,8 @@ async def _eager_spawn(
             signal_generation = _arm_generation
         # A Bot's thread opened during a staggered start is left to its first turn.
         bot = focus_resume and not start_is_staggered()
+        # A Bot thread's spare worker likewise (``ready_worker``).
+        bot_worker = bot_worker and not start_is_staggered()
         await wait_before_start(_EAGER_SPAWN_DEBOUNCE_SECS if debounce is None else debounce)
         # A start before the boot's MCP apply lands would run its own copy of every
         # routed server until reset: wait for it (bounded). Before the semaphore, so
@@ -1124,7 +864,7 @@ async def _eager_spawn(
                     return
 
             start = await _slot_session_start(
-                state, slot, session_key, allow_resume=allow_resume, bot=bot
+                state, slot, session_key, allow_resume=allow_resume, bot=bot, bot_worker=bot_worker
             )
             if start is None:
                 return

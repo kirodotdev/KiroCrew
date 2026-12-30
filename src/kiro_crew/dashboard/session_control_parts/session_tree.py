@@ -21,6 +21,7 @@ from kiro_crew.dashboard.chat_fork import (
 )
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create
+from kiro_crew.dashboard.ready_worker import free_bot_spare_seat
 from kiro_crew.dashboard.session_control_parts import session_create
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     UNATTENDED_SLOT_PREFIXES,
@@ -318,6 +319,9 @@ async def fork_session(
     source_execution = await asyncio.to_thread(read_worker_execution, slot_history_key(source_slot))
     if bot_member(source_execution):
         await count_restored_workers(state)
+        # Real work first: an untaken spare that would leave this fork past the Bot's
+        # ``max_workers`` is closed before the mint checks the seat.
+        await free_bot_spare_seat(state, source_execution)
 
     def _folder_exists_now() -> bool:
         # The COMMITTED folder list, read synchronously: folder mutations run on

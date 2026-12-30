@@ -584,7 +584,9 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.create_rate_limit import allow_create  # noqa: F401
     from kiro_crew.dashboard.create_rate_limit import has_create_budget  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import _scrub_text  # noqa: F401
+    from kiro_crew.dashboard.ready_worker import bot_spare_key  # noqa: F401
     from kiro_crew.dashboard.ready_worker import edge_waits_for_take  # noqa: F401
+    from kiro_crew.dashboard.ready_worker import free_bot_spare_seat  # noqa: F401
     from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers  # noqa: F401
     from kiro_crew.dashboard.relay_archive import RELAY_ARCHIVE_CODE  # noqa: F401
     from kiro_crew.dashboard.relay_archive import RELAY_ARCHIVE_ERROR  # noqa: F401

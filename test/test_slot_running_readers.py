@@ -301,7 +301,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("chat_turn/eager_spawn.py", "_eager_spawn"),
                 # A start outside a turn stands down once a send reserves the
                 # slot while its bindings are read.
-                ("chat_turn/eager_spawn.py", "_slot_session_start"),
+                ("chat_turn/slot_session_start.py", "_slot_session_start"),
                 ("chat_turn/eager_spawn.py", "_prefetch_ttl"),
                 # The context cap's idle check trims only a chat no turn runs in
                 # or has reserved, and reads it again under the switch lock.

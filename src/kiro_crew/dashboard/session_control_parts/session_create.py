@@ -41,7 +41,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
 )
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create, has_create_budget
-from kiro_crew.dashboard.ready_worker import edge_waits_for_take
+from kiro_crew.dashboard.ready_worker import bot_spare_key, edge_waits_for_take, free_bot_spare_seat
 from kiro_crew.dashboard.session_control_parts import session_create_guards as create_guards
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     UNATTENDED_SLOT_PREFIXES,
@@ -1135,6 +1135,9 @@ async def create_session(
     # the gate and the act it authorizes stay adjacent -- the same discipline
     # `stop_target` keeps by prewarming its SEL logger ABOVE its gate rather than
     # between gate and act.
+    if not dry_run and not edge_waits_for_take():
+        # Real work first: a Bot's spare this create would not fit beside is closed now.
+        await free_bot_spare_seat(state, child_execution)
     live_caller = state.get_slot(caller_key)
     if live_caller is None or live_caller is not caller_slot:
         raise SessionControlError("caller session is not open", code="caller_not_open", status=404)
@@ -1240,8 +1243,11 @@ async def create_session(
     if (cap_reason := creator_slot_cap_refusal(state, caller_key)) is not None:
         raise SessionControlError(cap_reason, code="creator_slot_cap_reached", status=409)
     # Then the Bot's own limit (`max_workers`, owner-set; 0 sets none): asked of the
-    # child's own record, so a worker is held to it too.
-    worker_reason = worker_cap_refusal(state, child_execution)
+    # child's own record, so a worker is held to it too. A dry run leaves out the
+    # Bot's spare the real create would close first (``free_bot_spare_seat``).
+    worker_reason = worker_cap_refusal(
+        state, child_execution, exclude=bot_spare_key(state, child_execution) if dry_run else ""
+    )
     if worker_reason is not None:
         raise SessionControlError(worker_reason, code="bot_worker_cap_reached", status=409)
     # The dry run ends HERE, after the last refusal and before the first write.

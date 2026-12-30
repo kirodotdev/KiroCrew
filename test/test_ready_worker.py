@@ -504,6 +504,31 @@ async def test_folder_preflight_leaves_the_last_creator_slot_for_the_take(
 
 
 @pytest.mark.asyncio
+async def test_a_revive_during_the_final_stamp_read_leaves_no_seat_for_the_take(
+    tmp_path, started, after_create, monkeypatch
+):
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-lead")
+    monkeypatch.setattr("kiro_crew.dashboard.state.max_slots_per_creator", lambda: 1)
+    ready = await _goal(state, conductor)
+    reads = 0
+
+    async def _stamp_read(_ready):
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            _slot(state, "revived")._created_by = conductor.key
+        return True
+
+    monkeypatch.setattr(ready_worker, "_built_as_now", _stamp_read)
+    refused = await _create(state, conductor, PLAIN)
+
+    assert refused["code"] == "creator_slot_cap_reached"
+    assert set(state._slots) == {conductor.key, "revived"}
+    assert ready.key not in state._slots and not after_create["edge"]
+
+
+@pytest.mark.asyncio
 async def test_session_status_lists_no_untaken_ready_worker_open_or_closed(
     tmp_path, started, after_create
 ):
@@ -635,3 +660,395 @@ async def test_the_seed_turn_joins_the_start_already_running():
 
     assert made == [provider], "one process serves the pre-start and the seed's turn"
     assert was_new is True, "and the turn is still the session's first"
+
+
+@pytest.fixture
+def on_the_board(tmp_path, monkeypatch):
+    """Record a goal on a conductor's board, as its ``work_ledger_record`` does."""
+    from kiro_crew import work_ledger
+    from kiro_crew.session_ledger_layout import ledger_key
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+
+    def _record(conductor) -> None:
+        work_ledger.ensure_conductor(ledger_key(_key(conductor)), goal="ship it")
+
+    return _record
+
+
+async def _settled(state) -> None:
+    """Let every background step run: the next ready worker's open included."""
+    for _ in range(5):
+        await asyncio.gather(*list(state._background_tasks))
+
+
+@pytest.mark.asyncio
+async def test_the_next_ready_worker_opens_once_one_is_taken(
+    tmp_path, started, after_create, on_the_board
+):
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1")
+    on_the_board(conductor)
+    first = await _goal(state, conductor)
+
+    made = await _create(state, conductor, PLAIN)
+    await _settled(state)
+
+    assert made["target"] == first.key
+    spare = state._ready_workers.get(conductor.key)
+    assert spare is not None and spare.reply is not None, "a spare is ready for the next one"
+    assert spare.key not in (first.key, made["target"])
+    worker = state.get_slot(spare.key)
+    assert not worker.messages and worker._created_by == conductor.key
+    assert {"slot": spare.key, "debounce": 0.0} in started, "and it starts with no wait"
+    assert _listed(state) == {conductor.key, made["target"]}, "still in no list"
+
+    again = await _create(state, conductor, PLAIN)
+    await _settled(state)
+    assert again["target"] == spare.key, "the next dispatch takes it"
+    assert len(state._ready_workers) == 1, "never more than one spare"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("why", ["another create", "stale"])
+async def test_a_ready_worker_let_go_opens_no_next_one(
+    tmp_path, started, after_create, on_the_board, why
+):
+    """The create that let it go runs next: a refill would race it for seat and rate."""
+    from kiro_crew.config import live
+
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1")
+    on_the_board(conductor)
+    first = await _goal(state, conductor)
+    body = {**PLAIN, "model": "some-model"} if why == "another create" else PLAIN
+    if why == "stale":
+        live.snapshot().agent.model = "another-model"
+
+    made = await _create(state, conductor, body)
+    await _settled(state)
+
+    assert made["target"] != first.key and first.key not in state._slots
+    assert state._ready_workers == {}
+
+
+@pytest.mark.asyncio
+async def test_a_config_edit_while_the_ready_worker_opens_keeps_none(
+    tmp_path, started, after_create, monkeypatch
+):
+    """Its stamp would name the new setting while the session was made on the old one."""
+    from kiro_crew.config import live
+
+    state = _make_state(tmp_path)
+    state.sessions.remove = AsyncMock()
+    conductor = _slot(state, "chat-1")
+    real_create = sc.create_session
+
+    async def _edited_meanwhile(*a: Any, **kw: Any) -> dict[str, Any]:
+        reply = await real_create(*a, **kw)
+        live.snapshot().agent.model = "another-model"
+        return reply
+
+    monkeypatch.setattr(sc, "create_session", _edited_meanwhile)
+
+    assert await _goal(state, conductor) is None
+    assert set(state._slots) == {conductor.key}, "the one it made is closed"
+
+
+@pytest.mark.asyncio
+async def test_no_next_ready_worker_without_a_goal_on_the_board(tmp_path, started, after_create):
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1")
+    first = await _goal(state, conductor)
+
+    made = await _create(state, conductor, PLAIN)
+    await _settled(state)
+
+    assert made["target"] == first.key and state._ready_workers == {}
+
+
+@pytest.mark.asyncio
+async def test_a_ready_worker_left_untaken_is_closed_after_its_wait(
+    tmp_path, started, after_create, monkeypatch
+):
+    monkeypatch.setattr(ready_worker, "_IDLE_SECS", 0)
+    state = _make_state(tmp_path)
+    state.sessions.remove = AsyncMock()
+    conductor = _slot(state, "chat-1")
+    ready = await _goal(state, conductor)
+    assert ready is not None and ready.key in state._slots
+    pushed: list[set[str]] = []
+    push = state.push_slots_update
+
+    def _push(*a: Any, **kw: Any) -> Any:
+        pushed.append(_listed(state))
+        return push(*a, **kw)
+
+    monkeypatch.setattr(state, "push_slots_update", _push)
+
+    async def _gone() -> bool:
+        while ready.key in state._slots:
+            await asyncio.sleep(0)
+        return True
+
+    await await_until(asyncio.ensure_future(_gone()), what="the untaken ready worker closed")
+    await _settled(state)
+    assert state._ready_workers == {}
+    assert conductor.key in state._slots, "its conductor stays"
+    assert all(ready.key not in listed for listed in pushed), "never listed on its way out"
+
+
+@pytest.mark.asyncio
+async def test_a_ready_worker_whose_idle_close_failed_stays_the_spare(
+    tmp_path, started, after_create, monkeypatch
+):
+    """Still open and unused, it stays hidden, holds its record and is tried again."""
+    monkeypatch.setattr(ready_worker, "_IDLE_SECS", 0)
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1")
+    ready = await _goal(state, conductor)
+    tried = asyncio.Event()
+    attempts: list[str] = []
+
+    async def _refused(state, slot, key, **_kw):
+        attempts.append(key)
+        if len(attempts) >= 2:
+            tried.set()
+        raise OSError("the archive write failed")
+
+    monkeypatch.setattr(chat_handlers, "close_slot", _refused)
+
+    await await_until(tried, what="the idle close was tried again")
+
+    assert state._ready_workers.get(conductor.key) is ready
+    assert ready.key in state._slots and ready.key not in _listed(state)
+
+
+@pytest.mark.asyncio
+async def test_a_dispatch_while_its_ready_worker_still_opens_waits_and_takes_it(
+    tmp_path, started, after_create
+):
+    """A second create would need a seat the opening one already holds."""
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1")
+    await ready_worker.open_after_goal(_req(state, conductor), state)
+    opening = state._ready_workers[conductor.key]
+    assert opening.reply is None, "still being opened"
+
+    made = await _create(state, conductor, PLAIN)
+
+    assert made["_status"] == 200 and made["target"] == opening.key
+
+
+@pytest.mark.asyncio
+async def test_no_next_ready_worker_past_the_creator_cap(
+    tmp_path, started, after_create, on_the_board, monkeypatch
+):
+    """Its create would be refused, after spending a create of the conductor's rate."""
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-lead")
+    on_the_board(conductor)
+    monkeypatch.setattr("kiro_crew.dashboard.state.max_slots_per_creator", lambda: 2)
+    _slot(state, "held-0")._created_by = conductor.key
+    ready = await _goal(state, conductor)
+    real_create = sc.create_session
+    creates: list[Any] = []
+
+    async def _counted(*a: Any, **kw: Any) -> Any:
+        creates.append(kw.get("dry_run", False))
+        return await real_create(*a, **kw)
+
+    monkeypatch.setattr(sc, "create_session", _counted)
+
+    made = await _create(state, conductor, PLAIN)
+    await _settled(state)
+
+    assert made["target"] == ready.key
+    assert state._ready_workers == {}
+    assert creates == [True], "only the take's dry run: no refill create was tried"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed", ["default model", "worker spec file", "project worker spec", "crew member row"]
+)
+async def test_a_ready_worker_built_on_a_setting_changed_since_is_not_handed_over(
+    tmp_path, started, after_create, monkeypatch, changed
+):
+    from kiro_crew import agent as spec_lookup
+    from kiro_crew.config import live
+
+    spec = tmp_path / "kirocrew-worker.json"
+    spec.write_text("{}", encoding="utf-8")
+    local = tmp_path / "project-kirocrew-worker.json"
+    local.write_text("{}", encoding="utf-8")
+    project_agents = tmp_path / ".kiro" / "agents"
+
+    def _session_spec(name, agents_dir=None):
+        # The user-level file, the project's, and none in the crewmate folder.
+        if agents_dir is None:
+            return spec
+        return local if agents_dir == project_agents else None
+
+    monkeypatch.setattr(spec_lookup, "session_agent_spec_path", _session_spec)
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1")
+    conductor.project = str(tmp_path)  # its worker starts there, and reads its spec there
+    ready = await _goal(state, conductor)
+    assert ready is not None and state.get_slot(ready.key).project == str(tmp_path)
+    cfg = live.snapshot()
+    if changed == "default model":
+        cfg.agent.model = "another-model"
+    elif changed == "worker spec file":
+        spec.write_text('{"prompt": "a newer charter"}', encoding="utf-8")
+    elif changed == "project worker spec":
+        local.write_text('{"mcpServers": {}}', encoding="utf-8")
+    else:
+        from kiro_crew.config.loader import KiroCrewAgentConfig
+
+        cfg.agents["Ada"] = KiroCrewAgentConfig(member_id="ada")
+
+    made = await _create(state, conductor, PLAIN)
+
+    assert made["_status"] == 200 and made["target"] != ready.key
+    assert ready.key not in state._slots, "the stale one is closed"
+
+
+@pytest.mark.asyncio
+async def test_a_ready_worker_on_a_linked_worker_spec_whose_target_changed_is_not_handed_over(
+    tmp_path, started, after_create, monkeypatch
+):
+    """A user-level template installed as a link: the session reads its target."""
+    from kiro_crew import agent as spec_lookup
+    from kiro_crew import member_essential_context
+
+    target = {"name": "kirocrew-worker", "prompt": "the charter"}
+    monkeypatch.setattr(spec_lookup, "session_agent_spec_path", lambda name, agents_dir=None: None)
+    monkeypatch.setattr(
+        member_essential_context,
+        "linked_global_template_spec",
+        lambda name, **_k: (tmp_path / "kirocrew-worker.json", target),
+    )
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1")
+    ready = await _goal(state, conductor)
+    target["prompt"] = "a newer charter"
+
+    made = await _create(state, conductor, PLAIN)
+
+    assert made["_status"] == 200 and made["target"] != ready.key
+
+
+@pytest.mark.asyncio
+async def test_a_setting_saved_while_the_take_asks_its_gates_closes_the_ready_worker(
+    tmp_path, started, after_create, monkeypatch
+):
+    """The dry run then read the new setting; the claim reads it again."""
+    from kiro_crew.config import live
+
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1")
+    ready = await _goal(state, conductor)
+
+    async def _saved_meanwhile() -> None:
+        live.snapshot().agent.model = "another-model"
+
+    monkeypatch.setattr(sc, "prewarm_enabled_check", _saved_meanwhile)
+
+    made = await _create(state, conductor, PLAIN)
+
+    assert made["_status"] == 200 and made["target"] != ready.key
+    assert ready.key not in state._slots
+
+
+@pytest.mark.asyncio
+async def test_a_ready_worker_built_on_unchanged_settings_is_still_handed_over(
+    tmp_path, started, after_create
+):
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "chat-1")
+    ready = await _goal(state, conductor)
+    assert ready.stamp, "what its start was built on is kept"
+
+    made = await _create(state, conductor, PLAIN)
+
+    assert made["target"] == ready.key
+
+
+def _bot_scope(conductor, member_id: str = "ada"):
+    from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+
+    if not member_id:  # a scoped record that names no Bot
+        return _shared.MemberScope(_key(conductor), True, "member-ada-store", None)
+    record = ExecutionContext(
+        member_id, MemoryStoreRef("member-ada-store", member_id), "member", "kirocrew-conductor"
+    )
+    return _shared.MemberScope(_key(conductor), True, "member-ada-store", record)
+
+
+@pytest.fixture
+def bot_creates(monkeypatch) -> list[dict[str, Any]]:
+    """What the Bot thread's creates ask for, each opening a Bot worker as the route would."""
+    from kiro_crew.dashboard import yolo_lineage
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    asked: list[dict[str, Any]] = []
+
+    async def _create_session(state, *, caller_session_key, **kw):
+        asked.append({"caller": caller_session_key, **kw})
+        creator = sc.caller_slot_key(state, caller_session_key)
+        slot = state.get_or_create_slot(f"chat-bot-worker-{len(asked)}")
+        slot.agent, slot.agent_kind, slot._created_by = MATE_WORKER_AGENT, "template", creator
+        yolo_lineage.opened(slot)
+        return {"target": slot.key, "title": kw.get("title", "")}
+
+    monkeypatch.setattr(sc, "create_session", _create_session)
+    monkeypatch.setattr(sc, "member_admitted_to_scoped_surface", lambda sk, store: True)
+    # No limit set on the Bot (test_ready_worker_bot.py runs the seat rule for real).
+    monkeypatch.setattr(ready_worker, "_thread_bot_full", lambda state, sk: False)
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_a_bots_thread_gets_a_spare_worker_of_its_own(
+    tmp_path, started, bot_creates, monkeypatch
+):
+    state = _make_state(tmp_path)
+    conductor = _slot(state, "member-ada", mode="member")
+    monkeypatch.setattr(
+        _shared, "member_request_scope", AsyncMock(return_value=_bot_scope(conductor))
+    )
+
+    ready = await _goal(state, conductor)
+
+    assert ready is not None and ready.bot is True
+    (asked,) = bot_creates
+    # The create its dispatch runs, as the Bot: the create route's own gates then make
+    # the worker the Bot's own, on the Bot's store (``session_create`` own_worker).
+    assert asked["caller"] == _key(conductor)
+    assert asked["caller_fenced"] is True
+    assert (asked["agent"], asked["agent_kind"]) == ("kirocrew-worker", "template")
+    assert ready.want == {k: v for k, v in asked.items() if k != "caller"}
+    # Started early only as a Bot's spare: on the record its create vouched.
+    assert {"slot": ready.key, "debounce": 0.0, "bot_worker": True} in started
+    assert _listed(state) == {conductor.key}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["another bot's key", "not admitted", "no member id", "no thread"])
+async def test_no_spare_for_a_scoped_caller_that_is_not_that_bots_thread(
+    tmp_path, started, bot_creates, monkeypatch, case
+):
+    state = _make_state(tmp_path)
+    if case == "no thread":
+        conductor = _slot(state, "chat-9")
+    else:
+        key = "member-bob" if case == "another bot's key" else "member-ada"
+        conductor = _slot(state, key, mode="member")
+    scope = _bot_scope(conductor, "" if case == "no member id" else "ada")
+    monkeypatch.setattr(_shared, "member_request_scope", AsyncMock(return_value=scope))
+    if case == "not admitted":
+        monkeypatch.setattr(sc, "member_admitted_to_scoped_surface", lambda sk, store: False)
+
+    assert await _goal(state, conductor) is None
+    assert bot_creates == [] and started == []

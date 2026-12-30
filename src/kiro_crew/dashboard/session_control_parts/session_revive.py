@@ -13,6 +13,7 @@ from kiro_crew.dashboard.chat_folders import _slot_meta_txn_lock, _unhide_folder
 from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
 from kiro_crew.dashboard.chat_utils import _history_key_for, slot_history_key
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create
+from kiro_crew.dashboard.ready_worker import free_bot_spare_seat
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     UNATTENDED_SLOT_PREFIXES,
     UNVERIFIED_CREATOR,
@@ -654,6 +655,9 @@ async def revive_session(
         revived_execution[0] = await asyncio.to_thread(read_worker_execution, history_key)
         if bot_member(revived_execution[0]):
             await count_restored_workers(state)
+            # Real work first: an untaken spare that would leave this revive past the
+            # Bot's ``max_workers`` is closed before the seat is checked.
+            await free_bot_spare_seat(state, revived_execution[0])
         claimed_creator = str(meta.get("created_by") or "")
         if not getattr(built, "_created_by", "") and claimed_creator:
             # Creator attribution restored the way a restart's rehydrate restores
