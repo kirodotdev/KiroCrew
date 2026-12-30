@@ -668,6 +668,16 @@ describe('DesktopAgentApproval: what the chat warns about', () => {
     expect(card()).toHaveTextContent('Click “Delete” in Notes')
   })
 
+  it('names a Computer Use call in plain words under the agent\'s own, and once where both say the same', () => {
+    const { card } = mount(approvalOf({ approvalLabel: 'Open TextEdit', approvalLabelRaw: '@kirocrew-computer/computer_launch_app', approvalStep: 'Open TextEdit', approvalTitle: 'Put in the date', approvalPurposeLine: 'Open TextEdit' }))
+    expect(card()).toHaveTextContent('Put in the date')
+    expect(card()).toHaveTextContent('Open TextEdit')
+    expect(card()).not.toHaveTextContent('computer_launch_app')
+    expect(approvalSaid(approvalOf({ approvalLabel: 'x', approvalStep: 'Open TextEdit', approvalTitle: 'Put in the date', approvalPurposeLine: 'Open TextEdit' }))).toBe('Put in the date Open TextEdit')
+    expect(approvalSaid(approvalOf({ approvalLabel: 'x', approvalStep: 'Open TextEdit', approvalTitle: 'Open TextEdit', approvalPurposeLine: '' }))).toBe('Open TextEdit')
+    expect(approvalSaid(approvalOf({ approvalLabel: 'x', approvalStep: 'Open TextEdit', approvalTitle: 'Open TextEdit', approvalPurposeLine: 'Put\u202e in' }))).toBe('Open TextEdit Put[U+202E] in')
+  })
+
   it('a sub-agent\'s spawn is titled by its task and says why it asks', () => {
     mount(approvalOf({ approvalLabel: '[agent] spawn_run(Sort the photos (2019))', approvalSpawnReason: 'This crew runs on another machine.' }))
     expect(screen.getByTestId('desktop-agent-approval-request').textContent).toBe('Start a helper: Sort the photos (2019)?')

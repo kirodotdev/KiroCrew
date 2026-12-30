@@ -24013,6 +24013,7 @@
     "step": {
       "an_app": "einer App",
       "list_apps": "Offene Apps ansehen",
+      "end_turn": "Arbeit in deinen Apps beenden",
       "launch_app": "{{app}} öffnen",
       "get_state": "{{app}} ansehen",
       "click": "In {{app}} klicken",
@@ -24035,7 +24036,14 @@
       "draw": "Auf den Bildschirm zeichnen",
       "own": "{{productName}} verwenden",
       "connector": "{{app}} verwenden",
-      "tool": "Ein Tool verwenden"
+      "tool": "Ein Tool verwenden",
+      "click_control": "„{{control}}“ in {{app}} anklicken",
+      "type_text_control": "In „{{control}}“ in {{app}} tippen",
+      "press_key_control": "{{key}} in „{{control}}“ in {{app}} drücken",
+      "set_value_control": "„{{control}}“ in {{app}} ausfüllen",
+      "scroll_control": "In „{{control}}“ in {{app}} scrollen",
+      "perform_action_control": "„{{control}}“ in {{app}} verwenden",
+      "control_unknown": "{{step}}, Schaltfläche oder Feld nicht benannt"
     },
     "shortcut": {
       "error_reserved": "Ein anderes Tastenkürzel nutzt diese Kombination schon",

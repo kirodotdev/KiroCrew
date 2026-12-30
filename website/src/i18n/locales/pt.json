@@ -24552,6 +24552,7 @@
     "step": {
       "an_app": "um app",
       "list_apps": "Ver os apps abertos",
+      "end_turn": "Terminar de usar seus apps",
       "launch_app": "Abrir {{app}}",
       "get_state": "Olhar {{app}}",
       "click": "Clicar em {{app}}",
@@ -24574,7 +24575,14 @@
       "draw": "Desenhar na tela",
       "own": "Usar {{productName}}",
       "connector": "Usar {{app}}",
-      "tool": "Usar uma ferramenta"
+      "tool": "Usar uma ferramenta",
+      "click_control": "Clicar em \"{{control}}\" em {{app}}",
+      "type_text_control": "Digitar em \"{{control}}\" em {{app}}",
+      "press_key_control": "Pressionar {{key}} em \"{{control}}\" em {{app}}",
+      "set_value_control": "Preencher \"{{control}}\" em {{app}}",
+      "scroll_control": "Rolar em \"{{control}}\" em {{app}}",
+      "perform_action_control": "Usar \"{{control}}\" em {{app}}",
+      "control_unknown": "{{step}}, botão ou campo não identificado"
     },
     "shortcut": {
       "error_reserved": "Outro atalho já usa esta combinação",

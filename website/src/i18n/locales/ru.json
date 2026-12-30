@@ -25091,6 +25091,7 @@
     "step": {
       "an_app": "приложение",
       "list_apps": "Просмотр открытых приложений",
+      "end_turn": "Завершение работы в приложениях",
       "launch_app": "Открыть {{app}}",
       "get_state": "{{app}}: просмотр",
       "click": "{{app}}: щелчок",
@@ -25113,7 +25114,14 @@
       "draw": "Рисование на экране",
       "own": "Работа с {{productName}}",
       "connector": "Работа с {{app}}",
-      "tool": "Использование инструмента"
+      "tool": "Использование инструмента",
+      "click_control": "{{app}}: нажать «{{control}}»",
+      "type_text_control": "{{app}}: ввод текста в «{{control}}»",
+      "press_key_control": "{{app}}: нажать {{key}} в «{{control}}»",
+      "set_value_control": "{{app}}: заполнить «{{control}}»",
+      "scroll_control": "{{app}}: прокрутка в «{{control}}»",
+      "perform_action_control": "{{app}}: использовать «{{control}}»",
+      "control_unknown": "{{step}}, кнопка или поле не указаны"
     },
     "shortcut": {
       "error_reserved": "Это сочетание уже занято другим",

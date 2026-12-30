@@ -18,12 +18,13 @@
 import type { ChatMessage, ToolActivity } from '../../types'
 import { isToolCallRow, isToolRefusedRow, stripToolCallLead } from '../../lib/toolRowContract'
 import { isRejectedDecision } from '../../utils/approvalDecision'
-import { classifyToolCall, declaredMcpToolTitle, humanizeToolName, mcpIdentityFromTitle, parseToolArgs } from '../../utils/toolCallTitle'
+import { classifyToolCall, declaredMcpToolTitle, humanizeToolName, mcpIdentityFromTitle, parseToolArgs, salientMcpArg } from '../../utils/toolCallTitle'
 import { extractInlineThinking } from '../../app-sdk/protocol/inlineThinking'
 import { parseOptions } from '../../app-sdk/protocol/options'
 import { stripPartialOptionMarker } from '../../app-sdk/protocol/optionMarker'
 import { parseGrill, stripPartialGrillMarker } from '../../app-sdk/protocol/grillMarker'
 import { extractSteeringAcks } from '../../app-sdk/protocol/steering'
+import { showInvisible } from '../../utils/invisibleText'
 import { i18nT } from '../../i18n/t'
 import backendPhrases from '../../lib/backendPhrases.json'
 
@@ -91,6 +92,8 @@ const MAX_FIELD = 40
  *  value matched byte for byte, not copy, so it lives with the backend prose
  *  the UI matches (`lib/backendPhrases.json`), which a backend test pins. */
 export const TOOL_ERROR_LEAD: string = backendPhrases.computerUseErrorPrefix
+/** What the gateway writes before the title of a sub-agent's request it could not verify. */
+export const UNVERIFIED: string = backendPhrases.unverifiedChildPrefix
 /** The approval decision a timeout writes: a denial nobody chose. */
 const EXPIRED = 'expired'
 
@@ -173,6 +176,72 @@ export function stepFromRow(row: ChatMessage, index: number): DesktopAgentStep |
     failed: isToolErrorOutput(meta.output),
     error: meta.tool_failed === true || undefined,
   }
+}
+
+/** The arguments of a call to *tool*: *input*, or what it holds in the envelope of a deferred
+ *  call or of Codex, by the gateway's own rule (`mcp_call_arguments` in `agent_sdk`). An
+ *  envelope that names another call, or that holds more, is not opened. */
+function callArguments(tool: ComputerTool, input: unknown): Record<string, unknown> | undefined {
+  const args = parseToolArgs(input)
+  const inner = parseToolArgs(args?.arguments)
+  if (!args || !inner) return args
+  const id = `${SERVER}::${tool}`
+  const holds = Object.keys(args).filter(key => key !== '_meta').sort().join()
+  const deferred = holds === 'arguments,tool_id' && (args.tool_id === id || args.tool_id === `tool::${id}`)
+  const codex = holds === 'arguments,server,tool' && args.tool === tool && (args.server === SERVER || args.server === `@${SERVER}`)
+  return deferred || codex ? inner : args
+}
+
+/** A request's own words on one line, a hidden character at their end too. */
+const onLine = (text: string): string => showInvisible(text, false, true).trim()
+/** An app or a key as `mcp_computer.py` takes it: a whole number too, as its digits. */
+const spoken = (value: unknown): string => (Number.isInteger(value) ? String(value) : onLine(str(value)))
+
+/** What a call of each of these does to the control it numbers, by the control's name. */
+const ON_CONTROL = {
+  computer_click: 'desktopAgent.step.click_control',
+  computer_type_text: 'desktopAgent.step.type_text_control',
+  computer_press_key: 'desktopAgent.step.press_key_control',
+  computer_set_value: 'desktopAgent.step.set_value_control',
+  computer_scroll: 'desktopAgent.step.scroll_control',
+  computer_perform_action: 'desktopAgent.step.perform_action_control',
+} as const
+/** The actions that press a control, on a Mac and elsewhere. */
+const PRESSES = new Set(['axpress', 'press'])
+/** Every mark a language quotes with: a name with one of its own would seem to end there. */
+const QUOTES_RE = /["\u2018-\u201F\u00AB\u00BB\u300C-\u300F]/g
+
+/** The words of a step for a card that asks for a Computer Use call, or '' for any other
+ *  call: what is done and in which app, in the reader's language. Only for a call the gateway
+ *  itself says is of the server that ships these tools: a title alone can be another tool's
+ *  or a command. Nothing the request says is lost or cut: the gateway's warning about a
+ *  request it could not verify stays before the words, and an argument the tool's own title
+ *  names, or a title of the call's own, after them. All of it can be the agent's, so hidden
+ *  characters show as their codes. `control` is what the gateway read as the name of the
+ *  control the call numbers (`dashboard/computer_card.py`): another app's text, so it stands
+ *  in quotes. `app` is the name of that app, since the call can name it by a window's title. With none, the card says that the control is not known. */
+export function computerCallTitle(call: { title: string; toolName: string; mcpServer: string; rawInput?: unknown; control?: string; app?: string }): string {
+  const tool = call.mcpServer === SERVER ? computerToolNamed(call.toolName) : null
+  if (!tool) return ''
+  const lead = call.title.startsWith(UNVERIFIED) ? UNVERIFIED : ''
+  const title = onLine(call.title.slice(lead.length))
+  const args = callArguments(tool, call.rawInput)
+  const app = onLine(call.app ?? '') || spoken(args?.app)
+  const key = tool === 'computer_press_key' ? spoken(args?.key) : ''
+  const control = onLine(call.control ?? '').replace(QUOTES_RE, "'")
+  const plain = tool === 'computer_end_turn' ? i18nT('desktopAgent.step.end_turn') : stepLabel({ id: '', tool, app, key, done: false, failed: false })
+  const step = !(tool in ON_CONTROL) ? plain
+    : control && app && (key || tool !== 'computer_press_key') ? i18nT(ON_CONTROL[tool as keyof typeof ON_CONTROL], { app, key, control })
+      : i18nT('desktopAgent.step.control_unknown', { step: plain })
+  // `unknown` is the gateway's word for a request with no title.
+  const own = title === '' || title === 'unknown' || title === step || title === plain || computerToolNamed(title) ? '' : title
+  // A press is what "Use" says; any other action, as to unfold, is named. So is a click or a
+  // drag that is not one with the left button.
+  const action = tool === 'computer_perform_action' ? spoken(args?.action) : ''
+  const button = spoken(args?.mouse_button)
+  const count = tool === 'computer_click' ? spoken(args?.click_count) : ''
+  const more = [PRESSES.has(action.toLowerCase()) ? '' : action, button === 'left' ? '' : button, count === '' || count === '1' ? '' : `×${count}`, salientMcpArg(args), own].filter(Boolean).join(', ')
+  return onLine(lead + (more ? i18nT('utils.toolCallTitle.mcp_with_arg', { title: step, arg: more }) : step))
 }
 
 /** What a call that touches a file, runs a command or reads the web does. A

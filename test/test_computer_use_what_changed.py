@@ -989,6 +989,9 @@ class TestABrowserWindow:
             kept = tuple(rec for rec in whole.elements if rec.index != left_out)
             cut = replace(whole, elements=kept, walked=whole.elements, narrowed=True)
             assert wc.drawn(whole.elements[9], cut).index == 13
+        # The same row, also when its two records differ in more than the name.
+        named = replace(whole.elements[9], described=True, traits=())
+        assert named != whole.elements[9] and wc.drawn(named, whole).index == 13
         # A state read since, with another item in that place, is not the one that was shown.
         moved = replace(whole.elements[9], value="Glass")
         assert wc.drawn(moved, whole) is moved

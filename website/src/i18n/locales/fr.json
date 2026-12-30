@@ -24552,6 +24552,7 @@
     "step": {
       "an_app": "une app",
       "list_apps": "Voir les apps ouvertes",
+      "end_turn": "Finir d'utiliser tes apps",
       "launch_app": "Ouvrir {{app}}",
       "get_state": "Regarder {{app}}",
       "click": "Cliquer dans {{app}}",
@@ -24574,7 +24575,14 @@
       "draw": "Dessiner sur l’écran",
       "own": "Utiliser {{productName}}",
       "connector": "Utiliser {{app}}",
-      "tool": "Utiliser un outil"
+      "tool": "Utiliser un outil",
+      "click_control": "Cliquer sur «\u00a0{{control}}\u00a0» dans {{app}}",
+      "type_text_control": "Saisir dans «\u00a0{{control}}\u00a0» dans {{app}}",
+      "press_key_control": "Appuyer sur {{key}} dans «\u00a0{{control}}\u00a0» dans {{app}}",
+      "set_value_control": "Remplir «\u00a0{{control}}\u00a0» dans {{app}}",
+      "scroll_control": "Défiler dans «\u00a0{{control}}\u00a0» dans {{app}}",
+      "perform_action_control": "Utiliser «\u00a0{{control}}\u00a0» dans {{app}}",
+      "control_unknown": "{{step}}, bouton ou champ non précisé"
     },
     "shortcut": {
       "error_reserved": "Un autre raccourci utilise déjà cette combinaison",

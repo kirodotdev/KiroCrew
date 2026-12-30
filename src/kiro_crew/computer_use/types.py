@@ -17,6 +17,7 @@ beside the dataclasses means a caller needs exactly one import.
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -1241,6 +1242,10 @@ class ElementRec:
     #: macOS: :attr:`value` is the element's description, which it has instead of a value. No
     #: tool's text shows this.
     described: bool = False
+    #: Linux: the title can be what a person typed, since some fields give their text as their
+    #: name. So it is for a field whose text did not answer, or whose name changed while the
+    #: two were read, and for what says that it can be edited and offers no text to edit.
+    unread: bool = False
     #: Windows: where the breadth-first walk reached this element, wrappers counted.
     #: The element lookup walks to it. -1 for a record no Windows walk made.
     walk_position: int = -1
@@ -1366,6 +1371,9 @@ class Snapshot:
     #: how many others there were.
     rows: "ListRows | None" = None
     rows_unread: int = 0
+    #: Which walk this is. What is left of one, cleaned or cut to a reply, keeps its number; the
+    #: time does not tell two apart where the clock moves in steps.
+    walk: int = field(default_factory=itertools.count(1).__next__, repr=False, compare=False)
     #: The app's name, its bundle id and the window title as a reply shows them, once no
     #: credential is left in them, the rows and the selection (``render.cleaned``).
     heading: "tuple[str, str, str] | None" = None

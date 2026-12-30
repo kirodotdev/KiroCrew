@@ -143,6 +143,7 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping
 from kiro_crew import _facade_mirror
 from kiro_crew.computer_use import (
     app_identity,
+    card_control,
     desktop_agent,
     display_awake,
     effect,
@@ -349,6 +350,7 @@ def dispatch_tool(
     app: str = "",
     approval_recorded: bool = False,
     attested: bool = False,
+    allowed: "frozenset[card_control.Reading] | None" = None,
 ) -> str:
     """Run one computer-use tool and return its final, already-shaped text.
 
@@ -377,6 +379,9 @@ def dispatch_tool(
     removed with the rest of the governance model; the parameter is kept so the
     gateway handler and the tests keep one signature.
 
+    *allowed* are the readings a person's yes to this call is for
+    (:func:`~kiro_crew.computer_use.card_control.release`), ``None`` when no card was about any.
+
     Contracted NEVER TO RAISE except for ``PlatformCompositionError``, which
     PROPAGATES: a host that cannot compose its platform context must not have a
     computer-use call quietly degrade to a text refusal. Every other exception
@@ -395,6 +400,7 @@ def dispatch_tool(
                 app=app,
                 approval_recorded=approval_recorded,
                 attested=attested,
+                allowed=allowed,
             )
         except PlatformCompositionError:
             raise
@@ -476,6 +482,7 @@ def _dispatch(
     app: str,
     approval_recorded: bool,
     attested: bool,
+    allowed: "frozenset[card_control.Reading] | None",
 ) -> str:
     """The ordered chokepoint. See the module docstring for why the order is fixed."""
     if tool_name not in MCP_COMPUTER_SCHEMAS:
@@ -559,11 +566,21 @@ def _dispatch(
     rec: "ElementRec | None" = None
     last: "Snapshot | None" = None
     deferred: "StaleIndex | None" = None
-    if target is not None and tool_name in _ELEMENT_SCOPED_TOOLS:
+    if target is not None and allowed is not None and target.window_key not in dict(allowed):
+        # The card named the app of another window that the same name can mean, or its turn is over.
+        late = allowed is card_control.EARLIER
+        why = card_control.EARLIER_TURN if late else card_control.OTHER_WINDOW
+        deferred = ReadAgain(why.format(app=target.name), budget=None)
+    elif target is not None and tool_name in _ELEMENT_SCOPED_TOOLS:
         raw_index = clean.get(ARG_ELEMENT_INDEX)
         if isinstance(raw_index, int):
             try:
                 last = svc.cached(target, session_key=session_key)
+                if allowed is not None and card_control.reading_of(last) not in allowed:
+                    # The person allowed the control of another reading.
+                    raise ReadAgain(
+                        card_control.READ_AGAIN.format(app=target.name), budget=last.walk_budget
+                    )
                 rec = svc.element(last, raw_index)
             except StaleIndex as exc:
                 # DEFERRED, not raised: "no state for 'Finder'" would confirm the
@@ -1514,7 +1531,9 @@ def _mutation_walk_budget(
     snapshot a backend built directly, or an action on an app with no cached state —
     which the freshness check refuses moments later anyway).
     """
-    cached = svc.index.get(target.window_key, session_key=session_key, turn=active_turn())
+    # Also of a snapshot that ran out since the freshness check: its indices are what the
+    # action goes by.
+    cached = svc.index.held(target.window_key, session_key=session_key, turn=active_turn())
     if cached is not None and cached.walk_budget is not None:
         return cached.walk_budget
     return service.snapshot_request()

@@ -24013,6 +24013,7 @@
     "step": {
       "an_app": "किसी ऐप",
       "list_apps": "खुले ऐप देखो",
+      "end_turn": "तुम्हारे ऐप का काम ख़त्म करो",
       "launch_app": "{{app}} खोलो",
       "get_state": "{{app}} देखो",
       "click": "{{app}} में क्लिक करो",
@@ -24035,7 +24036,14 @@
       "draw": "स्क्रीन पर बनाओ",
       "own": "{{productName}} इस्तेमाल करो",
       "connector": "{{app}} इस्तेमाल करो",
-      "tool": "टूल इस्तेमाल करो"
+      "tool": "टूल इस्तेमाल करो",
+      "click_control": "{{app}} में \"{{control}}\" पर क्लिक करो",
+      "type_text_control": "{{app}} में \"{{control}}\" में टाइप करो",
+      "press_key_control": "{{app}} में \"{{control}}\" में {{key}} दबाओ",
+      "set_value_control": "{{app}} में \"{{control}}\" भरो",
+      "scroll_control": "{{app}} में \"{{control}}\" में स्क्रॉल करो",
+      "perform_action_control": "{{app}} में \"{{control}}\" इस्तेमाल करो",
+      "control_unknown": "{{step}}, बटन या फ़ील्ड का नाम पता नहीं"
     },
     "shortcut": {
       "error_reserved": "यह शॉर्टकट पहले से किसी और में इस्तेमाल हो रहा है",

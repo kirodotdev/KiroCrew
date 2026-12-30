@@ -24552,6 +24552,7 @@
     "step": {
       "an_app": "un’app",
       "list_apps": "Guarda le app aperte",
+      "end_turn": "Finisci di usare le tue app",
       "launch_app": "Apri {{app}}",
       "get_state": "Guarda {{app}}",
       "click": "Fai clic in {{app}}",
@@ -24574,7 +24575,14 @@
       "draw": "Disegna sullo schermo",
       "own": "Usa {{productName}}",
       "connector": "Usa {{app}}",
-      "tool": "Usa uno strumento"
+      "tool": "Usa uno strumento",
+      "click_control": "Fai clic su \"{{control}}\" in {{app}}",
+      "type_text_control": "Scrivi in \"{{control}}\" in {{app}}",
+      "press_key_control": "Premi {{key}} in \"{{control}}\" in {{app}}",
+      "set_value_control": "Compila \"{{control}}\" in {{app}}",
+      "scroll_control": "Scorri in \"{{control}}\" in {{app}}",
+      "perform_action_control": "Usa \"{{control}}\" in {{app}}",
+      "control_unknown": "{{step}}, pulsante o campo non indicato"
     },
     "shortcut": {
       "error_reserved": "Un’altra scorciatoia usa già questa combinazione",

@@ -45,7 +45,7 @@ from test_computer_use_macos_read_timeout import _stall
 
 from kiro_crew.computer_use import backend as cu_backend
 from kiro_crew.computer_use import index as cu_index
-from kiro_crew.computer_use import lookup_drift, macos_driver, macos_ffi, macos_ffi_ax
+from kiro_crew.computer_use import lookup_drift, macos_driver, macos_ffi, macos_ffi_ax, render
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import session_macos, snapshot_macos, stuck_windows
 from kiro_crew.computer_use import tools as cu_tools
@@ -252,6 +252,24 @@ class TestADriftedElementIsRefusedWithNothingDone:
         assert '"b5"' in result and '"Delete"' in result
         assert _acted(mac, handles) == []
 
+    def test_a_new_description_is_not_quoted_ahead_of_the_window(self, keystone: Path, mac: _Fakes):
+        """It was read alone, so nothing around it could tell a credential in it."""
+        _enable(keystone)
+        handles = _stage(mac)
+        _retitle(mac, handles[_SHOWN], "")
+        described = (handles[_SHOWN], "AXDescription")
+        mac.ax.attrs[described] = mac.new_string("Play")
+        _dispatch(TOOL_GET_STATE, app=_APP.name, screenshot=False)
+        cached = cu_index.get_shared_index().get(_APP.window_key, session_key=_SESSION)
+        assert cached is not None
+        index = next(rec.index for rec in cached.elements if rec.value == "Play")
+        mac.ax.attrs[described] = mac.new_string("Pause")
+
+        result = _dispatch(TOOL_CLICK, app=_APP.name, element_index=index)
+
+        sentence, tree = result.split("Current state:")
+        assert '"Play"' in sentence and "Pause" not in sentence and "Pause" in tree
+
     def test_an_element_gone_from_the_index(self, keystone: Path, mac: _Fakes):
         handles = _read(keystone, mac)
         index = _shown_index("b29")
@@ -307,6 +325,99 @@ class TestTheDriverRefusesWithTheFact:
         assert result.ok is False
         assert fact is not None and fact.index == rec.index
         assert fact.now is not None and fact.now.title == "Delete"
+        assert _acted(fakes, handles) == []
+
+    @pytest.mark.parametrize(
+        ("title", "refused"),
+        [("", True), (" ", True), ("b5", False)],
+        ids=["icon button", "blank title", "titled"],
+    )
+    def test_a_changed_description(self, title: str, refused: bool, fakes: _Fakes):
+        """An icon button is known by its description alone: Play can be Pause by now."""
+        handles = _stage(fakes)
+        described = (handles[_SHOWN], "AXDescription")
+        _retitle(fakes, handles[_SHOWN], title)
+        fakes.ax.attrs[described] = fakes.new_string("Play")
+        snap = snapshot_macos.build_snapshot(_APP, _req())
+        rec = next(r for r in snap.elements if r.value == "Play")
+        fakes.ax.attrs[described] = fakes.new_string("Pause")
+        fakes.ax.calls.clear()
+
+        result = _VERBS["click"](macos_driver.MacOSBackend(), rec)
+
+        assert result.ok is not refused
+        assert bool(_acted(fakes, handles)) is not refused
+        fact = lookup_drift.fact_of(result)
+        assert (fact is not None) is refused
+        if fact is not None and fact.now is not None:
+            assert [render.describe_record(one) for one in (rec, fact.now)] == [
+                'AXButton "Play"',
+                'AXButton "Pause"',
+            ]
+
+    @pytest.mark.parametrize("now", ["Oil", "Watercolour"])
+    def test_an_item_of_a_pages_list(self, now: str, fakes: _Fakes):
+        """Its words are its value, and the card names it by them."""
+        handles = _stage(fakes)
+        _retitle(fakes, handles[_SHOWN], "")
+        fakes.ax.attrs[(handles[_SHOWN], "AXRole")] = fakes.new_string("AXMenuItem")
+        words = (handles[_SHOWN], "AXValue")
+        fakes.ax.attrs[words] = fakes.new_string("Watercolour")
+        snap = snapshot_macos.build_snapshot(_APP, _req())
+        rec = next(r for r in snap.elements if r.value == "Watercolour")
+        fakes.ax.attrs[words] = fakes.new_string(now)
+        fakes.ax.calls.clear()
+
+        result = _VERBS["click"](macos_driver.MacOSBackend(), rec)
+
+        assert result.ok is (now == rec.value)
+        assert bool(_acted(fakes, handles)) is result.ok
+        assert (lookup_drift.fact_of(result) is None) is result.ok
+
+    @pytest.mark.parametrize(
+        ("description", "refused"), [("", True), ("Message", False)], ids=["gone", "the same"]
+    )
+    def test_a_field_that_shows_a_text_now(self, description: str, refused: bool, fakes: _Fakes):
+        """What it holds is not compared; what names it is, although the text is shown now."""
+        handles = _stage(fakes)
+        described = (handles[_SHOWN], "AXDescription")
+        _retitle(fakes, handles[_SHOWN], "")
+        fakes.ax.attrs[described] = fakes.new_string("Message")
+        snap = snapshot_macos.build_snapshot(_APP, _req())
+        rec = next(r for r in snap.elements if r.value == "Message")
+        fakes.ax.attrs[(handles[_SHOWN], "AXValue")] = fakes.new_string("filled in meanwhile")
+        fakes.ax.attrs[described] = fakes.new_string(description)
+        fakes.ax.calls.clear()
+
+        result = _VERBS["click"](macos_driver.MacOSBackend(), rec)
+
+        assert result.ok is not refused
+        assert bool(_acted(fakes, handles)) is not refused
+
+    def test_a_description_the_app_did_not_answer_for_is_no_drift(
+        self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+    ):
+        handles = _stage(fakes)
+        _retitle(fakes, handles[_SHOWN], "")
+        fakes.ax.attrs[(handles[_SHOWN], "AXDescription")] = fakes.new_string("Play")
+        snap = snapshot_macos.build_snapshot(_APP, _req())
+        rec = next(r for r in snap.elements if r.value == "Play")
+        fakes.ax.calls.clear()
+        read, answered = macos_ffi.ax_str, []
+
+        def ax_str(*args: object) -> str:
+            text = read(*args)
+            answered.extend([text] if text == "Play" else [])
+            return text if len(answered) < 2 else ""
+
+        # The walk of the lookup reads it, and the check after it gets no answer.
+        monkeypatch.setattr(macos_ffi, "ax_str", ax_str)
+        monkeypatch.setattr(macos_ffi, "ax_read_timed_out", lambda: len(answered) > 1)
+
+        result = _VERBS["click"](macos_driver.MacOSBackend(), rec)
+
+        assert result.ok is False and lookup_drift.fact_of(result) is None
+        assert stuck_windows.ERR_NOT_RESPONDING.format(app=_APP.bundle_id) in result.text
         assert _acted(fakes, handles) == []
 
     def test_an_index_past_the_window(self, fakes: _Fakes):

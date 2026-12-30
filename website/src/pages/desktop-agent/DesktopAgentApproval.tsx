@@ -69,6 +69,8 @@ export type Approval = ReturnType<typeof useToolApproval>
  *  once, in its box. */
 function approvalTitle(approval: Approval): string {
   if (approval.approvalDenyRule) return denyOverrideFamilyLine(approval.approvalDenyFamily)
+  // The chat's card already joined the call's words and the agent's own.
+  if (approval.approvalStep) return showInvisible(approval.approvalTitle)
   const task = helperTask(approval)
   return task ? i18nT('desktopAgent.panel.start_helper', { task: task.short }) : approval.approvalLabel
 }
@@ -106,6 +108,7 @@ function helperTask(approval: Approval): { short: string; whole: string } | null
  *  name what is done. '' when the title says it. */
 function approvalCall(approval: Approval): string {
   if (approval.approvalDenyRule) return approval.approvalDenyCommand ? '' : approval.approvalLabel
+  if (approval.approvalStep) return showInvisible(approval.approvalPurposeLine)
   const { approvalLabel: label, approvalLabelRaw: raw, approvalPurpose: purpose } = approval
   const boxed = (approval.approvalIsShell || namesAccount(approval)) && approvalBoxes(approval).length > 0
   return !boxed && purpose && label === purpose.trim() && raw !== label ? raw : ''

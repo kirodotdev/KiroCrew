@@ -23474,6 +23474,7 @@
     "step": {
       "an_app": "アプリ",
       "list_apps": "開いているアプリを確認",
+      "end_turn": "アプリの操作を終える",
       "launch_app": "{{app}} を開く",
       "get_state": "{{app}} を確認",
       "click": "{{app}} でクリック",
@@ -23496,7 +23497,14 @@
       "draw": "画面に描画",
       "own": "{{productName}} を使用",
       "connector": "{{app}} を使用",
-      "tool": "ツールを使用"
+      "tool": "ツールを使用",
+      "click_control": "{{app}} で「{{control}}」をクリック",
+      "type_text_control": "{{app}} の「{{control}}」に入力",
+      "press_key_control": "{{app}} の「{{control}}」で {{key}} を押す",
+      "set_value_control": "{{app}} の「{{control}}」に記入",
+      "scroll_control": "{{app}} の「{{control}}」でスクロール",
+      "perform_action_control": "{{app}} で「{{control}}」を操作",
+      "control_unknown": "{{step}}（ボタンまたは入力欄の名前は不明）"
     },
     "shortcut": {
       "error_reserved": "このショートカットは別の操作で使われています",
