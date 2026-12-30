@@ -4238,6 +4238,7 @@
     },
     "markdownToc": {
       "contents": "Contenuto",
+      "current_section": "Sezione corrente",
       "table_of_contents": "Indice"
     },
     "matesDock": {
