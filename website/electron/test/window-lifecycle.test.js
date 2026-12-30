@@ -17,7 +17,7 @@ const {
   HEADER_CSS_PX,
   createWindowLifecycle,
 } = require("../window-lifecycle");
-const { registerCaptureSurface, registeredOrigin } = require("../capture-trust");
+const { createCaptureTrust, registerCaptureSurface, registeredOrigin } = require("../capture-trust");
 const { setRemoteHostConfig } = require("../host-config");
 const {
   WIN_CAPTION_RESERVE_CSS_PX,
@@ -776,6 +776,10 @@ describe("dashboard window wiring order", () => {
     };
     const popout = opened(viewContents, "http://localhost:5476/chat/x");
     assert.equal(registeredOrigin(popout), "http://localhost:5476");
+    // The pop-out's own getDisplayMedia now passes the display-media trust check.
+    popout.mainFrame = { parent: null, url: "http://localhost:5476/chat/x" };
+    const trusted = createCaptureTrust({ fromFrame: () => popout });
+    assert.equal(trusted({ frame: popout.mainFrame }), true);
     assert.equal(registeredOrigin(opened(popout, "http://localhost:5476/chat/y")), "http://localhost:5476");
     assert.equal(registeredOrigin(opened(viewContents, "blob:http://localhost:5476/0b1c")), undefined);
   });
