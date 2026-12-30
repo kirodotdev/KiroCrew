@@ -363,34 +363,43 @@ class _Scope:
     host_mark: str = "host"
 
 
+def _spellings(path: str) -> set[str]:
+    """*path* as given and, for a native absolute path, its ``realpath``."""
+    out = {path} if path else set()
+    if path and os.path.isabs(path):
+        out.add(os.path.realpath(path))
+    return out
+
+
+@functools.lru_cache(maxsize=4)
+def _short_spellings(paths: frozenset[str]) -> frozenset[str]:
+    """The Windows 8.3 short spelling of each of *paths* (``ALEXAN~1``); none off Windows.
+
+    Read once per set of paths: ``GetShortPathNameW`` asks the volume, which can be slow.
+    """
+    return frozenset(s for s in (platform_compat.short_path_name(p) for p in paths) if s)
+
+
+def _home_spellings() -> set[str]:
+    """The home as given, its ``realpath``, and the 8.3 short spelling of each.
+
+    A ``%TEMP%`` path can carry the short one, whose last segment is the login cut
+    to six characters.
+    """
+    out = _spellings(os.path.expanduser("~"))
+    return out | _short_spellings(frozenset(out))
+
+
 def _scope(project: str) -> _Scope:
     """The homes and project roots, lexically; ``realpath`` only for a native path."""
-
-    def spellings(path: str) -> set[str]:
-        out = {path} if path else set()
-        if path and os.path.isabs(path):
-            out.add(os.path.realpath(path))
-        return out
-
-    def home_spellings(home: str) -> set[str]:
-        # Windows also names the home by its 8.3 short spelling (``ALEXAN~1``),
-        # which a ``%TEMP%`` path can carry; "" off Windows.
-        out = spellings(home)
-        short = platform_compat.short_path_name(home) if home else ""
-        if short:
-            out.add(short)
-        return out
-
     homes = tuple(
-        p
-        for p in (_absolute(h) for h in home_spellings(os.path.expanduser("~")))
-        if p is not None and p.segments
+        p for p in (_absolute(h) for h in _home_spellings()) if p is not None and p.segments
     )
     # A project at or above home (``/home``) is never cut: the account under it
     # would be left behind as a relative path.
     projects = tuple(
         p
-        for p in (_absolute(r) for r in spellings(project))
+        for p in (_absolute(r) for r in _spellings(project))
         if p is not None and p.segments and not any(h.under(p) is not None for h in homes)
     )
     accounts = frozenset(h.segments[-1].casefold() for h in homes)
