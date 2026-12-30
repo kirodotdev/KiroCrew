@@ -12,7 +12,6 @@ acp.session_provider	McpSessionReport	acp.mcp_session_report:McpSessionReport	mo
 acp.session_provider	AcpRuntimeStdinStalled	acp.runtime:AcpRuntimeStdinStalled	moved
 acp.session_provider	STEER_ORIGIN_USER	agent_sdk.steer_origin:STEER_ORIGIN_USER	moved
 acp.session_provider	COMPACT_WAIT_TIMEOUT_SECS	constants:COMPACT_WAIT_TIMEOUT_SECS	moved
-acp.session_provider	CancelOutcome	providers.base:CancelOutcome	moved
 acp.session_provider	CHAT_RUNTIME_CAP	runtime_ownership:CHAT_RUNTIME_CAP	moved
 acp.session_provider	RUNTIME_OWNERSHIP	runtime_ownership:RUNTIME_OWNERSHIP	moved
 acp.session_provider_shared	RUNTIME_OWNERSHIP	runtime_ownership:RUNTIME_OWNERSHIP	moved
