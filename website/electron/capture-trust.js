@@ -91,6 +91,64 @@ function registerCaptureSurface(wc, appUrl, { once = false } = {}) {
   return true;
 }
 
+/**
+ * Same-origin paths that serve a document other than the dashboard shell:
+ * agent-written previews and documents (sandboxed by CSP, not by an iframe once
+ * they are a window's top frame), app frames and pages, relayed remote panes,
+ * and data routes. A child window opened on one of them is not a pop-out of the
+ * dashboard, so it must not become a capture surface.
+ * shortcut: mirrors the server's SPA_FALLBACK_EXCLUDED_PREFIXES and pane
+ * prefixes (dashboard/token_auth_paths.py) by hand; add a prefix here when a
+ * new content route lands there.
+ */
+const NON_DASHBOARD_PREFIXES = [
+  "/api/", "/v1/", "/assets/", "/static/", "/sprites/", "/vendor/", "/fonts/",
+  "/app-assets/", "/artifact-app/", "/sandbox-doc/", "/feature-videos/",
+  "/app-frame/", "/app-frame-fetch/", "/app-windows/",
+  "/instance-pane/", "/instance-doc/",
+];
+// An installed app's own bundle, files and backend (apps/routes.py). Other
+// /apps/ paths are dashboard routes.
+const APP_SERVED_PATH = /^\/apps\/[^/]+\/(?:ui|art|api)\//;
+
+/**
+ * Is `url` a dashboard route of the app served at `appUrl`: http(s), the same
+ * origin, and a path the SPA shell answers? Anything unparseable is refused.
+ *
+ * @param {string} url - the child window's URL
+ * @param {string} appUrl - the dashboard URL (its path is the mount, if any)
+ * @returns {boolean}
+ */
+function isDashboardRouteUrl(url, appUrl) {
+  let target;
+  let app;
+  try {
+    target = new URL(url);
+    app = new URL(appUrl);
+  } catch {
+    return false;
+  }
+  if (!/^https?:$/.test(target.protocol) || target.origin !== app.origin) return false;
+  const mount = app.pathname.replace(/\/+$/, "");
+  let path = target.pathname;
+  if (mount) {
+    if (path !== mount && !path.startsWith(`${mount}/`)) return false;
+    path = path.slice(mount.length) || "/";
+  }
+  // WHATWG URL has already removed dot segments; the server also decodes %XX,
+  // so decode before comparing, or `/%61rtifact-app/` would slip past. A pane
+  // prefix anywhere is refused: a relayed pane nests the same paths under it.
+  let lower;
+  try {
+    lower = decodeURIComponent(path).toLowerCase();
+  } catch {
+    return false;
+  }
+  if (lower.includes("/instance-pane/") || lower.includes("/instance-doc/")) return false;
+  if (NON_DASHBOARD_PREFIXES.some((p) => lower.startsWith(p))) return false;
+  return !APP_SERVED_PATH.test(lower);
+}
+
 /** Test seam: is this webContents registered, and as which origin? */
 function registeredOrigin(wc) {
   if (!wc || typeof wc !== "object") return undefined;
@@ -173,5 +231,6 @@ function createCaptureTrust(deps) {
 module.exports = {
   registerCaptureSurface,
   registeredOrigin,
+  isDashboardRouteUrl,
   createCaptureTrust,
 };

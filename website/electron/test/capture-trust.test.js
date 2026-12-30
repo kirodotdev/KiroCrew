@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const {
   registerCaptureSurface,
   registeredOrigin,
+  isDashboardRouteUrl,
   createCaptureTrust,
 } = require("../capture-trust");
 
@@ -49,6 +50,37 @@ describe("registerCaptureSurface", () => {
     assert.equal(registerCaptureSurface(wc, undefined), false);
     assert.equal(registerCaptureSurface(null, DASH), false);
     assert.equal(registeredOrigin(wc), undefined);
+  });
+});
+
+describe("isDashboardRouteUrl", () => {
+  it("accepts a same-origin dashboard route, an /apps/ route included", () => {
+    for (const path of ["/", "/chat/x", "/apps/detail/workflows", "/apps/migrate/x?y=1"]) {
+      assert.equal(isDashboardRouteUrl(`${DASH}${path}`, DASH), true, path);
+    }
+  });
+
+  it("refuses agent-written documents, app content, panes and data routes (#62427)", () => {
+    for (const path of [
+      "/artifact-app/slug/token/", "/sandbox-doc/id/token", "/instance-pane/cap/chat",
+      "/instance-doc/cap/x", "/app-frame/x", "/apps/x/ui/index.html", "/apps/x/art/a",
+      "/api/files/raw", "/assets/a.js", "/%61rtifact-app/s/t/", "/chat/../artifact-app/s/t/",
+      "/ARTIFACT-APP/s/t/", "/%zz",
+    ]) {
+      assert.equal(isDashboardRouteUrl(`${DASH}${path}`, DASH), false, path);
+    }
+  });
+
+  it("refuses another origin, a non-web scheme and a missing url", () => {
+    for (const url of [`${PANE}/chat`, `blob:${DASH}/0b1c`, "about:blank", "not a url", undefined]) {
+      assert.equal(isDashboardRouteUrl(url, DASH), false, String(url));
+    }
+  });
+
+  it("strips a mounted dashboard's path before the check, and refuses outside it", () => {
+    assert.equal(isDashboardRouteUrl(`${DASH}/hub/chat/x`, `${DASH}/hub/`), true);
+    assert.equal(isDashboardRouteUrl(`${DASH}/hub/artifact-app/s/t/`, `${DASH}/hub`), false);
+    assert.equal(isDashboardRouteUrl(`${DASH}/chat/x`, `${DASH}/hub`), false);
   });
 });
 

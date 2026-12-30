@@ -782,6 +782,11 @@ describe("dashboard window wiring order", () => {
     assert.equal(trusted({ frame: popout.mainFrame }), true);
     assert.equal(registeredOrigin(opened(popout, "http://localhost:5476/chat/y")), "http://localhost:5476");
     assert.equal(registeredOrigin(opened(viewContents, "blob:http://localhost:5476/0b1c")), undefined);
+    // A web-app preview or sandbox document opened in its own window is agent
+    // content as a top frame, not a dashboard pop-out (#62427 review).
+    assert.equal(registeredOrigin(opened(viewContents, "http://localhost:5476/artifact-app/x/y/")), undefined);
+    assert.equal(registeredOrigin(opened(popout, "http://localhost:5476/sandbox-doc/x/y")), undefined);
+    assert.equal(registeredOrigin(opened(viewContents, undefined)), undefined);
   });
 
   for (const [label, dialogResponse, expected] of [["Open", 0, true], ["Cancel", 1, false]]) {
