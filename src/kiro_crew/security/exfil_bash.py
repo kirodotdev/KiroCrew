@@ -16,7 +16,7 @@ import fnmatch
 import functools
 import re
 
-from kiro_crew import platform_compat
+from kiro_crew.security import guest_platform as _guest_platform
 
 from .denied_rules import (
     _INERT_SEARCH_VERBS,
@@ -291,7 +291,7 @@ def _nc_redirect_line_allows(command: str, *, posix_shell_only: bool = False) ->
     False on Windows: a script hook runs there under cmd.exe, which does not split
     on ``;``, so the bash reading this relies on is not the one that runs. A
     remote workspace's command (*posix_shell_only*) runs in the guest's POSIX shell."""
-    if platform_compat.IS_WINDOWS and not posix_shell_only:
+    if _guest_platform.reads_windows() and not posix_shell_only:
         return False
     # shortcut: refuses any quoted or expanded line, upgrade only if a real line needs it.
     if any(ch in command for ch in "\\#'\"$`^(){}*?[") or "<<" in command:

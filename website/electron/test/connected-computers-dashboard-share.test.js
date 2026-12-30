@@ -213,3 +213,22 @@ test("the crew id limit matches the desktop host's", () => {
   assert.ok(limit, "the desktop host must declare its instance id limit");
   assert.equal(MAX_INSTANCE_ID, Number(limit[1]));
 });
+
+test("Windows: an unfenced describe warns that commands reach files outside the folder", async () => {
+  const { UNFENCED_DETAIL } = require(MODULE_PATH);
+  const host = fakeHost({
+    replies: { describe: { ...DESCRIBED, confinement: { plan: "windows-none", fenced: false } } },
+  });
+  const dialog = fakeDialog({ confirm: 1 });
+  const out = await shareFromDashboard("work-crew", deps(dialog, host));
+  assert.deepEqual(out, { ok: false, error: "cancelled" });
+  // Cancelled at the warning: nothing was shared.
+  assert.deepEqual(host.calls.map((c) => c.op), ["describe"]);
+  const first = dialog.shown[0].opts;
+  assert.equal(first.type, "warning");
+  // Cancel is the default answer when nothing keeps commands in the folder.
+  assert.equal(first.defaultId, 1);
+  assert.match(first.detail, /Work crew/);
+  assert.ok(first.detail.includes(UNFENCED_DETAIL));
+  assert.match(first.detail, /any file your account can/);
+});

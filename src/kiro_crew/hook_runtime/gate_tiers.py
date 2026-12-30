@@ -820,23 +820,32 @@ def _tier_deny_rules(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
             waived = frozenset()
     # A remote workspace runs the command under its guest's ``sh``, whatever this
     # gateway runs; only the permission-event builder tags a call as that guest's,
-    # and only a placed call is that guest's alone (``posix_shell_only``).
-    from kiro_crew.platform.guest_paths import guest_posix_shell, guest_root
+    # and only a placed call is that guest's alone (``posix_shell_only``). A Windows
+    # connected computer runs it under its own ``cmd.exe`` instead, so it is judged
+    # both ways (``guest_platform``) and with cmd's ``^`` escapes applied.
+    from kiro_crew.platform.guest_paths import guest_posix_shell, guest_root, guest_windows_call
+    from kiro_crew.security.guest_platform import cmd_escapes_applied, windows_reading
 
-    posix_shell = guest_root(facts.call.raw_params) is not None
+    windows_guest = guest_windows_call(facts.call.raw_params)
+    posix_shell = guest_root(facts.call.raw_params) is not None and not windows_guest
     posix_shell_only = guest_posix_shell(facts.call.raw_params)
-    for target in facts.deny_targets:
-        reason = authority.is_denied(
-            target,
-            facts.config.auto_deny_tools,
-            denied_regexes=denied_regexes,
-            reason_notes=denied_notes,
-            waived=waived,
-            posix_shell=posix_shell,
-            posix_shell_only=posix_shell_only,
-        )
-        if reason:
-            return ToolHookResult.deny(reason)
+    for windows in dict.fromkeys((False, windows_guest)):
+        targets = list(facts.deny_targets)
+        if windows:
+            targets += [v for v in map(cmd_escapes_applied, targets) if v not in targets]
+        with windows_reading(windows):
+            for target in targets:
+                reason = authority.is_denied(
+                    target,
+                    facts.config.auto_deny_tools,
+                    denied_regexes=denied_regexes,
+                    reason_notes=denied_notes,
+                    waived=waived,
+                    posix_shell=posix_shell,
+                    posix_shell_only=posix_shell_only,
+                )
+                if reason:
+                    return ToolHookResult.deny(reason)
     # The title kiro-cli actually SENT, when ``judged_title`` rebuilt it. The
     # rebuild is for the shipped rules, whose shell-syntax reading (the
     # git-publish floor, an end-anchored built-in) takes the cut end for the

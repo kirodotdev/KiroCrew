@@ -232,10 +232,10 @@ def _is_git_program_word(word: str) -> bool:
     widens detection (fail-closed); a program named ``GIT`` or ``git.cmd`` on POSIX is
     read as git too, and the push target still decides the verdict.
     """
-    from kiro_crew import platform_compat
+    from kiro_crew.security import guest_platform as _guest_platform
 
     # ``ntpath`` also drops a drive prefix: Windows runs ``C:git`` as git from that drive.
-    if platform_compat.IS_WINDOWS:
+    if _guest_platform.reads_windows():
         name = ntpath.basename(word).lower()
     else:
         name = re.split(r"[\\/]", word)[-1].lower()
@@ -265,11 +265,11 @@ def _is_git_push_via_normalizer(text_lower: str) -> bool:
     # (``c:\git\cmd\git.exe``, ``.\git.exe``) reaches it with its separators gone.
     # PowerShell and cmd keep ``\`` as a separator, so on Windows the words are also
     # read with it kept (``_windows_words_hold_git_push``). It only adds detection.
-    from kiro_crew import platform_compat
+    from kiro_crew.security import guest_platform as _guest_platform
 
     # Without a ``\`` the escaped view lost no separator, so the walk is skipped and
     # the common path costs what it did.
-    if not platform_compat.IS_WINDOWS or "\\" not in text_lower:
+    if not _guest_platform.reads_windows() or "\\" not in text_lower:
         return False
     try:
         return any(
@@ -282,9 +282,9 @@ def _is_git_push_via_normalizer(text_lower: str) -> bool:
 
 def _split_git_words(segment: str) -> list[str]:
     """Keep raw quoting, with literal backslashes in the Windows word view."""
-    from kiro_crew import platform_compat
+    from kiro_crew.security import guest_platform as _guest_platform
 
-    if not platform_compat.IS_WINDOWS:
+    if not _guest_platform.reads_windows():
         return _split_shell_words(segment)
     words: list[str] = []
     quote = ""
@@ -524,10 +524,10 @@ def _git_push_views(segment: str, posix_shell: bool = False) -> list[tuple[bool,
     bash. So both readings are judged there; on POSIX the two splits are one.
     *posix_shell* says a POSIX ``sh`` runs the command, whatever this gateway runs.
     """
-    from kiro_crew import platform_compat
+    from kiro_crew.security import guest_platform as _guest_platform
 
     views = [_git_push_view(_split_git_words(segment), posix_shell)]
-    if platform_compat.IS_WINDOWS:
+    if _guest_platform.reads_windows():
         views.append(_git_push_view(_split_shell_words(segment), posix_shell))
     return views
 
@@ -626,12 +626,12 @@ def _git_push_view(
         # A ``$`` that opens a quote (``$'...'``, ``$"..."``) is quoting: one word.
         # On Windows the shell is PowerShell, which does not word-split a variable,
         # unless the command runs in a POSIX ``sh`` elsewhere (a remote workspace).
-        from kiro_crew import platform_compat
+        from kiro_crew.security import guest_platform as _guest_platform
 
         args: list[str] = [
             word
             for word in raw_tokens[start + 1 : i]
-            if (posix_shell or not platform_compat.IS_WINDOWS)
+            if (posix_shell or not _guest_platform.reads_windows())
             and any(
                 step.active
                 and step.char == "$"
@@ -1028,9 +1028,9 @@ def _push_segment_targets_protected(
                 unrecognised_option = True
                 break
 
-    from kiro_crew import platform_compat
+    from kiro_crew.security import guest_platform as _guest_platform
 
-    windows = platform_compat.IS_WINDOWS and not posix_shell_only
+    windows = _guest_platform.reads_windows() and not posix_shell_only
     pending_redirection_target = False
     for raw, tok, (operator_pieces, _open) in zip(arg_tokens, tokens, shell_reads):
         if tok:
