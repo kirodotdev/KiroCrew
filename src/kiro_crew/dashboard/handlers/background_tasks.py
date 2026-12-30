@@ -250,7 +250,8 @@ async def _cancel_jobs(
     """KAS's answer to the cancel of *tasks* that *params* asks for, or None with no session.
 
     The model is told first when a person asked, so the turn the job's end starts reads it,
-    and told again of a job the engine did not stop. Raises :class:`bt.JobCallError`.
+    and told again of a job the engine did not stop, or whose stop it did not confirm.
+    Raises :class:`bt.JobCallError`.
     """
     person = stop_notices.asked_by_person(request)
     if person:
@@ -262,7 +263,11 @@ async def _cancel_jobs(
         )
     finally:
         if person and answer is None:
-            await stop_notices.tell_model_still_runs(provider, tasks)
+            await stop_notices.tell_model_still_runs(provider, [t.id for t in tasks])
+    if person and answer is not None:
+        # From the answer, not *tasks*: a job may have started since those were read.
+        unconfirmed = [r["job_id"] for r in _cancel_results(answer) if not r["confirmed"]]
+        await stop_notices.tell_model_still_runs(provider, unconfirmed, accepted=True)
     return answer
 
 

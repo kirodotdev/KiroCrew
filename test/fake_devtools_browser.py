@@ -151,6 +151,16 @@ FAKE_BROWSER_SOURCE = textwrap.dedent("""\
                     send({"method": "Fetch.requestPaused", "sessionId": "S", "params": {
                         "requestId": spec["id"], "request": {"url": spec["url"]},
                         "resourceType": "Script"}})
+                elif kind == "binding":
+                    # A before-the-page script called a DevTools binding. With "find",
+                    # "line" and "column" are the 1-based place of that text in the
+                    # document, as a window error event gives them.
+                    payload = dict(spec["payload"])
+                    if "find" in spec:
+                        line, column = locate(document, spec["find"])
+                        payload.update(line=line + 1, column=column + 1, url=URL)
+                    event("Runtime.bindingCalled", {"name": spec["name"],
+                        "payload": json.dumps(payload), "executionContextId": 1})
                 elif kind == "crash":
                     event("Inspector.targetCrashed", {})
                 elif kind == "huge":

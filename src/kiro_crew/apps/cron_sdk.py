@@ -894,14 +894,18 @@ class CronSDK:
         cannot delete the app while leaving an ENABLED owned cron behind.
         All-or-nothing — a contended store removes them all or none and raises
         ``CronStoreBusy``, never a partial state that leaves some app jobs
-        orphaned and still ENABLED. **Synchronous**; raises
+        orphaned and still ENABLED. The removed jobs' run history is deleted
+        with them, as on a removal by id. **Synchronous**; raises
         ``CronSyncOnLoopError`` on a running event loop (use
         :meth:`remove_all_async` there). Propagates ``CronStoreBusy`` so a
         failed cleanup is reported, not masked as ``0``. Returns the count
         removed.
         """
         removed = _run_sync_mutator(
-            self._cron.remove_jobs_by_owner_sync, self._owner_prefix, _api="remove_all"
+            self._cron.remove_jobs_by_owner_sync,
+            self._owner_prefix,
+            delete_history=True,
+            _api="remove_all",
         )
         self._audit_remove_all(removed)
         return len(removed)
@@ -912,7 +916,7 @@ class CronSDK:
         owned set INSIDE the lock against the reloaded on-disk state (closing
         the cross-process orphan window), with the same all-or-nothing
         guarantee and ``CronStoreBusy`` propagation."""
-        removed = await self._cron.remove_jobs_by_owner(self._owner_prefix)
+        removed = await self._cron.remove_jobs_by_owner(self._owner_prefix, delete_history=True)
         await end_removed_runs(self._cron, removed)
         self._audit_remove_all(removed)
         return len(removed)

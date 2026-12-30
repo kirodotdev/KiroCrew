@@ -146,6 +146,7 @@ BASE_NAMES = (
     "_trusted_program_base",
     "_under",
     "_venv_root",
+    "_with_last_words",
     "data_home",
     "main",
     "mark_handled",

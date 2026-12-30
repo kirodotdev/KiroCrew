@@ -1024,6 +1024,10 @@ def _save_slot_to_history(
                     # check stops reporting them as owed until the queue moves
                     # again.
                     slot._queue_persisted_sig = queue_persist_signature(_durable_queue)
+                # Function scope: an owner imports only what the facade imports.
+                from kiro_crew.dashboard import late_results
+
+                late_results.committed(slot, window, digests)
             else:
                 logger.warning(
                     "Slot %s was rebound from %s while its save was in flight; "

@@ -135,7 +135,7 @@ def _items_of(name: str, entry: Mapping[str, Any]) -> tuple[str, ...]:
     from kiro_crew.platform.context import PlatformCompositionError
 
     try:
-        return server_items(entry)
+        return (_UNREAD,) if _UNREAD in entry else server_items(entry)
     except PlatformCompositionError:
         raise
     except Exception as exc:  # noqa: BLE001 - one entry must not end the check of the others
@@ -589,12 +589,17 @@ def _agent_spec(agent: str) -> Mapping[str, Any] | None:
 
 
 def _entry_behind(server: str, agent: str) -> tuple[str, Mapping[str, Any]] | None:
-    """The entry *server* is started from now: the agent's own, else a scope's."""
+    """The entry *server* is started from now: the agent's own, else a scope's, else, while
+    a scope's file is unfinished, one nothing can read."""
     from kiro_crew.mcp_discovery_config import _load_mcp_json_by_source
+    from kiro_crew.mcp_file_save import HalfSaved
 
-    return _entry_named(server, _servers_of(_agent_spec(agent))) or _entry_named(
-        server, *_load_mcp_json_by_source().values()
-    )
+    if own := _entry_named(server, _servers_of(_agent_spec(agent))):
+        return own
+    try:
+        return _entry_named(server, *_load_mcp_json_by_source().values())
+    except (BlockingIOError, HalfSaved):
+        return server, {_UNREAD: True}
 
 
 def _is_apps_server(server: str, agent: str, items: tuple[str, ...]) -> bool:

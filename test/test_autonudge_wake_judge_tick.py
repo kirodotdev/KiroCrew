@@ -463,6 +463,7 @@ class TestTickLeavesEverythingAloneWhenItShould:
         module's SYMBOLS: a call-level test passes even when a second rule exists.
         """
         from kiro_crew import autonudge as _autonudge
+        from kiro_crew.monitoring import gated_tick
 
         for gone in (
             "_judge_lane",
@@ -473,7 +474,8 @@ class TestTickLeavesEverythingAloneWhenItShould:
         ):
             assert not hasattr(_autonudge, gone), f"{gone} re-spells the gate's lane rule"
             assert not hasattr(AutoNudgeService, gone), f"{gone} re-spells the gate's lane rule"
-        source = inspect.getsource(AutoNudgeService._judge_tick_is_quiet)
+            assert not hasattr(gated_tick, gone), f"{gone} re-spells the gate's lane rule"
+        source = inspect.getsource(gated_tick.judge_tick_is_quiet)
         assert "core_decisions.is_enabled" in source, "the tick reads the seam's own answer"
 
 

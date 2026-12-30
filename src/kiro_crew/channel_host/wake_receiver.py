@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import functools
 import logging
+import sqlite3
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -138,6 +139,83 @@ class WakeReceiver:
 
     def start(self) -> None:
         self._find = asyncio.create_task(self._find_waiting(), name="chat-wakes-find")
+
+    async def finished(self, chat: Conversation, event_id: str, delivery: str) -> str | None:
+        """Whether *event_id* (stored under *delivery*, when known) left *chat*'s inbox with
+        no end owed for it and no turn of the chat running here. The inbox must hold nothing
+        waiting and must not have set it aside, so the store finished it: then ``turn`` when
+        the chat's own row carries it, as the claim's repeat check reads it
+        (``wake_batch``), else ``done`` when the store answered its send. None while anything
+        is in doubt. The inbox is read
+        first, as it answers most fires that wait (their event still waits) without a read
+        of the transcript."""
+        state = self._wakes._orch.dashboard_state
+        if not event_id or state is None:
+            return None
+        ids = {i for i in (event_id, delivery) if i}
+        if not await self._quiet_and_unowed(chat, ids):
+            return None
+        if not await self._inbox_finished(chat, delivery):
+            return None
+        if await self._holds(chat, state.get_slot(chat.tab), ids):
+            found = "turn"
+        elif delivery:
+            found = "done"
+        else:
+            return None  # Never known stored: a send that failed leaves an empty inbox too.
+        # Read last, after the evidence: this gateway's reader starts the turn (which
+        # writes the chat's row), owes its end and only then acks the row, so a row it took
+        # while the evidence was read shows here as a running turn or an owed record. One
+        # whose end it reported meanwhile has no pending id left, and its end is a no-op.
+        return found if await self._quiet_and_unowed(chat, ids) else None
+
+    async def _quiet_and_unowed(self, chat: Conversation, ids: set[str]) -> bool:
+        """Whether no turn of *chat* runs here and no owed record names one of *ids*."""
+        state = self._wakes._orch.dashboard_state
+        slot = state.get_slot(chat.tab) if state is not None else None
+        if slot is not None and (slot.turn_running or getattr(slot, "running", False)):
+            return False  # Maybe its own turn: its end comes when that turn ends.
+        return not await self._owed.owes(ids)
+
+    async def _holds(self, chat: Conversation, slot: Any, ids: set[str]) -> bool:
+        """Whether the chat's own rows carry one of *ids*: the open tab's, then its saved
+        transcript's."""
+        from kiro_crew.channel_host.deliver import _holds_delivery, _ids_on_disk
+
+        loaded = getattr(slot, "loaded_messages", None) if slot is not None else None
+        shown = loaded() if callable(loaded) else getattr(slot, "messages", None) or []
+        if any(_holds_delivery(shown, i) for i in ids):
+            return True
+        log = getattr(self._wakes._orch.dashboard_state, "conversation_log", None)
+        if log is None:
+            return False
+        try:
+            found: set[str] = await asyncio.to_thread(_ids_on_disk, log, chat.history, ids)
+        except (OSError, ValueError):
+            return False
+        return bool(found)
+
+    async def _inbox_finished(self, chat: Conversation, delivery: str) -> bool:
+        """Whether *chat*'s inbox holds nothing waiting (a leased row counts) and has not
+        set *delivery* aside, or, with no *delivery* known, set nothing aside. One with
+        other rows waiting is a no: the next look tells."""
+        try:
+            port = await asyncio.to_thread(self._wakes._open)
+            address = await asyncio.to_thread(lambda: port.ensure(key=chat.inbox)["address"])
+            after = None
+            while True:
+                page = await asyncio.to_thread(port.backlog, address=address, after=after)
+                for box in page["inboxes"]:
+                    if box.get("waiting"):
+                        return False
+                    parked = box.get("parked_rows") or ()
+                    if any(not delivery or row.get("id") == delivery for row in parked):
+                        return False
+                after = page["next"]
+                if after is None:
+                    return True
+        except (Fault, OSError, sqlite3.Error, KeyError, TypeError):
+            return False
 
     def reading(self, chat: Conversation | str) -> bool:
         return chat in self._tasks

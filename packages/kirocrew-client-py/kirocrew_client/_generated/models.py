@@ -237,6 +237,10 @@ class Features(BaseModel):
     """
     Amendment, 2026-12-23, proposed: whether the questions a chat waits on can be read and answered at /v1/crew/owner/questions. False to an app credential: only the machine owner answers them.
     """
+    owner_bot_mcp_servers: bool | None = None
+    """
+    Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684, and by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8197126058: whether /v1/crew/owner/bots/{slug}/mcp-servers is served. False to an app credential: only the machine owner may call it.
+    """
     tool_call_details: bool | None = None
     """
     Amendment, 2026-12-23, proposed: whether a tool call and an approval of a chat carry the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an OwnerApproval) and the chat stream's Response its `crew.stop_reason`. False to an app credential: only the machine owner's routes give them.
@@ -338,7 +342,7 @@ class ChatMessage(BaseModel):
     """
     id: Annotated[str, Field(pattern="^msg_[0-9a-f]{32}$")]
     """
-    The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream.
+    The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. It is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items.
     """
     object: Literal["chat.message"]
     response_id: str | None
@@ -1388,6 +1392,39 @@ class OwnerBotGoals(BaseModel):
     schedules: dict[str, Any]
     slug: str
     spend: dict[str, Any] | None = None
+
+
+class Env(BaseModel):
+    set: bool
+    """
+    Whether it has a value that is not empty.
+    """
+    stored_in: Annotated[str, Field(examples=["agent_file", "app_registration", "vault"])]
+    """
+    Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source.
+    """
+
+
+class Headers(BaseModel):
+    set: bool
+    """
+    Whether it has a value that is not empty.
+    """
+    stored_in: Annotated[str, Field(examples=["agent_file", "app_registration", "vault"])]
+    """
+    Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source.
+    """
+
+
+class OwnerBotMcpServerStatus(BaseModel):
+    """
+    What is known about the server. No route tries it, so nothing here says that it works or why it does not start.
+    """
+
+    state: Annotated[str, Field(examples=["not_checked", "disabled"])]
+    """
+    Open enum: values will be added, and a client must treat one it does not know as not known. disabled: the Bot's file turns the server off. not_checked: nothing has checked the server; it does not mean the server works.
+    """
 
 
 class OwnerBotRegister(BaseModel):
@@ -2977,6 +3014,42 @@ class OwnerBotHealth(BaseModel):
     """
     null when no turn runs.
     """
+
+
+class OwnerBotMcpServer(BaseModel):
+    args: list[str] | None = None
+    """
+    Only on a command server.
+    """
+    command: str | None = None
+    """
+    Only on a command server.
+    """
+    env: dict[str, Env] | None = None
+    """
+    Only on a command server.
+    """
+    headers: dict[str, Headers] | None = None
+    """
+    Only on a URL server.
+    """
+    name: str
+    object: Literal["crew.bot_mcp_server"]
+    revision: str
+    """
+    The agent file's revision; a write sends it back.
+    """
+    status: OwnerBotMcpServerStatus
+    url: str | None = None
+    """
+    Only on a URL server.
+    """
+
+
+class OwnerBotMcpServerList(BaseModel):
+    data: list[OwnerBotMcpServer]
+    object: Literal["list"]
+    revision: str
 
 
 class OwnerQuestion(BaseModel):

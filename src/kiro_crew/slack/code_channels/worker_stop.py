@@ -208,9 +208,11 @@ async def _handle(
             from kiro_crew.slack.code_channels import stop_helpers
 
             idle = source.find_slot(state, worker)
+            swept: int | None = 0
             if idle is not None:
-                crew_pause.note_idle_stop(idle)
-            swept = await stop_helpers._cancel_subagents(state, idle) if idle else 0
+                async with crew_pause.saving_stops([idle]):
+                    crew_pause.note_idle_stop(idle)
+                    swept = await stop_helpers._cancel_subagents(state, idle)
             shown = "error" if swept is None else swept
             surface.audit(
                 click.user, OPERATION, "allowed", f"{resources} result=idle subagents={shown}"

@@ -714,3 +714,41 @@ def test_declining_the_owners_own_client_keeps_the_mark_of_the_stored_one(vendor
 
     asyncio.run(_decline())
     assert crew_oauth_dcr._unanswered == {key: "old"}
+
+
+@pytest.mark.parametrize(
+    ("dropped_url", "cancelled"), [(MCP, True), (MCP + "/other", False)], ids=["same", "other-url"]
+)
+def test_a_waiting_sign_in_for_a_dropped_owner_server_is_cancelled(
+    vendor, monkeypatch, dropped_url, cancelled
+):
+    """Only the row signing in to that exact name and url goes, before any consent lands."""
+    from kiro_crew.connections import mint
+
+    monkeypatch.setattr(crew_oauth_dcr, "DCR_CALLBACK_PORT", 0)
+    monkeypatch.setattr(mint, "_mints", {})
+    custom = {"slug": "acme", "mcp_url": MCP, "entry": {"url": MCP, "oauth": {"clientId": "c1"}}}
+
+    async def _run():
+        await crew_oauth.start_mint_row(crew_oauth.custom_key("acme", MCP), (), custom)
+        row = mint._mints["acme"]
+        assert row["state"] == "waiting", row.get("reason")
+        await crew_oauth.cancel_owner_sign_ins({"acme": dropped_url})
+        left = mint._mints.get("acme")
+        if left is not None:
+            left["watcher"].cancel()
+            await left["client"].shutdown()
+        return left is None
+
+    assert asyncio.run(_run()) is cancelled
+
+
+def test_a_card_row_under_the_same_name_is_left_alone(monkeypatch):
+    from kiro_crew.connections import mint
+
+    row = {"state": "waiting", "token": "t", "client": object()}
+    monkeypatch.setattr(mint, "_mints", {"acme": row})
+
+    asyncio.run(crew_oauth.cancel_owner_sign_ins({"acme": MCP}))
+
+    assert mint._mints == {"acme": row}

@@ -241,6 +241,30 @@ def test_a_cron_jobs_stop_stops_that_job_only(held, cron_open, person):
     )
 
 
+@pytest.mark.parametrize("named", [True, False])
+def test_a_stop_the_engine_took_but_did_not_confirm_is_not_said_to_have_failed(
+    held, cron_open, monkeypatch, named
+):
+    real = bt.provider_job_call
+
+    async def _took(prov, method, params, timeout):
+        # The engine waits up to 31 seconds for the job's end before it answers so.
+        assert timeout > 31 or method == bt.METHOD_STEER
+        answer = await real(prov, method, params, timeout)
+        for row in answer.get("results", []):
+            row["confirmed"] = False
+        return answer if named or "results" not in answer else {}
+
+    monkeypatch.setattr(bt, "provider_job_call", _took)
+    request = _request(_cron_state(), {"job_id": "nightly", "task_id": "a"}, "POST")
+    request["is_dashboard_user"] = True
+    resp = asyncio.run(routes.api_cron_background_job_stop(request))
+    assert resp.status == 202 and _json(resp) == {"task_id": "a", "confirmed": False}
+    # An answer that says nothing of the job is no acceptance.
+    assert len(held.notes) == 2 and ("accepted the stop" in held.notes[1]) is named
+    assert ("could not stop" in held.notes[1]) is not named
+
+
 @pytest.mark.parametrize(("task_id", "status"), [("c", 409), ("zz", 404)])
 def test_a_cron_stop_of_an_ended_or_unknown_job_asks_nothing(held, cron_open, task_id, status):
     match = {"job_id": "nightly", "task_id": task_id}
