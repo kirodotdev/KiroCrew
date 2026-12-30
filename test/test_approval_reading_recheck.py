@@ -59,7 +59,7 @@ async def _card(state, seen: set[str]) -> tuple[str, dict]:
         record = state._pending_approvals.get("spawn:r1")
         return record is not None and record["instance"] not in seen
 
-    await async_wait_until(fresh, timeout=30, describe=lambda: "no new card was raised")
+    await async_wait_until(fresh, describe=lambda: "no new card was raised")
     record = state._pending_approvals["spawn:r1"]
     seen.add(record["instance"])
     reading = await gateway.kept_reading(record["reading_id"])
@@ -173,7 +173,7 @@ async def test_a_stop_during_the_second_read_still_closes_the_card(tmp_path):
         def raised() -> bool:
             return "req-1" in slot._approval_futures
 
-        await async_wait_until(raised, timeout=30, describe=lambda: "no card was raised")
+        await async_wait_until(raised, describe=lambda: "no card was raised")
         await gateway.kept_reading(list(gateway._kept)[-1])
         slot._approval_futures["req-1"].set_result("approved")
 
@@ -216,7 +216,7 @@ async def test_a_chat_card_asks_again_and_runs_nothing_first(tmp_path):
                 future = slot._approval_futures.get("req-1")
                 return future is not None and future is not first and not future.done()
 
-            await async_wait_until(fresh, timeout=30, describe=lambda: "no new card was raised")
+            await async_wait_until(fresh, describe=lambda: "no new card was raised")
             first = slot._approval_futures["req-1"]
             ident = [r for r in slot.messages if r["role"] == "permission"][-1]
             assert "reading_id" in str(ident)
