@@ -115,6 +115,44 @@ async def test_a_pattern_registers_every_agent_it_matches(agents_dir):
     assert "mail-*" in extras.withheld_credentials_notice
 
 
+def test_an_agents_folder_that_cannot_be_listed_gives_no_roster(monkeypatch):
+    import kiro_crew.agent_discovery as discovery
+    from kiro_crew.acp.kas_subagent_targets import _glob_roster
+
+    def _unreadable(*_args, **_kwargs):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(discovery, "list_agents", _unreadable)
+
+    assert _glob_roster(None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_pattern_over_an_unread_folder_is_not_called_unmatched(agents_dir, monkeypatch):
+    import kiro_crew.acp.kas_subagent_targets as targets
+
+    _write(agents_dir, _delegator("mail-*"))
+    _write(agents_dir, {**_SLACK, "name": "mail-bot"})
+    monkeypatch.setattr(targets, "_glob_roster", lambda _work_dir: None)
+
+    extras = await _extras()
+
+    notice = extras.withheld_credentials_notice
+    assert _ids(extras) == ["delegator"]
+    assert (
+        "ℹ In this chat, agent delegator cannot hand work to the agents mail-* would "
+        "match: the agents folder could not be read."
+    ) in notice
+    assert "No agent named" not in notice
+    # A pattern names no one agent to choose, and spawn_run reads the same folder.
+    assert "Choose that agent for a chat of its own" not in notice
+    delegator = next(e for e in extras.custom_agents if e["id"] == "delegator")
+    assert not any(
+        r.get("effect") == "deny" and "mail-*" in r.get("match", ())
+        for r in delegator["permissions"]["rules"]
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "limits",
@@ -506,6 +544,32 @@ async def test_registration_stops_at_the_cap_and_counts_the_rest(agents_dir):
 
 
 @pytest.mark.asyncio
+async def test_the_pattern_cap_is_named_as_shared_by_the_lists_patterns(agents_dir, monkeypatch):
+    """Two patterns share one cap, so an agent past it is not blamed on its own
+    pattern, which may have added only a few."""
+    from types import SimpleNamespace
+
+    import kiro_crew.acp.kas_subagent_targets as targets
+    from kiro_crew.acp.kas_subagent_targets import MAX_SUBAGENT_TARGETS
+
+    events: list[dict] = []
+    log = SimpleNamespace(log_api_access=lambda **kw: events.append(kw))
+    monkeypatch.setattr(targets, "sel", lambda: log)
+    _write(agents_dir, _delegator("a-*", "b-*"))
+    names = [f"a-{i:02d}" for i in range(MAX_SUBAGENT_TARGETS)] + ["b-00", "b-01"]
+    for name in names:
+        _write(agents_dir, {**_SLACK, "name": name})
+
+    await _extras()
+
+    reasons: dict[str, str] = {}
+    for event in events:
+        reasons.update((event.get("metadata") or {}).get("reasons") or {})
+    why = f"the list's patterns add at most {MAX_SUBAGENT_TARGETS} agents together"
+    assert {n: reasons.get(n) for n in ("b-00", "b-01")} == dict.fromkeys(("b-00", "b-01"), why)
+
+
+@pytest.mark.asyncio
 async def test_every_agent_the_list_names_outright_is_registered_past_the_cap(agents_dir):
     from kiro_crew.acp.kas_subagent_targets import MAX_SUBAGENT_TARGETS
 
@@ -756,8 +820,8 @@ async def test_a_target_configuring_a_pooled_server_differently_is_not_registere
 
     assert _ids(extras) == ["delegator"]
     assert (
-        "helper (it sets up its own files, and every agent in this chat gets the copy "
-        "this chat's own agent loads)"
+        "helper (it sets up its own files, and this chat gives every agent one shared "
+        "stub of each instead)"
     ) in extras.withheld_credentials_notice
 
 
@@ -774,8 +838,8 @@ async def test_a_server_the_session_agent_leaves_out_of_tools_refuses_a_target_d
 
     assert _ids(extras) == ["delegator"]
     assert (
-        "helper (it sets up its own files, and every agent in this chat gets the copy "
-        "this chat's own agent loads)"
+        "helper (it sets up its own files, and this chat gives every agent one shared "
+        "stub of each instead)"
     ) in extras.withheld_credentials_notice
 
 
@@ -1550,7 +1614,7 @@ async def test_a_generic_tool_reaching_every_name_spares_no_wide_agent(agents_di
     [parent] = extras.custom_agents
     assert mounts_subagent_tool(parent)
     assert _WIDE_DENY in _subagent_denies(parent)
-    assert "general-task-execution (a built-in agent with more built-in tools" in (
+    assert "general-task-execution (a built-in agent that keeps its own tool list" in (
         extras.withheld_credentials_notice
     )
 
@@ -1650,4 +1714,6 @@ async def test_a_target_whose_spec_cannot_be_narrowed_is_left_out_and_the_rest_r
     extras = await KasHarness().session_extras("delegator", work_dir=None, session_key="k")
 
     assert _ids(extras) == ["delegator", "notes-agent"]
-    assert "slack-agent (its agent file could not be used)" in extras.withheld_credentials_notice
+    assert (
+        "slack-agent (it could not be set up for this chat)" in extras.withheld_credentials_notice
+    )

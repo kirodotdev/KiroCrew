@@ -1340,6 +1340,7 @@ async def _stop_turn(state: Any, slot: Any) -> None:
 
         if not bool(getattr(slot, "turn_running", False)):
             crew_pause.note_idle_stop(slot)
+            await crew_pause.save_stops(slot)
             return
         # A person's Stop: Resume all does not continue this turn.
         await crew_pause.stop_for_person(

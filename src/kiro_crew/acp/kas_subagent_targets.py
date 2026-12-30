@@ -91,6 +91,7 @@ from kiro_crew.acp.kas_permissions import (
 from kiro_crew.acp.kas_prompt import prompt_unread_notice
 from kiro_crew.acp.kas_spec_denies import gate_refused_blocked
 from kiro_crew.acp.kas_target_hooks import (
+    POLICY_REFUSED,
     OwnHooks,
     declared_hooks,
     hooks_left_out,
@@ -143,7 +144,11 @@ _SPAWNS_NOTHING = {"capability": "subagent", "effect": "deny"}
 
 _NOT_FOUND = "no agent of that name was found"
 _NO_MATCH = "it matches no agent"
-_UNUSABLE = "its agent file could not be used"
+#: A pattern's agents folders could not be read, so nothing was matched.
+_FOLDER_UNREAD = "the agents folder could not be read"
+#: Any error while setting a target up: its file, a fork's governance, a Bot's
+#: held limits or an unexpected one; the log adds the cause.
+_UNUSABLE = "it could not be set up for this chat"
 
 
 class _Unusable(Exception):
@@ -164,7 +169,17 @@ _GATE_ONLY = (
     "Kiro Crew applies its shell or file-write limits and its blocked web addresses "
     "only to the agent a chat runs"
 )
-_OWN_HOOKS = "its preToolUse hooks aren't in {parent}'s file"
+#: The hooks do not meet the parent's cover one by one, in order: a hook with no
+#: entry, another order or count, another policy answer, or an empty cover (the
+#: parent's spec unread, or no mount to read it for).
+_OWN_HOOKS = "{parent}'s turn is not known to run all of its preToolUse hooks"
+#: Left out for its hooks too, as :data:`_OWN_HOOKS` is, and kept with it in the
+#: notice and the deny: the policy refused a copy of one, the check failed, or a
+#: hook file could not be read.
+_HOOKS_REFUSED = (
+    "the hook policy did not allow one of its preToolUse hooks, or whether one may run "
+    "could not be checked"
+)
 #: The session-start line for the agents left out for their hooks (:func:`_notice`).
 #: ``{names}`` is one agent or several, ``{why}`` the reason as a person reads it
 #: and ``{one}`` that agent's name, or ``each``. The other ways to use such an agent
@@ -174,7 +189,12 @@ _HOOKS_NOTICE = (
     "ℹ {names} can't be used from this chat: {why}. Open a new chat session with {one} instead."
 )
 #: ``{why}`` for :data:`_OWN_HOOKS`; ``{its}`` is ``its`` or ``their``.
-_OWN_HOOKS_WHY = "this chat doesn't run all of {its} preToolUse hooks"
+_OWN_HOOKS_WHY = "this chat isn't known to run all of {its} preToolUse hooks"
+#: The line for the agents left out for :data:`_HOOKS_REFUSED`, with no step.
+_HOOKS_REFUSED_NOTICE = (
+    "ℹ {names} can't be used from this chat: the hook policy did not allow one of {its} "
+    "preToolUse hooks, or whether one may run could not be checked."
+)
 #: The line for registered targets whose hooks on other events no turn fires for
 #: them (``kas_target_hooks.declared_hooks``), one line per set of events, and the
 #: step, given only where the policy lets those hooks run in a chat of their own.
@@ -187,14 +207,23 @@ _NOT_FOUND_NOTICE = (
     "Your agents are listed under Customize > Custom agents."
 )
 _GATE_LIMIT = (
-    "Kiro Crew applies a limit its file sets, such as a blocked web address, only "
-    "to the agent a chat runs"
+    "it carries a Kiro Crew setting, such as a blocked web address, that is not applied "
+    "to a sub-agent"
 )
 _UNATTESTED = "it uses {servers}, which this chat's own agent does not load"
-_WIDER_TOOLS = "a built-in agent with more built-in tools than this agent has"
-_PAST_CAP = f"its pattern adds at most {MAX_SUBAGENT_TARGETS} agents"
+_WIDER_TOOLS = (
+    "a built-in agent that keeps its own tool list, while this agent's tool list holds "
+    'neither "*" nor "@builtin", or excludes a built-in tool'
+)
+_PAST_CAP = f"the list's patterns add at most {MAX_SUBAGENT_TARGETS} agents together"
+#: The default agent's mount, which reads no pattern (:func:`_notice`'s count).
+_PAST_FOLDER_CAP = f"only the first {MAX_SUBAGENT_TARGETS} own agents in name order are tried"
 _BATCH_FULL = "the chat's agent list is full"
-_UNFIRED = "its turn after a mode switch would not run this agent's preToolUse hooks"
+#: Also for an agent whose hooks could not be read, the parent included.
+_UNFIRED = "its turn after a mode switch is not known to run all of this agent's preToolUse hooks"
+#: For a target the parent is denied that declares ``preToolUse`` hooks, whatever
+#: its own refusal: only a registered target's hooks are checked again at a claim.
+_LEFT_OUT = "it has preToolUse hooks and is not registered in this chat"
 
 #: The engine's bundled sub-agents whose own tool list reaches past a narrowed
 #: parent's built-ins: ``general-task-execution`` mounts every tool (``"*"``) and
@@ -206,8 +235,8 @@ _UNFIRED = "its turn after a mode switch would not run this agent's preToolUse h
 #: engine's bundled roster again when the pinned engine moves.
 ENGINE_WIDE_AGENTS = ("general-task-execution", "custom-agent-creator")
 _SHARED = (
-    "it sets up its own {servers}, and every agent in this chat gets the copy this "
-    "chat's own agent loads"
+    "it sets up its own {servers}, and this chat gives every agent one shared stub "
+    "of each instead"
 )
 
 #: The :data:`CREW_SPEC_DENIES_KEY` fields the gate refuses a call by
@@ -686,16 +715,17 @@ def project_subagent_targets(
     # A target left out for its hooks is denied to the registered targets too, and
     # so is one with hooks that is left out for another reason: only a registered
     # target is read again at each claim.
-    own_hooks = _OWN_HOOKS.format(parent=parent)
+    own_hooks = (_OWN_HOOKS.format(parent=parent), _HOOKS_REFUSED)
     hooked = {name for name, own in target_hooks.items() if own and own[0]}
-    left_out = [name for name, why in missed.items() if why == own_hooks or name in hooked]
+    left_out = [name for name, why in missed.items() if why in own_hooks or name in hooked]
     entries = _deny_unfired(parent, entries, target_hooks, left_out, session_key, checkout)
     # A person's whole agents folder is counted, not listed.
     untried = () if every_agent else pattern_only[MAX_SUBAGENT_TARGETS:]
     if refused_out is not None:
         refused_out.update(pattern_only[MAX_SUBAGENT_TARGETS:], full)
     if refused_why is not None:
-        refused_why.update(dict.fromkeys(pattern_only[MAX_SUBAGENT_TARGETS:], _PAST_CAP))
+        past_cap = _PAST_FOLDER_CAP if every_agent else _PAST_CAP
+        refused_why.update(dict.fromkeys(pattern_only[MAX_SUBAGENT_TARGETS:], past_cap))
         refused_why.update(dict.fromkeys(full, _BATCH_FULL))
     registered = {e.get("id") for e in entries}
     skipped = {
@@ -736,8 +766,10 @@ def _deny_unfired(
     for entry in entries:
         name = str(entry.get("id"))
         # The engine checks the id an agent is registered under (*parent*'s may differ).
-        unfired = [kas_wire_agent_id(n) for n in unfired_under(name, batch, session_key, checkout)]
-        [entry] = deny_refused_targets([entry], name, unfired, dict.fromkeys(unfired, _UNFIRED))
+        named = unfired_under(name, batch, session_key, checkout)
+        unfired = [kas_wire_agent_id(n) for n in named]
+        why = {kas_wire_agent_id(n): _LEFT_OUT if n in left_out else _UNFIRED for n in named}
+        [entry] = deny_refused_targets([entry], name, unfired, why)
         out.append(entry)
     return out
 
@@ -745,7 +777,7 @@ def _deny_unfired(
 #: The refusals that leave a spec the engine's own loader may still run. A name
 #: Crew found no spec for, or a pattern, names no file; a reserved name is already
 #: denied by the parent's ``subagent`` rule.
-_NOT_DENIED_WHEN_REFUSED = frozenset({_NOT_FOUND, _NO_MATCH, _RESERVED})
+_NOT_DENIED_WHEN_REFUSED = frozenset({_NOT_FOUND, _NO_MATCH, _FOLDER_UNREAD, _RESERVED})
 
 
 def _denied_when_refused(reason: str) -> bool:
@@ -829,6 +861,7 @@ def _target_names(
     named: set[str] = set()
     missed: dict[str, str] = {}
     roster: list[str] | None = None
+    read = False
     # The parent's own wire id is the parent, never a second entry.
     own = {parent, kas_wire_agent_id(parent)}
     for raw in globs:
@@ -839,11 +872,11 @@ def _target_names(
             found = [glob]
             named.add(glob)
         else:
-            if roster is None:
-                roster = _glob_roster(work_dir)
-            found = [n for n in roster if fnmatch.fnmatchcase(n, glob)]
+            if not read:
+                roster, read = _glob_roster(work_dir), True
+            found = [n for n in roster or () if fnmatch.fnmatchcase(n, glob)]
             if not found:
-                missed[glob] = _NO_MATCH
+                missed[glob] = _NO_MATCH if roster is not None else _FOLDER_UNREAD
         for name in found:
             if name not in own and name not in names:
                 names.append(name)
@@ -857,8 +890,9 @@ def _spawns_nothing(entry: dict[str, Any] | None) -> bool:
     return isinstance(rules, list) and _SPAWNS_NOTHING in rules
 
 
-def _glob_roster(work_dir: str | Path | None) -> list[str]:
-    """The agent names a ``*`` pattern is matched against, sorted.
+def _glob_roster(work_dir: str | Path | None) -> list[str] | None:
+    """The agent names a ``*`` pattern is matched against, sorted, or ``None``
+    when the agents folders could not be read.
 
     The spawn gate's set (``subagent._validate_agent``): the user-level agents and
     the checkout's, less Kiro Crew's generated specs and the agents reached by
@@ -872,7 +906,7 @@ def _glob_roster(work_dir: str | Path | None) -> list[str]:
         agents = list_agents(paths_mod.kiro_agents_dir(), project_dir=work_dir or None)
     except Exception:  # noqa: BLE001 - a pattern then matches nothing and is named
         logger.warning("agents folder unreadable for sub-agent patterns", exc_info=True)
-        return []
+        return None
     return sorted(
         {
             a.name
@@ -1088,7 +1122,7 @@ def _project_target(
         folder = paths_mod.project_agents_dir(work_dir) if work_dir else None
         if folder_gated_out is not None and project_hooks and prompt_dir == folder:
             folder_gated_out.add(name)
-        return _OWN_HOOKS
+        return _HOOKS_REFUSED if left_out == POLICY_REFUSED else _OWN_HOOKS
     if for_default_mount and _denies_by_default(spec):
         return _GATE_ONLY
     from kiro_crew.mate_held_rules import HeldLimitsNotApplied, held_child_spec
@@ -1636,14 +1670,19 @@ def _notice(
     """
     # Three groups, each with a next step that is true for it: the targets left out
     # for their hooks, the names no agent answers to, and every other reason.
-    own_hooks = _OWN_HOOKS.format(parent=parent)
-    hooked = [name for name, why in missed.items() if why == own_hooks]
+    unmatched = [name for name, why in missed.items() if why == _OWN_HOOKS.format(parent=parent)]
+    # No chat of its own is offered: the policy may refuse the hook there too.
+    refused = [name for name, why in missed.items() if why == _HOOKS_REFUSED]
+    hooked = unmatched + refused
     absent = [name for name, why in missed.items() if why in (_NOT_FOUND, _NO_MATCH)]
     lines: list[str] = []
-    if hooked:
-        its, one = ("its", hooked[0]) if len(hooked) == 1 else ("their", "each")
+    if unmatched:
+        its, one = ("its", unmatched[0]) if len(unmatched) == 1 else ("their", "each")
         why = _OWN_HOOKS_WHY.format(its=its)
-        lines.append(_HOOKS_NOTICE.format(names=_listed(hooked, "and"), why=why, one=one))
+        lines.append(_HOOKS_NOTICE.format(names=_listed(unmatched, "and"), why=why, one=one))
+    if refused:
+        its = "its" if len(refused) == 1 else "their"
+        lines.append(_HOOKS_REFUSED_NOTICE.format(names=_listed(refused, "and"), its=its))
     by_events: dict[tuple[tuple[str, ...], bool], list[str]] = {}
     for name, events_runs in (skipped or {}).items():
         by_events.setdefault(events_runs, []).append(name)
@@ -1658,10 +1697,26 @@ def _notice(
     if absent:
         it = "it" if len(absent) == 1 else "they"
         lines.append(_NOT_FOUND_NOTICE.format(names=_listed(absent, "or"), it=it))
+    # A pattern over an unread folder names no one agent to choose, and spawn_run
+    # reads the same folder, so its line offers no next step.
+    unread = [name for name, why in missed.items() if why == _FOLDER_UNREAD]
+    if unread:
+        lines.append(
+            f"ℹ In this chat, agent {parent} cannot hand work to the agents "
+            f"{_listed(unread, 'or')} would match: {_FOLDER_UNREAD}."
+        )
+    # The engine's bundled agents are no file a chat can be started with, so their
+    # line offers no next step.
+    wide = [name for name, why in missed.items() if why == _WIDER_TOOLS]
+    if wide:
+        lines.append(
+            f"ℹ In this chat, agent {parent} cannot hand work to "
+            f"{'; '.join(f'{name} ({_WIDER_TOOLS})' for name in wide)}."
+        )
     parts = [
         f"{name} ({why})"
         for name, why in missed.items()
-        if name not in hooked and name not in absent
+        if name not in hooked and name not in absent and name not in wide + unread
     ]
     if overflow and whole_folder:
         parts.append(

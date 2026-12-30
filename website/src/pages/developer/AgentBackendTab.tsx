@@ -16,6 +16,7 @@ import { AgentDetailActions, AgentStatusBadge, localizedServerCopy } from '../..
 import { SettingsCard } from '../../components/settings'
 import { useConfigSchema } from '../../components/settingRef/useConfigSchema'
 import { i18nT } from '../../i18n/t'
+import { fmtList } from '../../i18n/format'
 import { rereadModelsAfterSwitch } from '../../providers/adapters/acp'
 import { KiroAccountStatusLine } from './KiroAccountStatusLine'
 import { BotsHarnessList } from './BotsHarnessList'
@@ -31,6 +32,8 @@ import { AGENT_SANDBOX_PATH } from '../overview/agentSandboxLink'
 import { KIRO_SIGN_IN_BACKEND } from './kiroSignInLink'
 import { HarnessLogo } from '../../components/HarnessLogo'
 import { agentInstalledLine, harnessList, stable } from '../../components/agentHarness/harnessList'
+import { ClaudeSettingsIgnored, ClaudeSignIn } from './ClaudeRowParts'
+import { CLAUDE_UNTRUE_LINE, claudeFeatureLabel, claudeSettingLine } from './claudeRowText'
 import { APPROVAL_UNVERIFIED, runsWithoutAsking as harnessRunsWithoutAsking, useToolUseConfirm } from '../../components/agentHarness/useToolUseConfirm'
 import { HarnessInstallDetail } from '../../components/agentHarness/HarnessInstallDetail'
 import { useKasLoginStatus } from '../../hooks/useKasLogin'
@@ -606,9 +609,11 @@ export function AgentBackendTab() {
   const caveats = (value: string): string[] => {
     const lines: string[] = []
     if (value === CLAUDE)
-      lines.push(i18nT('pages.developer.agentBackendTab.claude_uses_its_own_permissions'))
+      lines.push(`${i18nT('pages.developer.agentBackendTab.claude_uses_its_own_permissions')} ${i18nT('pages.developer.agentBackendTab.claude_auto_mode')}`)
     const auth = probe(value)?.auth
-    if (auth?.signs_in_separately) lines.push(localizedServerCopy(auth.sign_in_remedy))
+    // Claude's sign-in is said once, at the top of its row (`signIn`).
+    if (auth?.signs_in_separately && value !== CLAUDE)
+      lines.push(localizedServerCopy(auth.sign_in_remedy))
     return lines
   }
 
@@ -767,8 +772,8 @@ export function AgentBackendTab() {
 
   /** One ineffective-setting line: this frontend's phrase, or the setting's own id. */
   const mcpSettingLine = (value: string, id: string): string =>
-    MCP_CONCERN_LABEL[id]?.(nameOf(value)) ?? id
-
+    (value === CLAUDE && claudeSettingLine(id)) || (MCP_CONCERN_LABEL[id]?.(nameOf(value)) ?? id)
+  const settingItems = (value: string) => mcpIneffective(value).map(id => <li key={id}>{mcpSettingLine(value, id)}</li>)
 
   /** The harness's own brand mark, or the generic one for an agent with none here. */
   const iconOf = (value: string): React.ReactNode => <HarnessLogo id={value} size={14} />
@@ -789,10 +794,12 @@ export function AgentBackendTab() {
    * Empty from a gateway that sends no `details`, and the disclosure is then absent.
    */
   const detailLines = (value: string) =>
-    (probe(value)?.details ?? []).filter(line => CAPABILITY_LABEL[line.id])
+    (probe(value)?.details ?? []).filter(
+      line => CAPABILITY_LABEL[line.id] && !(value === CLAUDE && line.id === CLAUDE_UNTRUE_LINE),
+    )
 
   /** One card line: its glyph, its state for a screen reader, its label. */
-  const cardLine = (line: NonNullable<AcpBackendProbe['capabilities']>[number]) => (
+  const cardLine = (value: string, line: NonNullable<AcpBackendProbe['capabilities']>[number]) => (
     <li key={line.id} className="flex items-start gap-1.5">
       {/* The icon is decorative and the STATE is text: a mark that
           only differs by shape and colour is unreadable to a screen
@@ -827,7 +834,7 @@ export function AgentBackendTab() {
               ? i18nT('pages.developer.agentBackendTab.card_available')
               : i18nT('pages.developer.agentBackendTab.card_not_available')}
         </span>
-        {CAPABILITY_LABEL[line.id]}
+        {(value === CLAUDE && claudeFeatureLabel(line.id)) || CAPABILITY_LABEL[line.id]}
         {line.measured === false && unmeasuredReason(line.unmeasured_reason) && (
           /* Its OWN line, dimmer and smaller, indented to the label
              column by sitting inside the label's span. Inline it fused
@@ -863,26 +870,29 @@ export function AgentBackendTab() {
 
   /** The where-it-lives notes that hold, dropping ids with no label here. */
   const noteLines = (value: string) =>
-    (probe(value)?.operator_notes ?? []).filter(id => NOTE_LABEL[id])
+    (probe(value)?.operator_notes ?? []).filter(
+      id => NOTE_LABEL[id] && !(value === CLAUDE && id === 'own_credential_store'),
+    )
 
-  /** The tool-approval sentence, or `''` when the payload named no mechanism. */
+  /** The tool-approval sentence, or `''` when the payload named no mechanism. Claude's
+   *  own note (`caveats`) says what asks there. */
   const approvalLine = (value: string): string => {
+    if (value === CLAUDE) return ''
     const mechanism = probe(value)?.tool_approval
     return (mechanism && APPROVAL_LABEL[mechanism]) || ''
   }
 
   /**
    * How many safety lines the card's fold holds, for its always-visible summary:
-   * the server's security notes, Claude's own-permissions caveat, the whole-server
-   * MCP deny rule, an approval mechanism nothing establishes, and each agent-file
+   * the server's security notes, the whole-server MCP deny rule, an approval mechanism nothing establishes, and each agent-file
    * setting that limits tools but will not take effect here (a hook or tool list
    * the person wrote to block something, which this harness ignores). The plain
-   * approval sentence is not one of them -- every harness has one.
+   * approval sentence is not one of them -- every harness has one. Claude's ignored
+   * preToolUse hooks are listed in the fold, not counted: they apply to every session.
    */
   const safetyCount = (value: string): number =>
     securityNotes(value).length +
-    mcpIneffective(value).filter(id => FAIL_OPEN_CONCERNS.has(id)).length +
-    (value === CLAUDE ? 1 : 0) +
+    mcpIneffective(value).filter(id => FAIL_OPEN_CONCERNS.has(id) && !(value === CLAUDE && id === 'hooks_pre_tool_use')).length +
     (mcpDenyRule(value) ? 1 : 0) +
     (probe(value)?.tool_approval === APPROVAL_UNVERIFIED ? 1 : 0)
 
@@ -927,6 +937,13 @@ export function AgentBackendTab() {
     !shownProbe?.sandbox_refusal &&
     (notInstalled(shown) || needsRestart(shown) || shownProbe?.installed === 'unknown')
 
+  /** Whether the lead of *value* is the installed line: no other state outranks it. */
+  const installedLead = (value: string): boolean => {
+    const row = probe(value)
+    return row?.installed === 'installed' && !row.restart_required && !row.sandbox_refusal &&
+      row.policy_denied !== true && !buildExcluded(value)
+  }
+
   /**
    * The detail's lead: what state this harness is in, in the words first-run
    * setup uses where the two screens share a state, and in this panel's own
@@ -947,12 +964,11 @@ export function AgentBackendTab() {
    * before the gateway restart — in first-run setup's own sentence, so the two
    * screens built from one picker give one remedy for one state. Only then do
    * the descriptor lines apply: an installed harness is ready to use, tagged
-   * Recommended when it is `DEFAULT_ACP_BACKEND`, untagged for Kiro CLI (the
-   * stable floor) and Experimental for the rest.
+   * Recommended when it is `DEFAULT_ACP_BACKEND`; Experimental is in the header.
    *
    * With no probe answer at all (a 404, a 403, a query in flight) the block says
    * only what it can: the default sentence for the default, nothing for Kiro CLI,
-   * Experimental for the rest — never "installed and ready", which nobody measured.
+   * Experimental in the header for the rest — never "installed and ready", which nobody measured.
    */
   const lead = (value: string) => {
     const row = probe(value)
@@ -1021,10 +1037,12 @@ export function AgentBackendTab() {
           {i18nT('components.kiroPrerequisiteGate.agent_restart_required_detail', { name })}
         </p>
       )
+    // Claude's header badge already says it.
+    if (value === CLAUDE && installedLead(value) && !row?.required_version) return null
     if (row?.installed === 'installed')
       return (
-        // One line, with Recommended or Experimental as a tag on the sentence it
-        // qualifies: as a paragraph of its own it read as an orphaned second status.
+        // One line, with Recommended as a tag on the sentence it qualifies: as a
+        // paragraph of its own it read as an orphaned second status.
         <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] leading-relaxed text-text">
           <span>
             {/* "Ready" would claim a sign-in nobody checked. */}
@@ -1032,12 +1050,8 @@ export function AgentBackendTab() {
               ? i18nT('pages.developer.agentBackendTab.installed_only', { name })
               : agentInstalledLine(name, row)}
           </span>
-          {value === DEFAULT_ACP_BACKEND ? (
+          {value === DEFAULT_ACP_BACKEND && (
             <Badge variant="muted">{i18nT('pages.developer.agentBackendTab.recommended')}</Badge>
-          ) : (
-            !stable(value) && (
-              <Badge variant="muted">{i18nT('pages.developer.agentBackendTab.experimental')}</Badge>
-            )
           )}
         </p>
       )
@@ -1049,8 +1063,8 @@ export function AgentBackendTab() {
           {i18nT('pages.developer.agentBackendTab.default_harness')}
         </p>
       )
-    // A stable harness with no install verdict has nothing measured to say.
-    if (stable(value)) return null
+    // The header carries Experimental; keep a lead only when the detail has no description.
+    if (stable(value) || description(value)) return null
     return (
       <p className="text-[13px] leading-relaxed text-text">
         {i18nT('pages.developer.agentBackendTab.experimental')}
@@ -1067,7 +1081,7 @@ export function AgentBackendTab() {
   const description = (value: string): string | null => {
     if (value === KAS) return i18nT('pages.developer.agentBackendTab.kas_kiro_agent_description')
     if (value === KIRO) return i18nT('pages.developer.agentBackendTab.kiro_cli_description')
-    if (value === CLAUDE) return i18nT('pages.developer.agentBackendTab.claude_code_description')
+    if (value === CLAUDE) return i18nT('pages.developer.agentBackendTab.sign_in_own', { name: nameOf(value) })
     if (value === CODEX) return i18nT('pages.developer.agentBackendTab.codex_description')
     if (value === STRANDS || value === DEEPSEEK)
       return i18nT('pages.developer.agentBackendTab.sign_in_key', { name: nameOf(value) })
@@ -1079,7 +1093,10 @@ export function AgentBackendTab() {
   /** How to sign in to an installed harness that keeps its own sign-in. */
   const signIn = (value: string) => {
     const [run, then] = probe(value)?.auth?.sign_in_steps ?? []
-    if (!run || probe(value)?.installed !== 'installed') return null
+    const installed = probe(value)?.installed
+    // A failed install check still lets the person switch, so Claude's steps stay.
+    if (!run || !(installed === 'installed' || (value === CLAUDE && installed === 'unknown'))) return null
+    if (value === CLAUDE) return <ClaudeSignIn run={run} />
     return (
       <p data-testid="agent-harness-sign-in" className="m-0 text-[13px] leading-relaxed text-text">
         <Trans
@@ -1136,7 +1153,9 @@ export function AgentBackendTab() {
           {[
             i18nT('pages.developer.agentBackendTab.card_summary_about', { name: nameOf(value) }),
             lines.some(line => line.measured !== false) &&
-              i18nT('pages.developer.agentBackendTab.card_summary_features', {
+              i18nT(value === CLAUDE
+                ? 'pages.developer.agentBackendTab.claude_summary_features'
+                : 'pages.developer.agentBackendTab.card_summary_features', {
                 available: lines.filter(line => line.available).length,
                 total: lines.filter(line => line.measured !== false).length,
               }),
@@ -1193,7 +1212,7 @@ export function AgentBackendTab() {
              stop competing with the line that answers the question. */
           <div className={`mt-3 ${buildExcluded(value) ? 'opacity-60' : ''}`}>
             <div className="text-[12px] font-semibold text-muted">
-              {i18nT('pages.developer.agentBackendTab.card_supports_n_of_m', {
+              {value === CLAUDE ? i18nT('pages.developer.agentBackendTab.claude_main_features') : i18nT('pages.developer.agentBackendTab.card_supports_n_of_m', {
                 name: nameOf(value),
                 available: capabilityLines(value).filter(line => line.available).length,
                 // CHECKED lines, not every line. An unchecked cell inside the
@@ -1221,7 +1240,7 @@ export function AgentBackendTab() {
               )}
             </div>
             <ul className="mt-1 mb-0 list-none pl-0 space-y-0.5 text-[12px] leading-relaxed">
-              {capabilityLines(value).map(cardLine)}
+              {capabilityLines(value).map(line => cardLine(value, line))}
             </ul>
             {detailLines(value).length > 0 && (
               /* Folded, and outside the count above: each of these is a real
@@ -1229,10 +1248,12 @@ export function AgentBackendTab() {
                  click away rather than competing with the core list. */
               <details className="mt-2">
                 <summary className="cursor-pointer text-[12px] font-semibold text-muted">
-                  {i18nT('pages.developer.agentBackendTab.card_more_details')}
+                  {value === CLAUDE
+                    ? i18nT('pages.developer.agentBackendTab.claude_other_features')
+                    : i18nT('pages.developer.agentBackendTab.card_more_details')}
                 </summary>
                 <ul className="mt-1 mb-0 list-none pl-0 space-y-0.5 text-[12px] leading-relaxed">
-                  {detailLines(value).map(cardLine)}
+                  {detailLines(value).map(line => cardLine(value, line))}
                 </ul>
               </details>
             )}
@@ -1280,20 +1301,18 @@ export function AgentBackendTab() {
             line answers it. Open rather than behind a disclosure: with the route
             lines gone there is nothing left to bury, and this is the half a reader
             comparing two agents came for. */}
-        {mcpIneffective(value).length > 0 && (
+        {mcpIneffective(value).length > 0 && (value === CLAUDE ? (
+          <ClaudeSettingsIgnored>{settingItems(value)}</ClaudeSettingsIgnored>
+        ) : (
           <>
             <div className="mt-3 text-[12px] font-semibold leading-relaxed text-muted">
-              {i18nT('pages.developer.agentBackendTab.card_mcp_ineffective', {
-                name: nameOf(value),
-              })}
+              {i18nT('pages.developer.agentBackendTab.card_mcp_ineffective', { name: nameOf(value) })}
             </div>
             <ul className="mt-0.5 mb-0 list-disc pl-4 space-y-0.5 text-[12px] leading-relaxed text-muted">
-              {mcpIneffective(value).map(id => (
-                <li key={id}>{mcpSettingLine(value, id)}</li>
-              ))}
+              {settingItems(value)}
             </ul>
           </>
-        )}
+        ))}
 
         {/* The one where-it-lives fact left on the card, and it is here because it
             is also the reader's: whose secret store this agent signs in against is a
@@ -1429,7 +1448,10 @@ export function AgentBackendTab() {
               onToggle={() => setHighlighted(value === shown ? null : value)}
               describedBy={rowStatusId(value)}
               status={
-                <span className="flex shrink-0 items-center gap-2">
+                <span className="flex max-w-full flex-wrap items-center gap-2">
+                  {(installedLead(value) || !row) && value !== DEFAULT_ACP_BACKEND && !stable(value) && (
+                    <Badge variant="muted">{i18nT('pages.developer.agentBackendTab.experimental')}</Badge>
+                  )}
                   {value === current && (
                     <span className="text-[11px] font-medium text-accent">
                       {i18nT('pages.developer.agentBackendTab.row_default')}
@@ -1527,7 +1549,8 @@ export function AgentBackendTab() {
         <div className="sr-only">
           {rows.map(value => {
             const { text, named } = status(value)
-            let line = text
+            let line = installedLead(value) && value !== DEFAULT_ACP_BACKEND && !stable(value)
+              ? fmtList([i18nT('components.kiroPrerequisiteGate.agent_installed'), text]) : text
             if (value === current)
               line = line
                 ? i18nT('pages.developer.agentBackendTab.default_status', { status: line })
