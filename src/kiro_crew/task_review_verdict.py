@@ -18,16 +18,21 @@ from kiro_crew.task_models import Task
 _IGNORED_SHOWN = 20
 
 
-def step_review_prompt(task: Task, diff: str, ignored: Sequence[str] | None) -> str:
-    """The review of *task*: on its *diff*, or without one (see no_diff_review_prompt)."""
+def step_review_prompt(
+    task: Task, diff: str, ignored: Sequence[str] | None, checkout: str = ""
+) -> str:
+    """The review of *task*: on its *diff*, or without one (see no_diff_review_prompt).
+
+    *checkout*: what a path in the user's checkout means (``task_prompt.checkout_note``).
+    """
     if not diff.strip():
-        return no_diff_review_prompt(task, _ignored_check(ignored))
+        return no_diff_review_prompt(task, _ignored_check(ignored), checkout)
     return (
         "You are an independent review agent. You did NOT write this code.\n"
         "A separate execution agent made these changes. Your job: verify the diff\n"
         "matches the task intent. Flag real issues only — do not nitpick style.\n\n"
         f"Review this diff for task '{task.title}'.\n\n"
-        f"## Task Description\n{task.description}\n\n"
+        f"## Task Description\n{task.description}\n\n{checkout}\n"
         f"## Actual Diff\n```diff\n{diff[:8000]}\n```\n\n"
         "Check:\n"
         "1. Does the diff match the task description?\n"
@@ -59,12 +64,12 @@ def _ignored_check(ignored: Sequence[str] | None) -> str:
     )
 
 
-def no_diff_review_prompt(task: Task, ignored_check: str = "") -> str:
+def no_diff_review_prompt(task: Task, ignored_check: str = "", checkout: str = "") -> str:
     """The review of a step with no diff: no git, a step that changed nothing, a failed commit."""
     return (
         "You are a review agent verifying the execution agent's work.\n"
         f"Task {task.index}: {task.title}\n\n"
-        f"## Task Description\n{task.description}\n\n"
+        f"## Task Description\n{task.description}\n\n{checkout}\n"
         "There is no diff of this step. Look at the files yourself. Do not run the\n"
         "step's own commands again. A step that only runs a command, or that acts\n"
         "outside this folder, can leave no file here: that alone is not an issue.\n\n"
