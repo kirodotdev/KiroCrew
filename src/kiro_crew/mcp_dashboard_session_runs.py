@@ -342,12 +342,11 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
         payload["message"] = args["message"]
     if args.get("skills") is not None:
         payload["skills"] = args["skills"]
-    # Set by ``work_dispatch`` alone, for a temporary worker.
-    temporary = bool(args.get("bind_item"))
     route, look = "/api/session-control/create", "session_status"
-    if temporary:
+    if args.get("bind_item"):
+        # Set by ``work_dispatch`` alone, for a temporary worker.
         payload["bind_item"] = args["bind_item"]
-        route, look = f"{route}/temporary", "work_ledger_read"
+        route, look = "/api/session-control/create/temporary", "work_ledger_read"
     for switch in ("include_memory", "include_lessons"):
         # Only a False is sent: an absent or true switch keeps its group, and a
         # body without the key is the one this call always sent.
@@ -355,7 +354,7 @@ def _create_session(args: dict[str, Any], ctx: ToolContext, *, keep_walk: bool =
             payload[switch] = False
 
     def _refused(refused: DashboardError, suffix: str) -> str:
-        if temporary and not refused.code and str(refused.error).startswith("404"):
+        if "bind_item" in payload and not refused.code and str(refused.error).startswith("404"):
             return (
                 "could not create a session: the running gateway predates memory_mode"
                 f"{suffix}. Restart Kiro Crew, then retry."
@@ -1713,14 +1712,16 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
         if stopped is not None:
             outcome, code = _dispatch_outcome(stopped)
         error = opened.error.removeprefix("Error: ") or "the reply named no session key"
+        advice = look if outcome == "outcome_unknown" else not_sent
+        held = item_id
         if temporary and outcome == "outcome_unknown" and opened.walk_refused is None:
-            tail = [left, *created_notes]
-            return _dispatch_failed("session_create", outcome, code, error, (item_id, ""), tail)
-        cleanup = _dispatch_cleanup(ctx, "session_create", item_id, "")
-        tail = [look if outcome == "outcome_unknown" else not_sent, *created_notes, *cleanup]
+            advice, held = left, ""
+        cleanup = _dispatch_cleanup(ctx, "session_create", held, "")
+        tail = [advice, *created_notes, *cleanup]
         return _dispatch_failed("session_create", outcome, code, error, (item_id, ""), tail)
 
     created = opened.resp or {}
+    note = doubled = ""
     if temporary:
         failed = created.get("delivery_error")
         if failed:
@@ -1731,60 +1732,52 @@ def _run_work_dispatch(args: dict[str, Any], ctx: ToolContext) -> str:
             code, error = str(failed.get("code") or ""), failed.get("error")
             outcome = "outcome_unknown" if double else "refused"
             return _dispatch_failed("seed", outcome, code, error, (item_id, target), tail)
-        started = (created.get("delivery") or {}).get("started")
-        delivery = "started a turn" if started else "queued"
-        caps = _worker_capabilities_line(created)
-        return _dispatched(item_id, opened, created, delivery, caps) + (
+        bound, sent = created, created.get("delivery") or {}
+        note = (
             "\nIt is temporary: it reads and saves no memory, and you can only close it "
             "(session_close). Its result comes by work_report."
         )
+    else:
+        # Step 3: bind the item to the key step 2 returned.
+        bind = {"action": "bind", "item_id": item_id, "worker_session_key": target}
+        try:
+            bound = ctx.client.post(_WORK_RECORD_ROUTE, bind, session_key=ctx.caller_key)
+        except DashboardError as refused:
+            outcome, code = _dispatch_outcome(refused)
+            cleanup = _dispatch_cleanup(ctx, "bind", item_id, target)
+            tail = [not_sent, *created_notes, *cleanup]
+            return _dispatch_failed("bind", outcome, code, refused.error, (item_id, target), tail)
 
-    # Step 3: bind the item to the key step 2 returned.
-    bind = {"action": "bind", "item_id": item_id, "worker_session_key": target}
-    try:
-        bound = ctx.client.post(_WORK_RECORD_ROUTE, bind, session_key=ctx.caller_key)
-    except DashboardError as refused:
-        outcome, code = _dispatch_outcome(refused)
-        cleanup = _dispatch_cleanup(ctx, "bind", item_id, target)
-        tail = [not_sent, *created_notes, *cleanup]
-        return _dispatch_failed("bind", outcome, code, refused.error, (item_id, target), tail)
-
-    # Step 4: seed. Only reached once the bind succeeded.
-    seed = {"target": target, "message": args["seed"], "steer": False}
-    try:
-        seeded = _post_once(ctx, "/api/session-control/send", seed)
-    except DashboardError as refused:
-        outcome, code = _dispatch_outcome(refused)
-        tail = ["The item is bound and the session exists; nothing was cleaned up.", *created_notes]
-        if outcome == "outcome_unknown":
-            tail.append(
-                "Check the session with session_read_message before resending: a blind "
-                "resend can seed it twice."
-            )
-        else:
-            tail.append("Seed it with session_send once the refusal is resolved.")
-        return _dispatch_failed("seed", outcome, code, refused.error, (item_id, target), tail)
-    sent = seeded.resp
+        # Step 4: seed. Only reached once the bind succeeded.
+        seed = {"target": target, "message": args["seed"], "steer": False}
+        try:
+            seeded = _post_once(ctx, "/api/session-control/send", seed)
+        except DashboardError as refused:
+            outcome, code = _dispatch_outcome(refused)
+            tail = [
+                "The item is bound and the session exists; nothing was cleaned up.",
+                *created_notes,
+            ]
+            if outcome == "outcome_unknown":
+                tail.append(
+                    "Check the session with session_read_message before resending: a blind "
+                    "resend can seed it twice."
+                )
+            else:
+                tail.append("Seed it with session_send once the refusal is resolved.")
+            return _dispatch_failed("seed", outcome, code, refused.error, (item_id, target), tail)
+        sent = seeded.resp
+        if seeded.resent_unprotected:
+            doubled = f"; {possible_double('the seed may have been delivered twice')}"
     delivery = "started a turn" if sent.get("started") else "queued"
-    if seeded.resent_unprotected:
-        delivery += f"; {possible_double('the seed may have been delivered twice')}"
     # The create and the seed each carry the same note; the seed's is the newer.
     caps = _worker_capabilities_line(sent) or _worker_capabilities_line(created)
-    return _dispatched(item_id, opened, bound, delivery, caps)
-
-
-def _dispatched(
-    item_id: str, opened: _Created, bound: dict[str, Any], delivery: str, caps: str = ""
-) -> str:
-    """The reply for a dispatch whose every step landed."""
-    created = opened.resp or {}
-    target = str(created.get("target") or "")
     crew_mode = bool(created.get("crew_mode") or created.get("folder_ignored"))
     filed = f" filed in `{opened.folder_label}`" if opened.folder_label and not crew_mode else ""
     return redact(
         f"\U0001f4cc Dispatched item `{item_id}` to `{target}`{filed}: created, opened, "
-        f"bound, and seeded ({delivery}).{opened.made_note}\n"
-        f"item_id={item_id} worker_session_key={target}" + reply_line(bound) + caps
+        f"bound, and seeded ({delivery}{doubled}).{opened.made_note}\n"
+        f"item_id={item_id} worker_session_key={target}" + reply_line(bound) + caps + note
     )
 
 
