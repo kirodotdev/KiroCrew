@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
+from contextlib import aclosing
 from typing import Any, BinaryIO, TypeGuard
 
 import aiohttp
@@ -34,6 +35,8 @@ _SNAPSHOT_MEDIA = "application/x-ndjson"
 _PAGE_SIZE = cloud.MEMORIES_PAGE_SIZE  # also the ListMemoryChanges minimum.
 #: Record slots the catalog's listing spends at most (:func:`.cloud.memory_pages`).
 _CATALOG_SLOTS = cloud.MAX_LIST_PAGES * _PAGE_SIZE
+#: Registrations whose namespace the catalog asks about at one time.
+_CATALOG_CHECKS = 4
 _MAX_VERSION = 64
 _MAX_SESSION_BYTES = 64 * 1024
 _CHUNK_BYTES = 64 * 1024
@@ -252,19 +255,40 @@ class RestoreRemote:
         except kiro_calls.KiroCallError as exc:
             raise cloud.CloudError(operation, cloud._kind_of(exc)) from None
 
-    def _memory_pages(self, namespace: str, slots: int) -> AsyncIterator[list[Any]]:
+    def _memory_pages(self, namespace: str, slots: int) -> AsyncGenerator[list[Any], None]:
         """The namespace's live records a page at a time (:func:`.cloud.memory_pages`)."""
         return cloud.memory_pages(self._bff, namespace, slots=slots)
 
     async def catalog(self) -> dict[str, tuple[str, int | None]]:
-        """Registered instance ids with label and last sync; never a partial catalog."""
+        """Instances that hold memory, with label and last sync; never a partial catalog.
+
+        A registration stays in the account after its memory was deleted there and
+        after its Crew is gone. It names nothing to load, so it is left out: a
+        source is an instance the account holds at least one record of.
+        """
         found: dict[str, tuple[str, int | None]] = {}
         async for rows in self._memory_pages(records.INSTANCES_NAMESPACE, _CATALOG_SLOTS):
             for row in rows:
                 entry = _registration(row)
                 if entry is not None:
                     found.setdefault(entry[0], (entry[1], _synced_at(row)))
-        return found
+        gate = asyncio.Semaphore(_CATALOG_CHECKS)
+
+        async def holds_memory(instance_id: str) -> bool:
+            async with gate:
+                return await self._holds_memory(instance_id)
+
+        held = await asyncio.gather(*(holds_memory(instance_id) for instance_id in found))
+        return {key: found[key] for key, kept in zip(found, held, strict=True) if kept}
+
+    async def _holds_memory(self, instance_id: str) -> bool:
+        """Whether the account holds a live record of *instance_id*'s namespace."""
+        namespace = records.namespace_for_instance(instance_id)
+        async with aclosing(self._memory_pages(namespace, _CATALOG_SLOTS)) as pages:
+            async for rows in pages:
+                if rows:
+                    return True
+        return False
 
     async def instances(self) -> dict[str, str]:
         """Return registered instance ids and labels; never expose a partial catalog."""

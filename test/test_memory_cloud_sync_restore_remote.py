@@ -40,6 +40,11 @@ def registration(instance_id=ID, name="This home"):
     return {**row, "memoryId": row["clientToken"], "status": "active"}
 
 
+def held():
+    """The listing of an instance namespace that holds one record."""
+    return bff({"memories": [{"memoryId": "x", "status": "active"}]})
+
+
 class Response:
     def __init__(
         self, chunks, media="application/x-ndjson", *, status=200, length=None, headers=None
@@ -152,6 +157,8 @@ async def test_catalog_download_verify_all_use_one_login(wire):
             }
         ),
         bff({"memories": [registration(OTHER_ID, "Other home")]}),
+        held(),
+        held(),
         bff({"memory": registration()}),
         mint(),
         Response([raw[:3], raw[3:]], length=len(raw)),
@@ -169,6 +176,8 @@ async def test_catalog_download_verify_all_use_one_login(wire):
     assert [(method, url) for method, url, _ in wire.calls] == [
         ("POST", BFF + "ListMemories"),
         ("POST", BFF + "ListMemories"),
+        ("POST", BFF + "ListMemories"),
+        ("POST", BFF + "ListMemories"),
         ("POST", BFF + "GetMemory"),
         ("POST", FILES + "/v1/session"),
         ("GET", FILES + "/v1/me/crew-memory-snapshots/" + ID),
@@ -176,35 +185,39 @@ async def test_catalog_download_verify_all_use_one_login(wire):
         ("POST", BFF + "ListMemories"),
         ("POST", BFF + "ListMemoryChanges"),
     ]
+    # Calls 2 and 3 ask whether each registered instance holds memory.
+    assert sorted(cbor_decode(wire.calls[i][2]["data"])["namespace"] for i in (2, 3)) == sorted(
+        [NAMESPACE, records.namespace_for_instance(OTHER_ID)]
+    )
     first_page = {"namespace": REGISTRY, "maxResults": 100}
     lookup = {"namespace": REGISTRY, "memoryId": ID}
     for index, payload in [
         (0, first_page),
         (1, {**first_page, "nextToken": "page2"}),
-        (2, lookup),
-        (5, lookup),
-        (6, {"namespace": NAMESPACE, "maxResults": 100}),
-        (7, {"namespace": NAMESPACE, "from": VERSION, "to": "latest", "maxResults": 100}),
+        (4, lookup),
+        (7, lookup),
+        (8, {"namespace": NAMESPACE, "maxResults": 100}),
+        (9, {"namespace": NAMESPACE, "from": VERSION, "to": "latest", "maxResults": 100}),
     ]:
         args = wire.calls[index][2]
         assert args["headers"]["Authorization"] == "Bearer host-only"
         assert cbor_decode(args["data"]) == payload
-    assert wire.calls[3][2]["headers"] == {
+    assert wire.calls[5][2]["headers"] == {
         "Authorization": "Bearer host-only",
         "TokenType": "SSO_OIDC",
         "X-Kiro-Profile-Arn": PROFILE,
     }
-    assert "data" not in wire.calls[3][2]
+    assert "data" not in wire.calls[5][2]
     # The Files session stays the bearer. The same login rides beside it in the session
     # refresh's own headers, so Files can ask the policy owner about this read.
-    assert wire.calls[4][2]["headers"] == {
+    assert wire.calls[6][2]["headers"] == {
         "Authorization": "Bearer files-only",
         "Accept": "application/x-ndjson",
         "X-Kiro-Token": "host-only",
         "TokenType": "SSO_OIDC",
         "X-Kiro-Profile-Arn": PROFILE,
     }
-    assert "X-Kiro-Idp" not in wire.calls[4][2]["headers"]
+    assert "X-Kiro-Idp" not in wire.calls[6][2]["headers"]
     assert "host-only" not in repr(signed)
 
 
@@ -270,11 +283,49 @@ async def test_reject_bad_id_before_lookup(wire, instance_id):
 )
 async def test_cached_catalog_never_authorizes_a_download(wire, row):
     signed = await remote.RestoreRemote.from_login()
-    wire.replies = [bff({"memories": [registration()]}), bff({"memory": row})]
+    wire.replies = [bff({"memories": [registration()]}), held(), bff({"memory": row})]
     assert ID in await signed.instances()
     with pytest.raises(cloud.CloudError, match="forbidden"):
         await signed.download(ID, remote.file_sink(BytesIO()))
-    assert [url for _, url, _ in wire.calls] == [BFF + "ListMemories", BFF + "GetMemory"]
+    assert [url for _, url, _ in wire.calls] == [BFF + "ListMemories"] * 2 + [BFF + "GetMemory"]
+
+
+async def test_a_registration_whose_memory_is_gone_is_not_a_source(wire, monkeypatch):
+    """An emptied instance stays registered in the account; it names nothing to load."""
+    monkeypatch.setattr(remote, "_CATALOG_CHECKS", 1)  # one at a time: the replies are in order
+    signed = await remote.RestoreRemote.from_login()
+    wire.replies = [
+        bff({"memories": [registration(), registration(OTHER_ID, "Emptied home")]}),
+        held(),
+        bff({"memories": []}),
+    ]
+    assert await signed.instances() == {ID: "This home"}
+    asked = [args["data"] for _, _, args in wire.calls[1:]]
+    assert sorted(cbor_decode(body)["namespace"] for body in asked) == sorted(
+        [NAMESPACE, records.namespace_for_instance(OTHER_ID)]
+    )
+
+
+async def test_an_instance_whose_live_records_start_on_a_later_page_is_a_source(wire):
+    signed = await remote.RestoreRemote.from_login()
+    wire.replies = [
+        bff({"memories": [registration()]}),
+        bff({"memories": [], "nextToken": "after-retired"}),
+        held(),
+    ]
+    assert await signed.instances() == {ID: "This home"}
+
+
+async def test_a_namespace_that_cannot_be_listed_gives_no_partial_catalog(wire, monkeypatch):
+    monkeypatch.setattr(remote, "_CATALOG_CHECKS", 1)  # one at a time: the replies are in order
+    signed = await remote.RestoreRemote.from_login()
+    wire.replies = [
+        bff({"memories": [registration(), registration(OTHER_ID, "Other home")]}),
+        held(),
+        bff({"__type": "InternalServerException"}, status=500),
+    ]
+    with pytest.raises(cloud.CloudError):
+        await signed.instances()
 
 
 @pytest.mark.parametrize("token", ["repeated", "", None, 1, "a" * 4097])
@@ -621,7 +672,7 @@ async def test_sync_turned_off_after_the_list_sends_no_request_of_the_download(
     wire, home, monkeypatch, how
 ):
     signed = await remote.RestoreRemote.from_login()
-    wire.replies = [bff({"memories": [registration()]})]
+    wire.replies = [bff({"memories": [registration()]}), held()]
     assert await signed.instances() == {ID: "This home"}
 
     # The owner turns sync off (or a policy forbids it) while the list is on screen.
@@ -632,13 +683,13 @@ async def test_sync_turned_off_after_the_list_sends_no_request_of_the_download(
         await signed.download(ID, remote.file_sink(kept))
 
     assert stopped.value.kind == code
-    assert len(wire.calls) == 1, "only the list was sent: no owner check, no session, no snapshot"
+    assert len(wire.calls) == 2, "only the list was sent: no owner check, no session, no snapshot"
     assert kept.getvalue() == b""
     with pytest.raises(cloud.SyncRefused):
         await signed.verify_unchanged(ID, VERSION, record_revisions={})
     with pytest.raises(cloud.SyncRefused):
         await signed.instances()
-    assert len(wire.calls) == 1
+    assert len(wire.calls) == 2
 
 
 @pytest.mark.parametrize("refused_before", ["FilesSession", "FilesDownload"])

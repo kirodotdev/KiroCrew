@@ -9007,7 +9007,12 @@ or sanitized credential-like text stays as exported; it is not reconstructed fro
 In **Settings → Remote Crew → Add Crew → Set up a new Crew**, a new EC2 Crew with personal Kiro
 sign-in can start with the latest memory snapshot from a Crew on the same account. The wizard
 lists sources with `GET /api/memory/cloud-restore/instances?for_launch=1`, including the
-launching Crew if registered. Launch sends only the optional source ID
+launching Crew if registered. A source is a registered instance the account holds at least one
+memory record of: a registration stays in the account after its memory was deleted there and
+after its Crew was destroyed, and such an instance is left out of the wizard's list, of the
+launch's recheck and of `kirocrew setup --restore-memory` (`RestoreRemote.catalog` asks each
+registered instance's namespace, at most `_CATALOG_CHECKS` at a time; a namespace that cannot
+be listed fails the whole list, never a partial one). Launch sends only the optional source ID
 (`memory_source_instance_id`); starting without a snapshot omits the field. The wizard does not
 submit a restore to the launching Crew. A source whose name another source has (two homes on
 one machine register the same host name) is listed with the start of its instance ID after

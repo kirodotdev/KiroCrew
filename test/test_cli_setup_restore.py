@@ -443,6 +443,7 @@ def test_sync_turned_off_while_the_picker_is_open_starts_no_download(
 
     assert "1. Laptop" in capsys.readouterr().out, "the list was shown before the change"
     assert named in str(stopped.value) and "Nothing was restored" in str(stopped.value)
-    assert sent == ["ListMemories"], "nothing was sent after the owner turned sync off"
+    # The list is two requests: the registrations, then whether the one found holds memory.
+    assert sent == ["ListMemories"] * 2, "nothing was sent after the owner turned sync off"
     assert not setup.target.exists()
     assert not list(setup.home.parent.glob(".crew-restore-*"))
