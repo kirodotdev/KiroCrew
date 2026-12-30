@@ -276,11 +276,15 @@ def test_the_hand_off_records_the_start_without_hard_links(monkeypatch, tmp_path
 
 def test_a_script_that_gives_up_on_the_installer_leaves_a_notice(after, install):
     script = after._script((_HELPER,))
-    assert f"$LeftStoppedPath = '{after._left_stopped_path()}'" in script
+    assert f"$LeftStoppedPath = '{_notice_path()}'" in script
     given_up = script[script.index("Log 'the installer is still running") :]
     given_up = given_up[: given_up.index("} else { Restart-Gateway }")]
     assert "Set-Content -LiteralPath $LeftStoppedPath -Value $LeftStoppedText" in given_up
     assert desktop.helper_log_path() in after._left_stopped_text()
+
+
+def _notice_path():
+    return desktop._result_path().with_name("desktop_start_left_stopped.txt")
 
 
 def test_kirocrew_status_shows_the_notice(after, install, monkeypatch, capsys):
@@ -289,7 +293,7 @@ def test_kirocrew_status_shows_the_notice(after, install, monkeypatch, capsys):
     def refused(*_args, **_kwargs):
         raise ConnectionRefusedError(111, "Connection refused")
 
-    after._left_stopped_path().write_text("\ufeffthe gateway was not started\n", encoding="utf-8")
+    _notice_path().write_text("\ufeffthe gateway was not started\n", encoding="utf-8")
     monkeypatch.setattr("kiro_crew.cli_server.loopback_urlopen", refused)
     with pytest.raises(SystemExit):
         cli_server_status._status(argparse.Namespace(port=5476))
@@ -306,18 +310,20 @@ def test_the_next_start_shows_the_notice_once(start, after, install, capsys, rec
     alive.clear()  # the install is over
     if not record:
         desktop._result_path().unlink()
-    after._left_stopped_path().write_text("the gateway was not started", encoding="utf-8")
+    _notice_path().write_text("the gateway was not started", encoding="utf-8")
     with pytest.raises(_WentOn):
         start()
     assert "⚠ the gateway was not started" in capsys.readouterr().err
-    assert not after._left_stopped_path().exists()
+    assert not _notice_path().exists()
 
 
 def test_a_supervised_start_fails_so_its_supervisor_starts_it_again(
     start, after, monkeypatch, capsys
 ):
     """A gateway the script started would run outside of the service or the task."""
-    monkeypatch.setattr(after, "_supervised", lambda: True)
+    from kiro_crew.computer_use import windows_desktop
+
+    monkeypatch.setattr(windows_desktop, "session_id", lambda: 0)
     monkeypatch.setattr(after, "leave_start_to_install", lambda: pytest.fail("left to a script"))
     with pytest.raises(SystemExit) as stop:
         start()
