@@ -51,14 +51,15 @@ const CASES: Array<[string, string, string, string]> = [
   ],
 ]
 
-function renderRow(row: string, failureDetail?: string) {
-  render(
+function mountRow(row: string, failureDetail?: string, inMenu = false) {
+  const panel = (
     <McpToolsPanel
       servers={[{ name: 'my-server', enabled: true }]}
       toolsByServer={{}}
       loaded={new Set()}
       toolSearchOn={false}
       loading={false}
+      menuItem={inMenu ? DropdownMenuItem : undefined}
       sessionReport={{
         configured: ['my-server'],
         ready: [],
@@ -67,8 +68,21 @@ function renderRow(row: string, failureDetail?: string) {
         failures: { 'my-server': row },
         ...(failureDetail ? { failure_details: { 'my-server': failureDetail } } : {}),
       }}
-    />,
+    />
   )
+  return render(
+    inMenu ? (
+      <DropdownMenu open>
+        <DropdownMenuContent>{panel}</DropdownMenuContent>
+      </DropdownMenu>
+    ) : (
+      panel
+    ),
+  )
+}
+
+function renderRow(row: string, failureDetail?: string) {
+  mountRow(row, failureDetail)
   fireEvent.click(screen.getByRole('button', { name: 'Ask the agent' }))
   expect(sent).toHaveLength(1)
   return sent[0]
@@ -120,6 +134,26 @@ describe('McpToolsPanel: a named start failure hands its step to the agent', () 
     expect(sent).toHaveLength(1)
     expect(sent[0]).toContain(`Case: ${id}.`)
     expect(sent[0]).toContain(step)
+  })
+
+  // The row itself says "Start a new chat.", a step the user takes; an
+  // "Ask the agent" link beside it would point at a step the row does not name.
+  const LAUNCH_ROW = 'Kiro Crew could not read its launch file. Start a new chat.'
+  const LAUNCH_DETAIL = detail('launch-file-unreadable', '(none)', LAUNCH_ROW)
+
+  it.each([false, true])('launch-file-unreadable has no hand-off (in a menu: %s)', inMenu => {
+    mountRow(LAUNCH_ROW, LAUNCH_DETAIL, inMenu)
+    expect(screen.getByText(`Failed to start in this session: ${LAUNCH_ROW}`)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Ask the agent/ })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /Ask the agent/ })).toBeNull()
+  })
+
+  it.each(CASES)('%s keeps its hand-off as a button and as a menu item', (id, row, command, step) => {
+    const { unmount } = mountRow(row, detail(id, command, step))
+    expect(screen.getByRole('button', { name: 'Ask the agent' })).toBeInTheDocument()
+    unmount()
+    mountRow(row, detail(id, command, step), true)
+    expect(screen.getByRole('menuitem', { name: /Ask the agent/ })).toBeInTheDocument()
   })
 
   it('a row with no detail keeps the plain prompt of its message', () => {

@@ -295,7 +295,7 @@ def _publish_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", prov
     session_id = str(getattr(provider, "session_id", "") or "")
     # Only the MCP panel reads a named start failure's row text and detail; the
     # stored payload keeps the hint for every other reader (``/mcp``, workers).
-    shape = getattr(report, "panel_payload", None)
+    shape = getattr(getattr(report, "start_failure_reason", None), "panel", None)
     panel = shape(payload) if callable(shape) else payload
     if slot.set_mcp_report(payload, session_id, *(() if panel is payload else (panel,))):
         state.broadcast_ws(

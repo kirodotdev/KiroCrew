@@ -8,6 +8,11 @@
  * `McpToolsPanel` with one failed row per case, the row texts and prompt details
  * copied from the backend, so a frame shows what the panel renders for each.
  *
+ * The panel sits where `ChatHeaderMenu.tsx` mounts it: an open session dropdown,
+ * its open "MCP servers" submenu with the same classes, and `menuItem={DropdownMenuItem}`,
+ * so each failed row is a passive notice plus its own "Ask the agent" menu item
+ * (none on the launch-file-unreadable row, whose step is "Start a new chat.").
+ *
  *   ?theme=dark|light
  */
 import { createRoot } from 'react-dom/client'
@@ -15,6 +20,18 @@ import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
+import { ChevronDown, ChevronRight, Plug } from 'lucide-react'
+
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from '../src/components/ui/dropdown-menu'
+import { i18nT } from '../src/i18n/t'
 import McpToolsPanel from '../src/pages/chat/McpToolsPanel'
 import { store } from '../src/store'
 import { initI18n } from '../src/i18n/all'
@@ -70,25 +87,44 @@ root.render(
   <Provider store={store}>
     <MemoryRouter>
       <QueryClientProvider client={qc}>
-        <div
-          data-capture-root
-                    style={{ maxWidth: 640, margin: '0 auto', padding: 20, background: 'var(--bg)', color: 'var(--text)' }}
-        >
-          <McpToolsPanel
-            servers={names.map(name => ({ name }))}
-            toolsByServer={Object.fromEntries(names.map(name => [name, { tools: [] }]))}
-            loaded={new Set()}
-            toolSearchOn
-            loading={false}
-            sessionReport={{
-              configured: names,
-              ready: [],
-              failed: names,
-              awaiting_auth: [],
-              failures: Object.fromEntries(CASES.map(([name, row]) => [name, row])),
-              failure_details: Object.fromEntries(CASES.filter(c => c[2]).map(([name, , d]) => [name, d])),
-            }}
-          />
+        <div data-capture-root style={{ width: 640, height: 1760, padding: 20, background: 'var(--bg)', color: 'var(--text)' }}>
+          <DropdownMenu open>
+            <DropdownMenuTrigger asChild>
+              <button className="px-0.5 py-1 rounded-md text-muted bg-transparent border-none" aria-label={i18nT('pages.chatPage.session_options')}>
+                <ChevronDown size={14} />
+              </button>
+            </DropdownMenuTrigger>
+            {/* ChatHeaderMenu.tsx: the content, then the MCP servers submenu, open, with
+                its classes except the 340px height cap (`max-h-none`), so all six rows
+                fit in one frame; in the app the submenu scrolls. */}
+            <DropdownMenuContent align="start" className="min-w-[180px]">
+              <DropdownMenuSub open>
+                <DropdownMenuSubTrigger>
+                  <Plug size={13} className="shrink-0 text-muted" />
+                  <span className="flex-1">{i18nT('pages.chatPage.mcp_servers')}</span>
+                  <ChevronRight size={12} className="text-muted" />
+                </DropdownMenuSubTrigger>
+                <DropdownMenuSubContent className="min-w-[240px] max-w-[min(300px,calc(100vw_-_2.5rem))] max-h-none px-3 py-2">
+                  <McpToolsPanel
+                    servers={names.map(name => ({ name }))}
+                    toolsByServer={Object.fromEntries(names.map(name => [name, { tools: [] }]))}
+                    loaded={new Set()}
+                    toolSearchOn
+                    loading={false}
+                    menuItem={DropdownMenuItem}
+                    sessionReport={{
+                      configured: names,
+                      ready: [],
+                      failed: names,
+                      awaiting_auth: [],
+                      failures: Object.fromEntries(CASES.map(([name, row]) => [name, row])),
+                      failure_details: Object.fromEntries(CASES.filter(c => c[2]).map(([name, , d]) => [name, d])),
+                    }}
+                  />
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </QueryClientProvider>
     </MemoryRouter>

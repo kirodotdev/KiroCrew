@@ -221,6 +221,9 @@ export default function McpToolsPanel({
           // the prompt carries the case, the command and the real step as the report's detail.
           const failureDetail = mcpSessionFailureDetail(s.name, sessionReport)
           const failureReport = { message: failureMessage, detail: failureDetail }
+          // No hand-off: this row's step is "Start a new chat.", one the user takes;
+          // an "Ask the agent" beside it would point at a step the row does not name.
+          const handOff = !failureDetail.startsWith('Case: launch-file-unreadable.')
           const gaveNoTools = hasSessionReport && mcpSessionGaveNoTools(s.name, sessionReport)
           const needsRestart = hasSessionReport && mcpSessionNeedsRestart(s.name, sessionReport)
           const canSignIn = !!renderSignIn && sessionState === 'awaiting_auth' && sessionReport?.sign_in_by_name === true
@@ -299,18 +302,20 @@ export default function McpToolsPanel({
                   {menuItem ? (
                     <>
                       <ErrorNotice id={`${noticeId}-${index}`} variant="inline" message={failureMessage} />
-                      <ErrorNoticeMenuItem
-                        Item={menuItem}
-                        message={failureMessage}
-                        describedBy={`${noticeId}-${index}`}
-                        report={failureDetail ? failureReport : undefined}
-                      />
+                      {handOff && (
+                        <ErrorNoticeMenuItem
+                          Item={menuItem}
+                          message={failureMessage}
+                          describedBy={`${noticeId}-${index}`}
+                          report={failureDetail ? failureReport : undefined}
+                        />
+                      )}
                     </>
                   ) : (
                     <ErrorNotice
                       variant="inline"
                       message={failureMessage}
-                      askAgent
+                      askAgent={handOff}
                       askAgentPrompt={failureDetail ? errorPrompt(failureReport) : undefined}
                     />
                   )}

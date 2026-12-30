@@ -408,7 +408,8 @@ def _report(entry: dict) -> McpSessionReport:
 
 def _panel(report: McpSessionReport) -> dict:
     """What the MCP panel reads of *report*."""
-    return report.panel_payload(report.payload())
+    reasons = report.start_failure_reason
+    return reasons.panel(report.payload()) if reasons is not None else report.payload()
 
 
 def _shaped(reasons: StartReasons, failures: dict) -> dict:

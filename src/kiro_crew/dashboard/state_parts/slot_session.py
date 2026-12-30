@@ -535,7 +535,7 @@ def set_mcp_report(
 ) -> bool:
     """Replace this slot's MCP session report. True when it changed.
 
-    *panel* is the MCP panel's copy of *report* (``McpSessionReport.panel_payload``),
+    *panel* is the MCP panel's copy of *report* (``StartReasons.panel``),
     read only through :func:`mcp_report_panel_payload`; every other reader gets
     *report*.
 

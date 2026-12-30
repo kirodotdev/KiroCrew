@@ -5,9 +5,12 @@
  *   npx vite --host 127.0.0.1 --port 6862 --strictPort
  *   node scripts/capture-mcp-start-reason-62458.mjs http://127.0.0.1:6862 <outdir>
  *
- * Asserts the panel renders six failed rows, each with the reason after the panel's
- * own "Failed to start in this session" label and its "Ask the agent" button, then
- * saves one frame per theme.
+ * The page mounts the panel inside the open chat-header dropdown's "MCP servers"
+ * submenu with `menuItem={DropdownMenuItem}`. Asserts six failed rows, each with the
+ * reason after the panel's own "Failed to start in this session: " label, and five
+ * "Ask the agent" menu items (the launch-file-unreadable row has none). Then moves
+ * keyboard focus to the first "Ask the agent" item with ArrowDown and saves one
+ * frame per theme.
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -20,7 +23,7 @@ const browser = await chromium.launch()
 let failed = 0
 for (const theme of ['dark', 'light']) {
   const ctx = await browser.newContext({
-    viewport: { width: 680, height: 900 },
+    viewport: { width: 680, height: 1800 },
     deviceScaleFactor: 2,
     colorScheme: theme,
   })
@@ -34,12 +37,38 @@ for (const theme of ['dark', 'light']) {
         + ' transition-duration: 0s !important; }',
     })
     await page.waitForSelector('[data-capture-root]')
-    const rows = await page.getByText(/^Failed to start in this session: /).count()
-    const buttons = await page.getByRole('button', { name: 'Ask the agent', exact: true }).count()
-    if (rows !== 6 || buttons !== 6) throw new Error(`expected 6 failed rows, got ${rows} (${buttons} buttons)`)
+    const sub = page.locator('[role="menu"][data-state="open"]').filter({ hasText: 'Failed to start in this session: ' })
+    await sub.waitFor()
+    const rows = await sub.getByText(/^Failed to start in this session: /).count()
+    const items = sub.getByRole('menuitem', { name: /Ask the agent/ })
+    const itemCount = await items.count()
+    const buttons = await sub.getByRole('button', { name: 'Ask the agent', exact: true }).count()
+    if (rows !== 6 || itemCount !== 5 || buttons !== 0) {
+      throw new Error(`expected 6 rows, 5 menu items, 0 buttons; got ${rows}, ${itemCount}, ${buttons}`)
+    }
+    // Keyboard only: focus the submenu, then ArrowDown until the first item has focus.
+    await sub.focus()
+    const first = items.first()
+    let focused = false
+    for (let i = 0; i < 10 && !focused; i++) {
+      await page.keyboard.press('ArrowDown')
+      focused = await first.evaluate(el => document.activeElement === el)
+    }
+    if (!focused) throw new Error('ArrowDown did not focus the first "Ask the agent" item')
     if (errors.length) throw new Error(`page errors: ${errors.join(' | ')}`)
-    await page.locator('[data-capture-root]').screenshot({ path: `${OUT}/after-${theme}.png` })
-    console.log(`${theme}: ${rows} rows — OK`)
+    // The frame is the trigger, the open menu and its open submenu, with a margin.
+    const boxes = await page.locator('[data-capture-root] button, [role="menu"][data-state="open"]').evaluateAll(
+      els => els.map(el => el.getBoundingClientRect().toJSON()),
+    )
+    const x = Math.max(0, Math.min(...boxes.map(b => b.left)) - 16)
+    const y = Math.max(0, Math.min(...boxes.map(b => b.top)) - 16)
+    const clip = {
+      x, y,
+      width: Math.max(...boxes.map(b => b.right)) + 16 - x,
+      height: Math.max(...boxes.map(b => b.bottom)) + 16 - y,
+    }
+    await page.screenshot({ path: `${OUT}/after-${theme}.png`, clip })
+    console.log(`${theme}: ${rows} rows, ${itemCount} menu items, first item focused — OK`)
   } catch (e) {
     console.error(`${theme}: FAILED — ${e}`)
     failed++

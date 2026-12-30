@@ -195,6 +195,17 @@ class StartReasons:
         if details:
             out["failure_details"] = details
 
+    def panel(self, payload: dict[str, Any] | None) -> dict[str, Any] | None:
+        """*payload* as the chat's MCP panel reads it: a copy with the row text and
+        ``failure_details`` of each named start failure. Every other reader keeps the
+        hint the report's ``payload()`` gives, so *payload* itself is never changed.
+        *payload* itself when no failure is named."""
+        if payload is None:
+            return payload
+        out = {**payload, "failures": dict(payload.get("failures") or {})}
+        self.shape(out)
+        return out if "failure_details" in out else payload
+
 
 def record_sent_entries(
     report: McpSessionReport, custom_agents: Any, agent: str, wire_servers: Any
