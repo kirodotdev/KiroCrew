@@ -11,6 +11,7 @@ import pytest
 from aiohttp import web
 from test_ask_question_blocking import QUESTIONS, SK, _HandlerState, _request
 
+from kiro_crew.config.sections_dashboard import LOOP_STALL_EXIT_AFTER_DEFAULT
 from kiro_crew.dashboard.handlers import agent_ask_watch as route
 from kiro_crew.dashboard.interaction_coordinator import QuestionCoordinator
 from kiro_crew.testing.wait import async_wait_until, default_timeout
@@ -216,3 +217,33 @@ def test_a_card_its_call_polls_after_the_cut_stays(_floor_monkeypatch):
         return st
 
     assert set(asyncio.run(go())._pending_questions) == {"a0"}
+
+
+def test_a_card_whose_backend_ended_between_two_requests_ends_too(_floor_monkeypatch):
+    """The request was answered before gatewayd was killed, so no connection was cut: the
+    card ends once nothing polls it, and one that is polled stays."""
+    _floor_monkeypatch.setattr(route, "_LEFT_SECS", 0.0)
+
+    async def go():
+        st = await _opened(SK, SK)
+        route._mark_polled(st, ["a0", "a1"])
+        st._agent_asks["a1"]["last_poll"] += default_timeout()
+        await async_wait_until(lambda: st._agent_asks["a0"]["future"].done())
+        return st._agent_asks["a0"]["reason"], set(st._pending_questions)
+
+    reason, pending = asyncio.run(go())
+    assert reason == "expired"
+    assert pending == {"a1"}, "a card its call polled later stays"
+
+
+def test_a_card_is_watched_for_its_caller_once():
+    async def go():
+        st = await _opened(SK)
+        route._mark_polled(st, ["a0"])
+        watch = st._agent_asks["a0"]["left_watch"]
+        route._mark_polled(st, ["a0"])
+        return watch is st._agent_asks["a0"]["left_watch"], route._LEFT_SECS
+
+    same, left = asyncio.run(go())
+    assert same
+    assert left > LOOP_STALL_EXIT_AFTER_DEFAULT, "a held-up loop is restarted before it ends one"

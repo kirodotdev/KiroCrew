@@ -273,7 +273,7 @@ def test_with_no_daemon_to_come_a_call_already_running_gets_its_error(
 def test_a_client_that_sends_nothing_holds_up_neither_the_others_nor_the_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(http_listener._Refusal, "HEAD_SECS", 3600.0)
+    monkeypatch.setattr(http_listener._Refusal, "HEAD_SECS", 3600.0)  # flake-ok: never reached
     hold(SOCK)
     http_listener.refuse(SOCK)
     where = ("127.0.0.1", http_listener.held_port(SOCK))
