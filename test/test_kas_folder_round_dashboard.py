@@ -195,8 +195,9 @@ async def test_a_blocking_hook_refuses_the_listing(tmp_path, project):
 
 @pytest.mark.asyncio
 async def test_the_command_output_stays_on_the_command_row(project, tmp_path):
-    """The listing is drawn under no call id, so the command's output stays on its own row."""
+    """The listing is drawn as a done row of its own; the command's output stays on its row."""
     from kiro_crew.acp.types import EVENT_TOOL_CALL, EVENT_TOOL_RESULT, AcpEvent
+    from kiro_crew.dashboard.chat_utils import folder_round_row_id
 
     listing = await _listing(project)
     call = AcpEvent(
@@ -218,9 +219,14 @@ async def test_the_command_output_stays_on_the_command_row(project, tmp_path):
     _client, slot, _audit, _counted = await _decide(
         tmp_path, listing, before=(call,), after=(result,), frames=frames
     )
+    own = folder_round_row_id(listing.tool_call_id)
     rows = [m.get("meta", {}) for m in slot.messages if m.get("role") == "tool"]
-    of_call = [meta for meta in rows if meta.get("tool_call_id")]
+    of_call = [meta for meta in rows if meta.get("tool_call_id") == listing.tool_call_id]
     assert of_call and all(_COMMAND in str(meta.get("input", "")) for meta in of_call)
     assert any(meta.get("output") == "command-output" for meta in of_call)
+    assert all(meta.get("done") for meta in rows if meta.get("tool_call_id") == own)
     listed = [d for kind, d in frames if kind == "tool_call" and d.get("tool") == "List Directory"]
-    assert listed and all(d["tool_call_id"] == "" for d in listed)
+    assert listed and all(d["tool_call_id"] == own for d in listed)
+    results = [d for kind, d in frames if kind == "tool_result"]
+    assert {"tool_call_id": own, "output": "", "final": True}.items() <= results[0].items()
+    assert all(d["output"] == "" for d in results if d["tool_call_id"] == own)

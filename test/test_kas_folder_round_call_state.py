@@ -96,22 +96,32 @@ async def test_no_path_grant_binds_to_the_listing(project):
 
 
 @pytest.mark.asyncio
-async def test_the_dashboard_draws_the_listing_under_no_call_id(project):
+async def test_the_dashboard_draws_the_listing_as_a_done_row_of_its_own(project):
     """A result or patch keyed on the call id reaches the command's row, not the listing's."""
     from kiro_crew.dashboard.chat_turn.tool_rows import _tool_meta
-    from kiro_crew.dashboard.chat_utils import _broadcast_auto_tool
+    from kiro_crew.dashboard.chat_utils import _broadcast_auto_tool, folder_round_row_id
 
     command, listing = await _command_and_listing(project)
     shown = AcpProvider._to_llm_event(listing)
+    own = folder_round_row_id(command.tool_call_id)
     meta = _tool_meta(shown)
-    assert meta is not None and "tool_call_id" not in meta and "path" in meta["input"]
-    assert (_tool_meta(command) or {}).get("tool_call_id")
-    sent: list[dict[str, Any]] = []
-    state = SimpleNamespace(broadcast_ws=lambda kind, data: sent.append(data))
+    assert meta is not None and meta["tool_call_id"] == own and meta["done"] is True
+    assert "path" in meta["input"]
+    assert (_tool_meta(command) or {})["tool_call_id"] == command.tool_call_id
+    sent: list[tuple[str, dict[str, Any]]] = []
+    state = SimpleNamespace(broadcast_ws=lambda kind, data: sent.append((kind, data)))
     slot = SimpleNamespace(key="s")
     _broadcast_auto_tool(state, slot, shown)
+    assert [(kind, data["tool_call_id"]) for kind, data in sent] == [
+        ("tool_call", own),
+        ("tool_result", own),
+    ]
+    assert sent[1][1]["final"] is True
+    sent.clear()
     _broadcast_auto_tool(state, slot, command)
-    assert sent[0]["tool_call_id"] == "" and sent[1]["tool_call_id"]
+    assert [(kind, data["tool_call_id"]) for kind, data in sent] == [
+        ("tool_call", command.tool_call_id)
+    ]
 
 
 @pytest.mark.asyncio

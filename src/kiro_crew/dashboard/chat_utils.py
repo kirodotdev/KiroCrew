@@ -449,8 +449,10 @@ def _broadcast_auto_tool(state: DashboardState, slot: _ChatSlot, event: "LLMEven
     kind = redact(event.tool_kind)
     from kiro_crew.security import redact
 
-    # A folder round's row carries no call id, as in ``_tool_meta``.
-    tcid = "" if getattr(event, "folder_round", False) is True else redact(event.tool_call_id or "")
+    tcid = redact(event.tool_call_id or "")
+    folder_round = getattr(event, "folder_round", False) is True
+    if folder_round:
+        tcid = folder_round_row_id(tcid)
     state.broadcast_ws(
         "tool_call",
         {
@@ -464,7 +466,21 @@ def _broadcast_auto_tool(state: DashboardState, slot: _ChatSlot, event: "LLMEven
             **_tool_identity_fields(event),
         },
     )
+    if folder_round:
+        # The listing sends no result of its own: it is done once it is approved.
+        state.broadcast_ws(
+            "tool_result", {"slot": slot.key, "tool_call_id": tcid, "output": "", "final": True}
+        )
     return title
+
+
+def folder_round_row_id(tcid: str) -> str:
+    """The row id of KAS's folder round of call *tcid* (``kas_folder_round``).
+
+    Not the call's own: a result or patch keyed on the call id stays on the
+    command's row, and no frame but the listing's names this one.
+    """
+    return f"{tcid}#folder"
 
 
 def _append_compaction_notice(state: DashboardState, slot: _ChatSlot, msg_text: str) -> None:
