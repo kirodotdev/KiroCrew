@@ -2835,7 +2835,10 @@ the request carried and of the Crew-side state only a sent load applies (the
 projection with its Crew-only keys, among them the settings stamp's
 `filesDigest` of the mcp.json entries KAS reads on load, the agent spec, the
 confidential clients' secret digests, the vault identity, the member mount;
-`acp/mcp_projection_fingerprint.py`); a handle that has one is not evicted
+`acp/mcp_projection_fingerprint.py`). Both take the session array in the form
+before any loopback web entries: a load digests before it sends them, so a
+`session/new` retried with them digests its stdio array, not the one it sent.
+A handle that has a digest is not evicted
 first. Its load runs with a `before_send` hook, awaited once the
 request is composed and before the park, the loopback record or the request: an
 equal digest raises `McpProjectionUnchanged`, nothing is closed or sent and the
