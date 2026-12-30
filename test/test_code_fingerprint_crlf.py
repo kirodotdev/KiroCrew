@@ -10,11 +10,15 @@ import pytest
 
 from kiro_crew.code_fingerprint import _git_fingerprint
 from kiro_crew.platform_compat import trusted_git_bin
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _git(repo: Path, *args: str) -> None:
     subprocess.run(
-        [trusted_git_bin(), "-C", str(repo), *args], check=True, capture_output=True, timeout=30
+        [trusted_git_bin(), "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 
