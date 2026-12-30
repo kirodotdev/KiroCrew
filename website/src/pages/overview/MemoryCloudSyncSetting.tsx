@@ -4,7 +4,7 @@ import { saveFailureText } from '../../api/apiError'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
 import ErrorNotice from '../../components/ErrorNotice'
 import { OwnerOnlyNotice } from '../../components/OwnerOnly'
-import { SETTINGS_CONTENT_MAX_W, SettingsToggle } from '../../components/settings'
+import { SettingsToggle } from '../../components/settings'
 import { Badge, Btn } from '../../components/ui'
 import { useOwnerOnlyAction } from '../../hooks/sharedCrew/useOwnerOnlyAction'
 import { i18nT } from '../../i18n/t'
@@ -105,9 +105,9 @@ export default function MemoryCloudSyncSetting() {
     if (policy === 'unknown') void policyQ.refetch()
   }
   return (
-    // The card is as wide as the page. Held to the Settings content width, the
-    // switch stays beside the text it belongs to instead of at the card's far edge.
-    <div className={`basis-full mt-2 ${SETTINGS_CONTENT_MAX_W}`} data-testid="memory-cloud-sync">
+    // The wrapper of the card's other switch rows (`LessonSweepNoticeToggle`), so
+    // this row's switch sits at the card's right edge in line with theirs.
+    <div className="basis-full mt-2" data-testid="memory-cloud-sync">
       {held && <OwnerOnlyNotice />}
       <SettingsToggle
         // A literal: the settings registry reads only literal props.
