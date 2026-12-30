@@ -155,7 +155,8 @@ class _Destroys:
             path = values[i]
             if len(path) > 60 or "\n" in path or MARK in path:
                 path = f"{MARK}long"
-            step.say("s.delete_literal", _DELETE, "bad", path=path)
+            key = "s.delete_tree" if recursive else "s.delete_literal"
+            step.say(key, _DELETE, "bad", path=path)
         if targets and _names(targets) != "?":
             if len(inside) == len(targets):
                 step.say("s.delete_inside", _DELETE, "bad", path=said_names(inside))

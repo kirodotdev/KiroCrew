@@ -61,6 +61,25 @@ describe('more below', () => {
   })
   const card = <div data-clip="" style={{ overflowY: 'auto' }}><div><MoreBelow /></div></div>
 
+  it('stays out of sight while it would cover the view switch', () => {
+    let edge = 40
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.hasAttribute('data-reading-head')) return { top: 0, bottom: 30 } as DOMRect
+      return { top: 0, bottom: this.getAttribute('data-clip') === null ? 500 : edge } as DOMRect
+    })
+    const head = <div data-clip="" style={{ overflowY: 'auto' }}><div><div data-reading-head="" /><MoreBelow /></div></div>
+    try {
+      const { unmount } = render(head)
+      expect(screen.getByTestId('approval-more-below').className).toContain('invisible')
+      unmount()
+      edge = 200
+      render(head)
+      expect(screen.getByTestId('approval-more-below').className).not.toContain('invisible')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('shows only while a clipping box cuts the reading off', () => {
     let edge = 200
     const spy = layout(() => edge)

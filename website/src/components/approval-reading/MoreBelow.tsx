@@ -3,9 +3,11 @@ import { ArrowDown } from 'lucide-react'
 import { i18nT } from '../../i18n/t'
 import { Btn } from '../ui'
 
+/** Clear room under the pill, so it never touches the buttons below the box. */
+const GAP = 8
 /** Height of the cue, which sits on the edge where the reading is cut: its pill
  *  and the room around it. */
-const LIFT = 34
+const LIFT = 34 + GAP
 /** How far the bar hangs past the cut, where the box clips it: a phone rounds
  *  the two edges apart and a strip of the cut text would show under the bar. */
 const HANG = 2
@@ -35,6 +37,15 @@ function lineTop(root: HTMLElement, y: number): number {
     }
   }
   return top
+}
+
+/** Whether the bar, ending at *cut*, would cover the hint and view switch at the
+ *  head of the reading: the reading itself is then not in view with room for it. */
+function coversHead(root: HTMLElement, cut: number, barTop: number): boolean {
+  const head = root.querySelector('[data-reading-head]')
+  if (!head) return false
+  const height = root.querySelector<HTMLElement>('[data-testid=approval-more-below]')?.offsetHeight || LIFT
+  return Math.min(barTop, cut + HANG - height) < head.getBoundingClientRect().bottom - root.getBoundingClientRect().top
 }
 
 /** The first step below *bottom* that loses something, else the first that has
@@ -72,6 +83,7 @@ export function MoreBelow() {
   const marker = useRef<HTMLDivElement>(null)
   const [cut, setCut] = useState<number | null>(null)
   const [bar, setBar] = useState(0)
+  const [over, setOver] = useState(false)
   const [loss, setLoss] = useState<HTMLElement | null>(null)
   useEffect(() => {
     const root = marker.current?.parentElement
@@ -81,7 +93,9 @@ export function MoreBelow() {
       setCut(at)
       if (at !== null) {
         const own = root.getBoundingClientRect().top
-        setBar(Math.max(0, lineTop(root, own + at - LIFT) - own))
+        const top = Math.max(0, lineTop(root, own + at - LIFT) - own)
+        setBar(top)
+        setOver(coversHead(root, at, top))
       }
       setLoss(at === null ? null : unseenLoss(root, root.getBoundingClientRect().top + at))
     }
@@ -114,7 +128,7 @@ export function MoreBelow() {
   return (
     <>
       {cut !== null && (
-        <Btn type="button" data-offline-local="" data-testid="approval-more-below" onClick={() => { if (loss) loss.scrollIntoView({ block: 'nearest' }); else if (marker.current) pageOn(marker.current) }} style={{ top: cut + HANG, minHeight: cut + HANG - bar, transform: 'translateY(-100%)' }} className="group absolute inset-x-0 z-10 flex items-end justify-center whitespace-normal rounded-none border-0 bg-card px-2.5 py-0.5 font-body text-[12px] leading-4 shadow-[0_-8px_10px_-2px_rgb(0_0_0/0.45)] hover:bg-card">
+        <Btn type="button" data-offline-local="" data-testid="approval-more-below" onClick={() => { if (loss) loss.scrollIntoView({ block: 'nearest' }); else if (marker.current) pageOn(marker.current) }} style={{ top: cut + HANG, minHeight: cut + HANG - bar, transform: 'translateY(-100%)' }} className={`${over ? 'invisible ' : ''}group absolute inset-x-0 z-10 flex items-end justify-center whitespace-normal rounded-none border-0 bg-card px-2.5 pt-0.5 pb-[10px] font-body text-[12px] leading-4 shadow-[0_-8px_10px_-2px_rgb(0_0_0/0.45)] hover:bg-card`}>
           {/* One pill for both, so a taller button keeps the arrow with its text. */}
           <span className={`flex min-w-0 items-start gap-1 rounded-2xl border px-3 py-1 text-left group-hover:bg-bg-hover ${loss?.dataset.bad ? 'border-danger text-danger' : loss ? 'border-warn text-warn-text' : 'border-border-strong text-accent'}`}>
             <ArrowDown size={12} className="h-4 shrink-0" />

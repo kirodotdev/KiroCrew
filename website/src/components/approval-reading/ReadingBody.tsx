@@ -58,7 +58,7 @@ export default function ReadingBody({ id, args = '', title, foldSteps = false, f
   return (
     <div data-testid="approval-reading" className="relative flex flex-col gap-2 text-left">
       {asksAgain}
-      <div className="@container"><div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <div className="@container" data-reading-head=""><div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {meta && <p data-testid="approval-meta" className={`m-0 min-w-0 font-body text-[12px] leading-4 text-muted break-words select-none ${metaRow ? 'basis-full' : ''}`}>{meta}</p>}
         {view === 'visual' && !noHint && (
           <p className={`m-0 font-body text-[11px] leading-4 text-muted [@media(max-height:500px)]:hidden ${metaRow ? 'min-w-0 flex-auto' : 'order-last min-w-0 basis-full @[34rem]:order-none @[34rem]:basis-auto'}`}>
