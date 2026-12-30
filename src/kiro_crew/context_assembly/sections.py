@@ -1167,6 +1167,9 @@ _JOBS_RULE_HEAD = (
 # For a chat only: nothing resumes a run for its sub-agent's result, it hosts no watch and
 # cannot use ``schedule``, and no person writes to it while it pauses.
 #
+# KAS answers a command that begins with ``sleep`` with its exit code alone, flag or not: a
+# model that takes that for a started job waits for an end that never comes.
+#
 # KAS makes no job of a command whose first word is ``sleep`` (``Start-Sleep`` too on
 # PowerShell), whatever its flag says, and answers a request to move one with ``not_movable``
 # (:mod:`kiro_crew.acp.kas_steer_move`), so a pause is shown with another word in front. The
@@ -1185,7 +1188,9 @@ _SCHEDULE_WAKE = (
     "closed and survives a restart. "
 )
 _CHAT_WAKES = (
-    "A pause is a job too. Never begin a command with `sleep`: it cannot become a job, so it "
+    "A pause is a job too. Never begin a command with `sleep` or `Start-Sleep`, not even one the "
+    "user wrote: put `date;` in front. A result with an exit code and no job id means that the "
+    "command has ended: go on now. A command that begins with `sleep` cannot become a job, so it "
     "holds your turn, and a message sent to you waits until it ends. To let up to about five "
     "minutes pass before a next command, start `date; sleep 180; <next command>` with the flag, "
     "then go on or end your turn. A request that only asks for something to be said or done "
