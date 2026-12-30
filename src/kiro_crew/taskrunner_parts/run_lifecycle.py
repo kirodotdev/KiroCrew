@@ -267,7 +267,7 @@ async def run(
             await git_coord.init_workspace(run)
         except Exception as exc:
             logger.warning("Git coordination init failed: %s", exc)
-        checkpoint = load_checkpoint_steps(spec_path)
+        checkpoint = load_checkpoint_steps(spec_path, spec_content)
         skipped = 0
         if checkpoint and not self._fresh:
             for task in run.tasks:
