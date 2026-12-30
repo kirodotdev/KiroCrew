@@ -19,6 +19,27 @@ def task_trigger_text(task: Task) -> str:
     return task.title
 
 
+def checkout_note(run: Project) -> str:
+    """What a path in the user's checkout means, for a step and for its reviewer.
+
+    The plan is written before the run's worktree exists, so its paths name the checkout.
+    The text is not rewritten: a file can have to hold the checkout's path, and only the
+    reader can tell that from a path to work on. "" for a run without a worktree.
+    """
+    if not (run.branch_name and run.repo_root):
+        return ""
+    return (
+        f"`{run.repo_root}` is the user's own checkout, and `{run.work_dir}` is this run's\n"
+        "copy of it. The task was written before the copy existed. Where it names a path in\n"
+        "the checkout, read, change and run the same path in the copy. Never change anything\n"
+        "in the checkout, and never run a command or a test there: it lacks this run's work.\n"
+        "Use a file there only when it is missing in the copy because git does not track it.\n"
+        "Text that goes INTO a file is different. A service, a config or a script that has to\n"
+        f"name the project's real folder says `{run.repo_root}`: the copy is deleted when the\n"
+        "run ends.\n"
+    )
+
+
 async def build_task_prompt(run: Project, task: Task, attempt: int, work_dir: Path) -> str:
     """Build the prompt for executing a task."""
     parts: list[str] = []
@@ -117,6 +138,7 @@ async def build_task_prompt(run: Project, task: Task, attempt: int, work_dir: Pa
             "Changes outside this directory will NOT be committed to git.\n"
             f"Stay on the git branch `{run.branch_name}` in this directory: do not check out "
             "another branch or commit there, or the run fails.\n"
+            f"{checkout_note(run)}"
             "Execute this task. Make the required code changes or run commands.\n"
             "Be precise and complete.\n"
         )
