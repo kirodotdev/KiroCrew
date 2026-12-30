@@ -1150,6 +1150,11 @@ def _arm_timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = No
     # A drained owner must not repopulate the timer table shutdown just emptied.
     if not self._accepting_mutations:
         return
+    # A maintenance copy is never started and is discarded when its view closes,
+    # so a timer armed on it (a rolled-back removal) would outlive it and later
+    # write back its stale snapshot.
+    if self._maintenance_only:
+        return
     self._cancel_timer(loop.id, drop_claims=False)
     # Any arm replaces the armed timer, so a push mark naming the old one is stale. A
     # push re-sets it right after this call.
@@ -1188,6 +1193,10 @@ def _arm_from_deadline(
     from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
     if not self._accepting_mutations:
+        return
+    # A maintenance copy (see ``_arm_timer``) also queues no deadline persist: that
+    # detached write would outlive the view like a timer.
+    if self._maintenance_only:
         return
     monitor = loop.monitor
     if monitor is not None and monitor.version != MONITOR_STATE_VERSION:
