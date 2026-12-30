@@ -11,7 +11,6 @@ import pytest
 from aiohttp import web
 from test_ask_question_blocking import QUESTIONS, SK, _HandlerState, _request
 
-from kiro_crew.config.sections_dashboard import LOOP_STALL_EXIT_AFTER_DEFAULT
 from kiro_crew.dashboard.handlers import agent_ask_watch as route
 from kiro_crew.dashboard.interaction_coordinator import QuestionCoordinator
 from kiro_crew.testing.wait import async_wait_until, default_timeout
@@ -223,6 +222,7 @@ def test_a_card_whose_backend_ended_between_two_requests_ends_too(_floor_monkeyp
     """The request was answered before gatewayd was killed, so no connection was cut: the
     card ends once nothing polls it, and one that is polled stays."""
     _floor_monkeypatch.setattr(route, "_LEFT_SECS", 0.0)
+    _floor_monkeypatch.setattr(route, "_CUT_GRACE_SECS", 0.0)
 
     async def go():
         st = await _opened(SK, SK)
@@ -236,14 +236,37 @@ def test_a_card_whose_backend_ended_between_two_requests_ends_too(_floor_monkeyp
     assert pending == {"a1"}, "a card its call polled later stays"
 
 
+def test_a_card_unpolled_while_the_computer_slept_waits_for_one_more_poll(_floor_monkeypatch):
+    """Windows' clock counts the sleep, so on waking every open card looks long unpolled."""
+    graces: list[list[str]] = []
+
+    async def go():
+        st = await _opened(SK)
+
+        async def polled_in_the_grace(state, ask_ids):
+            graces.append(ask_ids)
+            state._agent_asks["a0"]["last_poll"] += 2 * default_timeout()
+
+        _floor_monkeypatch.setattr(route, "_end_unpolled", polled_in_the_grace)
+        st._agent_asks["a0"]["last_poll"] -= default_timeout()
+        watch = asyncio.create_task(route._end_when_left(st, "a0"))
+        await async_wait_until(lambda: bool(graces))
+        await asyncio.sleep(0)
+        waits = not watch.done()
+        watch.cancel()
+        return waits, set(st._pending_questions)
+
+    _floor_monkeypatch.setattr(route, "_LEFT_SECS", default_timeout())
+    assert asyncio.run(go()) == (True, {"a0"})
+    assert graces == [["a0"]]
+
+
 def test_a_card_is_watched_for_its_caller_once():
     async def go():
         st = await _opened(SK)
         route._mark_polled(st, ["a0"])
         watch = st._agent_asks["a0"]["left_watch"]
         route._mark_polled(st, ["a0"])
-        return watch is st._agent_asks["a0"]["left_watch"], route._LEFT_SECS
+        return watch is st._agent_asks["a0"]["left_watch"]
 
-    same, left = asyncio.run(go())
-    assert same
-    assert left > LOOP_STALL_EXIT_AFTER_DEFAULT, "a held-up loop is restarted before it ends one"
+    assert asyncio.run(go())

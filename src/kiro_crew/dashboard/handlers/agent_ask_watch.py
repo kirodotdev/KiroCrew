@@ -20,7 +20,7 @@ waits is a backend that ended (gatewayd was killed, say). Its calls have failed 
 and an answer to their cards would reach nobody while the page says it was sent. Those
 cards end after :data:`_CUT_GRACE_SECS`, not at the 120 s a silent caller has. A backend
 that ended between two requests leaves none to be cut: its cards end once nothing has
-polled them for :data:`_LEFT_SECS`.
+polled them for :data:`_LEFT_SECS`, and for one more grace after that.
 """
 
 from __future__ import annotations
@@ -42,10 +42,9 @@ _LOOK_SECS = 0.5
 #: How long after its request was cut a card stays open for its call to poll it itself:
 #: a backend that lives does that once a slice (``mcp_ask_watch.WATCH_OFF_SECS``).
 _CUT_GRACE_SECS = ASK_WAIT_SLICE_SECS + 1.0
-#: How long a card this module saw polled stays open with no further poll. A live backend
-#: polls each card every 6 to 10 s with the most parked; a loop held up for longer than
-#: this is restarted by its own watchdog (25 s) before it could end a live call's card.
-_LEFT_SECS = 30.0
+#: How long a card this module saw polled goes unpolled before its call is taken for gone.
+#: A live backend polls each card every 6 to 10 s with the most parked.
+_LEFT_SECS = 24.0
 
 
 def _attested(entries: list[dict[str, Any]]) -> list[tuple[str, str]]:
@@ -92,13 +91,16 @@ def _mark_polled(state: Any, ask_ids: list[str]) -> list[str]:
 
 
 async def _end_when_left(state: Any, ask_id: str) -> None:
-    """End the card, as a stale one, once nothing has polled it for :data:`_LEFT_SECS`."""
+    """End the card, as a stale one, once nothing has polled it for :data:`_LEFT_SECS`.
+
+    It is then given :data:`_CUT_GRACE_SECS` more: after the computer slept, or this loop
+    was held up, a live call polls again within that time."""
     while (ask := state._agent_asks.get(ask_id)) is not None and not ask["future"].done():
         left = ask["last_poll"] + _LEFT_SECS - _monotonic()
-        if left <= 0:
-            QuestionCoordinator.resolve(state, ask_id, None, reason="expired")
-            return
-        await asyncio.sleep(left)
+        if left > 0:
+            await asyncio.sleep(left)
+        else:
+            await _end_unpolled(state, [ask_id])
 
 
 async def _any_ends(request: web.Request, futures: list[asyncio.Future[Any]]) -> bool:
