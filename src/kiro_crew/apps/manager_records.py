@@ -816,11 +816,9 @@ def _write_installed(
 
     ``approvedGrantsStored`` is kept set while the app's stored set exists, so a
     writer holding a record read before the set was stored cannot clear it. A
-    write that turns an enabled record off first records the owner's disable in
-    the protected store. That write, the record and the folder's entry are synced to
-    disk before this returns, so a power loss cannot turn the app back on. *synced*
-    syncs the record and the folder's entry for any other write.
-
+    write that turns an enabled record off first records the owner's disable in the
+    protected store, and syncs that, the record and the folder's entry to disk, so a
+    power loss cannot turn the app back on. *synced* syncs the last two for any write.
     The import is deferred because ``apps.registry`` imports this module.
     """
     from kiro_crew.apps.registry import _strip_git_target_userinfo
