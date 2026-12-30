@@ -221,6 +221,9 @@ def _with_reply_limit(element: Any) -> Any:
 class KasHarness(MembershipHarness):
     """The KAS host: Kiro Crew's own engine."""
 
+    #: ``session_extras`` takes the running process's ``sandbox_tier`` (the share scope).
+    takes_sandbox_tier = True
+
     backend = ACP_BACKEND_KAS
 
     #: Whether a spawn declares ``_meta.kiro.mcpApps`` (:mod:`kiro_crew.acp.kas_mcp_apps`),

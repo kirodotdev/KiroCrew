@@ -674,10 +674,12 @@ async def _kas_custom_agents(
     remote: dict[str, Any] = (
         {} if getattr(self, "_remote_workspace", None) is None else {"remote_workspace": True}
     )
-    # The tier the running process was wrapped at, for a KAS session's share scope: only
-    # KAS takes it, so every other host's call is unchanged.
+    # The tier the running process was wrapped at, for the share scope of a harness that
+    # takes it (``takes_sandbox_tier``); every other host's call is unchanged.
     tier: dict[str, Any] = (
-        {"sandbox_tier": confinement_mode(self)} if self.acp_backend == ACP_BACKEND_KAS else {}
+        {"sandbox_tier": confinement_mode(self)}
+        if getattr(self._harness, "takes_sandbox_tier", False)
+        else {}
     )
     extras = await self._harness.session_extras(
         agent,
