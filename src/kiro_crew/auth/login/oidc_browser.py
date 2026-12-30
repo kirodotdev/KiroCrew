@@ -14,6 +14,7 @@ the client stored with the token (:func:`.builder_id.stored_client`).
 from __future__ import annotations
 
 import asyncio
+import logging
 import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -21,10 +22,13 @@ from dataclasses import dataclass, field
 import aiohttp
 
 from kiro_crew.auth.login import builder_id
-from kiro_crew.auth.login.endpoints import IdcProfile, oidc_url
+from kiro_crew.auth.login.endpoints import BUILDER_ID_START_URL, IdcProfile, oidc_url
+from kiro_crew.auth.organization_block import blocked_by_organization
 from kiro_crew.auth.store import KasToken
 from kiro_crew.auth.whoami import START_URL_EXTRA_KEY
 from kiro_crew.http_proxy import resolve_proxy
+
+logger = logging.getLogger(__name__)
 
 #: The host AWS sends the browser back to; the reach check asks the same one.
 CALLBACK_HOST = "127.0.0.1"
@@ -83,6 +87,8 @@ class AwsSignIn:
         ) as resp:
             data = await builder_id._parse_json(resp, "CreateToken")
             if resp.status != 200:
+                if blocked_by_organization(data):
+                    raise builder_id.OrganizationBlockedError()
                 raise builder_id.BuilderIdAuthError(
                     f"CreateToken failed: HTTP {resp.status} {builder_id._error_name(data)}".rstrip()
                 )
@@ -109,6 +115,11 @@ async def register(
     """Register a client that may send the browser back to this computer.
 
     The registered address has no port: AWS accepts any port on ``127.0.0.1`` for it.
+
+    A company's *start_url* is also tried for a device code, which nobody uses: AWS
+    registers a client for some portals that do not exist, and then only its own page
+    says so, in the browser. The device code is where it tells us. Any other failure of
+    that question says nothing about the start URL, so the page opens.
     """
     client = await builder_id.register_client(
         region,
@@ -116,4 +127,15 @@ async def register(
         form=IdcProfile(scopes, _GRANTS, start_url),
         redirect_uris=(f"http://{CALLBACK_HOST}{_CALLBACK_PATH}",),
     )
+    if start_url != BUILDER_ID_START_URL:
+        try:
+            await builder_id.start_device_authorization(
+                client, region=region, start_url=start_url, session=session
+            )
+        except (builder_id.StartUrlRejectedError, builder_id.OrganizationBlockedError):
+            raise
+        except builder_id.BuilderIdAuthError as err:
+            logger.warning("start URL not checked: %s", err)  # its status and error name
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            logger.warning("start URL not checked: %s", type(err).__name__)
     return AwsSignIn(client, region, start_url, identity, provider)
