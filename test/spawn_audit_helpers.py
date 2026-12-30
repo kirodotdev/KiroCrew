@@ -1068,6 +1068,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # inherited loader keys. Not sandboxed for the same reason as the two above:
         # the stub already runs in the session's own sandbox.
         "mcp_gateway/stub_fallback_fabric.py::_trial_status",
+        # The stub's reader of a file a tool call sends. ONE fixed argv, this core's own
+        # interpreter and module (``isolated_python_argv``), no shell, a 20s limit. The
+        # stub already runs inside the chat's sandbox and the child inherits it, which
+        # is the point: the path from the call goes in as JSON on stdin, never as argv,
+        # and the child can open only what the chat can.
+        "mcp_sent_file.py::copy_for_call",
         # The KAS MCP launcher's Windows branch, the same shape as the entry above:
         # the KAS engine (already inside Crew's sandbox) starts the launcher, which
         # runs the command and env the gateway recorded in an owner-only snapshot

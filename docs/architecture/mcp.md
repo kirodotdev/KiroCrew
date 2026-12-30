@@ -3201,6 +3201,35 @@ on their stubs wait for the next daemon,
 cancelled (releasing their permits neutral), charges are dropped -- then
 proceeds with the existing teardown.
 
+**Files a call names.** A shared server serves many chats, so the file a call names is
+read by the calling chat's stub, not by the server. `mcp_sent_file.SENT_FILES` lists the
+tools that send a file and where their arguments hold the paths. Before the stub forwards
+such a call it runs a short-lived child beside itself. The child checks the arguments as
+the server does, so both mean the same path, and copies nothing for a call the server will
+refuse. It reads each path with `safe_read_file_bytes` and puts a sealed copy, or a sealed
+note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it with
+`read_chat_file`.
+
+- Every chat can read and write that folder, so the copy is sealed with AES-GCM. The key
+  comes from the connection's tenant nonce: the daemon gives it to the stub as `sent_key`
+  on the `registered` reply, and the server derives it from the nonce injected into the
+  call.
+- The stub draws a token for each call and writes it in the call's `_meta`
+  (`kirocrew.sent-file`). The copy is named after the token and the path, and the seal
+  covers that name, so a copy serves one path in one call.
+- The server opens the folder and the copy without following a link, and reads only a
+  regular file with one name, no larger than a sealed `MAX_FILE_BYTES`. It checks the
+  same descriptor it reads (`PinnedDirectory._read_bytes`).
+- The server removes the copy after reading or refusing it. The daemon's cleanup of
+  `mcp_spill/` removes the rest after 24 hours.
+- The stub waits up to 20 seconds for the child, and forwards the call either way. It
+  notes the request first, so a bridge that ends meanwhile still answers it.
+- A file the chat could not open is refused with the advice to save it in the working
+  folder. With no usable copy (`NotCopiedError`) the tool says the file was not copied.
+- A server the chat runs for itself is not shared, and `read_chat_file` opens the path
+  directly.
+- This covers a chat whose engine starts its `kirocrew-core` stub.
+
 **Wire.** The `registered` reply carries the daemon's `code_fingerprint`.
 A stub whose `--server` names one of Kiro Crew's own MCP servers and whose
 target argv names its managed subcommand also puts its `stub_code_fingerprint`

@@ -12,7 +12,7 @@ from aiohttp import web
 
 from kiro_crew.chat_attachments import attachments_dir, persist_source_attachments
 from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_identity
-from kiro_crew.dashboard import approval_news, transcript_snapshot
+from kiro_crew.dashboard import approval_news, late_results, transcript_snapshot
 from kiro_crew.dashboard.chat_folders import _unhide_folder
 from kiro_crew.dashboard.chat_fork_conductor import conductor_root_fork_template
 from kiro_crew.dashboard.chat_fork_memory_mode import fork_child_memory_mode
@@ -1094,6 +1094,9 @@ async def fork_slot(
             # edit to reintroduce. Nothing below depends on the identity -- the
             # remaining uses are a truthiness test, a rebind and a comprehension.
             all_messages = all_messages + new_msgs
+        # A saved row can lack what came since, until a later save. Taken from memory: the
+        # save below is not always allowed, and comes after the read.
+        all_messages = late_results.with_unsaved(slot, all_messages)
         if slot._dirty and disk_holds_unrepresented:
             # Same rule as the boundary-ahead branch above, applied to the second
             # flush site in this handler: NEVER flush a slot whose disk holds rows
@@ -1252,6 +1255,7 @@ async def fork_slot(
                     # guarantee does not reach across this read, so re-derive
                     # against what this read actually returned.
                     all_messages = _full_disk + drop_persisted_tail_prefix(_full_disk, _tail)
+                    all_messages = late_results.with_unsaved(slot, all_messages)
                     _rebuilt = True
                 except Exception:
                     # FAIL CLOSED. The flat prepend below puts only THIS key's

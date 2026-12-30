@@ -1848,12 +1848,19 @@ the shared connection under the lock when the calling thread already holds the
 lock (it must see its own section's uncommitted rows), when the pool is off
 (before `init()` finished, after `close()`, a file not in WAL mode), when the
 shared connection has a transaction open that no thread is inside, or when the
-pooled connection fails. A read that runs while another thread writes sees the
-last committed state. `close()` and a repeated `init()` interrupt reads in flight,
-wait up to five seconds for their connections, and close every one before the
-shared connection and the store-use lock go. Reads the lock already scopes (the
-resident scoring-set builds, `_check_recall_query`, the FAISS search) stay under
-it.
+pooled connection fails. The transaction check reads `in_transaction` only after
+a non-blocking acquire of the lock. Since SQLite 3.54 that read takes the
+connection's mutex while the thread holds the GIL, and a statement that calls
+back into Python (the `memory_lower` and `memory_text_contains` functions, the
+recall progress handler) holds the mutex while it waits for the GIL, so an
+unlocked read beside it deadlocks the process
+(`test/test_vector_memory_pooled_read_gil.py`). When another thread holds the
+lock, a locked section is running and the read goes to the pool. A read that
+runs while another thread writes sees the last committed state. `close()` and a
+repeated `init()` interrupt reads in flight, wait up to five seconds for their
+connections, and close every one before the shared connection and the
+store-use lock go. Reads the lock already scopes (the resident scoring-set
+builds, `_check_recall_query`, the FAISS search) stay under it.
 
 `StoreDbLock` logs a warning, once per call site, when a blocking acquisition
 happens on a thread that is running an event loop; tests set
