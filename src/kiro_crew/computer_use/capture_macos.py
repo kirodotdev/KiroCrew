@@ -62,6 +62,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import stat
 import tempfile
 import time
 from dataclasses import replace
@@ -90,6 +91,9 @@ logger = logging.getLogger(__name__)
 # Owner-only. The directory holds pixels of the operator's own windows, so no
 # other local account may list or read it.
 _SHOT_DIR_MODE = 0o700
+#: ``_CS_DARWIN_USER_TEMP_DIR`` in Darwin's ``<unistd.h>``, which ``os.confstr_names``
+#: does not name: the per-user ``/var/folders/.../T/`` folder.
+_CS_DARWIN_USER_TEMP_DIR = 65537
 # ImageIO takes quality as 0.0-1.0; the config field is the 0-100 integer users
 # and the dashboard understand.
 _QUALITY_SCALE = 100.0
@@ -136,25 +140,58 @@ def shots_dir() -> str:
 
 
 def ensure_shots_dir() -> str:
-    """Create the screenshot directory ``0o700`` and return its path.
+    """Return a screenshot folder this user owns, created ``0o700``.
 
-    ``mode=`` on ``makedirs`` is applied by the OS through the umask, so the mode
-    is re-asserted with :func:`platform_compat.chmod_safe` afterwards. Without
-    that a permissive umask would leave the directory group- or world-readable and
-    the whole point of the mode would be lost.
+    The default name is fixed under the temp folder, which is shared when the gateway
+    runs with ``TMPDIR`` unset or ``/tmp``, so another account can hold it first, as a
+    folder or a link. A folder this account does not own is never used, as on Linux
+    (``service._shot_dir``): the spool moves to the per-user Darwin temp folder, and
+    when that fails too the raise degrades the capture to a tree-only result.
     """
     path = shots_dir()
-    os.makedirs(path, mode=_SHOT_DIR_MODE, exist_ok=True)
+    if _owned_spool(path):
+        return path
+    logger.warning(
+        "computer-use screenshot folder %s is not a folder this account owns; not using it",
+        path,
+    )
+    try:
+        user_temp = os.confstr(_CS_DARWIN_USER_TEMP_DIR) or ""
+    except (ValueError, OSError):
+        user_temp = ""
+    if user_temp and _owned_spool(user_temp, create=False):
+        fallback = os.path.join(user_temp, os.path.basename(path))
+        if _owned_spool(fallback):
+            return fallback
+    raise OSError(f"computer-use screenshot folder {path} is not a folder this account owns")
+
+
+def _owned_spool(path: str, *, create: bool = True) -> bool:
+    """Whether *path* is a real folder this user owns (created first, ``0o700``).
+
+    ``mode=`` on ``makedirs`` is applied by the OS through the umask, and skipped for a
+    folder that exists, so the mode is re-asserted with
+    :func:`platform_compat.chmod_safe`. A mode that cannot be applied only warns: a
+    filesystem with no modes must not disable the feature.
+    """
+    try:
+        if create:
+            os.makedirs(path, mode=_SHOT_DIR_MODE, exist_ok=True)
+        st = os.lstat(path)
+    except OSError:
+        # A file or a dangling link holds the name, or the folder cannot be made or read.
+        return False
+    if not stat.S_ISDIR(st.st_mode) or not platform_compat.stat_owned_by_current_user(st):
+        return False
+    if not create:
+        return not st.st_mode & 0o022
     try:
         platform_compat.chmod_safe(path, _SHOT_DIR_MODE)
     except OSError:
-        # Warn and continue: a directory whose mode cannot be tightened is a real
-        # concern the operator should see, but refusing to capture would disable a
-        # feature over a filesystem that may not support modes at all.
         logger.warning(
             "SECURITY: could not restrict computer-use screenshot dir %s to owner-only", path
         )
-    return path
+    return True
 
 
 def capture_snapshot_image(
@@ -381,11 +418,11 @@ def persist_jpeg(raw: bytes) -> str:
         logger.warning(
             "SECURITY: could not restrict computer-use screenshot %s to owner-only", path
         )
-    trim_shots_dir()
+    trim_shots_dir(directory=directory)
     return path
 
 
-def trim_shots_dir(keep: int = SCREENSHOT_KEEP) -> int:
+def trim_shots_dir(keep: int = SCREENSHOT_KEEP, *, directory: str | None = None) -> int:
     """Delete all but the newest *keep* screenshots. Returns the number removed.
 
     The directory is a cache, not an archive: a long session must not be able to
@@ -394,11 +431,12 @@ def trim_shots_dir(keep: int = SCREENSHOT_KEEP) -> int:
     ``stat`` per file.
 
     Never raises: a file another process removed concurrently, or one we cannot
-    delete, is skipped.
+    delete, is skipped. *directory* is the folder :func:`ensure_shots_dir` chose,
+    default :func:`shots_dir`.
     """
     if keep <= 0:
         return 0
-    directory = shots_dir()
+    directory = directory or shots_dir()
     try:
         names = sorted(
             name
