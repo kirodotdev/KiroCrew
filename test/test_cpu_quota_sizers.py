@@ -119,8 +119,7 @@ def test_affinity_below_the_quota_still_binds(monkeypatch, tmp_path: Path) -> No
     _host(monkeypatch, tmp_path, "3200000 100000", affinity=4)
     sizes = _sizes()
     assert sizes["stt"] == 2 and sizes["embed"] == 3 and sizes["xdist"] == "4"
-    # The recall cap reads the host count, so only the quota narrows it.
-    assert sizes["recall"] == 8
+    assert sizes["recall"] == 4
 
 
 @pytest.mark.parametrize(
@@ -132,9 +131,18 @@ def test_the_recall_cap_is_one_child_per_core_up_to_eight(
     monkeypatch, cores: int | None, children: int
 ) -> None:
     monkeypatch.setattr(rp2, "MAX_CHILDREN", None)
+    monkeypatch.delattr(os, "sched_getaffinity", raising=False)
     monkeypatch.setattr(os, "cpu_count", lambda: cores)
     monkeypatch.setattr(sss, "quota_capped_cpus", lambda cpus: cpus)
     assert rp2._max_children() == children
+
+
+def test_the_recall_cap_counts_the_cores_the_process_is_pinned_to(monkeypatch) -> None:
+    monkeypatch.setattr(rp2, "MAX_CHILDREN", None)
+    monkeypatch.setattr(os, "cpu_count", lambda: 8)
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: {0, 1, 2, 3}, raising=False)
+    monkeypatch.setattr(sss, "quota_capped_cpus", lambda cpus: cpus)
+    assert rp2._max_children() == 4
 
 
 def test_an_explicit_setting_keeps_its_affinity_clamp(monkeypatch, tmp_path: Path) -> None:
