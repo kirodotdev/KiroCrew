@@ -146,7 +146,29 @@ describe('computerUseSetup', () => {
       ['accessibility', { kind: 'self', name: '' }, true, 'start_again', K('permission_title_self'), undefined, 'restart_cost', null, 'close', null],
       ['restart', { kind: 'self', name: '' }, false, 'start_again', K('permission_title_self'), undefined, 'restart_cost', null, 'close', null],
     ] as const)('reads the %s step for %j (ask offered: %s) as %s', (step, responsible, ask, need, key, vars, line, hint, primary, secondary) => {
-      expect(permissionStep(step, responsible, ask)).toEqual({ need, title: vars ? { key, vars } : { key }, line, hint, primary, secondary })
+      expect(permissionStep(step, responsible, ask)).toEqual({ need, title: vars ? { key, vars } : { key }, line, instead: null, hint, primary, secondary })
+    })
+
+    // Another app started the desktop app, which started the gateway: a visible line says why the heading names it and
+    // that opening Kiro Crew directly is the other way out, so no tip repeats it. The
+    // restart step keeps its one line.
+    it.each([
+      ['accessibility', false, 'open_settings', 'run_check'],
+      ['accessibility', true, 'ask', 'run_check'],
+      ['screen_recording', false, 'open_settings', 'run_check'],
+      ['screen_recording', true, 'ask', 'run_check'],
+    ] as const)('says why the %s step names another app (ask offered: %s), with Run check after a failed check', (step, ask, primary, secondary) => {
+      // A browser, or a window on a gateway this app did not start: quitting it ends nothing there.
+      expect(permissionStep(step, { kind: 'other_app', name: 'Some Launcher', app_started_gateway: true }, false)).toMatchObject({ instead: null, hint: K('holder_hint') })
+      const got = permissionStep(step, { kind: 'other_app', name: 'Some Launcher', app_started_gateway: true }, ask, { checkFailed: true, ownsGateway: true })
+      expect(got).toMatchObject({ instead: K('open_directly'), hint: K('holder_hint'), primary, secondary })
+      expect(permissionStep('restart', { kind: 'other_app', name: 'Some Launcher', app_started_gateway: true }, ask, { ownsGateway: true }).instead).toBeNull()
+      // A gateway the app did not start, or not known: quitting the app leaves it, so the hint stays.
+      expect(permissionStep(step, { kind: 'other_app', name: 'Some Launcher' }, false, { ownsGateway: true })).toMatchObject({ instead: null, hint: K('holder_hint') })
+      // No other kind gets the line, whoever started the gateway.
+      for (const kind of ['this_app', 'terminal', 'program', 'self', 'unknown']) {
+        expect(permissionStep(step, { kind, name: 'Some Launcher', app_started_gateway: true }, ask, { ownsGateway: true }).instead).toBeNull()
+      }
     })
   })
 
@@ -155,29 +177,40 @@ describe('computerUseSetup', () => {
       problem: { code: 'action_failed', message: 'the click did not land', recoverable: true },
       user_action: 'Run the desktop check.',
     })
-    expect(problemText(doc)).toBe('the click did not land')
-    expect(problemText(setupDoc('ready', { user_action: 'Run the desktop check.' }))).toBeNull()
+    expect(problemText(doc, null)).toBe('the click did not land')
+    expect(problemText(setupDoc('ready', { user_action: 'Run the desktop check.' }), null)).toBeNull()
   })
 
   it("reads a failed check on the built-in macOS driver as one step, and keeps every other check's reason", () => {
-    const failed = (platform: ComputerUseSetupDoc['platform'], kind: 'native' | 'none') =>
+    const failed = (platform: ComputerUseSetupDoc['platform'], kind: 'native' | 'none', more: { no_window?: boolean } = {}) =>
       setupDoc('error', {
         platform,
         driver: { kind },
-        problem: { code: 'verify_failed', message: "the accessibility tree of 'Finder' holds no controls", recoverable: true },
+        problem: { code: 'verify_failed', message: "the accessibility tree of 'Finder' holds no controls", recoverable: true, ...more },
       })
     const step = 'Open a window in another app for the check to read, then run the check.'
     expect(checkFailedKey(failed('macos', 'native'))).toBe('pages.settings.computerUseSetup.verify_failed_macos')
-    expect(problemText(failed('macos', 'native'), step)).toBe(step)
+    expect(problemText(failed('macos', 'native'), null, step)).toBe(step)
+    // While a grant reads missing, the grant is the fix, so nothing asks for a window.
+    for (const missing of ['accessibility', 'screen_recording', 'restart'] as const) {
+      expect(problemText(failed('macos', 'native'), missing, step)).toBeNull()
+      // A check that found no window needs one, whatever the reading, which can be wrong.
+      const noWindow = failed('macos', 'native', { no_window: true })
+      expect(checkFailedKey(noWindow)).toBe('pages.settings.computerUseSetup.verify_failed_macos')
+      expect(problemText(noWindow, missing, step)).toBe(step)
+      // Any other problem is not the grant's, so it still shows there.
+      const unsaved = setupDoc('not_configured', { platform: 'macos', driver: { kind: 'native' }, problem: { code: 'action_failed', message: 'the record could not be written', recoverable: true } })
+      expect(problemText(unsaved, missing)).toBe('the record could not be written')
+    }
     // The built-in Linux driver's reason names what to fix, so it stays.
     for (const doc of [failed('linux', 'native'), failed('macos', 'none')]) {
       expect(checkFailedKey(doc)).toBeNull()
-      expect(problemText(doc, step)).toBe("the accessibility tree of 'Finder' holds no controls")
+      expect(problemText(doc, null, step)).toBe("the accessibility tree of 'Finder' holds no controls")
     }
     // Another problem on a Mac keeps its own text.
     const other = setupDoc('error', { platform: 'macos', driver: { kind: 'native' }, problem: { code: 'action_failed', message: 'x', recoverable: true } })
     expect(checkFailedKey(other)).toBeNull()
-    expect(problemText(other, step)).toBe('x')
+    expect(problemText(other, null, step)).toBe('x')
   })
 
   it('reads a Mac check that had not ended as its own step, never as the grants', () => {
@@ -190,7 +223,7 @@ describe('computerUseSetup', () => {
     })
     const step = 'Answer the question macOS shows, then run the check.'
     expect(checkFailedKey(waiting)).toBe('pages.settings.computerUseSetup.verify_waiting_macos')
-    expect(problemText(waiting, step)).toBe(step)
+    expect(problemText(waiting, null, step)).toBe(step)
     // Whatever the probe reads, a check waiting on macOS is not a grant step.
     for (const reading of [grants(), grants({ accessibility: 'missing' }), grants({ screen_recording: 'missing' })]) {
       expect(grantStep(waiting, reading, true)).toBeNull()

@@ -54,6 +54,7 @@ vi.mock('framer-motion', async () => {
     motion,
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
     LayoutGroup: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
+    cubicBezier: () => (u: number) => u,
   }
 })
 

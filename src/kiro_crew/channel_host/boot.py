@@ -17,7 +17,7 @@ import asyncio
 import functools
 import logging
 from collections.abc import Awaitable, Callable, Collection
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -97,6 +97,69 @@ def workflows_on(orch: Any) -> bool:
     from kiro_crew.kas_workflows.engine import kas_workflows_enabled
 
     return kas_workflows_enabled(live.snapshot() or orch._cfg)
+
+
+def join_most(orch: Any, member: str | None) -> int:
+    """How many waiting messages one turn of a *member* entry joins, read per message
+    from the live config (else *orch*'s): ``channel_servers.join_waiting_max_messages``
+    on a Slack entry while ``channel_servers.join_waiting_messages`` is on, else 0."""
+    from kiro_crew.config import live
+
+    section = (live.snapshot() or orch._cfg).channel_servers
+    if member != "slack" or section.join_waiting_messages is not True:
+        return 0
+    return int(section.join_waiting_max_messages)
+
+
+@dataclass(frozen=True)
+class _Ready:
+    """A message ``boot.deliver`` judged, with everything the turn it starts carries."""
+
+    event: dict[str, Any]
+    text: str
+    #: How long its own text is in the turn (``deliver.message_size``).
+    size: int
+    trusted: bool
+    replies_to: frozenset[tuple[str, str, str]]
+    row_meta: dict[str, Any] | None
+    on_turn: Callable[[Any], None] | None
+    #: The thread the bot-turn count keeps, and whether this message moves it.
+    counted: str
+    wild_bot: bool
+    person: bool
+
+
+def _place(event: dict[str, Any]) -> tuple[str, str]:
+    """The conversation and thread a message was posted in; a conversation's top level
+    counts as one thread (a direct message's, a channel's), as the bot-turn count reads it."""
+    data = event["data"]
+    return str(data.get("conversation_id") or ""), str(data.get("thread_id") or "")
+
+
+def _joins(turn: list[_Ready], ready: _Ready, most: int) -> bool:
+    """Whether *ready* may join *turn*, the messages one turn already takes.
+
+    One sender and one thread per turn, as the repository owner ruled on the RFC's
+    open questions: so one reply destination, one ``[SLACK SENDER]`` block
+    and one card line, and no turn carries two senders' permissions. Each message
+    keeps the mark it has alone. A message over ``JOIN_LARGE_CHARS`` runs alone, and
+    the turn holds at most ``JOIN_TEXT_MAX`` characters of message text.
+    """
+    from kiro_crew.channel_host.shim import JOIN_LARGE_CHARS, JOIN_TEXT_MAX
+
+    first = turn[0]
+    sizes = [r.size for r in turn]
+    size = ready.size
+    return (
+        len(turn) < most
+        and ready.trusted == first.trusted
+        and _place(ready.event) == _place(first.event)
+        and ready.event["data"]["user_id"] == first.event["data"]["user_id"]
+        and ready.replies_to == first.replies_to
+        and ready.row_meta == first.row_meta
+        and size <= JOIN_LARGE_CHARS
+        and sum(sizes) + size <= JOIN_TEXT_MAX
+    )
 
 
 def wildcard_bot_turn_limit(orch: Any) -> int:
@@ -490,7 +553,9 @@ async def _start_channel_host(
         deliver_to_session,
         event_text,
         heard_message,
+        joined_text,
         listed_message,
+        message_size,
         owner_message,
         person_message,
         sender_meta,
@@ -499,6 +564,7 @@ async def _start_channel_host(
     from kiro_crew.channel_host.grouping import clear_stale, restart_names
     from kiro_crew.channel_host.host import DROPPED, ChannelHost
     from kiro_crew.channel_host.settings import entry_fingerprint, parse_servers
+    from kiro_crew.channel_host.shim import JOIN_LARGE_CHARS, Joined
     from kiro_crew.config.paths import data_home
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
     from kiro_crew.mcp_gateway.secret_uri import resolve_secret_uris
@@ -882,7 +948,14 @@ async def _start_channel_host(
             )
         return False
 
-    async def deliver(server: str, bot: str, session_key: str, event: dict[str, Any]) -> bool | str:
+    async def prepare(
+        server: str, bot: str, session_key: str, event: dict[str, Any], *, limit_bots: bool = True
+    ) -> bool | str | _Ready:
+        """What *event* would start: a :class:`_Ready` turn, False to hold it, or
+        ``DROPPED`` for an event taken off the queue that starts no turn.
+
+        *limit_bots* False skips the bot-turn limit (and its notice): for a post
+        judged behind a turn not yet started, whose count it would move."""
         # Asked per message, as the built-in channels do: a deny added after the
         # start holds new messages without a restart (the cursor stays put).
         if server in members and not await asyncio.to_thread(permitted, members[server]):
@@ -922,7 +995,7 @@ async def _start_channel_host(
             data.get("sender_is_bot") == "true" and data.get("user_id") not in spec.allow_senders
         )
         limit = wildcard_bot_turn_limit(orch)
-        if wild_bot and wild_bot_turns.count(thread) >= limit:
+        if limit_bots and wild_bot and wild_bot_turns.count(thread) >= limit:
             logger.info("channel host: %s: a thread reached the bot turn limit; dropped", server)
             send_note = wild_bot_turns.first_refusal(thread, "note") is not None
             unmark_line = (
@@ -954,22 +1027,22 @@ async def _start_channel_host(
         owner = trusted and owner_message(
             event, lambda user_id: is_owner(member, user_id, workspace, entry_owner)
         )
-        taken = await deliver_to_session(
-            lambda: orch.dashboard_state,
-            session_key,
-            await asyncio.to_thread(
-                event_text,
-                server,
-                event,
-                owner=owner,
-                trusted=trusted,
-                member=member,
-                entry_owner=entry_owner,
-            ),
+        text = await asyncio.to_thread(
+            event_text,
+            server,
+            event,
+            owner=owner,
             trusted=trusted,
-            # An untrusted turn may not start a workflow run under a grant; a turn
-            # that follows the grant itself is not held (``deliver_to_session``).
-            hold_under_grants=workflows_on(orch),
+            member=member,
+            entry_owner=entry_owner,
+        )
+        # Off the loop too: the cut redacts what it keeps.
+        size = await asyncio.to_thread(message_size, event)
+        return _Ready(
+            event=event,
+            text=text,
+            size=size,
+            trusted=trusted,
             # Its turn may answer in text where it came from (``reply_grant``).
             replies_to=(
                 frozenset({(server, bot, conversation)})
@@ -1006,15 +1079,108 @@ async def _start_channel_host(
                 if member == "slack" and data.get("kind") == "message"
                 else None
             ),
+            counted=thread,
+            wild_bot=wild_bot,
+            person=person,
+        )
+
+    async def start(session_key: str, turn: list[_Ready], *, joined: bool) -> bool:
+        """Start one turn in *session_key* with the messages of *turn*, which share
+        their mark, reply destination, sender and thread (:func:`_joins`).
+
+        *joined* (``channel_servers.join_waiting_messages`` on): the turn starts now or
+        the messages wait in the server's queue, never in the chat's own, and its text
+        is :func:`joined_text`'s. Off, one message's turn starts as it always did."""
+        first = turn[0]
+        # Start-only: a turn now, or the messages stay unacked in the server.
+        start_only: dict[str, Any] = {"admit": lambda slot: True} if joined else {}
+        taken = await deliver_to_session(
+            lambda: orch.dashboard_state,
+            session_key,
+            joined_text([r.text for r in turn]) if joined else first.text,
+            **start_only,
+            trusted=first.trusted,
+            # An untrusted turn may not start a workflow run under a grant; a turn
+            # that follows the grant itself is not held (``deliver_to_session``).
+            hold_under_grants=workflows_on(orch),
+            replies_to=first.replies_to,
+            row_meta=first.row_meta,
+            on_turn=first.on_turn,
         )
         # Counted once the turn started: a held message is tried again. Any event of
         # such a bot counts; only a person's plain message starts the count again (a
         # reaction to a threaded reply arrives without its thread id).
-        if taken and wild_bot:
-            wild_bot_turns.increment(thread)
-        elif taken and person and data.get("kind") == "message":
-            wild_bot_turns.reset(thread)
+        for r in turn if taken else ():
+            if r.wild_bot:
+                wild_bot_turns.increment(r.counted)
+            elif r.person and r.event["data"].get("kind") == "message":
+                wild_bot_turns.reset(r.counted)
         return taken
+
+    async def deliver(server: str, bot: str, session_key: str, event: dict[str, Any]) -> bool | str:
+        ready = await prepare(server, bot, session_key, event)
+        if not isinstance(ready, _Ready):
+            return ready
+        return await start(session_key, [ready], joined=join_most(orch, members.get(server)) > 0)
+
+    async def deliver_group(
+        server: str, bot: str, session_key: str, events: list[dict[str, Any]]
+    ) -> Joined:
+        """Start one turn with the front of *events*, the messages that waited.
+
+        The turn takes the longest run from the front that :func:`_joins` lets share
+        one turn, at most ``channel_servers.join_waiting_max_messages`` of them; an
+        event dropped on the way is taken with them. The message that ends the run
+        is not prepared twice for nothing: it is the next call's first.
+
+        Once the turn has a message, a bot's or app's post ends it unjudged: the
+        bot-turn count such a post is judged by moves only once the turn started. A
+        message held on the way holds the whole run."""
+        most = join_most(orch, members.get(server))
+        turn: list[_Ready] = []
+        lead = end = 0
+        for n, event in enumerate(events):
+            if turn and event["data"].get("sender_is_bot") == "true":
+                # Taken with the turn only when dropped for its conversation or its
+                # Bot; otherwise it ends the turn, and is judged once that started.
+                ahead = await prepare(server, bot, session_key, event, limit_bots=False)
+                if ahead is DROPPED and _place(event)[0] == _place(turn[0].event)[0]:
+                    # Its own conversation refused on the way: nothing starts.
+                    return Joined(lead, (), True)
+                if ahead is DROPPED:
+                    end = n + 1
+                    continue
+                if not isinstance(ahead, _Ready):
+                    return Joined(lead, (), True)
+                break
+            ready = await prepare(server, bot, session_key, event)
+            if ready is DROPPED:
+                if turn and _place(event)[0] == _place(turn[0].event)[0]:
+                    # Its own conversation refused on the way (a policy changed):
+                    # nothing in this run starts, and the next try judges it again.
+                    return Joined(lead, (), True)
+                lead = n + 1 if not turn else lead
+                end = n + 1
+                continue
+            if not isinstance(ready, _Ready):
+                # Held (a policy that now denies, a Bot moved): nothing in this run
+                # starts, and the next try judges it all again.
+                return Joined(lead, (), True)
+            if turn and not _joins(turn, ready, most):
+                break
+            turn.append(ready)
+            end = n + 1
+            if (
+                ready.size > JOIN_LARGE_CHARS
+                or len(turn) >= most
+                or event["data"].get("sender_is_bot") == "true"
+            ):
+                break
+        if not turn:
+            return Joined(lead, (), False)
+        if not await start(session_key, turn, joined=most > 0):
+            return Joined(lead, (), True)
+        return Joined(end, tuple(r.event for r in turn), False)
 
     async def card_line(
         server: str,
@@ -1074,6 +1240,8 @@ async def _start_channel_host(
         turn=lambda session_key: running_turn(orch, session_key),
         bot_id_outside=lambda bot_id: _builtin_wecom_on(orch, bot_id),
         may_stop=may_stop,
+        deliver_group=deliver_group,
+        join=lambda server: join_most(orch, members.get(server)),
         **host_kwargs,
     )
     hosts.append(host)

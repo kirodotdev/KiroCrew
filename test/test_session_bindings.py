@@ -310,6 +310,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "note_reinjection_landed": ("function", False, "958babeb61c8", "turn_context"),
     "note_session_head": ("function", False, "54494f94259c", "turn_context"),
     "note_stop": ("function", False, "1eda252b53bd", "teardown"),
+    "keep_stops_recordable": ("function", False, "958babeb61c8", "teardown"),
     "note_turn_landed": ("function", False, "958babeb61c8", "claims"),
     "open_replay_gap": ("function", False, "958babeb61c8", "teardown"),
     "has_open_replay_gap": ("function", False, "1eda252b53bd", "teardown"),

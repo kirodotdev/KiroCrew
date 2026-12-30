@@ -61,6 +61,10 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
     # ``_shutdown_and_exit`` runs this whole method under an ``asyncio.timeout_at``
     # deadline GRACEFUL_SHUTDOWN_SECS away, so this is that bound's deadline.
     graceful_deadline = asyncio.get_running_loop().time() + GRACEFUL_SHUTDOWN_SECS
+    from kiro_crew.dashboard import crash_marks
+
+    # First, before any record: a kill from here on is a planned exit, not a crash.
+    await crash_marks.mark_planned_exit()
     # Before any service a task run uses is stopped (memory just below, then the
     # MCP broker and sessions): a step those stops break is the shutdown, not the
     # run failing, so the runner leaves every active run for the restart to resume.
@@ -531,6 +535,11 @@ async def _stop_services_and_sessions(
 
     if cleanup_tasks:
         await asyncio.gather(*cleanup_tasks, return_exceptions=True)
+    # Drop the request limit gate, so a later gateway in this process installs its own.
+    # A prompt that still waits there keeps its own reference and ends with its task.
+    from kiro_crew.agent_sdk import request_limit
+
+    request_limit.uninstall()
 
     # An approval answered just before this stop may still be on its way to the
     # Owner approval record, written by a task nothing else awaits; the hard exit
@@ -751,6 +760,9 @@ def _install_shutdown_signal_handlers(self: GatewayOrchestrator) -> None:
             user_chose = sig == signal.SIGINT
 
             def _exit() -> None:
+                from kiro_crew.dashboard import crash_marks
+
+                crash_marks.record_marker(crash_marks.PLANNED_EXIT_SUFFIX)
                 if user_chose:
                     _mark_ctrl_c()
                 _force_exit()

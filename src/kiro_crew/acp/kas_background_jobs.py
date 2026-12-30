@@ -225,6 +225,10 @@ async def kas_jobs_on(runtime: Any, session_key: str, agent: str) -> bool:
     if on and not await asyncio.to_thread(auto_background_on, session_key):
         stated = MOVED_JOBS
     bt.record_session_jobs(session_key, stated)
+    # A chat that left Trust since the read above was not reloaded, as it had no record yet.
+    if on and bt.worker_chat_left_trust(session_key, agent):
+        on = False
+        bt.record_session_jobs(session_key, on)
     return on
 
 

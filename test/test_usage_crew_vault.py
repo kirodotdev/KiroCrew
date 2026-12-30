@@ -648,16 +648,22 @@ class TestUsageGateBypass:
         assert usage_limit_pause.hold_until() is None
 
     @pytest.mark.parametrize("reason", ["plan_without_limit", "api_key", None])
-    def test_another_account_with_no_reading_drops_the_old_hold(self, reason):
-        # B has no balance to show: its marker still ends A's hold.
+    def test_another_account_with_no_reading_drops_the_old_hold(self, monkeypatch, reason):
+        # B has no balance to show: its marker still ends A's hold. Only an answer wakes A's work.
         from kiro_crew import usage_limit_pause
 
-        sessions_mod._publish_usage({"credits_plan": 5.0, "credits_used": 1.0}, vault_fp=_FP_A)
-        usage_limit_pause.note_hold(10**12)
+        monkeypatch.setattr("kiro_crew.taskq.dependency._current", coordinator := MagicMock())
+        reading = {"credits_plan": 5.0, "credits_used": 1.0}
+        spent = [{"name": "w", "percent": 100.0, "resets_at": 10**12}]
+        sessions_mod._publish_usage({**reading, "windows": spent}, vault_fp=_FP_A)
+        usage_limit_pause.note_hold(10**12, from_usage=True)
         sessions_mod._cache_vault_failure(_FP_A, reason)
         assert usage_limit_pause.hold_until() == 10**12  # the same account keeps it
         sessions_mod._cache_vault_failure(_FP_B, reason)
         assert usage_limit_pause.hold_until() is None
+        assert coordinator.recovered.called is (reason == "plan_without_limit")
+        sessions_mod._publish_usage(reading, vault_fp=_FP_B)
+        coordinator.recovered.assert_called_once_with(usage_limit_pause.SCOPE)
 
     @pytest.mark.parametrize("back_to, held", [(_FP_A, True), (_FP_B, False)])
     def test_a_signed_out_marker_between_two_accounts_hides_no_change(self, back_to, held):

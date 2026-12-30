@@ -9,7 +9,8 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_answer_tasks``, ``_audit_tasks``, ``_kas_host_auth_logged``,
-``_kas_host_auth_failure_logged``, ``_kas_served_token_digest``,
+``_kas_host_auth_failure_logged``, ``_kas_served_token_digest``, ``_kas_sign_in_not_renewed``,
+``_kas_organization_blocked``,
 ``_mcp_consent_hooks``, ``_mcp_reattempts``, ``_mcp_sign_in``, ``_mcp_sign_in_apart``,
 ``_mcp_sign_in_ended_hooks``, ``_mcp_sign_in_offers``.
 
@@ -29,7 +30,11 @@ from kiro_crew.acp import kas_secret_storage
 from kiro_crew.acp._dispatch import redact_text
 from kiro_crew.acp._dispatch import reject_option_id as _reject_option_id
 from kiro_crew.acp.client import _is_safe_oauth_url, _loggable_request_id
-from kiro_crew.acp.kas_host_auth import HostAuthCallbackError, token_digest
+from kiro_crew.acp.kas_host_auth import (
+    HostAuthCallbackError,
+    HostSignInNotRenewed,
+    token_digest,
+)
 from kiro_crew.acp.kas_refused_sign_in import note_renewed, renewed_lately
 from kiro_crew.acp.kas_transport import (
     KAS_AUTH_CALLBACK_ERROR_CODE,
@@ -406,6 +411,11 @@ async def _answer_host_request(
         # once per reason: the engine re-asks about twice a second while signed
         # out, and every repeat of the same reason goes to DEBUG.
         reason = str(exc)
+        # Before the answer goes out: the engine's own error for the turn follows it.
+        self._kas_sign_in_not_renewed = isinstance(exc, HostSignInNotRenewed)
+        self._kas_organization_blocked = (
+            isinstance(exc, HostSignInNotRenewed) and exc.organization_blocked
+        )
         if self._kas_host_auth_failure_logged != reason:
             self._kas_host_auth_failure_logged = reason
             logger.warning(
@@ -430,6 +440,7 @@ async def _answer_host_request(
         return
     # A served callback ends the failure run, so the next failure warns again.
     self._kas_host_auth_failure_logged = None
+    self._kas_sign_in_not_renewed = self._kas_organization_blocked = False
     if digest is not None:
         self._kas_served_token_digest = digest
     if not self._kas_host_auth_logged:

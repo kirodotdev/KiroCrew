@@ -264,6 +264,9 @@ async function mountOpen() {
   })
   const ws = WS_INSTANCES[0]
   await act(async () => { ws.open() })
+  // The socket's first frame, which starts its one decision cards read; an unrouted
+  // type, so it does nothing else and the scenario's first frame is not the socket's.
+  act(() => { ws.frame({ type: 'no_such_frame', data: {} }) })
   await act(async () => { await new Promise(r => setTimeout(r, 0)) })
   act(() => { drainFrames() })
   trace = []
@@ -1632,6 +1635,7 @@ const EXPECTED_FRAMES: Record<string, string[]> = {
 const EXPECTED_LIFECYCLE: Record<string, string[]> = {
   "first connect": [
     `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    'query cancelQueries ["decision-cards"]',
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
@@ -1658,6 +1662,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
   "reconnect catch-up": [
     'action dashboard/sseDisconnected undefined',
     `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    'query cancelQueries ["decision-cards"]',
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
@@ -1729,6 +1734,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'action chat/reconcileWorkflowRuns []',
     'query setQueryData ["command-center","workflows"]',
     'action chat/setAutomations {"records":[],"legacyComplete":true,"structuredComplete":true,"protectedSlots":[]}',
+    'query invalidateQueries ["session-automation"]',
     'action notifications/fetch/fulfilled',
     'action chat/resyncWaitingSideConversations/fulfilled',
     'action chat/refreshSlot/fulfilled',
@@ -1736,6 +1742,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
   "reconnect after an update restart reloads": [
     'action dashboard/sseDisconnected undefined',
     `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    'query cancelQueries ["decision-cards"]',
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
@@ -1753,6 +1760,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
   "forceReconnect": [
     'close',
     `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    'query cancelQueries ["decision-cards"]',
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
@@ -1822,6 +1830,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'action chat/reconcileWorkflowRuns []',
     'query setQueryData ["command-center","workflows"]',
     'action chat/setAutomations {"records":[],"legacyComplete":true,"structuredComplete":true,"protectedSlots":[]}',
+    'query invalidateQueries ["session-automation"]',
     'action notifications/fetch/fulfilled',
     'action chat/resyncWaitingSideConversations/fulfilled',
     'action chat/refreshSlot/fulfilled',
@@ -1831,6 +1840,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'close',
     'action chat/setVoicePlaying false',
     `connect ws:/api/ws?caps=slot_patch,slot_diff.1,slot_diff.2,fold_delta.1,fold_delta.2,chunk_scope.1${TAB_Q}`,
+    'query cancelQueries ["decision-cards"]',
     'send {"type":"chunk_watch","slots":["slot-a"]}',
     'query invalidateQueries ["crew-log-projections"] {"cancelRefetch":false}',
     'query invalidateQueries ["config-pending"] {"cancelRefetch":false}',
@@ -1886,6 +1896,7 @@ const EXPECTED_LIFECYCLE: Record<string, string[]> = {
     'action chat/setVoicePlaying false',
   ],
   "frames inside the reconnect catch-up window": [
+    'query cancelQueries ["decision-cards"]',
     'action notifications/addNotification {"kind":"info","title":"Replayed","ts":"1790000009"}',
     'event mc-notification {"kind":"info"}',
     'query invalidateQueries ["global-approvals"]',

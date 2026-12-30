@@ -29,6 +29,7 @@ from kiro_crew.browser_harness import (
     local_network,
     supervisor,
 )
+from kiro_crew.browser_harness.relay import RelayClosed
 from kiro_crew.browser_harness.supervisor import HarnessSupervisor
 from kiro_crew.security import paths_lists
 from kiro_crew.testing.wait import async_wait_until, await_until
@@ -1030,12 +1031,19 @@ class _Child:
 
 
 async def _start_with_a_chromium_that_exits(
-    short_home: Path, exe: Path, monkeypatch: pytest.MonkeyPatch, code: int
+    short_home: Path,
+    exe: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    code: int,
+    *,
+    closed_relay: bool = False,
 ) -> tuple[HarnessSupervisor, list[object]]:
     """Run a start whose Kiro's Chromium is the script *exe*, which exits *code*.
 
     The daemon is a fake that never pings, so the browser's exit is what fails the
-    start. Returns the supervisor and the children the start stopped.
+    start. With *closed_relay* the relay already reads as closed at the start's first
+    request, as it does when the browser dies at load, and no daemon is launched.
+    Returns the supervisor and the children the start stopped.
     """
     exe.chmod(0o755)
     monkeypatch.setattr(
@@ -1071,7 +1079,10 @@ async def _start_with_a_chromium_that_exits(
             return "http://127.0.0.1:1/s"
 
         async def send(self, method: str, params: Any = None, *_a: Any, **_k: Any) -> Any:
-            return {}  # the local-network grant at start
+            # The local-network grant at start, on the pipe of a browser that is gone.
+            if closed_relay:
+                raise RelayClosed("relay is not connected")
+            return {}
 
         async def close(self) -> None:
             await self.upstream.close()
@@ -1094,20 +1105,24 @@ async def _start_with_a_chromium_that_exits(
     monkeypatch.setattr(sup, "_spawn", spawn)
     monkeypatch.setattr(sup, "_ipc_ping", no_ping)
     monkeypatch.setattr(supervisor, "_stop_process", stop)
-    with pytest.raises(supervisor.BrowserUnavailable, match=f"exited with code {code}"):
+    with pytest.raises((supervisor.BrowserUnavailable, RelayClosed)) as failed:
         await sup.ensure()
-    assert daemon in stopped
+    assert isinstance(failed.value, supervisor.BrowserUnavailable), failed.value
+    assert f"exited with code {code}" in str(failed.value)
+    assert (daemon in stopped) is not closed_relay
     return sup, stopped
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the pipe launcher is POSIX-only")
+@pytest.mark.parametrize("closed_relay", [False, True])
 @pytest.mark.asyncio
 async def test_a_chromium_missing_a_library_fails_the_start_naming_it(
-    short_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    short_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closed_relay: bool
 ) -> None:
     """Kiro's Chromium exits 127 at load when a shared library is missing. The start
     reports that at once with the loader's line, instead of waiting out the daemon's
-    deadline for "the Harness daemon did not start in time"."""
+    deadline for "the Harness daemon did not start in time", or answering with the
+    closed relay's "relay is not connected"."""
     exe = tmp_path / "chrome"
     exe.write_text(
         "#!/bin/sh\n"
@@ -1116,8 +1131,45 @@ async def test_a_chromium_missing_a_library_fails_the_start_naming_it(
         "exit 127\n",
         encoding="utf-8",
     )
-    sup, _ = await _start_with_a_chromium_that_exits(short_home, exe, monkeypatch, 127)
+    sup, _ = await _start_with_a_chromium_that_exits(
+        short_home, exe, monkeypatch, 127, closed_relay=closed_relay
+    )
     assert "error while loading shared libraries: libnss3.so" in sup.status()["detail"]
+
+
+#: What a step of the start raises when the browser is gone: the closed relay, or the
+#: sign-in interception that could not be turned on over it.
+_GONE_BROWSER_ERRORS = [
+    RelayClosed("relay is not connected"),
+    supervisor.BrowserUnavailable("could not turn on the browser's sign-in interception"),
+]
+
+
+@pytest.mark.parametrize("error", _GONE_BROWSER_ERRORS, ids=["relay", "sign_in"])
+@pytest.mark.parametrize("browser", ["none", "running", "exited"])
+@pytest.mark.asyncio
+async def test_a_failed_step_names_the_exit_only_of_a_browser_that_exited(
+    monkeypatch: pytest.MonkeyPatch, browser: str, error: Exception
+) -> None:
+    """The person's own browser, or a Kiro's Chromium that is still running, has no
+    exit code to name: the step's own error stands."""
+
+    class Browser:
+        async def wait(self) -> int:
+            if browser == "running":
+                await asyncio.Event().wait()
+            return 127
+
+    if browser == "running":
+        monkeypatch.setattr(chromium_stderr, "EXIT_WAIT_SECS", 0)
+    proc: Any = None if browser == "none" else Browser()
+    with pytest.raises((supervisor.BrowserUnavailable, RelayClosed)) as failed:
+        async with chromium_stderr.naming_exit(proc, lambda code: f"exited with code {code}"):
+            raise error
+    if browser == "exited":
+        assert str(failed.value) == "exited with code 127"
+    else:
+        assert failed.value is error
 
 
 #: Chromium's zygote line on a host that refuses it a user namespace, as it writes

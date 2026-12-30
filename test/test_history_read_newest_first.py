@@ -30,9 +30,9 @@ def paged(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     pages: list[int] = []
     real = TranscriptReadProjection._read_message_range
 
-    def counted(self, key, start, end, index):
+    def counted(self, key, start, end, index, **how):
         pages.append(end - start)
-        return real(self, key, start, end, index)
+        return real(self, key, start, end, index, **how)
 
     monkeypatch.setattr(TranscriptReadProjection, "_read_message_range", counted)
     return pages
@@ -90,9 +90,9 @@ def test_provenance_reads_only_the_newest_page_and_matches_the_full_read(
     pages: list[int] = []
     real = TranscriptReadProjection._read_message_range
 
-    def counted(self, key, start, end, index):
+    def counted(self, key, start, end, index, **how):
         pages.append(end - start)
-        return real(self, key, start, end, index)
+        return real(self, key, start, end, index, **how)
 
     monkeypatch.setattr(TranscriptReadProjection, "_read_message_range", counted)
     monkeypatch.setattr(

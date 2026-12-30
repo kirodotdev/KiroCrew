@@ -617,6 +617,12 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         )
     try:
         await asyncio.to_thread(_claim_binding)
+        # Persist before publishing, like the pause and unlink routes: from here on
+        # the notice in the channel, the transcript that follows it, the slots push
+        # and the `{ok, ...}` answer all report a link the user acts on. The claim
+        # ran off the loop, where a batch writes the file inline without a disk
+        # sync, so this await writes it again, synced. A failure here undoes the claim.
+        await state.sessions.aflush()
     except ConversationOwnershipConflict:
         # The precheck above covers the common case; this is the genuine race —
         # someone claimed the conversation while this request was resolving. Report
@@ -649,14 +655,6 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "failed to create channel link", "code": "channel_link_failed"}, status=502
         )
-    # Persist before publishing, like the pause and unlink routes: from here on
-    # the notice in the channel, the transcript that follows it, the slots push
-    # and the `{ok, ...}` answer all report a link the user acts on. The claim
-    # above ran off the loop, where a batch writes the file inline on the way
-    # out, so this await normally finds nothing owed -- it is here so the four
-    # publish sites share one visible contract that does not hinge on which
-    # thread the claim happened to run on.
-    await state.sessions.aflush()
 
     try:
         # Recheck at the actual send boundary as well: target resolution can

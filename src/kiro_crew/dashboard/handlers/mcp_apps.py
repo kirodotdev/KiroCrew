@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 
 from aiohttp import web
 
@@ -36,14 +37,15 @@ from kiro_crew.dashboard.chat_utils import (
 from kiro_crew.dashboard.handlers._shared import (
     _is_restricted_session,
     _read_session_key,
+    is_restricted_session_key,
     require_owner_dashboard_request,
 )
 from kiro_crew.dashboard.state import _displaying_slot, load_window_off_loop
-from kiro_crew.mcp_apps_render import SPOOL_ORIGIN_KAS, load_spool
+from kiro_crew.mcp_apps_render import SPOOL_ORIGIN_KAS, load_spool, rebuild_frame
 from kiro_crew.mcp_gateway import transport
 from kiro_crew.mcp_gateway.backend import _mcp_apps_enabled
 from kiro_crew.mcp_gateway.rewriter import default_socket_path
-from kiro_crew.sel import SecurityEventLog
+from kiro_crew.sel import SecurityEventLog, sel, sel_is_warm
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +115,7 @@ async def _gateway_app_call(frame: dict) -> dict:
 
 
 async def _gate_app_capability_request(
-    request: web.Request, spool_id: str, operation: str
+    request: web.Request, spool_id: str, operation: str, *, audit_missing: bool = True
 ) -> tuple[dict | None, str, web.Response | None]:
     """The shared gate ladder for app-capability endpoints.
 
@@ -152,7 +154,9 @@ async def _gate_app_capability_request(
 
     Every denial is SEL-audited — an unknown/expired spool id or a foreign
     session key reaching an app-capability endpoint is a denied capability
-    presentation worth the trail.
+    presentation worth the trail. ``audit_missing=False`` leaves out only the
+    unknown/expired record, for a caller whose miss is routine (a rebuild of an
+    old row); every other rung is audited either way.
     """
 
     caller_session = _read_session_key(request)
@@ -188,7 +192,10 @@ async def _gate_app_capability_request(
 
     record = await asyncio.to_thread(load_spool, spool_id)
     if record is None:
-        _audit_denied(operation, caller_session, f"unknown_or_expired_spool spool_id={spool_id}")
+        if audit_missing:
+            _audit_denied(
+                operation, caller_session, f"unknown_or_expired_spool spool_id={spool_id}"
+            )
         return (
             None,
             caller_session,
@@ -213,21 +220,114 @@ async def _gate_app_capability_request(
             ),
         )
 
+    # The restricted check above reads the SUPPLIED spelling; a dashboard slot alias
+    # can name a restricted session under another key. The record binds the session
+    # that produced the app (and the caller resolved to it), so judge those keys too.
+    state = request.app["state"]
+    for bound in (record_session, caller_canonical):
+        if bound and is_restricted_session_key(state, bound):
+            _audit_denied(operation, caller_session, "restricted_session_block")
+            return (
+                None,
+                caller_session,
+                web.json_response(
+                    {"error": "not available in this session", "code": "restricted_session"},
+                    status=403,
+                ),
+            )
+
     return record, caller_session, None
 
 
 def _audit_denied(operation: str, caller_session: str, resources: str) -> None:
-    """SEL-audit one denied app-capability presentation (audit never breaks the deny)."""
+    """SEL-audit one denied app-capability presentation (audit never breaks the deny).
+
+    Called on the event loop. A warm log only enqueues to its writer thread; a cold
+    one reads files on first use, so that write goes to the executor instead.
+    """
+
+    def _write() -> None:
+        try:
+            sel().log_api_access(
+                caller=caller_session or "unknown",
+                operation=operation,
+                outcome="denied",
+                source="dashboard",
+                resources=resources,
+            )
+        except Exception:  # pragma: no cover — audit must not break the deny
+            logger.debug("SEL audit for denied %s failed", operation, exc_info=True)
+
+    if sel_is_warm():
+        _write()
+        return
     try:
-        SecurityEventLog().log_api_access(
-            caller=caller_session or "unknown",
-            operation=operation,
-            outcome="denied",
-            source="dashboard",
-            resources=resources,
+        asyncio.get_running_loop().run_in_executor(None, _write)
+    except RuntimeError:  # no loop: not on the event loop, so blocking is fine
+        _write()
+
+
+_REBUILD_SPOOL_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
+#: Longest ``mid`` the route accepts, the same bound a claim keeps on a row id.
+_REBUILD_MAX_MID_LEN = 128
+
+
+async def api_mcp_apps_rebuild(request: web.Request) -> web.Response:
+    """POST /api/mcp-apps/rebuild — the render payload of a row whose app was claimed.
+
+    Body ``{"spool_id": str, "mid": str}``: the row's ``meta.mcp_app_ref.spool_id``
+    and its own ``meta.mid``. For a reload, a reopened chat, or an unattended turn
+    whose one live send reached no browser.
+
+    The gate ladder is the one ``/call`` and ``/message`` use (operator flag,
+    authenticated owner, restricted session, record inside its TTL, record session).
+    On top of it, the record must be session-bound and its claim sidecar must name
+    that session and this ``mid`` (``mcp_apps_render.rebuild_frame``), so a rebuild
+    is keyed on the row the claim recorded and never on a marker. Every case where
+    the app cannot be shown answers one 404 ``unknown_app``, which the client shows
+    as the existing notice. The reply carries the ``callback_secret`` the live frame got,
+    in an owner-authenticated response only; there is no broadcast fallback.
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+    if not isinstance(body, dict):
+        return web.json_response(
+            {"error": "request body must be a JSON object", "code": "invalid_body"},
+            status=400,
         )
-    except Exception:  # pragma: no cover — audit must not break the deny
-        logger.debug("SEL audit for denied %s failed", operation, exc_info=True)
+    spool_id = body.get("spool_id")
+    mid = body.get("mid")
+    if not isinstance(spool_id, str) or not _REBUILD_SPOOL_ID_RE.match(spool_id):
+        return web.json_response({"error": "invalid spool_id", "code": "invalid_body"}, status=400)
+    if not isinstance(mid, str) or not mid or len(mid) > _REBUILD_MAX_MID_LEN:
+        return web.json_response({"error": "invalid mid", "code": "invalid_body"}, status=400)
+
+    # A rebuild of a row whose record has expired is routine browsing of an old
+    # chat, not a refused presentation, so that miss is not audited. Every other
+    # denial on the ladder still is.
+    record, caller_session, denied = await _gate_app_capability_request(
+        request, spool_id, "mcp-apps.rebuild", audit_missing=False
+    )
+    if denied is not None:
+        return denied
+    assert record is not None  # _gate returns a record whenever denied is None
+    # The claim was written under the record's own session key, which the gate
+    # has just matched against the caller. A record with no binding has no
+    # session to match the claim against, so it is not rebuilt.
+    record_session = str(record.get("session_key") or "")
+    frame = (
+        await asyncio.to_thread(rebuild_frame, record, spool_id, record_session, mid)
+        if record_session
+        else None
+    )
+    if frame is None:
+        _audit_denied("mcp-apps.rebuild", caller_session, f"row_not_claimed spool_id={spool_id}")
+        return web.json_response(
+            {"error": "unknown or expired app", "code": "unknown_app"}, status=404
+        )
+    return web.json_response({"app": frame})
 
 
 async def api_mcp_apps_call(request: web.Request) -> web.Response:

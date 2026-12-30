@@ -351,6 +351,23 @@ async def test_each_key_an_entry_keeps_for_kiro_crew_alone_is_judged(
 
 
 @pytest.mark.asyncio
+async def test_a_limit_from_the_checkouts_hooks_folder_is_not_called_the_files(
+    agents_dir, setting, monkeypatch, caplog
+):
+    """The folder-hooks mark comes from the checkout, not the agent's file, so the
+    reason names a limit the agent carries."""
+    caplog.set_level(logging.INFO, logger="kiro_crew.acp.kas_subagent_targets")
+
+    batch = await _mounted_with(agents_dir, setting, monkeypatch, {"_crewFolderPreToolHooks": True})
+
+    assert _kept_out(batch)
+    assert (
+        "'mine' of 'kirocrew' is not registered: it carries a Kiro Crew setting, such as "
+        "a blocked web address, that is not applied to a sub-agent"
+    ) in caplog.text
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["_crewSomethingNew", "_somethingNew"])
 async def test_a_key_nobody_judged_keeps_the_agent_out(agents_dir, setting, monkeypatch, key):
     assert _kept_out(await _mounted_with(agents_dir, setting, monkeypatch, {key: ["x"]}))

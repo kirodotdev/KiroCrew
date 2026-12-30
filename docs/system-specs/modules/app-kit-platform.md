@@ -474,7 +474,9 @@ renderer, ChatPage's override and the crew window's sent-file row all call it.
 It accepts a JSON record with a non-empty string `filename`. Optional
 `content_type` and `description` fields must be strings when present, and
 `size` must be a number. Omitted optional fields remain valid; other fields are
-dropped. Anything else (invalid JSON, `null`, a non-object, a missing or empty
+dropped. The record's `path` (the outbox file's absolute path, as the gateway
+wrote it) is kept when it is an absolute path and dropped otherwise, without
+rejecting the record: it only decides whether the card can open the file. Anything else (invalid JSON, `null`, a non-object, a missing or empty
 `filename`, malformed metadata) is rejected, so malformed metadata never
 reaches `FileCard`. The surfaces differ only in what they draw: the crew window
 names the peer's file in a line of text rather than a card, and for a rejected
@@ -509,8 +511,23 @@ Every Save on a `FileCard` links to `/api/outbox/<filename>?download=1`, which
 the gateway answers with `Content-Disposition: attachment`. The `download`
 attribute alone is not enough: a browser that ignores it follows the header,
 and the outbox serves a PDF `inline`, so Save would open a viewer instead of
-saving. Players and previews keep the plain URL. A non-media file, a PDF
-included, keeps the whole card as its Save link.
+saving. Players and previews keep the plain URL.
+
+A non-media file (any type other than audio, video and a raster image, so an
+SVG and a PDF included) opens in the side panel. The card hands the record's
+`path` to the host's `onFileOpen`, the same callback a file-path link in a reply
+calls, so the panel picks the viewer and shows its own "can't be previewed"
+page for a type it cannot draw; the card never branches on the type. The
+card-wide Open control is a button laid under the header, and Save is a
+separate link above it, never nested in it. A host with no `onFileOpen` (an
+embed without a side panel), or a record with no `path`, keeps the whole card as
+its Save link.
+
+Every card draws its type glyph with `FileGlyphBox`
+(`components/chat-input/AttachmentTile.tsx`), the same 40 px box a composer
+tile and a sent message's attachment card use. The icon and its colour come
+from `fileTypeIcon` (`lib/fileTypeIcon.ts`), which every file icon in the
+dashboard resolves through, so one file looks the same wherever it appears.
 
 ## Host-mediated chat launch and cron toggles
 
@@ -622,6 +639,18 @@ the cache first (`PermissionError`, SEL-audited), then, as `set_enabled` does,
 against the store: the run does not start for a job gone or owned by another app
 by then. Like the Run button it runs a paused job, and the fire-time vet still
 applies. There is no sync form: the run starts as a task on the running loop.
+
+An app's cron run history goes with its jobs. Disable and uninstall
+(`CronSDK.remove_all` and `remove_all_async`) and the boot disarm
+(`disarm_app_crons_for_execution`) call `CronService.remove_jobs_by_owner` with
+`delete_history=True`, so each removed job's `cron-history/<id>.jsonl` and index
+rows are deleted, as for any removal a caller asks for by id. Only the removed
+app's own jobs are touched. An app job's id is random, so a re-enabled job could
+never show the old history and nothing else would ever delete it. The other
+by-owner removals leave `delete_history` off and keep the history: a reload retire
+(`retire_app_crons_for_reload`), whose app stays installed, and a revoked Crew API
+grant's schedules (`remove_grant_schedules`). Pinned by
+`test/test_cron_remove_deletes_history.py`.
 
 `CronSDK.list_jobs_async(include_disabled=False)` (seam level 27) is the service's own
 fresh read, `CronService.list_jobs_async` (the store re-read under its lock on a worker
@@ -758,8 +787,8 @@ A refused press shows one plain sentence, chosen by `stopRefusalCopy` in
 | Reason | Read from | Message (`components.chatPane.*`) | Detail line |
 |---|---|---|---|
 | proxy sign-in | `edgeChallenge` | the proxy's own remedy text (`r.error`) | none |
-| signed out | `authRequired` | `stop_failed_signed_out`: "You're signed out, so nothing was stopped. Sign in again, then press Stop." | none |
-| not found | `code: slot_not_found` or HTTP 404 | `stop_failed_not_found`: "This chat wasn't found, so nothing was stopped. Reload the page." | none |
+| signed out | `authRequired` | `stop_failed_signed_out`: "You're signed out. Sign in again, then press Stop." | none |
+| not found | `code: slot_not_found` or HTTP 404 | `stop_failed_not_found`: "This chat wasn't found. Reload the page." | none |
 | server error | HTTP 5xx | `stop_failed_server`: "The server hit a problem and couldn't stop this turn. Press Stop again." | backend text |
 | other | anything else | `stop_failed`: "Couldn't stop this turn. Press Stop again." | backend text |
 
@@ -1963,6 +1992,15 @@ only, at most 20 of each list and a count of the rest
 the agent's spec is written (`_apply_agent_mcp_policy`'s `applied`), so a declined or
 failed write records no change, and neither does a start that derives the spec and the
 template record the files already hold: it writes and audits nothing.
+
+The spec can hold what the global config holds for a server it switches off, `env` values
+included, and it lies outside the data home. So each write of the spec, of its template
+record and of a copy of the spec (`<app>--<agent>.edits`, `apps/agent_copies.py`) passes the
+mode a write with no mode would give, less the group and other bits
+(`agent_copies.owner_mode`, 0600 under umask 022). A file that is left in place is not touched, so one written wider before keeps its
+mode until it is next written: changing a mode moves the file's change time, which the
+hook gates read (`hook_event_governance._supplier_holds`). On Windows a mode carries no
+access control and the files keep the folder's access list.
 
 A policy that cannot be read never reads as "grant nothing, deny nothing". An absent
 file declares nothing, as before. A file that is there but is not a JSON object (not
@@ -4468,7 +4506,12 @@ id of the form the gateway issues (eight lowercase hex digits), the install dial
 app's page, the enable dialog and `kirocrew app enable` add two lines
 (`session_approval_channels`, `session_approval_channels_lasting`): what the
 grant lets the app answer there, the three trust answers included, and how long
-that trust lasts. The path test is `callsChannelApprove` (website) and
+that trust lasts. On the app's page the box that holds the paths the owner has
+not approved yet (an update's added paths, or every declared path when approvals
+are stored and their `api` list is empty or missing) shows the same two lines
+when `permissions.sessionApproval` is JSON `true` and a held entry admits the
+route: approving them there opens no consent dialog, so that box is where the
+owner reads them. The path test is `callsChannelApprove` (website) and
 `_calls_channel_approve` (CLI), one rule: pytest holds its rows and sweeps to
 `_api_pattern_matches` by run over ids of that form, takes real ids from
 `ChannelManager.create` and `Channel.add_agent`, and holds the website's id
@@ -8570,6 +8613,19 @@ the gate turns the tree away before any copy into the app directory is made.
 With a preserved `data/` awaiting, the shipped entry is replaced by the
 directory that is put back, and the same source installs.
 
+**What a power cut leaves.** A file system may commit a new file's name long before
+its bytes, so files that were only written can come back empty, the record included,
+and an empty record reads as an app that is not installed. `update_app` therefore puts
+the new tree on disk (`tree_sync.sync_tree`, eight files at a time) before it moves the
+first old entry out, and syncs the protected UI script copy, the approved permissions
+and the new `installed.json` under their final names while the old version can still be
+put back. A disk that refuses one of these syncs rolls the update back. Built-in
+adoption updates through `update_app`, so the first start after an upgrade is covered,
+and `replace_legacy_app_secret` syncs the new secret before it removes the old file. `install_app`
+syncs the same things before it writes the record, and it stores the app's secret before
+the record too, since nothing gives an installed app a missing one. A refused sync fails
+the install and leaves no record.
+
 **What a killed update leaves.** `update_app` holds a token
 (`<pid>-<8 hex>`) in `.<name>-update-inflight` across the swap and never moves the
 app directory, its `data/` or its `.app_secret`, so a sandbox already running keeps
@@ -11898,7 +11954,7 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 | 3 | the `agentTools` ceiling (`app_agent_tools.adopted_first_party_apps`, `_within_wheel_copy`) | **handled**: the frozen `agentTools` is the ceiling and stays in the deny universe; a row without it lists nothing, and a call is refused as `unknown_tool` (`dashboard/handlers/app_agent_tools.py`, `mcp_tools/app_tools.py`) | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 4 | the gate's `app-own-tools` row (`own_agent_tools.gate_grants`: the wheel agent map and the wheel `agentTools`) | **handled** through the frozen `agentNames` (frozen beside a server or a tool) and row 3; a row without their frozen inputs approves nothing, so the app's own agent's calls to its own tools ask | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 5 | the built-in seam providers (a deleted copy's `builtins/<package>/seams.py`) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's, frozen in its row, stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is **handled from level 33** for a record adopted under pin trust whose tree ships the `backend.seams:register` hook (§30, "An adopted tree whose wheel copy is gone"); without such a record or hook it answers None, so its core callers degrade. The pinned aws-control tree's hook registers nothing: the tree registers `aws_account_policy` through `ctx.seams` (level 66) while the app is enabled, so while the app is off the consent card degrades and the project pill reads the profile's settings itself. Releases 0.1.2 and 0.1.8, which a host may have adopted, register it from the hook, so there it answers whether or not the app is enabled. No core caller asks `crew_runtime`. `transfer_staging` needs no provider since level 33 (§51) | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed, without a pin-trusted tree that ships the hook (providers) | none: no copy that ships registers a provider |
-| 6 | the built-in host grants (a copy's `builtins/<package>/host_grants.py`) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record (read on each request; while that read raises, every path a frozen row could name is refused), and its strict internal paths, BUILD rlimit and forwarded variables apply only to a record adopted under pin trust; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
+| 6 | the built-in host grants (a copy's `builtins/<package>/host_grants.py`) | **handled**: the row's frozen `hostGrants` stands in (`builtin_host_grants.frozen_host_grants`, § 34): its relay credential paths stay in `kiro_relay.limits`' relay refusal whatever the record (read on each request; while that read raises, every path a frozen row could name is refused), and its BUILD rlimit and forwarded variables apply only to a record adopted under pin trust, and its strict internal paths to any app ever adopted (ledger) or record from the pin's repository; a row without it grants nothing, so dev-fleet's two pod-token mint routes would leave the relay refusal, which `adoption_pin.py verify` refuses for a copy that shipped grants | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 8 | not a wheel read: `registry_pipeline/install._adoption_pending` with `builtin_adoption.pending_install_refusal` | when STAGE is refused (rows 1 and 7), the builtin-owned record runs no code and an App Store install is refused `adoption_pending` with a message saying the app "stays a built-in app", which no longer holds: a dead end | fail-closed, no way out | the apps of rows 1 and 7 |
 | 9 | the built-in leg of `credential_masks` (`_builtin_manifests`) and `agent_readonly_dirs` | **handled**: the frozen `credentialMasks` and `agentReadOnlyDirs` stay in the built-in leg (`_frozen_builtin_declarations`); a row without them narrows to the installed leg (the record's `app.json`), so an adopted record keeps its own masks and read-only dirs | narrows to the installed declaration only without the frozen copy | none once the deletion PR freezes the copy |
@@ -12006,6 +12062,38 @@ pending review (`PendingEditBlocksSave`) is not a refusal of the pin: the outcom
 built-in keeps running, and the next boot tries again. The pass logs one warning
 naming the pending file and every waiting pin, each trace at DEBUG. Recording the
 legacy nav of an already adopted app waits the same way, logged at DEBUG only.
+
+**Healing a lost adoption** (`apps/builtin_adoption_heal.py`, called from a start's first
+STAGE pass only, so a later retry cannot meet an app started since; a record on another
+commit than the pin's is healed only for a strictly newer pin version). A save from a stale copy of `config.json` can drop an adoption's marker and grant
+together; the config writer now refuses a write that drops a marker (`config/bot_loss.py`),
+and this puts back what was already lost. A pin qualifies when its ledger reads `adopted`,
+no marker exists (revoke and uninstall keep it), the record is installed from the pin's
+repository at a version no newer than the pin, and the pin's execution grant is missing. The tree
+of a running app is never swapped, decided by what cannot change back during one boot
+(`apps/boot_latch.py`, one process's memory): the boot apply pass writes down the adopted apps
+that cannot run when it ends, and only those are healed; every "allowed" answer of the execution
+gate latches the app as possibly run, as do app MCP entries the boot could not remove or could
+not read back; an app the backend pidfile names before the apply pass ends or reaps anything,
+or every app when the pidfile cannot be read, waits for a restart, logged once per start with the
+reason. A clean stop leaves no row. A row an earlier start or stop already dropped is not seen; a damaged pidfile is
+set aside, so the next start reads a clean one. A row the reap can never resolve keeps the app
+waiting. While the heal swaps an app the gate
+refuses it, and the app is started right after. An app left this way can still be allowed by the
+owner from its own page (turn it off and on, then accept). A later boot looks again, also for an app
+whose record a killed heal had removed: recovery brings it back after the list was taken. Neither
+ledger nor record decides what runs: the pinned tree is fetched and verified as on first
+adoption, every APPLY refusal applies (policy, permissions, a conflicting grant), the
+verified tree is swapped in with the old app files moved to `<home>/app-adoption/backup/`
+(`data/` and `.app_secret` stay in place), and only a swap that succeeded is granted. Before
+anything moves, the swap marks the old files as kept in the staging folder, and the leftover
+sweep never deletes marked files, whatever the config says. A record a
+killed swap removed is recovered first. A crash in between leaves
+no grant and the next start runs it again. A failure leaves the app as it is until the next
+start, with a `heal_failed` audit row; success writes `healed` naming the backup. A revoke
+made before the config was lost cannot be seen and is undone. `app-adoption/` is read-only
+in the agent sandbox and write-fenced from its file tools. Pinned by
+`test/test_builtin_adoption_heal.py`. A healed app whose copy this build still ships is started by the next boot. Its strict internal paths apply under its real host grant, and also when it is in the boot's list above (before the list is taken, while it may not run and its ledger reads `adopted` or its record is from the pin's repository), so they are in place before a heal, or a killed one, puts the record and grant back. One the blanket setting runs without a grant has none.
 
 **A stdio MCP server through adoption** (`apps/builtin_adoption_mcp.py`,
 `adopted_mcp_servers_refusal`, called from the E10 check). A pinned tree may declare
@@ -14934,7 +15022,9 @@ a program that keeps running while the app reads its output, and hands back a
   `redaction_switch.always_scan` (an app is never the owner alone, so no owner view or
   seam the start ran in can stand the credential pass down), and cut into `ChildLine`s
   of at most `max_line_chars` (the rest of a longer line is dropped and the line marked
-  `truncated`). The CPU work runs off the event loop. Output the pass cannot redact (a
+  `truncated`; the carriage return of a CRLF break takes no room, so a line of exactly
+  `max_line_chars` is whole with either ending, even when the pair arrives in two
+  reads). The CPU work runs off the event loop. Output the pass cannot redact (a
   companion that cannot compose raises) never reaches the app: the child is stopped
   (`redaction_failed`) and the rest of the pipe is read and dropped, and a reader that
   fails for any other reason stops the child too. At most `max_buffered_lines` lines
@@ -15717,7 +15807,8 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   same way and matched the same way, pane reads or not (`APP_REFUSED_READS`): a listing
   and a search of the files of the computer the pod runs on (`/api/browse-files`,
   `/api/file-search`), the audit rows (`/api/sel/events`), the memory history
-  (`/api/memory/history`), a chat's export (`/api/chat/slots/{slot}/export`), the
+  (`/api/memory/history`), a chat's export (`/api/chat/slots/{slot}/export`), a picture an
+  answered decision card left in its chat (`/api/chat/slots/{slot}/card-picture/{name}`), the
   knowledge export (`/api/knowledge/export`) and a prompt as it was sent
   (`/api/telemetry/prompt-as-sent`). A pod runs with its owner's home, so the list also
   holds the reads that answer from that home or for a folder the caller names
@@ -19576,8 +19667,9 @@ a platform without the pinned walk refuses (`unsupported_platform`), as the buil
 sessions backup did on Windows, an archive that cannot be built is `build_failed`, and one
 with no file in it `nothing_to_export`. `export.conversations` lets `sessions(conversations=True)`
 add kiro-cli's conversation tables under `conversations/` (`apps/host_export_conversations.py`):
-the store at a fixed, home-anchored location only (a relocated or linked one is skipped with
-a reason), read read-only under one snapshot, the two allowlisted tables copied into a fresh
+the store at a fixed, home-anchored location only (a relocated one, or one behind a link
+below the home, is skipped with a reason; a link at or above the home is followed, except on
+Windows, where it is skipped too), read read-only under one snapshot, the two allowlisted tables copied into a fresh
 database with every text cell redacted by the same pass and every cell bounded, under core's own
 credential-read audit row (`apps.host_export.conversations` in `hooks._AUDIT_ONLY_READ_IDS`),
 fail-closed when the audit cannot be recorded; the answer's `conversationsSkipped` names why
@@ -19643,7 +19735,8 @@ for a private chat, a
 transcript the walk left out and a folder with no transcript, and a link at or in the
 folder, a hard link, another file type, a subfolder and a picture past either bound left out
 and counted; the conversation tables carried redacted under
-the audit, a relocated or linked store skipped, an unrecorded audit dropping them; and the
+the audit, and from a home that is itself behind a link, a relocated store or one behind a
+link below the home skipped, an unrecorded audit dropping them; and the
 writer refusing a linked `exports` folder and an existing name, and removing a partial file.
 `website/src/test/TrustAppModalHostData.test.tsx` pins the trust prompt box, the pictures'
 own line and the copies box's lead with them, and the app page's held entry and the

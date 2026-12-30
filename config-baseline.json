@@ -128,6 +128,8 @@
         "dependency_wait_deadline_secs": 3600,
         "dependency_wake_per_tick": 0,
         "dependency_wake_spacing_secs": 1.0,
+        "request_limit_gate": true,
+        "request_limit_wait_secs": 900.0,
         "interactive_command_policy": "cancel",
         "workflow_run_timeout_secs": 3600,
         "kas_workflows": false,
@@ -2106,6 +2108,34 @@
       "defaultValue": 1.0
     },
     {
+      "path": "agent.request_limit_gate",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Kiro Request Limit Gate",
+      "help": "Makes all your chats and agents wait together when Kiro limits how fast you send requests, so a chat waits and goes on instead of stopping on an error. Your own messages go first.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
+    },
+    {
+      "path": "agent.request_limit_wait_secs",
+      "kind": "core",
+      "type": "number",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Kiro Request Limit Wait (seconds)",
+      "help": "How long a chat keeps waiting and trying again before it stops and offers Resume. Used only while Kiro Request Limit Gate is on.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 900.0
+    },
+    {
       "path": "agent.interactive_command_policy",
       "kind": "core",
       "type": "string",
@@ -3130,7 +3160,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max Parallel Steps",
-      "help": "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized from available memory and agent.subagent_cost_gb, between 3 and agent.subagent_auto_max (3 when memory cannot be read). A positive value only *lowers* concurrency — it is capped at the auto maximum and can never exceed the host-safe limit.",
+      "help": "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized from available memory and agent.subagent_cost_gb, between 3 and agent.subagent_auto_max (3 when memory cannot be read). A positive value only *lowers* concurrency — it is capped at the auto maximum and can never exceed the host-safe limit. A run that works in a git worktree of its own runs its steps one at a time.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
@@ -3378,7 +3408,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Trace Cap KB",
-      "help": "Max kilobytes for run trace field.",
+      "help": "Max kilobytes for run trace field. 0 = no limit.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 50
@@ -3392,7 +3422,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max Records Per Job",
-      "help": "Max history records kept per job file.",
+      "help": "Max history records kept per job file. 0 = no limit.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 100
@@ -3406,7 +3436,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max Index Records",
-      "help": "Max records in the global index.",
+      "help": "Max records in the global index. 0 = no limit.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 2000
@@ -5949,7 +5979,9 @@
         "auto_event_sessions": [],
         "inboxes": {},
         "wakes": {},
-        "webhook_inbox": false
+        "webhook_inbox": false,
+        "join_waiting_messages": false,
+        "join_waiting_max_messages": 5
       }
     },
     {
@@ -6111,6 +6143,34 @@
       "enumValues": null,
       "defaultValue": false,
       "requiresRestart": true
+    },
+    {
+      "path": "channel_servers.join_waiting_messages",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Join waiting Slack messages",
+      "help": "When on, the Slack messages that waited while a Bot's chat ran a turn start the next turn together, oldest first, each under its own header, instead of one turn each. A turn joins one sender's messages in one thread whose turns would take the same Trust; a message of more than 2,000 characters runs alone, and one turn holds at most 8,000 characters of message text. Off (the default), each message starts its own turn.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "channel_servers.join_waiting_max_messages",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Most waiting Slack messages in one turn",
+      "help": "With Join waiting Slack messages on, how many waiting messages one turn may take, from 1 (one message per turn) to 50.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 5
     },
     {
       "path": "stt",
@@ -13179,6 +13239,20 @@
       "tags": [],
       "label": "Feature preview: crew_reply_status",
       "help": "Turn on the 'crew_reply_status' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.decision_cards",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: decision_cards",
+      "help": "Turn on the 'decision_cards' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

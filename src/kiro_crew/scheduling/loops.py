@@ -134,9 +134,22 @@ class LoopRow:
     failures: int = 0
     #: The chat's own turn armed it: the one proof a crew or member chat takes its wake on.
     self_armed: bool = False
+    #: A resume cleared its stop reason and has not turned the job on yet: the one row with
+    #: no reason that may still resume, so a resume cut off half way can be done again.
+    resuming: bool = False
+    #: Names the loop's text for an edit's stale check; a new one with each text written.
+    goal_token: str = ""
+    #: Counts the loop's text edits: a failure of a turn sent before the last edit is not
+    #: charged to the new text.
+    generation: int = 0
+    #: When its last wake started its turn, else 0.
+    fired_at: float = 0.0
     origin: str = "monitor_start"
     #: The old engine's loop id it was carried from, else "".
     legacy_id: str = ""
+    #: Another loop of its chat replaced it, and its removal has not landed yet
+    #: (:meth:`Loops.retire`).
+    replaced: bool = False
 
 
 #: Each field's type, read from :class:`LoopRow` itself (its annotations are names).
@@ -239,15 +252,42 @@ class Loops:
         self._memory_waits: dict[str, asyncio.Event] = {}
         #: The start-failure streak each job was deferred for already.
         self._deferred: dict[str, int] = {}
+        #: Jobs another loop of their chat replaced whose removal has not landed yet.
+        self._replaced: set[str] = set()
+        #: Events dropped at delivery for a text edited since they were sent, until their
+        #: end is told (:meth:`superseded`).
+        self._stale: set[str] = set()
         #: The waiting wakes whose refusal by a crew or member tab is audited already.
         self._audited: set[str] = set()
+        #: Per job, the stops of it run one at a time (:meth:`stop`), and so do its edits.
+        self._stops: dict[str, asyncio.Lock] = {}
+        self._edits: dict[str, asyncio.Lock] = {}
+        #: The text generation each sent wake was sent with, the wake each job's chat is
+        #: taking now, and the generation of each job's last wake that started its turn.
+        #: shortcut: in memory, so a wake sent before a restart and after an edit still runs
+        #: its own text; keep the generation in the event if that must hold across one.
+        self._sent_gen: dict[str, int] = {}
+        self._taking: dict[str, str] = {}
+        self._delivered_gen: dict[str, int] = {}
         self._pacer: BootPacer | None = None
+        #: Told ``(job, event)`` after each change a person can see: ``added``, ``updated``,
+        #: ``stopped``, ``held``, ``fired`` or ``removed`` (``autonudge_service.schedule_bridge``).
+        self.watchers: list[Callable[[CronJob, str], None]] = []
 
     def load(self, directory: Path) -> None:
         """Read the rows beside the engine's store. Blocking."""
         store = LoopRows(directory / FILE_NAME)
         store.load()
         self.store = store
+
+    def _tell(self, job: CronJob | None, event: str) -> None:
+        if job is None:
+            return
+        for watch in list(self.watchers):
+            try:
+                watch(job, event)
+            except Exception:  # noqa: BLE001 - a watcher must not break a loop's change
+                logger.warning("loop jobs: a watcher of %s failed", event, exc_info=True)
 
     # ── The one writer ──
 
@@ -264,7 +304,9 @@ class Loops:
     async def _transact(self, decide: Callable[[Rows, Rows], T]) -> T:
         """Under the one writer, *decide* edits copies of the loop rows and the quiet-time
         counts as they are now; what changed is written, then seen. Its answer, or
-        ``OSError`` with nothing changed (also while the rows' file is unread)."""
+        ``OSError`` (also while the rows' file is unread). The rows are written before the
+        counts, so an ``OSError`` from the counts leaves the rows written: only
+        :meth:`resume` edits both, and its row says it may be done again."""
         store, counts = self.store, self._wakes.idle
         if store is None or counts is None:
             raise OSError("the loop rows are not loaded")
@@ -320,6 +362,15 @@ class Loops:
     def row(self, job_id: str) -> LoopRow:
         store = self.store
         return row_of(store.rows.get(job_id) if store is not None else None, job_id)
+
+    def goal_token(self, job: CronJob) -> str:
+        """What names *job*'s text for an edit's stale check: its row's token, or for a row
+        written before tokens, one made from its id and text."""
+        import hashlib
+
+        return self.row(job.id).goal_token or (
+            hashlib.sha256(f"{job.id}\0{job.message}".encode()).hexdigest()[:16]
+        )
 
     def wakes(self, job_id: str) -> int:
         rows = self._wakes.idle
@@ -407,6 +458,8 @@ class Loops:
         if job is None or job_id is None or chat_of(job.target_session_key) != chat:
             return None
         row = self.row(job_id)
+        if isinstance(event_id, str):
+            self._taking[job_id] = event_id
         return {
             "job": job_id,
             "cycle": self.wakes(job_id) + 1,
@@ -421,10 +474,20 @@ class Loops:
         """Whether *event_id* was sent by a Run now: it skips the quiet release."""
         return isinstance(event_id, str) and event_id in self._released
 
+    def superseded(self, job_id: str, event_id: str) -> bool:
+        """Whether *event_id*, which ended, was dropped at delivery for a text edited since it
+        was sent. It counts no wake, and a wake with the new text is sent now."""
+        if event_id not in self._stale:
+            return False
+        self._stale.discard(event_id)
+        self._wakes._keep(asyncio.ensure_future(self._wake_owed(job_id)))
+        return True
+
     def settled(self, event_id: str) -> None:
         """The event *event_id* ran or was dropped: its marks go with it."""
         self._released.discard(event_id)
         self._audited.discard(event_id)
+        self._sent_gen.pop(event_id, None)
 
     # ── Writes ──
 
@@ -435,6 +498,7 @@ class Loops:
         idle_secs: int,
         *,
         follows: bool,
+        lends: Callable[[], bool] = lambda: True,
         self_armed: bool = False,
         max_cycles: int = DEFAULT_MAX_CYCLES,
         max_runtime_secs: int | None = None,
@@ -445,13 +509,14 @@ class Loops:
         loop_id: str = "",
         legacy_id: str = "",
     ) -> dict[str, Any]:
-        """Store a loop job of *chat*: ``{id, loop_id, next}``. *follows* is the arming turn's
-        ``setter_follows``; a runtime of 0 needs *unbounded* (the owner's route). Raises
-        ``ValueError`` for a bad argument or a job that cannot be kept. No caller yet."""
-        from kiro_crew.cron_service.schedule import compute_next_run_ts
-        from kiro_crew.metrics.monitor_loops import record_loop_started
+        """Store a loop job of *chat*: ``{id, loop_id, next}``. *follows* is whether the arming
+        turn follows the chat's mode (``setter_follows(slot) is True``): a loop takes that right
+        or none, never ``wake_rights.LISTED``. *lends* is asked once the grant is signed, as
+        ``ChatWakes.schedule`` asks it: a no stores the loop with no right. A runtime of 0
+        needs *unbounded* (the owner's route). Raises ``ValueError`` for a bad argument or a
+        job that cannot be kept. Once its checks pass, an arm is done to its end even when
+        its caller is cancelled, so no row is left without its job. No caller yet."""
         from kiro_crew.monitoring.limits import validate_runtime_secs
-        from kiro_crew.scheduling import chat_wakes
         from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
         if not idle.SOONEST_SECS <= idle_secs <= idle.LATEST_SECS:
@@ -468,6 +533,47 @@ class Loops:
         # The store may be a service of somebody else: as a schedule's text.
         safe = redact_credentials(redact_exfiltration_urls(message)[0])[0]
         cron = await self._wakes._engine_for_write()
+        return await asyncio.shield(
+            asyncio.ensure_future(
+                self._arm(
+                    cron,
+                    chat,
+                    safe,
+                    idle_secs,
+                    follows=follows is True,
+                    lends=lends,
+                    row=LoopRow(
+                        loop_id=loop_id or secrets.token_hex(4),
+                        max_cycles=max_cycles,
+                        max_runtime_secs=runtime,
+                        stop_file=stop_file,
+                        banner=banner,
+                        self_armed=self_armed is True,
+                        origin=origin,
+                        legacy_id=legacy_id,
+                        goal_token=secrets.token_hex(8),
+                    ),
+                )
+            )
+        )
+
+    async def _arm(
+        self,
+        cron: Any,
+        chat: Conversation,
+        safe: str,
+        idle_secs: int,
+        *,
+        follows: bool,
+        lends: Callable[[], bool],
+        row: LoopRow,
+    ) -> dict[str, Any]:
+        """:meth:`add`'s writes: the job built and signed, its row stored, then the job."""
+        from kiro_crew.cron_service.schedule import compute_next_run_ts
+        from kiro_crew.metrics.monitor_loops import record_loop_started
+        from kiro_crew.scheduling import chat_wakes
+
+        loop_id = row.loop_id
         async with self._wakes._lock:
             if self._wakes._stopping:
                 raise ValueError("Kiro Crew is stopping. Nothing was set.")
@@ -493,18 +599,10 @@ class Loops:
                 [safe, chat_wakes.time_rule(job)],
                 follows=follows,
             )
+            if not lends():
+                # The arming turn lost its right while the grant was signed.
+                job.header = chat_wakes.wake_rights.NO_GRANT
             jobs = {found.id for found in self.jobs_of(chat=None)}
-            loop_id = loop_id or secrets.token_hex(4)
-            row = LoopRow(
-                loop_id=loop_id,
-                max_cycles=max_cycles,
-                max_runtime_secs=runtime,
-                stop_file=stop_file,
-                banner=banner,
-                self_armed=self_armed is True,
-                origin=origin,
-                legacy_id=legacy_id,
-            )
 
             def arm(rows: Rows, _times: Rows) -> bool:
                 # The loop id is checked on the rows as they are under the writer.
@@ -534,6 +632,7 @@ class Loops:
         # Its budget counts from now, on the awake clock (``restart_runtime_clock``).
         _model().restart_runtime_clock(self._clock(job.id, job.created_ts))
         record_loop_started({"kind": "loop"})
+        self._tell(job, "added")
         return {"id": job.id, "loop_id": loop_id, "next": compute_next_run_ts(job)}
 
     def jobs_of(self, chat: Conversation | None) -> list[CronJob]:
@@ -553,6 +652,12 @@ class Loops:
         for job in job_ids:
             self._clocks.pop(job, None)
             self._held_awake.pop(job, None)
+            self._stops.pop(job, None)
+            self._edits.pop(job, None)
+            self._delivered_gen.pop(job, None)
+            self._taking.pop(job, None)
+            self._replaced.discard(job)
+        self._stale = {event for event in self._stale if idle.job_of(event) not in job_ids}
         if self.store is None or self._wakes.idle is None:
             return
         try:
@@ -560,30 +665,61 @@ class Loops:
         except OSError as exc:
             logger.warning("loop jobs: rows of removed jobs not saved (%s)", exc.strerror)
 
-    async def stop(self, job_id: str, reason: str, *, detail: str = "") -> bool:
+    async def stop(
+        self, job_id: str, reason: str, *, detail: str = "", saved_first: bool = False
+    ) -> bool:
         """Disable *job_id*, keeping its first stop reason and recording the stop as the old
-        engine does. Whether this stop ended it with its reason on disk."""
-        job = self.job(job_id)
-        cron = self._wakes.cron
-        if job is None or cron is None or not job.enabled:
-            return False
-        try:
-            row = await self._update(
-                job_id, lambda now: None if now.stopped_reason else {"stopped_reason": reason}
-            )
-        except OSError:
-            row = None
-            logger.warning("loop jobs: the reason %s of %s is not saved", reason, job_id)
-        await cron.enable_job_async(job_id, False)
-        if row is None and self.row(job_id).stopped_reason:
-            return False  # Another stop came first; its reason stands.
-        await self._record_stop(job, row or self.row(job_id), reason, detail)
-        return row is not None
+        engine does, once, when the job is off. Whether this stop wrote its reason.
 
-    async def resume(self, job_id: str) -> bool:
+        The stops of one job run one at a time, and only on a job still on: a stop whose
+        disable did not land (a busy store, a cancelled caller) left its reason stored and the
+        job on, and the next stop turns it off and records it with that first reason. Done to
+        its end when its caller is cancelled, so a job turned off always has its record.
+
+        *saved_first*: a person's pause, which turns the job off only once its reason is on
+        disk, and else raises ``OSError`` with the job still on, so it can be pressed again.
+        A loop's own end (its caps, its stop file) is turned off whatever the write did."""
+        return await asyncio.shield(
+            asyncio.ensure_future(self._stop(job_id, reason, detail, saved_first))
+        )
+
+    async def _stop(self, job_id: str, reason: str, detail: str, saved_first: bool) -> bool:
+        async with self._stops.setdefault(job_id, asyncio.Lock()):
+            job = self.job(job_id)
+            cron = self._wakes.cron
+            if job is None or cron is None or not job.enabled:
+                return False  # Off already: the stop that turned it off recorded it.
+            try:
+                row = await self._update(
+                    job_id,
+                    lambda now: (
+                        None
+                        if now.stopped_reason
+                        else {"stopped_reason": reason, "resuming": False}
+                    ),
+                )
+            except OSError:
+                if saved_first:
+                    raise
+                row = None
+                logger.warning("loop jobs: the reason %s of %s is not saved", reason, job_id)
+            await cron.enable_job_async(job_id, False)
+            stored = row or self.row(job_id)
+            await self._record_stop(job, stored, stored.stopped_reason or reason, detail)
+            self._tell(self.job(job_id), "stopped")
+            return row is not None
+
+    async def resume(self, job_id: str, *, fresh: bool = True) -> bool:
         """Run a stopped loop job again, as the old engine's resume: holds and failure counts
-        cleared, each spent bound reset on its own, enabled only once that is on disk. Not
-        with no stored reason, nor after its stop file. No caller yet."""
+        cleared, enabled only once that is on disk. Not with no stored reason, nor after its
+        stop file. *fresh* is a person's own resume (the old ``fresh_run``): each spent bound
+        is reset on its own; without it both counts are kept, so a spent bound ends the loop
+        again at its next fire.
+
+        Until the job is on, the row says ``resuming``: a resume cut off half way (a count
+        that was not written, a busy store, a cancelled caller) can be done again, though
+        its reason is gone. False when it may not resume; ``OSError`` when it may and its
+        rows could not be written."""
         job = self.job(job_id)
         cron = self._wakes.cron
         if job is None or cron is None:
@@ -593,29 +729,30 @@ class Loops:
         def decide(rows: Rows, times: Rows) -> float | None:
             """None: not resumable. Else the new start of a spent budget, or 0."""
             row = row_of(rows.get(job_id), job_id)
-            if not row.stopped_reason or row.stopped_reason in model.FINISHED_LOOP_REASONS:
+            if row.stopped_reason in model.FINISHED_LOOP_REASONS:
+                return None
+            if not row.stopped_reason and not row.resuming:
                 return None
             start = self._start(job, row)
             held_secs = row.held_secs + self.held_for(job_id, row)
             spent = float(model.runtime_elapsed(self._clock(job_id, start), start)) - held_secs
             wakes = int(times.get(job_id, {}).get("wakes", 0))
-            if row.stopped_reason == model.CYCLE_CAP_REASON or 0 < row.max_cycles <= wakes:
-                times[job_id] = {**times.get(job_id, {"end": 0.0}), "wakes": 0}
             restart = 0.0
-            if (
+            if fresh and (
+                row.stopped_reason == model.CYCLE_CAP_REASON or 0 < row.max_cycles <= wakes
+            ):
+                times[job_id] = {**times.get(job_id, {"end": 0.0}), "wakes": 0}
+            if fresh and (
                 row.stopped_reason == model.RUNTIME_BUDGET_REASON
                 or 0 < row.max_runtime_secs <= spent
             ):
                 restart, held_secs = _now(), 0.0
             row = replace(row, stopped_reason="", held=False, held_since=0.0, owed=False)
-            row = replace(row, held_secs=held_secs, start_failures=0, failures=0)
+            row = replace(row, held_secs=held_secs, start_failures=0, failures=0, resuming=True)
             rows[job_id] = asdict(replace(row, runtime_from=restart or row.runtime_from))
             return restart
 
-        try:
-            restart = await self._transact(decide)
-        except OSError:
-            return False
+        restart = await self._transact(decide)
         if restart is None:
             return False
         if restart:
@@ -623,15 +760,57 @@ class Loops:
         self._held_awake.pop(job_id, None)
         self._deferred.pop(job_id, None)
         await cron.enable_job_async(job_id, True)
+        try:
+            await self._update(job_id, lambda now: {"resuming": False} if now.resuming else None)
+        except OSError:
+            # The job is on; the mark only lets a resume of it be done again.
+            logger.warning("loop jobs: %s resumed, its resume mark is not cleared", job_id)
+        self._tell(self.job(job_id), "updated")
         return True
 
-    async def cancel(self, job_id: str) -> bool:
-        """Remove the loop job *job_id* and its rows, as ``monitor_stop`` removes a loop."""
+    def retiring(self, job_id: str) -> bool:
+        """Whether another loop of *job_id*'s chat replaced it: it wakes nothing, no reader
+        shows it, and it waits only for its removal (:meth:`retire`)."""
+        return job_id in self._replaced or (
+            self.job(job_id) is not None and self.row(job_id).replaced
+        )
+
+    async def retire(self, job_id: str) -> bool:
+        """Remove *job_id*, which another loop of its chat replaced, with a ``replaced`` stop
+        record. A removal that fails (a busy store) leaves it marked, here and in its row
+        when that write lands: it wakes nothing, even after a restart, and each of its fires
+        tries the removal again. Whether it went."""
+        if self.job(job_id) is None:
+            return False
+        self._replaced.add(job_id)
+        try:
+            await self._update(job_id, lambda now: None if now.replaced else {"replaced": True})
+        except OSError:
+            logger.warning("loop jobs: %s is replaced only until a restart", job_id)
+        try:
+            return await self.cancel(job_id, reason="replaced")
+        except Exception:  # noqa: BLE001 - it stays marked; its next fire tries again
+            logger.warning("loop jobs: replaced %s stays until its removal lands", job_id)
+            return False
+
+    async def cancel(self, job_id: str, *, reason: str = "", detail: str = "") -> bool:
+        """Remove the loop job *job_id* and its rows, as ``monitor_stop`` removes a loop. A
+        running one removed with a *reason* writes the stop line and record, as the old
+        engine's removal does. Done to its end when its caller is cancelled, so a removed
+        job always has its record and its rows go with it."""
+        return await asyncio.shield(asyncio.ensure_future(self._cancel(job_id, reason, detail)))
+
+    async def _cancel(self, job_id: str, reason: str, detail: str) -> bool:
         cron = self._wakes.cron
-        if self.job(job_id) is None or cron is None:
+        job = self.job(job_id)
+        if job is None or cron is None:
             return False
         gone = await cron.remove_job_async(job_id, actor="agent", source="loop stop")
         if gone:
+            if reason and job.enabled:
+                await self._record_stop(job, self.row(job_id), reason, detail)
+            # Told while its row and count are still here, so a watcher can say what went.
+            self._tell(job, "removed")
             rows = self._wakes.idle
             if rows is not None and rows.forget(job_id):
                 await self._wakes._save_idle()
@@ -663,21 +842,27 @@ class Loops:
         not be written."""
         from kiro_crew import platform_compat
 
-        if self.job(job_id) is None:
-            return
+        job = self.job(job_id)
+        if job is None or not job.enabled:
+            return  # A stopped loop has no next wake to hold.
         began = platform_compat.awake_now()
         if await self._update(
             job_id, lambda row: None if row.held else {"held": True, "held_since": _now()}
         ):
             self._held_awake[job_id] = began
+            self._tell(self.job(job_id), "held")
 
-    async def release(self, job_id: str, *, wake: bool = True) -> None:
+    async def release(self, job_id: str, *, wake: bool = True) -> bool:
         """A person answered: the held loop wakes again, at once when a wake came due during
         the hold (*wake*; ``owed`` is in the row, so it outlives a restart). Raises
-        ``OSError`` when the release could not be written."""
+        ``OSError`` when the release could not be written. Done to its end even when its
+        caller is cancelled, so a wake it owes is never cleared and left unstarted. Whether
+        a hold ended, as its write decided it."""
         if self.job(job_id) is None:
-            return
+            return False
+        return await asyncio.shield(asyncio.ensure_future(self._release(job_id, wake)))
 
+    async def _release(self, job_id: str, wake: bool) -> bool:
         def decide(rows: Rows, _times: Rows) -> bool | None:
             row = row_of(rows.get(job_id), job_id)
             if not row.held:
@@ -690,10 +875,135 @@ class Loops:
 
         owed = await self._transact(decide)
         if owed is None:
-            return
+            return False
         self._held_awake.pop(job_id, None)
         if wake and owed:
             self._wakes._keep(asyncio.ensure_future(self._wake_owed(job_id)))
+        self._tell(self.job(job_id), "updated")
+        return True
+
+    async def edit(
+        self,
+        job_id: str,
+        *,
+        message: str | None = None,
+        idle_secs: int | None = None,
+        banner: str | None = None,
+        max_cycles: int | None = None,
+        max_runtime_secs: int | None = None,
+        expect_token: str | None = None,
+    ) -> bool:
+        """Change a loop's text, quiet time, banner or caps, as the old engine's update. The
+        whole change is checked before anything is written, so a refused one changes
+        nothing, and the edits of one job run one at a time. *expect_token* is the
+        :meth:`goal_token` the editor read: another token there is the old engine's stale
+        baseline. A new text or quiet time is signed again with the right its grant gives
+        now and never more, and is written before the row's fields, so a fire never reads
+        a cap the job refused. False when *job_id* is no loop job. Raises ``ValueError`` for
+        a bad value, ``OSError`` when it could not be written."""
+        from kiro_crew.monitoring.limits import validate_runtime_secs
+        from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+
+        if idle_secs is not None and not idle.SOONEST_SECS <= idle_secs <= idle.LATEST_SECS:
+            raise ValueError(f"idle_secs must be {idle.SOONEST_SECS} to {idle.LATEST_SECS}")
+        if max_cycles is not None and not 0 <= max_cycles <= MAX_CYCLES_LIMIT:
+            raise ValueError(f"max_cycles must be 0 to {MAX_CYCLES_LIMIT}")
+        if max_runtime_secs is not None:
+            validate_runtime_secs(max_runtime_secs, allow_unbounded=True)
+        # An omitted text is None to the end, so the write keeps whatever text the job has
+        # then, and an omitted quiet time likewise.
+        safe = None
+        if message is not None:
+            safe = redact_credentials(redact_exfiltration_urls(message)[0])[0]
+        async with self._edits.setdefault(job_id, asyncio.Lock()):
+            job, cron = self.job(job_id), self._wakes.cron
+            chat = chat_of(job.target_session_key) if job is not None else None
+            if job is None or cron is None or chat is None:
+                return False
+            if expect_token is not None and (
+                not expect_token or expect_token != self.goal_token(job)
+            ):
+                raise _model().AutoNudgeStaleBaseline(self.row(job_id).loop_id)
+            moved = idle_secs is not None and int(idle_secs) != job.schedule.every_secs
+            # shortcut: the cron store's own update keeps its 60 s floor, so a quiet time is
+            # edited down to 60 s at the least (a text-only edit keeps any quiet time); give
+            # the store a 15 s path if C3's popover edits need less.
+            if moved and int(idle_secs or 0) < 60:
+                raise ValueError("a loop's quiet time can be edited down to 60 seconds")
+            retext = safe is not None and safe != job.message
+            if safe is not None and retext:
+                await asyncio.to_thread(_check_size, chat, job.id, safe)
+            fields: dict[str, Any] = {
+                name: value
+                for name, value in (
+                    ("banner", banner),
+                    ("max_cycles", max_cycles),
+                    ("max_runtime_secs", max_runtime_secs),
+                )
+                if value is not None
+            }
+            old_text, old_every = job.message, int(job.schedule.every_secs or 0)
+            if retext or moved:
+                await self._resign(
+                    cron, chat, job_id, safe if retext else None, idle_secs if moved else None
+                )
+            try:
+                await self._update(
+                    job_id,
+                    lambda row: (
+                        {
+                            **fields,
+                            "goal_token": secrets.token_hex(8),
+                            "generation": row.generation + 1,
+                        }
+                        if retext
+                        else (fields or None)
+                    ),
+                )
+            except BaseException:
+                if retext or moved:
+                    # The job's part of a change the row refused is taken back.
+                    await self._resign(
+                        cron,
+                        chat,
+                        job_id,
+                        old_text if retext else None,
+                        old_every if moved else None,
+                    )
+                raise
+        self._tell(self.job(job_id), "updated")
+        return True
+
+    async def _resign(
+        self, cron: Any, chat: Conversation, job_id: str, safe: str | None, every: int | None
+    ) -> None:
+        """Write *job_id*'s new text and quiet time (each None: kept as the job has it under
+        the lock), signed again in the same write with the right its grant gives now."""
+        from kiro_crew.scheduling import chat_wakes
+
+        async with self._wakes._lock:
+            now = self.job(job_id)
+            if now is None:
+                return
+            said = [now.message, chat_wakes.time_rule(now)]
+            follows = await asyncio.to_thread(
+                chat_wakes.wake_rights.grant_follows, now.header, chat.inbox, now.name, said
+            )
+            schedule = now.schedule if every is None else replace(now.schedule, every_secs=every)
+            text = now.message if safe is None else safe
+            header = await asyncio.to_thread(
+                chat_wakes.wake_rights.sign_grant,
+                chat.inbox,
+                now.name,
+                [text, chat_wakes.time_rule(replace(now, message=text, schedule=schedule))],
+                follows=follows is True,
+            )
+            edits: dict[str, Any] = {"header": header}
+            if safe is not None:
+                edits["message"] = safe
+            if every is not None:
+                edits["every_secs"] = every
+            await cron.update_job_async(job_id, **edits)
 
     async def _wake_owed(self, job_id: str) -> None:
         """Start the wake a released hold owes, once the fire that skipped it lets its claim
@@ -709,10 +1019,22 @@ class Loops:
         if self.job(job_id) is not None:
             await self._update(job_id, lambda row: {"start_failures": row.start_failures + 1})
 
-    async def turn_failed(self, job_id: str) -> None:
-        """A cycle of it ended ``error`` or ``timeout`` after its start."""
-        if self.job(job_id) is not None:
-            await self._update(job_id, lambda row: {"failures": row.failures + 1})
+    async def turn_failed(self, job_id: str, *, spent_limit: bool = False) -> None:
+        """A cycle of it ended ``error`` or ``timeout`` after its start. A cycle sent before
+        the text's last edit is not charged to the new text, as the old engine fences a
+        failure by its loop's generation. *spent_limit*: the fault was a spent usage limit,
+        which every cycle meets until it resets, so the whole streak is charged."""
+        if self.job(job_id) is None:
+            return
+        sent = self._delivered_gen.get(job_id)
+        streak = int(_model()._CONSECUTIVE_FAILURE_STANDDOWN_AFTER)
+
+        def charge(row: LoopRow) -> dict[str, Any] | None:
+            if sent is not None and sent != row.generation:
+                return None
+            return {"failures": max(row.failures + 1, streak if spent_limit else 0)}
+
+        await self._update(job_id, charge)
 
     async def turn_landed(self, job_id: str) -> None:
         """A turn landed in its chat: both failure streaks start again."""
@@ -741,7 +1063,11 @@ class Loops:
         return go
 
     def sent(self, job_id: str, event_id: str) -> None:
-        """The fire of *job_id* sends *event_id*: a Run now's skips the quiet release."""
+        """The fire of *job_id* sends *event_id*: a Run now's skips the quiet release, and the
+        text generation it carries is kept for :meth:`at_delivery`. A fire that sends a
+        pending event again keeps its first generation: the inbox keeps the first text an id
+        was sent with."""
+        self._sent_gen.setdefault(event_id, self.row(job_id).generation)
         if job_id in self._run_now:
             self._run_now.discard(job_id)
             self._released.add(event_id)
@@ -750,6 +1076,9 @@ class Loops:
         from kiro_crew.autonudge import enabled
         from kiro_crew.scheduling.chat_wakes import wake_rights
 
+        if self.retiring(job.id):
+            await self.retire(job.id)
+            return False
         if not enabled():
             return False  # ``KIROCREW_AUTONUDGE=0`` holds every loop.
         if not await asyncio.to_thread(wake_rights.key_readable):
@@ -808,9 +1137,9 @@ class Loops:
                 await asyncio.wait_for(pacer.wait_turn(job.id), max(stop_at - time.monotonic(), 0))
             except asyncio.TimeoutError:
                 return False
-        # Stopped or removed while it waited.
+        # Stopped, removed or replaced while it waited.
         live = self.job(job.id)
-        return live is not None and live.enabled
+        return live is not None and live.enabled and not self.retiring(job.id)
 
     async def _end_reason(self, job: CronJob, chat: Conversation, row: LoopRow) -> str:
         """Why the loop ends now: its stop file, its own structural error, its caps."""
@@ -833,12 +1162,27 @@ class Loops:
         :meth:`_end_reason` are read again, as the chat may have been busy since the fire.
         One that ended the loop stops it. A hold keeps the wake waiting (:meth:`waits`)."""
         job = self.job(job_id)
-        if job is None or not job.enabled:
+        if job is None or not job.enabled or self.retiring(job_id):
             return False
-        reason = await self._end_reason(job, chat, self.row(job_id))
+        row = self.row(job_id)
+        reason = await self._end_reason(job, chat, row)
         if reason:
             await self.stop(job_id, reason)
             return False
+        event = self._taking.pop(job_id, None)
+        # Kept until the event is settled (:meth:`settled`): a chat that does not take it
+        # now (busy, closed) is offered it again, and that try reads the same generation.
+        sent = self._sent_gen.get(event) if event is not None else None
+        if event is not None and sent is not None and sent != row.generation:
+            # Sent with a text since edited: dropped, counting no wake; a wake with the new
+            # text is sent once its end clears the job's pending event (:meth:`superseded`).
+            self._stale.add(event)
+            return False
+        self._delivered_gen[job_id] = row.generation
+        try:
+            await self._update(job_id, lambda _row: {"fired_at": _now()})
+        except OSError:
+            logger.warning("loop jobs: the fire time of %s is not saved", job_id)
         return True
 
     async def _memory_admits(self, job_id: str, stop_at: float) -> bool:
@@ -876,6 +1220,7 @@ class Loops:
         from kiro_crew.metrics.monitor_loops import OUTCOME_DELIVERED, record_tick
 
         record_tick(SimpleNamespace(monitor=None), OUTCOME_DELIVERED)
+        self._tell(self.job(job_id), "fired")
         reason = self.stop_reason(job_id)
         if not reason:
             return

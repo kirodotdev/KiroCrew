@@ -37,7 +37,11 @@ def test_collision_notices_offer_the_remedy_the_page_states() -> None:
     }
     for key, remedy in remedies.items():
         text = copy[key]
-        assert "Renaming keeps the short name" in text, f"{key} no longer says a rename cannot help"
-        assert remedy in text and "create it again" in text, f"{key} lost the remedy"
+        # Either sentence may open the notice, so the phrases are matched without case.
+        lowered = text.lower()
+        assert (
+            "renaming keeps the short name" in lowered
+        ), f"{key} no longer says a rename cannot help"
+        assert remedy.lower() in lowered and "create it again" in lowered, f"{key} lost the remedy"
         assert not re.search(r"\b(Rename|delete) one\b", text), f"{key} offers a fix that fails"
     assert "Keep “{{name}}”" in copy["slug_collision"], "slug_collision no longer names who to keep"

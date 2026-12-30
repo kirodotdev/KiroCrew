@@ -710,6 +710,10 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
         worker_background=_worker_slot_background,
         slot_running=_slot_turn_running,
     )
+    from kiro_crew.autonudge import join_loop_jobs
+
+    # The plain loops on the quiet-time schedule, which ``start_chat_wakes`` sets up.
+    join_loop_jobs(self.autonudge_svc, lambda: getattr(self, "_wakes", None))
 
     def _monitor_owner_session_id(loop: NudgeLoop) -> str:
         """The crew log unit the loop's owner slot is serving on, or ``""``.
@@ -736,6 +740,8 @@ async def _init_autonudge(self: GatewayOrchestrator) -> None:
     # terminal replay.
     self.autonudge_svc.subscribe(_observer)
     await self.autonudge_svc.start()
+    # Its store is loaded: once the schedule runs too, a chat with a loop in each is settled.
+    join_loop_jobs(self.autonudge_svc, lambda: getattr(self, "_wakes", None), started=True)
     # The patrol shadow: off unless KIROCREW_PATROL_SHADOW=1. It records the wakes the
     # Event side would give beside the patrol's own, and never raises.
     from kiro_crew.dashboard import patrol_shadow

@@ -45,6 +45,7 @@ from kiro_crew.dashboard import archived_prefix
 from kiro_crew.dashboard.chat_pins import slot_pins
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.chat_utils_display import _prepare_messages, _redact_meta_for_role
+from kiro_crew.dashboard.decision_card_face import chosen_label
 from kiro_crew.dashboard.display_floor import _hidden_row_count, clip_to_floor, read_display_floor
 from kiro_crew.dashboard.handlers.files import _ALLOWED_VIDEO_EXT
 from kiro_crew.dashboard.handlers.sessions import message_hits, message_query
@@ -618,6 +619,11 @@ def _read_row(
         widgets = parse_widgets(content) if role == "assistant" and "<mcwidget" in content else []
         # A widget's HTML body is not what the message says: its title is.
         prose = readable_text(_without_widgets(content, widgets) if widgets else content)
+        # An answered decision card draws the picked answer's name; its text holds the
+        # card's title and the words the answer sent.
+        picked = chosen_label(msg.get("meta")) if role == "user" else ""
+        if picked and picked not in prose:
+            prose += "\n" + picked
         attached = row_files(msg)
         # A linked local file is a file the chat offers too, so it counts as one,
         # and as a video, PDF or HTML file by its extension.

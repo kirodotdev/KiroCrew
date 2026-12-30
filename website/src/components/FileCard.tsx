@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from 'react'
+import { memo, useId, useRef, useState } from 'react'
 import { Download, Maximize2 } from 'lucide-react'
 
 import ErrorNotice from './ErrorNotice'
@@ -6,13 +6,19 @@ import { dispatchLightbox } from './markdown/Lightbox'
 import { i18nT } from '../i18n/t'
 import { fmtBytes } from '../i18n/format'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { fileTypeIcon, fileTypeLabel } from '../lib/fileTypeIcon'
+import { fileTypeLabel } from '../lib/fileTypeIcon'
+import { FileGlyphBox } from './chat-input/AttachmentTile'
+import { Btn } from './ui'
 import { getImageDims, rememberImageDims } from '../utils/imageDims'
 export interface FileData {
   filename: string
   description?: string
   size?: number
   content_type?: string
+  /** The outbox file's absolute path, as the gateway recorded it. A card with
+   *  one opens it in the host's side panel; an older record without it stays a
+   *  download card. */
+  path?: string
 }
 
 const ACTION = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border text-[12px] leading-[18px] no-underline text-text hover:border-border-strong hover:bg-bg-hover transition-colors shrink-0'
@@ -23,25 +29,20 @@ const ACTION = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border b
  * its own wrapping line instead of disappearing behind the metadata.
  */
 function FileHeader({ file, url, saveLink = true }: { file: FileData; url: string; saveLink?: boolean }) {
-  const { Icon, tone, family } = fileTypeIcon(file.filename, file.content_type)
+  const filenameId = useId()
+  const saveLabelId = useId()
   const meta = [
     fileTypeLabel(file.filename),
     file.size != null && file.size > 0 ? fmtBytes(file.size) : '',
   ].filter(Boolean)
-  const save = <><Download className="lucide-inline" aria-hidden /> {i18nT('components.fileCard.save')}</>
+  const save = <><Download className="lucide-inline" aria-hidden /> <span id={saveLabelId}>{i18nT('components.fileCard.save')}</span></>
   const saveUrl = saveDownloadUrl(url)
 
   return (
-    <div className="grid grid-cols-[28px_1fr_auto] items-center gap-x-3">
-      <span
-        data-testid="file-card-glyph"
-        data-family={family}
-        className={`grid place-items-center size-7 rounded-md bg-bg-elevated ring-1 ring-inset ring-border ${tone}`}
-      >
-        <Icon className="lucide-inline" aria-hidden />
-      </span>
+    <div className="grid grid-cols-[40px_1fr_auto] items-center gap-x-3">
+      <FileGlyphBox name={file.filename} contentType={file.content_type} testId="file-card-glyph" />
       <span className="flex flex-col min-w-0">
-        <span className="font-medium truncate">{file.filename}</span>
+        <span id={filenameId} className="font-medium truncate">{file.filename}</span>
         {meta.length > 0 && (
           <span className="text-muted text-[12px] leading-5 truncate">{meta.join(' · ')}</span>
         )}
@@ -50,7 +51,9 @@ function FileHeader({ file, url, saveLink = true }: { file: FileData; url: strin
         )}
       </span>
       {saveLink ? (
-        <a href={saveUrl} download={file.filename} className={ACTION}>{save}</a>
+        // `relative` + `pointer-events-auto`: on an openable card this link sits
+        // above the card-wide Open button and the header lets clicks through.
+        <a href={saveUrl} aria-labelledby={`${saveLabelId} ${filenameId}`} download={file.filename} className={`${ACTION} relative pointer-events-auto`}>{save}</a>
       ) : (
         <span className={ACTION}>{save}</span>
       )}
@@ -165,8 +168,18 @@ function VideoPreview({ file, url }: { file: FileData; url: string }) {
   )
 }
 
-/** Renders a file embed card — inline audio/video/image below the header, or a download card. */
-export const FileCard = memo(function FileCard({ file }: { file: FileData }) {
+/**
+ * Renders a file embed card: inline audio/video/image below the header, or,
+ * for any other file, a card that opens it in the side panel.
+ *
+ * The open card does what a click on a file-path link in a reply does: it
+ * hands the path to the host's `onFileOpen`, so the panel picks the viewer, and
+ * shows its own "can't be previewed" page for a type it cannot draw. The card
+ * never branches on the type. Save stays a separate link. A host with no side
+ * panel (no `onFileOpen`), or a record from before the gateway kept `path`,
+ * keeps the whole card as the download link.
+ */
+export const FileCard = memo(function FileCard({ file, onFileOpen }: { file: FileData; onFileOpen?: (path: string) => void }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const url = `/api/outbox/${encodeURIComponent(file.filename)}`
   const mime = (file.content_type || '') as string
@@ -196,6 +209,28 @@ export const FileCard = memo(function FileCard({ file }: { file: FileData }) {
       <div className={CARD}>
         <FileHeader file={file} url={url} />
         <ImagePreview file={file} url={url} />
+      </div>
+    )
+  }
+
+  const path = file.path
+  if (onFileOpen && path) {
+    const open = i18nT('components.chatInput.open_preview_of', { name: file.filename })
+    return (
+      <div className={`${CARD} relative hover:ring-accent transition-colors`}>
+        {/* The card-wide control is a sibling under the header, not a wrapper:
+            Save inside a button would be a control nested in a control. */}
+        <Btn
+          type="button"
+          data-testid="file-card-open"
+          aria-label={open}
+          title={open}
+          onClick={() => onFileOpen(path)}
+          className="absolute inset-0 rounded-lg border-0 p-0 hover:bg-transparent transition-none active:scale-100 focus-ring-accent"
+        />
+        <div className="relative pointer-events-none">
+          <FileHeader file={file} url={url} />
+        </div>
       </div>
     )
   }

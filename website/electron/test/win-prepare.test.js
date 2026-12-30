@@ -14,6 +14,8 @@ const { createWinPrepare } = require("../runtime/update/win-prepare");
 const { initAutoUpdate, classifyError } = require("../auto-update");
 
 const quiet = { info() {}, warn() {}, error() {} };
+// What a plain quit asks of the installer (opened-behind.js).
+const BEHIND = ["--force-run", "--open-behind"];
 const PYTHON = path.join("resources", "backend-dist", "kirocrew-backend", "python.exe");
 
 /** A root folder, an installer file, and a spawn that records its calls and ends each child with `code`. */
@@ -73,12 +75,12 @@ test("the app and the installer agree on the mark, the options and the exit code
   }
 });
 
-test("a plain quit does not ask for the app to come back", async (t) => {
+test("after a plain quit the app comes back too, behind what the person does by then", async (t) => {
   const h = setUp(t);
   const p = h.make();
   await p.prepare(h.file);
   p.install({ relaunch: false });
-  assert.ok(!h.calls[1].args.includes("--force-run"));
+  assert.deepEqual(h.calls[1].args, ["--updated", "/S", "/NCRC", "/currentuser", ...BEHIND]);
 });
 
 test("an installer without the mark is never started: it would open its wizard", async (t) => {
@@ -97,7 +99,7 @@ for (const relaunch of [false, true]) {
     const p = h.make();
     assert.deepEqual(await p.prepare(h.file), { ready: false });
     assert.equal(p.install({ relaunch }), true);
-    assert.deepEqual(h.calls[1].args, ["--updated", "/S", "/NCRC", "/allusers", ...(relaunch ? ["--force-run"] : [])]);
+    assert.deepEqual(h.calls[1].args, ["--updated", "/S", "/NCRC", "/allusers", ...(relaunch ? ["--force-run"] : BEHIND)]);
   });
 }
 
@@ -115,7 +117,7 @@ for (const [name, options, extra] of [
     const p = h.make(extra);
     assert.deepEqual(await p.prepare(h.file), { ready: false });
     assert.equal(p.install({ relaunch: false }), true);
-    assert.deepEqual(h.calls[1].args, ["--updated", "/S", "/NCRC", "/allusers"]);
+    assert.deepEqual(h.calls[1].args, ["--updated", "/S", "/NCRC", "/allusers", ...BEHIND]);
   });
 }
 
@@ -153,7 +155,7 @@ for (const forAll of [false, true]) {
     p.install({ relaunch: false });
     children[1].emit("exit", 4);
     await second;
-    assert.deepEqual(children[2].args, ["--updated", "/S", "/NCRC", ...(forAll ? ["/allusers"] : [])]);
+    assert.deepEqual(children[2].args, ["--updated", "/S", "/NCRC", ...(forAll ? ["/allusers"] : []), ...BEHIND]);
   });
 }
 
@@ -176,9 +178,18 @@ for (const code of [0, 2, 3]) {
   });
 }
 
+for (const [name, code] of [["a folder that is no install of its own", 3], ["a failed unpack", 2]]) {
+  test(`${name} is left to the installer, which finds the install by itself`, async (t) => {
+    // electron-updater would start the same file, and cannot say that nobody waits for the app.
+    const h = setUp(t, { code });
+    const p = h.make();
+    assert.deepEqual(await p.prepare(h.file), { ready: false });
+    assert.equal(p.install({ relaunch: false }), true);
+    assert.deepEqual(h.calls[1].args, ["--updated", "/S", "/NCRC", ...BEHIND]);
+  });
+}
+
 for (const [name, options] of [
-  ["a folder that is no install of its own", { code: 3 }],
-  ["a failed unpack", { code: 2 }],
   ["an installer that does not start", { fails: new Error("EACCES") }],
   ["an installer from before --prepare, in an install for all users too", { mark: false, forAll: true }],
 ]) {
@@ -536,7 +547,7 @@ test("an unpacking that ends once the quit began offers nothing any more", async
 });
 
 for (const restart of [false, true]) {
-  test(`a ${restart ? "restart comes back on this version" : "quit goes on"} when Windows does not start the installer`, async () => {
+  test(`a ${restart ? "restart comes back on this version" : "quit goes on and comes back too"} when Windows does not start the installer`, async () => {
     // Its gateway has stopped and its quit is held: without this the app would stay open, dead.
     const h = lane({ refuses: new Error("spawn UNKNOWN") });
     h.stage();
@@ -546,7 +557,7 @@ for (const restart of [false, true]) {
     await h.quit();
     assert.equal(h.last().state, "error");
     assert.equal(h.last().phase, "install");
-    assert.deepEqual(h.calls.slice(h.calls.findIndex((c) => c[0] === "switch") + 1), restart ? ["relaunch", "quit"] : ["quit"]);
+    assert.deepEqual(h.calls.slice(h.calls.findIndex((c) => c[0] === "switch") + 1), ["relaunch", "quit"]);
   });
 }
 

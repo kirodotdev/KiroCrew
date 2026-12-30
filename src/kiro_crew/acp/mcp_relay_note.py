@@ -25,6 +25,12 @@ from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKENDS_MCP_FAILURE_ENDS_START,
+    ACP_BACKENDS_MCP_FAILURE_ENDS_TURN,
+    ACP_BACKENDS_MCP_SILENCE_HOLDS_START,
+)
+
 if TYPE_CHECKING:
     from kiro_crew.acp.mcp_session_report import McpSessionReport
 
@@ -33,6 +39,13 @@ logger = logging.getLogger(__name__)
 #: Names the directory, in the environment of a harness whose servers may be stood in for
 #: (:func:`kiro_crew.acp.launch.launch`).
 NOTES_ENV = "KIROCREW_MCP_RELAY_NOTES"
+#: The harnesses a relay may stand in for a server of: their launch names the directory
+#: and their session's start reads it.
+STAND_IN_BACKENDS = (
+    ACP_BACKENDS_MCP_FAILURE_ENDS_START
+    | ACP_BACKENDS_MCP_FAILURE_ENDS_TURN
+    | ACP_BACKENDS_MCP_SILENCE_HOLDS_START
+)
 _NOTE_CAP = 4096
 
 

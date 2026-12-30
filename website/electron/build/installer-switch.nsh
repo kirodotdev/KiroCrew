@@ -56,7 +56,7 @@ Var KiroGone      ; 1: that folder had to make room (KiroNotInstalled), and no w
 Var KiroWaited    ; 1: another run had the turn when this one asked for it (KiroTakeTurn)
 Var KiroStarted   ; when this installer was started (KiroNoteStart)
 Var KiroOpened    ; 1: at the last look the app itself ran, started after this installer: a person opened it
-Var KiroReopen    ; 1: the app starts at the end. A restart was asked for, or this installer ended an app a person had just opened
+Var KiroReopen    ; 1: the app starts at the end. The quit asked for that, or this installer ended an app a person had just opened
 !endif
 
 !macro KiroProgramFunctions UN
@@ -640,22 +640,26 @@ Function KiroUnpack
 FunctionEnd
 
 ; Say why an update did not go in ($1), for half a minute at most, because the night's
-; restart waits for it. Only a restart without a window says nothing: it comes back to an
-; app that knows how to say it. After a plain quit nothing comes back.
+; restart waits for it. Only a run without a window says nothing, when it ends with the
+; start of the app: that knows how to say it.
 Function KiroSayWhy
   ${If} $KiroVisibleUpdate == 1
   ${AndIf} $KiroReopen != 1
   ${OrIfNot} ${Silent}
+  ${OrIf} "$KiroStuck$KiroGone" != "" ; there is no app to start (KiroNotInstalled)
     ; 0x50030: OK, an exclamation mark, in front of every other window.
     StrCpy $1 "$(KiroNotUpdated)$\r$\n$\r$\n$1"
     System::Call 'user32::MessageBoxTimeoutW(p $HWNDPARENT, w r1, w "$(^SetupCaption)", i 0x50030, i 0, i 30000)'
+  ${EndIf}
+  ${If} $KiroBehind != ""
+    StrCpy $KiroBehind " --open-behind=without-update"
   ${EndIf}
 FunctionEnd
 
 ; Wait until no other run of this kind unpacks beside the install, at most 5 minutes,
 ; and keep the others waiting until this one ends. While the other still unpacks after
-; that, this one ends without a change: the version that is there stays, and comes back
-; after a restart, and the next quit's update switches to what the other unpacked.
+; that, this one ends without a change: the version that is there stays, and comes back,
+; and the next quit's update switches to what the other unpacked.
 Function KiroTakeTurn
   Push $0
   Push $1
@@ -946,7 +950,7 @@ Function KiroSwitch
 FunctionEnd
 
 ; The end of an update, without a finish page; the exit code is set. The app comes
-; back when a restart was asked for, or when this run ended one that a person had just
+; back when the quit asked for that, or when this run ended one that a person had just
 ; opened. It then deletes what is left over once its start is over (win-prepare.js). It cannot
 ; do that below Program Files, and nothing else can when it does not start.
 Function KiroEndUpdate
@@ -1165,6 +1169,7 @@ FunctionEnd
     Pop $0
     ${If} $KiroOpened = 1
       StrCpy $KiroReopen 1
+      StrCpy $KiroBehind "" ; the person looks for it
     ${EndIf}
   ${Else}
     ${If} $installMode != "all"

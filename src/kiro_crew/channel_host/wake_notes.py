@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 FILE_NAME = "told.json"
 #: How much of a reminder's text a note shows.
 _TEXT_MAX = 120
+#: What follows a wake-up's id in :data:`FILE_NAME` once a note said that its Bot is deleted.
+_BOT_DELETED = "bot-deleted"
 
 
 class WakeNotes:
@@ -39,20 +41,30 @@ class WakeNotes:
         self._lock = asyncio.Lock()
 
     async def tell(
-        self, state: Any, chat: Conversation, wake_id: str, *, due: float, said: str
-    ) -> None:
+        self,
+        state: Any,
+        chat: Conversation,
+        wake_id: str,
+        *,
+        due: float,
+        said: str,
+        bot_deleted: bool = False,
+    ) -> bool:
         """Raise the note about the wake-up *wake_id* of *chat*, unless it was raised. *said*
-        is the reminder's text, or "" when *chat*'s own agent did not write it. A note that
-        could not be stored counts as not raised: the reader's next look tries again."""
+        is the reminder's text, or "" when *chat*'s own agent did not write it. False for a
+        note that could not be stored, which counts as not raised: the reader's next look
+        tries again. *bot_deleted* is another note, in place of one that said it waits."""
+        mark = f"{wake_id} {_BOT_DELETED}" if bot_deleted else wake_id
         async with self._lock:
             told = await self._read()
-            if told.get(chat.inbox) != wake_id:
-                note = await asyncio.to_thread(_note, state, chat, wake_id, due, said)
+            if told.get(chat.inbox) != mark:
+                note = await asyncio.to_thread(_note, state, chat, wake_id, due, said, bot_deleted)
                 if note is not None and not await _push(state, note):
-                    return
-                told[chat.inbox] = wake_id
+                    return False
+                told[chat.inbox] = mark
                 self._unsaved = True
             await self._write()
+            return True
 
     async def forget(self, chat: Conversation) -> None:
         """Nothing waits for *chat* any more."""
@@ -91,7 +103,7 @@ async def _push(state: Any, note: NotificationPayload) -> bool:
 
 
 def _note(
-    state: Any, chat: Conversation, wake_id: str, due: float, said: str
+    state: Any, chat: Conversation, wake_id: str, due: float, said: str, bot_deleted: bool
 ) -> NotificationPayload | None:
     """The note's words and links. None when there is nothing to say. Blocking."""
     from kiro_crew.cron_service.schedule import get_local_tz
@@ -108,7 +120,13 @@ def _note(
     params: dict[str, Any] = {"due": due, **({"text": text} if text else {})}
     meta: dict[str, Any] = {}
     saved = chat_wakes.saved_meta(state, chat)
-    if chat_wakes.is_deleted(state, chat):
+    if bot_deleted:
+        if not text:
+            return None  # An event the deleted Bot subscribed to: nobody waits for it.
+        title = "Wake-up of a deleted Bot"
+        body = f"“{text}” was due {when}. Its Bot is deleted, so it cannot come."
+        copy = "wake_bot_deleted"
+    elif chat_wakes.is_deleted(state, chat):
         if not text:
             return None  # An event the deleted chat subscribed to: nobody waits for it.
         title = "Wake-up of a deleted chat"

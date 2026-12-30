@@ -428,20 +428,26 @@ class OrphanStallMonitor(ManagerComponent):
         bounded by ``_ORPHAN_NOTICE_HOLD_SECS``. Released or timed out, the
         notices then go out by the rules below, the digest DM included. A sweep
         cancelled while it waits writes no tombstone and leaves the record of the
-        runs a restart cut, so the next start announces or resumes those runs.
+        runs a restart cut, so the next start announces or resumes those runs. After an
+        unplanned exit its cut runs resume too (:mod:`kiro_crew.subagent_crash_resume`).
         """
+        # Imported here: an ``_impl`` runs on the subagent module's globals.
+        from kiro_crew import subagent_crash_resume, subagent_restart_resume
+        from kiro_crew.dashboard import crash_marks
         from kiro_crew.subagent_manager.monitoring import _ORPHAN_NOTICE_HOLD_SECS
 
+        crash_ids: frozenset[str] = frozenset()
         try:
-            await self._manager._end_leaked_processes()
-        except Exception:
-            logger.warning("Ending leaked subagent processes failed", exc_info=True)
-        # Imported here: an ``_impl`` runs on the subagent module's globals.
-        from kiro_crew import subagent_restart_resume
-
-        try:
-
             orphans = list_orphans()
+            # After an unplanned exit, the runs it cut, their chats' Resume held until
+            # settled. First: the tabs come back while the kills below wait.
+            crashed, crash_ids = await subagent_crash_resume.hold_after_crash(
+                self._manager, orphans
+            )
+            try:
+                await self._manager._end_leaked_processes()
+            except Exception:
+                logger.warning("Ending leaked subagent processes failed", exc_info=True)
             if not orphans:
                 # Nothing to resume. The record is still spent: a start tries once.
                 await subagent_restart_resume.take_for_boot()
@@ -531,10 +537,9 @@ class OrphanStallMonitor(ManagerComponent):
                         "sending them to the tabs back so far and the owner DM",
                         _ORPHAN_NOTICE_HOLD_SECS,
                     )
-            # The runs the last planned restart (or a stop before an update) cut. Taken
-            # once, and only now that their parents' tabs can be found: a stop during the
-            # wait above has resumed none of them.
-            resume_ids = await subagent_restart_resume.take_for_boot()
+            # The runs a planned restart (or a stop before an update) cut, or a crash.
+            # Taken once, now that their tabs can be found: a stop meanwhile resumed none.
+            resume_ids = await subagent_restart_resume.take_for_boot() | crash_ids
 
             # DM-fallback messages are DIGESTED: collected across the whole
             # scan and delivered as ONE message at the end — a restart with N
@@ -545,6 +550,7 @@ class OrphanStallMonitor(ManagerComponent):
             # Written after the scan: a DM-bound notice's tombstone waits for the
             # digest DM below, and a run whose notifier raised is tombstoned with them.
             held_tombstones: list[tuple[str, dict[str, Any]]] = []
+            noticed: set[str] = set()  # the parents a slot took a notice for
 
             def _tombstone_unless_present(agent_id: str, fields: dict[str, Any]) -> None:
                 from kiro_crew.subagent_persistence import read_tombstone
@@ -555,12 +561,8 @@ class OrphanStallMonitor(ManagerComponent):
             for agent_id, state, has_result, tombstone in reconciled:
                 # A recorded run whose conversation survived continues instead of
                 # being announced lost; its parent chat gets one line saying so.
-                if (
-                    agent_id in resume_ids
-                    and "leaked_process" not in tombstone
-                    and await subagent_restart_resume.resume_and_settle(
-                        self._manager, agent_id, state, tombstone
-                    )
+                if await subagent_crash_resume.settle_cut_run(
+                    self._manager, agent_id, state, tombstone, resume_ids
                 ):
                     continue
                 # Notify user about the orphaned agent. Injection happens
@@ -568,6 +570,8 @@ class OrphanStallMonitor(ManagerComponent):
                 # failures queue); DM fallback is deferred to the digest.
                 try:
                     undelivered = await self._manager._notify_orphan(agent_id, state, has_result)
+                    if not undelivered or undelivered == ORPHAN_NOTICE_OWED:
+                        noticed.add(str(state.get("parent_session") or ""))
                     if undelivered == ORPHAN_NOTICE_OWED:
                         # Queued for the parent agent with its tombstone, which
                         # the drain of the notice writes: no DM and no write here.
@@ -618,8 +622,13 @@ class OrphanStallMonitor(ManagerComponent):
                     await asyncio.to_thread(write_tombstone, agent_id, **tombstone)
                 except Exception:
                     logger.debug("Failed to tombstone orphan %s", agent_id, exc_info=True)
+            if crashed:
+                subagent_crash_resume.wake_parents(self._manager, noticed)
         except Exception:
             logger.warning("Orphan reconciliation failed", exc_info=True)
+        finally:
+            subagent_crash_resume.release(self._manager, crash_ids)
+            crash_marks.restore_step_ended("sub-agents")
 
     async def _end_leaked_processes_impl(self) -> None:
         """End the processes a prior gateway run's kills left standing, without a notice.
@@ -1780,7 +1789,8 @@ class OrphanStallMonitor(ManagerComponent):
         if not (info.turns > 0 or info._pid is not None):
             return
         # Healthy waits, not stalls: a human tool approval (it bumps `turns` first), its
-        # prompt-start hooks, a usage limit's reset, or its own background jobs' ends.
+        # prompt-start hooks, a usage limit's reset, its own background jobs' ends, or
+        # Kiro's request limit gate holding its prompt (the admission restarts activity).
         if crew_owns_the_wait(info):
             return
         # Blocked in its own wave: its children stream on their own sessions, so
