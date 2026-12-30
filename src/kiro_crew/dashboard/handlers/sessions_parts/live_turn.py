@@ -304,11 +304,15 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
         ok = False
     else:
         # Imported here: chat_handlers imports this package at module scope.
-        from kiro_crew.dashboard.chat_handlers import bare_approval_decide_allowed
+        from kiro_crew.dashboard.chat_handlers import (
+            _shared_crew_teammate,
+            bare_approval_decide_allowed,
+        )
 
-        if not bare_approval_decide_allowed(request):
+        if _shared_crew_teammate(request) or not bare_approval_decide_allowed(request):
             # Only the dashboard owner's browser session may decide by id alone;
-            # any other caller names the request it means with the target above.
+            # any other caller, a Shared Crew teammate included, names the request
+            # it means (the target above, or the slot route's).
             return web.json_response(
                 {
                     "error": "an owner-bound approval target is required",
