@@ -215,6 +215,6 @@ def wget_as_curl(values: Sequence[str]) -> list[str]:
             skip = True
         elif value.startswith("--") or not value.startswith("-"):
             out.append(value)
-    if saved is None and "--spider" not in values:
-        return [*out, "-O"]
-    return out if saved in (None, *_NOWHERE) else [*out, "-o", saved]
+    if saved is None:
+        return out if "--spider" in values else [*out, "-O"]
+    return out if saved in _NOWHERE else [*out, "-o", saved]
