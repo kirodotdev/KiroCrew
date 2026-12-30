@@ -278,8 +278,14 @@ class RestoreRemote:
             async with gate:
                 return await self._holds_memory(instance_id)
 
-        held = await asyncio.gather(*(holds_memory(instance_id) for instance_id in found))
-        return {key: found[key] for key, kept in zip(found, held, strict=True) if kept}
+        try:
+            async with asyncio.TaskGroup() as group:
+                held = {key: group.create_task(holds_memory(key)) for key in found}
+        except BaseExceptionGroup as failed:
+            # The first check that fails is the list's failure; the group has
+            # cancelled the checks still out, so none goes on asking for nothing.
+            raise failed.exceptions[0] from None
+        return {key: found[key] for key, kept in held.items() if kept.result()}
 
     async def _holds_memory(self, instance_id: str) -> bool:
         """Whether the account holds a live record of *instance_id*'s namespace."""

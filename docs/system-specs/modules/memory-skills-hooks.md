@@ -9012,7 +9012,10 @@ memory record of: a registration stays in the account after its memory was delet
 after its Crew was destroyed, and such an instance is left out of the wizard's list, of the
 launch's recheck and of `kirocrew setup --restore-memory` (`RestoreRemote.catalog` asks each
 registered instance's namespace, at most `_CATALOG_CHECKS` at a time; a namespace that cannot
-be listed fails the whole list, never a partial one). Launch sends only the optional source ID
+be listed fails the whole list, never a partial one, and ends the checks still out). The cost:
+each time the list is read, the wizard on opening included, the account is sent one listing per
+registered instance on top of the listing of registrations, and a registration is never removed,
+so the count only grows. Launch sends only the optional source ID
 (`memory_source_instance_id`); starting without a snapshot omits the field. The wizard does not
 submit a restore to the launching Crew. A source whose name another source has (two homes on
 one machine register the same host name) is listed with the start of its instance ID after

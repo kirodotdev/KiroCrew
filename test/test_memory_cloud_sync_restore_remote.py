@@ -328,6 +328,35 @@ async def test_a_namespace_that_cannot_be_listed_gives_no_partial_catalog(wire, 
         await signed.instances()
 
 
+async def test_a_failed_check_ends_the_checks_still_out(monkeypatch):
+    """Once one namespace cannot be listed the list has failed: no other check goes on."""
+    signed = object.__new__(remote.RestoreRemote)
+    ids = [f"{n:032x}" for n in range(1, 4)]
+    started: list[str] = []
+    ended: list[str] = []
+
+    async def pages(namespace, slots):
+        if namespace == records.INSTANCES_NAMESPACE:
+            yield [registration(instance_id, "Home") for instance_id in ids]
+            return
+        started.append(namespace)
+        if namespace == records.namespace_for_instance(ids[0]):
+            await asyncio.sleep(0)  # the others are out before this one fails
+            raise cloud.CloudError("ListMemories", cloud.KIND_UNAVAILABLE)
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            ended.append(namespace)
+            raise
+        yield [{"memoryId": "held"}]
+
+    monkeypatch.setattr(signed, "_memory_pages", pages, raising=False)
+    with pytest.raises(cloud.CloudError) as failed:
+        await asyncio.wait_for(signed.catalog(), 5)
+    assert failed.value.kind == cloud.KIND_UNAVAILABLE
+    assert sorted(ended) == sorted(started[1:]) and len(started) == 3
+
+
 @pytest.mark.parametrize("token", ["repeated", "", None, 1, "a" * 4097])
 async def test_invalid_pagination_never_returns_partial_catalog(wire, token):
     signed = await remote.RestoreRemote.from_login()

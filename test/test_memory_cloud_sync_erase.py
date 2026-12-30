@@ -281,6 +281,25 @@ def test_a_page_with_a_malformed_cursor_is_refused_before_its_records_are_delete
     assert account.sent("DeleteMemory") == [] and account.left() == erase.STEP_DELETES + 1
 
 
+def test_a_listed_row_that_names_another_namespace_stops_the_erase(account, monkeypatch) -> None:
+    """A listed row may name no namespace; one that names another proves nothing is this one's."""
+    account.fill(3)
+    whole = account.bff.__call__
+    other = records.namespace_for_instance("b" * 32)
+
+    async def misnamed(self, operation, payload):
+        reply = await whole(operation, payload)
+        if operation == "ListMemories" and payload["namespace"] == account.namespace:
+            first, *rest = reply["memories"]
+            reply = {**reply, "memories": [*rest, {**first, "namespace": other}]}
+        return reply
+
+    monkeypatch.setattr(FakeBff, "__call__", misnamed)
+
+    assert account.step() == _answer(erase.STOPPED, reason=cloud.KIND_INVALID)
+    assert account.sent("DeleteMemory") == [] and account.left() == 3
+
+
 def test_a_listing_checks_a_page_cursor_before_it_hands_the_page_over() -> None:
     row = {"memoryId": "one"}
 
