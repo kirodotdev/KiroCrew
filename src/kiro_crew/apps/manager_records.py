@@ -794,6 +794,7 @@ def _write_installed(
     *,
     session_approval_consent: bool = False,
     on_written: Callable[[], None] = lambda: None,
+    synced: bool = False,
 ) -> None:
     """Write credential-free installed.json metadata for an app.
 
@@ -815,10 +816,9 @@ def _write_installed(
 
     ``approvedGrantsStored`` is kept set while the app's stored set exists, so a
     writer holding a record read before the set was stored cannot clear it. A
-    write that turns an enabled record off first records the owner's disable in
-    the protected store. That write, the record and the folder's entry are synced to
-    disk before this returns, so a power loss cannot turn the app back on.
-
+    write that turns an enabled record off first records the owner's disable in the
+    protected store, and syncs that, the record and the folder's entry to disk, so a
+    power loss cannot turn the app back on. *synced* syncs the last two for any write.
     The import is deferred because ``apps.registry`` imports this module.
     """
     from kiro_crew.apps.registry import _strip_git_target_userinfo
@@ -859,7 +859,7 @@ def _write_installed(
             # sees the app off on disk yet on in the protected store.
             protected_app_state.set_owner_disabled(name, True)
         meta_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(meta_path, json.dumps(body, indent=2) + "\n", fsync=turning_off)
+        atomic_write(meta_path, json.dumps(body, indent=2) + "\n", fsync=turning_off or synced)
         on_written()
         # A record written into an existing entry does not move the apps folder's
         # mtime, which is what other processes key their listing on. Cached scans
@@ -907,7 +907,7 @@ def _write_installed(
         from kiro_crew.apps.hidden_sessions import request_hiding_refresh
 
         request_hiding_refresh()
-        if turning_off:
+        if turning_off or synced:
             fsync_dir(meta_path.parent)
 
 

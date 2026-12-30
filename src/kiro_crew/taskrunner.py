@@ -455,7 +455,7 @@ class TaskRunner:
             await self._grant_run_trust(run, bool(auto_approve))
             await self._apersist_runs()
 
-            history_key = await self._bound_history_key(run, f"taskrunner:run:{task_id}")
+            history_key = await self._bound_history_key(run)
         except BaseException:
             self._release_start(task_id)
             raise
@@ -619,9 +619,7 @@ class TaskRunner:
         try:
             # Resolve fallible prerequisites before resetting results. After the
             # acknowledged snapshot there must be no await before task handoff.
-            history_key = await self._bound_history_key(
-                run, f"taskrunner:run:{Path(run.spec_path).stem}"
-            )
+            history_key = await self._bound_history_key(run)
             previous_run = (
                 run.status,
                 run.error,

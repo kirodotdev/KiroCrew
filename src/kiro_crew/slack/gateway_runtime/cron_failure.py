@@ -268,7 +268,10 @@ async def _deliver_failure_alert(
             if not channel and dm_user:
                 channel = await self._open_dm_with_retry(dm_user, job.name)
             if channel:
-                await self.slack.post_message(channel, mrkdwn)
+                from kiro_crew.slack.retry import post_after_rate_limit
+
+                slack = self.slack
+                await post_after_rate_limit(lambda: slack.post_message(channel, mrkdwn))
                 slack_delivered = True
             else:
                 logger.warning("Cron '%s': no channel resolved for failure alert", job.name)

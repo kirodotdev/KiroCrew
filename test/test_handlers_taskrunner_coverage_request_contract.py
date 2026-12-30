@@ -12,6 +12,7 @@ it names, not another run whose name collides. Shared helpers live in
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -113,6 +114,18 @@ async def test_member_file_input_uses_ordinary_path_validation(tmp_path, handler
     assert response.status == 200
     method = runner.start_background if handler is api_taskrunner_start else runner.plan
     assert method.await_args.kwargs["execution_context"] == _member_execution()
+
+
+@pytest.mark.asyncio
+async def test_a_start_answers_the_folder_the_run_works_in(tmp_path):
+    runner = _runner(tmp_path)
+    work = str(tmp_path / "work" / "task")
+    runner._runs["tid-1"] = TaskRun("", "", task_id="tid-1", work_dir=work)
+    spec = tmp_path / "task.md"
+    spec.write_text("work", encoding="utf-8")
+    response = await api_taskrunner_start(_request(_state(runner), json_body={"spec": str(spec)}))
+    assert response.status == 200
+    assert json.loads(response.body)["work_dir"] == work
 
 
 @pytest.mark.asyncio

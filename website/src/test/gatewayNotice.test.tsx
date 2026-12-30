@@ -805,6 +805,17 @@ describe('the row for a webhook message that waits', () => {
   })
 })
 
+describe('the row for a stopped worker that is not saved', () => {
+  const UNSAVED = 'A worker was stopped, but this is not saved yet. If its work starts again after a restart, stop it.'
+
+  it('is drawn from its token and from its words alone', () => {
+    const drawn = { card: 'notice', tone: 'warn', text: UNSAVED }
+    const tokened = msg('notice', { content: 'fallback prose', meta: { notice: 'worker_stop_unsaved' } } as Partial<ChatMessage>)
+    expect(resolveGatewayNotice(tokened, [], 0)).toEqual(drawn)
+    expect(resolveGatewayNotice(msg('notice', { content: UNSAVED }), [], 0)).toEqual(drawn)
+  })
+})
+
 describe('the row for a queue removal that is not saved', () => {
   const UNSAVED = 'A queued message was removed, but this is not saved yet. If it runs after a restart, stop it.'
 

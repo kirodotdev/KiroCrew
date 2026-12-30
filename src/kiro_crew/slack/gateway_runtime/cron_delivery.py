@@ -70,6 +70,7 @@ async def _deliver_cron_agent_result(
     destination the job pinned still gets a post.
     """
     from kiro_crew.cron_service.execution import runs_once
+    from kiro_crew.slack.retry import post_answer
 
     # No later run tells the person a one-shot's result, so its notes wait on them, as a
     # reminder does. A failed run only reports.
@@ -373,7 +374,9 @@ async def _deliver_cron_agent_result(
     if self.slack and not channel_delivered and (not reported or job.channel):
         try:
             # Retry only open_dm (transient Slack API errors).
-            # Delivery (post_blocks/post_message) is NOT retried to avoid duplicates.
+            # Delivery (post_blocks/post_message) is sent again only after a 429,
+            # which posted nothing; any other failure is NOT retried, to avoid
+            # duplicates.
             channel = job.channel
             dm_user = self._cron_dm_user(job)
             if not channel and dm_user:
@@ -442,7 +445,10 @@ async def _deliver_cron_agent_result(
                         "text": {"type": "mrkdwn", "text": parts[0]},
                     },
                 ] + build_cron_ack_block(job.id)
-                parent_ts = await self.slack.post_blocks(channel, blocks, parts[0], job.thread_ts)
+                slack = self.slack
+                parent_ts = await post_answer(
+                    lambda: slack.post_blocks(channel, blocks, parts[0], job.thread_ts)
+                )
                 thread_root = job.thread_ts or parent_ts
                 # Store the thread so subagents can route replies here
                 # -- but CLAIM the thread for inbound routing only when
@@ -481,7 +487,7 @@ async def _deliver_cron_agent_result(
                     await self.sessions.set_channel(session_key, channel)
                 # Overflow parts as threaded follow-up messages
                 for part in parts[1:]:
-                    await self.slack.post_message(channel, part, thread_root)
+                    await post_answer(lambda: slack.post_message(channel, part, thread_root))
                 # Upload any extracted local images natively into the
                 # same thread (bytes travel, not the path — every gate
                 # in outbound_files was already applied). The reporting
@@ -531,6 +537,8 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
     no channel leg delivered, or no leg at all, records a failed run, so a
     one-shot reminder is kept for its retry instead of consumed unseen.
     """
+    from kiro_crew.slack.retry import post_answer
+
     text, _ = redact_exfiltration_urls(job.message)
     text, _ = redact_credentials(text)
     job.set_run_result(text)
@@ -592,9 +600,14 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
                 parts = render_for_slack(
                     text, limit=_CRON_MSG_LIMIT, header=f"⏰ *Reminder: {job.name}*\n\n"
                 )
-                root = await self.slack.post_message(channel, parts[0], job.thread_ts)
+                slack = self.slack
+                root = await post_answer(
+                    lambda: slack.post_message(channel, parts[0], job.thread_ts)
+                )
                 for part in parts[1:]:
-                    await self.slack.post_message(channel, part, job.thread_ts or root)
+                    await post_answer(
+                        lambda: slack.post_message(channel, part, job.thread_ts or root)
+                    )
                 delivered = True
         except Exception:
             slack_failed = True

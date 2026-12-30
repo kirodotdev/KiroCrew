@@ -805,7 +805,7 @@ async def save_stops(*slots: Any) -> None:
     # Asked after the marks are set: a writer that takes the lock later reads them. With a
     # write owed (``_unsaved``) the file can name a turn that memory does not.
     if _loaded_from == _path() and not _lock.locked() and not _unsaved:
-        slots = tuple(slot for slot in slots if _owes(slot.key))
+        slots = tuple(slot for slot in slots if owes(slot.key))
     if slots:
         import asyncio
 
@@ -831,7 +831,7 @@ async def saving_stops(slots: Iterable[Any]) -> AsyncIterator[None]:
     await save_stops(*slots)
 
 
-def _owes(slot_key: str) -> bool:
+def owes(slot_key: str) -> bool:
     """Whether a record, or a Resume all under way, still has *slot_key*'s turn to continue."""
     return any(
         slot_key in rec["stopped"] and slot_key not in rec.get("ended", [])
@@ -846,14 +846,14 @@ def _store_stops(keys: list[str]) -> bool:
             _ensure_loaded()
         except OSError:
             return False  # logged there; the file may name the turn
-        if not _unsaved and not any(_owes(key) for key in keys):
+        if not _unsaved and not any(owes(key) for key in keys):
             return True
         try:
             _commit(_copy_records())
         except OSError:
             logger.warning("crew pause: Stop of %s kept in memory only", keys)
             return False
-        return not any(_owes(key) for key in keys)  # the size cap left it out
+        return not any(owes(key) for key in keys)  # the size cap left it out
 
 
 def _runs_uncounted(slot: Any) -> bool:
