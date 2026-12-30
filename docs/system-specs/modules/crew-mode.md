@@ -4017,7 +4017,22 @@ view: a stage opened for another of its sessions closes the older one.
   and end the turn so the chat stays free -- nothing waits or polls -- then
   propose milestones with `set_key_results` (each linked with `goal_ids`) when
   the worker's `[Worker report]` turn arrives ("A worker reports back on its
-  own", below), keeping the set small and suggesting merges as it grows. A goal removed before the turn would run sends nothing; removing a
+  own", below), keeping the set small and suggesting merges as it grows.
+  Without the Bot tools it writes the milestones in the chat and says that
+  saving them needs the tools KAS as Agent harness gives (the Goals tab edits
+  and removes milestones but cannot add a first one), and the kickoff
+  (`goal_setup.kickoff_step4_no_tools`) has it offer the three reminders on the
+  user's next message after it reported the research, the milestones or why a
+  goal that cannot be measured has none, unless the chat already shows that
+  one runs (its context carries no schedule state). The switches are read when
+  the kickoff is built, not on that later turn, so the offer asks the user to
+  turn on any reminder that is not on yet and never says which are off. The
+  reminders' turns save readings and reports with the Bot tools
+  (`key_result_progress`, `save_goal_report`), so the offer also says those
+  tools come with KAS as Agent harness. When the goal record already
+  has a Daily, Weekly or Monthly switch on (a Schedules-tab switch posts nothing
+  in the chat), the kickoff uses `goal_setup.kickoff_step4_no_tools_running`
+  instead and offers none. A goal removed before the turn would run sends nothing; removing a
   goal on the Goals tab instead replaces that waiting nudge with a
   `[Goal removed]` turn (`schedule_removed_nudge`, same wait): it quotes the
   removed goal, lists what is left (or says no goal is left and every check-in
