@@ -775,9 +775,11 @@ def hidden_credential_paths(sandbox_mode: str, work_dir: str | Path) -> tuple[st
     """The credential folders and files a *sandbox_mode* spawn hides that exist now.
 
     The tier's own in the home, ``~/.ssh`` at the strict tier, and the stores the gateway's
-    environment moves elsewhere (``sandbox_moved_stores``). One inside *work_dir* the spawn
-    leaves open, and it is named so; one it leaves open for another reason is named as
-    hidden: that costs an engine when it is replaced, never a mask.
+    environment moves elsewhere (``sandbox_moved_stores``). The spawn may leave one inside
+    *work_dir* open, by rules of its own on how the folder is reached, so such a store is
+    named with the folder as given: that engine serves no other folder, whatever the spawn
+    decides. One left open for another reason is named as hidden: that costs an engine when
+    it is replaced, never a mask.
 
     Part of the key's ``sealed_paths`` (:class:`ChatRuntimeKey`). Linux only: Seatbelt
     denies a path that does not exist yet too. The data home's own entries are left out:
@@ -801,15 +803,11 @@ def hidden_credential_paths(sandbox_mode: str, work_dir: str | Path) -> tuple[st
         names.append(".ssh")
     crew = tuple(f"{prefix}/" for prefix in tiers._CREW_HOME_PREFIXES)
     paths = [os.path.join(Path.home(), n) for n in names if not n.startswith(crew)]
-    folder, home = os.path.realpath(work_dir), os.path.realpath(Path.home())
-    stores = _covered(_moved_stores(names))
-    # The launcher's own comparison: another spelling of the folder, such as a bind mount,
-    # is that folder. One that holds the home opens no store.
-    if stores and not _inside(home, folder):
-        stores = tuple(
-            f"{s}\0open" if _inside(os.path.realpath(s.partition("\0")[0]), folder) else s
-            for s in stores
-        )
+    folder = os.path.realpath(work_dir)
+    stores = (
+        f"{s}\0{work_dir}" if _inside(os.path.realpath(s.partition("\0")[0]), folder) else s
+        for s in _covered(_moved_stores(names))
+    )
     return (*_covered(paths), *stores)
 
 

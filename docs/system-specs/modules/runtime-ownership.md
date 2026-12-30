@@ -402,9 +402,9 @@ that exist at the spawn, and a mask covers what was there then, so the key carri
 credential folders and files the session's tier hides that exist now, each with its
 device, file number and creation time (`hidden_credential_paths`, in `sealed_paths` on
 every shared harness; `~/.ssh` at the strict tier and the stores the gateway's environment
-moves out of the home are among them, one inside the session's own folder named as open,
-by the launcher's own test, since the spawn leaves it to the agent there: that engine
-serves that folder only). After a first `docker login` makes `~/.docker`, or
+moves out of the home are among them, one inside the session's own folder named with
+that folder as given, since the spawn may leave it to the agent there: that engine serves
+that folder only). After a first `docker login` makes `~/.docker`, or
 `git credential-store` puts a new file in the place of the hidden one, a new chat starts an
 engine that hides it, and the chats already open keep theirs, as each keeps its own
 process with sharing off. The one per-folder OS rule, the

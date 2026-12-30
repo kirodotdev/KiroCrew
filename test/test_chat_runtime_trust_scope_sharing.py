@@ -40,6 +40,7 @@ from test_chat_runtime_tree_sharing import (  # noqa: F401 -- main's cases, coll
     test_only_a_loader_free_agent_under_tool_search_pins_its_process,
 )
 
+from conftest import requires_symlinks
 from kiro_crew import mate_worker
 from kiro_crew import runtime_ownership as ro
 from kiro_crew.acp import chat_runtime_sharing as sharing
@@ -379,25 +380,30 @@ def test_the_key_holds_the_stores_the_environment_moves(linux_home, monkeypatch)
     assert _hidden("strict") == {str(p) for p in (moved / "docker", moved / "gh", kube[0])}
 
 
-def test_an_engine_that_leaves_a_store_open_to_its_folder_serves_no_other(linux_home, monkeypatch):
-    """The spawn leaves a moved store inside the project it works in open to the agent."""
+@requires_symlinks
+def test_an_engine_that_may_leave_a_store_open_to_its_folder_serves_no_other(
+    linux_home, monkeypatch
+):
+    """The spawn leaves a moved store inside the project it works in open to the agent, by
+    how that folder is reached: through a link it opens none, and a bind mount is told by
+    identity. So the folder is the key as given, whatever the spawn decides."""
     project = linux_home / "project"
     (project / "docker").mkdir(parents=True)
+    (linux_home / "link").symlink_to(project, target_is_directory=True)
     monkeypatch.setenv("DOCKER_CONFIG", str(project / "docker"))
+    monkeypatch.setattr(  # a bind mount needs root
+        "kiro_crew.sandbox_moved_stores._identities",
+        lambda path: tuple(path.replace("bound", "project").split(os.sep)),
+    )
 
     def key(folder):
         seals, _ = chat_share_fabric._folder_inputs(folder, ACP_BACKEND_KAS, "auto")
         return _kas_placement(LEAD, POOL, work_dir="/w", sealed_paths=seals).key
 
-    other = key(linux_home / "other")
-    assert key(project) == key(project) != other
-    assert key(linux_home) == other, "the home as a folder opens no store"
-    # The project by another name, as through a bind mount: the launcher goes by identity.
-    monkeypatch.setattr(
-        "kiro_crew.sandbox_moved_stores._identities",
-        lambda path: tuple(path.replace("bound", "project").split(os.sep)),
-    )
-    assert key(linux_home / "bound") == key(project) != key(linux_home / "other")
+    folders = [linux_home / name for name in ("project", "link", "bound", "elsewhere")]
+    assert len({key(folder) for folder in folders}) == 4
+    assert key(project) == key(project)
+    assert key(linux_home / "elsewhere") == key(linux_home / "elsewhere too")
 
 
 @pytest.mark.parametrize("how", ["renamed over", "deleted and made again"])
