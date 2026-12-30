@@ -397,6 +397,7 @@ if TYPE_CHECKING:
     from kiro_crew.validation import sanitize_string  # noqa: F401
     from kiro_crew.validation_parts.core_agent_schemas import SPAWN_BATCH_MEMBERS_MAX  # noqa: F401
     from kiro_crew import usage_limit_pause  # noqa: F401
+    from kiro_crew import usage_pause_rule  # noqa: F401
     from kiro_crew import workload_identity as _workload_identity  # noqa: F401
     from kiro_crew.agent_sdk import engine_sign_in  # noqa: F401
     from kiro_crew.agent_sdk.drivers.acp import (  # noqa: F401

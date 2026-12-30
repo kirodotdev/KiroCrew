@@ -62,6 +62,12 @@ from kiro_crew.effort import EFFORT_LEVELS
 
 logger = logging.getLogger("kiro_crew.config.loader")
 
+#: The shares of a usage window ``agent.usage_pause_percent`` accepts, and its default.
+#: They live with the key, so loading the config loads no usage module.
+USAGE_PAUSE_MIN_PERCENT = 1
+USAGE_PAUSE_MAX_PERCENT = 100
+USAGE_PAUSE_DEFAULT_PERCENT = 90
+
 
 def coerce_fallback_model(raw: object) -> str:
     """Normalize the throttle-fallback model (agent.fallback_model).
@@ -997,6 +1003,26 @@ class AgentConfig:
     agent_started_turns: bool = field(
         default=True,
         metadata=_meta("Agent-started Turns", AGENT_STARTED_TURNS_HELP),
+    )
+    usage_pause_enabled: bool = field(
+        default=False,
+        metadata=_meta(
+            "Usage Pause",
+            "Pause scheduled agent jobs and background work once a Kiro usage window "
+            "reaches usage_pause_percent, until that window resets. Chats, their "
+            "sub-agents, command and script jobs, reminders and one-time jobs keep running. "
+            "Needs a plan that reports usage windows; while it is on, the gateway reads "
+            "usage every 10 minutes. Off by default.",
+        ),
+    )
+    usage_pause_percent: int = field(
+        default=USAGE_PAUSE_DEFAULT_PERCENT,
+        metadata=_meta(
+            "Usage Pause Percent",
+            "The share of a usage window used, 1 to 100, at which the usage pause starts: "
+            "85 pauses with 15% of the window left. Read on every check, so a change needs "
+            "no restart.",
+        ),
     )
     kas_auto_background: bool = field(default=True, metadata=KAS_AUTO_BACKGROUND_META)
     max_subagents: int = field(

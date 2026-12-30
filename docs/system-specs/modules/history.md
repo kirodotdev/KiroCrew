@@ -181,7 +181,7 @@ use:
 - `history_consolidation.py` defines `HistoryConsolidator` (construction,
   `reconfigure`, retry accounting, off-loop counting and every scheduling entry
   point through `consolidate_now`) and is a mirrored facade
-  (`kiro_crew._facade_mirror`) over six sibling owners; `history.py`
+  (`kiro_crew._facade_mirror`) over seven sibling owners; `history.py`
   re-exports the class unchanged. The class binds each moved method under its
   own name, so `HistoryConsolidator._consolidate` and its peers keep their
   names, signatures and `__qualname__`; a moved method's `__module__` and
@@ -198,9 +198,10 @@ use:
   `history_consolidation_memory.py` (the semantic snapshot and the
   unseen-delete fence, lesson and structured-memory writers, the embed budget),
   `history_consolidation_skills.py` (auto-skill eligibility, detection,
-  dedupe, staging and publication) and `history_consolidation_pass.py`
-  (`_consolidate` and its `_call_llm` turn). New code for a stage goes to that
-  stage's owner.
+  dedupe, staging and publication), `history_consolidation_turn.py`
+  (dedicated-session acquisition, usage admission, billing classification and reply
+  validation) and `history_consolidation_pass.py` (the rest of `_consolidate`). New code
+  for a stage goes to that stage's owner.
 
 Every `ConversationLog` component is constructed with only the same owner; there
 is no helper-callback dependency bundle and no duplicate mutable history state.
@@ -4534,6 +4535,14 @@ environment backoff (`_CONSOLIDATION_BACKOFF_BASE_SECS` doubling, capped at
 outage of any length abandons nothing; the span is retried once the limit lifts.
 Every other billed failure still counts, a reply cut at `max_tokens` or
 `max_turn_requests` included: it is a failed attempt, never a parsed answer.
+
+**A usage-threshold pause takes no lease and reads no span.** `_consolidate` checks
+`usage_limit_pause.threshold_hold_until` before the process gate, cross-process lease and
+transcript snapshot. It returns `_CONSOLIDATION_DEFERRED`, so an idle caller stamps its
+ordinary idle throttle and the next heartbeat performs no repeated lease write or span
+read. `_call_llm` repeats the check immediately before dispatch for a pause that starts
+after that first check; `_ConsolidationUsagePauseDeferred` keeps the work pending with no
+environment backoff or failed attempt.
 
 **An abandoned span is announced.** When a failed attempt reaches
 `_CONSOLIDATION_MAX_ATTEMPTS`, the abandon path logs a WARNING, marks the

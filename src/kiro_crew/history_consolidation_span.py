@@ -122,6 +122,14 @@ class _ConsolidationNotDispatched(Exception):
     """
 
 
+class _ConsolidationUsagePauseDeferred(_ConsolidationNotDispatched):
+    """A consolidation model call withheld by the configured usage threshold.
+
+    Unlike an environment refusal, this is expected policy. Callers keep the work
+    pending without arming environment backoff or advancing a completion marker.
+    """
+
+
 class _ConsolidationReplyUnusable(Exception):
     """The provider answered a consolidation turn without a usable JSON object.
 
@@ -147,6 +155,7 @@ class _LeaseLostMidRun(Exception):
 # The exceptions reach tracebacks and logs by their dotted name, which names the
 # module they were defined in before the split.
 _ConsolidationNotDispatched.__module__ = "kiro_crew.history_consolidation"
+_ConsolidationUsagePauseDeferred.__module__ = "kiro_crew.history_consolidation"
 _PersistenceDisabledMidRun.__module__ = "kiro_crew.history_consolidation"
 _LeaseLostMidRun.__module__ = "kiro_crew.history_consolidation"
 

@@ -20,6 +20,11 @@ before it fails the same way. This module is the one rule every surface follows
 5. Failover wins: a run whose ``agent.acp_failover`` chain moves it to another
    backend hops there instead of waiting.
 
+The usage pause (:mod:`kiro_crew.usage_pause_rule`) holds the passes of rule 4 and the
+jobs of rule 3 before any limit is met, once a window reaches the share the user picked.
+At gateway boot, the same work waits for the first usage read attempt, for at most
+:data:`INITIAL_READ_MAX_SECS`; exempt cron jobs and manual runs do not read that hold.
+
 The reset is the error's own "resets ..." clause when it has one. A Kiro 402
 (``AcpError.kiro_usage_limit``) has none: it names neither its window nor its
 reset, so the raise path asks for a usage refresh (:func:`request_usage_refresh`),
@@ -77,6 +82,8 @@ _usage_hold_until: float | None = None
 _wake_owed_until = 0.0
 _noticed_reset: float | None = None
 _windows: tuple[UsageWindowReading, ...] = ()
+_windows_account_generation: int | None = None
+_account_generation_reader: Callable[[], int] | None = None
 _refresh_requested = False
 _limit_met_at: float | None = None
 _account: tuple[str | None, ...] | None = None
@@ -99,6 +106,12 @@ _refreshing: set[asyncio.Future[object]] = set()
 _RESOLVE_SECS: Final[float] = 30.0
 #: The same wait for a chat, whose error card waits on it: shorter, as a person watches.
 CHAT_RESOLVE_SECS: Final[float] = 10.0
+#: Scheduled model work waits at boot for at most the usage client's own fetch deadline.
+#: A failed or wedged initial read therefore cannot hold unattended work forever.
+INITIAL_READ_MAX_SECS: Final[float] = 180.0
+_initial_read_started_at: float | None = None
+_initial_read_deadline: float | None = None
+_initial_read_catchup_pending = False
 
 
 def request_usage_refresh() -> None:
@@ -129,12 +142,17 @@ def note_usage_windows(windows: Sequence[UsageWindowReading]) -> None:
     hold starts only when a Kiro 402 was met in the last :data:`_LIMIT_MET_SECS`. An
     empty *windows* is a reading without windows. A reading whose windows are all short of
     their limit, as after an upgrade, ends the hold and wakes the work waiting for its reset.
+    The account generation is captured with the reading, so a later observed sign-in change
+    invalidates these windows.
     """
-    global _windows, _limit_met_at, _spent_until, _usage_hold_until
+    global _windows, _windows_account_generation, _limit_met_at, _spent_until, _usage_hold_until
     reset_at = spent_reset_at(list(windows))
     room = bool(windows) and not any(w.spent for w in windows)
+    reader = _account_generation_reader
+    generation = reader() if reader is not None else None
     with _lock:
         _windows = tuple(windows)
+        _windows_account_generation = generation
         if windows:
             _spent_until = reset_at or 0.0
         wake = room and (_usage_hold_until or 0.0) > time.time()  # past its reset it woke already
@@ -199,11 +217,13 @@ def forget_account() -> None:
 
 
 def _drop_account_state() -> None:
-    global _windows, _hold_until, _usage_hold_until, _limit_met_at, _account, _wake_owed_until
+    global _windows, _windows_account_generation, _hold_until, _usage_hold_until, _limit_met_at
+    global _account, _wake_owed_until
     with _lock:
         _wake_owed_until = max(_wake_owed_until, _usage_hold_until or 0.0)
         _account = None
         _windows = ()
+        _windows_account_generation = None
         _hold_until = _usage_hold_until = None
         _limit_met_at = None
 
@@ -335,6 +355,16 @@ def limit_reset_at(exc: BaseException, now: float | None = None) -> float | None
     return float(at)
 
 
+def set_account_generation_reader(reader: Callable[[], int] | None) -> None:
+    """Register the gateway's observed sign-in generation, or clear it.
+
+    A configured reader makes windows account-scoped. A generation change leaves the
+    prior reading available to its display cache but excludes it from pause decisions.
+    """
+    global _account_generation_reader
+    _account_generation_reader = reader
+
+
 def set_usage_refresher(refresher: Callable[[], Awaitable[object]] | None) -> None:
     """Register how this process reads usage now (the dashboard's usage refresh), or clear it."""
     global _refresher
@@ -384,12 +414,109 @@ def note_hold(reset_at: float, *, from_usage: bool = False) -> None:
             _hold_until = max(_hold_until or 0.0, float(reset_at))
 
 
-def hold_until(now: float | None = None) -> float | None:
-    """The reset background passes wait for, or ``None`` when none is in force."""
+def begin_initial_read(now: float | None = None) -> None:
+    """Hold threshold-governed work until the gateway's first read attempt finishes.
+
+    The hold is armed only when the live config enables the rule. It expires after
+    :data:`INITIAL_READ_MAX_SECS` even if the reader task never finishes.
+    """
+    from kiro_crew.usage_pause_rule import armed_percent
+
+    global _initial_read_started_at, _initial_read_deadline, _initial_read_catchup_pending
+    current = time.time() if now is None else now
+    armed = armed_percent() is not None
+    with _lock:
+        _initial_read_started_at = current if armed else None
+        _initial_read_deadline = current + INITIAL_READ_MAX_SECS if armed else None
+        _initial_read_catchup_pending = armed
+
+
+def finish_initial_read() -> None:
+    """Release the boot hold and retain catch-up only when no reading pause replaced it."""
+    from kiro_crew.usage_pause_rule import paused_until
+
+    global _initial_read_started_at, _initial_read_deadline, _initial_read_catchup_pending
+    reading_paused = paused_until() is not None
+    with _lock:
+        _initial_read_deadline = None
+        if reading_paused:
+            _initial_read_started_at = None
+            _initial_read_catchup_pending = False
+
+
+def initial_read_tick_since(now: float | None = None) -> float | None:
+    """Cron's catch-up horizon while the boot hold stands, and once after it lifts.
+
+    The timer receives one second before the read's starting minute while the hold is
+    active. Once the attempt ends or its deadline passes, exactly one tick takes that
+    horizon and retires it. A cron expression that matched earlier in the starting
+    minute then runs once.
+    """
+    global _initial_read_started_at, _initial_read_catchup_pending
+    current = time.time() if now is None else now
+    with _lock:
+        started = _initial_read_started_at
+        if not _initial_read_catchup_pending or started is None:
+            return None
+        # Include a cron expression that matched earlier in the minute the gateway
+        # started. `_skipped_cron_minute` uses a strict `minute > floor` test.
+        horizon = float(int(started) // 60 * 60 - 1)
+        if _initial_read_deadline is not None and _initial_read_deadline > current:
+            return horizon
+        _initial_read_started_at = None
+        _initial_read_catchup_pending = False
+        return horizon
+
+
+def threshold_hold_until(now: float | None = None) -> float | None:
+    """The reading-based pause or bounded boot-read hold, whichever ends later."""
+    from kiro_crew.usage_pause_rule import armed_percent, paused_until
+
+    current = time.time() if now is None else now
+    reading = paused_until(current)
+    with _lock:
+        initial = _initial_read_deadline
+    boot = (
+        initial
+        if initial is not None and initial > current and armed_percent() is not None
+        else None
+    )
+    ahead = [at for at in (reading, boot) if at is not None]
+    return max(ahead) if ahead else None
+
+
+def spent_hold_until(now: float | None = None) -> float | None:
+    """The reset for a spent-limit background hold, excluding the threshold pause."""
     with _lock:
         at = max(_hold_until or 0.0, _usage_hold_until or 0.0)
     current = time.time() if now is None else now
     return at if at > current else None
+
+
+def hold_until(now: float | None = None) -> float | None:
+    """The reset background passes wait for, or ``None`` when none is in force.
+
+    The later of a spent limit's hold and the threshold hold, including its bounded
+    boot read (:func:`threshold_hold_until`).
+    """
+    current = time.time() if now is None else now
+    ahead = [t for t in (spent_hold_until(current), threshold_hold_until(current)) if t is not None]
+    return max(ahead) if ahead else None
+
+
+def reading_windows() -> tuple[UsageWindowReading, ...]:
+    """The current account's newest windows, or empty when its generation changed."""
+    reader = _account_generation_reader
+    generation = reader() if reader is not None else None
+    with _lock:
+        if reader is not None and generation != _windows_account_generation:
+            return ()
+        return _windows
+
+
+def spent_hold_in_force(now: float | None = None) -> bool:
+    """Whether a spent usage limit, excluding the threshold pause, holds work now."""
+    return spent_hold_until(now) is not None
 
 
 def hold_in_force(now: float | None = None) -> bool:
@@ -406,8 +533,8 @@ async def record_hold(exc: BaseException) -> None:
 
 
 def refuse_while_held(error: type[Exception]) -> None:
-    """Raise *error* while background passes hold for a spent limit's reset."""
-    if hold_in_force():
+    """Raise *error* while a spent usage limit holds background passes."""
+    if spent_hold_in_force():
         raise error("usage limit spent until its reset")
 
 
@@ -423,9 +550,16 @@ def first_notice(reset_at: float) -> bool:
 
 def reset_state() -> None:
     """Forget the hold, the notice, the windows, any refresh request and the refresher. Test helper."""
-    global _hold_until, _noticed_reset, _windows, _refresh_requested, _limit_met_at, _refresher
-    global _account, _hold_account, _spent_until, _usage_hold_until, _wake_owed_until
+    global _hold_until, _noticed_reset, _windows, _windows_account_generation
+    global _account_generation_reader, _refresh_requested, _limit_met_at, _refresher
+    global _account, _hold_account, _spent_until, _initial_read_deadline
+    global _initial_read_started_at, _initial_read_catchup_pending
+    global _usage_hold_until, _wake_owed_until
     _refresher = None
+    _account_generation_reader = None
+    _initial_read_started_at = None
+    _initial_read_deadline = None
+    _initial_read_catchup_pending = False
     _refreshing.clear()
     with _lock:
         _usage_hold_until = None
@@ -436,30 +570,40 @@ def reset_state() -> None:
         _hold_until = None
         _noticed_reset = None
         _windows = ()
+        _windows_account_generation = None
         _refresh_requested = False
         _limit_met_at = None
 
 
 __all__ = [
     "CHAT_RESOLVE_SECS",
+    "INITIAL_READ_MAX_SECS",
     "SCOPE",
+    "begin_initial_read",
+    "finish_initial_read",
     "first_notice",
     "forget_account",
     "hold_account",
     "hold_in_force",
     "hold_until",
+    "initial_read_tick_since",
     "limit_reset_at",
     "note_account",
     "note_hold",
     "note_published_windows",
     "note_usage_windows",
+    "reading_windows",
     "record_hold",
     "refuse_while_held",
     "request_usage_refresh",
     "reset_from_usage",
     "reset_state",
     "resolve_reset",
+    "set_account_generation_reader",
     "set_usage_refresher",
+    "spent_hold_in_force",
+    "spent_hold_until",
     "take_refresh_request",
+    "threshold_hold_until",
     "usage_hold_ends",
 ]

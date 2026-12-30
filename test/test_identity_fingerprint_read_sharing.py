@@ -27,8 +27,10 @@ from external_logout_detection_helpers import (  # noqa: F401 - autouse fixture
 from kiro_crew import hooks
 from kiro_crew import kiro_prerequisite as kp
 from kiro_crew import lts_sign_in as sign_in
+from kiro_crew import usage_limit_pause
 from kiro_crew.acp import kas_route
 from kiro_crew.testing.wait import await_until, default_timeout
+from kiro_crew.usage_limit_contract import UsageWindowReading
 
 _READ_ID = "kiro_prerequisite.identity_fingerprint"
 # Read at import, before any test could replace it.
@@ -138,6 +140,496 @@ async def test_a_changed_store_is_read_again(
 
     assert rows == ["invoked", "success", "invoked", "success"]
     assert (second != first) is (change == "rewrite")
+
+
+def _pin_identity_components(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    store: list[str],
+    api_key: list[str],
+    vault: list[str],
+    store_definitive: list[bool] | None = None,
+    vault_owns_usage: bool = False,
+    engine_kind: list[str] | None = None,
+    key_definitive: list[bool] | None = None,
+) -> None:
+    definitive_store = store_definitive or [True]
+    definitive_key = key_definitive or [True]
+
+    def read_store(_path: Path, *, definitive=None, fresh: bool = False) -> str:
+        if definitive is not None:
+            definitive.append(definitive_store[0])
+        return store[0]
+
+    def read_key(_environ, _path: Path, *, definitive=None) -> str:
+        if definitive is not None:
+            definitive.append(definitive_key[0])
+        # read_env_file_credential returns an empty claim with every answer that
+        # is not definitive.
+        return api_key[0] if definitive_key[0] else ""
+
+    monkeypatch.setattr(kp, "store_identity_fingerprint", read_store)
+    monkeypatch.setattr(kp, "_api_key_identity_claim", read_key)
+    monkeypatch.setattr(kp, "_crew_vault_fingerprint", lambda: vault[0])
+    monkeypatch.setattr(kp, "_crew_vault_holds_no_identity", lambda: not vault[0])
+    monkeypatch.setattr(kp, "_store_choice_is_certain", lambda *_args: True)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.sessions_parts.vault_usage._vault_owns_usage_sync",
+        lambda: vault_owns_usage,
+    )
+    from kiro_crew.agent_sdk import engine_sign_in as engine
+
+    selected_kind = engine_kind or [engine.LOGIN]
+    monkeypatch.setattr(
+        engine,
+        "engine_sign_in",
+        lambda *, warn=True: SimpleNamespace(kind=selected_kind[0]),
+    )
+
+
+@pytest.mark.asyncio
+async def test_proven_sign_out_advances_generation_and_drops_previous_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    store, api_key, vault = ["store-a"], [""], [""]
+    _pin_identity_components(monkeypatch, store=store, api_key=api_key, vault=vault)
+    usage_limit_pause.reset_state()
+    try:
+        assert await service.current_identity_fingerprint(allow_cached=False)
+        generation = service.identity_account_generation
+        usage_limit_pause.set_account_generation_reader(lambda: service.identity_account_generation)
+        usage_limit_pause.note_usage_windows([UsageWindowReading("weekly", 95.0, 4_102_444_800.0)])
+        assert usage_limit_pause.reading_windows()
+
+        store[0] = ""
+        assert await service.current_identity_fingerprint(allow_cached=False) == ""
+        assert service.identity_account_generation == generation + 1
+        assert service._identity_account_fingerprint == ""
+        assert usage_limit_pause.reading_windows() == ()
+
+        await service.current_identity_fingerprint(allow_cached=False)
+        assert service.identity_account_generation == generation + 1
+    finally:
+        usage_limit_pause.reset_state()
+
+
+@pytest.mark.asyncio
+async def test_kiro_cli_store_sign_out_ends_pause_with_leftover_vault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    store, api_key, vault = ["store-a"], [""], ["vault-a"]
+    _pin_identity_components(
+        monkeypatch,
+        store=store,
+        api_key=api_key,
+        vault=vault,
+        vault_owns_usage=False,
+    )
+    usage_limit_pause.reset_state()
+    try:
+        await service.current_identity_fingerprint(allow_cached=False)
+        generation = service.identity_account_generation
+        usage_limit_pause.set_account_generation_reader(lambda: service.identity_account_generation)
+        usage_limit_pause.note_usage_windows([UsageWindowReading("weekly", 95.0, 4_102_444_800.0)])
+
+        store[0] = ""
+        await service.current_identity_fingerprint(allow_cached=False)
+
+        assert service.identity_account_generation == generation + 1
+        assert kp._identity_components(service._identity_account_fingerprint) == (
+            "",
+            "",
+            "vault-a",
+        )
+        assert usage_limit_pause.reading_windows() == ()
+
+        await service.current_identity_fingerprint(allow_cached=False)
+        assert service.identity_account_generation == generation + 1
+    finally:
+        usage_limit_pause.reset_state()
+
+
+@pytest.mark.asyncio
+async def test_owner_sign_out_keeps_other_current_components_and_advances_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    store, api_key, vault = ["store-a"], ["key-a"], [""]
+    _pin_identity_components(
+        monkeypatch,
+        store=store,
+        api_key=api_key,
+        vault=vault,
+        vault_owns_usage=False,
+    )
+
+    await service.current_identity_fingerprint(allow_cached=False)
+    generation = service.identity_account_generation
+    store[0], api_key[0] = "store-b", ""
+    await service.current_identity_fingerprint(allow_cached=False)
+
+    assert service.identity_account_generation == generation + 1
+    assert kp._identity_components(service._identity_account_fingerprint) == (
+        "store-b",
+        "",
+        "",
+    )
+    await service.current_identity_fingerprint(allow_cached=False)
+    assert service.identity_account_generation == generation + 1
+
+
+@pytest.mark.asyncio
+async def test_kas_store_sign_out_does_not_end_vault_pause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    store, api_key, vault = ["store-a"], [""], ["vault-a"]
+    _pin_identity_components(
+        monkeypatch,
+        store=store,
+        api_key=api_key,
+        vault=vault,
+        vault_owns_usage=True,
+    )
+    usage_limit_pause.reset_state()
+    try:
+        await service.current_identity_fingerprint(allow_cached=False)
+        generation = service.identity_account_generation
+        usage_limit_pause.set_account_generation_reader(lambda: service.identity_account_generation)
+        usage_limit_pause.note_usage_windows([UsageWindowReading("weekly", 95.0, 4_102_444_800.0)])
+
+        store[0] = ""
+        await service.current_identity_fingerprint(allow_cached=False)
+
+        assert service.identity_account_generation == generation
+        assert usage_limit_pause.reading_windows()
+    finally:
+        usage_limit_pause.reset_state()
+
+
+@pytest.mark.asyncio
+async def test_kas_key_first_vault_sign_out_does_not_end_key_pause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.agent_sdk import engine_sign_in as engine
+
+    service = _service(tmp_path)
+    store, api_key, vault = [""], ["key-a"], ["vault-a"]
+    engine_kind = [engine.API_KEY]
+    _pin_identity_components(
+        monkeypatch,
+        store=store,
+        api_key=api_key,
+        vault=vault,
+        vault_owns_usage=True,
+        engine_kind=engine_kind,
+    )
+    usage_limit_pause.reset_state()
+    try:
+        await service.current_identity_fingerprint(allow_cached=False)
+        generation = service.identity_account_generation
+        usage_limit_pause.set_account_generation_reader(lambda: service.identity_account_generation)
+        usage_limit_pause.note_usage_windows([UsageWindowReading("weekly", 95.0, 4_102_444_800.0)])
+
+        vault[0] = ""
+        await service.current_identity_fingerprint(allow_cached=False)
+
+        assert service.identity_account_generation == generation
+        assert usage_limit_pause.reading_windows()
+    finally:
+        usage_limit_pause.reset_state()
+
+
+@pytest.mark.asyncio
+async def test_kas_key_first_key_removal_ends_key_pause_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.agent_sdk import engine_sign_in as engine
+
+    service = _service(tmp_path)
+    store, api_key, vault = [""], ["key-a"], ["vault-a"]
+    engine_kind = [engine.API_KEY]
+    _pin_identity_components(
+        monkeypatch,
+        store=store,
+        api_key=api_key,
+        vault=vault,
+        vault_owns_usage=True,
+        engine_kind=engine_kind,
+    )
+    usage_limit_pause.reset_state()
+    try:
+        await service.current_identity_fingerprint(allow_cached=False)
+        generation = service.identity_account_generation
+        usage_limit_pause.set_account_generation_reader(lambda: service.identity_account_generation)
+        usage_limit_pause.note_usage_windows([UsageWindowReading("weekly", 95.0, 4_102_444_800.0)])
+
+        api_key[0] = ""
+        engine_kind[0] = engine.LOGIN
+        await service.current_identity_fingerprint(allow_cached=False)
+
+        assert service.identity_account_generation == generation + 1
+        assert kp._identity_components(service._identity_account_fingerprint) == (
+            "",
+            "",
+            "vault-a",
+        )
+        assert usage_limit_pause.reading_windows() == ()
+        await service.current_identity_fingerprint(allow_cached=False)
+        assert service.identity_account_generation == generation + 1
+    finally:
+        usage_limit_pause.reset_state()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("vault_owns_usage", [False, True], ids=["kiro-cli", "kas"])
+async def test_failed_store_read_never_ends_pause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vault_owns_usage: bool
+) -> None:
+    service = _service(tmp_path)
+    store, api_key, vault = ["store-a"], [""], ["vault-a"]
+    store_definitive = [True]
+    _pin_identity_components(
+        monkeypatch,
+        store=store,
+        api_key=api_key,
+        vault=vault,
+        store_definitive=store_definitive,
+        vault_owns_usage=vault_owns_usage,
+    )
+    usage_limit_pause.reset_state()
+    try:
+        await service.current_identity_fingerprint(allow_cached=False)
+        generation = service.identity_account_generation
+        usage_limit_pause.set_account_generation_reader(lambda: service.identity_account_generation)
+        usage_limit_pause.note_usage_windows([UsageWindowReading("weekly", 95.0, 4_102_444_800.0)])
+
+        store[0] = ""
+        store_definitive[0] = False
+        await service.current_identity_fingerprint(allow_cached=False)
+
+        assert service.identity_account_generation == generation
+        assert usage_limit_pause.reading_windows()
+    finally:
+        usage_limit_pause.reset_state()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unreadable", ["store", "key"])
+@pytest.mark.parametrize(
+    "key_left_first", [False, True], ids=["read-then-removal", "removal-then-read"]
+)
+async def test_kiro_cli_key_removal_ends_pause_after_a_read_that_withheld_the_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    unreadable: str,
+    key_left_first: bool,
+) -> None:
+    service = _service(tmp_path)
+    store, api_key, vault = [""], ["key-a"], ["vault-a"]
+    store_definitive, key_definitive = [True], [True]
+    _pin_identity_components(
+        monkeypatch,
+        store=store,
+        api_key=api_key,
+        vault=vault,
+        store_definitive=store_definitive,
+        key_definitive=key_definitive,
+        vault_owns_usage=False,
+    )
+    usage_limit_pause.reset_state()
+    try:
+        await service.current_identity_fingerprint(allow_cached=False)
+        generation = service.identity_account_generation
+        usage_limit_pause.set_account_generation_reader(lambda: service.identity_account_generation)
+        usage_limit_pause.note_usage_windows([UsageWindowReading("weekly", 95.0, 4_102_444_800.0)])
+
+        # One read that cannot see the key, just before or just after it leaves .env.
+        if key_left_first:
+            api_key[0] = ""
+        (store_definitive if unreadable == "store" else key_definitive)[0] = False
+        await service.current_identity_fingerprint(allow_cached=False)
+        assert service.identity_account_generation == generation
+        assert usage_limit_pause.reading_windows()
+
+        api_key[0] = ""
+        store_definitive[0] = key_definitive[0] = True
+        await service.current_identity_fingerprint(allow_cached=False)
+
+        assert service.identity_account_generation == generation + 1
+        assert usage_limit_pause.reading_windows() == ()
+        await service.current_identity_fingerprint(allow_cached=False)
+        assert service.identity_account_generation == generation + 1
+    finally:
+        usage_limit_pause.reset_state()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("vault_owns_usage", [False, True], ids=["kiro-cli-owner", "vault-owner"])
+async def test_relocated_key_withheld_for_a_new_store_keeps_the_pause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vault_owns_usage: bool
+) -> None:
+    """On a relocated host the key counts only while no store exists anywhere. A store
+    that appears withholds the key, which is not a proven removal of it."""
+    from kiro_crew.agent_sdk import engine_sign_in as engine
+
+    service = _service(tmp_path)
+    store, api_key, vault = [""], ["key-a"], [""]
+    _pin_identity_components(
+        monkeypatch,
+        store=store,
+        api_key=api_key,
+        vault=vault,
+        vault_owns_usage=vault_owns_usage,
+        engine_kind=[engine.API_KEY],
+    )
+    monkeypatch.setattr(kp, "identity_store_is_relocated", lambda *_args: True)
+    no_store_anywhere = [True]
+    service._relocated_store_probe = SimpleNamespace(absent=lambda *_args: no_store_anywhere[0])
+    usage_limit_pause.reset_state()
+    try:
+        assert "+key:" in await service.current_identity_fingerprint(allow_cached=False)
+        generation = service.identity_account_generation
+        usage_limit_pause.set_account_generation_reader(lambda: service.identity_account_generation)
+        usage_limit_pause.note_usage_windows([UsageWindowReading("weekly", 95.0, 4_102_444_800.0)])
+
+        no_store_anywhere[0] = False
+        assert await service.current_identity_fingerprint(allow_cached=False) == ""
+        assert service.identity_account_generation == generation
+        assert usage_limit_pause.reading_windows()
+
+        no_store_anywhere[0] = True
+        api_key[0] = ""
+        await service.current_identity_fingerprint(allow_cached=False)
+        assert service.identity_account_generation == generation + 1
+        assert usage_limit_pause.reading_windows() == ()
+    finally:
+        usage_limit_pause.reset_state()
+
+
+@pytest.mark.asyncio
+async def test_kiro_cli_store_sign_out_ends_pause_when_env_never_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    store, api_key, vault = ["store-a"], [""], ["vault-a"]
+    _pin_identity_components(
+        monkeypatch,
+        store=store,
+        api_key=api_key,
+        vault=vault,
+        key_definitive=[False],
+        vault_owns_usage=False,
+    )
+    usage_limit_pause.reset_state()
+    try:
+        await service.current_identity_fingerprint(allow_cached=False)
+        generation = service.identity_account_generation
+        usage_limit_pause.set_account_generation_reader(lambda: service.identity_account_generation)
+        usage_limit_pause.note_usage_windows([UsageWindowReading("weekly", 95.0, 4_102_444_800.0)])
+
+        store[0] = ""
+        await service.current_identity_fingerprint(allow_cached=False)
+
+        assert service.identity_account_generation == generation + 1
+        assert usage_limit_pause.reading_windows() == ()
+        await service.current_identity_fingerprint(allow_cached=False)
+        assert service.identity_account_generation == generation + 1
+    finally:
+        usage_limit_pause.reset_state()
+
+
+@pytest.mark.asyncio
+async def test_first_partial_then_complete_same_account_stays_one_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    store, api_key, vault = ["store-a"], [""], [""]
+    _pin_identity_components(monkeypatch, store=store, api_key=api_key, vault=vault)
+
+    await service.current_identity_fingerprint(allow_cached=False)
+    generation = service.identity_account_generation
+    vault[0] = "vault-a"
+    await service.current_identity_fingerprint(allow_cached=False)
+
+    assert service.identity_account_generation == generation
+    assert kp._identity_components(service._identity_account_fingerprint) == (
+        "store-a",
+        "",
+        "vault-a",
+    )
+
+
+@pytest.mark.asyncio
+async def test_partial_switch_then_complete_new_account_advances_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    store, api_key, vault = ["store-a"], [""], ["vault-a"]
+    _pin_identity_components(monkeypatch, store=store, api_key=api_key, vault=vault)
+
+    await service.current_identity_fingerprint(allow_cached=False)
+    generation = service.identity_account_generation
+    store[0], vault[0] = "store-b", ""
+    await service.current_identity_fingerprint(allow_cached=False)
+    assert service.identity_account_generation == generation + 1
+    assert kp._identity_components(service._identity_account_fingerprint) == (
+        "store-b",
+        "",
+        "",
+    )
+
+    vault[0] = "vault-b"
+    await service.current_identity_fingerprint(allow_cached=False)
+    assert service.identity_account_generation == generation + 1
+    assert kp._identity_components(service._identity_account_fingerprint) == (
+        "store-b",
+        "",
+        "vault-b",
+    )
+
+
+@pytest.mark.asyncio
+async def test_account_generation_ignores_an_absent_then_same_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = _service(tmp_path)
+    first = await service.current_identity_fingerprint(allow_cached=False)
+    generation = service.identity_account_generation
+    assert first and generation == 1
+
+    def absent(_path: Path, *, definitive=None, fresh: bool = False) -> str:
+        if definitive is not None:
+            definitive.append(False)
+        return ""
+
+    with monkeypatch.context() as blip:
+        blip.setattr(kp, "store_identity_fingerprint", absent)
+        assert await service.current_identity_fingerprint(allow_cached=False) == ""
+    assert service.identity_account_generation == generation
+
+    assert await service.current_identity_fingerprint(allow_cached=False) == first
+    assert service.identity_account_generation == generation
+
+
+@pytest.mark.asyncio
+async def test_account_generation_changes_only_for_another_identity(tmp_path: Path) -> None:
+    service = _service(tmp_path)
+    store = _store(tmp_path)
+
+    first = await service.current_identity_fingerprint(allow_cached=False)
+    generation = service.identity_account_generation
+    assert first and generation == 1
+
+    assert await service.current_identity_fingerprint(allow_cached=False) == first
+    assert service.identity_account_generation == generation
+
+    _write_store(store, start_url="https://other.awsapps.com/start")
+    _restamp(store, store.stat().st_mtime_ns + 2_000_000_000)
+    assert await service.current_identity_fingerprint(allow_cached=False) != first
+    assert service.identity_account_generation == generation + 1
 
 
 @pytest.mark.asyncio

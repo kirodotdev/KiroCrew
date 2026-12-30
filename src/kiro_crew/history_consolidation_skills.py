@@ -40,6 +40,7 @@ from kiro_crew.frontmatter import SKILL_UPDATE, frontmatter_value
 from kiro_crew.history_consolidation_span import (
     _ConsolidationNotDispatched,
     _ConsolidationReplyUnusable,
+    _ConsolidationUsagePauseDeferred,
     _fmt_message,
     _prompt_rows,
     _RunCommitState,
@@ -426,6 +427,8 @@ async def _ask_and_stage(
     """The part of a detection pass a user waits for: the model call, then the staging."""
     try:
         result = await self._call_llm(prompt)
+    except _ConsolidationUsagePauseDeferred:
+        return
     except (_ConsolidationNotDispatched, _ConsolidationReplyUnusable):
         # Skill detection is best-effort and owns no retry accounting, so an
         # unreachable provider or an unusable reply is simply no detection this

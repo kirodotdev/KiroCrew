@@ -14,6 +14,7 @@ import math
 import os
 import stat
 import struct
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -1423,6 +1424,30 @@ def test_a_private_store_merges_through_its_own_session(member, want) -> None:
     assert merge is not None
     asyncio.run(merge("p"))
     assert seen == [want]
+
+
+def test_dream_merge_defers_cleanly_under_the_usage_pause(store, monkeypatch) -> None:
+    from kiro_crew import history_consolidation_pass as consolidation_pass
+
+    _uncertain_pair(store)
+    consolidator = SimpleNamespace(_sessions=object())
+
+    async def call(prompt: str, **kwargs: Any) -> object:
+        return await consolidation_pass._call_llm(consolidator, prompt, **kwargs)
+
+    orchestrator = SimpleNamespace(consolidator=SimpleNamespace(_call_llm=call))
+    merge = md._consolidation_merge(orchestrator, "default", False)
+    assert merge is not None
+    monkeypatch.setattr(
+        "kiro_crew.usage_pause_rule.paused_until", lambda _now=None: time.time() + 3600
+    )
+
+    receipt = _run(store, merge=merge)
+
+    assert (receipt.stopped, receipt.rows) == ("usage_pause", 0)
+    assert (receipt.model_calls, receipt.model_failed, receipt.model_tokens) == (0, 0, 0)
+    with store._db_lock:
+        assert md.read_state(store.db)["cursor"] == ["", ""]
 
 
 @pytest.mark.parametrize("answer", [{"same": False}, None])

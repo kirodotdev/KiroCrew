@@ -1266,6 +1266,19 @@
     }
   },
   "components": {
+    "usagePause": {
+      "label": "Pausar o trabalho dos agentes em",
+      "unit": "% usado",
+      "enable_now": "Ativar agora",
+      "save": "Salvar",
+      "turn_off": "Desativar",
+      "paused": "{{name}} chegou a {{percent}}. O trabalho dos agentes está pausado até {{time}}.",
+      "paused_no_name": "O trabalho dos agentes está pausado até {{time}}.",
+      "hint": "Tarefas agendadas de agentes e trabalho em segundo plano esperam a janela reiniciar. Os chats continuam funcionando.",
+      "invalid": "Insira um número inteiro entre {{min}} e {{max}}.",
+      "save_failed": "Não foi possível salvar a pausa por uso. Tente novamente.",
+      "read_failed": "Não foi possível ler seu uso agora. A pausa por uso está ativada. Toque em Atualizar para ler de novo."
+    },
     "startupModules": {
       "load_failed": "Não foi possível carregar os módulos de inicialização.",
       "retry": "Tentar novamente",

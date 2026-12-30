@@ -245,6 +245,9 @@ async def start_api_server(
     # task step, a channel turn or a cron run cannot reuse a session left on a
     # previous Kiro account. The dashboard chat turn runs its own check.
     install_acquire_identity_check(state)
+    from kiro_crew.dashboard import usage_limit_refresh
+
+    usage_limit_refresh.bind(state)
     # Probe Kiro readiness during boot rather than on the dashboard's first
     # status request: the cold probe spawns sandboxed CLI subprocesses and can
     # take seconds, which is what made the first-run setup chrome visible to
@@ -550,6 +553,9 @@ async def start_api_server(
     _kick_connections_warm_scavenge(state)
     _kick_session_search_index(state)
     _kick_config_watch(app, state)
+    # The synchronous config prime above makes the enabled rule visible before this
+    # call arms its bounded boot hold. Cron starts only after this entrypoint returns.
+    usage_limit_refresh.start_reads_while_armed(state)
     _kick_local_decision_model(state)
     _kick_owner_only_sweep(state)
     _kick_display_verdicts(state)

@@ -8,7 +8,9 @@ Bound into :class:`KiroPrerequisiteService`. Reads ``self._assume_ready``,
 ``self._identity_absence_run_swept``, ``self._relocation_logged``,
 ``self._session_identity``, ``self._interim_identity_observed``,
 ``self._interim_identity_gen``, ``self._identity_read_gen``,
-``self._identity_read_run_fingerprint`` and ``self._identity_read_run_start``.
+``self._identity_account_gen``, ``self._identity_account_fingerprint``,
+``self._identity_usage_component``, ``self._identity_read_run_fingerprint`` and
+``self._identity_read_run_start``.
 """
 
 from __future__ import annotations
@@ -108,7 +110,7 @@ async def _read_identity_fingerprint(
     reads it. The vault and API-key components are read every time.
     """
 
-    def _read() -> tuple[str, bool]:
+    def _read() -> tuple[str, bool, tuple[bool, bool, bool], int | None, bool]:
         # Both the relocation guard and the win32 path resolver stat the
         # filesystem, so the whole resolve-and-read runs in this worker
         # thread and stats stay off the event loop.
@@ -165,35 +167,127 @@ async def _read_identity_fingerprint(
             and not self._relocated_store_probe.absent(self._platform, self._home, self._environ)
         ):
             api_key = _AUTH_FINGERPRINT_ABSENT
-        # The latch judges every component from the combined string (see
-        # _identity_components), so only the combined value is returned.
-        fingerprint = _combine_identity_fingerprints(store, _crew_vault_fingerprint(), api_key)
-        # Each source reports a read it could not complete as "" too, so an
-        # empty value proves a sign-out only when every one of them answered:
-        # the store definitively, as the only store the host can have; the
-        # key's .env in the claim's own read; the vault at all. Checked only on
-        # an empty value, so a signed-in host pays nothing.
-        absence_is_definitive = (
-            not fingerprint
+            # The key is withheld here, not proven removed, so this read gives
+            # no definitive answer about it.
+            key_definitive.append(False)
+        vault = _crew_vault_fingerprint()
+        fingerprint = _combine_identity_fingerprints(store, vault, api_key)
+        store_absent = (
+            not store
             and store_is_definitive
             and _store_choice_is_certain(self._platform, self._home)
-            and bool(key_definitive)
-            and key_definitive[-1]
-            and _crew_vault_holds_no_identity()
         )
-        return fingerprint, absence_is_definitive
+        key_absent = not api_key and bool(key_definitive) and key_definitive[-1]
+        vault_absent = not vault and _crew_vault_holds_no_identity()
+        # The usage owner uses config and Bot-folder reads, so judge it in this
+        # worker-thread read rather than from the event-loop consumer below.
+        from kiro_crew.dashboard.handlers.sessions import _vault_owns_usage_sync
+
+        vault_owns_usage = _vault_owns_usage_sync()
+        if vault_owns_usage:
+            from kiro_crew.agent_sdk import engine_sign_in as _engine_sign_in
+
+            sign_in = _engine_sign_in.engine_sign_in(warn=False)
+            if sign_in.kind == _engine_sign_in.API_KEY:
+                usage_component = 1
+            elif sign_in.kind == _engine_sign_in.LOGIN:
+                usage_component = 2
+            else:
+                usage_component = None
+        elif api_key:
+            usage_component = 1
+        elif key_absent:
+            usage_component = 0
+        else:
+            # The key was withheld or its read was not definitive, so this read
+            # cannot tell which component kiro-cli uses. Keep the stored owner,
+            # or judge it from the baseline when none is stored.
+            usage_component = None
+        absence_is_definitive = not fingerprint and store_absent and key_absent and vault_absent
+        return (
+            fingerprint,
+            absence_is_definitive,
+            (store_absent, key_absent, vault_absent),
+            usage_component,
+            not vault_owns_usage,
+        )
 
     try:
-        fingerprint, absence_is_definitive = await asyncio.to_thread(_read)
+        (
+            fingerprint,
+            absence_is_definitive,
+            component_absent,
+            current_usage_component,
+            kiro_cli_owns_usage,
+        ) = await asyncio.to_thread(_read)
     except Exception:
         # An unreadable store reports "no identity", matching
         # identity_fingerprint's own contract, rather than "unchanged" --
         # guessing "unchanged" is what keeps a stale account alive.
         logger.warning("Kiro identity fingerprint could not be read", exc_info=True)
         fingerprint, absence_is_definitive = _AUTH_FINGERPRINT_ABSENT, False
+        component_absent = (False, False, False)
+        current_usage_component = None
+        kiro_cli_owns_usage = False
     self._identity_read_gen += 1
-    # identity_read_other_than needs only the latest run of identical reads. A
-    # read that differs from that run begins a new one at its own number.
+    current = _identity_components(fingerprint)
+    baseline = _identity_components(self._identity_account_fingerprint)
+    present = any(current)
+    changed = any(now and was and now != was for now, was in zip(current, baseline))
+    proven_sign_out = absence_is_definitive and bool(self._identity_account_fingerprint)
+    usage_component = self._identity_usage_component
+    if usage_component is None:
+        usage_component = current_usage_component
+    if usage_component is None and kiro_cli_owns_usage:
+        # No read has seen the key yet, as with a .env file that never decodes.
+        # kiro-cli then uses the key only when the baseline holds one.
+        usage_component = 1 if baseline[1] else 0
+    usage_component_dropped = (
+        usage_component is not None
+        and bool(baseline[usage_component])
+        and component_absent[usage_component]
+    )
+    if proven_sign_out:
+        # Every credential source answered empty. The previous account's usage
+        # windows cannot govern a signed-out process.
+        self._identity_account_gen += 1
+        self._identity_account_fingerprint = ""
+    elif usage_component_dropped and usage_component is not None:
+        # Merge every component this read proves before clearing the old owner.
+        # This keeps a simultaneous switch in another slot and leaves an owner-only
+        # sign-out empty, so the next identical read cannot advance again.
+        self._identity_account_gen += 1
+        kept = [now or was for now, was in zip(current, baseline)]
+        kept[usage_component] = ""
+        self._identity_account_fingerprint = _combine_identity_fingerprints(
+            kept[0], kept[2], kept[1]
+        )
+    elif present and not self._identity_account_fingerprint:
+        # The first identified account establishes the baseline, complete or partial.
+        self._identity_account_gen += 1
+        store, api_key, vault = current
+        self._identity_account_fingerprint = _combine_identity_fingerprints(store, vault, api_key)
+    elif changed:
+        # A real switch needs one component present on both sides and different.
+        # On an advance, absent components become unknown instead of retaining the
+        # previous account's value; a later complete read can then merge without a
+        # second advance.
+        self._identity_account_gen += 1
+        store, api_key, vault = current
+        self._identity_account_fingerprint = _combine_identity_fingerprints(store, vault, api_key)
+    elif present:
+        # A partial same-account read loses no evidence. Each component that later
+        # appears fills its unknown baseline slot without changing the generation.
+        merged = tuple(now or was for now, was in zip(current, baseline))
+        self._identity_account_fingerprint = _combine_identity_fingerprints(
+            merged[0], merged[2], merged[1]
+        )
+    if proven_sign_out:
+        self._identity_usage_component = current_usage_component
+    elif present and current_usage_component is not None:
+        self._identity_usage_component = current_usage_component
+    # identity_read_other_than needs the latest run of identical reads, including
+    # absent reads, independently of the account generation above.
     if fingerprint != self._identity_read_run_fingerprint:
         self._identity_read_run_fingerprint = fingerprint
         self._identity_read_run_start = self._identity_read_gen

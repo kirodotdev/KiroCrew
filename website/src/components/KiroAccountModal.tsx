@@ -6,8 +6,22 @@ import { api } from '../api/client'
 import type { KiroAddOnPack, KiroAmounts } from '../api/kiroUsageTypes'
 import type { KasLoginStatus, KiroBonusCreditGrant, KiroCreditUsage, KiroUsageRefreshResponse } from '../api/client'
 import { emailInitials } from '../lib/emailInitials'
-import { isAccountOnly, parseKiroUsagePayload } from '../api/kiroUsage'
-import { accountIdentityName, isUsageReading, KIRO_ACCOUNT_EMAIL_HIDDEN_KEY, type KiroAccountUsage } from './kiroAccountUsage'
+import {
+  isAccountOnly,
+  isUsagePauseState,
+  parseKiroUsagePayload,
+  unwrapUsagePauseState,
+  type KiroUsagePauseState,
+} from '../api/kiroUsage'
+import {
+  accountIdentityName,
+  isUsageReading,
+  KIRO_ACCOUNT_EMAIL_HIDDEN_KEY,
+  withoutUsagePause,
+  type KiroAccountNoReading,
+  type KiroAccountUsage,
+  type KiroAccountUsageWithoutPause,
+} from './kiroAccountUsage'
 import { unlistedPacks } from '../api/kiroUsageLimit'
 import { accountProviderLabel, providerLabelFromWire } from './kasProviderLabel'
 import { forecastCreditRunOut } from '../api/creditForecast'
@@ -28,6 +42,7 @@ import Clickable from './Clickable'
 import ErrorNotice from './ErrorNotice'
 import KiroAccountPageLink from './KiroAccountPageLink'
 import { fmtAmount, UsageWindows } from './KiroUsageWindows'
+import { UsagePauseControl } from './UsagePauseControl'
 import Modal from './Modal'
 import { Btn } from './ui'
 
@@ -36,7 +51,7 @@ import { Btn } from './ui'
 export type { KiroBonusCreditGrant, KiroCreditUsage }
 // Owned by `kiroAccountUsage.ts` so the rail avatar and the sign-in card can
 // read them without loading this modal; re-exported for its other readers.
-export type { KiroAccountUsage }
+export type { KiroAccountNoReading, KiroAccountUsage, KiroAccountUsageWithoutPause }
 export { accountIdentityName, KIRO_ACCOUNT_EMAIL_HIDDEN_KEY }
 
 /**
@@ -46,12 +61,16 @@ export { accountIdentityName, KIRO_ACCOUNT_EMAIL_HIDDEN_KEY }
  * `/usage` read needs the same sign-in. `null` is still loading, so there is
  * nothing to refresh yet.
  */
-const canRefreshUsage = (usage: KiroAccountUsage): boolean =>
-  usage === 'failed' || usage === 'none' || usage === 'config-unreadable'
+const canRefreshUsage = (usage: KiroAccountUsage): boolean => {
+  const state = withoutUsagePause(usage)
+  return state === 'failed' || state === 'none' || state === 'config-unreadable'
+}
 
 /** True for both no-usable-sign-in states: none was read, or the one read was refused. */
-const needsSignIn = (usage: KiroAccountUsage): boolean =>
-  usage === 'signin-required' || usage === 'signin-rejected'
+const needsSignIn = (usage: KiroAccountUsage): boolean => {
+  const state = withoutUsagePause(usage)
+  return state === 'signin-required' || state === 'signin-rejected'
+}
 
 /**
  * Why a refresh did not produce a new reading, mapped to one plain sentence
@@ -339,11 +358,12 @@ export function CrewAccountNote({ handoff = false, onClose }: { handoff?: boolea
 export function AccountIdentity({ usage, handoff, onClose }: { usage: KiroAccountUsage; handoff?: boolean; onClose?: () => void }) {
   const [emailHidden, setEmailHidden] = usePersistedBool(KIRO_ACCOUNT_EMAIL_HIDDEN_KEY, true)
   const toggleEmailVisibility = () => setEmailHidden(!emailHidden)
+  const state = withoutUsagePause(usage)
 
   // A reading names the user and its provider; the account-only state names
   // only the provider (its account type).
-  const reading = isUsageReading(usage) ? usage : undefined
-  const named = reading ?? (isAccountOnly(usage) ? usage : undefined)
+  const reading = isUsageReading(state) ? state : undefined
+  const named = reading ?? (isAccountOnly(state) ? state : undefined)
   const email = reading?.email
   const account = reading?.account
   const identity = email || account
@@ -361,7 +381,7 @@ export function AccountIdentity({ usage, handoff, onClose }: { usage: KiroAccoun
         )}
       </div>
       <div className="mt-3 min-w-0 max-w-full">
-        {usage === null ? (
+        {state === null ? (
           <div className="flex items-center justify-center gap-2 text-[13px] text-muted">
             <Loader2 className="lucide-inline animate-spin" /> {i18nT('components.kiroAccountModal.checking_account')}
           </div>
@@ -455,17 +475,18 @@ function useUsageRefresh() {
         setNotice({ kind: 'parked', minutes: Math.max(1, Math.ceil(secs / 60)) })
         return
       }
-      if (isAccountOnly(parsed) || parsed === 'no-limit') {
+      const parsedState = unwrapUsagePauseState<KiroAccountUsageWithoutPause>(parsed)
+      if (isAccountOnly(parsedState) || parsedState === 'no-limit') {
         // The sign-in (or its plan) has no balance to show. That state carries
         // its own notice and offers no Refresh, so the outcome adds nothing to it.
         return
       }
-      if (!isUsageReading(parsed)) {
+      if (!isUsageReading(parsedState)) {
         // The refresh ran and still produced no plan.
         setNotice({ kind: 'failed' })
         return
       }
-      if (parsed.stale) {
+      if (parsedState.stale) {
         // The gateway answered with its EARLIER reading, dimmed: this refresh
         // fetched nothing new. Stamping it as checked now would claim a
         // freshness the numbers do not have, so the time stays unset and the
@@ -596,6 +617,31 @@ export function CreditUsage({
   /** No reading yet is one gray line with a small Refresh beside it, not the
    *  notice box (Settings > Kiro account, where nothing is a filled button). */
   quiet?: boolean
+}) {
+  const pauseState = isUsagePauseState(usage)
+    ? usage as KiroUsagePauseState<KiroAccountNoReading>
+    : undefined
+  const usageState = pauseState ? pauseState.state : usage as KiroAccountUsageWithoutPause
+  return (
+    <>
+      <CreditUsageBody usage={usageState} onClose={onClose} handoff={handoff} quiet={quiet} />
+      {pauseState && (
+        <UsagePauseControl pause={pauseState.usagePause} readAt={null} handoff={handoff} onHandoff={onClose} />
+      )}
+    </>
+  )
+}
+
+function CreditUsageBody({
+  usage,
+  onClose,
+  handoff,
+  quiet,
+}: {
+  usage: KiroAccountUsageWithoutPause
+  onClose: () => void
+  handoff: boolean
+  quiet: boolean
 }) {
   const queryClient = useQueryClient()
   const refresh = useUsageRefresh()
@@ -848,6 +894,9 @@ export function CreditUsage({
       {usage.plan && <DetailRow label={i18nT('app.plan')} value={usage.plan} />}
       {usage.windows && <UsageWindows usage={usage} windows={usage.windows} />}
       {usage.windows && !creditsShown && <BonusCredits grants={usage.bonusCredits} currency={usage.currency} />}
+      {usage.usagePause && (
+        <UsagePauseControl pause={usage.usagePause} readAt={refresh.checkedAt} handoff={handoff} onHandoff={onClose} />
+      )}
       {usage.noLimit && (<>
         <div data-testid="kiro-credits-shared-pool">
           <div className="mb-2 flex items-baseline gap-2">
@@ -1008,6 +1057,7 @@ export function CreditUsage({
  */
 function SignInSettingsLink({ onClose, usage }: { onClose: () => void; usage: KiroAccountUsage }) {
   const openKiroSignIn = useOpenKiroSignIn()
+  const usageState = withoutUsagePause(usage)
   // Crew's sign-in stored: the card can sign that account out or switch it. Not
   // stored (or not yet known): no sign-out can be promised, but signing in there
   // DOES switch the account agents run as -- so the label promises only the
@@ -1017,7 +1067,7 @@ function SignInSettingsLink({ onClose, usage }: { onClose: () => void; usage: Ki
   const { notOwner } = useViewerIsNotOwner()
   if (cfgQuery.data === undefined) {
     // `config-unreadable` already carries this failure in the usage box above.
-    if (!failedWithNoData(cfgQuery) || usage === 'config-unreadable') return null
+    if (!failedWithNoData(cfgQuery) || usageState === 'config-unreadable') return null
     return (
       <ErrorNotice
         variant="inline"

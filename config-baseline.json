@@ -94,6 +94,8 @@
           "deepseek": false
         },
         "agent_started_turns": true,
+        "usage_pause_enabled": false,
+        "usage_pause_percent": 90,
         "kas_auto_background": true,
         "max_subagents": 0,
         "max_stop_hook_nudges": 100,
@@ -1572,6 +1574,34 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "agent.usage_pause_enabled",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Usage Pause",
+      "help": "Pause scheduled agent jobs and background work once a Kiro usage window reaches usage_pause_percent, until that window resets. Chats, their sub-agents, command and script jobs, reminders and one-time jobs keep running. Needs a plan that reports usage windows; while it is on, the gateway reads usage every 10 minutes. Off by default.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "agent.usage_pause_percent",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Usage Pause Percent",
+      "help": "The share of a usage window used, 1 to 100, at which the usage pause starts: 85 pauses with 15% of the window left. Read on every check, so a change needs no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 90
     },
     {
       "path": "agent.kas_auto_background",

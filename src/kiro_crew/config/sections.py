@@ -106,6 +106,9 @@ from kiro_crew.config.resolution import _OBSERVED_DEGRADED_SECTIONS, DEGRADED_TA
 from kiro_crew.config.sections_agent import (  # noqa: F401
     _CREW_MODE_AGENT_DEFAULT,
     _YOLO_DURATION_DEFAULT,
+    USAGE_PAUSE_DEFAULT_PERCENT,
+    USAGE_PAUSE_MAX_PERCENT,
+    USAGE_PAUSE_MIN_PERCENT,
     AgentConfig,
     _read_skip_permissions,
     coerce_fallback_model,

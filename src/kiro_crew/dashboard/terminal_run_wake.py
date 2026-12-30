@@ -178,7 +178,7 @@ def _held(slot: Any, runs: list[Run]) -> bool:
 
     if all(run.held() for run in runs):
         return True
-    if usage_limit_pause.hold_in_force():
+    if usage_limit_pause.spent_hold_in_force():
         return True
     if usage_limit_row(slot.messages) is None:
         return False

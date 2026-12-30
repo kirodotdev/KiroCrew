@@ -24,6 +24,7 @@ from kiro_crew.testing.wait import await_until
 
 _FP_A = "fp-a"
 _FP_B = "fp-b"
+_PAUSE_OFF = {"enabled": False, "percent": 90}
 #: The vault's public claims for a Google sign-in, as ``vault_identity_claims`` returns them.
 _CLAIMS = {"identity": "social", "provider": "Google"}
 _USAGE = {
@@ -259,7 +260,7 @@ class TestRefreshFromVault:
         ):
             resp = await sessions_mod.api_sessions_usage(_request())
             await asyncio.sleep(0)
-        assert json.loads(resp.body) == {"usage": {}}
+        assert json.loads(resp.body) == {"usage": {}, "usage_pause": _PAUSE_OFF}
         fetch.assert_awaited_once_with(vault_owned=True)
 
     @pytest.mark.asyncio
@@ -615,7 +616,7 @@ class TestUsageGateBypass:
         ):
             resp = await sessions_mod.api_sessions_usage(_request())
             await asyncio.sleep(0)
-        assert json.loads(resp.body) == {"usage": {}}
+        assert json.loads(resp.body) == {"usage": {}, "usage_pause": _PAUSE_OFF}
         fetch.assert_awaited_once_with(vault_owned=True)
 
     @pytest.mark.asyncio
@@ -691,7 +692,7 @@ class TestUsageGateBypass:
             await await_until(
                 asyncio.gather(*request.app["state"]._background_tasks), what="usage refresh"
             )
-        assert json.loads(resp.body) == {"usage": {}}
+        assert json.loads(resp.body) == {"usage": {}, "usage_pause": _PAUSE_OFF}
         fetch.assert_awaited_once_with(vault_owned=True)
 
     @pytest.mark.asyncio
@@ -710,7 +711,7 @@ class TestUsageGateBypass:
         ):
             resp = await sessions_mod.api_sessions_usage(_request())
             await asyncio.sleep(0)
-        assert json.loads(resp.body) == {"usage": {}}
+        assert json.loads(resp.body) == {"usage": {}, "usage_pause": _PAUSE_OFF}
         fetch.assert_awaited_once_with(vault_owned=True)
 
     @pytest.mark.asyncio
@@ -740,7 +741,7 @@ class TestUsageGateBypass:
         ):
             resp = await sessions_mod.api_sessions_usage(_request())
             await asyncio.sleep(0)
-        assert json.loads(resp.body) == {"usage": {}}
+        assert json.loads(resp.body) == {"usage": {}, "usage_pause": _PAUSE_OFF}
         # B's freshly published reading is left in place for the next poll.
         assert sessions_mod._usage_cache == b_reading
         assert sessions_mod._usage_cache_vault_fp == _FP_B
@@ -763,7 +764,7 @@ class TestUsageGateBypass:
         ):
             resp = await sessions_mod.api_sessions_usage(_request())
             await asyncio.sleep(0)
-        assert json.loads(resp.body) == {"usage": {}}
+        assert json.loads(resp.body) == {"usage": {}, "usage_pause": _PAUSE_OFF}
         fetch.assert_awaited_once_with(vault_owned=True)
         # Decided from the payload's own provenance, with no vault read needed.
         fingerprint.assert_not_called()
@@ -785,7 +786,7 @@ class TestUsageGateBypass:
             resp = await sessions_mod.api_sessions_usage(_request())
             await asyncio.sleep(0)
         gate.assert_awaited_once()
-        assert json.loads(resp.body) == {"usage": {}}
+        assert json.loads(resp.body) == {"usage": {}, "usage_pause": _PAUSE_OFF}
         fetch.assert_awaited_once_with(vault_owned=False)
         # Dropped, so the kiro-cli path can never preserve it as its own.
         assert sessions_mod._usage_cache == {}
@@ -802,7 +803,10 @@ class TestUsageGateBypass:
             patch.object(sessions_mod, "_fetch_usage_bg", fetch),
         ):
             resp = await sessions_mod.api_sessions_usage(_request())
-        assert json.loads(resp.body) == {"usage": {"credits_plan": 5.0}}
+        assert json.loads(resp.body) == {
+            "usage": {"credits_plan": 5.0},
+            "usage_pause": _PAUSE_OFF,
+        }
         fetch.assert_not_called()
 
     @pytest.mark.asyncio
@@ -817,7 +821,10 @@ class TestUsageGateBypass:
             patch.object(sessions_mod, "_fetch_usage_bg", fetch),
         ):
             resp = await sessions_mod.api_sessions_usage(_request())
-        assert json.loads(resp.body) == {"usage": {"credits_plan": 5.0}}
+        assert json.loads(resp.body) == {
+            "usage": {"credits_plan": 5.0},
+            "usage_pause": _PAUSE_OFF,
+        }
         fetch.assert_not_called()
 
     @pytest.mark.asyncio

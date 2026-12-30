@@ -933,6 +933,31 @@ describe('KiroAccountModal refresh', () => {
     expect(screen.getByRole('button', REFRESH)).toBeEnabled()
   })
 
+  it('keeps an active pause and Turn off when a refresh returns no reading', async () => {
+    const reset = 4_102_444_800
+    const pause = { enabled: true, percent: 85, paused_until: reset, window: '5-hour limit' } as const
+    const initial = parseKiroUsagePayload({
+      usage: { windows: [{ name: '5-hour limit', percent: 92, resets_at: reset }], email: 'owner@example.com' },
+      usage_pause: pause,
+    }) as KiroAccountUsage
+    refreshMock.mockResolvedValue({ usage: { available: false }, usage_pause: pause })
+    const { queryClient } = renderWithProviders(<QueryFedModal initial={initial} />)
+
+    fireEvent.click(screen.getByRole('button', REFRESH))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not read your balance.')
+    expect(queryClient.getQueryData(['kiro-usage'])).toMatchObject({
+      usagePauseState: true,
+      state: 'none',
+      usagePause: { enabled: true, percent: 85, pausedUntil: reset * 1000, window: '5-hour limit' },
+    })
+    expect(screen.getByLabelText('Pause agent work at')).toHaveValue(85)
+    expect(screen.getByTestId('kiro-usage-pause-off')).toHaveTextContent('Turn off')
+    expect(screen.getByTestId('kiro-usage-pause-status')).toHaveTextContent(/5-hour limit reached 85%/)
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+  })
+
   it('replaces the standing failure notice with the refresh outcome instead of stacking them', async () => {
     // The `failed` state already says "could not read"; a refresh that fails
     // too must not add a second banner under it. One alert, one hand-off --

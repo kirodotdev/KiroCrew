@@ -1,5 +1,5 @@
-import type { KiroAccountUsage } from '../../components/KiroAccountModal'
-import { isAccountOnly } from '../../api/kiroUsage'
+import type { KiroAccountUsage, KiroAccountUsageWithoutPause } from '../../components/KiroAccountModal'
+import { isAccountOnly, unwrapUsagePauseState } from '../../api/kiroUsage'
 
 /**
  * Whether Settings > Kiro account draws the Credits card.
@@ -29,11 +29,12 @@ export function creditsVisible({ showCredits, signInOffered, crewStored, crewSig
   kiroCliHarness: boolean
   usage: KiroAccountUsage
 }): boolean {
+  const usageState = unwrapUsagePauseState<KiroAccountUsageWithoutPause>(usage)
   if (!showCredits) return false
-  if (!signInOffered || crewSignedIn || kiroCliHarness || usage === 'config-unreadable') return true
+  if (!signInOffered || crewSignedIn || kiroCliHarness || usageState === 'config-unreadable') return true
   if (!crewStored) return false
-  if (typeof usage === 'object' && usage !== null) return true
-  return usage === 'no-limit' || usage === 'failed' || usage === 'api-key-no-credits'
+  if (typeof usageState === 'object' && usageState !== null) return true
+  return usageState === 'no-limit' || usageState === 'failed' || usageState === 'api-key-no-credits'
 }
 
 /**
@@ -51,8 +52,9 @@ export function creditsShowIdentity({ usage, signInOffered, crewSignedIn, header
   kiroCliHeader: boolean
   sourcesEmail: string | undefined
 }): boolean {
-  if (typeof usage !== 'object' || usage === null) return false
-  const readingNamesAccount = !isAccountOnly(usage) && Boolean(usage.email || usage.account)
+  const usageState = unwrapUsagePauseState<KiroAccountUsageWithoutPause>(usage)
+  if (typeof usageState !== 'object' || usageState === null) return false
+  const readingNamesAccount = !isAccountOnly(usageState) && Boolean(usageState.email || usageState.account)
   if (kiroCliHeader && (readingNamesAccount || Boolean(sourcesEmail))) return false
   return !(signInOffered && crewSignedIn && headerName !== '')
 }

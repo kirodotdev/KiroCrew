@@ -926,6 +926,57 @@ the first request after it meets the limit once more and records it again. The
 hold is not split by harness: a limit on one harness holds background passes on
 another until its reset.
 
+### Usage pause at a chosen percent
+
+The same holds can start before any limit is met, at a share the user picks, owned by
+`src/kiro_crew/usage_pause_rule.py` and off by default. `agent.usage_pause_enabled` arms
+it and `agent.usage_pause_percent` (1 to 100, default 90) is the share used. While it is
+armed and a window of the newest GetUsageLimits reading (`usage_limit_pause.reading_windows`)
+is at or past that share with its reset ahead, the pause lasts until that reset; with
+several such windows, until the last of them resets (`usage_pause_rule.reached`).
+
+- **What waits.** Background passes, through `usage_limit_pause.hold_until` (the later
+  of a spent limit's hold and this pause), and every scheduled job a spent limit holds,
+  through `cron_service.model.limit_hold_ends` (`usage_pause_ends`): an agent job that
+  runs again, not a command or script job, not a reminder (`notify_only`), not a one-shot.
+  Like rule 3's hold it is no failure: `failure_backoff_until(hold=False)` leaves it out.
+  A person's chat and its terminal-run continuations, its sub-agents, TaskRunner steps
+  and a manual Run now keep going. Like the spent-limit hold, it is not split by harness.
+- **Judged, never stored.** The pause is computed from the config watcher's snapshot and
+  the newest reading on every read. Each reading carries the observed sign-in generation;
+  a later generation does not use those windows. The first identified account advances the
+  generation. A proven absence of the store, API-key or vault component that owns usage
+  advances it again and clears only that slot; an unrelated component's sign-out does not.
+  A definitive all-empty sign-out clears every slot. A failed or unreadable component read
+  does neither. Present components from a partial read merge into the accepted identity,
+  and a switch advances once when a component present on both sides differs. Thus a sign-out
+  or another sign-in ends the pause at the next identity read or usage read, whichever comes
+  first. With no open page and no turn, that takes about 10 minutes. Turning the rule off,
+  a higher share, or a reset that passes ends it on that check, with nothing to clear. A
+  process with no config watcher reads the rule as off. A reading with no windows (a
+  monthly credit plan) names no reset, so the rule never pauses on one, and the account
+  view shows no control for it.
+- **Fresh readings.** Both gateway modes start
+  `dashboard/usage_limit_refresh.read_while_armed` after the agent specs are ready. It
+  checks at once, then every 60 seconds, and reads once the cached reading is a refresh
+  interval (`_USAGE_REFRESH_SECS`) old, behind the same gates as the 402 read. While the
+  rule is armed and that first attempt has not ended, the affected background passes and
+  recurring agent jobs wait. `INITIAL_READ_MAX_SECS` bounds that boot hold at 180 seconds,
+  the usage client's own fetch deadline, so a failed, missing or wedged read cannot hold
+  them forever. Gateway readiness, command and script jobs, reminders, one-shots and a
+  manual Run now do not wait. A cron expression that matches during the boot hold runs
+  once after a first attempt that finds no reached window; the timer uses one second before
+  the read's starting minute as its late-tick horizon until one post-hold scan consumes it.
+  A job created in that minute, or whose `last_run_ts` is in it, does not run again. The timer
+  refresh runs the plan-credit alert check and drops its read if another refresh replaced
+  the cache after the timer armed. Off, it reads nothing.
+- **Status.** `GET /api/sessions/usage` and `POST /api/sessions/usage/refresh` carry
+  `usage_pause: {enabled, percent, paused_until?, window?}` beside the reading they serve.
+  The account view's Enable now writes the share and the switch through
+  `PATCH /api/config/kirocrew`, then asks for that refresh, so a window already past the
+  share pauses work at once and the view says so. A refresh that fails, other than the 409
+  of one already running, shows as an error under the field, and the pause stays on.
+
 ## Model-Side Refusals
 
 A refusal is a turn the model DECLINED, not a turn that failed: the request

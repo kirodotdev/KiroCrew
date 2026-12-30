@@ -1213,6 +1213,19 @@
     "workflow_label": "İş akışı {{number}}"
   },
   "components": {
+    "usagePause": {
+      "label": "Ajan çalışmasını şu kullanımda duraklat",
+      "unit": "% kullanıldı",
+      "enable_now": "Şimdi etkinleştir",
+      "save": "Kaydet",
+      "turn_off": "Kapat",
+      "paused": "{{name}} {{percent}} düzeyine ulaştı. Ajan çalışması şu zamana kadar duraklatıldı: {{time}}.",
+      "paused_no_name": "Ajan çalışması şu zamana kadar duraklatıldı: {{time}}.",
+      "hint": "Zamanlanmış ajan görevleri ve arka plan çalışması pencere sıfırlanana kadar bekler. Sohbetler çalışmaya devam eder.",
+      "invalid": "{{min}} ile {{max}} arasında bir tam sayı girin.",
+      "save_failed": "Kullanım duraklatması kaydedilemedi. Yeniden deneyin.",
+      "read_failed": "Kullanımınız şu anda okunamadı. Kullanım duraklatması açık. Yeniden okumak için Yenile'ye basın."
+    },
     "agentDropdownList": {
       "active_in_this_session": "Bu oturumda etkin",
       "agent_is_the_default_for_new_sessions": "<agent/>, yeni oturumlar için varsayılandır",

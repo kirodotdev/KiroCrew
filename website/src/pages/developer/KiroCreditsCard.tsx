@@ -1,6 +1,14 @@
 import { Coins } from 'lucide-react'
 import { Card, CardTitle } from '../../components/ui'
-import { AccountIdentity, accountIdentityName, CreditUsage, ManageKiroAccountLink, type KiroAccountUsage } from '../../components/KiroAccountModal'
+import {
+  AccountIdentity,
+  accountIdentityName,
+  CreditUsage,
+  ManageKiroAccountLink,
+  type KiroAccountUsage,
+  type KiroAccountUsageWithoutPause,
+} from '../../components/KiroAccountModal'
+import { unwrapUsagePauseState } from '../../api/kiroUsage'
 import { i18nT } from '../../i18n/t'
 
 const noop = () => {}
@@ -12,9 +20,10 @@ const noop = () => {}
  * provider, or SSO portal, remounts only the usage subtree.
  */
 function creditUsageAccountKey(usage: KiroAccountUsage): string {
-  if (usage === null || typeof usage !== 'object') return 'no-account'
-  const startUrl = 'startUrl' in usage ? usage.startUrl ?? '' : ''
-  return JSON.stringify([accountIdentityName(usage), usage.accountType ?? '', startUrl])
+  const usageState = unwrapUsagePauseState<KiroAccountUsageWithoutPause>(usage)
+  if (usageState === null || typeof usageState !== 'object') return 'no-account'
+  const startUrl = 'startUrl' in usageState ? usageState.startUrl ?? '' : ''
+  return JSON.stringify([accountIdentityName(usageState), usageState.accountType ?? '', startUrl])
 }
 
 /**

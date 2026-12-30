@@ -29,6 +29,10 @@ from kiro_crew.history import (
     _CONSOLIDATION_MAX_ATTEMPTS,
     ConversationLog,
 )
+from kiro_crew.history_consolidation_span import (
+    _CONSOLIDATION_DEFERRED,
+    _CONSOLIDATION_REFUSED,
+)
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 
 #: These tests start background helper turns, which are skipped while the host's
@@ -604,6 +608,38 @@ class TestOnlyASentTurnConsumesTheCap:
         # The backoff is still armed, so a broken host does not re-attempt on the
         # next 60s tick.
         assert retry_at > time.time()
+        assert log.unconsolidated_count(KEY) == 3
+
+    @pytest.mark.asyncio
+    async def test_a_threshold_pause_defers_without_recording_a_failure(self, tmp_path):
+        log = _seed_log(tmp_path)
+        c = _make_consolidator(log)
+        call = AsyncMock()
+
+        with (
+            patch.object(c, "_call_llm", call),
+            patch("kiro_crew.usage_pause_rule.paused_until", return_value=time.time() + 3600),
+        ):
+            outcome = await c._consolidate(KEY, include_history=True)
+
+        assert outcome is _CONSOLIDATION_DEFERRED
+        call.assert_not_awaited()
+        assert log.consolidation_retry_state(KEY) == (0, 0.0)
+        assert log.unconsolidated_count(KEY) == 3
+
+    @pytest.mark.asyncio
+    async def test_a_pause_starting_after_the_pass_check_still_defers_without_backoff(
+        self, tmp_path
+    ):
+        log = _seed_log(tmp_path)
+        c = _make_consolidator(log, sessions=object())
+        reset = time.time() + 3600
+
+        with patch("kiro_crew.usage_pause_rule.paused_until", side_effect=[None, reset]):
+            outcome = await c._consolidate(KEY, include_history=True)
+
+        assert outcome is _CONSOLIDATION_REFUSED
+        assert log.consolidation_retry_state(KEY) == (0, 0.0)
         assert log.unconsolidated_count(KEY) == 3
 
     @pytest.mark.asyncio

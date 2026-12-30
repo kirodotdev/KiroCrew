@@ -21,7 +21,7 @@ from typing import Awaitable, Callable
 
 from aiohttp import web
 
-from kiro_crew import usage_limit_pause
+from kiro_crew import usage_limit_pause, usage_pause_rule
 from kiro_crew import workload_identity as _workload_identity
 from kiro_crew.agent_sdk import engine_sign_in
 from kiro_crew.agent_sdk.drivers.acp import (
@@ -1503,7 +1503,7 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
         task.add_done_callback(state._background_tasks.discard)
     # An opaque tag of the signed-in account: the browser drops its model list on a change.
     tag = {"account": _usage_account_tag} if _usage_account_tag else {}
-    return web.json_response({"usage": served, **tag})
+    return web.json_response({"usage": served, **tag, "usage_pause": usage_pause_rule.status()})
 
 
 async def api_sessions_usage_refresh(request: web.Request) -> web.Response:
@@ -1557,6 +1557,7 @@ async def api_sessions_usage_refresh(request: web.Request) -> web.Response:
             status=409,
         )
     outcome = await _fetch_usage_then_alert(request.app["state"], vault_owned=vault_owned)
+    pause = usage_pause_rule.status()  # judged on the reading this refresh published
     if outcome == _SKIPPED_SCRAPE_PARKED:
         parked_for = max(1, int(_usage_scrape_backoff_until - time.monotonic() + 0.999))
         return web.json_response(
@@ -1564,9 +1565,10 @@ async def api_sessions_usage_refresh(request: web.Request) -> web.Response:
                 "usage": _usage_cache,
                 "skipped": _SKIPPED_SCRAPE_PARKED,
                 "retry_after": parked_for,
+                "usage_pause": pause,
             }
         )
-    return web.json_response({"usage": _usage_cache})
+    return web.json_response({"usage": _usage_cache, "usage_pause": pause})
 
 
 guard_owner_surface_routes(

@@ -1378,6 +1378,17 @@ There is no setting. When Kiro reports time windows for your plan (a 5-hour limi
 
 When a limit runs out, the request stops with Kiro's message, and Kiro Crew reads your usage again to learn which window ran out and when it resets. Once that reset is known, Kiro Crew's own sub-agents and TaskRunner steps wait for it and then go on, a scheduled agent job's run is not counted toward auto-pause and its next run waits for the reset (one notice per limit, not one per job; a wait whose reset came from the usage reading ends early once you sign in with another account or a newer reading shows no spent window, while a limit that named its own reset keeps its wait), and background passes (memory consolidation, chat titles, tips, suggestions) send nothing until then. An `agent.acp_failover` chain that moves a sub-agent to another backend still wins. A limit whose reset is not known stops as before. KAS's own sub-agents and the chat's opt-in "continue after the reset" are unchanged.
 
+### Usage pause
+
+Kiro Crew can stop its own agent work before a window runs out, so the rest of the window stays for you. Under the window bars (the account popup, and Settings → Kiro account → Credits), type the share used to pause at and press **Enable now**: 85 pauses with 15% of a window left. Enable now saves the share, turns the pause on and reads your usage at once, so a window already past the share pauses work right away. When that read fails, the line under the field says so and the pause stays on; **Refresh** reads again. While no window has reached the share there is no status line; once one has, the line says which window and when it resets, and work waits until then. With several windows past the share, work waits until the last of them resets. **Save** keeps a new share, and **Turn off** ends the pause at once.
+
+While it pauses, scheduled agent jobs wait for the reset (the Schedule page shows their next run then) and background passes (memory consolidation, chat titles, tips, suggestions) send nothing. Chats you send, their sub-agents, command and script jobs, reminders, one-time jobs and **Run now** keep going. The pause needs a plan that reports usage windows; with monthly credits there is no reset to wait for, so the field is not shown. While it is on, the gateway reads your usage every 10 minutes, with the dashboard open or not. The pause is worked out from the newest reading each time it is checked and stored nowhere. Signing out of the account that supplies usage, or signing in with another account, ends the pause at the next identity read or usage read, whichever comes first. With no page open and no turn, that takes about 10 minutes. After a restart the pause holds again once the first reading arrives.
+
+| Key | Description | Default |
+|-----|-------------|---------|
+| `agent.usage_pause_enabled` | Whether the usage pause is on. Read on every check, so a change needs no restart. Only a stored `true` turns it on | `false` |
+| `agent.usage_pause_percent` | The share of a usage window used, a whole number from 1 to 100, at which the usage pause starts. A number outside that range reads as the nearest end of it. A string that holds a whole number reads as that number, held to the same range, and any other value reads as `90`. Read on every check, so a change needs no restart | `90` |
+
 ### Power
 
 | Key | Description | Default |
