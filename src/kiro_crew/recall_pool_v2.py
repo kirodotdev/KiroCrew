@@ -87,7 +87,7 @@ logger = logging.getLogger("kiro_crew.vector_memory")
 START_CHILDREN = 2
 #: Most children one store's pool grows to.
 CEILING = recall_pool.MAX_POOL_PROCESSES
-#: Most recall children on the whole machine, across every store: half the cores a
+#: Most recall children on the whole machine, across every store: the cores a
 #: cgroup ``cpu.max`` quota allows, at most 8. ``None`` sizes it from the host
 #: on each spawn (:func:`_max_children`), so a recall child that imports this module
 #: reads no cgroup. Each spawn also needs :data:`CHILD_MAX_RSS_MB` free.
@@ -135,13 +135,21 @@ _now = time.monotonic
 
 
 def _max_children() -> int:
-    """:data:`MAX_CHILDREN`, or half the quota-capped cores, at most 8, when unset."""
+    """:data:`MAX_CHILDREN`, or the quota-capped cores, at most 8, when unset.
+
+    One child per core: a warm child's job is about 110 ms of one core, and on four
+    cores four children cut the p95 at 20 callers by a third against two, while
+    eight gain little more. A warm child holds about 160 MB. An unknown core
+    count answers 1.
+    """
     if MAX_CHILDREN is not None:
         return MAX_CHILDREN
     from kiro_crew.session_start_sizing import quota_capped_cpus
 
-    cores = quota_capped_cpus(os.cpu_count()) or 2
-    return max(1, min(recall_pool.MAX_POOL_PROCESSES, cores // 2))
+    cores = quota_capped_cpus(os.cpu_count())
+    if not cores:
+        return 1
+    return max(1, min(recall_pool.MAX_POOL_PROCESSES, cores))
 
 
 class _Budget:

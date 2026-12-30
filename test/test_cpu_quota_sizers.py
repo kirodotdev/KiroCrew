@@ -77,7 +77,7 @@ _UNCAPPED = {"embed": 6, "stt": 16, "xdist": "64", "recall": 8}
 
 def test_a_two_cpu_quota_caps_every_sizer(monkeypatch, tmp_path: Path) -> None:
     _host(monkeypatch, tmp_path, _TWO_CPU_QUOTA)
-    assert _sizes() == {"embed": 1, "stt": 1, "xdist": "2", "recall": 1}
+    assert _sizes() == {"embed": 1, "stt": 1, "xdist": "2", "recall": 2}
 
 
 def test_the_settings_page_auto_value_follows_the_quota(monkeypatch, tmp_path: Path) -> None:
@@ -123,6 +123,20 @@ def test_affinity_below_the_quota_still_binds(monkeypatch, tmp_path: Path) -> No
     assert sizes["recall"] == 8
 
 
+@pytest.mark.parametrize(
+    ("cores", "children"),
+    [(1, 1), (2, 2), (4, 4), (8, 8), (16, 8), (None, 1)],
+    ids=["1-core", "2-cores", "4-cores", "8-cores", "16-cores", "unknown"],
+)
+def test_the_recall_cap_is_one_child_per_core_up_to_eight(
+    monkeypatch, cores: int | None, children: int
+) -> None:
+    monkeypatch.setattr(rp2, "MAX_CHILDREN", None)
+    monkeypatch.setattr(os, "cpu_count", lambda: cores)
+    monkeypatch.setattr(sss, "quota_capped_cpus", lambda cpus: cpus)
+    assert rp2._max_children() == children
+
+
 def test_an_explicit_setting_keeps_its_affinity_clamp(monkeypatch, tmp_path: Path) -> None:
     _host(monkeypatch, tmp_path, _TWO_CPU_QUOTA)
     monkeypatch.setattr(embeddings_mod, "_read_memory_config", lambda: {"embedding_threads": 8})
@@ -137,6 +151,6 @@ def test_a_quota_on_the_gateway_unit_leaves_agent_children_alone(
 ) -> None:
     """Agent children run in the agents slice, which a quota on the gateway unit misses."""
     _host(monkeypatch, tmp_path, _TWO_CPU_QUOTA, unit="gateway.service")
-    assert _sizes() == {"embed": 1, "stt": 1, "xdist": "64", "recall": 1}
+    assert _sizes() == {"embed": 1, "stt": 1, "xdist": "64", "recall": 2}
     (tmp_path / "cpu.max").write_text("300000 100000\n", encoding="utf-8")
     assert _xdist_workers() == "3"
