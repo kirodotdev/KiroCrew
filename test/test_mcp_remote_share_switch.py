@@ -129,3 +129,67 @@ def test_global_enable_counts_an_eligible_remote_server_that_was_not_opted_out(r
         json.dumps({"mcp_gateway": {"enabled": False, "stub_overrides": {"files": False}}})
     )
     assert mcp_sharing_can_turn_on() is False
+
+
+def _drop(name: str = "files"):
+    from aiohttp import web
+
+    from kiro_crew.dashboard.handlers.mcp_remote_share_switch import drop_remote_opt_out
+
+    request = MagicMock(spec=web.Request)
+    request.get = lambda key, default=None: default
+    return asyncio.run(drop_remote_opt_out(request, name))
+
+
+def test_switching_on_a_server_with_no_opt_out_writes_nothing(remote):
+    before = (remote / "config.json").read_text()
+    answer = _drop()
+    assert answer.status == 200 and json.loads(answer.body)["stub"] is True
+    assert (remote / "config.json").read_text() == before
+
+
+def test_an_overlay_that_owns_the_overrides_is_named_not_overwritten(remote, monkeypatch):
+    monkeypatch.setattr(mcp_mod, "_local_overlay_section", lambda: {"stub_overrides": {}})
+    answer = _drop()
+    assert answer.status == 409
+    assert json.loads(answer.body)["code"] == "overlay_owns_stub_servers"
+
+
+@pytest.mark.parametrize(
+    ("raised", "status", "code"),
+    [
+        ("read", 500, "config_corrupt"),
+        ("refused", 400, "bot_loss"),
+        ("lock", 503, "config_lock_failed"),
+    ],
+)
+def test_a_failed_write_is_answered_with_its_code(remote, monkeypatch, raised, status, code):
+    from kiro_crew.config.loader import ConfigReadError, ConfigWriteRefused
+
+    async def fail(*_a, **_k):
+        if raised == "read":
+            raise ConfigReadError("corrupt")
+        if raised == "refused":
+            exc = ConfigWriteRefused("refused")
+            exc.code = "bot_loss"
+            raise exc
+        raise OSError("locked")
+
+    monkeypatch.setattr(mcp_mod, "_offload_config_write", fail)
+    answer = _drop()
+    assert answer.status == status
+    assert json.loads(answer.body)["code"] == code
+
+
+def test_the_share_route_hands_the_request_to_the_share(monkeypatch):
+    from kiro_crew.dashboard.handlers import remote_mcp_share
+
+    seen = []
+
+    async def handle(request):
+        seen.append(request)
+        return "answered"
+
+    monkeypatch.setattr(remote_share, "handle", handle)
+    assert asyncio.run(remote_mcp_share.api_remote_mcp_share("req")) == "answered"
+    assert seen == ["req"]
