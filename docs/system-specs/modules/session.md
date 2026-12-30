@@ -4562,6 +4562,20 @@ before its children do. The predicate fails closed on an unreadable probe: unkno
 children are not zero children. `skip_if_busy=True` on the discard remains the
 atomic backstop for a turn admitted after these guards answered False.
 
+**After an unplanned exit, Resume waits for the cut runs.** The boot continues the
+sub-agent runs a crash cut, including those under a chat whose own turn it cut, but it
+resumes no chat: such a chat keeps its Resume button until a continued run reports
+back ([subagent](subagent.md), "After an unplanned exit the cut runs continue too").
+Until the boot sweep has registered or
+refused each of that chat's runs, `continue_slot_turn` answers the same
+`slot_subagents_running` 409 (empty `runs` and `queued`), so a press cannot repeat their
+spawn. Neither the hold nor the wake acts unless the start that crashed had ended its own
+restore and began no planned exit. A chat whose
+turn had ended (not one the exit cut) gets one system turn instead, through the wake entry
+of Resume all (`chat_resume_all.start_resume_all(wakes=...)`, dispatching
+`crash_wake.wake_for_notices` in place of `continue_slot_turn`), so its boot notices are
+read without the person typing.
+
 The `slot_subagents_running` 409 (`chat_api/slot_guards._subagents_attached_response`,
 and Continue's `SlotContinueRefusal`) keeps `error` and `code` and names what keeps
 the session attached, one field per source the predicate reads
@@ -6494,6 +6508,14 @@ so absence clears it.
   in `session_run_queued`'s running path, goes out to every tab as a
   `queue_reorder` frame (`announce_queue_order`) before the stop waits on the
   turn, so a reorder arrow pressed afterwards PUTs the promoted order.
+  A Run now on a running parent is no Stop of an engine retry that waits in the queue
+  (`ReplayFamily.ENGINE_RETRY`: the retry of a turn whose engine died, or one behind a
+  background job's turn). It moves the slot's and the session's Stop counts, so both doors
+  claim through `_claim_run_now`, which moves the waiting records along
+  (`RecoveryReplays.let_run_now_pass`), and `_interrupt_claimed_turn` does the same for the
+  session's count before it sends the stop (`expect_run_now_stop`), because the ended turn
+  can drain the queue while that is still awaited. A Stop before or after the Run now still
+  cancels the retry, and every other replay is cancelled by a Run now as by a Stop.
   This explicit action bypasses only the background-subagent user-message hold;
   an active stage, a stop in progress, or a relay archive still refuses it.
   Attached subagents keep running, and their later completion injections use the

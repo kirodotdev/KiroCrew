@@ -38,9 +38,9 @@ import { status } from './KiroPrerequisiteGateTestUtils'
 const WAIT = { timeout: 5_000 }
 const noop = () => {}
 
-/** The app behind the gate: where it opened, and the real first-run chapters, both still owed. */
-function App({ seen = noop }: { seen?: (open: boolean) => void }) {
-  const flags = { onboarded: false, importOnboarded: false, markOnboarded: noop }
+/** The app behind the gate: where it opened, and the real first-run chapters, both still owed unless the import is done. */
+function App({ seen = noop, importOnboarded = false }: { seen?: (open: boolean) => void; importOnboarded?: boolean }) {
+  const flags = { onboarded: false, importOnboarded, markOnboarded: noop }
   const firstRun = useFirstRunChapters({ ...flags, themeBootReady: true })
   const open = firstRun.showAgentImport || firstRun.showOnboarding
   useEffect(() => { seen(open) }, [open, seen])
@@ -143,6 +143,22 @@ describe('KiroPrerequisiteGate way to Settings', () => {
       expect(await screen.findByTestId('harness-setup-later', undefined, WAIT)).toBeVisible()
       await waitFor(() => expect(screen.getByTestId('chapter')).toHaveTextContent('true'), WAIT)
       expect(chapters).not.toContain('true, setup false')
+    })
+
+    it('the tour of someone who finished the import waits for the decision after Try again', async () => {
+      localStorage.setItem('mc-import-onboarded', '1')
+      const chapters: boolean[] = []
+      vi.mocked(api.kiroPrerequisite).mockRejectedValue(new Error('no answer'))
+      renderWithProviders(<KiroPrerequisiteGate><App importOnboarded seen={open => { chapters.push(open) }} /></KiroPrerequisiteGate>, { store: homeInUse() })
+      const again = await screen.findByRole('button', { name: 'Try again' }, WAIT)
+      chapters.length = 0
+      vi.mocked(api.kiroPrerequisite).mockReturnValue(new Promise(resolve => { answer = resolve }))
+      fireEvent.click(again)
+      expect(await screen.findByTestId('app-at', undefined, WAIT)).toBeVisible()
+      expect(chapters).toEqual([false])
+
+      await act(async () => { answer(status({ installed: true, authenticated: true, ready: true, initial_setup_complete: true })) })
+      await waitFor(() => expect(screen.getByTestId('chapter')).toHaveTextContent('true'), WAIT)
     })
 
     it('a home that was set up and never answered the import still gets it', async () => {

@@ -322,6 +322,9 @@ async def _restart_gateway(
             # Logged as each step starts, so a restart that stalls names its step.
             logger.info("Gateway restart: %s (+%.1fs)", name, loop.time() - started)
 
+        from kiro_crew.dashboard import crash_dump_store, crash_marks
+
+        await crash_marks.mark_planned_exit()  # before any record (``_shutdown``)
         # A chat built after the records and the save below would miss them.
         await tab_restore.stop(state)
         # The exec skips the gateway's _shutdown, which records these: done here, before
@@ -457,8 +460,6 @@ async def _restart_gateway(
             await cli_logging.flush_log_queue_before_exec()
         # The exec skips the orderly exit that marks the crash dump clean, so it
         # is marked here, with only one bounded write left before the exec.
-        from kiro_crew.dashboard import crash_dump_store
-
         await crash_dump_store.mark_clean_exit()
         await kept_wake_marks.save_at_exit(state)
         # A stop that came during this restart wins: the shutdown it started runs on this

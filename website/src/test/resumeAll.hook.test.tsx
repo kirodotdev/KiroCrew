@@ -152,6 +152,9 @@ describe('useResumeAll — the outcome frame and the 202 in either order', () =>
     expect(result.current.pending).toBe(true)
     rerender({ connected: false })
     expect(result.current.pending).toBe(false)
+    rerender({ connected: true })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(resumeAll).toHaveBeenCalledTimes(1)
   })
 
   it('does not wait when the socket went down before the 202 was read', async () => {
@@ -208,6 +211,159 @@ describe('useResumeAll — the outcome frame and the 202 in either order', () =>
     await act(async () => { await vi.advanceTimersByTimeAsync(10) })
     expect(result.current.row.alreadyRunning).toBe(true)
     expect(result.current.a).toBe(false)
+  })
+
+  it('a press the wake after an unexpected stop holds waits, then runs again by itself', async () => {
+    resumeAll.mockRejectedValueOnce(Object.assign(new Error('a resume-all run is already in progress'), {
+      status: 409,
+      body: JSON.stringify({ code: 'resume_all_running', run_id: 'w1', total: 2, wake: true }),
+    }))
+    resumeAll.mockResolvedValueOnce({ ok: true, run_id: 'r9', total: 2 })
+    const { result } = renderHook(
+      () => ({ row: useResumeAll({ localSlots: slots, connected: true }), a: useResumeAllWaiting('a') }),
+      { wrapper: wrap },
+    )
+    act(() => result.current.row.run())
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(result.current.row.alreadyRunning).toBe(false)
+    expect(result.current.row.pending).toBe(true)
+    expect(result.current.row.error).toBe('')
+    expect(result.current.a).toBe(true)
+    // The wake's own outcome settles nothing on this row: it presses again.
+    act(() => { window.dispatchEvent(new CustomEvent(RESUME_ALL_DONE_EVENT, {
+      detail: { ok: true, run_id: 'w1', total: 2, resumed: ['a'], skipped: [], failed: [], wake: true },
+    })) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(resumeAll).toHaveBeenCalledTimes(2)
+    expect(result.current.row.result).toBeNull()
+    expect(result.current.row.pending).toBe(true)
+    act(() => frame('r9'))
+    expect(result.current.row.pending).toBe(false)
+    expect(result.current.row.result?.run_id).toBe('r9')
+  })
+
+  it('a wake that ended before its 409 was read presses again at once', async () => {
+    const answer = deferred<unknown>()
+    resumeAll.mockReturnValueOnce(answer.promise)
+    resumeAll.mockResolvedValueOnce({ ok: true, run_id: 'r9', total: 2 })
+    const { result } = renderHook(() => useResumeAll({ localSlots: slots, connected: true }), { wrapper: wrap })
+    act(() => result.current.run())
+    act(() => { window.dispatchEvent(new CustomEvent(RESUME_ALL_DONE_EVENT, {
+      detail: { ok: true, run_id: 'w1', total: 2, resumed: [], skipped: [], failed: [], wake: true },
+    })) })
+    await act(async () => {
+      answer.reject(Object.assign(new Error('a resume-all run is already in progress'), {
+        status: 409,
+        body: JSON.stringify({ code: 'resume_all_running', run_id: 'w1', total: 2, wake: true }),
+      }))
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    expect(resumeAll).toHaveBeenCalledTimes(2)
+    expect(result.current.pending).toBe(true)
+  })
+
+  it('a wake-held press the socket cut is sent again once the socket is back', async () => {
+    resumeAll.mockRejectedValueOnce(Object.assign(new Error('a resume-all run is already in progress'), {
+      status: 409,
+      body: JSON.stringify({ code: 'resume_all_running', run_id: 'w1', total: 2, wake: true }),
+    }))
+    resumeAll.mockResolvedValueOnce({ ok: true, run_id: 'r9', total: 2 })
+    const { result, rerender } = renderHook(
+      ({ connected }: { connected: boolean }) => useResumeAll({ localSlots: slots, connected }),
+      { wrapper: wrap, initialProps: { connected: true } },
+    )
+    act(() => result.current.run())
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    rerender({ connected: false })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(resumeAll).toHaveBeenCalledTimes(1)
+    rerender({ connected: true })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(resumeAll).toHaveBeenCalledTimes(2)
+    expect(resumeAll.mock.calls[1][1]).toEqual(resumeAll.mock.calls[0][1])
+  })
+
+  it('a wake 409 read while the socket is down presses again only once it is back', async () => {
+    const answer = deferred<unknown>()
+    resumeAll.mockReturnValueOnce(answer.promise)
+    resumeAll.mockResolvedValueOnce({ ok: true, run_id: 'r9', total: 2 })
+    const { result, rerender } = renderHook(
+      ({ connected }: { connected: boolean }) => useResumeAll({ localSlots: slots, connected }),
+      { wrapper: wrap, initialProps: { connected: true } },
+    )
+    act(() => result.current.run())
+    act(() => { window.dispatchEvent(new CustomEvent(RESUME_ALL_DONE_EVENT, {
+      detail: { ok: true, run_id: 'w1', total: 2, resumed: [], skipped: [], failed: [], wake: true },
+    })) })
+    rerender({ connected: false })
+    await act(async () => {
+      answer.reject(Object.assign(new Error('a resume-all run is already in progress'), {
+        status: 409,
+        body: JSON.stringify({ code: 'resume_all_running', run_id: 'w1', total: 2, wake: true }),
+      }))
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    expect(resumeAll).toHaveBeenCalledTimes(1)
+    rerender({ connected: true })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(resumeAll).toHaveBeenCalledTimes(2)
+  })
+
+  it('a wake-held press whose sessions were resumed elsewhere ends with no result of its own', async () => {
+    const answer = deferred<unknown>()
+    resumeAll.mockReturnValueOnce(answer.promise)
+    const { result, rerender } = renderHook(
+      ({ rows }: { rows: Slot[] }) => useResumeAll({ localSlots: rows, connected: true }),
+      { wrapper: wrap, initialProps: { rows: slots } },
+    )
+    act(() => result.current.run())
+    rerender({ rows: [{ ...slots[0], running: true, interrupted: false }] as Slot[] })
+    await act(async () => {
+      answer.reject(Object.assign(new Error('a resume-all run is already in progress'), {
+        status: 409,
+        body: JSON.stringify({ code: 'resume_all_running', run_id: 'w1', total: 1, wake: true }),
+      }))
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    act(() => { window.dispatchEvent(new CustomEvent(RESUME_ALL_DONE_EVENT, {
+      detail: { ok: true, run_id: 'w1', total: 3, resumed: ['x', 'y', 'z'], skipped: [], failed: [], wake: true },
+    })) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(resumeAll).toHaveBeenCalledTimes(1)
+    expect(result.current.result).toBeNull()
+    expect(result.current.pending).toBe(false)
+  })
+
+  it('a wake-held press past its ceiling is sent again', async () => {
+    resumeAll.mockRejectedValueOnce(Object.assign(new Error('a resume-all run is already in progress'), {
+      status: 409,
+      body: JSON.stringify({ code: 'resume_all_running', run_id: 'w1', total: 2, wake: true }),
+    }))
+    resumeAll.mockResolvedValueOnce({ ok: true, run_id: 'r9', total: 2 })
+    const { result } = renderHook(() => useResumeAll({ localSlots: slots, connected: true }), { wrapper: wrap })
+    act(() => result.current.run())
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(resumeAllPendingCeilingMs(2) + 10) })
+    expect(resumeAll).toHaveBeenCalledTimes(2)
+    expect(result.current.pending).toBe(true)
+  })
+
+  it('a wait that takes any outcome is not settled by the wake’s frame', async () => {
+    resumeAll.mockRejectedValue(Object.assign(new Error('a resume-all run is already in progress'), {
+      status: 409,
+      body: JSON.stringify({ code: 'resume_all_running', total: 1 }),
+    }))
+    const { result } = renderHook(() => useResumeAll({ localSlots: slots, connected: true }), { wrapper: wrap })
+    act(() => result.current.run())
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(result.current.pending).toBe(true)
+    act(() => { window.dispatchEvent(new CustomEvent(RESUME_ALL_DONE_EVENT, {
+      detail: { ok: true, run_id: 'w2', total: 1, resumed: [], skipped: [], failed: [], wake: true },
+    })) })
+    expect(result.current.pending).toBe(true)
+    act(() => frame('r7'))
+    expect(result.current.pending).toBe(false)
+    expect(result.current.result?.run_id).toBe('r7')
   })
 
   it('a 409 whose run already finished settles from the kept frame', async () => {
