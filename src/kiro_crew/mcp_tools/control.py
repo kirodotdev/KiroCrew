@@ -854,6 +854,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         EVENTS_UNUSED_ARGS,
         _arming_preflight_refusal,
         _compact_monitor_inspection,
+        _events_start,
         _events_watch,
         _finished_watch,
         _monitor_context_refusal,

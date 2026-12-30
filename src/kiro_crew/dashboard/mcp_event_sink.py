@@ -86,6 +86,7 @@ def _permitted_for(
         *,
         audit: bool = False,
         to: Optional[str] = None,
+        tool: Optional[str] = None,
     ) -> Optional[bool]:
         """The ``mcp`` ceiling for *server* with the maker's own agent and app, the ones it
         subscribed under (*binding*), so a row is judged as its maker whatever tab is open
@@ -120,7 +121,7 @@ def _permitted_for(
         from kiro_crew.dashboard.mcp_owned_watch import owned_watch_permitted
 
         return await owned_watch_permitted(
-            state(), session_key, server, agent, app, audit=audit, to=to
+            state(), session_key, server, agent, app, audit=audit, to=to, tool=tool
         )
 
     return permitted
@@ -235,6 +236,9 @@ async def start_mcp_events(
         gone=_gone_for(lambda: orch.dashboard_state),
         async_send=inbox,
         on_watch_stop=mcp_watch_turns.stop_notice(orch),
+        on_watch_notice=mcp_watch_turns.watch_notice(orch),
+        compose_wake=mcp_watch_turns.wake_body,
+        turn_running=mcp_watch_turns.holds,
     )
     holders = EventHolders(
         socket_path,
