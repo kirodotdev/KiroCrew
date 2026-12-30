@@ -101,6 +101,62 @@ def test_there_is_one_cancel_helper_and_one_bound() -> None:
     assert kept.COMPACT_CANCEL_ACK_SECS == IDLE_COMPACT_CANCEL_ACK_SECS
 
 
+# The helper's own three guards. Each says "the turn really ended": the cancel was
+# answered ``acked`` or ``no_turn``, and the stream then ended inside the bound.
+
+
+async def _run_helper(provider: Any, ended: asyncio.Event) -> str | None:
+    async def run() -> None:
+        await ended.wait()
+
+    return await session_compaction_kept_session.run_then_end_own_turn(run, provider, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["timeout", "error"])
+async def test_a_cancel_not_acknowledged_is_refused_though_the_stream_ends(answer: str) -> None:
+    ended = asyncio.Event()
+
+    async def cancel(*, wait_ack_timeout: float = 0.0) -> str:
+        ended.set()
+        return answer
+
+    provider = AsyncMock()
+    provider.cancel = AsyncMock(side_effect=cancel)
+
+    with pytest.raises(session_compaction_kept_session.CompactTurnStillRunning):
+        await _run_helper(provider, ended)
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_that_raises_is_not_read_as_acknowledged() -> None:
+    ended = asyncio.Event()
+
+    async def cancel(*, wait_ack_timeout: float = 0.0) -> str:
+        ended.set()
+        raise OSError("the pipe is closed")
+
+    provider = AsyncMock()
+    provider.cancel = AsyncMock(side_effect=cancel)
+
+    with pytest.raises(session_compaction_kept_session.CompactTurnStillRunning):
+        await _run_helper(provider, ended)
+
+
+@pytest.mark.asyncio
+async def test_an_acknowledged_cancel_whose_stream_does_not_end_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cancel says ``acked`` and the stream stays open: the worker is still
+    inside the turn, the state a kept session must never be left in."""
+    monkeypatch.setattr(session_compaction_kept_session, "COMPACT_CANCEL_ACK_SECS", 0)
+    provider = AsyncMock()
+    provider.cancel = AsyncMock(return_value="acked")
+
+    with pytest.raises(session_compaction_kept_session.CompactTurnStillRunning):
+        await _run_helper(provider, asyncio.Event())
+
+
 @pytest.mark.asyncio
 async def test_a_backend_outside_the_set_keeps_the_plain_bounded_wait(bound: None) -> None:
     provider = _provider(ACP_BACKEND_OPENCODE, compact="hangs")

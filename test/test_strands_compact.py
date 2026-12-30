@@ -275,6 +275,11 @@ def test_the_command_is_read_off_a_text_prompt(gated, prompt, context) -> None:
         None,
         [],
         [{"text": "/compact"}, {"image": {"format": "png"}}],
+        # Text and something else in one block is not a prompt made of text alone.
+        [{"text": "/compact", "cachePoint": {"type": "default"}}],
+        # Nor is a text block beside a block that is not a mapping.
+        [{"text": "/compact"}, "now"],
+        ["/compact"],
         [{"interruptResponse": {"interruptId": "x", "response": True}}],
         [{"text": 7}],
     ],
