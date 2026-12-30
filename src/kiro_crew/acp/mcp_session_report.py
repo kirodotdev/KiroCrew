@@ -1884,7 +1884,7 @@ class McpSessionReport:
             )
         if self.env_placeholder_refs and include_reasons:
             parts.append(
-                "stdio server env references a variable that is not set; the server "
+                "stdio server env references a variable that is not filled in; the server "
                 "starts with the literal ${NAME} text: "
                 + _joined(list(self.env_placeholder_refs))
                 + (

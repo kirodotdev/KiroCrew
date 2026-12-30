@@ -411,40 +411,48 @@ def warn_unset_env_placeholders(
     more: dict[bool, int] = {False: 0, True: 0}
     seen: set[str] = set()
     for name, env, by_kiro_cli in _stdio_envs(spec, wire_servers, backend=backend):
-        sent = goose_sent.get(name)
+        sent = goose_sent.get(name, {})
         view = child_view if by_kiro_cli else routed_view if name in stubs else session_view
-        unset = dict.fromkeys(
-            ref
-            for key, value in _env_map(env).items()
-            for ref in _ENV_VAR_PLACEHOLDER.findall(value)
-            if ref.isidentifier()
-            and (
-                _placeholder_value(
-                    routed_view if sent is not None and sent.get(key) == value else view, ref
-                )
-                is None
-            )
-        )
+        # ``{ref: sent as written}``: a goose value sent unchanged is judged on the
+        # gateway view, which is all goose's mirror could have filled it from.
+        unset: dict[str, bool] = {}
+        for key, value in _env_map(env).items():
+            kept = sent.get(key) == value
+            for ref in _ENV_VAR_PLACEHOLDER.findall(value):
+                if (
+                    ref.isidentifier()
+                    and _placeholder_value(routed_view if kept else view, ref) is None
+                ):
+                    unset[ref] = unset.get(ref, False) or kept
         server = sanitize_sink_text(name, NAME_CAP)
-        names = [n for n in (sanitize_sink_text(ref, NAME_CAP) for ref in unset) if n]
-        if not names or not server or server in seen:
+        if not server or server in seen:
             continue
-        seen.add(server)
-        as_written = sent is not None
-        if len(found) >= _REPORT_CAP:
-            more[as_written] += 1
-            continue
-        note = "; sent as written" if as_written else ""
-        found.append(f"{server} ({display_header_names(names)}{note})")
-        lines[as_written].append(
-            f"{_log_safe(server)} ({display_header_names([_log_safe(n) for n in names])})"
-        )
+        for as_written in (False, True):
+            names = [
+                n
+                for n in (
+                    sanitize_sink_text(r, NAME_CAP) for r, w in unset.items() if w == as_written
+                )
+                if n
+            ]
+            if not names:
+                continue
+            seen.add(server)
+            if len(found) >= _REPORT_CAP:
+                more[as_written] += 1
+                continue
+            note = "; sent as written" if as_written else ""
+            found.append(f"{server} ({display_header_names(names)}{note})")
+            lines[as_written].append(
+                f"{_log_safe(server)} ({display_header_names([_log_safe(n) for n in names])})"
+            )
     if not found:
         return [], 0
     agent_label = _log_safe(sanitize_sink_text(agent, NAME_CAP))
-    for as_written, advice in (
+    for as_written, what, advice in (
         (
             False,
+            "is not set",
             "These servers start with the literal ${NAME} text as that value. A gateway not "
             "started from your shell (an app opened from Finder or the Dock, a service) does "
             "not read your shell profile: store the value as a secret and reference it with "
@@ -453,14 +461,16 @@ def warn_unset_env_placeholders(
         ),
         (
             True,
+            "is not filled in",
             "This harness hands these servers their env as written, so they receive the "
             "reference as written.",
         ),
     ):
         if lines[as_written] or more[as_written]:
             logger.warning(
-                "stdio MCP server env references a variable that is not set: backend=%r "
+                "stdio MCP server env references a variable that %s: backend=%r "
                 "agent=%r servers=%s. %s",
+                what,
                 backend,
                 agent_label,
                 "; ".join(lines[as_written])
