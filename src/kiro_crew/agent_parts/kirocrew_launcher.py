@@ -786,6 +786,10 @@ def _refresh_windows_forwarder(directory: Path, target: str | None) -> str | Non
         remove_set_aside(directory)
     body = None
     payload = None
+    if target is not None and target.endswith(".exe") and _is_bundle_launcher(target):
+        # The batch entry stands in while no new .exe is run, or where one is
+        # blocked, so it never runs the bundle's.
+        target = str(Path(target).with_name("kirocrew.cmd"))
     if target is not None:
         inside = os.path.normcase(os.path.dirname(os.path.abspath(target))) == os.path.normcase(
             os.path.abspath(directory)

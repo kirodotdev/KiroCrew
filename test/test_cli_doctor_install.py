@@ -65,6 +65,23 @@ class TestPathLauncherOwnership:
         assert f"kirocrew CLI: ✅ {os.path.realpath(exe)}" in out
         assert str(via_link) not in out
 
+    def test_the_bundles_two_launchers_count_as_one_install(
+        self, monkeypatch, tmp_path, capsys
+    ) -> None:
+        launchers = tmp_path / "backend" / "bin"
+        launchers.mkdir(parents=True)
+        for name in ("kirocrew.cmd", "kirocrew.exe"):
+            (launchers / name).write_text("")
+        cmd = str(launchers / "kirocrew.cmd")
+        monkeypatch.setattr(cli_doctor.shutil, "which", lambda c, **kw: cmd)
+        monkeypatch.setattr(
+            "kiro_crew.agent._resolve_kirocrew_bin", lambda: str(launchers / "kirocrew.exe")
+        )
+
+        cli_doctor._doctor_path_launcher()
+
+        assert "different install" not in capsys.readouterr().out
+
     def test_the_crew_home_forwarder_counts_as_this_install(
         self, monkeypatch, tmp_path, capsys
     ) -> None:

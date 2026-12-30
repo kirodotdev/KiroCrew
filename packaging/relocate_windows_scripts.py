@@ -58,26 +58,14 @@ sys.exit(code - (1 << 32) if code >= 1 << 31 else code)
 """
 
 #: ``bin\\kirocrew.exe``'s ``__main__.py``: the environment, Ctrl+C and exit
-#: code rules of :data:`_BOOTSTRAP`, but it runs ``-m <module>`` itself, so the
-#: child's command line is the one ``bin\\kirocrew.cmd`` produces.  The module is
-#: ``kiro_crew`` unless ``kirocrew-module.txt`` beside the ``.exe`` holds exactly
-#: one short line naming a ``kirocrew_*`` package (a repackaged build's wrapper).
-#: Only the launcher's own folder is read, never ``PATH`` or the current folder.
-_CLI_BOOTSTRAP = r"""
-import os, re, signal, subprocess, sys
+#: code rules of :data:`_BOOTSTRAP`, but it runs ``-m kiro_crew`` itself, so the
+#: child's command line is the one ``bin\\kirocrew.cmd`` produces.
+_CLI_BOOTSTRAP = """\
+import os, signal, subprocess, sys
 os.environ.pop("PYTHONPATH", None)
 os.environ.pop("PYTHONHOME", None)
 signal.signal(signal.SIGINT, signal.SIG_IGN)
-module = "kiro_crew"
-try:
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(here, "kirocrew-module.txt"), "rb") as handle:
-        line = re.fullmatch(rb"(kiro_crew|kirocrew_[a-z0-9_]+)(\r?\n)?", handle.read(80))
-    if line and len(line.group(1)) <= 64:
-        module = line.group(1).decode("ascii")
-except OSError:
-    pass
-code = subprocess.call([sys.executable, "-s", "-P", "-m", module] + sys.argv[1:])
+code = subprocess.call([sys.executable, "-s", "-P", "-m", "kiro_crew"] + sys.argv[1:])
 sys.exit(code - (1 << 32) if code >= 1 << 31 else code)
 """
 
