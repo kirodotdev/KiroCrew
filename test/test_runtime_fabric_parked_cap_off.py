@@ -31,8 +31,11 @@ def test_the_65th_parked_call_is_refused_off_as_main_refuses_it(fabric, monkeypa
     parked = {f"wait-{i}": _Parked(f"slept-{i}", release=release) for i in range(65)}
     harness = _LoopHarness(monkeypatch, lambda n, a: parked.get(n, "ok"))
     try:
-        for i in range(65):
+        for i in range(64):
             harness.send(_tools_call_named(i + 1, f"wait-{i}"))
+        # Worker threads park the calls in any order: the last is sent once the rest hold.
+        assert harness.wait_for(lambda: all(parked[f"wait-{i}"].steps >= 1 for i in range(64)))
+        harness.send(_tools_call_named(65, "wait-64"))
         last = parked["wait-64"]
         if fabric:
             assert harness.wait_for(lambda: last.steps >= 1)
