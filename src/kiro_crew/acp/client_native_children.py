@@ -148,8 +148,9 @@ _TRAILING_TOKEN = re.compile(r"\S+\Z")
 #: opencode's subagent tool, the title of its first ``tool_call`` frame
 #: (``harness_tool_names.OPENCODE_TOOL_IDS_BY_KIRO_TOOL``; measured on 1.19.1).
 _OPENCODE_TASK_TOOL = "task"
-#: The child's answer inside the text a completed ``task`` row carries.
-_OPENCODE_TASK_RESULT = re.compile(r"<task_result>(.*)</task_result>", re.DOTALL)
+#: The tags around the child's answer inside the text a completed ``task`` row carries.
+_TASK_RESULT_OPEN = "<task_result>"
+_TASK_RESULT_CLOSE = "</task_result>"
 
 
 def client_capabilities_for(backend: str) -> dict:
@@ -537,6 +538,20 @@ def _tool_content_text(content: object) -> str:
     return ""
 
 
+def _opencode_task_answer(text: str) -> str:
+    """The text between the first opening result tag and the last closing one.
+
+    Read with ``find`` and ``rfind``: the child writes this text, and a regex
+    retried at every repeated opener takes quadratic time on the event loop.
+    """
+    start = text.find(_TASK_RESULT_OPEN)
+    if start < 0:
+        return ""
+    start += len(_TASK_RESULT_OPEN)
+    end = text.rfind(_TASK_RESULT_CLOSE)
+    return text[start:end].strip() if end >= start else ""
+
+
 def _opencode_task_events(client: AcpClient, msg: JsonRpcMessage) -> list[AcpEvent]:
     """Read an opencode ``task`` tool row as its subagent's card, in the claude shape.
 
@@ -578,8 +593,7 @@ def _opencode_task_events(client: AcpClient, msg: JsonRpcMessage) -> list[AcpEve
     events: list[AcpEvent] = []
     status = update.get("status")
     if status == "completed":
-        found = _OPENCODE_TASK_RESULT.search(_tool_content_text(update.get("content")))
-        answer = found.group(1).strip() if found else ""
+        answer = _opencode_task_answer(_tool_content_text(update.get("content")))
         # A row with no task never reaches the roster, so it has no card to draw on.
         if answer and row["initialQuery"]:
             events.append(AcpEvent(kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id=call, text=answer))
