@@ -14,8 +14,10 @@ its own row settles that row too.
 
 The re-send of a ladder that the gate paced (a Kiro per-user throttle) binds the rest
 of ``agent.request_limit_wait_secs`` as its wait expiry. When the hold reaches it, the
-gate ends the prompt with nothing sent, and the turn settles the same way as after a
-Stop.
+gate ends the prompt with nothing sent, and the turn's give-up row settles the pending
+one. The ladder took the failed prompt out of the engine's history before that re-send,
+so the row carries the unsent message for Resume (``slot._unsent_resends``), and the
+notification bell rings, because the person did not end this turn.
 
 A prompt that Kiro limits can also wait inside the engine, with the gate on or off. The
 engine says so (``acp.kas_wait_notices``), and the turn shows that as a notice row of its
@@ -51,6 +53,7 @@ if TYPE_CHECKING:
         _segment_open,
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
+    from kiro_crew.dashboard.chat_turn.turn_failures import _unsent_resend
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 
@@ -158,7 +161,11 @@ def _hold_settled(messages: list[dict], row: dict) -> bool:
 
 
 def _settle_request_limit_hold(binding: _RequestLimitBinding) -> None:
-    """Append the throttle give-up row when a Stop or the expiry ended the hold unsent."""
+    """Append the throttle give-up row when a Stop or the expiry ended the hold unsent.
+
+    After a Stop the session's own restore hands the next turn the stopped request. An
+    expiry has no such restore, so its row records the message that Resume sends again.
+    """
     turn, row = binding.turn, binding.row
     if row is None or turn._turn_emitted:
         return
@@ -167,7 +174,12 @@ def _settle_request_limit_hold(binding: _RequestLimitBinding) -> None:
         return
     if _hold_settled(slot.messages, row):
         return
-    _append_transient_give_up(slot, True)
+    give_up = _append_transient_give_up(slot, True)
+    if not binding.expired:
+        return
+    unsent = _unsent_resend(turn, refused=True)
+    slot._unsent_resends = None if unsent is None else (give_up, *unsent)
+    turn.died_notice = "chat_stopped_error"
 
 
 def _bind_request_limit(turn: _ChatTurn) -> _RequestLimitBinding:

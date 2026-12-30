@@ -1100,6 +1100,16 @@ def _ladder_started(slot: _ChatSlot) -> float:
     return slot._transient_ladder_started if slot._transient_5xx_retries > 0 else 0.0
 
 
+def _paced_resend_open(slot: _ChatSlot, exc: BaseException) -> bool:
+    """Whether a turn that the request limit gate paces still has time for a re-send.
+
+    The re-send goes when the cool-down ends, and that has to be inside the turn's wait.
+    """
+    return request_limit_gate.recovery_open(
+        exc, _ladder_started(slot), delay=request_limit_gate.retry_delay(0.0)
+    )
+
+
 def _keeps_pending_row(exc: BaseException, in_recovery_window: bool) -> bool:
     """Whether a re-send keeps the standing pending row instead of adding one more.
 
@@ -1238,6 +1248,12 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
         # The rewind awaits a KAS answer, so it runs BEFORE the Stop
         # re-read below: a Stop landing during it still drops the re-send.
         if not (_should_suppress_requeue(slot) or _stop_pressed(turn)):
+            if request_limit_gate.paces(exc) and not _paced_resend_open(slot, exc):
+                # A throttle of another session moved the cool-down past this turn's
+                # wait during the backoff. End before the rewind: the engine then still
+                # holds the request that Resume asks it to finish.
+                await _on_acp_error_card(turn, exc)
+                return
             await _discard_unanswered_attempt(turn)
         # Re-read the STOP signals after the multi-second backoff: the
         # guard above ran before the wait, and a Stop pressed during it
@@ -1302,8 +1318,8 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
         _append_transient_give_up(slot, _throttled)
 
 
-def _append_transient_give_up(slot, throttled: bool) -> None:
-    """Append the terminal row of a pre-token retry ladder.
+def _append_transient_give_up(slot, throttled: bool) -> dict:
+    """Append the terminal row of a pre-token retry ladder and return it.
 
     A throttle ladder names the throttle, not the connection, so the row a
     reader sees last agrees with the retrying rows above it.
@@ -1312,7 +1328,7 @@ def _append_transient_give_up(slot, throttled: bool) -> None:
         notice, text = TRANSIENT_NOTICE_THROTTLE_GIVE_UP, TRANSIENT_THROTTLE_GIVE_UP_TEXT
     else:
         notice, text = TRANSIENT_NOTICE_GIVE_UP, TRANSIENT_GIVE_UP_TEXT
-    slot.append("error", text, "msg msg-err", meta={TRANSIENT_NOTICE_META_KEY: notice})
+    return slot.append("error", text, "msg msg-err", meta={TRANSIENT_NOTICE_META_KEY: notice})
 
 
 def _announce_fallback_swap(turn: _ChatTurn, exc, _fb_candidate: str) -> None:
@@ -1470,9 +1486,7 @@ async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool
     if request_limit_gate.paces(exc):
         # Kiro's per-user limit with the request limit gate active: the wait is the
         # turn's one budget. The turn re-sends only when the gate's hold ends before it.
-        retry = request_limit_gate.recovery_open(
-            exc, _ladder_started(slot), delay=request_limit_gate.retry_delay(0.0)
-        )
+        retry = _paced_resend_open(slot, exc)
     else:
         retry = slot._transient_5xx_retries < TRANSIENT_RETRIES or connection_recovery_open(
             exc, slot._transient_ladder_started

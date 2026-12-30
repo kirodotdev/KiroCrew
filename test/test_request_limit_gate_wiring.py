@@ -398,6 +398,7 @@ async def test_a_sub_agent_held_at_the_gate_is_not_flagged_stalled(gate):
     )
     assert info._request_limit_waiting, f"the run ended first: {info.status} {info.error}"
     info._pid = 4242
+    info._last_activity_mono = time.monotonic() - 900
     later = time.time() + 600
     with patch("kiro_crew.subagent.record_slow_command"):
         for sweep in (later, later + 60):
@@ -799,13 +800,20 @@ async def test_a_held_turn_that_kiro_throttles_shows_one_pending_row(gate, tmp_p
 
 
 async def _throttled_once(
-    state, slot, during_backoff=None, *, error: Exception | None = None, resend=None
+    state,
+    slot,
+    during_backoff=None,
+    *,
+    error: Exception | None = None,
+    resend=None,
+    typed: bool = False,
 ) -> list[str]:
     """Run one chat turn that Kiro throttles on its first send; return what was sent.
 
     *error* replaces the per-user throttle of the first send. *resend*, when given,
     runs before the re-send; when it returns False the re-send ends unsent, as
-    ``AcpSessionHandle.prompt`` ends an aborted wait at the gate.
+    ``AcpSessionHandle.prompt`` ends an aborted wait at the gate. *typed* makes it a
+    message that the person typed in the dashboard.
     """
     from unittest.mock import AsyncMock, patch
 
@@ -833,7 +841,7 @@ async def _throttled_once(
     with patch.object(
         chat_runner, "_recovery_delay", new_callable=AsyncMock, side_effect=during_backoff
     ):
-        await _run_chat(state, slot, "hello")
+        await _run_chat(state, slot, "hello", _directive_user_origin=typed)
         await drain_background_tasks(state)
     return sent
 
@@ -895,13 +903,21 @@ async def test_two_turns_that_kiro_throttles_keep_the_conversation(gate, tmp_pat
 
 @pytest.mark.asyncio
 async def test_a_re_send_that_the_gate_holds_past_the_wait_ends_unsent(gate, tmp_path, monkeypatch):
-    """The wait bounds the re-send's hold too: a cool-down that grows past it ends the turn."""
+    """The wait bounds the re-send's hold too, and Resume then sends the person's own words.
+
+    The ladder took the failed prompt out of the engine's history before the re-send, so
+    a Resume that names "the most recent request" would point at an older one.
+    """
+    from unittest.mock import AsyncMock, MagicMock, patch
+
     from test_chat_requeue_resolved_stop import _state
+    from test_continue_unsent_message import _press_resume
 
     from kiro_crew.dashboard import chat_runner
     from kiro_crew.dashboard.chat_utils import (
         TRANSIENT_NOTICE_META_KEY,
         TRANSIENT_NOTICE_THROTTLE_GIVE_UP,
+        RecoveryPayload,
     )
 
     state = _state(tmp_path, monkeypatch)
@@ -909,11 +925,8 @@ async def test_a_re_send_that_the_gate_holds_past_the_wait_ends_unsent(gate, tmp
     monkeypatch.setattr(rlg, "wait_secs", lambda: 300.0)  # flake-ok: a test clock, no real wait
     slot = state.get_or_create_slot("s1")
     slot._titled = True
+    slot.append("user", "hello", "msg msg-u")
     owner = object()
-
-    def _another_throttle(_delay):
-        # A prompt of another session is throttled while this turn backs off.
-        gate.cool_until = gate.test_clock.t + 600.0
 
     async def _past_the_wait() -> None:
         await async_wait_until(
@@ -923,6 +936,8 @@ async def test_a_re_send_that_the_gate_holds_past_the_wait_ends_unsent(gate, tmp
         gate.poke()
 
     async def _resend() -> bool:
+        # A prompt of another session is throttled after the ladder queued the re-send.
+        gate.cool_until = gate.test_clock.t + 600.0
         stepper = asyncio.create_task(_past_the_wait())
         try:
             ticket = await rlg.admit(owner, "kas")
@@ -931,7 +946,8 @@ async def test_a_re_send_that_the_gate_holds_past_the_wait_ends_unsent(gate, tmp
         ticket.release()
         return not ticket.aborted
 
-    sent = await _throttled_once(state, slot, during_backoff=_another_throttle, resend=_resend)
+    with patch.object(chat_runner, "_notify_turn_died") as bell:
+        sent = await _throttled_once(state, slot, resend=_resend, typed=True)
     assert sent == ["hello"]
     # As after a Stop in the hold: the ladder's throttle give-up row is last.
     last = [row for row in slot.messages if row.get("role") != "done"][-1]
@@ -939,6 +955,47 @@ async def test_a_re_send_that_the_gate_holds_past_the_wait_ends_unsent(gate, tmp
     assert (last.get("meta") or {}).get(
         TRANSIENT_NOTICE_META_KEY
     ) == TRANSIENT_NOTICE_THROTTLE_GIVE_UP
+    assert slot._transient_5xx_retries == 0, "the next turn starts a fresh ladder"
+    assert [call.args[1] for call in bell.call_args_list] == ["chat_stopped_error"]
+
+    with (
+        patch("kiro_crew.dashboard.chat_handlers.sel", return_value=MagicMock()),
+        patch(
+            "kiro_crew.dashboard.chat_handlers._start_next_queued_turn",
+            AsyncMock(return_value=True),
+        ),
+    ):
+        assert await _press_resume(slot) == 200
+    assert slot._queue[0]["content"] == "hello"
+    assert slot._queue[0]["payload"] == RecoveryPayload.ORIGINAL
+
+
+@pytest.mark.asyncio
+async def test_a_throttle_in_the_backoff_that_outlasts_the_wait_ends_before_the_rewind(
+    gate, tmp_path, monkeypatch
+):
+    """The turn ends with the failed prompt still in the engine's history, as on main."""
+    from unittest.mock import AsyncMock, patch
+
+    from test_chat_requeue_resolved_stop import _state
+
+    from kiro_crew.dashboard import chat_runner
+
+    state = _state(tmp_path, monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    monkeypatch.setattr(rlg, "wait_secs", lambda: 300.0)  # flake-ok: a test clock, no real wait
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+
+    def _another_throttle(_delay):
+        # A prompt of another session is throttled while this turn backs off.
+        gate.cool_until = gate.test_clock.t + 600.0
+
+    with patch.object(chat_runner, "_discard_unanswered_attempt", new_callable=AsyncMock) as rewind:
+        sent = await _throttled_once(state, slot, during_backoff=_another_throttle)
+    rewind.assert_not_awaited()
+    assert sent == ["hello"]
+    assert _ends_on_the_throttle_card(slot)
     assert slot._transient_5xx_retries == 0, "the next turn starts a fresh ladder"
 
 

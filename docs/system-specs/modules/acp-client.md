@@ -6391,11 +6391,17 @@ The rules below apply while it is on.
   budget, and `TRANSIENT_RETRIES` does not apply (`request_limit_gate.paces`). The
   ladder re-sends only when the rest of the cool-down ends inside that wait, and waits
   only that rest. When the cool-down ends past the wait, the turn ends on the throttle
-  row with Resume. The wait also bounds the re-send's hold at the gate. A ladder that the
+  row with Resume. The ladder reads that again after its backoff (`_paced_resend_open`),
+  because another session's throttle can extend the cool-down meanwhile, and before it
+  rewinds the failed prompt, so a turn that ends there leaves the engine the request that
+  Resume names. The wait also bounds the re-send's hold at the gate. A ladder that the
   gate paced sets `_transient_ladder_paced`, and `_bind_request_limit` binds the rest of
   the wait as the re-send's expiry (`request_limit_gate.bind(expiry=)`). When a cool-down
   that another throttle extends, or the cap, holds the re-send past it, the gate ends the
-  wait with nothing sent and the turn settles as after a Stop in the hold. A re-send that
+  wait with nothing sent, and the turn ends on the throttle give-up row with a bell entry.
+  The rewind already took that prompt out of the engine's history, so for a message a
+  person typed in the dashboard the row records it (`slot._unsent_resends`) and Resume
+  sends it again as typed. A re-send that
   reaches the gate with none of the wait left is not sent either, whether or not the gate
   would hold it. A 5xx or
   connection ladder binds no expiry, so its re-send waits at the gate as before. The
