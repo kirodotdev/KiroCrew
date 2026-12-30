@@ -161,6 +161,7 @@ HELD_JOBS = (
 #: A stop, a restart, an update installed at a start and the overnight one, and the
 #: sign-in check of the request that asks for one.
 THE_END = (
+    "kiro_crew._durable_vouch",
     "kiro_crew.adaptive.controller",
     "kiro_crew.apps.pane_ports",
     "kiro_crew.apps.sandboxed_child_host",
