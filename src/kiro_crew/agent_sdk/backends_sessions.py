@@ -434,15 +434,19 @@ ACP_BACKENDS_HARNESS_OWNED_SESSIONS = frozenset(
 # close is ``test_real_codex_acp_load_after_close_restores``.
 # claude: the real claude-agent-acp adapter restored a finished session by id in a
 # second process, against a stand-in model.
-# copilot, goose, mimocode, opencode, pi, strands: a second process restored the
-# first one's session by id
+# copilot, mimocode, opencode, pi, strands: a second process restored the first
+# one's session by id
 # (``test/fixtures/acp_frames/<harness>/session-load-live.jsonl``).
+# antigravity: a second process answered ``session/load`` for the same session after
+# replaying its completed turns (``antigravity/handshake-live-1.5.2.jsonl``).
 #
-# deepseek and antigravity are not members for want of evidence, not of capability:
-# Crew sends them the restore (deepseek advertises ``sessionCapabilities.resume``,
-# antigravity ``loadSession``), but there is no driven capture of either restoring
-# a session yet. The card shows them as not measured. Once both are measured and
-# join, every harness is a member and the line can be dropped.
+# deepseek and goose are not members for want of evidence, not of capability: Crew
+# sends them the restore (deepseek advertises ``sessionCapabilities.resume``, goose
+# ``loadSession``), but there is no driven capture of either bringing a finished
+# conversation back. goose's ``session-load-live.jsonl`` restores a session's mode
+# and sends no prompt, so it shows no conversation surviving. The card shows them as
+# not measured. Once both are measured and join, every harness is a member and the
+# line can be dropped.
 ACP_BACKENDS_SUBAGENT_CONTINUATION = frozenset(
     {
         ACP_BACKEND_KIRO,
@@ -450,7 +454,7 @@ ACP_BACKENDS_SUBAGENT_CONTINUATION = frozenset(
         ACP_BACKEND_CODEX,
         ACP_BACKEND_CLAUDE,
         ACP_BACKEND_COPILOT,
-        ACP_BACKEND_GOOSE,
+        ACP_BACKEND_ANTIGRAVITY,
         ACP_BACKEND_MIMOCODE,
         ACP_BACKEND_OPENCODE,
         ACP_BACKEND_PI,

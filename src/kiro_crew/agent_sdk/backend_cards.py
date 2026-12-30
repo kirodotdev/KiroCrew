@@ -1114,12 +1114,12 @@ DECLARED_UNMEASURED: Mapping[Tuple[str, str], UnmeasuredLine] = {
             "capture shows a finished session restored"
         ),
     ),
-    ("ACP_BACKEND_ANTIGRAVITY", LINE_SUBAGENT_CONTINUATION): UnmeasuredLine(
+    ("ACP_BACKEND_GOOSE", LINE_SUBAGENT_CONTINUATION): UnmeasuredLine(
         reason=REASON_NO_DRIVEN_CAPTURE,
         declared_by="ACP_BACKENDS_SUBAGENT_CONTINUATION",
         citation=(
-            "Crew sends antigravity a session/load, which it advertises, but no driven "
-            "capture shows a finished session restored"
+            "Crew sends goose a session/load, which it advertises, but its capture "
+            "restores a mode with no prompt sent, so no conversation is shown surviving"
         ),
     ),
 }

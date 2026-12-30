@@ -649,8 +649,8 @@ def test_no_declared_unmeasured_entry_names_a_member() -> None:
 def test_only_the_declared_continuation_cells_are_unmeasured() -> None:
     """Two detail cells are unmeasured, and the two compaction answers stay apart.
 
-    The two are the subagent-continuation line on deepseek and antigravity: Crew
-    tries their restore, and no driven capture shows it working yet.
+    The two are the subagent-continuation line on deepseek and goose: Crew tries
+    their restore, and no driven capture shows a conversation coming back yet.
 
     pi was driven through ``/compact`` (``test/fixtures/acp_frames/pi/compact-live.jsonl``),
     so its cell is measured and available. A plain cross means something else: deepseek
@@ -666,7 +666,7 @@ def test_only_the_declared_continuation_cells_are_unmeasured() -> None:
     }
     assert unmeasured == {
         (ACP_BACKEND_DEEPSEEK, cards_mod.LINE_SUBAGENT_CONTINUATION),
-        (sdk_backends.ACP_BACKEND_ANTIGRAVITY, cards_mod.LINE_SUBAGENT_CONTINUATION),
+        (sdk_backends.ACP_BACKEND_GOOSE, cards_mod.LINE_SUBAGENT_CONTINUATION),
     }
     pi = cards_mod.card_for(ACP_BACKEND_PI)
     pi_compact = next(line for line in pi.capabilities if line.id == cards_mod.LINE_MANUAL_COMPACT)
@@ -748,11 +748,11 @@ def test_subagent_continuation_reads_its_own_set_not_session_sharing() -> None:
         if next(line for line in card.details if line.id == spec.id).available
     }
     assert ticked == set(sdk_backends.ACP_BACKENDS_SUBAGENT_CONTINUATION)
-    for backend in (ACP_BACKEND_DEEPSEEK, sdk_backends.ACP_BACKEND_ANTIGRAVITY):
+    for backend in (ACP_BACKEND_DEEPSEEK, sdk_backends.ACP_BACKEND_GOOSE):
         line = _continuation(backend)
         assert (line.available, line.measured) == (False, False), backend
         assert line.unmeasured_reason == cards_mod.REASON_NO_DRIVEN_CAPTURE
-    for backend in (ACP_BACKEND_OPENCODE, ACP_BACKEND_PI, sdk_backends.ACP_BACKEND_GOOSE):
+    for backend in (ACP_BACKEND_OPENCODE, ACP_BACKEND_PI, sdk_backends.ACP_BACKEND_ANTIGRAVITY):
         assert _continuation(backend).available, backend
 
 
