@@ -5542,7 +5542,11 @@ with background jobs on read such a turn. Design record:
   no such note. A job Kiro Crew is already stopping is left out, so a stop of Kiro Crew's own
   is never called a person's. The jobs the engine refused to stop, or did not
   answer for, and that still run get the second note above, one for all of them: the reply
-  to the person waits for it.
+  to the person waits for it. Jobs whose stop the engine accepted without confirming
+  their end (`confirmed: false`), and that still run, get one note of their own instead: the
+  stop is not confirmed yet and they may still run (`tell_model_still_runs`, `accepted`). KAS says so only after waiting up
+  to 31 seconds for the end, so each of these Stops waits 60 seconds for its answer. An
+  answer that says nothing of a job counts as no answer for it.
 - **What the model is told past the hourly limit of job turns.** Past the limit
   (`dashboard/background_tasks.wake_allowed`; a Slack thread's in `slack/wake_turns.py`) the
   turn KAS began for a job is cancelled at its first event, and KAS records each client
