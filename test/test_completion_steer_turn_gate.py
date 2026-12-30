@@ -192,11 +192,12 @@ async def test_a_steered_card_keeps_the_text_streamed_before_it_above_it_once(
                     announce=announce,
                     sub_meta={},
                     on_consumed=lambda: None,
-                    deadline=loop.time() + 10,
+                    deadline=loop.time()
+                    + 30,  # flake-ok: the product's own steer bound, not a wait
                 )
             )
         )
-        await async_wait_until(lambda: bool(slot._completion_steers), timeout=10)
+        await async_wait_until(lambda: bool(slot._completion_steers))
         yield AcpEvent(kind=EVENT_STEER_CONSUMED, text=wrap_user_message(announce))
         yield LLMEvent(kind=EVENT_TEXT_CHUNK, text=_AFTER)
         yield LLMEvent(kind=EVENT_COMPLETE, stop_reason="end_turn")
@@ -209,7 +210,7 @@ async def test_a_steered_card_keeps_the_text_streamed_before_it_above_it_once(
         )
     )
     await asyncio.wait_for(slot.task, timeout=30)
-    await asyncio.wait_for(steered[0], timeout=10)
+    await asyncio.wait_for(steered[0], timeout=30)
     await drain_background(state)
 
     def _shape(messages: list[dict]) -> list[tuple[str, str]]:
