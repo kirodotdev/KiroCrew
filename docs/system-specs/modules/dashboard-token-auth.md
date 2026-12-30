@@ -2045,6 +2045,19 @@ the desktop app's sign-in fallback opens the browser whatever they say. How to
 avoid it on a shared host is in the security model's
 [posture guide](../../../src/kiro_crew/docs/security-model.md#choosing-a-posture-for-your-host).
 
+On Windows the same auto-opens go through the same helper
+(`browser_open_with_user_lookup`). It calls `webbrowser.open` in the calling
+process, or in a child Python that gets the link on stdin and not on its command
+line. On Windows `webbrowser.open` by default passes the link to
+`os.startfile`. What Windows then does with it was measured once (#58293), on
+Windows 11 with Chrome as the registered browser and not yet running: Windows
+started the browser, the browser's main process had the link on its command
+line, its child processes did not, and the test that started the browser read
+it there. No other browser was measured, and a read from a second account was
+not run; on that host an unelevated session could read the command line of 1 of
+the 275 processes that other accounts owned. The 5-minute window bounds a
+Windows link in the same way, and the same switches turn the auto-open off.
+
 Making the link single-use was considered and not adopted (a maintainer
 decision). For the gateway's startup link the cost is the printed link: a
 gateway started in a terminal prints the same link that auto-open hands to the

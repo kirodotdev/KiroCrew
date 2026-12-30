@@ -997,8 +997,10 @@ them:
   owner-gated, consent-checked insert also records the row in
   `aws_service_consent.json` (`aws_consent.record_source_attestation`, under
   the `bedrock-kb.sources` key beside the grants, written under the same
-  lock; the file is in `sandbox._CREW_READONLY_LEAVES`, so only the gateway
-  writes it), pinned to the row's id, uri and retained `kb_ids`/`region`/
+  lock; the file is in `sandbox._CREW_READONLY_LEAVES`, so a sandboxed process
+  cannot write it through that seal, and
+  [stt-streaming](stt-streaming.md#the-aws-consent-gate-is-an-authorization-not-a-preference)
+  says where no sandbox applies it), pinned to the row's id, uri and retained `kb_ids`/`region`/
   `profile`, AND to the account the grant confirms at that moment: a
   profile name is not an account (the reason `authorize` re-verifies it on
   every call), and re-pointing the profile then confirming again keeps the

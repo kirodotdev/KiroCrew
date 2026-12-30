@@ -276,7 +276,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.sandbox_argv": tuple("""
         _resolve_agent_executable _ssh_supports_accept_new
         _LAUNCHER_INTERPRETER_FLAGS _launcher_script_of _log_refusals
-        _carveout_probes _plan_cwd _live_plan_host _spawn_plan _build_launcher_script
+        _carveout_candidates _carveout_probes _plan_cwd _live_plan_host _spawn_plan
+        _build_launcher_script
         _build_seatbelt_profile namespace_argv _pinned_env_bin sandbox_exec_argv
         _sandbox_env_scrub_keys _sandbox_env_unset_args
         _ENV_BINARY_CANDIDATES _unset_env_argv _operator_layer_probes

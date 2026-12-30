@@ -2218,6 +2218,8 @@
       "rendering": "Visualizzazione in corso…",
       "retry": "Riprova",
       "show_artifact": "Mostra artefatto",
+      "widget_action_chat_closed": "Questo pulsante compila il campo del messaggio della Chat con l’agente. Apri la Chat con l’agente in alto in questa pagina, poi premi di nuovo il pulsante.",
+      "widget_action_no_composer": "Questo pulsante non può compilare il campo del messaggio qui. Scrivi invece all’agente in una chat.",
       "too_large": "Questo artefatto è troppo grande per essere visualizzato qui. Scaricalo per vederlo."
     },
     "artifactChatPanel": {

@@ -298,6 +298,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _LAUNCHER_INTERPRETER_FLAGS,
         _build_launcher_script,
         _build_seatbelt_profile,
+        _carveout_candidates,
         _carveout_probes,
         _launcher_script_of,
         _live_plan_host,

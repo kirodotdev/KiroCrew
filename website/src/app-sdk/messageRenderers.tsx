@@ -1048,7 +1048,7 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     roles: ['file'],
     render: (m, ctx) => {
       const file = parseFileRecord(m.content)
-      return file ? ctx.row(<FileCard file={file} />) : null
+      return file ? ctx.row(<FileCard file={file} onFileOpen={ctx.onFileOpen} />) : null
     },
   },
   {

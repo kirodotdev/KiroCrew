@@ -1189,7 +1189,9 @@
     "artifactBody": {
       "artifact": "Artifact: {{slug}}",
       "no_longer_showing": "This artifact is no longer showing",
-      "show_artifact": "Show artifact"
+      "show_artifact": "Show artifact",
+      "widget_action_chat_closed": "This button fills the message box of Agent chat. Open Agent chat at the top of this page, then press the button again.",
+      "widget_action_no_composer": "This button can't fill the message box here. Write to the agent in a chat instead."
     },
     "artifactChatPanel": {
       "agent_chat": "Agent chat",
