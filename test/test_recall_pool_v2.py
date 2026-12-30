@@ -1090,6 +1090,6 @@ def test_cold_context_waiters_grow_to_their_ceiling(tmp_path, monkeypatch) -> No
         for thread in threads:
             thread.join(timeout=10.0)
         assert len(got) == 8
-        assert _until(lambda: len(pool.pids()) == 4, timeout=5.0)
+        assert _until(lambda: len(pool.pids()) == 4)
     finally:
         pool.close()
