@@ -30,26 +30,42 @@ NAMES_KEY = "carried_hook_names"
 Rows = list[dict[str, str]]
 
 
-def _hold(name: str, held: Rows | None, rows: Rows | None = None, *, member_id: str) -> bool:
+def _hold(
+    name: str,
+    held: Rows | None,
+    rows: Rows | None = None,
+    *,
+    member_id: str,
+    fingerprint: str = "",
+) -> bool:
     """:func:`record_carry` for crewmate *name* before its file changes; whether it was recorded.
 
     *member_id* is the one its caller verified the Bot by. Refused while another
     instance keeps a Bot file of that name in this Kiro home
     (``mate_config.refuse_foreign_file``): the entry is that Bot's.
+    *fingerprint* is the lossless identity of the policy the hold came from
+    (:func:`mate_held_rules.policy_fingerprint`), recorded when the caller has
+    it; the startup recheck refuses to auto-clear a hold that has none.
     """
     from kiro_crew.mate_config import MateConfigError, refuse_foreign_file
     from kiro_crew.mate_config_migration import LedgerUnreadable
 
     try:
         refuse_foreign_file(name)
-        record_carry(name, member_id, held, rows)
+        record_carry(name, member_id, held, rows, fingerprint=fingerprint)
     except (OSError, LedgerUnreadable, MateConfigError):
         logger.warning("crewmate migration: %s's held limits not recorded", name, exc_info=True)
         return False
     return True
 
 
-def record_carry(name: str, member_id: str, held: Rows | None, rows: Rows | None) -> None:
+def record_carry(
+    name: str,
+    member_id: str,
+    held: Rows | None,
+    rows: Rows | None,
+    fingerprint: str = "",
+) -> None:
     """Record crewmate *name*'s *held* limits (``mate_held_rules.record_held``) and its
     hook name *rows* (:func:`record_names`) under *member_id*, each unless ``None``,
     under one hold of the ledger lock. Rows with no *member_id* raise
@@ -63,7 +79,7 @@ def record_carry(name: str, member_id: str, held: Rows | None, rows: Rows | None
         raise MateConfigError(f"crewmate {name!r} has no member id to record its hook names under")
     with ledger_lock():
         if held is not None:
-            record_held(name, member_id, held)
+            record_held(name, member_id, held, fingerprint)
         if rows is not None:
             record_names(member_id, rows)
 

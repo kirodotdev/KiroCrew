@@ -1357,6 +1357,7 @@ def migrate_existing_crewmates(
     rows: dict[str, list[dict[str, str]]] = {}
     #: Per crewmate, the ``member_id`` its held restrictions and hook names are recorded under.
     held_as: dict[str, str] = {}
+    held_policies: dict[str, dict] = {}
     for name, source in candidates.items():
         label = _label(cfg, name)
         agent = source or _DEFAULT_TEMPLATE
@@ -1424,6 +1425,7 @@ def migrate_existing_crewmates(
             fallback, held[name], rows[name] = carry_restrictions(
                 cfg, base, name, raw, fallback, agent
             )
+            held_policies[name] = carried_policy(base, raw)
             try:
                 _write_file(name, fallback)
                 _read_back(name)
@@ -1450,6 +1452,7 @@ def migrate_existing_crewmates(
             logger.warning("crewmate migration: %s stays on %r because %s", label, source, reason)
             continue
         planned, held[name], rows[name] = carry_restrictions(cfg, base, name, old, planned, agent)
+        held_policies[name] = carried_policy(base, old)
         try:
             _write_file(name, planned)
             written = _read_back(name)
@@ -1511,8 +1514,18 @@ def migrate_existing_crewmates(
                 if name in rows:
                     # Under the identity this move just gave the row, before it is
                     # published, so its sessions find its held limits and hook names.
+                    from kiro_crew.mate_held_rules import policy_fingerprint
+
                     held_as[name] = member_id = getattr(cfg.agents.get(name), "member_id", "") or ""
-                    record_carry(name, member_id, held.get(name) or None, rows[name])
+                    record_carry(
+                        name,
+                        member_id,
+                        held.get(name) or None,
+                        rows[name],
+                        fingerprint=(
+                            policy_fingerprint(held_policies[name]) if name in held_policies else ""
+                        ),
+                    )
                 if name in retire:
                     undos.append(_retire_shadow(cfg, name, retire[name]))
 

@@ -8036,6 +8036,13 @@ left as it is, with one WARNING, until it is fixed or removed
 and the next write would drop the thread passes it still owes. Nothing is deleted: setting `kiro_agent` back rolls the Bot's
 new chats back; threads already moved stay on the conductor.
 
+On startup, a previously checked Bot whose backend now supports its policy can
+recover a complete legacy hold. The stored hold must match the restrictions
+reconstructed from the original agent for the same member. Crew verifies that
+the merged worker spec preserves every original restriction and reads back the
+written Bot file before clearing the hold. A partial or changed hold stays in
+effect.
+
 **A start with nothing to move is cheap.** The pass runs before the chats come back, so
 its scan reads the user-level agents folder once whatever the number of Bots
 (`agent.claimed_agent_names`; a name no spec claims is shadowed by none, and one that is
