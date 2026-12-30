@@ -1175,7 +1175,6 @@
         "marker_completed": "工作流 {{name}} 已完成",
         "marker_ended": "工作流 {{name}} 已结束",
         "marker_failed": "工作流 {{name}} 失败",
-        "marker_launch": "正在启动工作流 {{name}}",
         "marker_reconnect": "正在重新连接工作流运行",
         "marker_step_error": "工作流 {{name}} 的某个步骤失败",
         "marker_stopped": "工作流 {{name}} 已停止",

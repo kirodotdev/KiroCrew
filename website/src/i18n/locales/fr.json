@@ -1329,7 +1329,6 @@
         "marker_completed": "Workflow {{name}} terminé",
         "marker_ended": "Workflow {{name}} clos",
         "marker_failed": "Workflow {{name}} en échec",
-        "marker_launch": "Démarrage du workflow {{name}}",
         "marker_reconnect": "Reconnexion des exécutions de workflow",
         "marker_step_error": "Une étape du workflow {{name}} a échoué",
         "marker_stopped": "Workflow {{name}} arrêté",

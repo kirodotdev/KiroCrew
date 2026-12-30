@@ -1,14 +1,13 @@
 /**
- * The three chat rows the gateway writes to drive a KAS workflow turn that sends
+ * The two chat rows the gateway writes to drive a KAS workflow turn that sends
  * the model no prompt of its own (`kas_workflows/router.py`):
  *
- *   Start workflow `name` in `/path` (launch <token>)      — a dashboard launch
  *   Reconnect workflow runs (reconnect <token>)              — after a restart
  *   [Workflow `name` completed] Kiro Agent's reply follows (observe <token>)
  *
  * They are machinery, not something the person typed, so they render as one
  * quiet notice line instead of a user bubble with a token in it. The shapes are
- * the router's own regexes, and the row must also carry a mark the gateway wrote
+ * the router's own regexes, and the row must also carry the gateway's own mark
  * (`parseKasTurnMarker`): a message in which a person pastes such a line stays
  * their bubble.
  */
@@ -29,8 +28,6 @@ import type { KasEventMarker, KasEventNote, KasEventOutcome, KasTurnMarker } fro
 
 function markerText(marker: KasTurnMarker): string {
   switch (marker.kind) {
-    case 'launch':
-      return i18nT('apps.workflows.kas.marker_launch', { name: marker.name })
     case 'reconnect':
       return i18nT('apps.workflows.kas.marker_reconnect')
     case 'observe':

@@ -1449,11 +1449,14 @@ leads to shows no run then.
   named with it; the Stop, Delete and Run again confirms always name the run and
   when it began. A
   held step approval is answered above the composer (`KasComposerApprovals.tsx`),
-  the launch, reconnect and observe rows and KAS's other workflow tools draw as
+  the reconnect and observe rows and KAS's other workflow tools draw as
   short lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`; a user row is such
-  a notice only when its meta says the gateway wrote it, `kas_marker`, or, on a
-  stored row without that key, `drains_alone` or `personAuthorityWithheld` with no
-  sign of a person or a channel, `writtenByGateway` in `kasChatParts.tsx`; a Validate
+  a notice only when its meta holds the gateway's own mark, `kas_marker`, and no
+  `human`, `writtenByGateway` in `kasChatParts.tsx`; no other mark counts, since a
+  client can send `drains_alone` and any row no person typed carries
+  `personAuthorityWithheld`, so an app's, a cron job's or another session's text of
+  a marker's shape, a marker saved before that key existed and an old launch row
+  all show their text; a Validate
   Workflow result Kiro Agent judged invalid reads invalid, and its line opens
   the errors Kiro Agent wrote, or the raw output when it lists none, kept open
   or closed as a tool row's details are; a line whose call recorded its input or

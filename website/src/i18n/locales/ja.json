@@ -1257,7 +1257,6 @@
         "marker_completed": "ワークフロー {{name}} が完了しました",
         "marker_ended": "ワークフロー {{name}} が終了しました",
         "marker_failed": "ワークフロー {{name}} が失敗しました",
-        "marker_launch": "ワークフロー {{name}} を開始しています",
         "marker_reconnect": "ワークフローの実行を再接続しています",
         "marker_step_error": "ワークフロー {{name}} のステップが失敗しました",
         "marker_stopped": "ワークフロー {{name}} を停止しました",

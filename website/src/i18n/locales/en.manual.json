@@ -453,7 +453,6 @@
         "marker_completed": "Workflow {{name}} completed",
         "marker_ended": "Workflow {{name}} ended",
         "marker_failed": "Workflow {{name}} failed",
-        "marker_launch": "Starting workflow {{name}}",
         "marker_reconnect": "Reconnecting workflow runs",
         "marker_step_error": "A step in workflow {{name}} failed",
         "marker_stopped": "Workflow {{name}} stopped",

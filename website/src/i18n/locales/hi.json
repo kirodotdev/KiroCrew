@@ -1210,7 +1210,6 @@
         "marker_completed": "वर्कफ़्लो {{name}} पूरा हुआ",
         "marker_ended": "वर्कफ़्लो {{name}} खत्म हुआ",
         "marker_failed": "वर्कफ़्लो {{name}} विफल रहा",
-        "marker_launch": "वर्कफ़्लो {{name}} शुरू हो रहा है",
         "marker_reconnect": "वर्कफ़्लो रन फिर से जोड़े जा रहे हैं",
         "marker_step_error": "वर्कफ़्लो {{name}} का एक चरण विफल रहा",
         "marker_stopped": "वर्कफ़्लो {{name}} रोका गया",

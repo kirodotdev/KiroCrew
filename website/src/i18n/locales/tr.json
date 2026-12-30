@@ -1031,7 +1031,6 @@
         "marker_completed": "{{name}} iş akışı tamamlandı",
         "marker_ended": "{{name}} iş akışı sona erdi",
         "marker_failed": "{{name}} iş akışı başarısız oldu",
-        "marker_launch": "{{name}} iş akışı başlatılıyor",
         "marker_reconnect": "İş akışı çalıştırmaları yeniden bağlanıyor",
         "marker_step_error": "{{name}} iş akışındaki bir adım başarısız oldu",
         "marker_stopped": "{{name}} iş akışı durduruldu",

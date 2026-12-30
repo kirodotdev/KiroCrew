@@ -1245,7 +1245,6 @@
         "marker_completed": "Fluxo de trabalho {{name}} concluído",
         "marker_ended": "Fluxo de trabalho {{name}} encerrado",
         "marker_failed": "Fluxo de trabalho {{name}} com falha",
-        "marker_launch": "Iniciando o fluxo de trabalho {{name}}",
         "marker_reconnect": "Reconectando execuções de fluxos de trabalho",
         "marker_step_error": "Uma etapa do fluxo de trabalho {{name}} falhou",
         "marker_stopped": "Fluxo de trabalho {{name}} interrompido",

@@ -1210,7 +1210,6 @@
         "marker_completed": "ওয়ার্কফ্লো {{name}} সম্পন্ন হয়েছে",
         "marker_ended": "ওয়ার্কফ্লো {{name}} শেষ হয়েছে",
         "marker_failed": "ওয়ার্কফ্লো {{name}} ব্যর্থ হয়েছে",
-        "marker_launch": "ওয়ার্কফ্লো {{name}} শুরু হচ্ছে",
         "marker_reconnect": "ওয়ার্কফ্লো রান আবার যুক্ত হচ্ছে",
         "marker_step_error": "ওয়ার্কফ্লো {{name}}-এর একটি ধাপ ব্যর্থ হয়েছে",
         "marker_stopped": "ওয়ার্কফ্লো {{name}} থামানো হয়েছে",

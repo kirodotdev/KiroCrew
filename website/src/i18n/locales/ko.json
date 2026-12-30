@@ -1257,7 +1257,6 @@
         "marker_completed": "워크플로 {{name}} 완료",
         "marker_ended": "워크플로 {{name}} 종료됨",
         "marker_failed": "워크플로 {{name}} 실패",
-        "marker_launch": "워크플로 {{name}} 시작 중",
         "marker_reconnect": "워크플로 실행 다시 연결 중",
         "marker_step_error": "워크플로 {{name}}의 단계가 실패했습니다",
         "marker_stopped": "워크플로 {{name}} 중지됨",

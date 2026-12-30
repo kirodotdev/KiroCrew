@@ -660,7 +660,7 @@ export function createTranscriptRenderers(
     //    grouping logic uses, so a launch card and TurnBlock can never
     //    disagree about whether a row is a launch. ──
     {
-      // The gateway's KAS workflow turn markers (launch / reconnect / observe):
+      // The gateway's KAS workflow turn markers (reconnect / observe):
       // machinery rows, drawn as one quiet notice instead of a user bubble.
       // It is a `user` row, so a crewmate's chat draws its time line as the
       // `user` entry below does.
