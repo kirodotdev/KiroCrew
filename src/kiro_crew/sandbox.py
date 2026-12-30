@@ -506,6 +506,8 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         enclosing_sandbox_tier,
         is_docker_container,
         is_wsl,
+        remedy_guidance,
+        remedy_recovery,
         sandbox_exec_failure_reason,
         wsl_distro_name,
     )
@@ -956,8 +958,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         held_unsealed_note,
         held_wrap,
         prewarm_backend,
-        remedy_guidance,
-        remedy_recovery,
         reset_backend,
         sealed_since,
         unavailable_kind,

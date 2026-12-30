@@ -310,7 +310,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _probe_sandbox_exec _inside_kirocrew_sandbox _macos_sandbox_state enclosing_sandbox_tier
         _inside_macos_sandbox _MAX_USER_NAMESPACES_PATH _read_max_user_namespaces
         REMEDY_USERNS_CAP_ZERO _last_sandbox_exec_failure _sandbox_exec_failed
-        sandbox_exec_failure_reason
+        sandbox_exec_failure_reason remedy_guidance remedy_recovery
         """.split()),
     "kiro_crew.sandbox_unavailable": tuple("""
         _allow_no_isolation UNSANDBOXED_BY_OPERATOR UNSANDBOXED_BY_PLATFORM
@@ -331,12 +331,12 @@ _MOVED: dict[str, tuple[str, ...]] = {
     "kiro_crew.sandbox_wrap": tuple("""
         _INHERITED_USERNS_FAILURE_ENV _read_inherited_userns_failure
         _set_inherited_userns_failure _inherited_unshare_failure
-        _last_unshare_failure unavailable_remedy unavailable_reason remedy_guidance
+        _last_unshare_failure unavailable_remedy unavailable_reason
         _warm_thread _record_probe_failure _holds_inherited_unshare_failure
         _background_warm _kick_background_warm
         prewarm_backend warm_backend _probe_unshare userns_available _backend
         unavailable_kind _warn_no_isolation detect_backend reset_backend wrap_argv
-        remedy_recovery _unsealed_spawn _note_unsealed_spawn sealed_since _seal_record
+        _unsealed_spawn _note_unsealed_spawn sealed_since _seal_record
         _seal_began _UNSEALED_HELD _record_unsealed_spawn held_unsealed_note UnsealedLaunch
         held_wrap
         """.split()),

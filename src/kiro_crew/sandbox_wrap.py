@@ -52,6 +52,7 @@ from kiro_crew.sandbox_probe import (
     _probe_unshare_once,
     enclosing_sandbox_tier,
     is_docker_container,
+    remedy_recovery,
     sandbox_exec_failure_reason,
 )
 from kiro_crew.sandbox_seals import _warn_aliased_strict_leaves
@@ -183,38 +184,6 @@ def unavailable_reason() -> str:
     if _last_unshare_failure is None:
         return ""
     return _last_unshare_failure[1]
-
-
-def remedy_guidance(remedy: str) -> str:
-    """Public: mechanism-specific guidance for a ``REMEDY_*`` token (``""`` if none).
-
-    The stable cross-module entry point for :data:`_LINUX_REMEDY_GUIDANCE`, so
-    diagnostic surfaces (doctor, dashboard) render the one shared remedy text
-    for a mechanism instead of maintaining a drifting copy.
-    """
-    return _linux_remedy_guidance(remedy)
-
-
-def remedy_recovery(remedy: str, transient: bool) -> str:
-    """Public: what happens once the operator fixes the host, for a ``REMEDY_*`` token.
-
-    ``""`` for every token but :data:`REMEDY_USERNS_CAP_ZERO`, whose recovery turns
-    on the cache policy alone: an ENOSPC verdict (``transient``) is never cached, so
-    the next spawn sees a raised cap without a restart, while an EUSERS verdict is
-    cached until the gateway restarts. Shared by the refusal text and doctor so the
-    two state the same rule for the same verdict.
-    """
-    if remedy != REMEDY_USERNS_CAP_ZERO:
-        return ""
-    if transient:
-        return (
-            "This result is not cached: the next spawn checks the host again, so no "
-            "restart is needed once the value is raised. "
-        )
-    return (
-        "This result is cached for the life of the gateway, so restart the gateway "
-        "after raising the value. "
-    )
 
 
 # ── Background warm thread (never-block-on-loop policy) ──
