@@ -1333,6 +1333,9 @@ interface BuildSrcdocOptions {
    *  `<script src>`, for a document opened away from the dashboard (a saved file).
    *  Unset by default, so no rendered surface changes. */
   inlineRuntime?: string
+  /** Swaps the page's `[data-lucide]` elements for icon SVG before the page is
+   *  added (see `lib/widgetIcons.ts`). Set by the `<mcwidget>` frame only. */
+  inlineIcons?: (root: ParentNode, doc: Document) => void
 }
 
 /** *js* with every casing of `</script` written `<\/script`, so it cannot end the
@@ -1369,6 +1372,7 @@ export function buildSrcdoc({
   relayWheel = false,
   aliveReply = false,
   inlineRuntime,
+  inlineIcons,
 }: BuildSrcdocOptions): string {
   // A widget hardcoded for a light canvas renders on a light canvas even when
   // the dashboard is dark -- see resolveWidgetTheme. Resolved once here so the
@@ -1559,6 +1563,7 @@ export function buildSrcdoc({
   const fragment = range.createContextualFragment(html)
   // Re-clone <script> elements so they execute when the iframe parses srcdoc.
   recloneScripts(fragment, doc)
+  inlineIcons?.(fragment, doc)
   body.appendChild(fragment)
 
   // Progress indicator while the Tailwind runtime compiles. Hidden when the
