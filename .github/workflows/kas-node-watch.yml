@@ -33,6 +33,13 @@ concurrency:
   group: kas-node-watch
   cancel-in-progress: false
 
+env:
+  # A stalled HTTP fetch sends no error, so actions/checkout never retries it.
+  # Abort any git transfer that stays under 1000 B/s for 120 s: the fetch then
+  # fails and checkout retries it.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "120"
+
 jobs:
   watch:
     name: Compare each pin with its release list
@@ -42,6 +49,29 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Check out the pins, the script and the gh wrapper action
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/gh-rate-limit
+            .github/scripts/kas_node_watch.py
+            src/kiro_crew/acp/kas_pin.py
+            src/kiro_crew/acp/client_claude_session.py
+            src/kiro_crew/acp/client_turn_control.py
+            src/kiro_crew/acp/harness/antigravity.py
+            src/kiro_crew/acp/harness/mimocode.py
+            src/kiro_crew/agent_sdk/backends_launch.py
+            src/kiro_crew/cloud/templates/kirocrew-ec2.yaml
+            packaging/kiro-cli-version
+            test/real_adapters/package.json
+          sparse-checkout-cone-mode: false
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

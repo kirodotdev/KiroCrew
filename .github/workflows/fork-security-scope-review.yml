@@ -101,6 +101,13 @@ concurrency:
   group: fork-security-scope-review-${{ github.event.workflow_run.id }}
   cancel-in-progress: true
 
+env:
+  # A stalled HTTP fetch sends no error, so actions/checkout never retries it.
+  # Abort any git transfer that stays under 1000 B/s for 120 s: the fetch then
+  # fails and checkout retries it.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "120"
+
 jobs:
   # ==========================================================================
   # JOB 1 — generate. HOLDS CREDENTIALS, EXECUTES NO REPOSITORY PROGRAM.
@@ -1041,12 +1048,25 @@ jobs:
       # history: the harness, the corpus and the redactor are each read out of that
       # commit with `git show`, and a shallow clone has no tree to read them from.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: true
         with:
           ref: ${{ needs.generate.outputs.base_sha }}
           fetch-depth: 0
           # Blobless: every commit still arrives and the checked-out tree is
           # complete; git fetches older blobs on demand instead of downloading
           # every historical blob up front.
+          filter: blob:none
+          persist-credentials: false
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.generate.outputs.base_sha }}
+          fetch-depth: 0
           filter: blob:none
           persist-credentials: false
 
@@ -1430,6 +1450,8 @@ jobs:
       # directory -- so the working tree here stays trusted even while the head
       # tree's matcher runs as a child process.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: true
         with:
           # Full history: BOTH commits must be archivable locally, and a shallow
           # clone has neither tree.
@@ -1441,6 +1463,16 @@ jobs:
           # No token left in .git/config. The differential step below runs fork
           # code with no credential anywhere in its environment; a persisted
           # read-only token would be a credential on disk for that code to read.
+          persist-credentials: false
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0

@@ -37,6 +37,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from _checkout_retry import without_retries
 from test_docs_gate_table_matches_fast_gate import fast_gate_source_gate_scripts
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -329,7 +330,7 @@ def fast_gate() -> dict:
 
 @pytest.fixture(scope="module")
 def barrier_step(ci: dict) -> dict:
-    steps = ci["jobs"]["await-fast-gate"]["steps"]
+    steps = without_retries(ci["jobs"]["await-fast-gate"]["steps"])
     # The job checks out .github/scripts (so the poll script is on disk) and
     # then runs it: a checkout step followed by the one run step. Pin that
     # shape so neither a dropped checkout nor a smuggled extra run step slips
@@ -919,7 +920,7 @@ class TestOnlyThePushOnlyCancelJobCanWrite:
         assert not dependents, f"{dependents} wait on the cancel job, which must gate nothing"
 
     def test_the_cancel_step_runs_the_cancel_script_with_its_own_run_id(self, ci: dict) -> None:
-        steps = ci["jobs"][_CANCEL_JOB]["steps"]
+        steps = without_retries(ci["jobs"][_CANCEL_JOB]["steps"])
         assert len(steps) == 2, "the cancel job is checkout + one run step"
         checkout, run_step = steps
         assert checkout["uses"].startswith("actions/checkout@")

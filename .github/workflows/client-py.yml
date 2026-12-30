@@ -44,6 +44,13 @@ concurrency:
   # already has a key of its own and never collided with another.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # A stalled HTTP fetch sends no error, so actions/checkout never retries it.
+  # Abort any git transfer that stays under 1000 B/s for 120 s: the fetch then
+  # fails and checkout retries it.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "120"
+
 jobs:
   test:
     name: kirocrew-client (py${{ matrix.python }})

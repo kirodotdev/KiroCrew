@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from _checkout_retry import without_retries
 from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import skill_text
 
@@ -1183,7 +1184,9 @@ class TestPrPolicyFold:
         # the default branch's script so a pull request cannot edit the script
         # that judges it.
         checkouts = [
-            s for s in _policy_steps() if str(s.get("uses", "")).startswith("actions/checkout@")
+            s
+            for s in without_retries(_policy_steps())
+            if str(s.get("uses", "")).startswith("actions/checkout@")
         ]
         assert len(checkouts) == 2
         pr_checkout, base_checkout = checkouts

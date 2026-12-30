@@ -36,6 +36,7 @@ from typing import Any
 
 import pytest
 import yaml
+from _checkout_retry import without_retries
 from main_red_suspect_fake import (
     BASE,
     CLOSED_AT,
@@ -1049,7 +1050,9 @@ def test_the_checkout_is_mains_own_holds_no_credentials_and_has_what_the_steps_r
     job = _job()
     assert job["continue-on-error"] is True, "it cannot fail a job"
     (checkout,) = [
-        s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")
+        s
+        for s in without_retries(job["steps"])
+        if str(s.get("uses", "")).startswith("actions/checkout@")
     ]
     pin = checkout["uses"].split("@")[1]
     assert re.fullmatch(r"[0-9a-f]{40}", pin), "the action is pinned to a commit"

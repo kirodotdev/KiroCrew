@@ -202,6 +202,13 @@ permissions:
   id-token: write
   attestations: write
 
+env:
+  # A stalled HTTP fetch sends no error, so actions/checkout never retries it.
+  # Abort any git transfer that stays under 1000 B/s for 120 s: the fetch then
+  # fails and checkout retries it.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "120"
+
 jobs:
   sign:
     name: Sign with signing service (${{ inputs.channel }})
@@ -243,6 +250,17 @@ jobs:
       SIGN_KEY_SUFFIX: ${{ inputs.mac_variant != '' && format('-{0}', inputs.mac_variant) || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: true
+        with:
+          sparse-checkout: packaging/signing
+          persist-credentials: false
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: packaging/signing
           persist-credentials: false
@@ -467,6 +485,17 @@ jobs:
       NOTARIZED_ZIP: ${{ format('notarized{0}.zip', inputs.mac_variant != '' && format('-{0}', inputs.mac_variant) || '') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: true
+        with:
+          sparse-checkout: packaging/signing
+          persist-credentials: false
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: packaging/signing
           persist-credentials: false

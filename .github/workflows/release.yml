@@ -23,6 +23,13 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # A stalled HTTP fetch sends no error, so actions/checkout never retries it.
+  # Abort any git transfer that stays under 1000 B/s for 120 s: the fetch then
+  # fails and checkout retries it.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "120"
+
 jobs:
   # Channel from the tag: pre-release tags (v1.2.3-insider.1, -rc.1, etc.)
   # release on the insider channel; bare semver tags are stable.
@@ -293,6 +300,8 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        continue-on-error: true
         with:
           # Full history so the stable tag resolves unambiguously, and so the
           # CHANGELOG read is of the tagged commit rather than a partial tree.
@@ -300,6 +309,16 @@ jobs:
           # Blobless: every commit and tag still arrives, and the working tree
           # is still checked out in full, but blobs of older commits are not
           # downloaded. That is what makes a full-history clone fit the budget.
+          filter: blob:none
+          persist-credentials: false
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
           filter: blob:none
           persist-credentials: false
       - name: Verify stable publication preconditions

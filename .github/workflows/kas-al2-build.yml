@@ -31,6 +31,13 @@ concurrency:
   group: kas-al2-build-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # A stalled HTTP fetch sends no error, so actions/checkout never retries it.
+  # Abort any git transfer that stays under 1000 B/s for 120 s: the fetch then
+  # fails and checkout retries it.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "120"
+
 jobs:
   build:
     name: build ${{ matrix.piece }} (linux-${{ matrix.arch }})
@@ -54,6 +61,20 @@ jobs:
       ARCH: ${{ matrix.arch }}
     steps:
       - name: Check out the build scripts and the pin
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packaging/kas-al2
+            src/kiro_crew/acp/kas_pin.py
+          sparse-checkout-cone-mode: false
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -166,6 +187,21 @@ jobs:
       ARCH: ${{ matrix.arch }}
     steps:
       - name: Check out the build scripts, the pin and the default engine url
+        id: checkout
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            packaging/kas-al2
+            src/kiro_crew/acp/kas_pin.py
+            src/kiro_crew/config/sections_agent_fields.py
+          sparse-checkout-cone-mode: false
+
+      # actions/checkout retries its fetch but not its checkout phase, where this
+      # blobless or sparse clone fetches blobs on demand: retry the step once.
+      - name: Retry the checkout after a failed attempt
+        if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

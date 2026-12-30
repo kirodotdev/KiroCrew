@@ -42,6 +42,7 @@ from typing import Any
 
 import pytest
 import yaml
+from _checkout_retry import without_retries
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci-red-census.yml"
@@ -151,7 +152,7 @@ def test_two_runs_never_overlap_and_a_running_one_is_not_cancelled() -> None:
 
 @every_job
 def test_every_action_is_pinned_and_the_checkout_keeps_no_credential(job_id: str) -> None:
-    steps = _jobs()[job_id]["steps"]
+    steps = without_retries(_jobs()[job_id]["steps"])
     remote = [step["uses"] for step in steps if not step.get("uses", "./").startswith("./")]
     assert remote and all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", ref) for ref in remote), remote
     (checkout,) = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]

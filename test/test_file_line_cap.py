@@ -28,6 +28,7 @@ import warnings
 from pathlib import Path
 
 import pytest
+from _checkout_retry import without_retries
 from git_maintenance_helpers import git_maintenance_off_entries
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS, git_command_env
@@ -1043,7 +1044,7 @@ class TestCiWiring:
         spec = self._job("ci.yml", job)
         checkouts = [
             step.get("with") or {}
-            for step in spec["steps"]
+            for step in without_retries(spec["steps"])
             if str(step.get("uses", "")).startswith("actions/checkout@")
         ]
         assert [c.get("fetch-depth") for c in checkouts] == [0], checkouts
