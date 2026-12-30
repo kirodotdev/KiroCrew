@@ -1547,6 +1547,20 @@ conditions (`crew_removal._remove_member_leftovers`, `crew_pause.forget_root`),
 continuing nothing, so a Bot re-made under that slug does not start paused;
 `kirocrew agent delete` leaves it, as it leaves the map, since the gateway holds the
 pause state in memory.
+They also remove each AutoNudge loop on the Bot's own chat (`member-<slug>` and every
+`member-<slug>.memory-<store>`), the conductor patrol included, with stop reason
+`bot_deleted` (`crew_removal._remove_member_leftovers`), under the same live-crew
+condition. The thread slot outlives the delete, so a loop left there would keep
+firing, each cycle failing with `memory_unavailable`. A structured monitor is not
+removed: a finished one keeps its outcome, and a running one is retired
+(`retire_monitor_for_session_close`, outcome `session_close`) and keeps its record.
+With no live AutoNudge service (the startup prune runs before it starts, or
+AutoNudge is off) the saved store is swept through
+`AutoNudgeService.maintenance_service()`, serialized with startup; its `remove`
+takes no stop reason, and its `retire_monitor_for_session_close` arms no completion
+timer, since an unstarted service has accepted no monitor turn. A loop whose removal
+fails or is refused is reported and the rest are still removed. `kirocrew agent
+delete` leaves the loops, as it leaves the pause state.
 The dashboard delete, an app's `ctx.members.retire` and the `POST /api/agents/sync`
 prune also close the open sessions each open thread of the Bot (`member-<slug>` and
 every `member-<slug>.memory-<store>`) still manages, by the managed close a tab close
@@ -4431,7 +4445,14 @@ view: a stage opened for another of its sessions closes the older one.
   `drain_restored_parked_sends`), so an accepted parked send runs before the wake.
   The check-in jobs are not listed on the Schedule page or in the Bot's
   Schedules tab (`GET /api/crons` drops them through
-  `goal_reminder.is_reminder_job`); the switches are their only control;
+  `goal_reminder.is_reminder_job`); the switches are their only control. A
+  switch whose job was paused outside the tab (`kirocrew cron pause`) reads off
+  on the tab and on a check-ins card (`goal_reminder.running_cadences`), a save
+  of another switch leaves that job paused, and turning the switch on resumes
+  it; a save's `expected` is compared with the switches as shown (a goal card's
+  Undo compares with what its Apply wrote), and the Undo of a check-ins card
+  that resumed a paused check-in pauses that same job again (`hold`), and is
+  refused when that job is gone;
 - the **Heartbeat**, a fourth cadence of the same record (`member_goals.CADENCE_HEARTBEAT`; related:
   the RFC "Mate heartbeat", rfc-crewmate-heartbeat.md under
   docs/request-for-change; its switch is the first row of the Schedules tab's

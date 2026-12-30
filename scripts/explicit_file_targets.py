@@ -8,10 +8,14 @@ last part of an argument is a file): every sibling entry is offered to
 ``pytest_ignore_collect`` and then ``pytest_collect_file`` before the walk discards
 the ones that are not the argument. ``test/`` holds about 8,900 entries, so a
 492-file selection makes about 4.4 million such offers in every xdist worker, and
-on Windows each path mismatch also falls back to ``samefile``. Measured on Linux:
-60 explicit files collected in 143 s, 38 s with ``--ignore-glob=*``, 12.6 s with
-this plugin (one file alone takes 2.5 s, so most of what remains is importing the
-60 modules).
+on Windows each path mismatch also falls back to ``samefile``. Each walk also builds a
+new node for every argument in that directory, so the cost grows with the square of the
+arguments. This plugin does two things about it:
+
+* it answers the ignore hook for every sibling (60 explicit files: 143 s without it,
+  38 s with ``--ignore-glob=*``, 12.6 s with the plugin);
+* it keeps each directory's report, so a directory is walked once however many arguments
+  name a file in it (200 explicit files: 59 s before, 9 s after, the same 6,627 node IDs).
 
 pytest never offers an initial path, or a directory above one, to
 ``pytest_ignore_collect`` (``Dir.collect`` and ``Package.collect`` consult
@@ -21,6 +25,9 @@ changes nothing the walk would have kept: the same node IDs in the same order, a
 the same conftests loaded along each argument's own path. The hook is ``tryfirst``
 and answers before pytest's own ``--ignore``/``--ignore-glob`` matching does its
 per-entry path work, which is the measured gap to ``--ignore-glob=*``.
+
+Keeping the report is safe for the same reason. pytest walks again so that a file named
+twice is collected twice, and the plugin refuses a repeated argument.
 
 The gate does not reuse ``scripts/ci_file_shards.py --file-shard-targets`` because
 that option turns explicit arguments into ``testpaths`` discovery, so ordinary
@@ -42,7 +49,7 @@ invocation directory is, which is what the runner passes; an 8.3 short-name
 component on Windows is not, because directory entries carry long names.
 
 A directory argument would be emptied by this, so the plugin refuses to start
-unless every argument names a file: a usage error, never a silent empty run.
+unless every argument names a file, once: a usage error, never a silent empty run.
 """
 
 from __future__ import annotations
@@ -54,6 +61,7 @@ from pathlib import Path
 import pytest
 
 _collecting = False
+_walked: dict[pytest.Collector, pytest.CollectReport] = {}
 
 
 def _names_a_file(base: Path, arg: str) -> bool:
@@ -72,6 +80,8 @@ def pytest_configure(config: pytest.Config) -> None:
             "scripts.explicit_file_targets collects only file arguments; "
             f"not files: {not_files or config.args}"
         )
+    if len(set(config.args)) != len(config.args):
+        raise pytest.UsageError("scripts.explicit_file_targets takes each argument once")
 
 
 @pytest.hookimpl(wrapper=True)
@@ -88,6 +98,23 @@ def pytest_collection(session: pytest.Session) -> Generator[None, object, object
         return (yield)
     finally:
         _collecting = False
+        _walked.clear()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_make_collect_report(collector: pytest.Collector) -> pytest.CollectReport | None:
+    """The report of a directory this walk has already read, so it is not read again."""
+    return _walked.get(collector) if _collecting else None
+
+
+@pytest.hookimpl(wrapper=True, specname="pytest_make_collect_report")
+def pytest_keep_directory_report(
+    collector: pytest.Collector,
+) -> Generator[None, pytest.CollectReport, pytest.CollectReport]:
+    report = yield
+    if _collecting and isinstance(collector, pytest.Directory):
+        _walked[collector] = report
+    return report
 
 
 @pytest.hookimpl(tryfirst=True)

@@ -124,8 +124,7 @@ async def test_a_run_after_the_clear_works_outside_the_cleared_folder(tmp_path: 
     with (
         patch("kiro_crew.taskrunner.live.snapshot", return_value=_cfg("")),
         patch("kiro_crew.taskrunner.compute_memory_sized_parallel_cap", return_value=9),
-        patch.object(runner, "_grant_run_trust", AsyncMock()),
-        patch.object(runner, "_bound_history_key", side_effect=_stop),
+        patch.object(runner, "_grant_run_trust", side_effect=_stop),
         pytest.raises(RuntimeError, match="stop after"),
     ):
         await runner.run(spec)

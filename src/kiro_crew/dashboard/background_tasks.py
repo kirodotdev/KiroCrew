@@ -1148,13 +1148,17 @@ def wake_has_no_asker(slot: Any) -> bool:
 
 
 def note_typed_turn(turn: Any, slot: Any, client: Any) -> None:
-    """Before a typed turn's prompt in a Bot's chat, mark the wakes already taken.
+    """Before a typed turn's prompt, note whose its jobs are (``note_dashboard_opener``)
+    and, in a Bot's chat, mark the wakes already taken.
 
     A wake KAS queued while this turn waited for the slot, or starts before this
     prompt reaches it, is read by this turn's stream (``STORE.note_prompt_start``);
     :func:`wake_asks_nobody` then treats the turn as that wake. Unreadable in a
     Bot's chat: the turn is treated as a wake. Never raises.
     """
+    from kiro_crew.slack.turn_requester import note_dashboard_opener
+
+    note_dashboard_opener(turn, slot)
     # On the slot, so it goes with the slot; each typed turn replaces it.
     slot._kas_typed_mark = None
     if not wake_has_no_asker(slot):

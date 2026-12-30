@@ -9367,6 +9367,7 @@
         "perm_not_applicable": "Not needed",
         "holder_hint": "macOS gives this permission to the app that started {{productName}}.",
         "holder_hint_unknown": "macOS gives this permission to the app that started {{productName}}, such as Terminal or the desktop app.",
+        "open_directly": "Or quit {{productName}} and open it from the Dock or the Applications folder, to use its own permission. A reply in progress stops.",
         "ask_accessibility": "Ask macOS for Accessibility",
         "ask_screen_recording": "Ask macOS for Screen Recording",
         "grant_asked": "macOS is asking now.",

@@ -98,8 +98,10 @@ HOLD_MARK = "AI Review Hold: an AI review lane published BLOCK"
 _LINT_JOB_RE = re.compile(r"^(Backend|Frontend) Lint\b")
 HOLD_NOTE = (
     "red only because the AI Review Hold failed it: Lint Gate carries the hold's annotation "
-    "and no lint job failed. Fix or override the BLOCKing AI lane, then re-run Lint Gate's "
-    "failed job; do not fix lint or coverage."
+    "and no lint job failed. Do not fix lint or coverage. Start the BLOCKing lane's fix now, "
+    "leave this CI run alone, and push once with what its job 'Related tests of a held head' "
+    "reports. If you override the lane instead: when this run has ended, or you cancelled it, "
+    "re-run its failed jobs."
 )
 
 
@@ -397,7 +399,8 @@ def decide(
        round (``reviewer_round_settled``) joins them: once every pinned lane
        has stamped this head and one blocks, the edit is required, so the
        backend/frontend runs still in flight are spending minutes on a commit
-       already condemned -- Phase 3 cancels them instead of waiting them out.
+       already condemned -- Phase 3 cancels them instead of waiting them out
+       (not the CI run of a held head: see ``HOLD_NOTE``).
        Only the AI-review lanes gate this; a non-reviewer check still running
        does not hold the decision open, and a red one does not force it. The disposition
        evaluation (``disposition_eval``, built from disposition_violations)

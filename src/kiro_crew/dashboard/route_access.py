@@ -67,6 +67,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (no app, no internal caller): what a waiting card's command
     # does, with the text of its scripts. A teammate gets the command-only reading.
     ("GET", "/api/approvals/reading/{id}"): RouteAccess("approvals.reading.read", UNSTABLE),
+    # Owner dashboard only (handlers/mcp_apps.py): the render payload of a tool row
+    # whose MCP App was claimed, after the claim names that row.
+    ("POST", "/api/mcp-apps/rebuild"): RouteAccess("mcp_apps.rebuild", UNSTABLE),
     # A script cron bound to a Bot, checked by the handler itself
     # (handlers/agent_panel_read_door.py): reads that Bot's applied Dashboard page.
     ("GET", "/api/agent-panel/dashboard/read"): RouteAccess("agent_panel.dashboard.read", UNSTABLE),
