@@ -142,10 +142,10 @@ def test_a_delete_names_the_right_thing_and_count(
         assert losses[noun] == count
 
 
-def test_find_that_deletes_something_else_says_the_found_files_stay() -> None:
+def test_find_that_deletes_something_else_does_not_say_the_found_files_stay() -> None:
     lines, _ = _read("find . -name '*.log' -exec rm -rf build \\;")
     keys = [key for key, _ in lines]
-    assert "s.found_kept" in keys
+    assert "s.delete_tree" in keys and "s.found_kept" not in keys
     assert not [key for key in keys if key.startswith("s.delete_found")]
 
 
@@ -163,3 +163,38 @@ def test_each_part_is_labelled_by_the_place_it_really_has(
     (step,) = analyzer.analyze(command)["steps"]
     tips = {seg["t"]: seg.get("k") for line in step["lines"] for seg in line["segs"]}
     assert tips[word] == tip
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "curl -X DELETE https://api.example.com/items/1",
+        "wget --method=DELETE https://api.example.com/items/1",
+    ],
+)
+def test_a_delete_request_with_nothing_sent_says_delete(command: str) -> None:
+    keys = [key for key, _ in _read(command)[0]]
+    assert "d.web_delete" in keys and "d.web_change" not in keys
+
+
+@pytest.mark.parametrize("url", ["https://h.example/get?file=a/x.gz", "https://h.example/a#p/x.gz"])
+def test_wget_names_no_file_after_a_query_or_fragment(url: str) -> None:
+    lines, _ = _read(f"wget '{url}'")
+    assert "d.save_download_new" not in [key for key, _ in lines]
+
+
+@pytest.mark.parametrize("command", ["truncate -s 0 $(ls)", "rm $(ls)"])
+def test_a_name_from_a_substitution_is_never_counted(command: str) -> None:
+    assert set(_read(command)[1].values()) == {0}
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "aws location get-map-tile --map-name m --x 0 --y 0 --z 0 out.bin",
+        "aws s3api get-object --bucket b --key k out.bin",
+        "aws lambda invoke --function-name f out.bin",
+    ],
+)
+def test_a_cloud_call_that_saves_a_file_says_so(command: str) -> None:
+    assert ("s.write_file", {"path": "out.bin"}) in _read(command)[0]

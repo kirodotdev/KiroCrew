@@ -211,7 +211,7 @@ _FILE_SIGNS = frozenset(string.ascii_letters + string.digits + "._+-")
 def _wget_file(values: Sequence[str]) -> str:
     """The new file a plain ``wget`` of one address saves, or "" when that is not certain."""
     words = [v for v in values if v not in _WGET_QUIET]
-    if len(words) != 1 or set("$`{[*") & set(words[0]):
+    if len(words) != 1 or set("$`{[*?#") & set(words[0]):
         return ""
     scheme, _, rest = words[0].partition("://")
     _, slash, path = rest.partition("/")

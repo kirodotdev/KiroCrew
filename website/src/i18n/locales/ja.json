@@ -9149,7 +9149,6 @@
       "s_delete_literal": "名前が正確に {{path}} である 1 つの項目だけを完全に削除",
       "s_unmark": "{{path}} の変更を保存対象から外します。ファイルはそのままです",
       "s_unmark_from": "{{path}} の保存対象を {{name}} の内容にします。ファイルはそのままです",
-      "s_found_kept": "見つかったファイルは削除されません",
       "s_docker_prune_images": "名前がなく使われていないコンテナーイメージを完全に削除",
       "s_docker_prune_images_all": "使われていないすべてのコンテナーイメージを完全に削除",
       "s_docker_prune_containers": "停止したすべてのコンテナーを完全に削除",

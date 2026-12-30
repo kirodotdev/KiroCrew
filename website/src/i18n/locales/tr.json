@@ -9306,7 +9306,6 @@
       "s_delete_literal": "Yalnızca adı tam olarak {{path}} olan tek öğeyi kalıcı olarak sil",
       "s_unmark": "{{path}} içindeki değişikliklerin işaretini kaldır. Dosyalar olduğu gibi kalır",
       "s_unmark_from": "{{path}} içinde kaydedilmek üzere işaretleneni {{name}} içindeki hale getir. Dosyalar olduğu gibi kalır",
-      "s_found_kept": "Bulunan dosyalar silinmez",
       "s_docker_prune_images": "Adı olmayan ve kullanılmayan kapsayıcı görüntülerini kalıcı olarak sil",
       "s_docker_prune_images_all": "Kullanılmayan her kapsayıcı görüntüsünü kalıcı olarak sil",
       "s_docker_prune_containers": "Durdurulmuş tüm kapsayıcıları kalıcı olarak sil",

@@ -1316,7 +1316,9 @@ class _Shell(_Destroys):
         else:
             reading.wanted.append(joined)
             found = reading.files.get(joined, Script(None, "unresolved"))
-            text, reason = found
+            text, reason = found.text, found.reason
+            if found.crlf and language != "python":
+                text, reason = None, "unresolved"
         # A relative name from a folder that is not certain gets its own words.
         if (
             reason == "unresolved"
@@ -1564,7 +1566,9 @@ def _walk(
         reading.unchecked = True
         # What is not read may lose more, or something else: no list of losses is whole.
         reading.losses = {}
-        rest = lines_of(command, len(source), len(command), [], [], numbering)
+        # Every character counts as written: a blank line or an end space stays.
+        written = bytearray(b"\1" * len(command))
+        rest = lines_of(command, len(source), len(command), [], [], numbering, literal=written)
         steps.append({"title": _msg("u.line_unknown"), "lines": rest, "warn": True})
     return reading, steps
 

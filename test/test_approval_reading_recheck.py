@@ -87,7 +87,7 @@ def _script_lines(reading: dict) -> str:
 
 @pytest.mark.asyncio
 async def test_an_unchanged_script_runs_on_the_first_allow(tmp_path):
-    (tmp_path / "clean.sh").write_text("echo one\n")
+    (tmp_path / "clean.sh").write_text("echo one\n", newline="\n")
     state = _state(tmp_path)
     task = _ask(state, tmp_path)
     _, reading = await _card(state, set())
@@ -99,14 +99,14 @@ async def test_an_unchanged_script_runs_on_the_first_allow(tmp_path):
 @pytest.mark.asyncio
 async def test_each_change_asks_again_with_the_new_text(tmp_path):
     script = tmp_path / "clean.sh"
-    script.write_text("echo one\n")
+    script.write_text("echo one\n", newline="\n")
     state = _state(tmp_path)
     task = _ask(state, tmp_path)
     seen: set[str] = set()
     await _card(state, seen)
 
     for text in ("echo two\n", "rm -rf build\n"):
-        script.write_text(text)
+        script.write_text(text, newline="\n")
         state.resolve_state_approval("spawn:r1", True)
         _, reading = await _card(state, seen)
         assert not task.done()
@@ -122,7 +122,7 @@ async def test_each_change_asks_again_with_the_new_text(tmp_path):
 @pytest.mark.asyncio
 async def test_a_deleted_script_does_not_run_and_says_so(tmp_path):
     script = tmp_path / "clean.sh"
-    script.write_text("echo one\n")
+    script.write_text("echo one\n", newline="\n")
     state = _state(tmp_path)
     task = _ask(state, tmp_path)
     seen: set[str] = set()
@@ -142,11 +142,11 @@ async def test_a_deleted_script_does_not_run_and_says_so(tmp_path):
 @pytest.mark.asyncio
 async def test_a_no_needs_no_second_read(tmp_path):
     script = tmp_path / "clean.sh"
-    script.write_text("echo one\n")
+    script.write_text("echo one\n", newline="\n")
     state = _state(tmp_path)
     task = _ask(state, tmp_path)
     await _card(state, set())
-    script.write_text("echo two\n")
+    script.write_text("echo two\n", newline="\n")
     state.resolve_state_approval("spawn:r1", False)
     assert await asyncio.wait_for(task, 30) is False
 
@@ -154,7 +154,7 @@ async def test_a_no_needs_no_second_read(tmp_path):
 @pytest.mark.asyncio
 async def test_a_stop_during_the_second_read_still_closes_the_card(tmp_path):
     script = tmp_path / "clean.sh"
-    script.write_text("echo one\n")
+    script.write_text("echo one\n", newline="\n")
     state, client = _make_state(tmp_path, context_builder=_context_builder())
     slot = _make_slot("chat-1")
     event = LLMEvent(
@@ -196,7 +196,7 @@ async def test_a_stop_during_the_second_read_still_closes_the_card(tmp_path):
 @pytest.mark.asyncio
 async def test_a_chat_card_asks_again_and_runs_nothing_first(tmp_path):
     script = tmp_path / "clean.sh"
-    script.write_text("echo one\n")
+    script.write_text("echo one\n", newline="\n")
     state, client = _make_state(tmp_path, context_builder=_context_builder())
     slot = _make_slot("chat-1")
     event = LLMEvent(
@@ -224,7 +224,7 @@ async def test_a_chat_card_asks_again_and_runs_nothing_first(tmp_path):
             assert "reading_id" in str(ident)
             await gateway.kept_reading(list(gateway._kept)[-1])
             if text is not None:
-                script.write_text(text)
+                script.write_text(text, newline="\n")
             else:
                 client.approve_tool.assert_not_called()
             first.set_result("approved")
@@ -265,7 +265,7 @@ async def test_a_chat_card_asks_again_and_runs_nothing_first(tmp_path):
 @pytest.mark.asyncio
 async def test_a_kept_yes_holds_only_while_the_script_reads_the_same(tmp_path):
     script = tmp_path / "clean.sh"
-    script.write_text("echo one\n")
+    script.write_text("echo one\n", newline="\n")
     state = _state(tmp_path)
     holds: list = []
     previous = late_approvals._yes_holds.get()
@@ -278,7 +278,7 @@ async def test_a_kept_yes_holds_only_while_the_script_reads_the_same(tmp_path):
     state.resolve_state_approval("spawn:r1", True)
     assert await asyncio.wait_for(task, 30) is True
     assert await deferred_approvals.still_holds(holds[-1])
-    script.write_text("rm -rf build\n")
+    script.write_text("rm -rf build\n", newline="\n")
     assert not await deferred_approvals.still_holds(holds[-1])
 
 
@@ -286,7 +286,7 @@ async def test_a_kept_yes_holds_only_while_the_script_reads_the_same(tmp_path):
 @pytest.mark.parametrize("changed", [False, True])
 async def test_no_command_grant_is_saved_from_a_card_whose_script_changed(tmp_path, changed):
     script = tmp_path / "clean.sh"
-    script.write_text("echo one\n")
+    script.write_text("echo one\n", newline="\n")
     command = f"bash {script.as_posix()}"
     state = _make_state(tmp_path)[0]
     state.broadcast_ws = MagicMock()
@@ -317,7 +317,7 @@ async def test_no_command_grant_is_saved_from_a_card_whose_script_changed(tmp_pa
     }
     slot.register_approval("r1", future, slot.append("permission", command, json.dumps(meta)))
     if changed:
-        script.write_text("rm -rf build\n")
+        script.write_text("rm -rf build\n", newline="\n")
     async with TestClient(TestServer(app)) as client:
         response = await client.post(
             "/api/chat/slots/selected/approve",
@@ -337,7 +337,7 @@ async def test_no_command_grant_is_saved_from_a_card_whose_script_changed(tmp_pa
 @pytest.mark.asyncio
 async def test_a_teammates_new_card_gives_the_owners_reason_and_no_script_text(tmp_path):
     script = tmp_path / "clean.sh"
-    script.write_text("echo host-only-text\n")
+    script.write_text("echo host-only-text\n", newline="\n")
     changed = [{"path": str(script), "how": "changed"}]
 
     ident = gateway.keep_reading(f"bash {script.as_posix()}", cwd=str(tmp_path), changed=changed)

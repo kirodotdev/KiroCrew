@@ -9149,7 +9149,6 @@
       "s_delete_literal": "只永久删除名字正好是 {{path}} 的那一项",
       "s_unmark": "取消 {{path}} 中改动的待保存标记。文件保持原样",
       "s_unmark_from": "把 {{path}} 的待保存内容改成 {{name}} 里的样子。文件保持原样",
-      "s_found_kept": "找到的那些文件不会被删除",
       "s_docker_prune_images": "永久删除没有名字且没在用的容器镜像",
       "s_docker_prune_images_all": "永久删除所有没在用的容器镜像",
       "s_docker_prune_containers": "永久删除所有已停止的容器",

@@ -9503,7 +9503,6 @@
       "s_delete_literal": "Elimina definitivamente solo l’elemento chiamato esattamente {{path}}",
       "s_unmark": "Togli il segno alle modifiche in {{path}}. I file restano come sono",
       "s_unmark_from": "Porta ciò che è segnato in {{path}} com’è in {{name}}. I file restano come sono",
-      "s_found_kept": "I file trovati non vengono eliminati",
       "s_docker_prune_images": "Elimina definitivamente le immagini dei container senza nome e non in uso",
       "s_docker_prune_images_all": "Elimina definitivamente tutte le immagini dei container non in uso",
       "s_docker_prune_containers": "Elimina definitivamente tutti i container fermi",

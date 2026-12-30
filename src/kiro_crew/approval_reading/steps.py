@@ -25,6 +25,7 @@ class Script(NamedTuple):
 
     text: str | None
     reason: str = ""
+    crlf: bool = False  # its lines ended in CRLF; only Python reads that as written
 
 
 #: How much a step's heading deserves an effect over the others of the same step.
@@ -303,7 +304,7 @@ def _counted(args: list[ShellWord]) -> list[str | None]:
 
 
 def _count(targets: list[str | None]) -> int:
-    if not targets or any(t is None or any(c in t for c in "*?[{") for t in targets):
+    if not targets or any(t is None or any(c in t for c in "*?[{$") for t in targets):
         return 0
     return len(targets)
 

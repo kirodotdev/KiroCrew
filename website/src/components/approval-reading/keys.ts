@@ -919,7 +919,6 @@ export const MESSAGE_KEYS: Readonly<Record<string, string>> = {
   's.delete_literal': 'components.approvalReading.s_delete_literal',
   's.unmark': 'components.approvalReading.s_unmark',
   's.unmark_from': 'components.approvalReading.s_unmark_from',
-  's.found_kept': 'components.approvalReading.s_found_kept',
   's.docker_prune_images': 'components.approvalReading.s_docker_prune_images',
   's.docker_prune_images_all': 'components.approvalReading.s_docker_prune_images_all',
   's.docker_prune_containers': 'components.approvalReading.s_docker_prune_containers',

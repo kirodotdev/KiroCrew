@@ -9503,7 +9503,6 @@
       "s_delete_literal": "Eliminar permanentemente solo el elemento llamado exactamente {{path}}",
       "s_unmark": "Desmarcar los cambios en {{path}}. Los archivos quedan como están",
       "s_unmark_from": "Poner lo marcado para guardar en {{path}} como está en {{name}}. Los archivos quedan como están",
-      "s_found_kept": "Los archivos encontrados no se eliminan",
       "s_docker_prune_images": "Eliminar permanentemente las imágenes de contenedor sin nombre y sin uso",
       "s_docker_prune_images_all": "Eliminar permanentemente todas las imágenes de contenedor sin uso",
       "s_docker_prune_containers": "Eliminar permanentemente todos los contenedores detenidos",

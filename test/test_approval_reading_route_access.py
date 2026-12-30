@@ -17,7 +17,7 @@ from kiro_crew.dashboard.token_auth import token_auth_middleware
 
 def _kept(tmp_path) -> str:
     script = tmp_path / "s.sh"
-    script.write_text("echo SCRIPTTEXT\nrm -rf /data/LOSSTARGET\n")
+    script.write_text("echo SCRIPTTEXT\nrm -rf /data/LOSSTARGET\n", newline="\n")
     ident = gateway.keep_reading(f"bash {script.as_posix()}", cwd=str(tmp_path), why="ask")
     return f"/api/approvals/reading/{ident}"
 

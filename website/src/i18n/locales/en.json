@@ -4560,7 +4560,6 @@
       "s_delete_literal": "Permanently delete only the one item named exactly {{path}}",
       "s_unmark": "Unmark the changes in {{path}}. The files stay as they are",
       "s_unmark_from": "Set what is marked for saving in {{path}} to how it is in {{name}}. The files stay as they are",
-      "s_found_kept": "The files that were found are not deleted",
       "s_docker_prune_images": "Permanently delete container images that have no name and are not in use",
       "s_docker_prune_images_all": "Permanently delete every container image not in use",
       "s_docker_prune_containers": "Permanently delete all stopped containers",

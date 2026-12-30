@@ -483,10 +483,9 @@ def _curl(values: list[str], context: Context) -> list[Say]:
         out += [("d.send_file", {"path": name(path), "to": url}) for path in files]
     elif sent:
         out += _one("d.send", to=url)
-    elif method not in ("", "GET", "HEAD"):
-        out = _one("d.web_change", to=url)
-    elif not out:
-        out = _one("d.download", url=url)
+    elif not out:  # a delete with nothing sent has its line already
+        read = method in ("", "GET", "HEAD")
+        out = _one("d.download", url=url) if read else _one("d.web_change", to=url)
     saved = flags.get("-o", flags.get("--output"))
     if WGET_KEEPS in flags:
         out += _one("d.save_download_new", path=name(flags[WGET_KEEPS]))

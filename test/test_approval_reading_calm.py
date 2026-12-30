@@ -300,3 +300,10 @@ def test_a_long_here_document_is_still_read_whole() -> None:
 
 def test_a_remote_tracking_branch_is_deleted_without_a_merge_check() -> None:
     assert "s.delete_branch" in _keys("git branch -dr origin/old")
+
+
+def test_the_unread_tail_keeps_its_blank_lines() -> None:
+    tail = 'echo "a\n\nb  \nc"'
+    step = analyzer.analyze("ls\necho " + LONG + "\n" + tail, {})["steps"][-1]
+    drawn = ["".join(s["t"] for s in line["segs"]) for line in step["lines"]]
+    assert drawn[-4:] == ['echo "a', "", "b  ", 'c"']

@@ -9149,7 +9149,6 @@
       "s_delete_literal": "이름이 정확히 {{path}}인 항목 하나만 영구 삭제",
       "s_unmark": "{{path}}의 변경 사항 표시 해제. 파일은 그대로 유지됨",
       "s_unmark_from": "{{path}}에서 저장할 것으로 표시된 내용을 {{name}} 상태로 설정. 파일은 그대로 유지됨",
-      "s_found_kept": "찾은 파일은 삭제되지 않음",
       "s_docker_prune_images": "이름이 없고 사용하지 않는 컨테이너 이미지 영구 삭제",
       "s_docker_prune_images_all": "사용하지 않는 모든 컨테이너 이미지 영구 삭제",
       "s_docker_prune_containers": "중지된 모든 컨테이너 영구 삭제",

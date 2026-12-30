@@ -109,13 +109,14 @@ def read_script(path: str, cwd: str, marks: dict[str, str | None] | None = None)
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return Script(None, "not_regular")
-    # A shell takes a carriage return as part of a word; splitting lines on it would
-    # show other code than what runs.
-    if "\r" in text:
+    # A lone carriage return is never split on. CRLF is flagged: a shell takes its
+    # CR as part of a word, so only a Python script is shown with it.
+    lines = text.replace("\r\n", "\n")
+    if "\r" in lines:
         return Script(None, "unresolved")
     if marks is not None:
         marks[path] = hashlib.sha256(data).hexdigest()
-    return Script(_redact(text))
+    return Script(_redact(lines), "", lines != text)
 
 
 def build(

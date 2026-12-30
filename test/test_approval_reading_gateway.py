@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-from kiro_crew.approval_reading import gateway
+from kiro_crew.approval_reading import analyzer, gateway, steps
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.history import ConversationLog
 
@@ -53,6 +54,34 @@ def test_a_large_script_is_not_shown(tmp_path):
 def test_a_binary_file_is_not_shown(tmp_path):
     (tmp_path / "bin.sh").write_bytes(b"\xff\xfe\x00")
     assert gateway.read_script("bin.sh", str(tmp_path)).reason == "not_regular"
+
+
+def test_crlf_is_read_for_python_only(tmp_path):
+    (tmp_path / "go.py").write_bytes(b"import os\r\nos.remove('old.txt')\r\n")
+    (tmp_path / "go.sh").write_bytes(b"echo hi\r\n")
+    python = gateway.build(f"python3 {(tmp_path / 'go.py').as_posix()}", str(tmp_path))
+    assert python["losses"] and not python["unchecked"]
+    shell = gateway.build(f"bash {(tmp_path / 'go.sh').as_posix()}", str(tmp_path))
+    assert shell["unchecked"] and "echo hi" not in str(shell)
+    (tmp_path / "cr.py").write_bytes(b"print(1)\rprint(2)\n")
+    assert gateway.read_script("cr.py", str(tmp_path)).reason == "unresolved"
+
+
+@pytest.mark.parametrize("shape", [str, Path.as_posix], ids=["native", "forward"])
+def test_the_limits_hold_for_a_full_path(tmp_path, shape):
+    # On Windows these are drive-letter paths, with either slash.
+    (tmp_path / "big.sh").write_bytes(b"#" * (gateway.MAX_SCRIPT_BYTES + 1))
+    (tmp_path / "bin.sh").write_bytes(b"\xff\xfe\x00")
+    assert gateway.read_script(shape(tmp_path / "big.sh"), "").reason == "too_large"
+    assert gateway.read_script(shape(tmp_path / "bin.sh"), "").reason == "not_regular"
+    assert gateway.read_script("//host/share/go.sh", "").reason == "not_regular"
+
+
+def test_a_drive_path_is_a_full_path_on_windows(monkeypatch):
+    monkeypatch.setattr(steps, "_DRIVES", True)
+    assert steps.full_path("C:/work/go.sh") and steps.full_path("C:\\work\\go.sh")
+    assert not steps.full_path("C:go.sh")
+    assert analyzer.files_run("bash C:/work/go.sh") == ["C:/work/go.sh"]
 
 
 async def _read(command: str, why: str = "") -> dict | None:
@@ -129,7 +158,7 @@ async def test_a_card_is_answerable_while_its_command_is_still_being_read(tmp_pa
 
 def test_a_teammate_gets_the_loss_lines_of_a_script_without_its_text(tmp_path):
     script = tmp_path / "clean.sh"
-    script.write_text("echo cleaning-marker\nrm -rf build\n")
+    script.write_text("echo cleaning-marker\nrm -rf build\n", newline="\n")
     reading = gateway.build(f"bash {script.as_posix()}", str(tmp_path))
     shared = reading["shared"]
     assert [w["k"] for w in shared["steps"][0]["warnings"]]

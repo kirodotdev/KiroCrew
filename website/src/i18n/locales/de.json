@@ -9326,7 +9326,6 @@
       "s_delete_literal": "Nur das eine Element mit dem genauen Namen {{path}} endgültig löschen",
       "s_unmark": "Vormerkung der Änderungen in {{path}} aufheben. Die Dateien bleiben unverändert",
       "s_unmark_from": "Das Vorgemerkte in {{path}} auf den Stand von {{name}} setzen. Die Dateien bleiben unverändert",
-      "s_found_kept": "Die gefundenen Dateien werden nicht gelöscht",
       "s_docker_prune_images": "Container-Images ohne Namen, die nicht genutzt werden, endgültig löschen",
       "s_docker_prune_images_all": "Jedes nicht genutzte Container-Image endgültig löschen",
       "s_docker_prune_containers": "Alle angehaltenen Container endgültig löschen",

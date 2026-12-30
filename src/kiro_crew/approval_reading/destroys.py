@@ -44,6 +44,12 @@ _FIND_OPERANDS = frozenset(
 _FIND_OUTPUTS = frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"})
 _REMOVERS = ("rm", "rmdir", "shred", "unlink")
 _FILE_NAME = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
+#: Cloud operations whose last bare word is a file they write here.
+_SAVES_A_FILE = frozenset(
+    {("location", "get-map-tile"), ("location", "get-tile"), ("location", "get-map-glyphs"),
+     ("location", "get-map-sprites"), ("location", "get-map-style-descriptor"),
+     ("s3api", "get-object"), ("lambda", "invoke")}
+)  # fmt: skip
 #: Flags that make a reading git subcommand run a program the command names.
 _GIT_RUNS = ("--upload-pack", "--receive-pack", "--exec", "--open-files-in-pager")
 _GIT_READS = frozenset(
@@ -285,8 +291,6 @@ class _Destroys:
             recursive = any(v == "--recursive" or _short_flag(v, "rR") for v in options)
             key = "s.delete_tree" if recursive else "s.delete_path"
             step.say(key, _DELETE, "bad", path=", ".join(map(said_name, literal)))
-            if len(literal) == len(operands):
-                step.say("s.found_kept", _DELETE, "bad")
         # "{}.bak" is another file than the one found.
         if not operands or any("{}" in v and v != "{}" for v in operands):
             step.say("s.delete_files", _DELETE, "bad")
@@ -491,6 +495,11 @@ class _Destroys:
         elif command and len(plain) > 1:
             for key, args in cloud(service, plain[1][1], values, calm):
                 step.say(key, _CLOUD, **args)
+            last = values[-2:]
+            if (service, plain[1][1]) in _SAVES_A_FILE and len(last) == 2:
+                # The bare last word is the file; after a "--name" it is that option's value.
+                if not last[1].startswith("-") and not last[0].startswith("--"):
+                    step.say("s.write_file", _CLOUD, path=said_name(last[1]))
             if command == "s3 sync" and "--delete" in values:
                 paths = [v for _, v in plain[2:4]]
                 if len(paths) == 2:
