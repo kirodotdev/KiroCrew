@@ -353,11 +353,13 @@ def no_agent_socket(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     """Name the host for a test that counts strands' lines, and hand back the patcher.
 
     strands' member line asks whether this process serves an agent socket, off native
-    Windows (``member_dispatch_backends``). Named here, neither a path another test
-    left bound in this process nor the host can move a count.
+    Windows and off pid 1 (``member_dispatch_backends``). Named here, neither a path
+    another test left bound in this process, nor the host, nor the pid pytest runs
+    as can move a count.
     """
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
     monkeypatch.setattr(agent_ipc, "agent_socket_bound", lambda: False)
+    monkeypatch.setattr("os.getpid", lambda: 4242)
     return monkeypatch
 
 
