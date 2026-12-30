@@ -329,7 +329,7 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(
 # Each value is sha256 of `git show MAIN_BASE:src/kiro_crew/<path>`. In CI's merge into
 # main each file is compared with main's copy at that first parent.
 MAINS_STATIC_FILE_SHAS = {
-    "config/prompt.md": "4700d64cc702d0addadb5dd0ddb0b7b7c7b2038ba3684387f8397474faea4f77",
+    "config/prompt.md": "f4af0a9c6261a562370d907338b4199f42caf1bb72055a61285e397ef65029cd",
     "builtin_skills/goal-conductor/SKILL.md": "6bab25ea10c2a13c14eec94f2497cd7d9ce10b90a1c1c0b098af02de2e2f0af1",
     "builtin_skills/goal-conductor/references/dispatch.md": "f74017d68c6456603e43a5d212a07452bef0c073086504c475c30c0288923907",
     "builtin_skills/goal-conductor/references/patrol-statuses.md": "078f44e2ce1f4c013e40ca42bf6f667ba6798002c0eb5462a74736dbb8a5bd01",
@@ -341,7 +341,7 @@ MAINS_STATIC_FILE_SHAS = {
     "docs/dynamic-subagent-sizing.md": "9b0e976936f814e1cc33f3d3b4ee67a504bb42bbfb1c7e6b46fda259a27c2106",
     "docs/memory-and-learning.md": "37bd603dc5042e9e3661f46ec33cacd4e8e98b2847cd5affa35ec81cd28b8637",
     "docs/session-control.md": "6575a51fc689ca17e980d6ae5d89e152487ee31d53a2b300fa57d56aa8889072",
-    "docs/subagents.md": "4ddcdfa6c5bfe469650ab8b03648dd965c16c00e6ee5617e472c2f01e697d9e4",
+    "docs/subagents.md": "0b031820497aa7550f44c1ac3bd372a7e7bfc5725dade79244296754230807d0",
     "docs/work-ledger.md": "5d55d09a12e0aed71ac2a918704c181c3112cc5d4b3a100ac9689ae3d585034c",
 }
 
