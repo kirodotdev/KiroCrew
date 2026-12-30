@@ -923,9 +923,19 @@ card's Reads takes effect and is written when the chat's turn takes the card's a
 after the press is answered. A refused write raises the not-saved notice and refuses
 nothing (refusing would also refuse the card's pending call), so a crash before that
 write starts the chat with less than the owner chose, never more. Each entry holds its session key and whether it is kept: an owner's
-own mode is, a worker's inherited posture (`_posture_inherited`), a Profile-seeded
-crewmate chat (`_member_approval_seeded`) and a card-scoped crew-member trust
-(`_trust_card_scoped`) are not. Nothing is written before this process's boot has
+own mode is, a worker's inherited posture (`_posture_inherited`), a
+crewmate chat on the mode its Profile seeded (`_member_approval_seeded`) and a card-scoped crew-member trust
+(`_trust_card_scoped`) are not. A crewmate chat is kept while it holds the mode the owner picked in
+that chat (`_own_mode`: Normal, Reads, Approve for me, or a Trust with its owner marker). One
+function stores it, for a finished pick in that chat that is still the newest one
+(`mode_scope.keep_own_mode`), and every other write of the chat's mode clears it
+(`chat_trust_restart.clear_own_mode`). Its entry
+names the Profile mode last compared with the chat (`over`), and says `keep: false`, so a release that does not read
+`over` keeps no mode it cannot compare with the Profile. The restore gives the pick back while the Profile
+still has that mode, and marks the chat seeded, so its next turn does not seed over it. A Profile that
+changed while the gateway was down ends the pick, and the chat takes the Profile's mode at its next
+turn; one that cannot be read ends nothing. After a pick made while the settings that name the Bot
+could not be read (`over: "unread"`), only a stricter Profile ends it. Nothing is written before this process's boot has
 taken the previous record. `_restore_dashboard_sessions` takes it before the open-tab
 restore and, after it, gives each kept chat its mode back with the picker's own
 writes (every slot sharing the session, the stored `approval_policy`, the

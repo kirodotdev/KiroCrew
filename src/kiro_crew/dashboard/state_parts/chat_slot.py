@@ -11,7 +11,7 @@ from kiro_crew.approval_mode_policy import session_mode_permitted
 from kiro_crew.dashboard import deferred_steer
 from kiro_crew.dashboard import run_clock as _run_clock
 from kiro_crew.dashboard.bot_worker_jobs import note_trust_lost
-from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
+from kiro_crew.dashboard.chat_trust_restart import clear_own_mode, note_trust_changed
 from kiro_crew.dashboard.recovery_replays import RecoveryReplays
 from kiro_crew.dashboard.side_state import SideState
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
@@ -146,10 +146,12 @@ class _ChatSlot:
         "_trust_card_scoped",
         "_trust_owner_set",
         "_mode_own_pick",
+        "_own_mode",
         "_trust_scope",
         "_trust_reads_held",
         "_posture_inherited",
         "_member_approval_seeded",
+        "_member_approval_from",
         "_trusted_patterns",
         "_trusted_pattern_deadlines",
         "_deny_waivers",
@@ -744,10 +746,12 @@ class _ChatSlot:
     _trust_card_scoped: bool
     _trust_owner_set: bool
     _mode_own_pick: bool
+    _own_mode: str
     _trust_scope: str
     _trust_reads_held: bool
     _posture_inherited: bool
     _member_approval_seeded: bool
+    _member_approval_from: str | None
     _trusted_patterns: set[str]
     _trusted_pattern_deadlines: dict[str, GrantDeadline]
     _deny_waivers: set[str]
@@ -1381,6 +1385,7 @@ class _ChatSlot:
     # mode right away, so a grant ended just before a crash is not kept by the next boot.
     @_trust.setter
     def _trust(self, value: bool) -> None:
+        clear_own_mode(self, "trust", value)
         was = getattr(self, "_trust_held", False)
         self._trust_held = bool(value) and session_mode_permitted("trust")
         if self._trust_held != was:
@@ -1394,6 +1399,7 @@ class _ChatSlot:
 
     @_trust_reads.setter
     def _trust_reads(self, value: bool) -> None:
+        clear_own_mode(self, "trust_reads", value)
         was = getattr(self, "_trust_reads_held", False)
         self._trust_reads_held = bool(value) and session_mode_permitted("trust_reads")
         if self._trust_reads_held != was:

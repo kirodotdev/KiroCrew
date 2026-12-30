@@ -2996,7 +2996,8 @@ by the dotted key or inside an `agents.<name>` object, refuses a value outside
 stored value outside them (a hand edit, `config set --file`) still loads as `""`,
 so the thread opens in `trust` as before, and the loader logs one warning naming
 the Bot and the value on each disk read (#53340). A stored choice is applied as stored, a grant already on the slot is
-kept, and the seed runs once per in-memory slot (`_member_approval_seeded`).
+kept, and the seed runs once per in-memory slot (`_member_approval_seeded`), and not after a mode the
+owner picked in the chat.
 YOLO is never a Bot setting: it is process-global.
 The **Summarize old messages at** row is the Bot's `autocompact_pct`
 (`agents.<name>.autocompact_pct`, #37072): how full each of its chats may get,
@@ -3037,11 +3038,20 @@ once per live slot and before the provider is claimed
 the conductor) and each worker (a `template` record on `kirocrew-mate-worker`
 carrying the Bot's `member_id`), so a session restored, revived or resumed
 after a restart runs under the Bot's Permissions instead of asking for
-every tool. A session that belongs to a local grant
+every tool. A mode the owner picked in one of these chats comes back over a restart instead,
+while the Bot's Permissions are what they were ([session](session.md), "A chat's Trust or Read
+mode is kept"). A session that belongs to a local grant
 (`crew_api_app_turn.grant_of`) is not seeded. A worker opened by the conductor takes the record's mode at birth,
 not the thread's live grant, read once its own record is on disk
 (`crewmate_approval.seed_new_worker`), so a Profile change saved while the
-worker was being created still reaches it. The governance ceiling still decides each call
+worker was being created still reaches it. A mode written into `config.json` by hand reaches
+no open chat. Each slot keeps the Profile mode it was seeded or saved with
+(`_member_approval_from`), the one the two files give together, so after a Profile save it is
+the mode `config.local.json` names, where it names one (`crewmate_approval.taken_by_save`).
+A mode the owner picked in a chat that a restart gives back (`chat_trust_restart.py`) is
+compared with it: a Profile mode changed since ends the pick. A pick made before the chat's
+first turn is compared the same way: the pick first seeds the chat as that turn would
+(`crewmate_approval.seed_before_pick`). The governance ceiling still decides each call
 (`test/test_crewmate_worker_approval.py`). The profile locks its pickers while the
 thread is opening or refused.
 
