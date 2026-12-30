@@ -74,8 +74,7 @@ async def maybe_start_webex(orch: "GatewayOrchestrator") -> "WebexClient | None"
         assert orch.sessions is not None and orch.ctx_builder is not None
 
         allowed_emails: frozenset[str] = (
-            _coerce_lowered(list(getattr(orch, "_webex_allowed_emails", []) or []))
-            or frozenset()
+            _coerce_lowered(list(getattr(orch, "_webex_allowed_emails", []) or [])) or frozenset()
         )
         if not allowed_emails:
             logger.warning(
