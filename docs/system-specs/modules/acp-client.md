@@ -5167,13 +5167,18 @@ with background jobs on read such a turn. Design record:
   with work that does not need their results; and that each result arrives by itself,
   between two tool calls or as a new turn. A chat also reads that a turn ending with the request still open leaves
   something to wake it with each result it still needs (`sections._CHAT_WAKES`: a job's
-  end, a sub-agent's result, a watch); a run does
-  not, since nothing resumes a sub-agent for its child's result and no run hosts a
-  watch. An outside
+  end, a sub-agent's result, a watch, or its own `schedule` for a check at a time the user
+  set, a longer pause, or what no command can check), and that a pause of up to about five
+  minutes is a job as well. A conductor's rule has neither the pause nor
+  `schedule` (`sections.JOBS_CONDUCTOR_PROCESS_RULE`): its spec approves `wait` and
+  `monitor_start` in advance, and neither that tool nor its shell, so each call would show an
+  approval card. A run reads none of this, since nothing resumes a sub-agent for its child's result and no run hosts a
+  watch or can use `schedule`. An outside
   system a command can check is watched by one such job that
   loops the check, prints a line each round (KAS starts a check-in turn for a job
   silent for minutes) and is bounded; `wait` is kept for a state no command can
-  check. On native Windows the loop is put in words (`sections.windows_cron_section`).
+  check: in a chat only when `schedule` is missing or refuses, in a run always, since the
+  gateway refuses a run's `schedule`. On native Windows the loop is put in words (`sections.windows_cron_section`).
   KAS reports a job's end and no line it prints, so to act on such a line (a server is
   ready, an error) the model starts a second job that searches the first one's log file
   and ends on that line; its end is the wake.
@@ -5504,7 +5509,14 @@ with background jobs on read such a turn. Design record:
   `KasJobsFrameQueue`, `bt.session_jobs_record`), so these moves follow the same switches
   as KAS's own. `steer()` never waits for a move: an outcome other than `moved`, an error
   or no answer is one log line, and the message then waits for the command as it does with
-  no move. While a command is on its way out, or was moved less than a tick ago, the
+  no move. KAS answers `not_movable` for a command whose first word is `sleep`
+  (`Start-Sleep` too on PowerShell) and makes no job of one that asks for it either, so
+  `sections._CHAT_WAKES` has a chat write a short pause as `date; sleep 180; <command>` with
+  the flag. A longer one goes to `schedule`: a job silent for five minutes gets check-in
+  turns. `sleep` is on the read-only list (`security/readonly_bash.py`), so the pause adds no
+  approval card before a read. A run is not told this: no person writes to it, and before a
+  command that a remembered grant covers the joined line can ask for an approval the command
+  alone does not need. While a command is on its way out, or was moved less than a tick ago, the
   client's `steer_moving_command` is true, and a Bot's chat holds its cancel back
   ([session](session.md)); a command whose move failed does not count.
 - **How long a job runs, and how many.** A job runs for at most `MAX_RUN_SECS`, 2 hours
