@@ -185,8 +185,20 @@ shown and waits for the next turn.
    is no proof: no crash path. The path runs only when the value is at most 30 minutes
    old, the planned record's own age limit (`restart_resume._INTENT_MAX_AGE_SECS`). A
    quit on purpose, or a crash followed by long downtime, resumes and wakes nothing.
-2. **Cut runs.** The boot builds the set the planned path would have recorded, from
-   the orphans, with the planned path's exclusions: execution started, result not
+   Two more markers sit beside the dump. Every planned exit (a signal, Ctrl+C once or
+   twice, a quit, a restart, an update) creates `<dump>.stopping` before it writes any
+   record, so a planned exit killed on its way is no crash, and a marker that cannot be
+   read counts as there. A start creates `<dump>.restored` once its own restore ended:
+   the chats' records taken, the boot sweep done and the stop's wake record dropped.
+   Without it the crashed start may hold the last stop's records half acted on, so the
+   next start follows the records left and acts on no crash. Only the newest dump of
+   another start decides, and one whose owner is not confirmed dead is no crash. One crash
+   proves once: the start that takes it creates `<dump>.used` first, and a start that
+   finds it there acts on nothing; rotation keeps a fresh claimed dump, and a dump a
+   later start came up healthy after proves nothing. Whether a planned record still waits plays no part.
+2. **Cut runs.** Each run records the start that ran it (its dump's name). The boot
+   builds, from the orphans the crashed start ran, the set the planned path would have
+   recorded, with the planned path's exclusions: execution started, result not
    whole, persistent memory, conversation on disk; not a run that parents another
    orphan. The planned path also skips a run whose parent chat it resumes; the boot
    resumes no chat, so a run under a cut chat continues too. That chat's Resume refuses
@@ -216,6 +228,7 @@ shown and waits for the next turn.
 | counts written before dispatch; an unreadable file reads as spent | a crash between count and start, or a damaged file, opening a cap |
 | 2 wake attempts per notice | a turn that fails before reading its prompt, woken for ever |
 | clean-exit mark and 30-minute heartbeat age | a deliberate quit, or old work, resuming silently |
+| stop mark, restore mark and the run's own start | a stop killed on its way, or a start killed in its restore, acting on one run or chat twice |
 
 There is no cap across all runs: each run and each chat is bounded on its own.
 

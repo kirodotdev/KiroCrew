@@ -34,10 +34,12 @@ from kiro_crew.auth.login.endpoints import (
     social_service_url,
 )
 from kiro_crew.auth.login.reach import ReachCheck
+from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED, ORGANIZATION_BLOCKED_CODE
 from kiro_crew.auth.refresh import (
     HTTP_TIMEOUT,
     IdentitySignedOut,
     RefreshBlocked,
+    RefreshBlockedByOrganization,
     RefreshError,
     RefreshRejected,
     ensure_fresh,
@@ -315,6 +317,8 @@ def _profile_region(arn: str) -> str:
 
 def _lookup_failure_answer(err: control_plane.ControlPlaneError) -> dict[str, Any]:
     """The poll's answer for a profile lookup that failed after the sign-in was approved."""
+    if isinstance(err, control_plane.ControlPlaneBlocked):
+        return {"status": "error", "code": ORGANIZATION_BLOCKED_CODE}
     throttled = isinstance(err, control_plane.ControlPlaneThrottled)
     answer: dict[str, Any] = {
         "status": "error",
@@ -699,7 +703,7 @@ class KasLoginService:
                 auth = await builder_id.start_device_authorization(
                     client, region=region, start_url=start_url, session=session
                 )
-            except builder_id.StartUrlRejectedError:
+            except (builder_id.StartUrlRejectedError, builder_id.OrganizationBlockedError):
                 raise
             except builder_id.BuilderIdAuthError as err:
                 logger.info("stored SSO-OIDC client refused, registering a new one: %s", err)
@@ -960,6 +964,10 @@ class KasLoginService:
                 provider=pending.provider,
                 session=session,
             )
+        except builder_id.OrganizationBlockedError as err:
+            logger.warning("oidc device poll failed: %s", err)
+            await self._forget(login_id)
+            return {"status": "error", "code": ORGANIZATION_BLOCKED_CODE}
         except builder_id.BuilderIdAuthError as err:
             # expired_token and terminal rejections: unrecoverable for this login_id.
             logger.warning("oidc device poll failed: %s", err)
@@ -1125,6 +1133,8 @@ class KasLoginService:
             raise ProfileChoiceUnavailable(
                 "sign_in_expired", "This sign-in has expired. Sign in again."
             ) from None
+        except RefreshBlockedByOrganization:
+            raise ProfileChoiceUnavailable(*ORGANIZATION_BLOCKED) from None
         except RefreshError as err:
             # The type only: the message quotes the issuer's answer.
             logger.warning("could not renew the stored sign-in (%s)", type(err).__name__)
@@ -1139,6 +1149,8 @@ class KasLoginService:
                 viewer_cps_url=await _relay_viewer_cps_url(),
                 token_type="EXTERNAL_IDP" if token.identity == "external_idp" else "",
             )
+        except control_plane.ControlPlaneBlocked:
+            raise ProfileChoiceUnavailable(*ORGANIZATION_BLOCKED) from None
         except control_plane.ControlPlaneError as err:
             logger.warning("could not list the stored sign-in's Kiro profiles: %s", err)
             raise ProfileChoiceUnavailable(
@@ -1147,6 +1159,8 @@ class KasLoginService:
         profiles = listing.profiles
         if len(profiles) < 2 and listing.incomplete:
             # A control plane failed, so another profile may only be unlisted.
+            if listing.blocked:
+                raise ProfileChoiceUnavailable(*ORGANIZATION_BLOCKED)
             raise ProfileChoiceUnavailable(
                 "profile_lookup_failed", "Could not look up your Kiro profiles. Try again."
             )

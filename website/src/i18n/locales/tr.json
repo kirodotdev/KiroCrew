@@ -11247,6 +11247,8 @@
         "conversation_rejected_restarting": "Model hizmeti bu konuşmayı reddetmeye devam ediyor — model oturumu yeniden başlatılıyor ve yeniden deneniyor (bu sohbetin mesajları korunur; model çalışma bağlamını onlardan yeniden oluşturur)…",
         "credentials_refused": "Model sağlayıcısı ajanın kimlik bilgilerini reddetti. Bunları yenileyin, ardından mesajınızı yeniden gönderin. Ayrıntılar: {{detail}}",
         "credentials_reload_failed": "Ajan, yeniden başlatmanın ardından bulut kimlik bilgilerini yine yükleyemedi. Önce bunları düzeltin, ardından mesajınızı yeniden gönderin. Sağlayıcının iletisi: {{detail}}",
+        "organization_blocked": "Kuruluşunuzun güvenlik ayarları Kiro'yu engelliyor. Kuruluşunuzun ağına veya VPN'ine bağlı değilseniz bağlanıp yeniden deneyin. Bu işe yaramazsa yöneticinizden Kiro'ya izin vermesini isteyin.",
+        "organization_blocked_recovered": "Kuruluşunuzun güvenlik ayarları başta Kiro'yu engelledi. Şimdi çalışıyor.",
         "credentials_reloading": "Ajan bulut kimlik bilgilerini yükleyemedi — bunları yeniden yüklemek için ajan yeniden başlatılıyor…",
         "crew_name_undispatchable": "Bu ileti dizisinin ekip adı gönderilemiyor. Botu yeniden adlandırın veya yeniden oluşturun.",
         "crew_turn_no_permit": "Bu ekibin turu hiç başlamadı: boş bir arka plan turu yuvası bekledi ve vazgeçti. Hiçbir şey çalıştırılmadı ve hiçbir şey geri alınmadı. Ekip, bir sonraki sinyalinde veya boşta döngüsünde yeni bir tur alır; filo sınırda kuyruğa giriyorsa `dashboard.max_background_turns` değerini yükseltin.",

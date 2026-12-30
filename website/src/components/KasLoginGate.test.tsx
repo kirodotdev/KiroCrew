@@ -825,6 +825,7 @@ describe('KasLoginGate', () => {
       "AWS found no Identity Center for this URL in this Region. Check the URL for a typo; if it is right, set Region to the Region your company's Identity Center is in.",
       [START_URL, REGION],
     ],
+    [400, 'organization_blocked', '', 'Sign-in failed', "Your organization's security settings are blocking Kiro. If you're not on your organization's network or VPN, connect and try again. If that doesn't help, ask your admin to allow Kiro.", []],
     [502, 'auth_service_unreachable', '', 'Check your connection', 'gateway detail (AWS: Invalid request)', []],
   ])('company SSO: a %i %s (%s) begin error names the field to fix, in the catalog\'s words', async (status, code, reason, headline, message, fields) => {
     const detail = 'gateway detail (AWS: Invalid request)'
@@ -844,7 +845,7 @@ describe('KasLoginGate', () => {
     if (code === 'region_not_served') expect(alert).not.toHaveTextContent('looks like us-east-1')
     // A sentence from the catalog replaces the gateway's English and AWS's raw answer.
     if (message !== detail) expect(alert).not.toHaveTextContent('(AWS:')
-    if (fields.length) expect(alert).not.toHaveTextContent('Check your connection')
+    if (code !== 'auth_service_unreachable') expect(alert).not.toHaveTextContent('Check your connection')
     // Only the named fields are invalid, and they point at the error that says why.
     for (const label of [START_URL, REGION]) {
       const input = screen.getByLabelText(label)
@@ -1296,6 +1297,11 @@ describe('KasLoginGate', () => {
     expect(
       await screen.findByRole('button', { name: 'Company SSO — I have an …awsapps.com/start URL' }),
     ).toBeInTheDocument()
+  })
+
+  it('tells a company sign-in its organization blocks to ask the admin to allow Kiro', async () => {
+    await companySsoPollAnswers('organization_blocked')
+    await expectCodedProblem("Your organization's security settings are blocking Kiro. If you're not on your organization's network or VPN, connect and try again. If that doesn't help, ask your admin to allow Kiro.")
   })
 
   it('a failed profile lookup offers Start over and never says there is no profile', async () => {

@@ -81,6 +81,7 @@ function ssoRefusalText(code: string, reason: string, keyOffered: boolean): stri
   }
   if (code === 'invalid_region') return i18nT('components.kasLogin.sso_region_not_a_name')
   if (code === 'region_not_served') return i18nT('components.kasLogin.sso_region_not_served')
+  if (code === 'organization_blocked') return i18nT('pages.chat.gatewayNotice.organization_blocked')
   if (code === 'start_url_or_region_rejected') {
     return i18nT('components.kasLogin.sso_refused_in_region')
   }
@@ -781,7 +782,9 @@ function Chooser({
                     ? i18nT('components.kasLogin.proxy_unsupported_title')
                     : beginErrorCode === 'browser_not_local'
                       ? undefined
-                      : i18nT('components.kasLogin.could_not_start_sign_in')
+                      : beginErrorCode === 'organization_blocked'
+                        ? i18nT('components.kasLogin.sign_in_failed')
+                        : i18nT('components.kasLogin.could_not_start_sign_in')
         }
         message={ssoRefusalText(beginErrorCode, beginErrorReason, keyOffered) || beginError || null}
         report={beginErrorReport}
@@ -1119,13 +1122,15 @@ function SignInProblem({
       ? i18nT('components.kasLogin.connection_lost_body')
       : code === 'no_kiro_profile'
         ? i18nT('components.kasLogin.no_kiro_profile_body')
-        : code === 'profile_lookup_throttled'
-          ? i18nT('components.kasLogin.profile_lookup_throttled_body')
-          : lookupTitle
-            ? i18nT('components.kasLogin.profile_lookup_unfinished_body')
-            : code === 'profile_lookup_failed'
-              ? i18nT('components.kasLogin.profile_lookup_failed_body')
-              : ''
+        : code === 'organization_blocked'
+          ? i18nT('pages.chat.gatewayNotice.organization_blocked')
+          : code === 'profile_lookup_throttled'
+            ? i18nT('components.kasLogin.profile_lookup_throttled_body')
+            : lookupTitle
+              ? i18nT('components.kasLogin.profile_lookup_unfinished_body')
+              : code === 'profile_lookup_failed'
+                ? i18nT('components.kasLogin.profile_lookup_failed_body')
+                : ''
   // The poll answered, so no request failed and the journal holds nothing for
   // this sentence. The hand-off gets what the screen shows: the poll's code,
   // the headline, and the status and type Kiro sent.

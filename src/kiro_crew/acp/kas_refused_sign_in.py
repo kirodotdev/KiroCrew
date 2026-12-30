@@ -9,8 +9,8 @@ out". On the Crew-owned route Crew can ask: it renews the served token once
   says so, before any renewal, since no token opens it.
 - The renewal is refused, or nothing is stored: the error stays as it was, with the
   sign-in card.
-- No live token is left and its renewal only failed for now: a terminal error that says
-  the sign-in could not be renewed, with no sign-in card.
+- The organization's own rule refused the renewal, or no live token is left and its renewal
+  only failed for now: a terminal error that says so, with no sign-in card.
 - Crew now holds another token than the engine was served: ``credential_reload`` sends
   the turn down the one reset-and-run-again path every surface has. This engine did
   not ask for a new token, so a new process draws it.
@@ -75,12 +75,13 @@ async def raise_prompt_error(
         raise checked from None
 
 
-def _not_renewed(err: AcpError) -> AcpError:
+def _not_renewed(err: AcpError, *, organization_blocked: bool) -> AcpError:
     """The error for a renewal that failed without a refusal, with no live token left."""
-    from kiro_crew.agent_sdk.host_auth import KAS_SIGN_IN_NOT_RENEWED
+    from kiro_crew.agent_sdk.host_auth import renewal_failure
 
-    later = AcpError(KAS_SIGN_IN_NOT_RENEWED, transient=False, code=err.code, user_worded=True)
-    later.sign_in_not_renewed = True
+    text, tag = renewal_failure(organization_blocked)
+    later = AcpError(text, transient=False, code=err.code, user_worded=True)
+    setattr(later, tag, True)
     later.raw_detail = err.raw_detail
     return later
 
@@ -107,12 +108,12 @@ async def _checked(runtime: object, err: AcpError) -> AcpError | None:
     retry = False
     if not renewed_lately(served):
         bundle = bool(getattr(getattr(runtime, "kas_spawn_route", None), "bundle", False))
-        if await kas_host_auth.sign_in_refused(served, bundle=bundle):
-            return None
         try:
+            if await kas_host_auth.sign_in_refused(served, bundle=bundle):
+                return None
             answer = await kas_host_auth.answer_get_access_token(bundle=bundle)
-        except kas_host_auth.HostSignInNotRenewed:
-            return _not_renewed(err)
+        except kas_host_auth.HostSignInNotRenewed as exc:
+            return _not_renewed(err, organization_blocked=exc.organization_blocked)
         except kas_host_auth.HostAuthCallbackError:
             return None  # No live token to call the person signed in on.
         current = kas_host_auth.token_digest(answer["accessToken"])

@@ -106,7 +106,7 @@ from kiro_crew.task_models import (
     TaskStatus,
     VerificationStatus,
 )
-from kiro_crew.task_prompt import build_task_prompt, task_trigger_text
+from kiro_crew.task_prompt import build_task_prompt, checkout_note, task_trigger_text
 from kiro_crew.task_review_verdict import (
     read_review_verdict,
     rejected_step_hint,
@@ -1665,7 +1665,7 @@ async def self_review(
         ignored = await git_coord.ignored_paths(run)
         # Ignored paths, or an unreadable list: the reviewer must say that nothing is lost.
         need_verdict = bool(need_verdict or unexplained or ignored or ignored is None)
-        prompt = step_review_prompt(task, diff, ignored)
+        prompt = step_review_prompt(task, diff, ignored, checkout_note(run))
 
         client, *_ = await sessions.open_task_session(
             f"{SESSION_PREFIX}:{run.task_id}:runtime",

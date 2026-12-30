@@ -10,6 +10,7 @@ of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_answer_tasks``, ``_audit_tasks``, ``_kas_host_auth_logged``,
 ``_kas_host_auth_failure_logged``, ``_kas_served_token_digest``, ``_kas_sign_in_not_renewed``,
+``_kas_organization_blocked``,
 ``_mcp_consent_hooks``, ``_mcp_reattempts``, ``_mcp_sign_in``, ``_mcp_sign_in_apart``,
 ``_mcp_sign_in_ended_hooks``, ``_mcp_sign_in_offers``.
 
@@ -412,6 +413,9 @@ async def _answer_host_request(
         reason = str(exc)
         # Before the answer goes out: the engine's own error for the turn follows it.
         self._kas_sign_in_not_renewed = isinstance(exc, HostSignInNotRenewed)
+        self._kas_organization_blocked = (
+            isinstance(exc, HostSignInNotRenewed) and exc.organization_blocked
+        )
         if self._kas_host_auth_failure_logged != reason:
             self._kas_host_auth_failure_logged = reason
             logger.warning(
@@ -436,7 +440,7 @@ async def _answer_host_request(
         return
     # A served callback ends the failure run, so the next failure warns again.
     self._kas_host_auth_failure_logged = None
-    self._kas_sign_in_not_renewed = False
+    self._kas_sign_in_not_renewed = self._kas_organization_blocked = False
     if digest is not None:
         self._kas_served_token_digest = digest
     if not self._kas_host_auth_logged:
