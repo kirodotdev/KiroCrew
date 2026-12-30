@@ -252,15 +252,6 @@ def write_update_stem(
     fsync_dir(path.parent.parent)
 
 
-def recorded_updates() -> list[str]:
-    """The apps :func:`write_update_stem` holds a record for: none, unless one was cut."""
-    try:
-        names = os.listdir(member_records.named_records_dir(APP_UPDATE_TREES_KIND))
-    except FileNotFoundError:
-        return []
-    return sorted(name for name in names if APP_NAME_RE.fullmatch(name))
-
-
 def _read_update_record(app_name: str) -> str | None:
     """The stem line and, below it, the *prior* line of :func:`write_update_stem`."""
     try:

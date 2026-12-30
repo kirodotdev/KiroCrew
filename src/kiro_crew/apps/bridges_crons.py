@@ -1333,7 +1333,7 @@ async def reconcile_app_crons_for_execution(cron_service: Any) -> list[str]:
         """
         if not names:
             return set()
-        from kiro_crew.apps.protected_app_state import recorded_updates
+        from kiro_crew.apps.interrupted_updates import recorded_updates
 
         open_updates = recorded_updates()
         return {n for n in names if n in open_updates or _has_record(n)}

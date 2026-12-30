@@ -546,14 +546,14 @@ class TestCronServiceBridge:
         self, app_env, monkeypatch
     ):
         import kiro_crew.apps.bridges as bridges_mod
-        from kiro_crew.apps import protected_app_state
+        from kiro_crew.apps import interrupted_updates
 
         def _refused() -> list[str]:
             raise PermissionError("app-update-trees")
 
         rows = [{"name": "off", "enabled": False}]
         monkeypatch.setattr(bridges_mod, "list_apps", lambda **_kw: rows)
-        monkeypatch.setattr(protected_app_state, "recorded_updates", _refused)
+        monkeypatch.setattr(interrupted_updates, "recorded_updates", _refused)
         service = MagicMock()
         service.list_jobs_async = AsyncMock(return_value=[SimpleNamespace(created_by="app:off")])
         service.remove_jobs_by_owner = AsyncMock(return_value=["job-id"])

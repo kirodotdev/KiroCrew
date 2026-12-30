@@ -309,7 +309,7 @@ async def test_an_uninstall_killed_after_the_files_are_gone_stays_an_uninstall(
         killing.setattr(protected_app_state, "write_update_stem", _once_then(_die))
         with pytest.raises(_HardKill):
             manager.update_app(_source(tmp_path, "2.0.0"))
-    assert protected_app_state.recorded_updates() == [NAME]
+    assert interrupted_updates.recorded_updates() == [NAME]
     with monkeypatch.context() as killing:
         killing.setattr(manager, "_rmtree_app_dir", _remove_and_die)
         with pytest.raises(_HardKill):
@@ -383,10 +383,10 @@ async def test_an_app_another_process_holds_is_left_for_the_next_start(
 def test_a_finished_update_leaves_nothing_for_the_start_to_look_at(
     app_home: Path, tmp_path: Path
 ) -> None:
-    assert protected_app_state.recorded_updates() == []
+    assert interrupted_updates.recorded_updates() == []
     _installed(tmp_path)
     assert manager.update_app(_source(tmp_path, "2.0.0")).ok
-    assert protected_app_state.recorded_updates() == []
+    assert interrupted_updates.recorded_updates() == []
 
 
 @pytest.mark.asyncio

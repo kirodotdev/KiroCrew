@@ -12,10 +12,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from typing import Any
 
+from kiro_crew import member_records
 from kiro_crew.apps import protected_app_state, protected_app_ui
+from kiro_crew.apps.execution import APP_NAME_RE
 from kiro_crew.apps.manager_records import (
     _approved_grants_text,
     _parse_approved_grants,
@@ -62,6 +65,16 @@ def read_prior(name: str) -> dict[str, Any] | None:
     """What :func:`before_update` returned for the recorded update; ``None`` without one."""
     line = (protected_app_state._read_update_record(name) or "").partition("\n")[2]
     return json.loads(line) if line else None
+
+
+def recorded_updates() -> list[str]:
+    """The apps with a recorded update: none, unless one runs or was killed."""
+    kind = protected_app_state.APP_UPDATE_TREES_KIND
+    try:
+        names = os.listdir(member_records.named_records_dir(kind))
+    except FileNotFoundError:
+        return []
+    return sorted(name for name in names if APP_NAME_RE.fullmatch(name))
 
 
 def _approved_by_both(before: str | None, now: str | None) -> str | None:
@@ -137,7 +150,7 @@ async def recover_all() -> None:
     from kiro_crew.apps import manager
 
     try:
-        names = await asyncio.to_thread(protected_app_state.recorded_updates)
+        names = await asyncio.to_thread(recorded_updates)
     except Exception:  # noqa: BLE001 - recovery must not stop the start
         logger.warning("Could not list interrupted app updates", exc_info=True)
         return
