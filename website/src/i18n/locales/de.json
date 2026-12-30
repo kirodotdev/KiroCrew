@@ -24048,6 +24048,7 @@
     "send": "Senden",
     "sent_to": "An {{name}} gesendet",
     "settings": "Einstellungen für Entscheidungen",
+    "settings_auto_open": "Neue Karten automatisch öffnen",
     "settings_new_cards": "Neue Karten",
     "settings_new_first": "Zuerst",
     "settings_new_last": "Zuletzt",

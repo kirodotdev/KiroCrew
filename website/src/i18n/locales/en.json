@@ -10545,6 +10545,7 @@
     "send": "Send",
     "sent_to": "Sent to {{name}}",
     "settings": "Decision settings",
+    "settings_auto_open": "Auto-open new cards",
     "settings_new_cards": "New cards",
     "settings_new_first": "First",
     "settings_new_last": "Last",

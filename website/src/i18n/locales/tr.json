@@ -8469,6 +8469,7 @@
     "send": "Gönder",
     "sent_to": "{{name}} adlı Bot'a gönderildi",
     "settings": "Karar ayarları",
+    "settings_auto_open": "Yeni kartları otomatik aç",
     "settings_new_cards": "Yeni kartlar",
     "settings_new_first": "Başta",
     "settings_new_last": "Sonda",

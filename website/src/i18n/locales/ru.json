@@ -25120,6 +25120,7 @@
     "send": "Отправить",
     "sent_to": "Отправлено: {{name}}",
     "settings": "Настройки решений",
+    "settings_auto_open": "Открывать новые карточки автоматически",
     "settings_new_cards": "Новые карточки",
     "settings_new_first": "В начале",
     "settings_new_last": "В конце",

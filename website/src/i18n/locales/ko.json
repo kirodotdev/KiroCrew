@@ -23512,6 +23512,7 @@
     "send": "보내기",
     "sent_to": "{{name}}에게 보냄",
     "settings": "결정 카드 설정",
+    "settings_auto_open": "새 카드 자동으로 열기",
     "settings_new_cards": "새 카드",
     "settings_new_first": "맨 앞",
     "settings_new_last": "맨 뒤",

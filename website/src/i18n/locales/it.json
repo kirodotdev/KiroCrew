@@ -24584,6 +24584,7 @@
     "send": "Invia",
     "sent_to": "Inviato a {{name}}",
     "settings": "Impostazioni delle decisioni",
+    "settings_auto_open": "Apri automaticamente le nuove schede",
     "settings_new_cards": "Nuove schede",
     "settings_new_first": "All’inizio",
     "settings_new_last": "Alla fine",

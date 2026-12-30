@@ -24584,6 +24584,7 @@
     "send": "Enviar",
     "sent_to": "Enviado a {{name}}",
     "settings": "Ajustes de decisiones",
+    "settings_auto_open": "Abrir tarjetas nuevas automáticamente",
     "settings_new_cards": "Tarjetas nuevas",
     "settings_new_first": "Primero",
     "settings_new_last": "Al final",

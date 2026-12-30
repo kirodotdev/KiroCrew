@@ -5,11 +5,11 @@
 import { useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Settings } from 'lucide-react'
-import { Btn } from '../../components/ui'
+import { Btn, Toggle } from '../../components/ui'
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover'
 import { CARD_GLYPH_PX } from './constants'
 import { CARD_BUTTON, TRAY_BUTTON } from './trayPaint'
-import { NEW_CARD_ENDS,setTraySettings, type NewCardEnd, type TraySettings } from './traySettings'
+import { NEW_CARD_ENDS, opensNewCards, setTraySettings, type NewCardEnd, type TraySettings } from './traySettings'
 
 const NEW_KEY: Record<NewCardEnd, string> = { first: 'decisionCards.settings_new_first', last: 'decisionCards.settings_new_last' }
 
@@ -69,6 +69,7 @@ export function TraySettingsMenu({ settings, reduced, onCard }: TraySettingsMenu
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const panel = useRef<HTMLDivElement>(null)
+  const autoId = useId()
   const change = (v: boolean) => {
     if (!v && !reduced) fadeCopy(panel.current)
     setOpen(v)
@@ -102,6 +103,10 @@ export function TraySettingsMenu({ settings, reduced, onCard }: TraySettingsMenu
       >
         <div className="flex flex-col gap-2.5 px-1 pb-1 pt-1.5 text-[12.5px] leading-[1.3]">
         <Choice legend={t('decisionCards.settings_new_cards')} value={settings.newCards} onPick={v => setTraySettings({ newCards: v })} options={NEW_CARD_ENDS.map(v => ({ value: v, label: t(NEW_KEY[v]) }))} />
+        <div className="flex min-h-[30px] items-center gap-3 px-1 pointer-coarse:min-h-[44px]">
+          <label htmlFor={autoId} className="min-w-0 flex-1 cursor-pointer py-1">{t('decisionCards.settings_auto_open')}</label>
+          <Toggle id={autoId} checked={opensNewCards(settings, onCard === 'phone')} onChange={v => setTraySettings({ autoOpen: v })} />
+        </div>
         </div>
       </PopoverContent>
     </Popover>

@@ -23512,6 +23512,7 @@
     "send": "发送",
     "sent_to": "已发给 {{name}}",
     "settings": "决定卡设置",
+    "settings_auto_open": "新卡加入时自动打开",
     "settings_new_cards": "新卡放在",
     "settings_new_first": "最前",
     "settings_new_last": "最后",

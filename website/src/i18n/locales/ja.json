@@ -23512,6 +23512,7 @@
     "send": "送信",
     "sent_to": "{{name}} に送信しました",
     "settings": "決定カードの設定",
+    "settings_auto_open": "新しいカードを自動で開く",
     "settings_new_cards": "新しいカード",
     "settings_new_first": "先頭",
     "settings_new_last": "末尾",

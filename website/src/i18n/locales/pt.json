@@ -24584,6 +24584,7 @@
     "send": "Enviar",
     "sent_to": "Enviado para {{name}}",
     "settings": "Configurações das decisões",
+    "settings_auto_open": "Abrir novos cartões automaticamente",
     "settings_new_cards": "Novos cartões",
     "settings_new_first": "No início",
     "settings_new_last": "No fim",
