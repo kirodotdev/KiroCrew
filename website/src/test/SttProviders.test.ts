@@ -28,6 +28,7 @@ import {
   UNAVAILABLE_CODE_KEY,
   downloadLabel,
   localeLanguage,
+  modalUnavailableMessage,
   nextTranscribeLanguages,
   streamErrorMessage,
 } from '../lib/sttProviders'
@@ -112,6 +113,7 @@ describe('availability reasons', () => {
       'stt_codex_missing',
       'stt_codex_sandbox_unavailable',
       'stt_codex_voice_unavailable',
+      'stt_custom_model_unusable',
       'stt_disabled',
       'stt_extra_missing',
       'stt_import_failed',
@@ -216,10 +218,13 @@ describe('a streaming session that failed', () => {
     // `stt/engine.py`, plus `stt_model_missing`, which the socket also sends and which
     // needs different words below the composer than in the settings panel, and
     // `stt_consent_required`, the AWS consent gate's refusal of a Transcribe stream.
-    // `duplex_failed` comes from `lib/duplexVoice.ts`, for the desktop agent panel alone.
+    // `duplex_failed` and the codes of a start refused come from `lib/duplexVoice.ts`, for the desktop agent panel alone.
     // An omission renders the backend's English sentence.
     expect(Object.keys(STREAM_ERROR_CODE_KEY).sort()).toEqual([
       'duplex_failed',
+      'duplex_no_answer',
+      'duplex_no_permission',
+      'duplex_not_ready',
       'stt_aws_access_denied',
       'stt_consent_required',
       'stt_decode_failed',
@@ -268,6 +273,11 @@ describe('a streaming session that failed', () => {
     expect(streamErrorMessage('stt_consent_required', 'AWS access was refused: foo')).toBe(
       manualStreamErrors[streamLeaf(STREAM_ERROR_CODE_KEY.stt_consent_required)],
     )
+  })
+
+  it("says it in the page's language when the user's own model file fails", () => {
+    expect(streamErrorMessage('stt_custom_model_unusable', 'the gateway sentence')).toBe(manualStt.unavailable_custom_model)
+    expect(modalUnavailableMessage('stt_custom_model_unusable')).toBe(manualStt.unavailable_custom_model)
   })
 
   it('falls back to the availability vocabulary for a setup failure', () => {

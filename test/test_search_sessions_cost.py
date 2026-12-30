@@ -903,11 +903,16 @@ class TestAdmissionControlIsNotAOneWayRatchet:
         # Equal-length content so the budget freed by one exactly admits the other,
         # which is what proves the valve restored service rather than just freeing.
         log.append("older", "user", "mentions deployment nine")
+        # Both last writes are set here, on whole even seconds two apart: which session is
+        # the newer one does not rest on two appends a moment apart.
+        wrote = 1_700_000_000
+        os.utime(log._path("older"), (wrote, wrote))
         log.search_sessions("deployment", 50)
         assert log._folded_cache.get("older") is not None, "precondition: cached"
 
         # A newer session displaces the older one from a 1-session window.
         log.append("newer", "user", "mentions deployment ten!")
+        os.utime(log._path("newer"), (wrote + 2, wrote + 2))
         # Shrink the budget so admitting "newer" is refused while "older" holds it.
         log._folded_cache._max_bytes = log._folded_cache.stats()["bytes"]
 

@@ -20,6 +20,7 @@ from kiro_crew.dashboard.handlers_channel import (
 
 def _request(manager: ChannelManager, body: object, **match_info: str) -> MagicMock:
     request = MagicMock()
+    request.get = {}.get  # no claims: a caller with no app claim
     request.app = {
         "state": SimpleNamespace(channel_manager=manager, sessions=MagicMock(reset=AsyncMock()))
     }

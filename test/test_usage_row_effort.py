@@ -100,6 +100,7 @@ def _seam_turn(slot, **turn_fields):
         _stop_reason="",
         _turn_stats0=None,
         _saw_text_chunk=True,
+        turn_exit=SimpleNamespace(),
     )
     base.update(turn_fields)
     return SimpleNamespace(**base)

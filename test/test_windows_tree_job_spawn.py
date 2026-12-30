@@ -15,7 +15,6 @@ from __future__ import annotations
 import gc
 import json
 import os
-import shutil
 import subprocess
 import sys
 import threading
@@ -24,6 +23,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from node_vm_child import require_node
 from platform_compat_helpers import _fake_windows_bins
 
 from kiro_crew import cron_script, frontend
@@ -419,9 +419,7 @@ def _a_working_node() -> str:
 
     A version-manager shim with no node selected is on ``PATH`` but runs nothing.
     """
-    found = shutil.which("node")
-    if found is None:
-        pytest.skip("node is not on PATH")
+    found = require_node()
     try:
         probe = subprocess.run(
             [found, "-e", "process.stdout.write(process.execPath)"],

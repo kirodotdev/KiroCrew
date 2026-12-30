@@ -460,7 +460,7 @@ async def _start_channel_transports(
 
     found = inbox(self._cfg.channel_servers.wakes, no_crons=getattr(self, "_no_crons", False))
     if found is not None:
-        from kiro_crew.scheduling.chat_wakes import start_chat_wakes
+        from kiro_crew.channel_host.wake_receiver import start_chat_wakes
 
         await start_chat_wakes(self, found.entry, lazy=found.lazy)
     # Webhook messages kept across a restart (``channel_servers.webhook_inbox``, off by

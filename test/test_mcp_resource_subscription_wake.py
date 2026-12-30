@@ -1370,6 +1370,10 @@ async def test_overlapping_budget_reports_are_recorded_once(
     finally:
         blocker.release.set()
     results = await await_until(asyncio.gather(first, second), what="budget writes")
+    if operation_name == "charge_wake":
+        # The count, beside the subscription as it was charged.
+        assert all(r[1].id == SUB_ID for r in results)
+        results = [r[0] for r in results]
     assert results == expected
     assert put.call_count == 1
     if operation_name == "charge_wake":

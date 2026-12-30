@@ -109,7 +109,7 @@ class _Host:
         self.sel = MagicMock()
 
         def read_secret(port, dial_host=None):
-            assert (port, dial_host) == (_PORT, cli_server._CLI_LOOPBACK)
+            assert (port, dial_host) == (_PORT, cli_server.loopback_dial_host(_PORT))
             self.reads += 1
             if self.boot_after_reads is not None and self.reads > self.boot_after_reads:
                 self.secret = _NEW
@@ -124,6 +124,10 @@ class _Host:
 
         def headless_read(port):
             return self.headless.pop(0) if len(self.headless) > 1 else self.headless[0]
+
+        def flags_read(port):
+            headless = headless_read(port)
+            return None if headless is None else ("--headless",) if headless else ()
 
         def probe(port, timeout=3):
             if isinstance(self.ready, list):
@@ -147,6 +151,7 @@ class _Host:
         monkeypatch.setattr(cli_server, "_print_token_url", self.token_url)
         monkeypatch.setattr(dashboard_headless, "print_client_access", self.client_access)
         monkeypatch.setattr(cli_restart_headless, "live_gateway_headless", headless_read)
+        monkeypatch.setattr(cli_restart_headless, "live_gateway_flags", flags_read)
         # The steps before the foreground path, and the stop-and-spawn path itself.
         monkeypatch.setattr(cli_server, "resolve_client_port", lambda port: port or _PORT)
         monkeypatch.setattr(cli_server, "_print_running_cron_runs", lambda: None)
@@ -214,7 +219,10 @@ class TestInPlace:
         host.assert_not_stopped_or_spawned()
         req, port, timeout, operation = host.sent[0]
         assert len(host.sent) == 1
-        assert req.full_url == f"http://{cli_server._CLI_LOOPBACK}:{_PORT}/api/restart/when-idle"
+        assert (
+            req.full_url
+            == f"http://{cli_server.loopback_url_host(_PORT)}:{_PORT}/api/restart/when-idle"
+        )
         assert req.get_method() == "POST"
         assert json.loads(req.data) == {"restart": True}
         assert req.get_header("X-internal-secret") == _OLD
@@ -357,6 +365,25 @@ class TestInPlace:
         out = capsys.readouterr().out
         assert "applying an update" in out
         assert _SUCCESS in out.splitlines()
+        host.assert_not_stopped_or_spawned()
+
+    def test_the_start_after_an_apply_that_just_ended_has_its_own_window(self, host, capsys):
+        """The apply ends a moment before the deadline; the new version then starts."""
+        host.boot_after_reads = None
+        host.applying = host.clock.wall()
+
+        def boot_after_the_apply(secs: float) -> None:
+            host.clock.t += secs
+            if host.clock.t > _BUDGET - 2:
+                host.applying = None
+            if host.clock.t > _BUDGET + _READY_TIMEOUT / 2:
+                host.boot_after_reads = 0
+
+        host.on_sleep = boot_after_the_apply
+
+        cli_server._restart(_PORT)
+
+        assert _SUCCESS in capsys.readouterr().out.splitlines()
         host.assert_not_stopped_or_spawned()
 
     def test_a_wait_the_apply_extended_names_the_seconds_it_waited(self, host, capsys):

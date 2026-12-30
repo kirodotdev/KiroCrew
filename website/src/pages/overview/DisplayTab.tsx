@@ -8,6 +8,7 @@ import InfoTip from '../../components/InfoTip'
 import { useThemeEditor, ThemeEditorPanel } from '../../components/themeEditor'
 import { FONT_FAMILY_OPTIONS } from '../../utils/fontFamilyOptions'
 import type { FontFamily } from '../../hooks/useZoom'
+import { VIEWPORT_SCALE_MAX, VIEWPORT_SCALE_MIN } from '../../utils/viewportScale'
 
 import { i18nT } from '../../i18n/t'
 const BTN = 'px-3 py-1 rounded-full text-[13px] cursor-pointer border transition-all'
@@ -34,7 +35,7 @@ const FONT_FAMILY_LABEL_KEY: Record<FontFamily, string> = {
 }
 
 export default function DisplayTab() {
-  const { zoom, zoomSupported, zoomIn, zoomOut, reset, family, setFontFamily } = useZoomCtx()
+  const { zoom, zoomSupported, pageZoom, zoomIn, zoomOut, reset, family, setFontFamily } = useZoomCtx()
   const { preference, setTheme, colorTheme, setColorTheme, allThemes, prewarmThemeSheets } = useTheme()
   // The colour theme buttons are on this tab: ready the installed packs once it is idle.
   useThemeSheetsPrewarm(prewarmThemeSheets)
@@ -45,12 +46,16 @@ export default function DisplayTab() {
   return (
     <div className="grid grid-cols-2 gap-4 max-[900px]:grid-cols-1">
       <Card>
-        <CardTitle>{i18nT('pages.overview.displayTab.zoom')} <InfoTip text={zoomSupported ? i18nT('pages.overview.displayTab.native_window_zoom_tip', { mod: modKey }) : i18nT('pages.overview.displayTab.use_your_browser_s_zoom_your_browser_remembers_i')} /></CardTitle>
+        {/* A touch browser's page scale has no keyboard shortcut to explain. */}
+        <CardTitle>{i18nT('pages.overview.displayTab.zoom')} {!pageZoom && <InfoTip text={zoomSupported ? i18nT('pages.overview.displayTab.native_window_zoom_tip', { mod: modKey }) : i18nT('pages.overview.displayTab.use_your_browser_s_zoom_your_browser_remembers_i')} />}</CardTitle>
         {zoomSupported ? (
           <div className="flex items-center gap-2">
-            <button className={BTN + ' ' + active(false)} onClick={zoomOut}>−</button>
+            {/* A touch browser's page scale stops at 100% and 200%: a button past
+                the limit would do nothing, so it is off there. Native zoom keeps
+                its own range. */}
+            <button className={BTN + ' ' + active(false) + ' disabled:opacity-40 disabled:cursor-not-allowed'} onClick={zoomOut} disabled={pageZoom && zoom <= VIEWPORT_SCALE_MIN}>−</button>
             <button className={BTN + ' ' + active(false)} onClick={reset}>{zoom}%</button>
-            <button className={BTN + ' ' + active(false)} onClick={zoomIn}>+</button>
+            <button className={BTN + ' ' + active(false) + ' disabled:opacity-40 disabled:cursor-not-allowed'} onClick={zoomIn} disabled={pageZoom && zoom >= VIEWPORT_SCALE_MAX}>+</button>
           </div>
         ) : (
           <div className="text-[13px] text-muted">{i18nT('pages.overview.displayTab.zoom_with')} {modKey} + / {modKey} −</div>

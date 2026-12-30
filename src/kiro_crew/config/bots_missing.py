@@ -20,6 +20,7 @@ import threading
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime, timezone
+from pathlib import Path
 
 from kiro_crew.config import config_history, owner_marks
 from kiro_crew.config.bot_loss import Holdings, holdings
@@ -350,6 +351,24 @@ def owner_replaces() -> Iterator[None]:
         _load_again()
 
 
+def owner_restored(installed: Path) -> None:
+    """A **Replace** by the owner, in any process, put a copy of *installed* in place.
+
+    It went past the config writer, so it is kept as a version here: the next start then
+    compares with it, not with the settings the owner replaced. A loss told before it ends.
+    Read from the backup's own file: the live one may have changed since.
+    """
+    from kiro_crew.config.config_history_writes import keep_version
+
+    try:
+        content = installed.read_bytes()
+    except OSError:
+        logger.debug("bots missing: the restored settings could not be read", exc_info=True)
+        return
+    if keep_version(content, landed=True):
+        owner_marks.drop(owner_marks.BOTS_MISSING)
+
+
 def loss() -> Loss | None:
     """The loss the owner has not answered, or ``None``."""
     return _loss
@@ -383,11 +402,15 @@ def keep(at: str, version: str) -> bool:
 def put_back(found: Loss, replaced: str | None, now: str) -> bool:
     """The owner put the earlier settings back for *found*: version *now* is in effect.
 
-    *replaced* is the version that was, ``None`` when none was. True when it was kept, so
-    that it can be brought back. Blocks on the disk.
+    *replaced* is the version that was, ``None`` when none was. True when it was kept and
+    the config writer takes it, so that it can be brought back. Blocks on the disk.
     """
+    from kiro_crew.config.loader import config_path
+    from kiro_crew.config.loader_document import content_refusal
+
     global _undo
-    kept = replaced is not None and kept_version(replaced) is not None
+    held = kept_version(replaced) if replaced is not None else None
+    kept = held is not None and content_refusal(held[1], config_path()) is None
     with _lock:
         _undo = (found, replaced, now) if kept and replaced is not None else None
     answered(found.at)

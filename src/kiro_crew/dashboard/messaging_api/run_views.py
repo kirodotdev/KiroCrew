@@ -322,6 +322,8 @@ async def api_spawn_status(request: web.Request) -> web.Response:
     if info.done:
         data["outcome"] = info.outcome
         data["stopped"] = info.user_stopped
+        if getattr(info, "start_rejected", False) is True:
+            data["start_rejected"] = True
         data["answer_finished"] = _answer_finished(info)
         data["elapsed"] = info.elapsed
         data["credits"] = info.credits
@@ -554,6 +556,8 @@ async def api_spawn_list(request: web.Request) -> web.Response:
             entry["result"] = _redact(info.result)
             entry["error"] = _redact(info.error) if info.error else ""
             entry["stopped"] = info.user_stopped
+            if getattr(info, "start_rejected", False) is True:
+                entry["start_rejected"] = True
             entry["answer_finished"] = _answer_finished(info)
             entry["outcome"] = info.outcome
             guard_note = getattr(info, "guard_note", "")

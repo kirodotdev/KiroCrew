@@ -10,6 +10,7 @@ import {
   setCommentsForFile,
 } from '../utils/commentDrafts'
 import type { InlineComment } from '../components/CommentOverlay'
+import { isDraftKey } from '../lib/paneDraftMirror'
 
 // Instance-specific behavior only. The generic load/sanitize/cap/persist and the
 // evictAfterWrite branch are covered by slotDraftStore.test.ts; these tests pin
@@ -17,6 +18,8 @@ import type { InlineComment } from '../components/CommentOverlay'
 // 20-file cap, the exact storage key, and evictAfterWrite=true.
 
 const mk = (id: string, anchor: string, text: string): InlineComment => ({ id, anchor, text })
+const EVICTED_KEY = 'mc-comment-drafts-evicted'
+const EVICTED_TEXT_KEY = 'mc-comment-drafts-evicted-text'
 
 describe('commentDrafts', () => {
   beforeEach(() => { localStorage.clear() })
@@ -29,6 +32,17 @@ describe('commentDrafts', () => {
     saveCommentDrafts(drafts)
     expect(loadCommentDrafts()).toEqual(drafts)
     expect(localStorage.getItem(COMMENT_DRAFTS_KEY)).toBe(JSON.stringify(drafts))
+  })
+
+  it('mirrors eviction ids but not their comment snapshots', () => {
+    const file = '/mirror.md'
+    saveCommentDrafts({ [file]: [mk('c1', 'a', 'text')] })
+    for (let i = 0; i < COMMENT_DRAFT_MAX_FILES; i++) {
+      persistFileComments(loadCommentDrafts(), `/mirror-${i}.md`, [mk(`m${i}`, 'a', 'text')])
+    }
+    expect(JSON.parse(localStorage.getItem(EVICTED_KEY)!)[file]).toEqual(['c1'])
+    expect(isDraftKey('local', EVICTED_KEY)).toBe(true)
+    expect(isDraftKey('local', EVICTED_TEXT_KEY)).toBe(false)
   })
 
   it('drops entries with the wrong shape (isValidComments guard)', () => {
@@ -235,6 +249,163 @@ describe('commentDrafts', () => {
       evictFile(2)
       persistFileComments(a, FILE, [...a[FILE], mk('c4', 'delta', 'from a again')])
       expect(loadCommentDrafts()[FILE].map(c => c.id).sort()).toEqual(['c1', 'c2', 'c4'])
+    })
+
+    it('restoring an evicted file keeps the text another tab edited before the eviction', async () => {
+      const a = loadCommentDrafts()
+      const tabB = await otherTab()
+      const b = tabB.loadCommentDrafts()
+      tabB.persistFileComments(b, FILE, [mk('c1', 'alpha', 'edited in b')])
+      for (let i = 0; i < COMMENT_DRAFT_MAX_FILES; i++) {
+        tabB.persistFileComments(tabB.loadCommentDrafts(), `/w/other-${i}.md`, [mk(`o${i}`, 'x', 'y')])
+      }
+      expect(loadCommentDrafts()[FILE]).toBeUndefined()
+      persistFileComments(a, FILE, [...a[FILE], mk('c2', 'beta', 'added after eviction')])
+      expect(loadCommentDrafts()[FILE]).toEqual([mk('c1', 'alpha', 'edited in b'), mk('c2', 'beta', 'added after eviction')])
+    })
+
+    it('keeps eviction snapshots behind the ids an older tab still marks as owed', async () => {
+      const a = loadCommentDrafts()
+      const tabB = await otherTab()
+      const b = tabB.loadCommentDrafts()
+      tabB.persistFileComments(b, FILE, [mk('c1', 'alpha', 'edited in b')])
+      for (let i = 0; i < COMMENT_DRAFT_MAX_FILES; i++) {
+        tabB.persistFileComments(tabB.loadCommentDrafts(), `/w/other-${i}.md`, [mk(`o${i}`, 'x', 'y')])
+      }
+      const ids = JSON.parse(localStorage.getItem(EVICTED_KEY)!)[FILE]
+      expect(ids).toEqual(['c1'])
+      localStorage.setItem(EVICTED_KEY, JSON.stringify({ [FILE]: ids }))
+      persistFileComments(a, FILE, [...a[FILE], mk('c2', 'beta', 'added after eviction')])
+      expect(loadCommentDrafts()[FILE]).toEqual([
+        mk('c1', 'alpha', 'edited in b'),
+        mk('c2', 'beta', 'added after eviction'),
+      ])
+    })
+
+    it('ignores a snapshot after an older tab settles its id', async () => {
+      const a = loadCommentDrafts()
+      const tabB = await otherTab()
+      const b = tabB.loadCommentDrafts()
+      tabB.persistFileComments(b, FILE, [mk('c1', 'alpha', 'edited in b')])
+      for (let i = 0; i < COMMENT_DRAFT_MAX_FILES; i++) {
+        tabB.persistFileComments(tabB.loadCommentDrafts(), `/w/other-${i}.md`, [mk(`o${i}`, 'x', 'y')])
+      }
+      expect(JSON.parse(localStorage.getItem(EVICTED_KEY)!)[FILE]).toEqual(['c1'])
+      localStorage.setItem(EVICTED_KEY, '{}')
+      persistFileComments(a, FILE, [...a[FILE], mk('c2', 'beta', 'added after eviction')])
+      expect(loadCommentDrafts()[FILE]).toEqual([mk('c2', 'beta', 'added after eviction')])
+    })
+
+    it('does not settle a newer evicted edit when a stale copy submits its old text', () => {
+      const a = loadCommentDrafts()
+      const b = loadCommentDrafts()
+      persistFileComments(b, FILE, [mk('c1', 'alpha', 'edited in b')])
+      for (let i = 0; i < COMMENT_DRAFT_MAX_FILES; i++) {
+        persistFileComments(loadCommentDrafts(), `/w/other-${i}.md`, [mk(`o${i}`, 'x', 'y')])
+      }
+      dropDeliveredComments(a, FILE, c => c.text === 'first')
+      persistFileComments(b, FILE, b[FILE])
+      expect(loadCommentDrafts()[FILE]).toEqual([mk('c1', 'alpha', 'edited in b')])
+    })
+
+    it('keeps earlier snapshots when the newest file text exceeds storage', () => {
+      const a = loadCommentDrafts()
+      for (let i = 0; i < COMMENT_DRAFT_MAX_FILES; i++) {
+        persistFileComments(loadCommentDrafts(), `/w/first-${i}.md`, [mk(`f${i}`, 'x', 'y')])
+      }
+      expect(JSON.parse(localStorage.getItem(EVICTED_TEXT_KEY)!)[FILE].c1).toEqual(mk('c1', 'alpha', 'first'))
+
+      const newest = '/w/newest.md'
+      persistFileComments(loadCommentDrafts(), newest, [mk('new', 'x', 'new text')])
+      const orig = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (key === EVICTED_TEXT_KEY && value.includes(newest)) throw new Error('QuotaExceeded')
+        return orig.call(this, key, value)
+      }
+      try {
+        for (let i = 0; i < COMMENT_DRAFT_MAX_FILES; i++) {
+          persistFileComments(loadCommentDrafts(), `/w/second-${i}.md`, [mk(`s${i}`, 'x', 'y')])
+        }
+      } finally { Storage.prototype.setItem = orig }
+      expect(JSON.parse(localStorage.getItem(EVICTED_TEXT_KEY)!)[FILE].c1).toEqual(mk('c1', 'alpha', 'first'))
+      expect(JSON.parse(localStorage.getItem(EVICTED_KEY)!)[newest]).toEqual(['new'])
+      expect(a[FILE]).toEqual([mk('c1', 'alpha', 'first')])
+    })
+
+    it('keeps a still-owed snapshot when a file evicted again cannot store its new text', () => {
+      const a = loadCommentDrafts()
+      persistFileComments(loadCommentDrafts(), FILE, [mk('c1', 'alpha', 'edited')])
+      for (let i = 0; i < COMMENT_DRAFT_MAX_FILES; i++) {
+        persistFileComments(loadCommentDrafts(), `/w/first-${i}.md`, [mk(`f${i}`, 'x', 'y')])
+      }
+      persistFileComments(loadCommentDrafts(), FILE, [mk('c2', 'beta', 'later')])
+      expect(loadCommentDrafts()[FILE]).toEqual([mk('c2', 'beta', 'later')])
+      const orig = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (key === EVICTED_TEXT_KEY && value.includes('later')) throw new Error('QuotaExceeded')
+        return orig.call(this, key, value)
+      }
+      try {
+        for (let i = 0; i < COMMENT_DRAFT_MAX_FILES; i++) {
+          persistFileComments(loadCommentDrafts(), `/w/second-${i}.md`, [mk(`s${i}`, 'x', 'y')])
+        }
+      } finally { Storage.prototype.setItem = orig }
+      expect(loadCommentDrafts()[FILE]).toBeUndefined()
+      persistFileComments(a, FILE, a[FILE])
+      expect(loadCommentDrafts()[FILE]).toContainEqual(mk('c1', 'alpha', 'edited'))
+    })
+
+    it('an eviction record holding ids only still restores the caller\'s unchanged comments', () => {
+      const a = loadCommentDrafts()
+      for (let i = 0; i < COMMENT_DRAFT_MAX_FILES; i++) {
+        persistFileComments(loadCommentDrafts(), `/w/other-${i}.md`, [mk(`o${i}`, 'x', 'y')])
+      }
+      expect(loadCommentDrafts()[FILE]).toBeUndefined()
+      localStorage.setItem(EVICTED_KEY, JSON.stringify({ [FILE]: ['c1'] }))
+      persistFileComments(a, FILE, [...a[FILE], mk('c2', 'beta', 'added after eviction')])
+      expect(loadCommentDrafts()[FILE]).toEqual([mk('c1', 'alpha', 'first'), mk('c2', 'beta', 'added after eviction')])
+    })
+
+    it('gives up snapshots to store ids after an eviction ids write is refused', () => {
+      const a = loadCommentDrafts()
+      localStorage.setItem(EVICTED_TEXT_KEY, JSON.stringify({
+        '/w/earlier.md': { earlier: mk('earlier', 'x', 'snapshot') },
+      }))
+      const orig = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (key === EVICTED_KEY && localStorage.getItem(EVICTED_TEXT_KEY) !== null) {
+          throw new Error('QuotaExceeded')
+        }
+        return orig.call(this, key, value)
+      }
+      try {
+        for (let i = 0; i < COMMENT_DRAFT_MAX_FILES; i++) {
+          persistFileComments(loadCommentDrafts(), `/w/other-${i}.md`, [mk(`o${i}`, 'x', 'y')])
+        }
+      } finally { Storage.prototype.setItem = orig }
+      expect(loadCommentDrafts()[FILE]).toBeUndefined()
+      expect(JSON.parse(localStorage.getItem(EVICTED_KEY)!)[FILE]).toEqual(['c1'])
+      expect(localStorage.getItem(EVICTED_TEXT_KEY)).toBeNull()
+      persistFileComments(a, FILE, a[FILE])
+      expect(loadCommentDrafts()[FILE]).toEqual([mk('c1', 'alpha', 'first')])
+    })
+
+    it('an eviction record refused with its comments still keeps their ids', () => {
+      const a = loadCommentDrafts()
+      const orig = Storage.prototype.setItem
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (key === EVICTED_TEXT_KEY && value.includes('alpha')) throw new Error('QuotaExceeded')
+        return orig.call(this, key, value)
+      }
+      try {
+        for (let i = 0; i < COMMENT_DRAFT_MAX_FILES; i++) {
+          persistFileComments(loadCommentDrafts(), `/w/other-${i}.md`, [mk(`o${i}`, 'x', 'y')])
+        }
+      } finally { Storage.prototype.setItem = orig }
+      expect(loadCommentDrafts()[FILE]).toBeUndefined()
+      expect(JSON.parse(localStorage.getItem(EVICTED_KEY)!)[FILE]).toEqual(['c1'])
+      persistFileComments(a, FILE, [...a[FILE], mk('c2', 'beta', 'added after eviction')])
+      expect(loadCommentDrafts()[FILE]).toEqual([mk('c1', 'alpha', 'first'), mk('c2', 'beta', 'added after eviction')])
     })
 
     it('reports a failed save per entry until a later save of it sticks', () => {

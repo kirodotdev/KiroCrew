@@ -167,7 +167,7 @@ describe('WorkflowRunTree truncates LLM strings on a code-point boundary', () =>
       await initI18n()
       const { input, expected } = straddle(ERROR_CAP)
       renderWithProviders(<WorkflowRunTree events={[]} status="failed" error={input} />)
-      expect(errorMessage().textContent).toBe(`Failed: ${expected}`)
+      expect(errorMessage().textContent).toBe(`Couldn't finish this run. ${expected}`)
       expect(errorMessage().textContent).not.toMatch(LONE_HIGH_SURROGATE)
     })
 
@@ -175,7 +175,7 @@ describe('WorkflowRunTree truncates LLM strings on a code-point boundary', () =>
       await initI18n()
       const { input, expected } = endsAtCap(ERROR_CAP)
       renderWithProviders(<WorkflowRunTree events={[]} status="failed" error={input} />)
-      expect(errorMessage().textContent).toBe(`Failed: ${expected}`)
+      expect(errorMessage().textContent).toBe(`Couldn't finish this run. ${expected}`)
     })
   })
 

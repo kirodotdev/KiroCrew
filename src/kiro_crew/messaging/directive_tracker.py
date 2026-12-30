@@ -98,6 +98,18 @@ class DirectiveTracker:
         # command text (opencode retitles a bash call with it).
         self._selector_tools: dict[str, str] = {}
 
+    def restarts_reply(self, event: Any) -> bool:
+        """Whether *event* is a background job's notice read after the terminal directive.
+
+        The notice is new input, so the turn goes on past the directive, and the turn's
+        reply is only what the model writes from here on: the ``restart_reply`` of
+        ``llm_helpers.stream_and_collect``.
+        """
+        if not (event.job_notice and self.terminal_applied):
+            return False
+        self.terminal_applied = False
+        return True
+
     def record_tool_call(self, event: Any) -> None:
         """Forgery gate: record the directive-tool name ONLY from the trusted
         ``_meta.kiro`` identity — never the LLM-authored title.

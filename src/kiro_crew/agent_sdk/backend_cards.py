@@ -333,9 +333,9 @@ DETAIL_LINES: Tuple[_LineSpec, ...] = (
     # member-thread line on the card; this one says how the spec arrives.
     _LineSpec(LINE_MEMBER_SAVED_AGENT, ("ACP_BACKENDS_MEMBER_CAPABILITIES",)),
     # ``spawn_continue`` is a verb the AGENT calls, not a control the user
-    # presses, and a non-member's subagents get dedicated sessions, which the
-    # set's own comment calls working behaviour rather than a degraded one.
-    _LineSpec(LINE_SUBAGENT_CONTINUATION, ("ACP_BACKENDS_SESSION_SHARING",)),
+    # presses. Its own set, not ``ACP_BACKENDS_SESSION_SHARING``: whether several
+    # subagents share one process says nothing about whether a finished one goes on.
+    _LineSpec(LINE_SUBAGENT_CONTINUATION, ("ACP_BACKENDS_SUBAGENT_CONTINUATION",)),
     # An agent-file FORMAT: every harness loads the JSON spec Crew writes.
     _LineSpec(LINE_MARKDOWN_AGENTS, ("ACP_BACKENDS_MARKDOWN_AGENT_SPECS",)),
 )
@@ -865,6 +865,10 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "nothing; a wrong membership either charges a throttled turn or retries a span "
         "without end, which is a defect"
     ),
+    "ACP_BACKENDS_BILL_CREDITS": (
+        "whether an API caller may cap a turn in credits. The person choosing a "
+        "harness sets no such cap, and the caller is told by a refusal before anything runs"
+    ),
     "ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL": (
         "whether a kindless permission frame takes its tool_call's kind so the "
         "gate's kind-keyed tiers see the harness's classification. Both states are "
@@ -968,6 +972,11 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "refuse the whole session over one that does not come up. A repair on the start "
         "path: with it a broken server costs its own tools on every backend"
     ),
+    "ACP_BACKENDS_MCP_FAILURE_ENDS_TURN": (
+        "whether a server that failed its last status check starts through Crew's relay, "
+        "because the harness would end every turn over one that does not load. The same "
+        "repair as the set above, for a harness that fails its turns, not its start"
+    ),
     "ACP_BACKENDS_MCP_SILENCE_HOLDS_START": (
         "whether a server that failed its last status check starts through Crew's relay, "
         "because the harness would wait for a silent one before the chat starts. The "
@@ -1026,6 +1035,13 @@ OFF_CARD_SETS: Mapping[str, str] = {
         "withholds and a lost resume record when it grants, which is a defect rather "
         "than an absent feature a card could mark"
     ),
+    "ACP_BACKENDS_SESSION_SHARING": (
+        "whether several subagent sessions are served by one harness process. A "
+        "non-member's subagents each get a dedicated session, which works the same "
+        "for the reader, and a finished run goes on through its restore either way "
+        "(ACP_BACKENDS_SUBAGENT_CONTINUATION is the card line for that). A wrong "
+        "membership is a spawn on the wrong arm, which is a defect"
+    ),
     "ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS": (
         "which chat-sharing members move onto the shared runtime only for a chat that "
         "shares, keeping their own process for every other session. A transport "
@@ -1082,14 +1098,31 @@ class UnmeasuredLine:
 #: string so a literal id is illegible, and a renamed constant raises here instead of
 #: quietly reading as a harness nobody has.
 #:
-#: The table is empty: every core line of every known harness has an answer. An
-#: entry is added only when a deciding set's own comment names the harness and says
-#: the gap is missing evidence, never missing capability.
+#: Every core line of every known harness has an answer; the entries are detail
+#: cells. An entry is added only when a deciding set's own comment names the harness
+#: and says the gap is missing evidence, never missing capability.
 #:
-#: USER-FACING lines only, which is not an omission: the security and operator notes
-#: are stated only when they HOLD, so an unmeasured one is already absent rather than
-#: crossed out, and a third level would have nothing to correct.
-DECLARED_UNMEASURED: Mapping[Tuple[str, str], UnmeasuredLine] = {}
+#: Capability and detail lines only, which is not an omission: the security and
+#: operator notes are stated only when they HOLD, so an unmeasured one is already
+#: absent rather than crossed out, and a third level would have nothing to correct.
+DECLARED_UNMEASURED: Mapping[Tuple[str, str], UnmeasuredLine] = {
+    ("ACP_BACKEND_DEEPSEEK", LINE_SUBAGENT_CONTINUATION): UnmeasuredLine(
+        reason=REASON_NO_DRIVEN_CAPTURE,
+        declared_by="ACP_BACKENDS_SUBAGENT_CONTINUATION",
+        citation=(
+            "Crew sends deepseek a session/resume, which it advertises, but no driven "
+            "capture shows a finished session restored"
+        ),
+    ),
+    ("ACP_BACKEND_GOOSE", LINE_SUBAGENT_CONTINUATION): UnmeasuredLine(
+        reason=REASON_NO_DRIVEN_CAPTURE,
+        declared_by="ACP_BACKENDS_SUBAGENT_CONTINUATION",
+        citation=(
+            "Crew sends goose a session/load, which it advertises, but its capture "
+            "restores a mode with no prompt sent, so no conversation is shown surviving"
+        ),
+    ),
+}
 
 #: Card lines the runtime also gates on a field the adapter advertises, with that
 #: field. For these lines a membership set is not the whole answer: the runtime

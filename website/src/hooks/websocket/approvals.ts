@@ -20,9 +20,10 @@ import { loadUnreadOnAttention } from '../unreadOnAttention'
 import { approvalNotificationBody } from '../../lib/approvalNotificationBody'
 import { i18nT } from '../../i18n/t'
 import { api } from '../../api/client'
+import { closeNativeNotifications } from '../../lib/nativeNotify'
 import type { ApprovalTarget, ChatMessage, CoordinatorApprovalTarget, Notification } from '../../types'
 import {
-  approvalTargetKey, coordinatorTarget, nativeTarget, permissionRowTarget, sameApprovalTarget,
+  approvalBannerKey, approvalTargetKey, coordinatorTarget, nativeTarget, permissionRowTarget, sameApprovalTarget,
 } from '../../types/approvalTarget'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { attendArrival, crewWorkerRoot, isSlotOnScreen } from './attention'
@@ -156,17 +157,12 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         if (approved) {
           dispatch(sseSubagentSpawn({ slot, id: agentId, task: '', agent: '' }))
         } else {
-          // The spawn card renders this value verbatim under its error label,
-          // so both denials have to arrive as a sentence: the raw `expired` or
-          // `rejected` token read as a subagent crash when it was a decision.
-          dispatch(sseSubagentDone({
-            slot,
-            id: agentId,
-            elapsed: 0,
-            error: decision === 'expired'
-              ? i18nT('hooks.useWebSocket.approval_wait_expired')
-              : i18nT('hooks.useWebSocket.approval_rejected'),
-          }))
+          // A person's no is their decision, so the card reads as stopped. An
+          // expiry nobody answered is a failure, and the card renders its value
+          // verbatim under the error label, so it arrives as a sentence.
+          dispatch(sseSubagentDone(decision === 'expired'
+            ? { slot, id: agentId, elapsed: 0, error: i18nT('hooks.useWebSocket.approval_wait_expired') }
+            : { slot, id: agentId, elapsed: 0, outcome: 'stopped', start_rejected: true }))
         }
       }
       if (target.origin === 'coordinator' && id.startsWith('spawn:') && !outcomeKnown) {
@@ -193,6 +189,9 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         dispatch(resolveApprovalRow({ target, decision: displayDecision ?? (approved ? 'approved' : 'rejected') }))
       }
       settleActivity(target, approved, decision)
+      // The bell note's OS banner (useNativeNotification) names a request that
+      // is no longer waiting.
+      closeNativeNotifications(approvalBannerKey(target))
       const key = approvalTargetKey(target)
       recordInBoundedLog(retiredRef.current, seqRef, key)
       targetsRef.current.delete(key)
@@ -374,6 +373,7 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
           if (!row.approval_instance || row.approval_instance === target.instance) continue
           if (Object.hasOwn(retired, row.ts) || Object.hasOwn(decided, row.ts)) continue
           dispatch(endApprovalRow(row.ts))
+          closeNativeNotifications(approvalBannerKey({ origin: 'coordinator', id: target.id, slot: '', instance: row.approval_instance }))
         }
         dispatch(addNotification(approvalNote))
         // The in-app banner hears LIVE arrivals only, same as the
@@ -407,6 +407,12 @@ export function useApprovalRegistry(dispatch: AppDispatch, queryClient: QueryCli
         // A chat runner's resolution. It never touches a coordinator row or a
         // feed note (the runner raises none), whatever their id.
         if (!frameSlot) return
+        // The permission row's OS banner (chatStream) names a prompt nobody
+        // waits on, unless the frame's mid is another row's that reused the id.
+        closeNativeNotifications(
+          approvalBannerKey({ origin: 'native', slot: frameSlot, id }),
+          typeof data.mid === 'string' ? data.mid : undefined,
+        )
         const decision = data.approved ? 'approved' : 'rejected'
         const named = nativeTarget(id, frameSlot, data.mid)
         if (named) {

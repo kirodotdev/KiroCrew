@@ -35,6 +35,7 @@
  */
 import { readDecisions } from '../../pages/settings/decisionsPreview'
 import { isOverviewBuiltinSuppressed } from '../../pages/overviewBuiltins'
+import { isRelayedPane } from '../../lib/basePath'
 import { crewModeEnabled } from '../../lib/crewMode'
 import { isStandaloneDisplay } from '../../lib/standaloneLastRoute'
 import { isTouchFirst } from '../../lib/touchLayoutForm'
@@ -159,6 +160,7 @@ export const DECISIONS_SETTING_IDS: ReadonlySet<string> = new Set([
 export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
   'developer.artifact-deploy',
   'developer.give-each-bot-its-own-slack-app-and-full-slack-tools',
+  'developer.give-each-bot-its-own-wecom-bot-id-and-full-wecom-tools',
   'developer.explore',
   'developer.mcp-sign-in-by-kiro-crew',
   'developer.chat-on-a-crew',
@@ -175,6 +177,8 @@ export const PREVIEW_FLAG_SETTING_IDS: ReadonlySet<string> = new Set([
 /** With `dashboard.tips_enabled` off the rail can drop Discovery, and `sub=discovery`
  *  then self-heals to the first group -- so an offered hit would land without its control. */
 export const FEATURE_TIPS_SETTING_ID = 'chat.feature-tips'
+
+export const FAVORITE_SESSIONS_SETTING_ID = 'chat.favorite-sessions'
 
 /** Registry id of the About tab's one automatic-update switch (`utils/updateSwitches`). */
 export const GATEWAY_AUTO_UPDATE_SETTING_ID = 'about.update-overnight'
@@ -334,6 +338,7 @@ export function settingEntryOffered(
   if (entry.configKey === 'slack.conductor_mode') return crewModeEnabled()
   if (entry.id === REOPEN_LAST_PAGE_SETTING_ID) return isStandaloneDisplay()
   if (entry.id === TOUCH_LAYOUT_SETTING_ID) return isTouchFirst()
+  if (entry.id === FAVORITE_SESSIONS_SETTING_ID) return !isRelayedPane()
   if (entry.id === FEATURE_TIPS_SETTING_ID) return governance.tipsEnabled
   // About draws it where either updater owns the install.
   if (entry.id === GATEWAY_AUTO_UPDATE_SETTING_ID) return governance.updateSwitches.gateway || governance.updateSwitches.app

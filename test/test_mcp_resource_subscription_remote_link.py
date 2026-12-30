@@ -288,6 +288,7 @@ def _live_link(status: int) -> Any:
     link = _bare_link()
     link._posts = _StatusPosts(status)
     link._token = RemoteToken("tok-1", 0, "rev-1")
+    link._resources_subscribable = True  # its server declared resources.subscribe
     link._live.set()
     return link
 

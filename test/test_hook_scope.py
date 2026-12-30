@@ -394,6 +394,19 @@ class TestDecision:
         project = os.path.join(os.sep, "Users", "alice", "Work", "Repo", "src")
         assert hook_scope.in_scope(hook, ("", project), _PLAIN) is insensitive
 
+    @pytest.mark.parametrize(
+        ("folder", "project"),
+        [
+            ("C:\\Work\\Repo", "\\\\?\\C:\\Work\\Repo"),
+            ("\\\\?\\C:\\Work\\Repo", "C:\\Work\\Repo"),
+            ("\\\\host\\share\\repo", "\\\\?\\UNC\\host\\share\\repo"),
+        ],
+    )
+    def test_the_extended_length_prefix_is_the_same_folder(self, world, folder, project):
+        """``realpath`` can return ``\\\\?\\C:\\...`` for a project the dashboard accepted."""
+        hook = _hook(scope_folder=folder)
+        assert hook_scope.in_scope(hook, ("", project), _PLAIN)
+
     def test_a_sibling_folder_with_the_same_prefix_is_outside(self, world, tmp_path):
         sibling = tmp_path / "repo-other"
         sibling.mkdir()

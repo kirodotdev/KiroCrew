@@ -1,24 +1,24 @@
-# Smoke: Settings → Connections, reached through the `/connections` redirect
-# (it lands on the tab directly, so the rail's remembered-tab behaviour cannot
-# put the tester elsewhere), then the MCP Servers page. Connections is the
-# gallery of official providers, built from the bundled registry with no
-# network request: each launched provider is one card with its name, a status
-# label, a one-line value proposition, a "Documentation" link and a "Connect"
-# button, and the search box narrows the gallery client-side. On the seeded
-# target nothing is authorized, so every card reads "Not connected". The MCP
-# Servers page (its own rail entry) lists the configured servers on its Servers
-# view. The `rich` seed ships no `mcp.json`, but the gateway writes its own
-# managed servers (`kirocrew-core`, `kirocrew-cron`, ...) into the agent config
-# on boot, so the table always lists those rows; how many managed servers there
-# are is a release detail, so the scenario reads the two stable names, not the
-# count.
+# Smoke: Settings → Connections & MCP, reached through the `/connections`
+# redirect (it lands on the page directly, so the rail's remembered-tab
+# behaviour cannot put the tester elsewhere), then its second page, MCP Servers.
+# Connections is the gallery of official providers, built from the bundled
+# registry with no network request: each launched provider is one card with its
+# name, a one-line value proposition and a "Connect" button, and the search box
+# narrows the cards client-side. On the seeded target nothing is authorized, so
+# every card is in the "Available" group and none shows a status. MCP Servers
+# lists the configured servers on its Installed view, grouped by what needs doing
+# ("Needs attention", "Ready", "Off"). The `rich` seed ships no `mcp.json`, but
+# the gateway writes its own managed servers (`kirocrew-core`, `kirocrew-cron`,
+# ...) into the agent config on boot, so the list always has those rows; how many
+# managed servers there are is a release detail, so the scenario reads the two
+# stable names, not the count.
 #
 # Both reads are the whole scenario. Connecting a service needs a real OAuth
-# provider and is out of scope. Enabling or disabling a server would need a
-# seeded server row, and a live server's probe status settles only after a
-# timeout the scenario cannot wait out deterministically, while a toggle
+# provider and is out of scope. Turning a server on or off would need a
+# seeded server row, and a live server's check settles only after a
+# timeout the scenario cannot wait out deterministically, while a switch
 # persists into the retry attempt; so this scenario asserts the list, not a
-# toggle. The gallery's exact card count is not asserted: which providers have
+# switch. The gallery's exact card count is not asserted: which providers have
 # passed the launch gate changes release to release.
 #
 # Three surviving screenshots: the harness keeps the newest three, so the
@@ -32,41 +32,38 @@ user_story: >-
   As a crew operator, I want to install, enable and scope MCP servers, so that
   agents get exactly the tools they need.
 docs_url: docs/system-specs/modules/connections.md
-summary: Search the Connections gallery for Linear, then open MCP Servers and read its built-in rows
+summary: Search the Connections page for Linear, then open MCP Servers and read its built-in rows
 preconditions:
   seed: rich
   members: [nova-sky]
   start_url: /connections
 steps:
   - >-
-    You are on the Settings page with its "Connections" tab selected. At the top of the
-    pane are a search box whose placeholder reads "Search services", a badge counting the
-    services, and a grid of provider cards (Notion, Linear, Atlassian, ...) each with a
+    You are on the Settings page with its "Connections & MCP" tab selected and its
+    "Connections" page open. The page has a search box whose placeholder reads "Search
+    connections" and a grid of provider cards (Notion, Linear, Atlassian, ...) each with a
     "Connect" button. Do not click "Connect" anywhere.
   - >-
-    Click into the "Search services" box and type exactly "Linear". The grid narrows to one
-    card, "Linear", whose status reads "Not connected" and whose text starts with "Read your
-    Linear issues". Read it, then leave it as it is.
+    Click into the "Search connections" box and type exactly "Linear". The grid narrows to
+    one card, "Linear", with a one-line description and a "Connect" button. Read it, then
+    leave it as it is.
   - >-
-    Click "MCP Servers" in the left navigation rail, just above "Settings". The page shows a
-    sharing card at the top, then a "Servers" view with a heading that reads "MCP Servers"
-    followed by a count in parentheses.
+    Click "MCP Servers", the page tab beside "Connections" at the top of the pane. The page
+    shows an "Installed" view with a search box and an "Add" button.
   - >-
-    Read the "Servers" view: "Add Custom" and "Add Server" buttons sit at its right, and a
-    table (Name, Globals, Status, Tools, Actions) lists the gateway's own servers, among them
-    "kirocrew-core" and "kirocrew-cron". Do not toggle, edit or remove any row.
+    Read the "Installed" view: a list of servers in groups, among them the gateway's own
+    "kirocrew-core" and "kirocrew-cron". If a group is folded, unfold it. Do not turn any
+    server on or off, and do not edit or remove one.
 expectations:
   - >-
-    The "MCP Servers" rail entry is highlighted and the list heading reads "MCP Servers"
-    followed by a count in parentheses that is greater than zero (the exact number does not
-    matter).
+    The "MCP Servers" page of Settings → "Connections & MCP" is open, with an "Installed"
+    view and an "Add" button.
   - >-
-    The servers table has rows named "kirocrew-core" and "kirocrew-cron" (other rows may be
-    present; their Status text does not matter).
-  - The "Add Custom" and "Add Server" buttons are visible at the right of the heading.
+    The list has rows named "kirocrew-core" and "kirocrew-cron" (other rows may be
+    present; their status text does not matter).
   - >-
-    In the screenshot taken right after you typed "Linear", the Connections grid showed
-    exactly one card, named "Linear", with the status "Not connected" and a "Connect" button.
+    In the screenshot taken right after you typed "Linear", the Connections page showed
+    exactly one card, named "Linear", with a "Connect" button.
   - No red error banner is visible in the pane.
 max_steps: 10
 max_seconds: 240

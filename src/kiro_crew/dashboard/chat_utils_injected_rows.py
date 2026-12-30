@@ -18,6 +18,7 @@ from typing import Any
 
 from kiro_crew.dashboard.slot_queue_repository import (
     ATTACHMENT_META_KEYS,
+    CHANNEL_REPLIES_KEY,
     PUT_BACK_KEY,
     source_channels_of,
 )
@@ -483,6 +484,23 @@ MCP_APP_MESSAGE_KIND = "mcp_app_message"
 #: never be mirrored to a linked channel as the person's words.
 RESOURCE_WAKE_KIND = "resource_wake"
 
+#: Queue-entry meta key for the revision of the instruction a resource wake was
+#: rendered under (:func:`instruction_revision`), so ``queued_wake`` does not let
+#: an entry from before a same-id resubscribe stand in for an update after it.
+#: Absent on entries written before the key existed, which match by id alone.
+RESOURCE_INSTRUCTION_META_KEY = "resourceInstructionRev"
+
+
+def instruction_revision(instruction: str) -> str:
+    """An opaque revision of a subscription *instruction*, empty included.
+
+    Queue and row meta are not display-redacted, so the instruction itself, which
+    may hold a secret the wake text redacts, never rides them; only this digest does.
+    """
+    # surrogatepass: the store keeps any str the route accepts, a lone surrogate too.
+    return hashlib.sha256(instruction.encode("utf-8", errors="surrogatepass")).hexdigest()[:16]
+
+
 #: A runner notice re-routed into a crew member's own next turn — today the
 #: automation arm/revision/stop or person-only refusal (``session_directive_apply``). A member
 #: DM draws messages only and never replays a ``notice`` row to the model, so a
@@ -730,8 +748,9 @@ def is_system_injection_item(item: dict) -> bool:
 
 
 #: Queue-entry meta key: a requeued steer whose RPC died ambiguously may already
-#: have been delivered. The drain prefixes the turn's model input with
-#: ``STEER_POSSIBLY_DELIVERED_NOTE``; the user's row keeps the text as typed.
+#: have been delivered. So may a failed prompt that a background job's turn ran before
+#: its retry (``agent_started._start_waiting_job_wake``). The drain prefixes the turn's model
+#: input with ``STEER_POSSIBLY_DELIVERED_NOTE``; the user's row keeps the text as typed.
 STEER_POSSIBLY_DELIVERED_META = "steer_possibly_delivered"
 #: Queue-entry meta key: the ``mid`` of the transcript row a requeued steer
 #: ALREADY has. A steer the RPC accepted is persisted as a row at once; when the
@@ -980,6 +999,11 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
             # so entries from different channels (or one with none) never share a
             # turn: a refusal of one channel's words must not take another's.
             if to_merge and source_channels_of(item) != source_channels_of(to_merge[0]):
+                break
+            # A turn answers one conversation in text without asking, so entries
+            # with different reply destinations (or one with none) never share one
+            # (``channel_host.reply_grant``).
+            if to_merge and item.get(CHANNEL_REPLIES_KEY) != to_merge[0].get(CHANNEL_REPLIES_KEY):
                 break
             # Words already in the linked thread skip its echo; typed words keep it.
             if to_merge and entry_prompt_on_channel(item) != entry_prompt_on_channel(to_merge[0]):

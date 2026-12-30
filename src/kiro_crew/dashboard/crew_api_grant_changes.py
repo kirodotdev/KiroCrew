@@ -41,6 +41,7 @@ from kiro_crew.dashboard.crew_api_response_cancel import (
     stop_turns_if_ended,
     stop_turns_of_grant,
 )
+from kiro_crew.dashboard.local_authorization_damaged import GrantDamaged
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,12 @@ def _read_update(
     return "status" in body, bots, entitlements, rate, roots
 
 
+def _unavailable(exc: Exception) -> tuple[int, str, str]:
+    """The 503 of a change that failed; for a damaged grant it says what the owner can do."""
+    status, code, message = _UNAVAILABLE
+    return status, code, str(exc) if isinstance(exc, GrantDamaged) else message
+
+
 async def update_grant(request: web.Request) -> web.Response:
     """Pause a grant, drop some of its Bots or entitlements, or set its requests a
     minute. Raising anything past what the consent gave is refused."""
@@ -173,12 +180,12 @@ async def update_grant(request: web.Request) -> web.Response:
             "an owner_remote grant takes no bots, entitlements or workspace_roots; it was not "
             "changed. Pause or revoke it to stop it",
         )
-    except Exception:
+    except Exception as exc:
         # The record cannot be read or written, or the audit row failed. A pause that
         # failed after its write is on record, and asking again would not be a new one.
         if pause:
             await stop_turns_if_ended(request, grant_id)
-        return _error(*_UNAVAILABLE)
+        return _error(*_unavailable(exc))
     if changed is None:
         return _error(*_NOT_FOUND)
     view, newly_paused = changed
@@ -208,8 +215,8 @@ async def resume_grant(request: web.Request) -> web.Response:
         )
     except la.PausedByAppOff:
         return _error(409, APP_OFF, "the App is turned off; turn it on to resume its grant")
-    except Exception:
-        return _error(*_UNAVAILABLE)
+    except Exception as exc:
+        return _error(*_unavailable(exc))
     if view is None:
         return _error(*_NOT_FOUND)
     return web.json_response(_grant(view))

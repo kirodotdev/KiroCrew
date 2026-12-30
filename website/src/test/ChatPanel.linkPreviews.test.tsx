@@ -78,7 +78,7 @@ describe('ChatPanel settings – Link Previews toggle', () => {
     wrap(<ChatPanel />)
     expect(await screen.findByText('Each linked site sees a request from your IP address.')).toBeInTheDocument()
     expect(
-      screen.getByTitle(/fetches every link the model outputs.*request from your IP address/),
+      screen.getByTitle(/fetches every link the model outputs.*request from this machine's IP address/),
     ).toBeInTheDocument()
   })
 

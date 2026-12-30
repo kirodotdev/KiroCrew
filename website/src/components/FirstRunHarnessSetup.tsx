@@ -6,6 +6,7 @@ import { ArrowLeft, CircleDashed, RefreshCw } from 'lucide-react'
 
 import { outsideAppSaveFailureText } from '../api/apiError'
 import RevealOnShow from './RevealOnShow'
+import { useToolUseConfirm } from './agentHarness/useToolUseConfirm'
 import { api, type AcpBackendProbe, type KasBundleStatus } from '../api/client'
 import type { KiroPrerequisiteStatus } from '../api/client/onboarding'
 import { ACP_BACKEND_KAS, configuredAcpBackend, DEFAULT_ACP_BACKEND, setupMarkerErrorMessage, type AcpBackendConfig } from '../api/acpBackend'
@@ -113,6 +114,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
   const screen: Screen = screenSet ?? (builtInUsable ? 'start' : 'harness')
   // The harness last saved, so the screens after the save name what was saved.
   const [savedId, setSavedId] = useState('')
+  const { accepts, toolUseDialog } = useToolUseConfirm()
 
   const otherProbe: AcpBackendProbe | undefined = others.find(b => b.id === pick)
   const usable = !!otherProbe && configuredBackendCanStart(status, otherProbe)
@@ -174,6 +176,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
     if (saveMut.isPending) return
     // The built-in harness a policy denies would start no session: never "all set".
     if (id === BUILT_IN && policyDenied) return
+    if (id !== BUILT_IN && !await accepts({ harness: id, name: nameOf(id), toolApproval: list.probe(id)?.tool_approval })) return
     try {
       await saveMut.mutateAsync(id)
     } catch {
@@ -442,6 +445,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
         </div>
       }
     >
+      {toolUseDialog}
       <div className="flex items-center gap-2">
         {builtInUsable ? (
           <IconButton
@@ -515,7 +519,7 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
             ),
             // Only a blocking state gets a detail; the harness's own sign-in
             // sentence waits for the ready screen, where it is the next step.
-            detail: reason ? <><AgentNotReadyDetail reason={reason} name={list.nameOf(id)} probe={b} sandboxRemedy={status?.sandbox_remedy} sandboxFixCommand={status?.sandbox_fix_command} />{checkAgain}</> : undefined,
+            detail: reason ? <><AgentNotReadyDetail reason={reason} name={list.nameOf(id)} probe={b} sandboxRemedy={status?.sandbox_remedy} wslDistro={status?.wsl_distro_name} sandboxFixCommand={status?.sandbox_fix_command} />{checkAgain}</> : undefined,
           }
         }}
       />

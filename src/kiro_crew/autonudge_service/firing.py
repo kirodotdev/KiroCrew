@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew import probes, shutdown_event
+from kiro_crew.autonudge_service import schedule_bridge
 from kiro_crew.autonudge_service.gate import (
     _WAKE_FOLLOWUP_TICKS,
     _delivery_basis,
@@ -1359,6 +1360,11 @@ async def fire_now(
     already accepts. The countdown reset still happens: a delivered cycle clears
     ``next_due_ts`` in :meth:`_run_fire_cycle`.
     """
+    bridge = schedule_bridge.by_id(self, loop_id)
+    if bridge is not None:
+        if not schedule_bridge.admitted(self):
+            return None, SERVICE_SHUTTING_DOWN_MESSAGE, 503
+        return await schedule_bridge.drained(self, bridge.fire_now(loop_id))
     loop = self.get_by_id(loop_id)
     if loop is None:
         return None, "loop not found", 404

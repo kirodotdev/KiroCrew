@@ -242,6 +242,18 @@ class TestCollectRecentSessions:
         assert len(row["msgs"]) == 5
         assert row["msgs"][-1]["content"] == "m19"
 
+    def test_a_reply_has_the_last_word_a_later_row_carries(self, sess_dir):
+        text = {"role": "assistant", "at": 6, "text": "ran."}
+        late = {"late": [{"mid": "m-r", "meta": {"row_text": text}}]}
+        rows = [
+            {"role": "assistant", "content": "It is ", "meta": {"mid": "m-r"}},
+            {"role": "tool", "content": "Tool: run", "meta": {"mid": "m-t", "crew_tool": late}},
+        ]
+        path = sess_dir / "dashboard_chat-1.jsonl"
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        [row] = _collect_recent_sessions(None)
+        assert row["msgs"] == [{"role": "assistant", "content": "It is ran."}]
+
     def test_skips_symlinks(self, sess_dir, tmp_path):
         real = tmp_path / "real.jsonl"
         _write_jsonl(real, title="real", messages=[("user", "x")])
@@ -1352,7 +1364,8 @@ class TestBoundedTranscriptReads:
         for i in range(count):
             p = sess_dir / f"{prefix}{i}.jsonl"
             _write_jsonl(p, title=f"session {i}", messages=[("user", f"msg {i}")])
-            os.utime(p, (base + i, base + i))
+            # Two seconds apart, so the order also holds on a volume that stores two-second stamps.
+            os.utime(p, (base + 2 * i, base + 2 * i))
 
     def test_reads_only_the_limit_newest_transcripts(self, sess_dir):
         self._seed_many(sess_dir, 30)
@@ -1398,7 +1411,8 @@ class TestBoundedTranscriptReads:
         for i in (10, 11):
             p = sess_dir / f"dashboard_chat-{i}.jsonl"
             p.write_text("", encoding="utf-8")
-            os.utime(p, (base + i, base + i))
+            # Two seconds apart, so the order also holds on a volume that stores two-second stamps.
+            os.utime(p, (base + 2 * i, base + 2 * i))
 
         rows = _collect_recent_sessions(None, limit=10)
 

@@ -14,6 +14,7 @@
 import type { QueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { queryClient as appQueryClient } from '../../api/queryClient'
+import { asFrontRead } from '../../api/readGate'
 import { baseRevisionFor, noteSendRevision } from '../../api/sendRace'
 import type { SendState } from '../../api/sharedCrew'
 import { latestSendState, sharedCrewKeys } from './sharedCrewSocket'
@@ -27,7 +28,9 @@ async function readSendRevision(client: QueryClient, sessionKey: string): Promis
     // is joined rather than repeated.
     const state = await client.fetchQuery({
       queryKey: sharedCrewKeys.sendState(sessionKey),
-      queryFn: () => api.sharedCrewSendState(sessionKey),
+      // A send the person pressed waits for this answer: it never queues behind the
+      // reads the page makes for itself.
+      queryFn: () => asFrontRead(() => api.sharedCrewSendState(sessionKey)),
       structuralSharing: latestSendState,
       staleTime: 0,
       retry: false,

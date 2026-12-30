@@ -34,10 +34,22 @@ from kiro_crew.dashboard.handlers.security import api_trusted_app_revoke
 
 REPOSITORY = "https://example.test/owner/app"
 _EDITS = {"model": "my-own-model", "description": "mine", "welcomeMessage": "hi there"}
+
+
+def _gateway_start() -> None:
+    """The start's one pass over every app, then the start of each that is on."""
+    backend.start_enabled_app_backends(backend.vet_enabled_apps())
+
+
 ENTRIES: dict[str, Callable[[], Any]] = {
-    "boot": backend.start_enabled_app_backends,
+    "boot": _gateway_start,
     "register": lambda: bridges.register_app(APP),
     "refresh": lambda: bridges.refresh_app_agents(APP),
+}
+#: Also the start's own registration of one app. The start asks whether the app may run
+#: right before it, so this step refuses none itself: "boot" is that check and this step.
+REGISTRATIONS = {
+    **ENTRIES,
     "reconcile": lambda: bridges.reconcile_enabled_app_resources(APP),
 }
 
@@ -132,21 +144,22 @@ def _break_after(monkeypatch: pytest.MonkeyPatch, app: _Installed, entry: str) -
         # The start's list of apps reads the record; everything later reads it again.
         real_list = backend.list_apps
 
-        def _list() -> list[dict[str, Any]]:
-            rows = real_list()
+        def _list(**kwargs: Any) -> list[dict[str, Any]]:
+            rows = real_list(**kwargs)
             app.break_record()
             return rows
 
         monkeypatch.setattr(backend, "list_apps", _list)
         return
-    real_get = bridges.get_app
+    first_read = "_registers_itself" if entry == "register" else "get_app"
+    real_read = getattr(bridges, first_read)
 
-    def _get(name: str) -> dict[str, Any] | None:
-        info = real_get(name)
+    def _read(name: str, **kwargs: Any) -> Any:
+        found = real_read(name, **kwargs)
         app.break_record()
-        return info
+        return found
 
-    monkeypatch.setattr(bridges, "get_app", _get)
+    monkeypatch.setattr(bridges, first_read, _read)
 
 
 @pytest.fixture()
@@ -208,7 +221,7 @@ def test_a_failed_read_copies_the_agent_file_and_the_next_start_restores_the_edi
         assert app.copied()
     app.heal()
     app.started.clear()
-    backend.start_enabled_app_backends()
+    _gateway_start()
 
     assert app.started == [APP]
     assert app.edits() == _EDITS
@@ -438,7 +451,7 @@ def test_a_settings_file_that_does_not_read_is_no_clear_no(
         settings.unlink()
     else:
         settings.write_bytes(saved)
-    backend.start_enabled_app_backends()
+    _gateway_start()
     assert app.edits() == _EDITS
     assert app.copies() == []
 
@@ -485,12 +498,12 @@ def test_only_an_admission_check_without_a_manifest_copies(
     app: _Installed, monkeypatch: pytest.MonkeyPatch, signature: str
 ) -> None:
     if signature == "manifest-unread":
-        monkeypatch.setattr(backend, "get_app_manifest", lambda name: None)
+        monkeypatch.setattr(manager, "get_app_manifest", lambda name: None)
     monkeypatch.setattr(
-        "kiro_crew.apps.backend_runtime.startup.app_admission_denied", lambda *a, **k: "not signed"
+        "kiro_crew.apps.admission.app_admission_denied", lambda *a, **k: "not signed"
     )
 
-    backend.start_enabled_app_backends()
+    _gateway_start()
 
     assert app.started == []
     assert app.copied() if signature == "manifest-unread" else app.gone()
@@ -712,7 +725,7 @@ def test_a_builtin_that_takes_over_an_unread_record_keeps_the_edits(
     assert len(told) == 1
 
 
-@pytest.mark.parametrize("entry", ENTRIES)
+@pytest.mark.parametrize("entry", REGISTRATIONS)
 @pytest.mark.parametrize("when", ["from-the-start", "after-a-read"])
 def test_a_former_builtins_file_is_copied_before_the_packages_manifest_prunes_it(
     app: _Installed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str, when: str
@@ -727,10 +740,10 @@ def test_a_former_builtins_file_is_copied_before_the_packages_manifest_prunes_it
             app.break_record()
         else:
             _break_after(patch, app, entry)
-        ENTRIES[entry]()
+        REGISTRATIONS[entry]()
 
     assert app.copied() or app.edits() == _EDITS
     app.heal()
-    backend.start_enabled_app_backends()
+    _gateway_start()
     assert app.edits() == _EDITS
     assert app.copies() == []

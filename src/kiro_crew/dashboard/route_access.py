@@ -154,9 +154,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/automation"): RouteAccess("chat.automation", UNSTABLE),
     # Strict internal paths: the knowledge tools' gateway legs, called with the
     # internal secret (handlers/knowledge_agent_context.py). ``agent-scope`` names
-    # the calling bot from its attested session; ``agent-remove-source`` removes a
-    # source that is that bot's alone.
+    # the calling bot from its attested session; ``agent-search`` searches as that
+    # reader; ``agent-remove-source`` removes a source that is that bot's alone.
     ("GET", "/api/knowledge/agent-scope"): RouteAccess("knowledge.agent_scope.read", UNSTABLE),
+    ("POST", "/api/knowledge/agent-search"): RouteAccess("knowledge.agent_search.read", UNSTABLE),
     ("POST", "/api/knowledge/agent-remove-source"): RouteAccess(
         "knowledge.agent_source.remove", UNSTABLE
     ),
@@ -231,6 +232,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PUT", "/api/apps/{name}/owner-ceilings/{file}"): RouteAccess(
         "apps.owner_ceilings.write", UNSTABLE
     ),
+    # The app's own token only; 403 for the host owner's dashboard session, an
+    # internal caller and a Shared Crew teammate (apps/connection_call_routes.py,
+    # apps/app_call_callers.py). Spends the Connection sign-in Crew holds.
+    ("POST", "/api/apps/{name}/connections/{slug}/call"): RouteAccess(
+        "apps.connection_calls.call", UNSTABLE
+    ),
     # The app's own token only, and only an artifact that token's app created
     # (apps/own_artifacts_routes.py).
     ("DELETE", "/api/apps/{name}/artifacts/{slug}"): RouteAccess(
@@ -250,6 +257,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/members/{slug}/dashboard/refresh"): RouteAccess(
         "members.dashboard_refresh", UNSTABLE
+    ),
+    # The owner's yes to one of the page's summaries (the same handler module): the
+    # host owner's alone, as turning a refresh script on in Schedule is.
+    ("POST", "/api/members/{slug}/dashboard/summaries/on"): RouteAccess(
+        "members.dashboard_summary_on", UNSTABLE
     ),
     # Owner only (require_owner_dashboard_request in handlers/members_soul.py): a Bot's
     # own Soul, read and written from the Bot editor's Soul section.
@@ -389,8 +401,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/spawn/{agent_id}/background-jobs/{task_id}/stop"): RouteAccess(
         "spawn.background_jobs.stop", UNSTABLE
     ),
-    # The DELETE close's gates (chat_api/conductor_close.py); writes nothing, an app
-    # caller gets 0.
+    # The DELETE close's gates but not its close-only checks (chat_api/conductor_close.py);
+    # writes nothing, an app caller gets 0.
     ("GET", "/api/chat/slots/{slot}/close-preview"): RouteAccess(
         "chat.close_preview.read", UNSTABLE
     ),
@@ -466,6 +478,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/owner/questions/{question_id}/answer"): RouteAccess(
         "crew_api.questions.answer", PREVIEW
     ),
+    # Owner gate, then the machine owner alone (crew_api_owner_settings): a closed list of
+    # gateway-wide settings, read only.
+    # Contract test: test_crew_api_owner_settings.py.
+    ("GET", "/v1/crew/owner/settings"): RouteAccess("crew_api.owner_settings.read", PREVIEW),
     # Owner gate, then the machine owner alone (crew_api_owner_bot_config): the twins of
     # the Bot profile's /api/members and /api/agents routes, same handlers. The Crew API
     # RFC marks the Owner tier experimental.
@@ -482,6 +498,26 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner gate, then the machine owner alone: starts a turn in the Bot's own chat, the body
     # a ref alone (crew_api_owner_bot_wake). Contract test: test_crew_api_owner_bot_wake.py.
     ("POST", "/v1/crew/owner/bots/{slug}/wake"): RouteAccess("crew_api.owner_bots.wake", PREVIEW),
+    # Owner gate, then the machine owner alone: whether the Bot's own chat moves
+    # (crew_api_owner_bot_health).
+    # Contract test: test_crew_api_owner_bot_health.py.
+    ("GET", "/v1/crew/owner/bots/{slug}/health"): RouteAccess(
+        "crew_api.owner_bots.health", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone: Stop, then Reload session, on the Bot's
+    # own chat (crew_api_owner_bot_restart).
+    # Contract test: test_crew_api_owner_bot_restart.py.
+    ("POST", "/v1/crew/owner/bots/{slug}/restart"): RouteAccess(
+        "crew_api.owner_bots.restart", PREVIEW
+    ),
+    # Owner gate, then the machine owner alone (crew_api_owner_bot_mcp): one Bot's own MCP
+    # servers. Contract test: test_crew_api_owner_bot_mcp.py.
+    ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers"): RouteAccess(
+        "crew_api.owner_bots.mcp_servers.list", PREVIEW
+    ),
+    ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): RouteAccess(
+        "crew_api.owner_bots.mcp_servers.read", PREVIEW
+    ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.
     # Contract test: test_crew_api_owner_goals.py.
@@ -666,6 +702,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/artifacts/{slug}/assets/{name}"): RouteAccess(
         "artifacts.canvas_asset.read", UNSTABLE
     ),
+    # The owner or a Shared Crew teammate (dashboard/short_list.py); an app token and every
+    # internal-auth caller get 404. Every open session as a short row.
+    ("GET", "/api/chat/short-list"): RouteAccess("chat.short_list.read", UNSTABLE),
     # Machine owner only (dashboard/handlers/bots_missing.py); 403 for anyone else, a
     # request the instance pane relays included. Putting back also brings back old keys.
     ("GET", "/api/security/bots-missing"): RouteAccess("security.bots_missing.read", UNSTABLE),
@@ -986,6 +1025,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # owner only, never an app credential. Contract test: test_crew_api_chat_close.py.
     ("POST", crew_api_chat_names.CLOSE_PATH): RouteAccess("crew_api.chats.close", PREVIEW),
     ("POST", crew_api_chat_names.REOPEN_PATH): RouteAccess("crew_api.chats.reopen", PREVIEW),
+    # Stops the running turn of one of those chats (crew_api_chat_cancel), through the
+    # dashboard's own Stop: the machine owner only, never an app credential.
+    # Contract test: test_crew_api_chat_cancel.py.
+    ("POST", crew_api_chat_names.CANCEL_PATH): RouteAccess("crew_api.chats.turn.cancel", PREVIEW),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.
@@ -1129,10 +1172,21 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # gives each source to the callers its own read gives it. It first marks read the
     # notes whose wait has ended elsewhere (inbox_settle.settle_ended_waits).
     ("GET", "/api/notifications/inbox"): RouteAccess("notifications.inbox.refresh", UNSTABLE),
+    # Owner dashboard only: a relay Crew's inbox reply, read by the desktop app, redacted for
+    # that same bell. It stores nothing.
+    ("POST", "/api/relay-viewer/redact"): RouteAccess("relay_viewer.redact", UNSTABLE),
     # Takes waits off that list without answering them (messaging_api/notifications.py):
     # the owner or a teammate, as every other feed write.
     ("POST", "/api/notifications/inbox/dismiss"): RouteAccess(
         "notifications.inbox.dismiss", UNSTABLE
+    ),
+    # A Bot's note (messaging_api/notifications.py): the owner gate admits the owner or
+    # an admitted teammate and refuses app tokens, internal callers and other dashboard
+    # sessions. A relayed pane is also refused for the answer and Undo.
+    ("POST", "/api/notifications/feedback"): RouteAccess("notifications.feedback.record", UNSTABLE),
+    ("GET", "/api/notifications/bot-rules"): RouteAccess("notifications.bot_rules.read", UNSTABLE),
+    ("DELETE", "/api/notifications/bot-rules"): RouteAccess(
+        "notifications.bot_rules.remove", UNSTABLE
     ),
     # Gateway auth middleware; an app token is answered 404 and SEL-audited, as the
     # usage series read (handlers/usage_wrapped.py). Reads the usage shards only.

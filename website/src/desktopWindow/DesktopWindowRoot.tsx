@@ -22,10 +22,11 @@
  * The router is a `MemoryRouter`. The shell answers a page message only while
  * the document URL is still this window's own path, so an app's SDK
  * `navigate()` must never move that URL: it moves the in-memory location, and
- * the page keeps rendering the one declared module.
+ * the page keeps rendering the one declared module. A dashboard page it names is
+ * opened in the dashboard's own window (`DashboardLinks`).
  */
 import { StrictMode, useCallback, useEffect } from 'react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation, useNavigate, useNavigationType } from 'react-router-dom'
 import { Provider } from 'react-redux'
 import { QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
@@ -37,9 +38,10 @@ import { useWebSocket } from '../hooks/useWebSocket'
 import { BrandingProvider } from '../hooks/useBranding'
 import { ThemeProvider } from '../hooks/useTheme'
 import { LanguageProvider } from '../i18n/LanguageProvider'
-import { routerBasename } from '../lib/basePath'
+import { appPathname, routerBasename } from '../lib/basePath'
 import { ProviderProvider } from '../providers'
 import { store } from '../store'
+import { claimChatLaunch } from '../utils/navIntent'
 import {
   declaredDesktopWindow,
   desktopWindowBridge,
@@ -59,6 +61,63 @@ function useTransparentDocument(): void {
 /** The live socket alone, with none of the dashboard chrome that mounts it there. */
 function DesktopWindowSocket(): null {
   useWebSocket()
+  return null
+}
+
+/** This window's own path and the chat panel's own views: not dashboard pages. */
+const OWN_VIEW_RE = /^\/(popout|embed)\//
+
+/** The dashboard address a plain left click on a link of this origin names, else null. */
+function clickedRoute(event: MouseEvent): string | null {
+  if (event.defaultPrevented || event.button !== 0) return null
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return null
+  const link = event.target instanceof Element ? event.target.closest('a[href]') : null
+  if (!link || link.hasAttribute('download')) return null
+  let url: URL
+  try {
+    url = new URL(link.getAttribute('href') ?? '', document.baseURI)
+  } catch {
+    return null
+  }
+  // A blob: address has its maker's origin, so the protocol is compared too.
+  if (url.origin !== window.location.origin || url.protocol !== window.location.protocol) return null
+  const path = appPathname(url.pathname)
+  return OWN_VIEW_RE.test(path) ? null : path + url.search + url.hash
+}
+
+/**
+ * Hands a followed link to the shell, which opens it in the dashboard's window. An
+ * older shell has no call to hand it to, and the link then does nothing here.
+ *
+ * A link the router follows is a push; stepping back keeps this window's own location
+ * where it was. A plain link would load a document, which the shell refuses in this
+ * window. The listener is on `window`, so an app's own click handler goes first.
+ */
+function DashboardLinks({ bridge }: { bridge: DesktopWindowBridge }): null {
+  const location = useLocation()
+  const pushed = useNavigationType() === 'PUSH'
+  const navigate = useNavigate()
+  useEffect(() => {
+    if (!pushed || !bridge.openRoute || OWN_VIEW_RE.test(location.pathname)) return
+    // A chat launch rides this window's own memory, so the dashboard would open without
+    // the message or the new chat it asks for. One that only names a chat is whole.
+    const launch = location.pathname === '/chat' ? claimChatLaunch() : undefined
+    if (!launch || (launch.slotKey && !launch.message)) {
+      bridge.openRoute(location.pathname + location.search + location.hash)
+    }
+    navigate(-1)
+  }, [location, pushed, bridge, navigate])
+  useEffect(() => {
+    if (!bridge.openRoute) return
+    const onClick = (event: MouseEvent) => {
+      const route = clickedRoute(event)
+      if (route === null) return
+      event.preventDefault()
+      bridge.openRoute?.(route)
+    }
+    window.addEventListener('click', onClick)
+    return () => window.removeEventListener('click', onClick)
+  }, [bridge])
   return null
 }
 
@@ -92,6 +151,7 @@ export function DesktopWindowPage({ target, bridge }: { target: DesktopWindowTar
   return (
     <>
       <DesktopWindowSocket />
+      <DashboardLinks bridge={bridge} />
       {declared.kind === 'panel' && <AppConfirmHost />}
       <AppHost app={app} entry={declared.entry} onFailure={onFailure} />
     </>

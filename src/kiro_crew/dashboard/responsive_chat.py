@@ -31,7 +31,7 @@ from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.deferred_approvals import turn_waits_on_approval
-from kiro_crew.dashboard.handlers.source_providers import (
+from kiro_crew.dashboard.owner_identity import (
     is_host_owner_dashboard_request,
     is_owner_dashboard_request,
 )
@@ -647,6 +647,9 @@ def note_person_steer(request: web.Request, slot: Any, *, person: bool = True) -
         from kiro_crew.autonudge import release_approval_hold_for
 
         release_approval_hold_for(slot.key, why="a person steered into the turn", arm=False)
+        from kiro_crew.dashboard.mcp_watch_turns import approval_answered
+
+        approval_answered(slot.key)
 
 
 def _owner_sent(request: web.Request) -> bool:

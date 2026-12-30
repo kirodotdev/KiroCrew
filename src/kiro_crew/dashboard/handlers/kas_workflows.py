@@ -27,6 +27,7 @@ from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
+from kiro_crew.dashboard import owed_tabs
 from kiro_crew.dashboard.chat_utils_injected_rows import DRAINS_ALONE_META
 from kiro_crew.dashboard.handlers.workflows import (
     _audit_authorization,
@@ -156,6 +157,7 @@ async def _noted(request: web.Request, workflow_id: str = "", slot_key: str = ""
     (``deny_override.note_or_refusal``): what comes through a restart from that chat then
     asks. ``None`` to go on, also for a run the router does not hold (it refuses that
     itself); else the refusal to send. The caller rechecks what the wait could change."""
+    from kiro_crew.cron_service import run_mode
     from kiro_crew.dashboard import deny_override
 
     if not slot_key and workflow_id:
@@ -168,6 +170,8 @@ async def _noted(request: web.Request, workflow_id: str = "", slot_key: str = ""
             slot_key = router.slot_of(workflow_id) or ""
         except Exception:  # noqa: BLE001 -- no chat: the words are refused
             slot_key = ""
+    # Words or orders to a workflow of a routine: the same as writing into its chat.
+    run_mode.take_back(slot_key)
     return await deny_override.note_or_refusal(request.app.get("state"), request, "", slot_key)
 
 
@@ -250,7 +254,7 @@ def _busy_or_paused(slot: Any) -> bool:
     """
     from kiro_crew import crew_pause
 
-    return bool(getattr(slot, "running", False)) or crew_pause.holds_slot(slot)
+    return bool(getattr(slot, "running", False)) or crew_pause.holds_automatic(slot)
 
 
 def boot_recovery_enabled(config: Any) -> bool:
@@ -289,6 +293,9 @@ async def recover_runs_on_boot(
         return []
     await sleep(router_mod.OWNER_ABANDON_SECS + router_mod.BOOT_RECOVERY_SLACK_SECS)
     if not boot_recovery_enabled(await asyncio.to_thread(reader)):
+        return []
+    if state is not None and not await owed_tabs.wait_for_all(state, None):
+        # The gateway stops: its chats are neither here nor closed.
         return []
     router = router_mod.get_router()
 
@@ -420,9 +427,10 @@ def _mark_running_turn(slot: Any, message: str) -> None:
         reached(slot, router.observe_senders(message))
     if not origin:
         return
-    from kiro_crew.dashboard.deny_override import mark_wake_foreign
+    from kiro_crew.dashboard.deny_override import mark_others_wrote, mark_wake_foreign
 
-    slot._others_wrote = slot._wake_card_wrote = True
+    slot._wake_card_wrote = True
+    mark_others_wrote(slot)
     mark_wake_foreign(slot)
     if getattr(slot, "turn_running", False) is True:
         slot._turn_run_from_channel = True
@@ -1184,6 +1192,10 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
         return _error("a JSON object body is required", "invalid_body", 400)
     slot_key = body.get("slot")
     state = request.app.get("state")
+    from kiro_crew.dashboard.slot_ownership import hold_for_chats
+
+    if (held := await hold_for_chats(request, slot_key)) is not None:
+        return held
     slot = state.get_slot(slot_key) if state is not None and isinstance(slot_key, str) else None
     if slot is None:
         return _error("slot must name an open chat", "invalid_slot", 400)

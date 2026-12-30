@@ -163,6 +163,8 @@ class ProviderError(Exception):
     """A provider call that did not produce an answer Crew can use."""
 
     code = "unavailable"
+    #: True when ``error_from_wire`` cut the provider's message to ``MAX_REASON``.
+    truncated = False
 
     def __init__(self, message: str = "", *, retry_after_secs: float | None = None) -> None:
         super().__init__(message or self.code)
@@ -232,7 +234,9 @@ def error_from_wire(error: object) -> ProviderError:
         if isinstance(retry, (int, float)) and not isinstance(retry, bool) and 0 <= retry <= 3600
         else None
     )
-    return cls(text, retry_after_secs=retry_after)
+    exc = cls(text, retry_after_secs=retry_after)
+    exc.truncated = isinstance(message, str) and len(message) > MAX_REASON
+    return exc
 
 
 @dataclass(frozen=True)

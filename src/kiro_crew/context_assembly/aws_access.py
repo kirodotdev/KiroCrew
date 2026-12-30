@@ -162,8 +162,7 @@ def subagent_line() -> str:
         f"{deny_guidance.AWS_OWN_COMMAND_LINE} Leave any refresh or sign-in that needs the "
         "owner's code or a browser to the owner: do not start it, and say so once in your result. "
         "Otherwise, or if that did not help, do not retry it: ask Kiro Crew "
-        "for access once with its `aws_access` tool, which a person, or the Trust or "
-        "YOLO of the chat that started you, confirms. If that gives no access, say so "
+        "for access once with its `aws_access` tool. If that gives no access, say so "
         "once in your result.\n\n"
     )
 

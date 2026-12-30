@@ -120,9 +120,11 @@ class _Session:
     # ``session.automated_idle_timeout_secs``. A person's turn clears it.
     last_turn_automated: bool = False
     # When an explicit ``/new`` moved this session's chat onto a newer generation
-    # (``SessionManager.reserve_generation``); ``None`` otherwise. Unused since,
-    # the session gets no idle grace (``session_idle_clock.idle_limit``).
+    # (``SessionManager.reserve_generation``), or New on the desktop agent's panel left
+    # it (``SessionManager.supersede``); ``None`` otherwise. Unused since, the session's
+    # idle grace is only ``superseded_grace_secs`` (``session_idle_clock.idle_limit``).
     superseded_at: float | None = None
+    superseded_grace_secs: int = 0
     prompt_count: int = 0
     consecutive_failures: int = 0
     # Bounded rather than plain: a release() call that lands on this object

@@ -85,39 +85,68 @@ function syncUnloadGuard(): void {
   if (armed) window.addEventListener('beforeunload', warnUnload)
   else window.removeEventListener('beforeunload', warnUnload)
 }
-/** Entries the file cap evicted, with the ids their stored list held then,
- *  kept in storage so every browser tab sees them. A file missing from storage
- *  was either evicted or emptied by another copy (an empty list deletes the
- *  entry); only an evicted one still owes storage the comments a panel left as
- *  they were, and only those the evicted list still held. Ids only, so the
- *  record stays small next to the drafts it stands in for. */
+/** Entries the file cap evicted, with the comments their stored list held
+ *  then, by id. The shared ids record keeps its small, backwards-compatible
+ *  shape; snapshots live separately so an older tab can still settle ids. A
+ *  missing snapshot falls back to the caller's copy. */
+type EvictedComments = Record<string, InlineComment | null>
 const EVICTED_KEY = 'mc-comment-drafts-evicted'
+const EVICTED_TEXT_KEY = 'mc-comment-drafts-evicted-text'
 const EVICTED_MAX_FILES = 50
 registerDraftKey('local', EVICTED_KEY)
 
-function loadEvicted(): Record<string, string[]> {
+function storedObject(key: string): Record<string, unknown> {
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(EVICTED_KEY) ?? '{}')
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-    const evicted: Record<string, string[]> = {}
-    for (const [k, v] of Object.entries(raw)) {
-      if (Array.isArray(v) && v.every(id => typeof id === 'string')) evicted[k] = v
-    }
-    return evicted
+    const raw: unknown = JSON.parse(localStorage.getItem(key) ?? '{}')
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
   } catch { return {} }
 }
 
-function saveEvicted(evicted: Record<string, string[]>): void {
+function loadEvicted(): Record<string, EvictedComments> {
+  const ids = storedObject(EVICTED_KEY)
+  const text = storedObject(EVICTED_TEXT_KEY)
+  const evicted: Record<string, EvictedComments> = {}
+  for (const [filePath, value] of Object.entries(ids)) {
+    if (!Array.isArray(value) || !value.every(id => typeof id === 'string')) continue
+    const snapshots = text[filePath]
+    const byId = snapshots && typeof snapshots === 'object' && !Array.isArray(snapshots)
+      ? snapshots as Record<string, unknown>
+      : {}
+    evicted[filePath] = Object.fromEntries(value.map(id => {
+      const comment = isValidComments([byId[id]])?.[0]
+      return [id, comment ?? null]
+    }))
+  }
+  return evicted
+}
+
+/** The ids are written first; when storage refuses them, the text is given
+ *  up to make room. `added` names, per file, the snapshots this save put in:
+ *  a refused text write retries without them and keeps the earlier ones. */
+function saveEvicted(evicted: Record<string, EvictedComments>, added: ReadonlyMap<string, ReadonlySet<string>>): void {
   // shortcut: past EVICTED_MAX_FILES the oldest records go, and a copy still
   // open on such a file reads its absence as removal; key records by holder
   // if that many evicted files with open panels shows up.
   const keys = Object.keys(evicted)
   for (const k of keys.slice(0, Math.max(0, keys.length - EVICTED_MAX_FILES))) delete evicted[k]
-  // shortcut: a record write refused even after the reclaim retry is dropped,
-  // and a later save to that evicted file reads its absence as removal; the
-  // eviction that prompted it has just freed far more than the record needs.
-  if (Object.keys(evicted).length === 0) safeRemoveItem(EVICTED_KEY)
-  else safeSetItem(EVICTED_KEY, JSON.stringify(evicted))
+  const ids = Object.fromEntries(Object.entries(evicted).map(([k, owed]) => [k, Object.keys(owed)]))
+  if (Object.keys(ids).length === 0) safeRemoveItem(EVICTED_KEY)
+  else if (!safeSetItem(EVICTED_KEY, JSON.stringify(ids))) {
+    safeRemoveItem(EVICTED_TEXT_KEY)
+    safeSetItem(EVICTED_KEY, JSON.stringify(ids))
+    return
+  }
+
+  const snapshots = (without: ReadonlyMap<string, ReadonlySet<string>>) => Object.fromEntries(Object.entries(evicted)
+    .map(([filePath, owed]) => [filePath, Object.fromEntries(Object.entries(owed)
+      .filter((entry): entry is [string, InlineComment] => entry[1] !== null && !without.get(filePath)?.has(entry[0])))])
+    .filter(([, owed]) => Object.keys(owed).length > 0))
+  const text = snapshots(new Map())
+  if (Object.keys(text).length === 0) { safeRemoveItem(EVICTED_TEXT_KEY); return }
+  if (safeSetItem(EVICTED_TEXT_KEY, JSON.stringify(text))) return
+  const previousText = snapshots(added)
+  if (Object.keys(previousText).length > 0 && safeSetItem(EVICTED_TEXT_KEY, JSON.stringify(previousText))) return
+  safeRemoveItem(EVICTED_TEXT_KEY)
 }
 
 /** Save `drafts`; once the write sticks, record what the cap evicted, and
@@ -125,27 +154,30 @@ function saveEvicted(evicted: Record<string, string[]>): void {
  *  removed by the caller). The rest stay owed to another copy that still
  *  holds them unchanged. */
 function saveNoting(drafts: Record<string, InlineComment[]>, filePath: string, settled: Iterable<string>): boolean {
-  const idsBefore = Object.entries(drafts).map(([k, v]) => [k, v.map(c => c.id)] as const)
+  const listsBefore = Object.entries(drafts).map(([k, v]) => [k, v] as const)
   const ok = store.save(drafts)
   if (!ok) return false
   const evicted = loadEvicted()
   let changed = false
   if (evicted[filePath]) {
-    const done = new Set(settled)
-    const owed = evicted[filePath].filter(id => !done.has(id))
-    if (owed.length !== evicted[filePath].length) changed = true
-    if (owed.length) evicted[filePath] = owed
-    else delete evicted[filePath]
+    const owed = evicted[filePath]
+    for (const id of settled) {
+      if (id in owed) { delete owed[id]; changed = true }
+    }
+    if (Object.keys(owed).length === 0) delete evicted[filePath]
   }
-  for (const [k, ids] of idsBefore) {
+  const added = new Map<string, Set<string>>()
+  for (const [k, list] of listsBefore) {
     if (k in drafts) continue
-    // A file evicted again still owes what its earlier eviction left unsettled.
-    const owed = [...new Set([...(evicted[k] ?? []), ...ids])]
+    // A file evicted again still owes what its earlier eviction left
+    // unsettled; the list it held now is the newer copy of what both have.
+    const owed: EvictedComments = { ...evicted[k], ...Object.fromEntries(list.map(c => [c.id, c])) }
     delete evicted[k]
     evicted[k] = owed
+    added.set(k, new Set(list.map(c => c.id)))
     changed = true
   }
-  if (changed) saveEvicted(evicted)
+  if (changed) saveEvicted(evicted, added)
   return true
 }
 
@@ -205,7 +237,8 @@ function baselinesOf(local: Record<string, InlineComment[]>, filePath: string): 
  *  - one it left as it was keeps the stored version (another copy's edit),
  *    and stays out when storage no longer has it (another copy removed or
  *    sent it), unless the file cap evicted the entry while it held it and no
- *    copy has since stored or removed it;
+ *    copy has since stored or removed it, when it comes back as the evicted
+ *    list held it;
  *  - one it removed is removed;
  *  - one stored that the caller never had (another copy added it) is kept.
  *  `local` gets the caller's own list and keeps every entry a failed write
@@ -220,7 +253,7 @@ export function persistFileComments(local: Record<string, InlineComment[]>, file
   const fresh = store.load()
   const before = fresh[filePath]
   const stored = new Map((before ?? []).map(c => [c.id, c]))
-  const evicted = new Set(loadEvicted()[filePath] ?? [])
+  const evicted = loadEvicted()[filePath] ?? {}
   const mine = new Set(comments.map(c => c.id))
   const merged: InlineComment[] = []
   for (const c of comments) {
@@ -228,7 +261,7 @@ export function persistFileComments(local: Record<string, InlineComment[]>, file
     const theirs = stored.get(c.id)
     if (!was || !sameComment(was, c)) merged.push(c)
     else if (theirs) merged.push(theirs)
-    else if (evicted.has(c.id)) merged.push(c)
+    else if (c.id in evicted) merged.push(evicted[c.id] ?? c)
   }
   for (const [id, c] of stored) if (!mine.has(id) && !baseline.has(id)) merged.push(c)
   store.set(fresh, filePath, merged)
@@ -247,7 +280,12 @@ export function persistFileComments(local: Record<string, InlineComment[]>, file
 export function dropDeliveredComments(local: Record<string, InlineComment[]>, filePath: string, delivered: (c: InlineComment) => boolean): boolean {
   const bases = baselinesOf(local, filePath)
   const storedBefore = bases.get(filePath) ?? []
-  const sent = (local[filePath] ?? []).filter(delivered).map(c => c.id)
+  const evicted = loadEvicted()[filePath] ?? {}
+  const sent = (local[filePath] ?? []).filter(c => {
+    if (!delivered(c)) return false
+    const snapshot = evicted[c.id]
+    return snapshot === null || snapshot === undefined || delivered(snapshot)
+  }).map(c => c.id)
   const mine = (local[filePath] ?? []).filter(c => !delivered(c))
   store.set(local, filePath, mine)
   const fresh = store.load()

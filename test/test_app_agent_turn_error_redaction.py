@@ -986,6 +986,7 @@ def _error_attributes() -> dict[str, str]:
     return found
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_app_agent_turn_error_redaction")
 def test_every_public_error_attribute_is_carried_or_left_with_a_reason() -> None:
     found = _error_attributes()
     assert {"mcp_readiness_timeout", "scope_start_refused"} <= set(found)

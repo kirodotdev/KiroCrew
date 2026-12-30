@@ -2,6 +2,8 @@
 
 const { gatewayWaitTimeoutMs } = require("../../gateway-wait");
 const { readBakedEdition } = require("../../edition");
+const { argumentsInFront } = require("../../opened-behind");
+const { noteRelaunch } = require("../../relaunch-intent");
 const {
   classifyGatewayReadiness,
   HEALTH_IDENTITY_PATH,
@@ -43,6 +45,13 @@ const SUCCESSOR_POLL_MS = 500;
  *        it cannot force-stop the port the successor is binding.
  * @param {(monitor: object|null) => void} deps.setLivenessMonitor  clears that
  *        slot once the monitor is stopped.
+ * @param {() => (() => void)|null} [deps.keepRelaunchWindows]  writes the
+ *        open connection windows for the successor to reopen and returns the
+ *        undo, or null when it wrote nothing. A confirmed handoff ends in
+ *        `app.exit`, which skips the `before-quit` writer, and the successor
+ *        may read the list before the confirm, so it is written before the
+ *        spawn (#62209). The undo runs when the handoff fails and this
+ *        instance stays.
  */
 function createSuccessorHandoff({
   app,
@@ -66,6 +75,7 @@ function createSuccessorHandoff({
   setLivenessMonitor,
   setTimeoutFn,
   clearTimeoutFn,
+  keepRelaunchWindows = () => null,
 }) {
   /**
    * May the failure dialog offer "Start Local Gateway"?
@@ -123,9 +133,9 @@ function createSuccessorHandoff({
    * says, because a gateway too old to serve the readiness endpoint is still a
    * gateway holding the port. So an occupied port abandons the handoff with this
    * instance untouched, and only a port that nothing answered on can confirm
-   * one. An answer on such a port means the successor booted, ran its
-   * supervisor, and started a serving backend. A 503 "starting" counts too: the
-   * successor's gateway is bound and only still restoring sessions.
+   * one. "Ready" on such a port means the successor booted, ran its supervisor,
+   * and its backend finished its start. A 503 "starting" does not count: a gateway
+   * answers it before it has loaded most of itself, and can still fail.
    *
    * What remains is a bind between the check and the successor's own bind. That
    * window is the spawn itself, plus the loader repaint before it mid-session,
@@ -177,7 +187,7 @@ function createSuccessorHandoff({
   ) {
     const readyUrl = `http://localhost:${expectPort}${READY_PATH}`;
     const target = processObj.execPath;
-    const args = Array.isArray(processObj.argv) ? processObj.argv.slice(1) : [];
+    const args = Array.isArray(processObj.argv) ? argumentsInFront(processObj.argv) : [];
     // Before anything is torn down, since abandoning the handoff has to leave
     // this instance exactly as it stands.
     if (await portHasAnyResponder(readyUrl)) {
@@ -223,6 +233,9 @@ function createSuccessorHandoff({
     if (pinPort) {
       spawnOptions.env = { ...processObj.env, KIROCREW_PORT: String(expectPort) };
     }
+    let undoKeptWindows = null;
+    try { undoKeptWindows = keepRelaunchWindows(); }
+    catch (storeError) { glog(`could not keep the connection windows for the successor: ${storeError && storeError.message}`); }
     const successor = spawn(target, args, spawnOptions);
 
     // `failureReason` is what the CALLER is told, and it is separate from the log
@@ -244,6 +257,12 @@ function createSuccessorHandoff({
       // kill() only signals, so a running successor can still hold the lock here.
       // Never while this app quits: the next launch would find the lock taken.
       lockWanted = !quitting() && !retakeLock();
+      // This instance stays, so the record goes back to what it was before.
+      // Not while it quits: `before-quit` has written the list that quit wants.
+      if (typeof undoKeptWindows === "function" && !quitting()) {
+        try { undoKeptWindows(); }
+        catch (storeError) { glog(`could not put back the kept connection windows: ${storeError && storeError.message}`); }
+      }
       onFailed({ reason: failureReason, port: expectPort });
       if (!midSession) return;
       const window = mainWindow();
@@ -257,6 +276,7 @@ function createSuccessorHandoff({
       clearTimers();
       successor.unref();
       glog(`successor app (pid ${successor.pid}) is serving on :${expectPort} — exiting this instance`);
+      noteRelaunch();
       app.exit(0);
     };
     // Readiness says something answered on that port; it cannot say the answer
@@ -311,7 +331,7 @@ function createSuccessorHandoff({
       sendStatus(restartingStatus);
       const readiness = await fetchGatewayReadiness(readyUrl);
       if (settled) return;
-      if (readiness === "ready" || readiness === "starting") {
+      if (readiness === "ready") {
         const verdict = await successorOwnsPort();
         if (settled) return;
         if (verdict === "confirm") { confirm(); return; }
@@ -403,20 +423,22 @@ function createSuccessorHandoff({
 
   // /api/status and /api/health remain 200 while a gateway drains. /api/ready
   // is the only probe that prevents adopting a process which is about to exit.
-  function fetchGatewayReadiness(readyUrl = `${BACKEND_URL}${READY_PATH}`) {
+  // `noAnswer` is the reading for a gateway that accepts and then says nothing in time,
+  // `refused` for one that takes no connection or drops it.
+  function fetchGatewayReadiness(readyUrl = `${BACKEND_URL}${READY_PATH}`, { noAnswer = "unknown", refused = "unknown" } = {}) {
     return new Promise((resolve) => {
       const req = http.get(readyUrl, { timeout: 2000 }, (res) => {
         let body = "";
         res.on("data", (chunk) => { body += chunk; });
-        res.on("error", () => resolve("unknown"));
+        res.on("error", () => resolve(refused));
         res.on("end", () => {
           let payload = null;
           try { payload = JSON.parse(body); } catch { /* classify on status alone */ }
           resolve(classifyGatewayReadiness(res.statusCode, payload));
         });
       });
-      req.on("error", () => resolve("unknown"));
-      req.on("timeout", () => { req.destroy(); resolve("unknown"); });
+      req.on("error", () => resolve(refused));
+      req.on("timeout", () => { req.destroy(); resolve(noAnswer); });
     });
   }
 

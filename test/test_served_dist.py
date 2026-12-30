@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import platform_compat_runtime, sandbox_tiers, served_dist
+from kiro_crew import platform_compat_bundle, sandbox_tiers, served_dist
 
 SCRIPT = Path(__file__).parent.parent / "packaging" / "build-desktop.sh"
 
@@ -56,7 +56,7 @@ def test_the_choice_reads_nothing_from_disk(tmp_path: Path) -> None:
 
 def test_the_layout_names_match_the_build_script_and_platform_compat() -> None:
     text = SCRIPT.read_text(encoding="utf-8")
-    assert served_dist.BACKEND_DIST_DIRNAME == platform_compat_runtime.BUNDLED_BACKEND_DIST_DIRNAME
+    assert served_dist.BACKEND_DIST_DIRNAME == platform_compat_bundle.BUNDLED_BACKEND_DIST_DIRNAME
     for backend in served_dist.UNIVERSAL_BACKEND_DIRNAMES:
         assert (
             f'build_backend "$PBS_{"ARM64" if backend.endswith("arm64") else "X64"}" "$ELECTRON_DIR/backend-dist/{backend}"'
@@ -73,11 +73,11 @@ def test_the_shared_bundle_is_sealed_with_the_package(tmp_path: Path) -> None:
     assert sandbox_tiers.install_root_targets_for(str(own)) == [os.path.normpath(str(own))]
 
 
-def _function(name: str) -> str:
+def _function(name: str, script: Path = SCRIPT) -> str:
     match = re.search(
-        rf"^{name}\(\) \{{.*?^\}}", SCRIPT.read_text(encoding="utf-8"), re.DOTALL | re.MULTILINE
+        rf"^{name}\(\) \{{.*?^\}}", script.read_text(encoding="utf-8"), re.DOTALL | re.MULTILINE
     )
-    assert match, f"{name}() not found in packaging/build-desktop.sh"
+    assert match, f"{name}() not found in {script}"
     return match.group(0)
 
 
@@ -93,9 +93,10 @@ def test_only_a_non_universal_backend_stages_its_own_bundle() -> None:
 
 
 def _stage(root: Path, dest: Path) -> subprocess.CompletedProcess[str]:
+    drop = _function("drop_precompressed_dist", SCRIPT.with_name("desktop-bytecode.sh"))
     script = (
-        f"set -euo pipefail\nROOT={shlex.quote(str(root))}\n"
-        f"{_function('drop_precompressed_dist')}\n{_function('stage_dashboard_dist')}\n"
+        f"set -euo pipefail\nROOT={shlex.quote(str(root))} OS=darwin\n"
+        f"{drop}\n{_function('stage_dashboard_dist')}\n"
         f"stage_dashboard_dist {shlex.quote(str(dest))}"
     )
     return subprocess.run(

@@ -131,6 +131,7 @@ from kiro_crew.hook_runtime.gate_table import gate_tier_problems, shell_rules  #
 from kiro_crew.hook_runtime.gate_tiers import (  # noqa: F401
     GateFacts,
     _operator_confirms,
+    _quiet_end_is_crews,
     _rule_exfil,
     _rule_sensitive_bash,
     _rule_sensitive_path,
@@ -142,6 +143,7 @@ from kiro_crew.hook_runtime.gate_tiers import (  # noqa: F401
     _tier_mcp_auto_deny,
     _tier_operator_grants,
     _tier_param_paths,
+    _tier_quiet_end,
     _tier_read_only,
     _tier_search_target,
     _tier_targets,
@@ -198,6 +200,7 @@ from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
     _identity_gate_path,
     _note_validated_read_refusal,
     _own_realpath,
+    open_file_nolink,
     safe_copy_file_nolink,
     safe_file_identity,
     safe_read_file,
@@ -409,6 +412,24 @@ HOOK_EVENT_STOP = "Stop"
 
 HOOK_EVENT_SESSION_LANE_CHANGED = "SessionLaneChanged"
 
+#: Notify-only approval events. ``ApprovalRequested`` fires once when the
+#: approval card for a dashboard chat turn's own tool call starts waiting;
+#: ``ApprovalDecided`` fires once when that card is answered or ends, always after
+#: that prompt's ``ApprovalRequested`` run has finished. Neither can allow, deny or
+#: delay anything: exit code and stdout are ignored and both run off the prompt's
+#: path. Hooks-page only -- an agent spec or a ``~/.kiro/hooks`` file cannot name
+#: them, so the decision that a spec hook may not use the engine's permission
+#: trigger stands.
+HOOK_EVENT_APPROVAL_REQUESTED = "ApprovalRequested"
+HOOK_EVENT_APPROVAL_DECIDED = "ApprovalDecided"
+
+#: The two events whose matcher is a TOOL matcher (on the tool's own name), like
+#: ``PreToolUse`` and ``PostToolUse``.
+HOOK_EVENTS_APPROVAL = (HOOK_EVENT_APPROVAL_REQUESTED, HOOK_EVENT_APPROVAL_DECIDED)
+
+#: ``ApprovalDecided``'s ``decision`` values.
+APPROVAL_DECISIONS = ("approved", "rejected", "expired")
+
 #: The events the gateway itself fires. ``ScriptHookStore.fire`` has a call site
 #: for each one, and ``steering-and-hooks.md`` documents their exit-code
 #: contract. Membership here is what makes an event a *lifecycle* event.
@@ -419,6 +440,8 @@ HOOK_EVENTS = (
     HOOK_EVENT_POST_TOOL_USE,
     HOOK_EVENT_STOP,
     HOOK_EVENT_SESSION_LANE_CHANGED,
+    HOOK_EVENT_APPROVAL_REQUESTED,
+    HOOK_EVENT_APPROVAL_DECIDED,
 )
 
 # Triggers a Kiro Agent session owns that the gateway has no lifecycle call site
@@ -519,6 +542,11 @@ HOOK_MATCHER_MODES = ("glob", "regex", "contains")
 #: Set by :func:`uncounted_gate`; read by ``ToolHookResult._count`` and
 #: ``_audit_governance``.
 _GATE_UNCOUNTED: ContextVar[bool] = ContextVar("kirocrew_gate_uncounted", default=False)
+#: The refusal of a call whose governance check raised on an unattended turn
+#: (``hook_runtime.governance_gate``): no verdict, as against a policy's denial.
+GOVERNANCE_UNEVALUATED = (
+    "Blocked by governance policy: it could not be evaluated for an unattended turn"
+)
 
 
 @contextmanager
@@ -1313,7 +1341,7 @@ _AUDIT_ONLY_READ_IDS: dict[str, str] = {
     # so only a boolean leaves the function. The name is a sha256 the caller
     # derives from the url it already holds, so it cannot ask about another
     # server's entry by any other route. Audited on every answer, like the probe's
-    # kiro-cli lookup, because "missing" is what renders "Sign-in required";
+    # kiro-cli lookup, because "missing" is what renders "Sign in needed";
     # best-effort for the same reason (no bytes returned). The url is never
     # logged, only the hash.
     "mcp_discovery.kas_grant_presence": "<data_home>/kas/mcp-grants/.vault/secrets.enc",
@@ -1744,6 +1772,7 @@ GATE_TIERS: tuple[GateTier, ...] = (
     GateTier("spec-builtin-grant", "grant", _tier_spec_builtin_grant),
     GateTier("batch-guard-grant", "grant", _tier_batch_guard_grant),
     GateTier("desktop-drawing", "grant", _tier_desktop_drawing),
+    GateTier("quiet-end", "grant", _tier_quiet_end),
     GateTier("read-only", "classify", _tier_read_only),
 )
 

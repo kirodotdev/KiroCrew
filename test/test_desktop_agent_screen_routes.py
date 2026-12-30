@@ -363,7 +363,7 @@ def test_only_a_desktop_chat_on_a_mac_lists_them(monkeypatch, mac) -> None:
 
 
 def test_every_ask_says_that_the_agent_can_draw() -> None:
-    text = cuda.request_entry_text(None, screenshots=False)
+    text = cuda.request_entry_text(cuda.PromptFront(), screenshots=False)
     assert text.count("You can write and draw on the whole screen with screen_draw") == 1
 
 

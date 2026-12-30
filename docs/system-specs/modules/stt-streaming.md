@@ -537,6 +537,9 @@ Server to client, JSON. `stt.session.SttEvent.kind` supplies the local provider'
 - `{"type":"partial","text":"..."}`: an in-progress hypothesis that replaces the
   previous one.
 - `{"type":"final","text":"..."}`: the committed transcript for the utterance. An empty final explicitly retracts the previous partial, including a hypothesis removed by hallucination filtering or redaction. It contributes no text to semantic endpointing. The client clears that live hypothesis so disconnect recovery cannot restore it.
+- `{"type":"stop","code":...}`: `local` only. The recogniser is slower than the
+  speaker and the server is about to run out of room for audio. The client ends its
+  capture, says why from `code` (`_CODE_MAX_DURATION`), and sends its own `stop`.
 - `{"type":"endpoint","complete":true}`: the utterance ended. On a stream opened
   with `?endpoint=vad`, silence alone ended it, whatever `stt.endpointing` says;
   on any other stream the semantic endpointer judged it a finished request, so the
@@ -690,6 +693,7 @@ After the three gates, each provider has its own precondition and failure frame:
   Source/PyPI installs can still add the `voice` extra without a gateway restart.
   What cannot be fixed by waiting arrives as an `error` frame
   carrying `stt_extra_missing`, `stt_no_wheel_for_platform`, `stt_import_failed`,
+  `stt_custom_model_unusable` (the user's own model file was refused or did not load),
   or one of the preflight's `stt_unsupported_cpu`, `stt_load_crashed` and
   `stt_native_probe_crashed` ([Native preflight and the load fuse](#native-preflight-and-the-load-fuse)).
   The detail of `stt_extra_missing` and `stt_no_wheel_for_platform`, which
@@ -730,9 +734,19 @@ Transcribe bills per second of audio, so the socket is refused before the client
 is constructed and before any audio is read, and the refusal is reported over the
 same `error` frame as every other setup failure so the audit pair stays balanced.
 The grant is recorded per profile, per region and per resolved account in
-`aws_service_consent.json` under the data home, which sits on the read and write
-keystone floor, so the agent can neither read the record nor grant itself
-permission to spend. The authenticated dashboard is the only writer: there is
+`aws_service_consent.json` under the data home. The leaf is on the file tools'
+read and write floor (`security._CREW_SECRET_LEAVES`) and is a `READONLY` leaf of
+the OS sandbox (`sandbox._CREW_READONLY_LEAVES`), not a hidden one: a first-class
+harness's sandboxed shell can read the record and cannot write it through that
+mount, and the credential mask keeps it from an enforced harness's child
+(`sandbox._CREW_CHILD_WITHHELD_LEAVES`). The store has no endorsed copy
+(`loosening_provenance.PROTECTED_LEAVES` does not list it), and a shell command
+is not path-matched, so where no Kiro Crew sandbox wraps the shell (native
+Windows for a harness that runs unconfined there, KAS, the default, among them,
+and `agent.sandbox` `off`) the shell can write the file, and `is_granted` and
+`authorize` accept a row that names the profile, the region and the account the
+profile resolves to. There the tool approval of the writing command is what
+stands before the grant. The authenticated dashboard is the only writer: there is
 deliberately no CLI verb, because a terminal command that records a grant on
 request is a grant an automated caller can take.
 
@@ -753,6 +767,18 @@ A configured SOCKS or other unsupported scheme fails closed through the streamin
 path's existing safe error contract; it never routes the audio around that proxy.
 `.netrc` is never read, and the credential lookups the SDK's default chain makes itself are not routed. `test/test_transcribe_proxy.py`
 pins each value and both paths.
+
+### A body that waits (`transcribe` only)
+
+`awscrt` asks a request that stays open for more to send without a pause, on its network thread, and
+the SDK's own body answers "nothing yet" at once. A live stream took a whole processor core that way,
+and each step of the event loop waited for that thread. So the live socket calls
+`transcribe.use_waiting_body` after the proxy: that one client's requests get `transcribe.waiting_body`,
+which waits up to 10 ms when it has nothing to send and stops waiting as sound comes in. The SDK's
+classes stay as they are. Amazon Nova Sonic sends through the same body. A voice note
+(`transcribe._transcribe_aws`) does not need it: all its sound is there at once, and then the body
+ends. An SDK that writes its requests another way works as before, with a warning in the log.
+Pinned by `test/test_transcribe_waiting_body.py`.
 
 ### Custom vocabulary (`transcribe` only)
 
@@ -889,8 +915,10 @@ phrase-commit decodes. This prevents a slow model from repeatedly transcribing
 stale frames while the speaker's latest audio waits unread. A stop preserves
 the entire queued tail for final recognition and signals the session's abort
 predicate to stop an in-flight cosmetic decode. Phrase commits are cosmetic too;
-the final never honors that predicate. Overflow reports a coded error;
-audio is never silently dropped to meet the memory budget. The receiver and
+the final never honors that predicate. A backlog over `_STOP_LOCAL_BUFFER_BYTES`
+asks the client once to stop (`{"type":"stop"}`), and the queued speech is then
+drained as after its own `stop`. Overflow, from a client that goes on, reports a
+coded error; audio is never silently dropped to meet the memory budget. The receiver and
 deadline tasks are joined on teardown.
 
 When an endpointer runs (semantic endpointing enabled, or a stream opened with
@@ -1138,7 +1166,13 @@ harm than good:
   `asyncio.to_thread` for the import, exactly as the idle sweep does it.
 - It does not run when memory is short: `subagent._gateway_available_memory_gb` must report at
   least twice the model's size, and a reading that could not be taken is treated as
-  "do not speculate". `large-v3-turbo` measured 1861 MB resident on a reviewer's Mac,
+  "do not speculate". Even when the model fits, the boot prewarm skips loading
+  if available memory is at or below the tight line from `resource_status.resolve_memory_lines`.
+  When the tight line is disabled, the critical line applies instead. These lines
+  include percentage scaling for default thresholds. Disabling both lines leaves
+  the model-size and unreadable-memory checks in place.
+
+  `large-v3-turbo` measured 1861 MB resident on a reviewer's Mac,
   and a desktop install restarts the gateway with the app -- so without this an 8 GB
   machine pays that per launch for `idle_evict_secs` whether or not its owner dictates.
   The pointer-down prewarm still covers the case.
@@ -1192,7 +1226,8 @@ an alternating one. A gateway killed from outside mid-load (`SIGKILL`, power los
 trips it too; that is the false positive, and it is accepted because a load takes
 0.1-7 s and the message says exactly what to do.
 
-The fuse must arm or the load does not run. `write_load_marker` raises `OSError` when
+The fuse must arm or the load does not run. `write_load_marker` raises `LoadMarkerError`
+(an `OSError`; the code is `stt_import_failed`, for the user's own model file too) when
 the models directory will not take the marker (read-only, full), and the raise happens
 BEFORE the native call, so `ensure_loaded` reports it as a failed load naming the path
 and the gateway stays up with speech unavailable. The alternative -- a best-effort
@@ -1855,7 +1890,7 @@ not pull model weights".
 
 The catalog is not the whole set. `stt.model` also accepts `custom`, which runs a file the user has already put in the models directory: `stt.custom_model_path` names it and `stt.custom_model_sha256` pins it. Nothing is downloaded for it.
 
-- The path must resolve, symlinks followed, to a regular file strictly inside `models_dir()`. Any `..` component, an absolute path elsewhere, a symlink out of the directory, a catalog file name (the catalog download deletes or overwrites a file there) and a `.part` staging file are refused by `models.custom_model_file`, which returns the real path the engine then loads, and which runs when `PUT /api/config/stt` saves the field and again on every load.
+- The path must resolve, symlinks followed, to a regular file strictly inside `models_dir()`. Any `..` component, an absolute path elsewhere, a symlink out of the directory, a catalog file name (the catalog download deletes or overwrites a file there), a `.part` staging file and a file without the first bytes of a Whisper model are refused by `models.custom_model_file`, which returns the real path the engine then loads, and which runs when `PUT /api/config/stt` saves the field and again on every load.
 - The file is hashed on every load and refused on a mismatch, like a catalog file. A refused custom file is left in place, because it is the user's own file.
 - The catalog's seal checks apply too, and refuse the load with a `failed` status flagged `refused`: `models` and the whisper folder must be real directories (`sandbox.require_real_model_path`), so the resolved file sits under the read-only seal, and the hash is the same one-descriptor check (`_sha256_verified_file`), so a second hard link, a symlinked leaf or a change during the read refuses it. A link below the folder is followed and must stay inside it.
 - A half-configured pair degrades to the default model with a warning. A complete pair whose file is missing does NOT degrade: it fails at load with the reason in `ModelStore.status_for("custom")` (and in `ModelStore.status` unless another model is downloading), so a different model is never run in its place without a word.
@@ -1873,6 +1908,7 @@ restated here, because a copied constant goes stale silently.
 | `_MAX_WS_MSG_SIZE` | `dashboard/stt_stream_wire.py` | One inbound audio frame |
 | `_MAX_TEXT_FRAME_BYTES` | `dashboard/stt_stream_wire.py` | One inbound control frame |
 | `_MAX_LOCAL_BUFFER_BYTES`, `_MAX_LOCAL_BUFFER_FRAMES` | `dashboard/stt_stream_local.py` | PCM awaiting local inference, by bytes and frame count |
+| `_STOP_LOCAL_BUFFER_BYTES` | `dashboard/stt_stream_local.py` | PCM awaiting local inference before the client is asked to stop |
 | `_MAX_MODEL_PREPARE_SECS` | `dashboard/stt_stream_local.py` | The one-time model fetch a first-ever `local` session waits on |
 | `_CAP_READER_GRACE_SECS` | `dashboard/stt_stream_wire.py` | After the cap, how long an `apple` or `transcribe` reader may stay inside the frame it is forwarding before it is cancelled |
 | `heartbeat` on `WebSocketResponse` | `dashboard/stt_stream.py` | Idle liveness ping interval |

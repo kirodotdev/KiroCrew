@@ -203,9 +203,10 @@ def _without_retried_stalls(
     return [(entry[:5], entry[6]) for k, entry in enumerate(decisions) if k not in stalls]
 
 
-def _join_continued(before: str, after: str) -> str:
-    """A timed-out prompt's text and its continuation's, as one reply."""
-    return f"{before}\n\n{after}" if before and after else before + after
+def _join_continued(before: str, after: str, heading: str = "") -> str:
+    """A prompt's text and its continuation's, as one reply; *heading* opens the second."""
+    between = f"\n\n{heading}\n\n" if heading else "\n\n"
+    return f"{before}{between}{after}" if before and after else before + after
 
 
 async def _discard_failed_prompt(provider: LLMProvider, who: str = "stream_and_collect") -> bool:
@@ -327,6 +328,7 @@ async def stream_and_collect(
     on_compaction: Callable[[LLMEvent], None] | None = None,
     on_tool_gate: Callable[..., None] | None = None,
     retry_transient: bool = True,
+    prompt_gate: Callable[[], None] | None = None,
     max_turns: int | None = None,
     session_key: str = "",
     agent: str = "",
@@ -350,6 +352,7 @@ async def stream_and_collect(
     on_deny_hit: Callable[[str, str, bool], None] | None = None,
     agent_started: bool = False,
     late: LateApprovals | None = None,
+    restart_reply: Callable[[LLMEvent], bool] | None = None,
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
 
@@ -424,6 +427,9 @@ async def stream_and_collect(
             retried in-place with bounded backoff. Set False from callers that
             already own an outer transient-retry loop, so the inner arm doesn't
             compound their attempts (retry-layer amplification).
+        prompt_gate: Optional synchronous check passed to ``provider.stream``.
+            The provider calls it under its write lock immediately before the
+            prompt frame is written. Whatever it raises propagates unchanged.
         max_turns: Optional cap on tool-call iterations per prompt. When reached,
             the event loop breaks and returns whatever text has been collected.
             None (default) means no limit.
@@ -474,11 +480,14 @@ async def stream_and_collect(
             ``messaging.directive_tracker.DirectiveTracker.observe``. Raising
             from it is logged and swallowed, so observation cannot fail the
             turn.
+        restart_reply: Asked with every event before *on_event*. True drops the text
+            collected so far, so the reply is only what follows the event.
         spec_hooks: The turn's agent spec hooks on a backend that never runs
             them (KAS; ``cron_service.turn_hooks.CronTurnHooks``). Every event
             is shown to it first. On a gated turn its PreToolUse hooks are asked
-            first on each permission request and refuse it on a block. The
-            Hooks page's informational tool-call fire is unchanged. The caller
+            first on each permission request and refuse it on a block. When it
+            says ``fires_pre_tool_at_gate``, the Hooks page's informational
+            tool-call fire is skipped, since its gate runs those hooks. The caller
             fires the prompt and Stop events itself.
         also_agent: A second name the hook gate judges each call under, beside
             *agent*, the stricter verdict holding (``_resolve_permission``). Empty
@@ -564,6 +573,8 @@ async def stream_and_collect(
     # followed, and the continuation the next pass sends instead of the message.
     timed_out_sent = 0
     continued_text = ""
+    # What opens the text of the prompt that runs now, after the earlier ones' (``late``).
+    heading = ""
     continuation = ""
     # The gate decisions of the prompts an open card's answer continued: reported with
     # the turn's last ones, as a call made again after its yes was not lost.
@@ -636,14 +647,15 @@ async def stream_and_collect(
         attempt_stats_before = _billing_stats(provider)
         try:
             message = continuation or _active_line.current()
+            gated: dict[str, Any] = {} if prompt_gate is None else {"prompt_gate": prompt_gate}
             if agent_started and not continuation:
                 # The turn the engine started on its own: read, nothing sent.
                 started: Any = provider
                 events = started.stream_unsolicited()
             elif allow_image:
-                events = provider.stream(message)
+                events = provider.stream(message, **gated)
             else:
-                events = provider.stream(message, allow_image=False)
+                events = provider.stream(message, allow_image=False, **gated)
             async for event in events:
                 if continuing:
                     # Past a completion the continuation follows: the rest of
@@ -668,6 +680,9 @@ async def stream_and_collect(
                     # A native sub-agent's call, named before its permission
                     # request: that request gets none of the turn's waivers.
                     _child_calls.add(event.tool_call_id)
+                if restart_reply is not None and restart_reply(event):
+                    result_text = echo_held = continued_text = refused_kept = ""
+                    refusal = RefusalHopText()
                 if on_event is not None:
                     try:
                         await on_event(event)
@@ -825,15 +840,17 @@ async def stream_and_collect(
                         outcome="invoked",
                     )
                     # The turn's own session names the caller, so a bot- or
-                    # folder-scoped hook is judged for this turn (a cron job's
-                    # turn gets no other PreToolUse fire).
-                    await fire_tool_hooks(
-                        get_global_hook_store(),
-                        event.title,
-                        event.tool_input,
-                        session_key=session_key or None,
-                        raw_tool_params=getattr(event, "raw_tool_params", None),
-                    )
+                    # folder-scoped hook is judged for this turn. Skipped where
+                    # *spec_hooks* runs them at the permission request this frame
+                    # comes before (a cron turn on KAS), so each runs once.
+                    if not getattr(spec_hooks, "fires_pre_tool_at_gate", False):
+                        await fire_tool_hooks(
+                            get_global_hook_store(),
+                            event.title,
+                            event.tool_input,
+                            session_key=session_key or None,
+                            raw_tool_params=getattr(event, "raw_tool_params", None),
+                        )
                 elif event.kind == EVENT_STEER_CONSUMED:
                     consumed_this_attempt.append(event.text or "")
                 elif event.kind == CONTEXT_EVENT_COMPACTION:
@@ -867,7 +884,7 @@ async def stream_and_collect(
                         except Exception:
                             logger.debug("on_complete callback failed", exc_info=True)
                     unfinished = unfinished_turn_error(
-                        event, _join_continued(continued_text, result_text)
+                        event, _join_continued(continued_text, result_text, heading)
                     )
                     if unfinished is not None:
                         raise unfinished
@@ -884,13 +901,14 @@ async def stream_and_collect(
                     except Exception:
                         logger.debug("on_complete callback failed", exc_info=True)
             if continuing:
-                continued_text = _join_continued(continued_text, result_text)
+                continued_text = _join_continued(continued_text, result_text, heading)
+                heading = late.heading if late is not None and waits_after is not None else ""
                 refused_kept = refusal.kept
                 continue
             # kiro-cli's [STEERING steer-…] ack is protocol, not the answer.
             from kiro_crew.messaging.driver import strip_steering_markers
 
-            return strip_steering_markers(_join_continued(continued_text, result_text))
+            return strip_steering_markers(_join_continued(continued_text, result_text, heading))
         except AcpError as exc:
             msg = str(exc)
             if is_context_overflow_error(exc):
@@ -1173,13 +1191,14 @@ async def stream_and_collect_json(
     on_event: Callable[[LLMEvent], Awaitable[None]] | None = None,
     spec_hooks: Any = None,
     parse: Callable[[str], dict | None] | None = None,
+    retry_transient: bool = True,
 ) -> dict | None:
     """Stream a message and parse the response as JSON.
 
     Combines ``stream_and_collect`` with ``parse_llm_json``, or with *parse*
     when the caller reads the reply itself.
-    Returns parsed dict or None on failure. *on_event* and *spec_hooks* are
-    handed to ``stream_and_collect`` unchanged. A turn cut at its token or request
+    Returns parsed dict or None on failure. *on_event*, *spec_hooks* and
+    *retry_transient* are handed to ``stream_and_collect`` unchanged. A turn cut at its token or request
     cap raises ``unfinished_turn_error``: a complete record nested in the cut
     object would otherwise parse as the answer.
     """
@@ -1195,6 +1214,7 @@ async def stream_and_collect_json(
         on_event=on_event,
         spec_hooks=spec_hooks,
         on_complete=ended.append,
+        retry_transient=retry_transient,
     )
     cut = unfinished_turn_error(ended[-1], text, limits_fail=True) if ended else None
     if cut is not None:

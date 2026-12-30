@@ -502,7 +502,7 @@ describe('Settings > Developer > Feature Previews', () => {
       screen.getByRole('switch', { name: /artifact deploy/i }).click()
     })
     await waitFor(() => expect(screen.getByTestId('feature-previews-save-error').textContent)
-      .toMatch(/only the owner of this Kiro Crew can change feature previews, so “Artifact Deploy” was switched back/i))
+      .toMatch(/only the owner of this Kiro Crew can change feature previews\. “Artifact Deploy” was switched back/i))
     act(() => { __resetPreviewFlagServerSyncForTests() })
   })
 

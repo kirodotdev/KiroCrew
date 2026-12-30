@@ -49,7 +49,7 @@ def _reset_crew_api_grant_sessions():
 def _forget_gateway_instance_log():
     """Start and end every test with no gateway instance-stream log.
 
-    ``crew_api_instance_events._gateway`` holds one ``InstanceLog`` per data home,
+    ``crew_api_instance_events._gateways`` holds one ``InstanceLog`` per data home,
     with its open markers, file ends, closed flag and the loop its waits belong to.
     Tests that share a data home would otherwise share it, so a test that closed it
     would end a later test's streams at once.
@@ -59,7 +59,7 @@ def _forget_gateway_instance_log():
         module = sys.modules.get("kiro_crew.dashboard.crew_api_instance_events")
         if module is not None:
             with module._gateway_lock:
-                module._gateway = None
+                module._gateways.clear()
 
     clear()
     try:

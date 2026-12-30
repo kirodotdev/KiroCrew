@@ -590,6 +590,24 @@ def in_process_path_resolution(request: pytest.FixtureRequest, monkeypatch: pyte
     monkeypatch.setattr(paths_resolver, "_resolve_on_calling_thread", _resolve_in_process)
 
 
+@pytest.fixture
+def umask_022(monkeypatch: pytest.MonkeyPatch):
+    """Run the test under umask ``022``, whatever umask started the suite.
+
+    A test needs it when it builds files by ``mkdir`` or ``write_text`` and then asserts
+    a mode such as ``0o644``, or hands them to a check that refuses a group-writable
+    folder. Ubuntu gives a normal user ``002``, so those files are ``0664`` and ``0775``
+    there. ``atomic_write`` keeps the first umask it read, so its record is dropped too. A
+    test may set another umask after this one; the host's comes back at the end.
+    """
+    from kiro_crew import atomic_write
+
+    monkeypatch.setattr(atomic_write, "_default_mode", None)
+    host = os.umask(0o022)
+    yield
+    os.umask(host)
+
+
 def _find_posix_test_shell() -> str | None:
     """Return a real POSIX shell without mistaking Windows' WSL launcher for one."""
     if os.name != "nt":

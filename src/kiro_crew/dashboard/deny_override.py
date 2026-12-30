@@ -487,9 +487,26 @@ def note_turn_opener(
             mark_wake_foreign(slot)
         return
     if not slot._turn_mode_opener:
-        slot._others_wrote = True
+        mark_others_wrote(slot)
     if not creator_sent:
         mark_wake_foreign(slot)
+
+
+def mark_others_wrote(slot: Any) -> None:
+    """Mark *slot* as one someone else wrote in (``_others_wrote``, :func:`others_may_steer`).
+
+    The first mark tells YOLO: a chat marked so neither takes nor lends its creator's
+    (``yolo_lineage.note_narrowed``). Never raises.
+    """
+    if getattr(slot, "_others_wrote", False) is True:
+        return
+    slot._others_wrote = True
+    try:
+        from kiro_crew.dashboard import yolo_lineage
+
+        yolo_lineage.note_narrowed(slot)
+    except Exception:
+        logger.warning("Could not tell YOLO that someone else wrote in a chat", exc_info=True)
 
 
 def mark_wake_foreign(slot: Any) -> None:
@@ -503,9 +520,16 @@ def mark_wake_foreign(slot: Any) -> None:
     # Counted even when the chat is marked already, so a clear that began before
     # this write never erases it (:func:`clear_wake_foreign`'s *since*).
     slot._wake_foreign_writes = wake_foreign_writes(slot) + 1
-    if getattr(slot, "_wake_foreign_wrote", False) is True:
-        return
+    marked = getattr(slot, "_wake_foreign_wrote", False) is True
     slot._wake_foreign_wrote = True
+    try:
+        from kiro_crew.dashboard.background_tasks import note_jobs_outside
+
+        note_jobs_outside(slot)
+    except Exception:  # noqa: BLE001 -- the tab's own mark still holds
+        logger.debug("Could not keep a wake mark with the session's jobs", exc_info=True)
+    if marked:
+        return
     try:
         from kiro_crew.dashboard import chat_trust_restart
 
@@ -654,7 +678,8 @@ def note_steer(
     if keeps_turn_rights:
         return
     if outside_text or not (creator_sent or _crew_is_owners_alone()):
-        slot._turn_foreign_steered = slot._others_wrote = True
+        slot._turn_foreign_steered = True
+        mark_others_wrote(slot)
         if state is not None:
             _resync_narrowed_chat_yolo(state, slot)
 
@@ -725,6 +750,22 @@ def turn_follows_chat_mode(slot: Any) -> bool:
         # only when ``turn_is_owners`` above found a sender that is not admitted now.
         return False
     return getattr(slot, "_turn_mode_opener", False) is True
+
+
+def turn_is_listed_senders(slot: Any) -> bool:
+    """Whether *slot*'s running turn is a listed channel sender's proven live message, or a
+    wake-up such a turn set (``_run_chat``'s ``_listed_sender``), and no one else's text
+    entered it. Its ordinary tool calls take the chat's grants (``grant_answers.turn_grant``);
+    it never follows the chat's mode. Read for the wake-ups it sets
+    (``channel_host.wake_rights.setter_follows``)."""
+    turn = getattr(slot, "_running_turn", None)
+    if getattr(turn, "_listed_sender", False) is not True:
+        return False
+    # What came into the turn after it opened: other text, or a channel run's result.
+    entered = ("_turn_foreign_steered", "_turn_channel_narrowed", "_turn_run_from_channel")
+    if getattr(turn, "_card_origin", False) or any(getattr(slot, name, False) for name in entered):
+        return False
+    return contributors_admitted(slot)
 
 
 def call_is_agents_own(event: Any) -> bool:
@@ -1532,20 +1573,24 @@ def asked_work_follows(request: Any, state: Any, *, run_follows: bool) -> bool:
 
     What a turn asks for follows when the turn does (:func:`asking_turn_follows`, as the
     spawn route judges its caller). What the machine owner asks for from their own
-    dashboard keeps what the run has (*run_follows*). Nobody else's does: a Shared Crew
-    teammate, an app, a relayed pane, or a channel, cron or teammate turn.
+    dashboard keeps what the run has (*run_follows*), and a Shared Crew teammate's does
+    too unless the table keeps it the owner's (``teammate_rules.STEER_KEEPS_CHAT_MODE``,
+    which it does). Nobody else's does: an app, a relayed pane, or a channel, cron or
+    teammate turn.
     """
     try:
         if request.get("internal_auth") is True:
             return asking_turn_follows(request, state)
         from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
         from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+        from kiro_crew.shared_crew.teammate_access import is_shared_crew_teammate
+        from kiro_crew.shared_crew.teammate_rules import STEER_KEEPS_CHAT_MODE, is_owner_only
 
-        return (
-            run_follows
-            and not relayed_by_pane(request)
-            and is_host_owner_dashboard_request(request)
-        )
+        if not run_follows or relayed_by_pane(request):
+            return False
+        if is_host_owner_dashboard_request(request):
+            return True
+        return is_shared_crew_teammate(request) and not is_owner_only(STEER_KEEPS_CHAT_MODE)
     except Exception:
         # An unreadable caller is not shown to be the owner's.
         return False

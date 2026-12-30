@@ -336,22 +336,16 @@ async def api_skills(request: web.Request) -> web.Response:
                 skills=skills,
             )
             if action == "read":
-                from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
-                from kiro_crew.skills_body_reads import kas_read_capacity, key_of_row_file
+                from kiro_crew.skills_body_reads import key_of_row_file
 
                 skill_key = key_of_row_file(skills, key, only=only, project_dir=project_dir)
-                read_capacity = (
-                    kas_read_capacity(key, capacity)
-                    if is_kas_provider_label(served_provider_label(served))
-                    else capacity
-                )
                 outcome = skills.read_scoped_skill_page(
                     skill_key,
                     only=only,
                     project_dir=project_dir,
                     offset=offset if paging else None,
                     limit=page_limit,
-                    capacity=read_capacity,
+                    capacity=capacity,
                 )
                 if isinstance(outcome, SkillReadRefusal):
                     return {
@@ -560,7 +554,10 @@ async def api_skills_trust_grant(request: web.Request) -> web.Response:
     if project_dir is None:
         return web.json_response(
             {
-                "error": "no project is set for this chat, so there is no directory to trust",
+                "error": (
+                    "This chat has no project. Set a project for this chat, then trust its "
+                    "folder."
+                ),
                 "code": "skill_trust_no_project",
                 "reason": "no_project",
             },
@@ -591,10 +588,7 @@ async def api_skills_trust_grant(request: web.Request) -> web.Response:
     except _ReviewedProjectChanged:
         return web.json_response(
             {
-                "error": (
-                    "this chat's project is no longer the directory shown for "
-                    "review, so consent was not recorded"
-                ),
+                "error": ("This chat's project changed after you reviewed it. Review it again."),
                 "code": "skill_trust_project_changed",
                 "reviewed": str(expected),
                 "current": str(project_dir),
@@ -732,10 +726,11 @@ async def api_skill_tree(request: web.Request) -> web.Response:
     # Sanitize the absolute path — never expose the server's real home to the
     # client.  ``root`` is already resolved (symlinks followed), so compare
     # against the *resolved* home too; otherwise a symlinked home (e.g. macOS
-    # ``/var`` → ``/private/var``) would mismatch and leak the real path.
-    display_root = str(root)
-    for home in {str(Path.home()), str(await asyncio.to_thread(Path.home().resolve))}:
-        display_root = display_root.replace(home, "~")
+    # ``/var`` → ``/private/var``) would mismatch and leak the real path. The
+    # Steering tab's helper does both, and its resolve stays off the loop.
+    from kiro_crew.dashboard.handlers.steering import _display_path
+
+    display_root = await asyncio.to_thread(_display_path, root)
     _sel().log_tool_invocation(
         session_key="",
         agent="api",

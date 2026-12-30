@@ -42,7 +42,11 @@ class _Sessions:
 
 @pytest.fixture(name="busy_maintenance_pool")
 def busy_maintenance_pool_fixture():
-    """Every maintenance worker blocked, as during a long cleanup pass."""
+    """Every maintenance worker blocked, as during a long cleanup pass.
+
+    Yields the release event: a test sets it in its own ``finally``, since the teardown's
+    pool join runs before this fixture's ``finally`` and would wait out its bound.
+    """
     ex.shutdown_maintenance_executor()
     release = threading.Event()
     started = threading.Barrier(ex._MAX_MAINT_WORKERS + 1)
@@ -55,7 +59,7 @@ def busy_maintenance_pool_fixture():
     held = [pool.submit(hold) for _ in range(ex._MAX_MAINT_WORKERS)]
     started.wait(timeout=default_timeout())
     try:
-        yield
+        yield release
     finally:
         release.set()
         for future in held:
@@ -70,17 +74,20 @@ async def test_turn_identity_publishes_while_maintenance_pool_is_busy(
     writes: list[str] = []
     reclaims: list[bool] = []
     provider = SimpleNamespace(session_identity_token="tok", reclaim=lambda: reclaims.append(True))
-    with (
-        mock.patch.object(
-            identity, "publish_session_pid", lambda pid, key, **_: writes.append(f"pid:{key}")
-        ),
-        mock.patch.object(
-            identity, "publish_session_token", lambda token, key: writes.append(f"token:{key}")
-        ),
-    ):
-        await asyncio.wait_for(
-            identity.publish_turn_identity(_Sessions(provider), KEY),
-            timeout=default_timeout(),
-        )
+    try:
+        with (
+            mock.patch.object(
+                identity, "publish_session_pid", lambda pid, key, **_: writes.append(f"pid:{key}")
+            ),
+            mock.patch.object(
+                identity, "publish_session_token", lambda token, key: writes.append(f"token:{key}")
+            ),
+        ):
+            await asyncio.wait_for(
+                identity.publish_turn_identity(_Sessions(provider), KEY),
+                timeout=default_timeout(),
+            )
+    finally:
+        busy_maintenance_pool.set()
     assert writes == [f"pid:{KEY}", f"token:{KEY}"]
     assert reclaims == [True]

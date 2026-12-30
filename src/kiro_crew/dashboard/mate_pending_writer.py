@@ -122,9 +122,12 @@ def _resolve(state: Any, through: int, landed: bool) -> None:
     state._mate_pending_write_waiters = kept
     state._mate_pending_write_result = (through, landed)
     if landed:
+        from kiro_crew.dashboard import mate_thread_wakes as wakes
+
         state._mate_pending_written_generation = max(
             through, getattr(state, "_mate_pending_written_generation", 0)
         )
+        wakes.forget_written_lifts(state, through)
 
 
 def _merge_loaded(state: Any, loaded: Pending) -> None:
@@ -132,7 +135,12 @@ def _merge_loaded(state: Any, loaded: Pending) -> None:
 
     pending = wakes._pending(state)
     delivering = wakes._delivering(state)
+    handed_over = wakes._handed_over(state)
     for key, workers in loaded.items():
+        if key in handed_over:
+            # Written before another Bot took the thread: the record is read once, before
+            # this writer's first write, so every entry here is the deleted Bot's.
+            continue
         held = pending.setdefault(key, {})
         in_delivery = delivering.get(key, {})
         for worker, entry in workers.items():
@@ -158,21 +166,39 @@ def _merge_loaded(state: Any, loaded: Pending) -> None:
         wakes.schedule_flush(state, key)
 
 
-def _load_or_set_aside() -> tuple[Pending, bool]:
-    """The kept reports no removed Bot left, and whether a removed Bot's were left out."""
+def _drop_fenced(state: Any, fence: set[str]) -> bool:
+    """Drop the reports held from a *fence* session before the record was read back, when
+    the fence was not known yet. Whether one was dropped."""
+    from kiro_crew.dashboard import mate_thread_wakes as wakes
+
+    dropped = False
+    for key, workers in list(wakes._pending(state).items()):
+        for worker, entry in list(workers.items()):
+            if entry.get("key") in fence:
+                del workers[worker]
+                dropped = True
+                logger.info("dropped a report from %s, a worker of a deleted Bot", entry["key"])
+        if not workers:
+            wakes._pending(state).pop(key, None)
+    return dropped
+
+
+def _load_or_set_aside() -> tuple[Pending, bool, set[str]]:
+    """The kept reports no removed Bot left, whether a removed Bot's were left out, and
+    the fenced worker sessions kept beside them."""
     import time
 
     from kiro_crew.dashboard.crew_api_approval_records import set_aside
 
     path = store.record_path()
     try:
-        loaded = store.load(path)
+        loaded, fenced = store.load_record(path)
     except (ValueError, RecursionError):
         moved = set_aside(path, time.time())
         logger.warning("pending worker report record was not valid; moved to %s", moved)
-        return {}, False
+        return {}, False, set()
     kept = _claimed_threads(loaded)
-    return kept, len(kept) < len(loaded)
+    return kept, len(kept) < len(loaded), fenced
 
 
 def _claimed_threads(loaded: Pending) -> Pending:
@@ -200,8 +226,8 @@ def _claimed_threads(loaded: Pending) -> Pending:
     return kept
 
 
-def _save(snapshot: Pending) -> None:
-    if not store.save(store.record_path(), snapshot):
+def _save(snapshot: Pending, fenced: list[str]) -> None:
+    if not store.save(store.record_path(), snapshot, fenced):
         raise OSError("durable pending worker reports exceed the record size limit")
 
 
@@ -229,14 +255,24 @@ async def _run(state: Any) -> None:
         task = asyncio.current_task()
         if not loaded:
             try:
-                restored, dropped = await asyncio.to_thread(_load_or_set_aside)
+                restored, dropped, kept_fence = await asyncio.to_thread(_load_or_set_aside)
+                # A fence outlives the restart: the deleted Bot's restored workers still
+                # name the adopted thread as their creator. A send that lifted one before
+                # the record was read back stays lifted, and that subtraction is itself
+                # persisted even when no report changed.
+                lifted = kept_fence & wakes._lifted_before_read_back(state)
+                kept_fence -= lifted
+                wakes._lifted_before_read_back(state).clear()
+                wakes._add_fenced_workers(state, sorted(kept_fence))
                 _merge_loaded(state, restored)
                 state._mate_wakes_taken_back = True
                 state._mate_pending_restore_gate = False
                 loaded = True
-                if dropped:
-                    # Off the disk too, before a Bot made again under the slug could
-                    # claim them at a later start.
+                fenced_dropped = _drop_fenced(state, kept_fence)
+                if lifted or fenced_dropped or dropped:
+                    # Off the disk too: a removed Bot's threads before a Bot made again
+                    # under the slug could claim them at a later start, and what a fenced
+                    # worker reported before the fence was read back.
                     changed(state)
             except Exception:
                 logger.warning("pending worker reports could not be restored", exc_info=True)
@@ -249,10 +285,11 @@ async def _run(state: Any) -> None:
         event.clear()
         target = generation(state)
         snapshot = _copy(wakes._pending(state))
+        fenced = sorted(wakes._durable_fenced_workers(state))
         try:
             if not loaded:
                 raise OSError("pending worker report record has not been read")
-            await asyncio.to_thread(_save, snapshot)
+            await asyncio.to_thread(_save, snapshot, fenced)
         except Exception:
             write_failed = True
             logger.warning("pending worker reports could not be kept on disk", exc_info=True)
@@ -313,7 +350,8 @@ def return_from_delivery(state: Any, key: str, reports: dict[str, dict[str, Any]
     One synchronous step: the batch leaves delivery before any size check, so no
     check counts it twice. Every returned report is back in pending before the
     first size check, so each check counts the whole batch. A newer report keeps
-    its own admitted disk form until the merged entry fits.
+    its own admitted disk form until the merged entry fits, and so does a report whose
+    count grew while it was in delivery.
     """
     from kiro_crew.dashboard import mate_thread_wakes as wakes
 
@@ -321,10 +359,16 @@ def return_from_delivery(state: Any, key: str, reports: dict[str, dict[str, Any]
         wakes._delivering(state).pop(key)
     held = wakes._pending(state).setdefault(key, {})
     merged: list[tuple[str, dict[str, Any]]] = []
+    fenced = wakes._fenced_workers(state)
     for worker, entry in reports.items():
+        if entry.get("key") in fenced:
+            # Its thread was handed to another Bot while it was out for delivery.
+            continue
         current = held.get(worker)
         if current is None:
             held[worker] = entry
+            if entry.get(_DURABLE_COPY) is not None:
+                merged.append((worker, entry))  # its count grew in delivery (``_owe_again``)
             continue
         if not carry_durable(current, current):
             carry_durable(current, entry)
@@ -334,6 +378,26 @@ def return_from_delivery(state: Any, key: str, reports: dict[str, dict[str, Any]
     for worker, current in merged:
         mark_durable(state, key, worker, current)
     return changed(state)
+
+
+def put_back(state: Any, key: str, reports: dict[str, dict[str, Any]]) -> int:
+    """Hold *reports* again after the turn that carried them was refused, and request the write.
+
+    Unlike a declined batch, their room in the record was given up when that turn started, so
+    each is admitted like a new report. This process gave them a turn, so none counts as
+    held by an earlier one (:func:`all_from_record`).
+    """
+    from kiro_crew.dashboard import mate_thread_wakes as wakes
+
+    for entry in reports.values():
+        for name in _INTERNAL_FIELDS:
+            entry.pop(name, None)
+    wanted = return_from_delivery(state, key, reports)
+    held = wakes._pending(state).get(key, {})
+    for worker, entry in reports.items():
+        if held.get(worker) is entry:  # a fenced worker's report is not held again
+            mark_durable(state, key, worker, entry)
+    return wanted
 
 
 async def written(state: Any, wanted: int) -> bool:

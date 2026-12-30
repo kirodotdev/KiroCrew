@@ -398,6 +398,86 @@ def test_find_setting_ranks_a_rare_word_over_a_common_one(monkeypatch):
     assert cards.find_settings("change zebrafinch")[0]["setting_id"] == "chat.zz"
 
 
+def test_find_setting_finds_a_renamed_setting_by_its_whole_former_name(monkeypatch):
+    """The dashboard called the engine KAS, and people still ask for the sub-agents
+    preview by that name. A query that holds every word of the former name ranks
+    that row first, or after a row that scores more, and shows the name in no
+    answer; the other rows keep their order. Any other query, ``kas`` alone, in a
+    config key or beside another setting's word, answers as with no former names."""
+    monkeypatch.setattr(cards, "read_setting_value", lambda target: None)
+    sub_agents = "developer.kiro-agent-sub-agents"
+    named = {
+        "kas subagents": 1,
+        "KAS subagent setting": 1,
+        "kas sub-agents": 1,
+        "developer.kas-sub-agents": 1,
+        "kases subagents": 1,
+        # With another setting's word: a common one, a rare one, a whole label.
+        "kas subagents volume": 1,
+        "kas sub agents channels": 1,
+        "kas subagents contrast": 1,
+        "kas Subagent Effort": 2,
+    }
+    others = (
+        "KAS",
+        "kas memory",
+        "kas model",
+        "kas approval",
+        "kas tools",
+        "kas bundle",
+        "kas compact",
+        "kas agents",
+        "kas sub",
+        "kas volume",
+        "kas Max Concurrent",
+        "agent.kas_bundle",
+        "agent.kas_auto_background",
+        "kas background jobs",
+        "developer.kas-background-jobs",
+        "sub-agents",
+        "subagent setting",
+        "max concurrent subagents",
+    )
+    found = {query: cards.find_settings(query) for query in (*named, *others)}
+    for query, rank in named.items():
+        ids = [row["setting_id"] for row in found[query]]
+        assert sub_agents in ids and ids.index(sub_agents) + 1 == rank, query
+        assert not re.search(r"\bkas\b", json.dumps(found[query][rank - 1]), re.IGNORECASE)
+    monkeypatch.setattr(cards, "_FORMER_NAMES", {})
+    plain = {query: cards.find_settings(query) for query in found}
+    for query in named:
+        rest = [row for row in found[query] if row["setting_id"] != sub_agents]
+        plain_rest = [row for row in plain[query] if row["setting_id"] != sub_agents]
+        # At most the last row gives way to the sub-agents row.
+        assert rest == plain_rest[: len(rest)] and len(plain_rest) - len(rest) <= 1, query
+    assert {query: found[query] for query in others} == {query: plain[query] for query in others}
+
+
+def test_a_former_name_is_a_search_term_of_its_setting_in_the_location_index():
+    """The command palette and ``find_ui`` take a setting's search terms from the
+    dashboard's location index; ``find_settings`` takes its former names from
+    ``_FORMER_NAMES``. The two say the same: the terms there that hold a word the
+    row lost are exactly the former names here, so a rename that edits one list
+    fails this until the other follows."""
+    from kiro_crew.ui_index import load_index
+
+    def words(text: str) -> frozenset[str]:
+        found = [w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 1]
+        return frozenset(cards._stem(w) for w in found if w not in cards._FIND_STOPWORDS)
+
+    locations = load_index().by_id
+    assert cards._FORMER_NAMES
+    for setting_id, names in cards._FORMER_NAMES.items():
+        row = cards._registry_entry(setting_id)
+        assert row is not None, setting_id
+        fields = ("id", "label", "hint", "description", "configKey")
+        own = cards._stems(" ".join(str(row.get(field) or "") for field in fields))
+        lost = {word for name in names for word in name if not cards._reaches(word, own)}
+        assert lost, f"{setting_id} holds every word of its former names"
+        terms = {words(term) for term in locations[f"setting:{setting_id}"]["terms"]["en"]}
+        assert {term for term in terms if term & lost} == set(names), setting_id
+
+
 def _list_world(world, monkeypatch, hidden):
     world.hidden = list(hidden)
     real_read_state = cards.read_state

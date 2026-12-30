@@ -59,6 +59,7 @@ REFUSED_IDENTITY = "identity"
 REFUSED_NO_DASHBOARD_SLOT = "no_dashboard_slot"
 REFUSED_SERVER_REFUSED = "server_refused"
 REFUSED_GATEWAY_UNAVAILABLE = "gateway_unavailable"
+REFUSED_STEER_UNSUPPORTED = "steer_unsupported"
 NOT_FOUND = "not_found"
 OPERATOR_STARTING = "starting"
 #: The operator route's 403 for a caller not verified as the host owner.
@@ -166,6 +167,8 @@ def _row(record: "HolderRecord", uri: str, wakes_per_day: Optional[int]) -> dict
         "state": state,
         "reason": reason,
         "wakes_today": wakes,
+        # Listed only when set, so a subscription without it reads as before.
+        **({"steer": True} if meta is not None and meta.steer else {}),
     }
 
 
@@ -291,6 +294,16 @@ async def _body(request: web.Request) -> Optional[dict[str, Any]]:
 async def api_resource_subscribe(request: web.Request) -> web.Response:
     """POST /api/resource-subscriptions — subscribe the calling session (§4.9.3)."""
     operation = "resource_subscribe"
+    state = request.app["state"]
+    from kiro_crew.dashboard.resource_wakes import event_service_on
+
+    events = event_service_on()
+    turn = None
+    if events:
+        from kiro_crew.dashboard import resource_event_sink as sink
+
+        # The calling tab, its turn and the turn's right, read before anything is awaited.
+        turn = sink.calling_turn(state, request.headers.get("X-Session-Key", ""))
     sk, refusal = await _caller(request, operation)
     if refusal is not None:
         return refusal
@@ -314,6 +327,11 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
             "invalid_instruction",
             f"instruction must be at most {INSTRUCTION_MAX_CHARS} characters",
         )
+    # Only an omitted key keeps a resubscribe's saved choice (a new subscription is
+    # off); an explicit null is not a choice and is refused like any non-boolean.
+    steer = body["steer"] if "steer" in body else None
+    if "steer" in body and not isinstance(steer, bool):
+        return _invalid(sk, operation, "invalid_steer", "steer must be true or false")
     service = _service()
     if service is None or not _switch_on():
         return _unavailable(sk, operation)
@@ -335,8 +353,27 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
         )
     from kiro_crew.mcp_gateway.resource_subscriptions import SubscribeRefused
 
+    if steer and events:
+        # The Event service holds the wake and delivers it through the chat inbox, which
+        # never steers: refuse rather than save a choice that is never kept.
+        _audit(sk, operation, "denied", f"server={server} refused={REFUSED_STEER_UNSUPPORTED}")
+        return _refused(
+            REFUSED_STEER_UNSUPPORTED,
+            "steer is not supported while resource_subscriptions.event_service holds the "
+            "wakes; subscribe without steer",
+        )
+    bind_for = None
+    if events:
+        bind_for, refused = await sink.bind_for_call(
+            state, turn, sk, server, uri, instruction, steer
+        )
+        if refused:
+            _audit(sk, operation, "denied", f"server={server} refused=not_own_chat")
+            return _refused(REFUSED_NO_DASHBOARD_SLOT, refused)
     try:
-        reply = await service.subscribe(sk, server, uri, instruction=instruction)
+        reply = await service.subscribe(
+            sk, server, uri, instruction=instruction, steer=steer, bind_for=bind_for
+        )
     except SubscribeRefused as exc:
         _audit(sk, operation, "denied", f"server={server} refused={exc.code}")
         return _refused(exc.code, str(exc))
@@ -352,11 +389,6 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
         )
     meta = service.subscription(sk, server, uri)
     _audit(sk, operation, "allowed", f"server={server} id={meta.id if meta else ''}")
-    if meta is not None and getattr(request.app["state"], "_resource_events", None) is not None:
-        from kiro_crew.dashboard.resource_event_sink import hold_row
-
-        # Through the Event service: the row, with the grant of the turn that subscribed.
-        await hold_row(request.app["state"], sk, server, uri, meta.id, meta.instruction)
     return web.json_response(
         {
             "ok": True,

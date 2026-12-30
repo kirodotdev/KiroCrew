@@ -54,6 +54,15 @@ opens from Search Everywhere and at `/apps`.
 - **Pin** and **Unpin**, in a Library tile's ⋯ menu, control whether an enabled app
   shows in the sidebar; the tile's caption says which. They do not disable anything.
 
+After Kiro Crew starts, an enabled app starts as soon as you open it or one of its
+scheduled jobs is due. The others follow in the background, a few at a time. With many
+apps that can take a minute or two, and an app you open meanwhile may say that it is still
+starting. If a program outside Kiro Crew calls an app, use one whose maker gave it a fixed
+port: those start first.
+
+When Kiro Crew ends or restarts, each app's backend ends too. On Windows so do the programs
+that backend started, unless the app's maker asked for them to go on.
+
 No shipped app is on from a fresh install: everything waits for you. Three parts of
 the dashboard used to be apps: the Command Bar that `Cmd+K` / `Ctrl+K` opens,
 [Task Runner](task-runner.md), and Channels. Turn the Command Bar off or back on in
@@ -255,9 +264,13 @@ kirocrew app install /path/to/my-app   # install a local app directory
 kirocrew app install git@github.com:you/my-app.git   # ...or clone a GitHub or GitLab repository
 kirocrew app update my-app             # re-copy it from that directory, keeping its data
 kirocrew app update my-app --source /path/to/my-app-v2   # ...or from another directory
+kirocrew app update my-app --approve-permissions         # allow what the new version adds without being asked
 kirocrew app uninstall my-app          # keeps app data
 kirocrew app uninstall my-app --purge-data   # deletes it permanently
 ```
+
+When a new version of an app can do more than the one you have, **Update** and **Sync** first
+list what is new and ask once. The command lists it too and waits for your answer.
 
 `app list` has a PERMISSIONS column: `waiting` when the app's detail page asks you to
 approve permissions, `-` when nothing waits, and `?` when the command cannot tell (in

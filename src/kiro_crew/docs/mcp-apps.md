@@ -12,13 +12,14 @@ If you just want it working: **MCP Servers → Sharing → the server's Share sw
 
 ## Adding a server
 
-Open **MCP Servers** and click **Add Server**.
-Search for a server, select it, and review its install plan before installing.
-Every official-registry install lands disabled: installation alone does not
-start it. In the MCP Servers list, review the installed server's spec, set any
-required environment variables, and explicitly enable it there.
-An installed-but-disabled server stays listed, but its tools are not available
-until it is enabled.
+Open **MCP Servers** and press **Add**. Find a server, or press **Add your own** and
+paste its web address, command or JSON.
+The search covers the official MCP registry, GitHub's MCP registry, Docker's MCP
+catalog and any registry you added yourself.
+Before you add one, the dialog shows what it runs or connects to and asks for the
+keys it needs. Pressing **Add** there turns the server on; switch **Kiro Crew** off
+first to add it without starting it. If its publisher changed the entry after you
+opened it, nothing is added and the dialog shows the new launch.
 
 To use a vault credential, save it under **Settings > Secrets** and use
 `secret://KEY` as the environment value. Route the server through **MCP
@@ -405,7 +406,7 @@ app HTML is **server-controlled code running in your dashboard**.
 | A new render appears inline despite `mcp_app_panel: true` | the flag is read at render time; diagrams already in scrollback do not move |
 | Panel shows "This app render is no longer available" | the payload was evicted (bounded per slot) — ask the agent to render it again |
 | A tool row says "An app from this step is not viewable here" | the app's record is more than 24 hours old, or the row was written before rebuilds existed — ask the agent to render it again |
-| Agent sessions all restarted unexpectedly | expected: routing a server, or flipping backend sharing, re-routes MCP and interrupts in-flight work |
+| Agent sessions all restarted unexpectedly | expected: flipping backend sharing re-routes MCP and interrupts in-flight work. Routing one server restarts a chat only when its reply has ended |
 
 For **which** iframe host a new dashboard feature should use, and why an iframe
 can never be moved in the DOM without reloading it, see

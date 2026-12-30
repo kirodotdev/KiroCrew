@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import base64
+import errno
 import importlib as _importlib
 import json
 import locale
@@ -177,6 +178,19 @@ def _script_output(stdout: str, stderr: str, tag: str, grants: dict[str, str]) -
     return "\n\n".join(s for s in (out, f"stderr:\n{err}" if err else "") if s)
 
 
+def _cancel_recorded(job_id: str | None, run_cancelled: Callable[[], bool] | None) -> bool:
+    """A cancel recorded against this run, from either record.
+
+    The spawn registry holds one recorded while the job was spawning or registered
+    (:func:`_spawn_cancelled`). The run's claim holds one ``cancel()`` flagged before
+    its kill call (``_RunClaim.cancelled``, read through *run_cancelled*), whatever
+    the registries said at that moment: a cancel that landed in the checks ahead of
+    the slot, before the worker took its hand-off claim, or between the two attempts
+    of the config-save rerun. A runner outside a run's callback has no claim to read.
+    """
+    return _spawn_cancelled(job_id) or (run_cancelled is not None and run_cancelled())
+
+
 @_once_more_after_a_config_save
 def run_script_sandboxed(
     script_path: str,
@@ -189,8 +203,12 @@ def run_script_sandboxed(
     internal_secret_provider: Callable[[], str] | None = None,
     job_env: dict[str, str] | None = None,
     expected_sha256: str = "",
+    run_cancelled: Callable[[], bool] | None = None,
 ) -> dict:
     """Run a cron script in a sandboxed subprocess via wrap_argv().
+
+    ``run_cancelled`` answers whether ``cancel()`` took this run (the flag on its
+    claim); it is read right before the spawn, beside the spawn registry's record.
 
     ``expected_sha256`` names the bytes the job was approved for: they are read
     once, checked and sent to the child over stdin (``cron_script_verified``).
@@ -706,6 +724,11 @@ def run_script_sandboxed(
                 "status": "skipped",
                 "error": "Another run of this job is already starting or running",
             }
+        if _cancel_recorded(job_id, run_cancelled):
+            # Cancelled before the slot: report it WITHOUT spawning, and consume the
+            # slot and any registry flag, as the command runner does after its probe.
+            _abandon_spawn(job_id)
+            return {"status": "cancelled", "error": "Cancelled by user"}
         spawned_at = time.monotonic()
         refused_fds: tuple[int, ...] = ()
         try:
@@ -1040,6 +1063,7 @@ _SHELL_REFUSAL_CHARGED: dict[str, tuple[float, ...]] = {}
 
 def _reset_shell_probe_state() -> None:
     _SHELL_PROBE_STATE.refused_at = _SHELL_PROBE_STATE.refused_install_gone = ()
+    _SHELL_PROBE_STATE.refused_disk_full = False
 
 
 def _shell_refusal_already_charged(job_id: str | None) -> bool:
@@ -1109,10 +1133,13 @@ def _shell_is_posix_strict(shell: str) -> bool:
     A pass is cached for the life of the process. A failure is cached for
     ``_POSIX_STRICT_RETRY_SECS`` and then probed again, under the same lock, so
     a failure that passes on its own does not refuse command crons until a
-    gateway restart. A sandbox backend ``detect_backend`` cached as ``none`` is
-    not such a failure: unless ``agent.sandbox_allow_unsandboxed_exec`` lets the
-    probe run unconfined, ``wrap_argv`` refuses every re-probe on it until a
-    restart, which is why ``_no_command_shell_message`` says so.
+    gateway restart. A full disk says nothing about the shell, so that failure is
+    not cached; its stamp is the start of the current interval, so a job counts it
+    once per interval, like a cached one. A sandbox backend ``detect_backend``
+    cached as ``none`` is not a failure that passes: unless
+    ``agent.sandbox_allow_unsandboxed_exec`` lets the probe run unconfined,
+    ``wrap_argv`` refuses every re-probe on it until a restart, which is why
+    ``_no_command_shell_message`` says so.
     """
 
     with _SHELL_PROBE_LOCK:
@@ -1126,6 +1153,7 @@ def _shell_is_posix_strict(shell: str) -> bool:
         # each probe records its own failure's cause, so a refusal with another cause
         # (a sandbox that refuses the wrap, a timeout, a wrong answer) is not tagged.
         install_gone = True
+        _SHELL_PROBE_STATE.probe_disk_full = False
         for brace_off in (False, True):
             _SHELL_PROBE_STATE.probe_install_gone = False
             passed = _probe_one_form(shell, brace_off)
@@ -1140,6 +1168,10 @@ def _shell_is_posix_strict(shell: str) -> bool:
         # No form worked: leave no brace-off record behind for a shell this resolver
         # refuses, so a later caller cannot inherit the last form tried.
         _BRACE_OFF_SHELLS.pop(shell, None)
+        if _SHELL_PROBE_STATE.probe_disk_full:
+            _SHELL_PROBE_STATE.refused_disk_full = True
+            _note_refusal(_now() // _POSIX_STRICT_RETRY_SECS * _POSIX_STRICT_RETRY_SECS, False)
+            return False
         _FAILED_ON_REMOVED_INSTALL[shell] = install_gone
         _POSIX_STRICT_CACHE[shell] = failed_at = _now()
         _note_refusal(failed_at, install_gone)
@@ -1171,6 +1203,8 @@ def _probe_one_form(shell: str, brace_off: bool) -> bool:
 
         # Read by ``_shell_is_posix_strict``: this failure's cause, for the refusal's tag.
         _SHELL_PROBE_STATE.probe_install_gone = is_own_install_removed(exc)
+        if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            _SHELL_PROBE_STATE.probe_disk_full = True
         return False
     except (subprocess.SubprocessError, SandboxUnavailableError):
         return False
@@ -1219,6 +1253,12 @@ def _strip_error_lead(text: str) -> str:
     return text
 
 
+_DISK_FULL_MESSAGE = (
+    "Error: The command did not start because the disk is full. Free some space. The next "
+    "run then works without a restart."
+)
+
+
 def _no_command_shell_message() -> str:
     """The refusal a command cron gets when ``_resolve_command_shell`` finds nothing.
 
@@ -1264,8 +1304,11 @@ def run_command_sandboxed(
     secret_env: dict[str, str] | None = None,
     secret_env_pin: str = "",
     job_env: dict[str, str] | None = None,
+    run_cancelled: Callable[[], bool] | None = None,
 ) -> dict:
     """Run a shell command in a sandboxed subprocess via wrap_argv().
+
+    ``run_cancelled`` is as in :func:`run_script_sandboxed`.
 
     Returns: {"status": "ok"|"error"|"cancelled", "output": "...", "exit_code": N}, plus
     ``install_removed`` (True when the launch, or every probe behind a no-shell refusal,
@@ -1335,10 +1378,22 @@ def run_command_sandboxed(
         # Inside the claim (see above) AND inside the try: the probe can raise on
         # a host with no OS sandbox backend, and that has to reach the handlers
         # below as a job the scheduler can mark failed.
+        # A BOM or CRLF script would run under the shell as other bytes than saved.
+        # Inside the claim, so a cancel during a slow read is still seen below.
+        if not platform_compat.IS_WINDOWS:
+            from kiro_crew.script_line_endings import line_ending_refusal
+
+            if line_endings := line_ending_refusal(command):
+                return {"status": "error", "output": line_endings, "exit_code": -1}
         _reset_shell_probe_state()
         shell = _resolve_command_shell()
         if shell is None:
-            refused = {"status": "error", "output": _no_command_shell_message(), "exit_code": -1}
+            text = (
+                _DISK_FULL_MESSAGE
+                if _SHELL_PROBE_STATE.refused_disk_full
+                else _no_command_shell_message()
+            )
+            refused = {"status": "error", "output": text, "exit_code": -1}
             if (found := getattr(_SHELL_PROBE_STATE, "refused_install_gone", ())) and all(found):
                 refused["install_removed"] = True
             if _shell_refusal_already_charged(job_id):
@@ -1364,8 +1419,9 @@ def run_command_sandboxed(
             # The whole temp triple, not only the keys the gateway carried, so
             # a child under a unit with no TMPDIR stops defaulting to /tmp.
             clean_env.update(tmp_env(cron_scratch))
-        if _spawn_cancelled(job_id):
-            # Cancelled during the probe's backoff. Report it WITHOUT spawning:
+        if _cancel_recorded(job_id, run_cancelled):
+            # Cancelled before the spawn, in the probe's backoff (the registry) or
+            # anywhere earlier (the run's claim). Report it WITHOUT spawning:
             # a spawn-then-kill would still run the command until the signal
             # lands. No child exists, so consume the flag here so it cannot
             # leak into this job's next run.
@@ -1566,6 +1622,8 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _ACCOUNT_RESOURCE_RE,
         _BOT_CRON_SESSION_HINT,
         _CFN_PHYSICAL_NAME_RE,
+        _CHATS_POLL_SECS,
+        _CHATS_WAIT_SECS,
         _COULD_CARRY_DATA_OUT,
         _READS_AS_CREDENTIAL,
         _READS_AS_CREDENTIAL_BESIDE_ITS_NAME,
@@ -1657,6 +1715,8 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     )
     from kiro_crew.cron_script_procs import (  # noqa: F401
         _CANCELLED_PROC_JOBS,
+        _CHILD_STOP_GRACE_SECS,
+        _CHILD_STOP_POLL_SECS,
         _HELD_PIPES,
         _KILL_ESCALATION_GRACE_SECS,
         _MAX_TAIL_READ,
@@ -1671,6 +1731,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         _read_so_far,
         _read_what_it_holds,
         _resolve_safe_pgid,
+        end_children,
         kill_running_process,
     )
     from kiro_crew.cron_script_redaction import (  # noqa: F401
@@ -1691,6 +1752,7 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
     from kiro_crew.env import sanitize_spec_env  # noqa: F401
     from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink  # noqa: F401
     from kiro_crew.json_line import parse_json_object_line  # noqa: F401
+    from kiro_crew.loopback_http import loopback_url_host  # noqa: F401
     from kiro_crew.loopback_http import loopback_urlopen  # noqa: F401
     from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV  # noqa: F401
     from kiro_crew.platform_compat import strip_extended_length_prefix  # noqa: F401

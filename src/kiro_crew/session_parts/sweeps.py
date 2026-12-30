@@ -72,6 +72,7 @@ from kiro_crew import platform_compat, released_sessions, shutdown_event
 from kiro_crew.config.paths import config_dir
 from kiro_crew.executors import maintenance_executor, subprocess_executor
 from kiro_crew.member_memory_auth import prune_legacy_member_pid_bindings
+from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.metrics.events import SESSION_IDLE_EXPIRED, emit_counter
 from kiro_crew.pycache_gc import PYCACHE_GC_INTERVAL_SECS, prune_pycache
 from kiro_crew.sandbox import cleanup_stale_sandbox_profiles
@@ -458,6 +459,19 @@ async def _cleanup_loop(self: SessionManager) -> None:
 def set_active_dashboard_slots(self: SessionManager, slot_keys: set[str]) -> None:
     """Publish the live dashboard slot set for orphan-session expiry."""
     self._cleanup_boundary().set_active_dashboard_slots(slot_keys)
+
+
+def add_active_dashboard_slot(self: SessionManager, slot_key: str) -> None:
+    """Publish one more live dashboard slot, beside the set already published.
+
+    The slot is recorded as an owner exactly as :func:`set_active_dashboard_slots`
+    records each of its keys. Nothing is pruned here: the caller publishes the whole
+    set once its bulk work is done.
+    """
+    state = self._cleanup_state_boundary()
+    state.active_dashboard_slots = {*(state.active_dashboard_slots or ()), slot_key}
+    if not is_channel_session_key(slot_key):
+        state.slot_owned_keys.add(slot_key)
 
 
 async def _expire_idle(self: SessionManager, timeout_secs: int) -> None:

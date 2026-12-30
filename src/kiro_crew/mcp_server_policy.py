@@ -135,7 +135,7 @@ def _items_of(name: str, entry: Mapping[str, Any]) -> tuple[str, ...]:
     from kiro_crew.platform.context import PlatformCompositionError
 
     try:
-        return server_items(entry)
+        return (_UNREAD,) if _UNREAD in entry else server_items(entry)
     except PlatformCompositionError:
         raise
     except Exception as exc:  # noqa: BLE001 - one entry must not end the check of the others
@@ -513,9 +513,18 @@ def shared_server(
     Which agents name the process as an app's is asked per call (:func:`_is_apps_server`).
     """
     from kiro_crew.mcp_utils import mcp_server_alias
+    from kiro_crew.platform.bootstrap import compose_policy_context_unbooted
+    from kiro_crew.platform.context import scoped_context
 
     entry = {"command": command, "args": list(args), "env": env}
-    return StartedServers({mcp_server_alias(name): _judged_items(name, entry, None)})
+    # The one caller is gatewayd, which runs no boot: on an edition profile
+    # ``current_context()`` refuses there. Compose the policy slots boot would install
+    # and apply them to this call only (``None``: the process's own context answers).
+    policy = compose_policy_context_unbooted()
+    if policy is None:
+        return StartedServers({mcp_server_alias(name): _judged_items(name, entry, None)})
+    with scoped_context(policy):
+        return StartedServers({mcp_server_alias(name): _judged_items(name, entry, None)})
 
 
 def _judged_items(
@@ -580,12 +589,17 @@ def _agent_spec(agent: str) -> Mapping[str, Any] | None:
 
 
 def _entry_behind(server: str, agent: str) -> tuple[str, Mapping[str, Any]] | None:
-    """The entry *server* is started from now: the agent's own, else a scope's."""
+    """The entry *server* is started from now: the agent's own, else a scope's, else, while
+    a scope's file is unfinished, one nothing can read."""
     from kiro_crew.mcp_discovery_config import _load_mcp_json_by_source
+    from kiro_crew.mcp_file_save import HalfSaved
 
-    return _entry_named(server, _servers_of(_agent_spec(agent))) or _entry_named(
-        server, *_load_mcp_json_by_source().values()
-    )
+    if own := _entry_named(server, _servers_of(_agent_spec(agent))):
+        return own
+    try:
+        return _entry_named(server, *_load_mcp_json_by_source().values())
+    except (BlockingIOError, HalfSaved):
+        return server, {_UNREAD: True}
 
 
 def _is_apps_server(server: str, agent: str, items: tuple[str, ...]) -> bool:

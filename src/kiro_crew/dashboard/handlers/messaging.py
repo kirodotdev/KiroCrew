@@ -183,19 +183,26 @@ from kiro_crew.dashboard.messaging_api.imessage_settings import (  # noqa: F401
 )
 from kiro_crew.dashboard.messaging_api.notifications import (  # noqa: F401
     LISTED_MAX,
+    _audit_bot_rule,
     _audit_withheld,
+    _bot_rule_refusal,
     _feed_write_refusal,
     _listed_notes,
+    _named_bot_rules,
     _not_listed,
     _persist_failed,
     _refuse_owner_only_note,
+    _rules_unreadable,
     _withheld_from,
     api_notification_ack,
+    api_notification_bot_rules_delete,
+    api_notification_bot_rules_get,
     api_notification_channel_settings,
     api_notification_channels,
     api_notification_delete,
     api_notification_dnd_get,
     api_notification_dnd_put,
+    api_notification_feedback,
     api_notification_inbox_dismiss,
     api_notification_unack,
     api_notifications,
@@ -572,8 +579,8 @@ def _run_belongs_to_caller(caller: str, run_id: str, parent: object) -> bool:
 def parent_work_supported(state: Any, parent_session: str) -> bool:
     """Only dashboard-owned turns have the verified busy-turn completion queue.
 
-    The spawn receipt tells the parent whether it may do a short, bounded step
-    of its own non-overlapping work before ending its turn, or must yield at
+    The spawn receipt tells the parent whether it may go on with its own
+    non-overlapping work that is ready before ending its turn, or must yield at
     once. Channel-only, nested and background callers retain their yield
     boundary. A channel linked to a dashboard slot uses the same queue as
     dashboard chat.

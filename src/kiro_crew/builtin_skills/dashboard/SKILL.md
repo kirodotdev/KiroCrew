@@ -58,8 +58,7 @@ page, below the first screen too, between two fixed lines: check each bound
 value there, and look after a field for `[not current]` (the read had no value
 for it) or `[updated <age> · ...]` / `[may be out of date · ...]` (its value is
 stale), in the Dashboard's language. The
-text leaves out canvas drawings, form-control values and what an unfetched CDN
-library would draw, and is cut at 6000 characters (the answer says so). A page
+text leaves out canvas drawings and form-control values, and is cut at 6000 characters (the answer says so). A page
 you only saved has no picture: apply it first. When the run cannot start it
 answers "no image" with the reason and no file; an earlier picture is not the
 page as it is now. A template page has no picture. The file and the text hold
@@ -68,9 +67,9 @@ real values: leave them where they are.
 The gateway's secret filter also processes markup and script. A note reports
 how many places changed and the first line, without revealing the replaced
 text. A long identifier-like string can trigger it; shorter pieces joined in
-code avoid accidental identifier matches. The offline check does not fetch
-CDN libraries. A script that stops only because such a library is missing
-returns `skipped`; other errors remain failures. One check runs at a time.
+code avoid accidental identifier matches. The check loads no CDN library,
+and neither does the Dashboard tab. A script that stops because such a
+library is missing returns `failed`: ship the library inline. One check runs at a time.
 Busy or low-memory hosts skip it; the save waits at most about twelve seconds.
 
 A template from `dashboard_templates` uses `dashboard_apply(template_id=...)`.
@@ -297,7 +296,7 @@ calls `ctx.crew_log_append(type, data, max_age_s=2 * every_min * 60)`; bind
 page is applied and the person has turned it on in Schedule (a new or changed
 script waits for that; tell them it does): every `every_min` minutes, on each
 Heartbeat, and when the person presses **Refresh data** on the tab, all with no model turn. A rollback runs the older script. Leave `refresh` out of a save to keep the stored scripts; pass
-`[]` to remove them.
+`[]` to remove them. Summaries: read `references/summaries.md`.
 
 `custom` is what a script cron bound to you feeds without a model turn: each
 `ctx.crew_log_append(type, data)` call lands as the latest record under
