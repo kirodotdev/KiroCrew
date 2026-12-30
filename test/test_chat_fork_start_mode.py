@@ -119,9 +119,7 @@ async def test_a_trust_chats_fork_takes_the_default_not_the_source(state, cfg) -
 
 
 @pytest.mark.asyncio
-async def test_a_yolo_chats_fork_takes_the_default_not_yolo(
-    state, cfg, _floor_monkeypatch
-) -> None:
+async def test_a_yolo_chats_fork_takes_the_default_not_yolo(state, cfg, _floor_monkeypatch) -> None:
     from kiro_crew.dashboard import chat_yolo
     from kiro_crew.dashboard.chat_utils import effective_session_key
 

@@ -679,7 +679,7 @@ async def api_chat_slot_fork(
     source_creator = str(getattr(source.slot, "_created_by", "") or "")
     cron_creator = source_creator if is_cron_creator(source_creator, state, cron_creator) else ""
     to_template = await conductor_root_fork_template(source.slot, source.execution)
-    seed = None
+    seed: "Callable[[_ChatSlot], Awaitable[None]] | None" = None
     if not (
         request_app
         or cron_creator
@@ -701,8 +701,10 @@ async def api_chat_slot_fork(
             else source.execution
         )
 
-        async def seed(child: "_ChatSlot") -> None:
+        async def _seed(child: "_ChatSlot") -> None:
             await seed_new_chat(state, request, child, cfg, child_execution)
+
+        seed = _seed
 
     try:
         result = await fork_slot(
