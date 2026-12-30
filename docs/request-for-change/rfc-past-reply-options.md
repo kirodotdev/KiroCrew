@@ -1,11 +1,12 @@
 ---
 title: An opt-in row of option buttons under earlier replies
+summary: "Nothing built; answers [#61493](https://github.com/kirodotdev/KiroCrew/issues/61493). Verified at `f0f1e60b8f`: `deriveFollowUpOptions` (`website/src/app-sdk/protocol/options.ts`) offers only the newest reply's choices; this proposes an opt-in Transcript setting that draws earlier replies' choices as dimmed buttons under each reply, leaving the 2026-09-13 newest-reply-only decision in force."
 status: draft
 author: uTakaLomzi
 created: 2026-12-29
 last-audited: 2026-12-29
 audited-at: f0f1e60b8f
-doc-pr: null
+doc-pr: 62167
 implementation-prs: []
 tracking-issues: [61493]
 supersedes: []
@@ -82,9 +83,14 @@ design differs on each axis that verdict named:
 | `has_options` | extended by a 150-row scan | unchanged |
 | Default | on for everyone | off; a person turns it on |
 
-The rule "the composer chips on the newest reply are the only surface for an
-open ask" stays true: this row is not an ask surface, it is a shortcut for
-re-sending a label the person can already see was offered earlier.
+The decision names the composer chips as "the only surface for an `[OPTIONS:]`
+ask", and this row does draw an earlier reply's choices as clickable buttons.
+So accepting this RFC is a narrow exception to that decision, not something the
+decision already allows: an opt-in, history-styled row under the reply that
+asked, with no card, status, lane or `has_options` change. If a maintainer
+accepts it, that maintainer records the exception as a new entry in
+`docs/decisions/` beside the 2026-09-13 one, so the implementation PR traces to
+a written ruling instead of meeting the decision again.
 
 ## 6. Design
 
@@ -166,3 +172,5 @@ permission flow is involved. Labels are drawn as React text, never as HTML.
    that reply to the bar.
 2. Is browser-local right, or should this follow the synced chat config like
    Double-click to edit? Browser-local keeps the change smallest.
+3. Does the maintainer accept the narrow exception in section 5, and record it
+   as a decision entry? The implementation phase is blocked on this answer.
