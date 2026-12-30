@@ -8,6 +8,7 @@ agents' work, so "p95 was under 5 ms" would be a test of the machine's mood.
 
 from __future__ import annotations
 
+import importlib.util
 import inspect
 import sys
 import threading
@@ -324,27 +325,33 @@ def test_status_without_the_counters_is_empty() -> None:
 # ── layer 2: the ledger ──────────────────────────────────────────────────────
 
 
-def test_a_thread_inside_the_security_package_names_its_caller(probe) -> None:
-    # A function whose code reads as a file of the security package, called from here.
-    # It sleeps in C, so its own frame stays the innermost one while the ledger reads.
-    space: dict = {"time": time}
-    source = (
-        "def mask(entered, done):\n"
-        "    entered.append(True)\n"
-        "    while not done:\n"
-        "        time.sleep(0.001)\n"
+def test_a_thread_inside_the_security_package_names_its_caller(
+    probe, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A real module file in a folder the ledger takes for the security package.
+    monkeypatch.setattr(dt, "_SECURITY_DIR", str(tmp_path))
+    (tmp_path / "fake_mask.py").write_text(
+        "def mask(entered, release):\n" "    entered.release()\n" "    release.acquire()\n",
+        encoding="utf-8",
     )
-    exec(compile(source, str(Path(dt._SECURITY_DIR) / "fake_mask.py"), "exec"), space)
-    entered: list[bool] = []
-    done: list[bool] = []
+    spec = importlib.util.spec_from_file_location("fake_mask", tmp_path / "fake_mask.py")
+    assert spec is not None and spec.loader is not None
+    fake_mask = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fake_mask)
+    # Both are plain locks: their acquire and release run in C, so from the moment the
+    # thread releases ``entered`` until ``release`` is let go, ``mask`` is its innermost
+    # Python frame.
+    entered, release = threading.Lock(), threading.Lock()
+    entered.acquire()
+    release.acquire()
 
     def asks_for_masking() -> None:
-        space["mask"](entered, done)
+        fake_mask.mask(entered, release)
 
     worker = threading.Thread(target=asks_for_masking, name="diag-test-masker", daemon=True)
     worker.start()
-    wait_until(lambda: bool(entered), timeout=5.0)
     try:
+        assert entered.acquire(timeout=5.0)
         ledger = dt.ledger_now()
         entry = next(t for t in ledger["threads"] if t["name"] == "diag-test-masker")
         assert entry["top_frame"].endswith(":mask")
@@ -353,7 +360,7 @@ def test_a_thread_inside_the_security_package_names_its_caller(probe) -> None:
         main = next(t for t in ledger["threads"] if t["name"] == "MainThread")
         assert main["caller_frame"] is None
     finally:
-        done.append(True)
+        release.release()
         worker.join(5.0)
 
 
