@@ -59,10 +59,13 @@ def _end(credits: float = 2.0) -> AcpEvent:
 class _Throttled(Exception):
     """Script marker: the prompt fails with the given error after its text."""
 
-    def __init__(self, error: Exception, credits: float) -> None:
+    def __init__(
+        self, error: Exception, credits: float, request_ids: tuple[str, ...] = ()
+    ) -> None:
         super().__init__(str(error))
         self.error = error
         self.credits = credits
+        self.request_ids = request_ids
 
 
 def _throttle(*, throttle: bool = True, user_rate_limit: bool = False) -> AcpError:
@@ -116,6 +119,7 @@ class _Session:
         for ev in script:
             if isinstance(ev, _Throttled):
                 stats.credits = ev.credits
+                stats.request_ids = ev.request_ids
             elif ev.kind == EVENT_COMPLETE:
                 stats.credits = ev.usage.credits
         self.last_prompt_stats = stats
@@ -151,8 +155,14 @@ async def test_a_throttle_during_the_continue_moves_the_live_session_to_the_fall
     session = _Session(
         {
             _PRIMARY: [
-                [_text("Read Slack. "), _Throttled(_throttle(), credits=1.0)],
-                [_text("Read mail. "), _Throttled(_throttle(), credits=0.5)],
+                [
+                    _text("Read Slack. "),
+                    _Throttled(_throttle(), credits=1.0, request_ids=("cut-1",)),
+                ],
+                [
+                    _text("Read mail. "),
+                    _Throttled(_throttle(), credits=0.5, request_ids=("cut-2",)),
+                ],
             ],
             _FALLBACK: [[_text("Read the calendar."), _end(credits=2.0)]],
         },
@@ -168,7 +178,13 @@ async def test_a_throttle_during_the_continue_moves_the_live_session_to_the_fall
         (_FALLBACK, _TRANSIENT_CONTINUE_MSG),
     ], "the fallback gets a CONTINUE, never the task again"
     assert session.set_model_calls == [_FALLBACK]
-    assert carried == pytest.approx(1.5), "both interrupted prompts are billed"
+    assert carried is not None and carried.credits == pytest.approx(1.5), (
+        "both interrupted prompts are billed"
+    )
+    assert carried.request_ids == ("cut-1", "cut-2"), (
+        "the carried usage keeps each interrupted prompt's backend request ids, "
+        "so the interaction event can name them"
+    )
     assert getattr(session, TURN_FALLBACK_ATTR) == (_PRIMARY, _FALLBACK), (
         "the sticky marker names the primary and the model that finished, "
         "so annotate_model_fallback and the usage row attribute the run"
@@ -204,7 +220,9 @@ async def test_a_throttle_after_a_tool_call_and_before_any_text_gets_the_continu
         (_FALLBACK, _TRANSIENT_CONTINUE_MSG),
     ], "a continue on each model, never the task again"
     assert session.set_model_calls == [_FALLBACK]
-    assert carried == pytest.approx(1.5), "both interrupted prompts are billed"
+    assert carried is not None and carried.credits == pytest.approx(1.5), (
+        "both interrupted prompts are billed"
+    )
     assert getattr(session, TURN_FALLBACK_ATTR) == (_PRIMARY, _FALLBACK)
 
 
@@ -231,7 +249,9 @@ async def test_each_fallback_candidate_gets_exactly_one_continue() -> None:
     assert [m for m, _ in session.prompts] == [_PRIMARY, _PRIMARY, _FALLBACK, _SECOND_FALLBACK]
     assert [p for _, p in session.prompts[1:]] == [_TRANSIENT_CONTINUE_MSG] * 3
     assert session.set_model_calls == [_FALLBACK, _SECOND_FALLBACK]
-    assert carried == pytest.approx(2.5), "every interrupted prompt is billed, textless or not"
+    assert carried is not None and carried.credits == pytest.approx(2.5), (
+        "every interrupted prompt is billed, textless or not"
+    )
 
 
 @pytest.mark.asyncio
@@ -367,7 +387,7 @@ async def test_a_continue_that_lands_on_the_primary_never_swaps() -> None:
 
     assert text == "a b"
     assert session.set_model_calls == []
-    assert carried == pytest.approx(1.0)
+    assert carried is not None and carried.credits == pytest.approx(1.0)
     assert not hasattr(session, TURN_FALLBACK_ATTR)
 
 
