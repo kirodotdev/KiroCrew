@@ -2541,7 +2541,10 @@
       "receipt_trusted_site_act_session": "<mono/>での読み取り・クリック・入力・アップロードをこのチャットが終わるまで信頼します",
       "receipt_trusted_base_session": "任意の<mono/>コマンドをこのチャットが終わるまで、または {{productName}} の再起動まで信頼します",
       "receipt_trusted_reads": "読み取り専用コマンドをこのチャットが終わるまで信頼します",
-      "receipt_trusted_all": "すべてのツールをこのチャットが終わるまで信頼します"
+      "receipt_trusted_all": "すべてのツールをこのチャットが終わるまで信頼します",
+      "receipt_rejected_once_remembered": "1 回だけ拒否し、理由を学習内容として保存しました — 残りは {{productName}} が引き続き確認します",
+      "receipt_rejected_all_remembered": "すべて拒否し、理由を学習内容として保存しました — 残りは {{productName}} が確認せずに拒否します",
+      "receipt_rejected_lesson_failed": "拒否しましたが、学習内容は保存されませんでした: {{error}}"
     },
     "chatPane": {
       "agent_list": "エージェントリスト",
@@ -4935,7 +4938,10 @@
     "rejectDropdown": {
       "reject_all": "すべて拒否 — 残りは確認せずに拒否する",
       "reject_once": "1 回だけ拒否 — 残りは引き続き確認する",
-      "reason_placeholder": "理由（任意）— エージェントが読みます"
+      "reason_placeholder": "理由（任意）— エージェントが読みます",
+      "remember_this": "これを覚える",
+      "remember_too_long": "長すぎて学習内容として保存できません",
+      "lesson_rule": "「{{call}}」を拒否: {{reason}}"
     },
     "remoteArtifactCard": {
       "clone": "クローン",

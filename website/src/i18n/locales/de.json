@@ -2591,7 +2591,10 @@
       "receipt_trusted_site_act_session": "Bis dieser Chat endet vertraut: Lesen, Klicken, Tippen und Hochladen auf <mono/>",
       "receipt_trusted_base_session": "Jedem <mono/>-Befehl wird vertraut, bis dieser Chat endet oder {{productName}} neu startet",
       "receipt_trusted_reads": "Nur-Lese-Befehlen wird vertraut, bis dieser Chat endet",
-      "receipt_trusted_all": "Allen Werkzeugen wird vertraut, bis dieser Chat endet"
+      "receipt_trusted_all": "Allen Werkzeugen wird vertraut, bis dieser Chat endet",
+      "receipt_rejected_once_remembered": "Einmal abgelehnt und dein Grund als Lektion gespeichert — {{productName}} fragt bei den übrigen weiter",
+      "receipt_rejected_all_remembered": "Alle abgelehnt und dein Grund als Lektion gespeichert — {{productName}} lehnt die übrigen ohne Rückfrage ab",
+      "receipt_rejected_lesson_failed": "Abgelehnt, aber die Lektion wurde nicht gespeichert: {{error}}"
     },
     "chatPane": {
       "agent_list": "Agenten-Liste",
@@ -5035,7 +5038,10 @@
     "rejectDropdown": {
       "reject_all": "Alle ablehnen — die übrigen ohne Rückfrage ablehnen",
       "reject_once": "Einmal ablehnen — bei den übrigen weiter fragen",
-      "reason_placeholder": "Warum? Der Agent liest das (optional)"
+      "reason_placeholder": "Warum? Der Agent liest das (optional)",
+      "remember_this": "Merken",
+      "remember_too_long": "Zu lang für eine Lektion",
+      "lesson_rule": "„{{call}}“ abgelehnt: {{reason}}"
     },
     "remoteArtifactCard": {
       "clone": "Klonen",
