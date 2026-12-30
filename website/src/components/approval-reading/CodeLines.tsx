@@ -185,7 +185,7 @@ export function CodeLines({ lines }: { lines: ReadingLine[] }) {
   const touch = useIsTouchDevice()
   return (
     // Each part is a button of its own for keyboard and screen readers.
-    <div onClick={touch ? e => tapNearest(e.currentTarget, e.target as Element, e.clientX, e.clientY) : undefined} className="font-mono text-[13px] leading-5 text-text [font-variant-ligatures:none]">
+    <div role="presentation" onClick={touch ? e => tapNearest(e.currentTarget, e.target as Element, e.clientX, e.clientY) : undefined} className="font-mono text-[13px] leading-5 text-text [font-variant-ligatures:none]">
       {lines.map(line => <CodeLine key={line.n} line={line} />)}
     </div>
   )

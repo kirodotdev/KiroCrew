@@ -31,8 +31,10 @@ from kiro_crew.testing.wait import async_wait_until
 
 
 @pytest.fixture(autouse=True)
-def _patient_reading(monkeypatch):
-    monkeypatch.setattr(gateway, "TIMEOUT_SECS", 30.0)  # flake-ok: a ceiling the test never reaches
+def _patient_reading(_floor_monkeypatch):
+    _floor_monkeypatch.setattr(
+        gateway, "TIMEOUT_SECS", 30.0
+    )  # flake-ok: a ceiling the test never reaches
 
 
 def _state(tmp_path) -> DashboardState:
@@ -243,11 +245,12 @@ async def test_a_kept_yes_holds_only_while_the_script_reads_the_same(tmp_path):
     script.write_text("echo one\n")
     state = _state(tmp_path)
     holds: list = []
-    token = late_approvals._yes_holds.set(holds)
+    previous = late_approvals._yes_holds.get()
+    late_approvals._yes_holds.set(holds)
     try:
         task = _ask(state, tmp_path)
     finally:
-        late_approvals._yes_holds.reset(token)
+        late_approvals._yes_holds.set(previous)
     await _card(state, set())
     state.resolve_state_approval("spawn:r1", True)
     assert await asyncio.wait_for(task, 30) is True

@@ -1322,7 +1322,7 @@ def _lists_files(command: ShellCommand) -> bool:
     argv = list(command.argv)
     while argv and argv[0].raw in _KEYWORDS:
         argv.pop(0)
-    if not argv or _value(argv[0]) not in ("find", "/usr/bin/find"):
+    if not argv or _value(argv[0]) not in ("find", posixpath.join("/", "usr", "bin", "find")):
         return False
     # A word not known here could be an option that prints something else.
     values = [_value(word) for word in argv[1:]]

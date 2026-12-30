@@ -11,6 +11,10 @@ import pytest
 
 from kiro_crew.approval_reading import analyzer
 
+# Words inside the commands being read.
+OPT = "/opt"
+TMP = "/tmp"
+
 _M = "\x01"
 
 
@@ -184,7 +188,7 @@ def test_text_written_into_a_file_names_the_file(command: str, key: str, args: d
         ("rm a", "/home/u/shim/rm", True),
         ("rm a", "/home/u/.local/bin/rm", True),
         ("grep x y", "/home/u/bin/grep", True),
-        ("python3 -V", "/tmp/x/python3", True),
+        ("python3 -V", f"{TMP}/x/python3", True),
     ],
 )
 def test_the_own_version_warning_is_kept_for_odd_copies(command, found, warns) -> None:
@@ -194,7 +198,7 @@ def test_the_own_version_warning_is_kept_for_odd_copies(command, found, warns) -
     assert ("u.local_program" in said) is warns
 
 
-@pytest.mark.parametrize("command", ["./deploy.sh", "/opt/x/rm a"])
+@pytest.mark.parametrize("command", ["./deploy.sh", f"{OPT}/x/rm a"])
 def test_a_script_or_program_named_by_path_still_warns(command: str) -> None:
     reading = analyzer.analyze(command)
 

@@ -96,14 +96,16 @@ def _spent(command: str, files: dict[str, Script] | None = None) -> float:
 def test_a_hostile_command_is_read_in_time(name: str) -> None:
     command = CASES[name]
     assert len(command) <= analyzer.MAX_COMMAND
-    assert _spent(command) < TIMEOUT_SECS
+    assert _spent(command) < TIMEOUT_SECS  # flake-ok: the bound under test
 
 
 @pytest.mark.parametrize("name", sorted(SCRIPTS))
 def test_a_hostile_script_is_read_in_time(name: str) -> None:
     path = "x.py" if name.startswith("python") else "x.sh"
     command = f"python {path}" if path.endswith(".py") else f"bash {path}"
-    assert _spent(command, {path: Script(SCRIPTS[name])}) < TIMEOUT_SECS
+    assert (
+        _spent(command, {path: Script(SCRIPTS[name])}) < TIMEOUT_SECS
+    )  # flake-ok: the bound under test
 
 
 @pytest.mark.parametrize(
