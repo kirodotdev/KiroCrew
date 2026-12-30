@@ -15,7 +15,7 @@ import { providerUsageQuery } from '../api/providerUsageQuery'
 import { getAdapter } from '../providers/registry'
 import { KIRO_SIGN_IN_BACKEND } from '../pages/developer/kiroSignInLink'
 import { useOpenKiroSignIn } from '../pages/developer/useOpenKiroSignIn'
-import { configuredAcpBackend, kasInUse, type AcpBackendConfig } from '../api/acpBackend'
+import { runningAcpBackend, kasInUse, type AcpBackendConfig } from '../api/acpBackend'
 import { useKiroSignInOffered } from '../pages/developer/useKiroSignInOffered'
 import { failedWithNoData } from '../api/queryState'
 import { isPermissionRefusal } from '../api/apiError'
@@ -573,7 +573,7 @@ function useKasHarness() {
   })
   const cfg = cfgQuery.data
   const onKas = cfg !== undefined && kasInUse(cfg)
-  const mainOnKas = cfg !== undefined && onKas && configuredAcpBackend(cfg) === KIRO_SIGN_IN_BACKEND
+  const mainOnKas = cfg !== undefined && onKas && runningAcpBackend(cfg) === KIRO_SIGN_IN_BACKEND
   const offered = useKiroSignInOffered() === true
   const signInQuery = useQuery<KasLoginStatus>({
     queryKey: ['kas-login'],

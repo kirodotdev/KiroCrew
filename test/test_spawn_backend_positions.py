@@ -14,6 +14,7 @@ import source_corpus
 _PRIMITIVES = frozenset(
     {
         "select_provider_backend",
+        "select_provider_choice",
         "subagent_start_backend",
         "get_or_create",
         "_create_shared_session",
@@ -47,8 +48,8 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
     ("subagent_manager/run_turn.py", "_run_inner_impl", "subagent_start_backend"): READER,
     (
         "dashboard/chat_api/slot_effort.py",
-        "configured_backend_for_session",
-        "select_provider_backend",
+        "configured_choice_for_session",
+        "select_provider_choice",
     ): READER,  # noqa: E501
     (
         "dashboard/chat_api/slot_model.py",
@@ -100,8 +101,14 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
     (
         "config/loader_config.py",
         "KiroCrewConfig.create_provider_factory._acp",
-        "select_provider_backend",
+        "select_provider_choice",
     ): INTERNAL,  # noqa: E501
+    # The base-only answer of the same gate, for callers that need no profile.
+    (
+        "members_parts/member_sessions.py",
+        "select_provider_backend",
+        "select_provider_choice",
+    ): INTERNAL,
     ("session_parts/claims.py", "get_or_create", "get_or_create"): INTERNAL,
     ("session_allocation_parts/get_or_create.py", "_get_or_create_impl", "get_or_create"): INTERNAL,
     (

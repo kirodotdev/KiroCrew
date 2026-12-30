@@ -11,7 +11,7 @@ import { Btn, Toggle } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { INHERIT_MODEL } from '../../components/crew/useCrewEditor'
 import { useAvailableModelsQuery } from '../../hooks/useAvailableModels'
-import { acpBackendName } from '../../api/acpBackend'
+import { acpBackendName, harnessChoiceName, harnessProfileBase, type HarnessProfiles } from '../../api/acpBackend'
 import { EFFORT_LEVELS, effortLabel, modelSupportsEffort } from '../../lib/effort'
 import { crewDisplayName } from '../../components/AgentSelector'
 import { uiLocation } from '../../uiLocations/uiLocation'
@@ -80,16 +80,17 @@ function inheritedHarnessHint(
   inherited: string,
   source: string | undefined,
   settings: string | undefined,
+  profiles: HarnessProfiles | undefined,
 ): string {
-  const harness = acpBackendName({ id: inherited })
+  const harness = harnessChoiceName({ id: inherited }, profiles)
   const hint = t('pages.membersPage.profile_harness_inherited_hint', { harness })
   const from =
     source === 'legacy'
       ? t('pages.membersPage.profile_harness_source_legacy')
       : source === 'fallback' && settings !== undefined
-        ? t('pages.membersPage.profile_harness_source_fallback', { settings: acpBackendName({ id: settings }), harness })
+        ? t('pages.membersPage.profile_harness_source_fallback', { settings: harnessChoiceName({ id: settings }, profiles), harness })
         : source === 'worker_spec' && settings !== undefined
-          ? t('pages.membersPage.profile_harness_source_worker_spec', { settings: acpBackendName({ id: settings }), harness })
+          ? t('pages.membersPage.profile_harness_source_worker_spec', { settings: harnessChoiceName({ id: settings }, profiles), harness })
           : source === 'settings'
             ? t('pages.membersPage.profile_harness_source_settings')
             : ''
@@ -179,6 +180,18 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   // The crewmate's own harness can be another harness's member route: its model is
   // `harness_model`, not the configured backend's `model`.
   const resolved = served?.harness_model === undefined ? served : { ...served, model: served.harness_model }
+  // The harness profiles (`agent.harness_profiles`), so a profile id reads as
+  // "Claude Code · claude-work" rather than as an unknown harness, and the
+  // directory each one signs in from (`agent.harness_profile_dir`).
+  const { data: cfg } = useQuery<{
+    agent?: { harness_profiles?: HarnessProfiles; harness_profile_dir?: Record<string, string> }
+  }>({
+    queryKey: ['kirocrewConfig'],
+    queryFn: () => api.kirocrewConfig(),
+  })
+  const profiles = cfg?.agent?.harness_profiles
+  const profileDirs = cfg?.agent?.harness_profile_dir
+  const choiceName = (id: string) => harnessChoiceName({ id }, profiles)
   const stored = {
     approval_mode: String(member.approval_mode || 'trust'),
     acp_backend: String(resolved?.acp_backend || INHERIT_HARNESS),
@@ -395,8 +408,10 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
 
   // A harness that may run tools unasked is confirmed first, as in Settings > Agent
   // Harness. Inherited is not asked: it was accepted when it became the default.
+  // Until the profile table has loaded, a profile's base is unknown, so the pick is held.
   const choose = async (key: Setting, next: string) => {
-    if (key === 'acp_backend' && !await accepts({ harness: next, name: acpBackendName({ id: next }), bot: name })) return
+    if (key === 'acp_backend' && cfg === undefined) return
+    if (key === 'acp_backend' && !await accepts({ harness: harnessProfileBase(next, profiles) ?? next, name: choiceName(next), bot: name })) return
     await save(key, next)
   }
 
@@ -406,7 +421,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
       ? t('components.approvalModePicker.reads_label')
       : t('components.approvalModePicker.trust_label')
   const modelLabel = (m: string) => (m === INHERIT_MODEL ? t('pages.kiroCrewAgentsPage.inherited') : m)
-  const harnessLabel = (h: string) => (h === INHERIT_HARNESS ? t('pages.kiroCrewAgentsPage.inherited') : acpBackendName({ id: h }))
+  const harnessLabel = (h: string) => (h === INHERIT_HARNESS ? t('pages.kiroCrewAgentsPage.inherited') : choiceName(h))
   const workerHarnesses = resolved?.worker_harnesses
   // The server's one list (`crewmate_harnesses`): the picker never adds its own.
   const offeredHarnesses = resolved?.harnesses || []
@@ -456,6 +471,11 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   }
   const joinDesc = (...parts: (string | undefined)[]) => joinSentences(parts) || undefined
   // The known limits of a harness, under its label, before it is picked.
+  // A harness profile names the sign-in it uses, so it never reads as its base.
+  const harnessSignIn = (h: string) => {
+    const dir = profileDirs && Object.hasOwn(profileDirs, h) ? profileDirs[h] : undefined
+    return dir && !harnessUnavailable(h) ? t('pages.membersPage.profile_harness_profile_desc', { dir }) : undefined
+  }
   const harnessLimit = (h: string) => {
     if (harnessUnavailable(h)) return t('pages.membersPage.profile_harness_cannot_start')
     if (workerHarnesses && !workerHarnesses.includes(h)) return t('pages.membersPage.profile_harness_no_workers', { name })
@@ -521,7 +541,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
       sub: t('pages.membersPage.profile_harness_sub', { name }),
       value: harness,
       valueLabel: harness === INHERIT_HARNESS && resolved?.inherited_harness
-        ? t('pages.membersPage.profile_harness_inherited_value', { harness: acpBackendName({ id: resolved.inherited_harness }) })
+        ? t('pages.membersPage.profile_harness_inherited_value', { harness: choiceName(resolved.inherited_harness) })
         : harnessUnavailable(harness)
           ? t('pages.membersPage.profile_harness_unavailable_value', { harness: harnessLabel(harness) })
           : harnessLabel(harness),
@@ -533,8 +553,8 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
         value: h,
         label: harnessUnavailable(h) ? t('pages.membersPage.profile_harness_unavailable_value', { harness: harnessLabel(h) }) : harnessLabel(h),
         desc: h === INHERIT_HARNESS
-          ? joinDesc(resolved?.inherited_harness ? inheritedHarnessHint(t, resolved.inherited_harness, resolved.inherited_source, resolved.settings_harness) : undefined, harnessEffect(h))
-          : joinDesc(harnessLimit(h), harnessEffect(h)),
+          ? joinDesc(resolved?.inherited_harness ? inheritedHarnessHint(t, resolved.inherited_harness, resolved.inherited_source, resolved.settings_harness, profiles) : undefined, harnessEffect(h))
+          : joinDesc(harnessSignIn(h), harnessLimit(h), harnessEffect(h)),
       })),
     },
     {
@@ -747,10 +767,10 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
           and the way out inside it: the Agent harness picker. */}
       <ErrorNotice
         message={resolved?.harness_error && resolved.acp_backend
-          ? t('pages.membersPage.profile_harness_unavailable', { name, harness: acpBackendName({ id: resolved.acp_backend }) })
+          ? t('pages.membersPage.profile_harness_unavailable', { name, harness: choiceName(resolved.acp_backend) })
           : resolved?.acp_backend && !offeredHarnesses.includes(resolved.acp_backend)
             // Stored by hand, outside the list a Bot can run on: not a choice above.
-            ? t('pages.membersPage.profile_harness_not_supported', { name, harness: acpBackendName({ id: resolved.acp_backend }) })
+            ? t('pages.membersPage.profile_harness_not_supported', { name, harness: choiceName(resolved.acp_backend) })
             : null}
         testId="crew-profile-settings-harness-error"
         footer={page !== 'acp_backend' ? (

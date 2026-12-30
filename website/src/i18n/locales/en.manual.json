@@ -12600,6 +12600,7 @@
       "profile_harness_keeps_worker": "Keeps worker model {{model}}.",
       "profile_harness_worker_resets": "Worker model goes back to Same as {{name}}.",
       "profile_harness_cannot_start": "Can't start here.",
+      "profile_harness_profile_desc": "Its own Claude sign-in, stored in {{dir}}.",
       "profile_harness_unavailable_value": "{{harness}} (unavailable)",
       "profile_harness_saved": "Saved. {{name}}'s next message starts on this harness.",
       "profile_harness_unavailable": "{{name}} is set to run on {{harness}}, which can't start here, and its chats and workers don't start either. Choose another agent harness, or Inherited.",

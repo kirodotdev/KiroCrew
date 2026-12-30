@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp.claude_settings_sources import claude_config_dir
+from kiro_crew.agent_sdk.claude_transcripts import claude_config_dirs
 from kiro_crew.atomic_write import replace_with_retry_checked
 
 IMAGE_REMOVED_NOTE = (
@@ -32,16 +32,21 @@ _BOUNDARY_MARK = '"compact_boundary"'
 
 
 def transcript_path(session_id: str) -> Path | None:
-    """The transcript of *session_id*, or None when there is not exactly one."""
+    """The transcript of *session_id*, or None when there is not exactly one.
+
+    Searched in every Claude config directory (:func:`claude_config_dirs`), so a
+    harness profile's transcript is found too.
+    """
     try:
         if str(uuid.UUID(session_id)) != session_id:
             return None
     except ValueError:
         return None
-    config = claude_config_dir()
-    if config is None:
-        return None
-    found = list((config / "projects").glob(f"*/{session_id}.jsonl"))
+    found = [
+        path
+        for root in claude_config_dirs()
+        for path in (root / "projects").glob(f"*/{session_id}.jsonl")
+    ]
     return found[0] if len(found) == 1 and not found[0].is_symlink() else None
 
 

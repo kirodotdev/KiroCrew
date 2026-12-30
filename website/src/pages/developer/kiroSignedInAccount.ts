@@ -4,7 +4,7 @@ import { failedWithNoData, failedWithNoReading } from '../../api/queryState'
 import { isAccountOnly, parseKiroUsagePayload } from '../../api/kiroUsage'
 import { KIRO_ACCOUNT_EMAIL_HIDDEN_KEY } from '../../components/KiroAccountModal'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
-import { configuredAcpBackend, type AcpBackendConfig } from '../../api/acpBackend'
+import { runningAcpBackend, type AcpBackendConfig } from '../../api/acpBackend'
 import { KIRO_SIGN_IN_BACKEND } from './kiroSignInLink'
 
 /**
@@ -44,7 +44,7 @@ export function useSignedInAccount(): { name: string; hidden: boolean; isEmail: 
   const [emailHidden] = usePersistedBool(KIRO_ACCOUNT_EMAIL_HIDDEN_KEY, true)
   const none = { name: '', hidden: false, isEmail: false, pending: false }
   if (cfg === undefined) return { ...none, pending: !failedWithNoData(cfgQuery) }
-  if (configuredAcpBackend(cfg) !== KIRO_SIGN_IN_BACKEND) return none
+  if (runningAcpBackend(cfg) !== KIRO_SIGN_IN_BACKEND) return none
   if (data == null) return usageFailed ? none : { ...none, pending: true }
   if (typeof data !== 'object' || isAccountOnly(data)) return none
   if (data.email) return { name: data.email, hidden: emailHidden, isEmail: true, pending: false }

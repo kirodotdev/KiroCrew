@@ -4,7 +4,8 @@ Only the gateway's extraction pool reads it: it builds its ``LLMPool`` with
 ``backend_key=KEY``, and a pool built without one keeps reading
 ``agent.acp_backend``. An absent key, a blank string and a non-string are
 "no choice" (:func:`stored_pick`): the pool then runs exactly the ``agent.acp_backend`` path it ran
-before the key existed. A pick is stored in that key's vocabulary (Kiro CLI is
+before the key existed. An installed harness profile id is no choice too: the pool takes
+no profile env. A pick is stored in that key's vocabulary (Kiro CLI is
 ``"kiro"``) and meets the same gate and zero-tool questions
 (``llm_pool._get_acp_backend``). ``llm_pool`` imports this module, so the functions
 here import ``llm_pool`` when they run.
@@ -24,6 +25,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.drivers.acp import advertised_model_ids, pick_served_default
+from kiro_crew.agent_sdk.harness_profiles import profile
 from kiro_crew.agent_sdk.tool_gate import configured_harness_sandbox_mode, sandbox_floor_refusal
 
 logger = logging.getLogger(__name__)
@@ -74,11 +76,13 @@ def runs_on(pick: str) -> str | None:
     ``llm_pool._get_acp_backend``'s answer for a pick in the gateway, through the
     same decision (``llm_pool.pool_landing``) and without its refusal warnings, where
     KAS runs on a process of the pool's own (:func:`own_runtime_runs`). ``None`` where
-    the pool refuses the pick. For the readers of which roles run what
+    the pool refuses the pick, or reads it as no choice (a harness profile). For the readers of which roles run what
     (``crewmate_harness.configured_harness_choices``).
     """
     from kiro_crew.knowledge.llm_pool import pool_landing
 
+    if profile(pick) is not None:
+        return None
     resolved, refused = pool_landing(selection(pick, {}, None), pick, None, gateway=True)
     return resolved if refused is None else None
 
@@ -86,7 +90,8 @@ def runs_on(pick: str) -> str | None:
 def worker_model(key: Optional[str]) -> str | None:
     """The model pin an extraction worker asks for, or ``None`` for none. Blocking.
 
-    No pick: the knowledge spec's pin, as before (``llm_pool._knowledge_spec_model``).
+    No pick (a harness profile reads as none): the knowledge spec's pin, as before
+    (``llm_pool._knowledge_spec_model``).
     With a pick, ``knowledge.extraction_model`` alone, never ``agent.model``,
     which names the chat harness's catalogue; empty or ``"auto"`` is no pin, so
     the picked harness runs its own default.
@@ -96,7 +101,8 @@ def worker_model(key: Optional[str]) -> str | None:
     if not key:
         return llm_pool._knowledge_spec_model()
     data = llm_pool._read_config()
-    if stored_pick(data, key) is None:
+    pick = stored_pick(data, key)
+    if pick is None or profile(pick) is not None:
         return llm_pool._knowledge_spec_model()
     model = llm_pool._section(data, "knowledge").get("extraction_model")
     model = model.strip() if isinstance(model, str) else ""

@@ -85,6 +85,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         MEMBER_DISPATCH_SERVER,
         MEMBER_MATE_SERVER,
         MEMBER_PANEL_SERVER,
+        BackendChoice,
         MemberLifecycle,
         MemberTurnContext,
         _app_turn_part,
@@ -109,6 +110,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         note_crewmate_worker_session,
         note_session_backend_pick,
         select_provider_backend,
+        select_provider_choice,
         session_backend_pick,
     )
     from kiro_crew.members_parts.member_space import (  # noqa: F401

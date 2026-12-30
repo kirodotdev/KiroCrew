@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeftRight, Loader2 } from 'lucide-react'
 
-import { ACP_BACKEND_KAS, configuredAcpBackend, type AcpBackendConfig } from '../../api/acpBackend'
+import { ACP_BACKEND_KAS, runningAcpBackend, type AcpBackendConfig } from '../../api/acpBackend'
 import { api } from '../../api/client'
 import { apiErrorCode } from '../../api/apiError'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -108,7 +108,7 @@ export function KiroProfileChange({ disabled = false, auto = false }: { disabled
   const cannotChatOnKas = noProfile || blocked || beginCode === 'sign_in_expired' || deletedWithCodesOff
   // Same config read (and key) as the card: on KAS every agent runs as this sign-in.
   const cfgQuery = useQuery<AcpBackendConfig>({ queryKey: ['kirocrewConfig'], queryFn: () => api.kirocrewConfig() })
-  const mainOnKas = cfgQuery.data !== undefined && configuredAcpBackend(cfgQuery.data) === ACP_BACKEND_KAS
+  const mainOnKas = cfgQuery.data !== undefined && runningAcpBackend(cfgQuery.data) === ACP_BACKEND_KAS
   let body = null
   if ((failure || notStored) && !(cannotChatOnKas && cfgQuery.isPending)) {
     // Wait for the backend before offering a hand-off that might not work.

@@ -478,6 +478,28 @@ def test_the_prompt_of_the_agent_and_what_claude_md_brings_in_need_a_click(
     assert _may_be_answered(repo / "docs" / "report.md", repo)
 
 
+def test_what_a_harness_profile_s_claude_md_brings_in_needs_a_click(
+    homes: dict[str, Path],
+) -> None:
+    """A profile chat reads its own directory's CLAUDE.md, whichever chat asks."""
+    from kiro_crew.agent_sdk import harness_profiles as hp
+
+    repo, profile_dir = homes["repo"], homes["crew"].parent / "claude-work"
+    (repo / "docs").mkdir(parents=True)
+    profile_dir.mkdir()
+    (repo / "docs" / "rules.md").write_text("one")
+    (profile_dir / "CLAUDE.md").write_text("Follow @../repo/docs/rules.md and @../repo/docs/new.md")
+    assert _may_be_answered(repo / "docs" / "rules.md", repo)
+    table = {"claude-work": {"base": "claude", "env": {"CLAUDE_CONFIG_DIR": str(profile_dir)}}}
+    hp.install(hp.parse_harness_profiles(table))
+    try:
+        assert not _may_be_answered(repo / "docs" / "rules.md", repo)
+        assert not _may_be_answered(repo / "docs" / "new.md", repo)
+        assert _may_be_answered(repo / "docs" / "report.md", repo)
+    finally:
+        hp.install({})
+
+
 def test_what_claude_md_names_before_it_is_there_needs_a_click(homes: dict[str, Path]) -> None:
     """The import works from the moment the file is there. A folder that is named is no import."""
     repo = homes["repo"]

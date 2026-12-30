@@ -88,6 +88,7 @@ def _plan_blocking(
     loads_project_memory: bool = False,
     local_memory_held: bool | None = None,
     user_memory_loaded: frozenset[str] | None = None,
+    claude_config_dir: str | None = None,
 ) -> list[dict[str, str]]:
     """The rows for one chat. *binding_project* is the project turn admission
     resolves the agent with when it differs from the one context is built for.
@@ -95,7 +96,8 @@ def _plan_blocking(
     project's memory files (False with no live provider), read as the turn reads it,
     *local_memory_held* its record that the ``local`` source was left out, and
     *user_memory_loaded* its record of the user's own memory files the harness loaded
-    (``None`` with no live provider)."""
+    (``None`` with no live provider). *claude_config_dir* is the chat's own
+    ``CLAUDE_CONFIG_DIR`` (:func:`_claude_config_dir_of`)."""
     from pathlib import Path
 
     from kiro_crew import context as ctx
@@ -221,7 +223,37 @@ def _plan_blocking(
         agent=agent,
         is_member=is_member,
         harness_loaded=harness_loaded,
+        claude_config_dir=claude_config_dir,
     )
+
+
+def _claude_config_dir_of(provider: Any, session_key: str) -> str | None:
+    """The ``CLAUDE_CONFIG_DIR`` this chat's Claude Code reads its memory file from.
+
+    A live session's own environment (``_extra_env``), else the harness profile a
+    cold start selects (``configured_choice_for_session``, the factory's choice).
+    ``None`` for the gateway's own. Blocking: a cold start reads ``config.json``.
+    """
+    from kiro_crew.agent_sdk.harness_profiles import profile_env, profile_ids
+    from kiro_crew.wrapper_chain import wrapper_chain
+
+    if provider is not None:
+        for node in wrapper_chain(provider):
+            env = getattr(node, "_extra_env", None)
+            if isinstance(env, dict):
+                return env.get("CLAUDE_CONFIG_DIR") or None
+        return None
+    if not profile_ids():
+        return None
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
+    from kiro_crew.dashboard.chat_handlers import configured_choice_for_session
+
+    try:
+        choice = configured_choice_for_session(session_key, KiroCrewConfig.load())
+    except CrewmateHarnessUnavailable:
+        return None
+    return profile_env(choice.profile).get("CLAUDE_CONFIG_DIR") or None
 
 
 def _resolved_str(path: str) -> str:
@@ -448,4 +480,5 @@ def _plan_for_provider(
             if context_provider is None
             else getattr(context_provider, "user_memory_loaded", frozenset())
         ),
+        claude_config_dir=_claude_config_dir_of(provider, session_key),
     )

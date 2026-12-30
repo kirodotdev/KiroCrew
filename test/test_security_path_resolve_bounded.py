@@ -1499,6 +1499,11 @@ def test_a_unc_home_still_has_its_anchors_resolved(monkeypatch) -> None:
         return [path + "\\canonical" for path in paths]  # the junction's target
 
     monkeypatch.setattr(security.paths, "_realpaths_or_none", canonicalising)
+    # The harness-profile fence reads config.json under the data home, which is on the
+    # share here; no profile is configured, so answer it without touching the network.
+    from kiro_crew.agent_sdk import harness_profiles
+
+    monkeypatch.setattr(harness_profiles, "_live_roots", lambda: [])
     security._home_targets_cache.clear()
     try:
         roots = security._resolved_root_key()

@@ -4,7 +4,7 @@ import { useLocation } from 'react-router-dom'
 
 import { api } from '../api/client'
 import { isPermissionRefusal } from '../api/apiError'
-import { ACP_BACKEND_KAS, configuredAcpBackend, kasInUse, type AcpBackendConfig } from '../api/acpBackend'
+import { ACP_BACKEND_KAS, runningAcpBackend, kasInUse, type AcpBackendConfig } from '../api/acpBackend'
 import { i18nT } from '../i18n/t'
 import { useOutageFailure } from '../hooks/useOutageFailure'
 import { useAppSelector } from '../store'
@@ -261,7 +261,7 @@ export default function KiroSignInNotice() {
   // Who runs as this sign-in: the agents (main harness on KAS), only the Bots,
   // or neither, so only the features that use the Kiro account. Off the main
   // KAS harness the main agent still runs, so it keeps its hand-off.
-  const mainOnKas = cfgQuery.data !== undefined && configuredAcpBackend(cfgQuery.data) === ACP_BACKEND_KAS
+  const mainOnKas = cfgQuery.data !== undefined && runningAcpBackend(cfgQuery.data) === ACP_BACKEND_KAS
   const audience = mainOnKas ? 'agents' : kas ? 'bots' : 'account'
   // The renewal tick only asks Kiro inside the refresh margin, so by the time
   // a refusal is recorded the access token is usually `expired` too: the

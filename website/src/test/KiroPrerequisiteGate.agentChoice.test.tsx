@@ -841,6 +841,17 @@ describe('KiroPrerequisiteGate agent choice', () => {
     expect(screen.queryByText('Set up Kiro')).not.toBeInTheDocument()
   })
 
+  it('reads a harness profile default by its base probe, so an installed base opens the dashboard', async () => {
+    // `acp_backend` keeps the saved profile id; the probe rows are keyed by the base.
+    vi.mocked(api.kiroPrerequisite).mockResolvedValue(status({ platform: 'Linux' }))
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'claude-work', acp_backend_base: 'claude' } })
+    vi.mocked(api.acpBackends).mockResolvedValue({ backends: [probe()] })
+    const { queryClient } = renderSettled()
+
+    await settle(queryClient)
+    expect(screen.getByText('Dashboard loaded')).toBeInTheDocument()
+  })
+
   it('disables a sandbox-blocked agent choice before saving when the host has no sandbox', async () => {
     const sandboxStatus = { sandbox_backend_available: false }
     vi.mocked(api.kiroPrerequisite).mockResolvedValue(status(sandboxStatus))

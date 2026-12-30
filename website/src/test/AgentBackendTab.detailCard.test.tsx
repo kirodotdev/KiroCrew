@@ -541,6 +541,52 @@ describe('AgentBackendTab detail card', () => {
     expect(summary().textContent).toContain('1 safety note\u00a0· Some tools may run without asking')
   })
 
+  it('gives a saved Claude profile its base card: the capability lines and the warning', async () => {
+    // The saved choice is a harness profile id; the probe rows are keyed by the base.
+    kirocrewConfigMock.mockResolvedValue({
+      agent: { acp_backend: 'claude-work', acp_backend_base: 'claude' },
+    })
+    acpBackendsMock.mockResolvedValue({ backends: [probeRow('claude', card())] })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude', 'kas', 'claude-work']))
+    wrap()
+    await openDefaultRow()
+    await waitFor(() =>
+      expect(screen.getByText('Kiro Crew tools work in the chat')).toBeInTheDocument(),
+    )
+    const summary = screen.getByTestId('agent-harness-about-summary')
+    expect(summary.textContent).toContain('Some tools may run without asking')
+    expect(summary).toHaveAttribute('data-warning', 'true')
+  })
+
+  it("tells a saved Claude profile to sign in to its own directory, not the base account", async () => {
+    // The base probe's remedy runs plain `claude`, which signs in the default account.
+    kirocrewConfigMock.mockResolvedValue({
+      agent: {
+        acp_backend: 'claude-work',
+        acp_backend_base: 'claude',
+        harness_profiles: {
+          'claude-work': { base: 'claude', env: { CLAUDE_CONFIG_DIR: '~/.claude-work' } },
+        },
+        harness_profile_sign_in: { 'claude-work': 'CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude' },
+      },
+    })
+    acpBackendsMock.mockResolvedValue({
+      backends: [
+        probeRow('claude', {
+          auth: { sign_in_remedy: 'Run: claude login', signs_in_separately: true },
+          ...card(),
+        }),
+      ],
+    })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude', 'kas', 'claude-work']))
+    wrap()
+    await openDefaultRow()
+    await waitFor(() =>
+      expect(screen.getByText('CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude')).toBeInTheDocument(),
+    )
+    expect(screen.queryByText('Run: claude login')).toBeNull()
+  })
+
   it('counts an agent-file limit that will not take effect, in the plural', async () => {
     // A Pi-shaped card: no security note, no deny rule, but the hooks the person
     // wrote to block tools do not run here. That is a safety line, so it is counted.

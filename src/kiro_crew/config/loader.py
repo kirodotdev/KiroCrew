@@ -802,6 +802,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _load_idle_exempt_keys,
         _log_config_clamp_event,
         _market_registry_ids,
+        _member_choice,
         _member_fallback_logged,
         _note_kas_bundle_ignored,
         _note_member_fallback,

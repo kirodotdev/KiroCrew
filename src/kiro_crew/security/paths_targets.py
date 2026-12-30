@@ -595,7 +595,8 @@ def _anchor_targets(
     # A leaf that follows a home override is re-anchored under each override that moves it, a
     # profile folder's under its configured and found roots only (resolved only on a home's drive)
     # and in their plain spellings; the default form stays. Guarded as the agents dir above.
-    _adapter_roots = dict(resolved.adapter_roots)
+    # Adapter roots are pairs, not a dict: a harness profile adds one more root for its base's
+    # variable (``_resolve_root_anchors``), and every root of a variable is anchored.
     _profile_roots = {env: (root, found) for env, root, found in resolved.profile_roots}
     for _leaf, _root_envs, _under_root in _OVERRIDE_ANCHORED_LEAVES:
         if _leaf not in listed:
@@ -609,11 +610,11 @@ def _anchor_targets(
                     _forms.append(resolve_target(_forms[-1]) or _forms[-1])  # under _base
                 _folds = (_fold_same_file_alias, _fold_unc_namespace)
                 _forms += [fold(f) for f in _forms for fold in _folds]
-            elif _root := _adapter_roots.get(_env):
-                _full = os.path.join(_root, *_under)
-                _forms = [_full, resolve_target(_full) or _full]
             else:
-                continue
+                _forms = []
+                for _root in (r for e, r in resolved.adapter_roots if e == _env and r):
+                    _full = os.path.join(_root, *_under)
+                    _forms += [_full, resolve_target(_full) or _full]
             sensitive_targets.update(_match_fold(_form) for _form in _forms)
     for (_leaf, _env), _file in zip(_POLICY_FILE_ENVS, resolved.policy_files):
         if _file and _leaf in listed:  # already resolved, like every root
@@ -1175,6 +1176,13 @@ def _resolve_root_anchors(logical_home: str, *, profiles: bool = True) -> _Resol
     adapters = tuple(
         (env, configured[env] if env in only else _expanded_env_root(env))
         for env in _ADAPTER_ROOT_ENVS
+    )
+    # Each harness profile's directory is one more root of its base's variable, so
+    # its credential and settings leaves are fenced for every session.
+    from kiro_crew.agent_sdk.harness_profiles import fenced_profile_roots
+
+    adapters += tuple(
+        (env, root) for env, root in fenced_profile_roots() if env in _ADAPTER_ROOT_ENVS
     )
     held = _held_roots(logical_home)
     probed = (root for env, root in (*adapters, *configured.items()) if env not in held)

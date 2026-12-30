@@ -7,7 +7,7 @@ import { useProvider } from '../../providers'
 import { providerUsageQuery } from '../../api/providerUsageQuery'
 import { WrappedUsageCard } from '../wrapped/WrappedHost'
 import { api } from '../../api/client'
-import { configuredAcpBackend, reportsCredits, reportsDollars } from '../../api/acpBackend'
+import { runningAcpBackend, reportsCredits, reportsDollars } from '../../api/acpBackend'
 import { failedWithNoData } from '../../api/queryState'
 import { reportForError } from '../../utils/errorReport'
 import type { AcpBackendConfig } from '../../api/acpBackend'
@@ -108,7 +108,7 @@ export default function UsageTab() {
           cost totals below, which count only this install's turns. */}
       <PlanLimitsCard
         limits={data.planLimits}
-        defaultBackend={cfgQuery.data ? configuredAcpBackend(cfgQuery.data) : undefined}
+        defaultBackend={cfgQuery.data ? runningAcpBackend(cfgQuery.data) : undefined}
       />
       {b && b.plan && (
         <Card>

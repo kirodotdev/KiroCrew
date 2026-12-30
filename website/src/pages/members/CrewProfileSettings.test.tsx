@@ -956,6 +956,36 @@ describe('CrewProfileSettings harness', () => {
     expect(checked('acp_backend')).toHaveTextContent('Kiro Agent')
   })
 
+  it('asks before a Claude Code profile, by its own name', async () => {
+    // A profile runs Claude Code, so it may run the same tools unasked.
+    mockApi.kirocrewConfig.mockResolvedValue({
+      dashboard: {}, agent: { harness_profiles: { 'claude-work': { base: 'claude', env: { CLAUDE_CONFIG_DIR: '/x' } } } },
+    })
+    readout({ acp_backend: 'kas', harnesses: ['claude', 'claude-work', 'kas'] })
+    setup(member())
+    await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent('Kiro Agent'))
+    await within(open('acp_backend')).findByRole('radio', { name: /Claude Code · claude-work/ })
+    pick('acp_backend', /Claude Code · claude-work/)
+    const dialog = await screen.findByRole('dialog', { name: 'Confirm Claude Code · claude-work tool use' })
+    expect(dialog).toHaveTextContent('This applies to oncall.')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Accept' }))
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { acp_backend: 'claude-work' }))
+  })
+
+  it('holds a harness pick while the profile table has not loaded', async () => {
+    // Without the table a profile's base is unknown, so it could skip the question.
+    mockApi.kirocrewConfig.mockReturnValue(new Promise(() => {}))
+    readout({ acp_backend: 'kas', harnesses: ['claude', 'claude-work', 'kas'] })
+    setup(member())
+    await waitFor(() => expect(rowValue('acp_backend')).toHaveTextContent('Kiro Agent'))
+    await within(open('acp_backend')).findByRole('radio', { name: /claude-work/ })
+    pick('acp_backend', /claude-work/)
+    // choose() is async: let its microtasks run, so a save it made would be visible.
+    await act(async () => {})
+    expect(mockApi.updateKirocrewAgent).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('does not ask before Inherited or a harness that asks for its tools', async () => {
     readout({ acp_backend: 'kas', inherited_harness: 'claude' })
     setup(member())
@@ -972,6 +1002,34 @@ describe('CrewProfileSettings harness', () => {
     await waitFor(() => expect(within(hosts[1]).getByRole('radio', { name: /Claude Code/ })).toBeInTheDocument())
     // The host is told once, so it can drop the ask before a remount repeats it.
     expect(onSettingOpened).toHaveBeenCalledTimes(1)
+  })
+
+  it('names a harness profile option by its base and id, and a plain harness as before', async () => {
+    mockApi.kirocrewConfig.mockResolvedValue({
+      dashboard: {}, agent: { harness_profiles: { 'claude-work': { base: 'claude', env: { CLAUDE_CONFIG_DIR: '/x' } } } },
+    })
+    readout({ harnesses: ['claude', 'claude-work', 'kas'] })
+    setup(member())
+    const options = open('acp_backend')
+    expect(await within(options).findByRole('radio', { name: /Claude Code · claude-work/ })).toBeInTheDocument()
+    expect(within(options).queryByRole('radio', { name: /^claude-work/ })).toBeNull()
+    expect(within(options).getByRole('radio', { name: /^Claude Code(?! ·)/ })).toBeInTheDocument()
+  })
+
+  it('names the sign-in directory under a harness profile option only', async () => {
+    mockApi.kirocrewConfig.mockResolvedValue({
+      dashboard: {},
+      agent: {
+        harness_profiles: { 'claude-work': { base: 'claude', env: { CLAUDE_CONFIG_DIR: '/x' } } },
+        harness_profile_dir: { 'claude-work': '~/.claude-work' },
+      },
+    })
+    readout({ harnesses: ['claude', 'claude-work', 'kas'] })
+    setup(member())
+    const options = open('acp_backend')
+    const profileOption = await within(options).findByTestId('crew-profile-option-acp_backend-claude-work')
+    expect(profileOption).toHaveTextContent('Its own Claude sign-in, stored in ~/.claude-work.')
+    expect(within(options).getByTestId('crew-profile-option-acp_backend-claude')).not.toHaveTextContent('sign-in, stored in')
   })
 
   it('reads Inherited and names what that runs on, with no preview switch', async () => {

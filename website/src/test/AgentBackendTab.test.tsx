@@ -88,6 +88,7 @@ import {
   highlight,
   detail,
   panel,
+  openDefaultRow,
 } from './AgentBackendTabTestUtils'
 
 /**
@@ -1249,6 +1250,39 @@ describe('AgentBackendTab check again', () => {
     expect(screen.queryByTestId('agent-recheck-still-missing')).toBeNull()
   })
 
+  it('offers Check again on a saved Claude profile whose base is missing, and re-probes the base', async () => {
+    // The probe rows are keyed by the base harness, so the profile id finds none.
+    kirocrewConfigMock.mockResolvedValue({
+      agent: { acp_backend: 'claude-work', acp_backend_base: 'claude' },
+    })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude', 'kas', 'claude-work']))
+    missingClaude()
+    acpBackendRecheckMock.mockResolvedValue({
+      backend: probeRow('claude', { installed: 'installed', ...card() }),
+    })
+    wrap()
+    await openDefaultRow()
+    const button = await screen.findByRole('button', { name: 'Check again' })
+    fireEvent.click(button)
+    await waitFor(() => expect(acpBackendRecheckMock).toHaveBeenCalledWith('claude'))
+  })
+
+  it('shows a failed Check again on the profile row that asked, not under the base', async () => {
+    // The request goes to the base harness, but the failure belongs to the row whose
+    // button was pressed; keyed by the base id it painted nowhere on the profile card.
+    kirocrewConfigMock.mockResolvedValue({
+      agent: { acp_backend: 'claude-work', acp_backend_base: 'claude' },
+    })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude', 'kas', 'claude-work']))
+    missingClaude()
+    acpBackendRecheckMock.mockRejectedValue(new Error('boom'))
+    wrap()
+    await openDefaultRow()
+    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(acpBackendRecheckMock).toHaveBeenCalledWith('claude'))
+    expect(await panel().findByText(/install check failed|could not check/i)).toBeInTheDocument()
+  })
+
   it('splices the one re-checked row and leaves the others as they were', async () => {
     // A full refetch would re-read seven unmoved rows -- and would answer this
     // backend's row from the server's own TTL cache if the write landed inside the
@@ -1561,5 +1595,120 @@ describe('AgentBackendTab shared probe eligibility', () => {
     wrap()
     await waitFor(() => expect(row('Kiro Agent')).toBeInTheDocument())
     expect(queryRow('Claude Code')).toBeNull()
+  })
+})
+
+describe('AgentBackendTab harness profile row', () => {
+  // A harness profile is a second sign-in of a built-in harness under its own id.
+  // The stored spelling; the gateway sends the command for the directory it installed.
+  const profiles = { 'claude-work': { base: 'claude', env: { CLAUDE_CONFIG_DIR: '~/Work Account' } } }
+  const SERVER_COMMAND = 'CLAUDE_CONFIG_DIR="$HOME/Work Account" claude'
+  const profileName = 'Claude Code · claude-work'
+  const BASE_DESCRIPTION = 'Claude Code uses its own sign-in, not your Kiro account.'
+  const withProfile = (
+    acp_backend: string,
+    harness_profile_sign_in: Record<string, string> = { 'claude-work': SERVER_COMMAND },
+    harness_profile_dir: Record<string, string> = { 'claude-work': '~/Work Account' },
+  ) => {
+    kirocrewConfigMock.mockResolvedValue({
+      agent: {
+        acp_backend,
+        acp_backend_base: acp_backend === 'claude-work' ? 'claude' : acp_backend,
+        harness_profiles: profiles,
+        harness_profile_sign_in,
+        harness_profile_dir,
+      },
+    })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude', 'kas', 'claude-work']))
+    acpBackendsMock.mockResolvedValue({
+      backends: [
+        probeRow('kas', card()),
+        probeRow('claude', { auth: { sign_in_remedy: 'Run: claude login', signs_in_separately: true }, ...card() }),
+      ],
+    })
+  }
+
+  it.each(['claude-work', 'kas'])('names the profile by its base and id, with the base mark (active %s)', async active => {
+    withProfile(active)
+    wrap()
+    await waitFor(() => expect(row(profileName)).toBeInTheDocument())
+    expect(screen.queryByRole('radio', { name: 'claude-work' })).toBeNull()
+    const label = rowLabel(profileName)
+    expect(within(label).getByTestId('harness-logo-claude')).toBeInTheDocument()
+    expect(within(label).queryByTestId('harness-logo-fallback')).toBeNull()
+  })
+
+  it('leads with the sign-in step and a copyable command, not "ready to use"', async () => {
+    withProfile('claude-work')
+    wrap()
+    await openDefaultRow()
+    await waitFor(() => expect(screen.getByTestId('agent-harness-profile-sign-in')).toBeInTheDocument())
+    const step = screen.getByTestId('agent-harness-profile-sign-in')
+    expect(step).toHaveTextContent('Sign in to this profile once before you use it')
+    expect(step).not.toHaveTextContent('then finish the sign-in')
+    // The gateway's command, verbatim: never one built from the stored spelling.
+    expect(within(step).getByRole('button', { name: 'Copy command' }).textContent).toBe(SERVER_COMMAND)
+    expect(detail().textContent).not.toContain('is installed and ready to use')
+    // The base's remedy signs in the default account: not offered for the profile.
+    expect(screen.queryByText('Run: claude login')).toBeNull()
+    expect(detail().textContent).not.toContain('gateway host')
+  })
+
+  it('names the dashboard Terminal panel beside the profile sign-in step', async () => {
+    // docs/decisions/2026-11-10-a-harness-sign-in-message-names-the-gateway-host-terminal.md
+    withProfile('claude-work')
+    wrap()
+    await openDefaultRow()
+    await waitFor(() => expect(screen.getByTestId('agent-harness-profile-sign-in')).toBeInTheDocument())
+    expect(screen.getByTestId('agent-harness-profile-sign-in')).toHaveTextContent(
+      "the gateway owner can open such a terminal from the dashboard's Terminal panel",
+    )
+  })
+
+  it('never builds a command when the gateway sends none for the row', async () => {
+    withProfile('claude-work', {})
+    wrap()
+    await waitFor(() => expect(row(profileName)).toBeInTheDocument())
+    expect(screen.queryByTestId('agent-harness-profile-sign-in')).toBeNull()
+    expect(detail().textContent).not.toContain('CLAUDE_CONFIG_DIR')
+  })
+
+  it('names the directory the profile signs in from, not the base sign-in', async () => {
+    withProfile('claude-work')
+    wrap()
+    await waitFor(() => expect(detail().textContent).toContain(
+      'Claude Code runs on this computer with a second Claude sign-in, stored in ~/Work Account. It is separate from your main sign-in.',
+    ))
+    expect(detail().textContent).not.toContain(BASE_DESCRIPTION)
+  })
+
+  it('falls back to the base line when the gateway sends no directory', async () => {
+    withProfile('claude-work', { 'claude-work': SERVER_COMMAND }, {})
+    wrap()
+    await waitFor(() => expect(detail().textContent).toContain(BASE_DESCRIPTION))
+    expect(detail().textContent).not.toContain('second Claude sign-in')
+  })
+
+  it('names the main sign-in on the plain Claude Code row while a profile exists', async () => {
+    withProfile('kas')
+    wrap()
+    await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
+    highlight('Claude Code')
+    await waitFor(() => expect(detail().textContent).toContain(
+      'Claude Code uses your main Claude sign-in, stored in ~/.claude, not your Kiro account.',
+    ))
+    expect(detail().textContent).not.toContain(BASE_DESCRIPTION)
+  })
+
+  it('keeps the plain Claude Code row as it was', async () => {
+    withProfile('kas')
+    wrap()
+    await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
+    highlight('Claude Code')
+    // Main says Claude's state in the header badge and its sign-in once, in its row.
+    await waitFor(() => expect(detail().textContent).toContain('Claude Code uses your main Claude sign-in'))
+    expect(row('Claude Code')).toHaveAccessibleName('Claude Code')
+    expect(within(rowLabel('Claude Code')).getByTestId('harness-logo-claude')).toBeInTheDocument()
+    expect(screen.queryByTestId('agent-harness-profile-sign-in')).toBeNull()
   })
 })

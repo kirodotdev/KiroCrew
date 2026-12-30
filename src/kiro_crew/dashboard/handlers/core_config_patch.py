@@ -536,9 +536,10 @@ async def _check_config_value(
         value = validated
     elif spec["type"] == "normalized":
         # A structured value: the shared normalizer raises ``ValueError`` naming
-        # the field, or returns the value to store.
+        # the field, or returns the value to store. Off the loop: a normalizer may
+        # read the filesystem (a harness profile resolves its directory).
         try:
-            value = spec["normalize"](value)
+            value = await asyncio.to_thread(spec["normalize"], value)
         except ValueError as exc:
             return _deny(str(exc), path_key)
     else:
