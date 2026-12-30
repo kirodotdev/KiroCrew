@@ -1803,7 +1803,8 @@ in its data home's `.env` (Settings > Kiro account), with no device code. Decisi
   /api/cloud/launch/{id}/signin` (the prompt, or a re-probe of the box once the wait has
   ended), `POST /api/cloud/launch/{id}/signin/restart` (a new code) and `POST
   /api/cloud/launch/{id}/signin/skip`. They act on an app's job as on the owner's, and
-  `_guard` refuses an app token. The wait is `login.SIGNIN_WAIT_SECONDS` (150 s); then
+  `_guard` refuses an app token. A launch with a memory import step cannot skip sign-in:
+  the skip route returns `409 signin_skip_unavailable` without signaling the worker or saving a skip request. The wait is `login.SIGNIN_WAIT_SECONDS` (150 s); then
   the step reads `skipped` with `signin_skipped: false`, the job ends `done` with the
   code kept, and the one-launch lock is free. A restart holds it again for one more
   wait. A gateway restart mid-wait resumes the step with a new code, or `reap_orphans`

@@ -9028,7 +9028,8 @@ submit a restore to the launching Crew. A source whose name another source has (
 one machine register the same host name) is listed with the start of its instance ID after
 the name (`sourceLabels`). Naming a source is the Crew owner's
 (`account_memory.launch_source`, refused in `handlers_cloud.py`); a launch without one stays
-open to a teammate. A job with an import step that a gateway restart interrupts is failed
+open to a teammate. When the job has an import step, the progress card keeps the sign-in
+prompt but offers no Skip action. A job with an import step that a gateway restart interrupts is failed
 with no step left active and no sign-in code kept (`LaunchJobStore.reap_orphans`).
 
 The parent rechecks the selection and resolves its registered owner. After sign-in on the fresh instance, SSM stops the gateway and runs the worker as the service user. The worker checks the local policy, personal-home status and the source registration using the destination’s own sign-in. No credentials travel over SSM.

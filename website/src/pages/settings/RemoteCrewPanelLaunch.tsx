@@ -892,8 +892,9 @@ export function LaunchProgressCard({
   const terminal = isTerminal(job)
   const skipped = signinSkipped(job)
   const [logShown, setLogShown] = useState(false)
-  // Skip belongs to the initial sign-in, before the crew is registered.
+  // Import needs the destination account from this sign-in.
   const canSkip = !terminal && !skipped && !isRegistered(job)
+    && !job.steps.some(st => st.key === 'memory_import')
     && job.steps.some(st => st.key === 'signin' && st.state === 'active')
   // The gateway deliberately KEEPS job.signin when the sign-in wait ran out (it is
   // cleared only once sign-in is confirmed, or when a restart reaps the job), so the
