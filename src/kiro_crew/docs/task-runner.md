@@ -50,6 +50,10 @@ kirocrew run TASK.md --no-test
 kirocrew run TASK.md --timeout 3600
 ```
 
+When a run failed or you stopped it with Ctrl+C, the same command goes on after the
+finished steps. After a completed run, after a change to the task file, or with `--fresh`,
+it does every step.
+
 ### Via MCP Tool
 
 The `task_run` MCP tool accepts a spec file path or inline content:
@@ -169,7 +173,10 @@ fails before its first step.
 The Task Runner page lists each run with its state — running, completed,
 failed, cancelled or planned — and its step progress.
 
-A run moves through planning and running states, then finishes as completed, failed, cancelled, or paused. Paused, cancelled, and failed runs can be restarted from the saved plan.
+A run moves through planning and running states, then finishes as completed, failed, cancelled, or paused. Paused, cancelled, and failed runs can be restarted from the saved plan. A new
+start of the same task file from a chat, Slack or a schedule does every step again when the
+last run completed or the file has changed. After a run that did not complete, it skips the
+steps that run finished.
 
 ## Refining a Request
 
