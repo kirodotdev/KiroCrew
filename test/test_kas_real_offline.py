@@ -216,6 +216,10 @@ def test_the_node_guard_refuses_an_outside_address_before_any_packet(tmp_path):
     )
     if has_fetch.returncode == 3:
         pytest.skip(f"{node} has no global fetch (Node 18 or later has it)")
+    if has_fetch.returncode != 0:
+        pytest.skip(
+            f"{node} does not run (exit {has_fetch.returncode}), e.g. a shim with no runtime"
+        )
     log = tmp_path / "net.jsonl"
     completed = subprocess.run(
         [
