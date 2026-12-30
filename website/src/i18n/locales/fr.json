@@ -7309,7 +7309,7 @@
       "theme_row_level": "Niveau",
       "theme_source_local": "dossier local : {{path}}",
       "risk_theme_install": "Les thèmes de niveau 2 peuvent exécuter des scripts dans le tableau de bord.",
-      "refusal_theme_install_failed": "Les paramètres n’ont pas installé ce thème. Installez {{path}} depuis Paramètres → Affichage → Installer un thème pour voir ce qu’il faut corriger.",
+      "refusal_theme_install_failed": "Les paramètres n’ont pas installé ce thème. Installe {{path}} depuis Paramètres → Affichage → Installer un thème pour voir ce qu’il faut corriger.",
       "primary_trust_app": "Faire confiance à l'application",
       "reason_label": "Raison de {{name}}",
       "refresh_preview": "Actualiser l’aperçu",
