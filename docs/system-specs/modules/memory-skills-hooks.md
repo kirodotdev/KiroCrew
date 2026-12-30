@@ -8859,6 +8859,25 @@ removed. The result is what deleting each of those memories in Kiro Files gives:
   the choice says before the owner confirms that only the account's copy is deleted and
   the Crew keeps its memory on its own machine.
 
+**Delete on a Crew that Kiro Crew launched asks the same thing.** A launched Crew's row
+offers Delete in place of Remove, which destroys its EC2 instance and stack
+(`DELETE /api/cloud/{tag}`). Its confirm step shows the same choice with the same default
+(`RemoteCrewPanel.tsx`, `deleteMutation`). Only the Crew can delete its account records, so
+the order is fixed: the browser runs the erase steps to `done` first and sends the destroy
+only after that. An erase that stops or fails sends no destroy: the Crew stays listed, the
+confirm step stays open with the same failure text, and the choice stays on deleting, so
+another click asks the Crew again; a Delete that keeps the memory takes the owner's own
+move to the keep option. A Crew that is stopped, offline, not signed in or forbidden
+by its policy answers the erase as it does
+for Remove (`stopped`), so nothing is destroyed on that click. The note explains that destroying the Crew destroys its machine and local memory.
+The choice affects only whether the Crew deletes its account records first. Its row stays
+visible during teardown and disappears when the gateway confirms destruction. Keeping, the default, sends no erase, and the
+destroyed Crew's records and registration stay in the account, where no Crew surface can
+delete them afterwards. The erase is the same one: account records only, the registration
+kept. `kirocrew cloud destroy` runs no erase; before it asks for confirmation it prints
+that the Crew's memory in the Kiro account is not deleted and that the dashboard's Delete
+offers the choice.
+
 **The Crew deletes its own memory.** It knows its instance ID and holds its own Kiro
 sign-in, so no credential and no memory crosses the connection between the two machines.
 
@@ -8910,8 +8929,9 @@ is locked. The hub passes on by name the reasons the notice has a line for, amon
 them `shared_crew`: a Crew that became a Shared Crew is recorded and shown as that, not
 as an unconfirmed deletion. A step that stops, a Crew that does not answer (`unreachable`) and one whose
 version has no erase (`unsupported`) leave the row listed: the notice names the cause, says
-what was confirmed, and directs the owner to Kiro Files when the result is unknown. The choice goes back to keeping, and Remove takes the Crew
-off the list only on another click.
+what was confirmed, and directs the owner to Kiro Files when the result is unknown. The choice stays on deleting,
+so another Remove click asks the Crew again and never removes it with less than was
+chosen. To remove the Crew without deleting, the owner chooses the keep option.
 
 ### One-time restore to a fresh home
 
