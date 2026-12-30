@@ -243,6 +243,7 @@ class _ChatSlot:
         "_eager_spawn_reported_resume",
         "_eager_spawn_failures",
         "_eager_spawn_retry_at",
+        "_approve_for_me_missed_restarts",
         "_prefetch_ttl_task",
         "_dirty_flag",
         "_dirty_gen",
@@ -650,6 +651,7 @@ class _ChatSlot:
     _eager_spawn_reported_resume: bool
     _eager_spawn_failures: int
     _eager_spawn_retry_at: float
+    _approve_for_me_missed_restarts: int
     _prefetch_ttl_task: asyncio.Task[None] | None
     _slack_linked: bool
     _slack_channel: str
