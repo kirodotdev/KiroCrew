@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import os
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -273,15 +274,19 @@ async def test_a_missing_second_or_unknown_part_is_400(client, world) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_file_past_its_types_limit_is_413_and_stores_nothing(client, world) -> None:
+async def test_an_apps_file_past_its_types_limit_is_413_and_stores_nothing(
+    client, world, store, clock, audit
+) -> None:
+    headers, _grant = _app(client, store, clock)
     image = PNG + b"\x00" * files.IMAGE_MAX_BYTES
-    status, body = await _upload(client, _form(image))
+    status, body = await _upload(client, _form(image), headers)
     assert (status, body["error"]["code"]) == (413, "payload_too_large")
     text = b"a" * (files.TEXT_MAX_BYTES + 1)
-    status, body = await _upload(client, _form(text, "notes.txt", "text/plain"))
+    status, body = await _upload(client, _form(text, "notes.txt", "text/plain"), headers)
     assert (status, body["error"]["code"]) == (413, "payload_too_large")
     # At the limit it is kept.
-    status, _ = await _upload(client, _form(b"a" * files.TEXT_MAX_BYTES, "notes.txt", "text/plain"))
+    at_limit = _form(b"a" * files.TEXT_MAX_BYTES, "notes.txt", "text/plain")
+    status, _ = await _upload(client, at_limit, headers)
     assert status == 201
     assert len(_stored(world)) == 2
 
@@ -297,10 +302,72 @@ async def test_a_file_past_its_types_limit_is_413_and_stores_nothing(client, wor
         (b"hello", "no-extension"),
     ],
 )
-async def test_a_type_no_turn_can_use_is_422(client, world, data, name) -> None:
-    status, body = await _upload(client, _form(data, name, "image/png"))
+async def test_an_apps_type_no_turn_can_use_is_422(
+    client, world, store, clock, audit, data, name
+) -> None:
+    headers, _grant = _app(client, store, clock)
+    status, body = await _upload(client, _form(data, name, "image/png"), headers)
     assert (status, body["error"]["code"]) == (422, "capability_unavailable")
     assert _stored(world) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("data", "name", "mime"),
+    [
+        (b"<svg xmlns='http://www.w3.org/2000/svg'/>", "logo.svg", "image/svg+xml"),
+        (b"%PDF-1.7\n", "paper.pdf", "application/pdf"),
+        (b"BM" + b"\x00" * 30, "picture.bmp", "image/bmp"),
+        (b"hello", "no-extension", "application/octet-stream"),
+        # Not called text, so no input_file part takes it.
+        (b"\xff\xfe not utf-8", "notes.txt", "application/octet-stream"),
+        (b"a" * (files.TEXT_MAX_BYTES + 1), "notes.txt", "text/plain"),
+        (PNG, "shot.webp", "image/png"),
+        (b"BMI,age\n21,40\n", "health.csv", "text/csv"),
+    ],
+    ids=["svg", "pdf", "bmp", "no-type", "not-utf-8", "long-text", "png-as-webp", "bm-text"],
+)
+async def test_the_owner_uploads_what_the_dashboards_attach_button_takes(
+    client, world, data, name, mime
+) -> None:
+    status, body = await _upload(client, _form(data, name, "image/png"))
+    assert (status, body.get("mime_type")) == (201, mime), body
+    assert (world.files.directory / f"{body['id']}.bin").read_bytes() == data
+
+
+@pytest.mark.asyncio
+async def test_a_file_is_hashed_off_the_loop(client, monkeypatch) -> None:
+    loop, hashed = threading.get_ident(), []
+
+    def _sha256(data: bytes) -> Any:
+        hashed.append(threading.get_ident())
+        return hashlib.sha256(data)
+
+    monkeypatch.setattr(files, "hashlib", SimpleNamespace(sha256=_sha256))
+    assert (await _upload(client, _form()))[0] == 201
+    assert hashed and loop not in hashed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["page.png", "page.pdf", "page.docx", "page.mp4", ".png", ".pdf"])
+async def test_the_owners_file_whose_bytes_are_of_another_type_is_422(client, world, name) -> None:
+    status, body = await _upload(client, _form(b"<html>" + b" " * 40, name))
+    assert (status, body["error"]["code"]) == (422, "capability_unavailable")
+    assert _stored(world) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sized", [True, False])
+async def test_the_owners_file_follows_the_dashboards_size_setting(
+    client, world, monkeypatch, sized
+) -> None:
+    monkeypatch.setattr(files, "upload_max_bytes", lambda: 1000)
+    # Past the room around the file, so its length alone refuses it; else while it is read.
+    data = b"a" * (1001 if not sized else 1001 + files._MULTIPART_ROOM)
+    status, body = await _upload(client, _form(data, "a.bin"))
+    assert (status, body["error"]["code"]) == (413, "payload_too_large")
+    assert _stored(world) == []
+    assert (await _upload(client, _form(b"a" * 1000, "a.bin")))[0] == 201
 
 
 @pytest.mark.asyncio
@@ -333,10 +400,6 @@ async def test_the_filename_is_metadata_and_never_a_path(client, world, sent, ke
         files.PATH, data=raw, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}
     )
     status, body = response.status, await response.json()
-    if kept == "file":
-        # No name means no extension, so a text file cannot be told apart.
-        assert (status, body["error"]["code"]) == (422, "capability_unavailable")
-        return
     assert (status, body["filename"]) == (201, kept)
     assert _stored(world) == sorted([body["id"] + ".bin", body["id"] + ".json"])
 
