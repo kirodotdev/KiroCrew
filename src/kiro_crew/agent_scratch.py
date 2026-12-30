@@ -1195,13 +1195,20 @@ def _repositories(tree: Path, loose: list[Path] | None = None) -> list[tuple[Pat
     Into *loose* go the files the walk sees outside every checkout (not the owner
     marker or kiro-cli's log folder): git saves none of them.
     Raises ``OSError`` or ``ValueError`` when the tree cannot be listed.
+
+    Each folder carries what holds it -- a checkout, or the entry at the top of
+    *tree* it sits in -- so the cost grows with the number of entries alone: a tree
+    of a million loose files beside hundreds of spool folders is one walk, not one
+    comparison per file per folder.
     """
     found: list[tuple[Path, bool]] = []
-    files: list[Path] = []
+    # Each file outside every checkout, with the top entry it is or sits in, in walk order.
+    files: list[tuple[Path, Path]] = []
     unsaved: list[Path] = []  # inside a bare repository: loose wherever it sits
-    stack = [tree]
+    # (folder, _IN_CHECKOUT, or the top entry it sits in; None for *tree* itself)
+    stack: list[tuple[Path, Path | None]] = [(tree, None)]
     while stack:
-        current = stack.pop()
+        current, holder = stack.pop()
         if _is_git_directory(current):
             found.append((current, True))
             # Its bundle holds only its own refs: a name git does not keep here, or a
@@ -1215,37 +1222,41 @@ def _repositories(tree: Path, loose: list[Path] | None = None) -> list[tuple[Pat
                 ):
                     unsaved.append(inner)
             continue
+        top_level = current == tree
+        here: list[Path] = []
+        below: list[Path] = []
         for entry in os.scandir(current):
             path = current / entry.name  # name-composed: cannot escape the tree
             is_dir = _is_plain_dir(path)
             if entry.name == ".git":
                 if not is_dir or any(name != "objects" for name in os.listdir(path)):
                     found.append((current, False))
+                    holder = _IN_CHECKOUT  # git saves what sits below a checkout
                 continue
-            top_level = current == tree
             if not is_dir:
                 if not (top_level and entry.name == OWNER_FILENAME):
-                    files.append(path)
+                    here.append(path)
                 continue
             if _searched_venv(path, top_level=top_level) or not _regenerable(
                 path, top_level=top_level
             ):
-                stack.append(path)
+                below.append(path)
+        if holder is not _IN_CHECKOUT:
+            files.extend((path, holder or path) for path in here)
+        stack.extend((path, holder or path) for path in below)
     if loose is not None:
-        checkouts = [path for path, bare in found if not bare]
-        # Tool spools at the top and kiro-cli's logs are not work. A repository under
-        # such a name was still found above, so its work is saved.
-        spools = [tree / KIRO_CLI_LOG_SUBDIR]
-        spools += [tree / n for n in os.listdir(tree) if _TOOL_TEMP.fullmatch(n)]
+        # Tool spools at the top and kiro-cli's logs are not work, judged by what the
+        # top holds once the walk ends. A repository under such a name was still
+        # found above, so its work is saved.
+        spools = {tree / KIRO_CLI_LOG_SUBDIR}
+        spools.update(tree / n for n in os.listdir(tree) if _TOOL_TEMP.fullmatch(n))
         loose.extend(unsaved)
-        loose.extend(
-            f
-            for f in files
-            if f not in spools
-            and not any(s in f.parents for s in spools)
-            and not any(c in f.parents for c in checkouts)
-        )
+        loose.extend(f for f, top in files if top not in spools)
     return found
+
+
+#: The holder of a folder inside a checkout: nothing below it is loose.
+_IN_CHECKOUT = Path()
 
 
 def _plan_rescue(tree: Path, cap: int, moved_from: Path | None = None) -> _RescuePlan | None:
