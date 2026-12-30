@@ -43,6 +43,7 @@ class TestThePurgeResolvesItsPathFromKiroHome:
         settings file. No reload here on purpose: late resolution is the property
         under test, and needing a reload would mean it was absent.
         """
+        monkeypatch.setattr(cleanup_mod, "_KIRO_MCP_JSON", None)  # the home floor pins it
         monkeypatch.setenv("KIRO_HOME", str(tmp_path / "pod-kiro"))
         assert cleanup_mod._kiro_mcp_json() == tmp_path / "pod-kiro" / "settings" / "mcp.json"
 

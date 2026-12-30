@@ -841,6 +841,7 @@ def sel_private_root(tmp_path_factory):
 #: unpinned.
 _SHARED_KIRO_PATHS: tuple[tuple[str, str, str], ...] = (
     ("kiro_crew.agent", "_KIRO_MCP_JSON", ".kiro/settings/mcp.json"),
+    ("kiro_crew.mcp_cleanup", "_KIRO_MCP_JSON", ".kiro/settings/mcp.json"),
     ("kiro_crew.agent", "_CC_MCP_JSON", ".claude.json"),
     ("kiro_crew.agent", "_DEFAULT_KIRO_HOOKS_DIR", ".kiro/hooks"),
     # The home a namespace spawn creates the absent run-later folders in
