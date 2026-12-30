@@ -7,10 +7,11 @@ rules name that, so its line is never calmer than the command.
 from __future__ import annotations
 
 import re
+import string
 from dataclasses import dataclass, field
 from typing import Sequence
 
-from .sentences import UNIQ_VALUED, _split
+from .sentences import UNIQ_VALUED, WGET_KEEPS, _split
 from .sentences import name as said_name
 from .sentences import names as said_names
 
@@ -202,8 +203,28 @@ def gh_changes(values: Sequence[str]) -> bool:
     return bool(fields)
 
 
+#: ``wget`` options that change neither where nor how it saves.
+_WGET_QUIET = frozenset({"-q", "-nv", "-v", "--quiet", "--no-verbose", "--verbose"})
+_FILE_SIGNS = frozenset(string.ascii_letters + string.digits + "._+-")
+
+
+def _wget_file(values: Sequence[str]) -> str:
+    """The new file a plain ``wget`` of one address saves, or "" when that is not certain."""
+    words = [v for v in values if v not in _WGET_QUIET]
+    if len(words) != 1 or set("$`{[*") & set(words[0]):
+        return ""
+    scheme, _, rest = words[0].partition("://")
+    _, slash, path = rest.partition("/")
+    file = path.rpartition("/")[2]
+    plain = scheme in ("http", "https", "ftp") and slash and file[:1] not in ("", ".")
+    return file if plain and set(file) <= _FILE_SIGNS else ""
+
+
 def wget_as_curl(values: Sequence[str]) -> list[str]:
     """``wget``'s words as ``curl`` would write them, so one reader words both."""
+    file = _wget_file(values)
+    if file:
+        return [*(v for v in values if v not in _WGET_QUIET), WGET_KEEPS, file]
     out: list[str] = []
     saved: str | None = None
     skip = False

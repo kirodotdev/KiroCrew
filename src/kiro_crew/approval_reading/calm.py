@@ -33,16 +33,17 @@ _READERS = {
     "tr": r"-[cdsC]+",
     "jq": r"-[rcesSMnRj]+",
 }
-#: Variables that only choose an account or a language, never a program to run.
-_SAFE_NAME = re.compile(
-    r"[a-z][a-z0-9_]*|\w*PID|AWS_(?:PROFILE|REGION|DEFAULT_REGION)"
-    r"|GH_(?:TOKEN|REPO|HOST)|GITHUB_TOKEN|LC_ALL|LANG|NO_COLOR"
-)
+#: Variables that only choose an account or a language, or hold a count or a job id.
+_SAFE_NAMES = frozenset(
+    {"AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "GH_TOKEN", "GH_REPO", "GH_HOST",
+     "GITHUB_TOKEN", "LC_ALL", "LANG", "NO_COLOR", "PID", "pid", "rc", "status", "count",
+     "i", "j", "n", "x"}
+)  # fmt: skip
 
 
 def safe_variable(name: str) -> bool:
     """Whether setting *name* leaves a command doing what it did."""
-    return bool(_SAFE_NAME.fullmatch(name))
+    return name in _SAFE_NAMES
 
 
 #: A word before the program that changes neither the program nor its words.
@@ -123,10 +124,12 @@ def _still(command: ShellCommand) -> bool:
     if not words or (len(words) == 1 and words[0] in _CLOSERS):
         return True
     # A number or the last job's id: a value that can add no option to a later command.
-    if all(re.fullmatch(r"[a-z][a-z0-9_]*=(?:\d+|\$!)", w) for w in words):
+    pairs = [w.partition("=") for w in words]
+    if all(safe_variable(n) and (v == "$!" or v.isdigit()) for n, _, v in pairs):
         return True
     if words[0] == "for":
-        return words[2:3] == ["in"] and all(w.isdigit() for w in words[3:])
+        counted = words[2:3] == ["in"] and all(w.isdigit() for w in words[3:])
+        return counted and safe_variable(words[1])
     if words[0] == "cd":
         return len(words) == 2 and _value(command.argv[-1]) is not None
     return words[:3] == ["git", "config", "--get"] and len(words) == 4

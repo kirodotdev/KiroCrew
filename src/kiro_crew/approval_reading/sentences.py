@@ -431,11 +431,14 @@ _SENT = (
     "--data-urlencode", "--json", "-F", "--form", "--post-file", "--post-data", "--body-file",
     "--body-data", "--form-string",
 )  # fmt: skip
+#: Stands before the file a plain ``wget`` saves; no typed word can hold the mark.
+WGET_KEEPS = f"--{MARK}keeps"
 _CURL_VALUED = (
     *_SENT, "-o", "--output", "-X", "--request", "-H", "--header", "-u", "--user", "-A", "-b",
     "-c", "-e", "-m", "--max-time", "-w", "--connect-timeout", "--retry", "-K", "--config",
     "--method", "--url-query", "--variable", "--form-string", "-D", "--dump-header",
     "--cookie-jar", "--trace", "--trace-ascii", "--stderr", "--etag-save", "--expand-data",
+    WGET_KEEPS,
 )  # fmt: skip
 #: How a value names a file whose text is sent; other values are sent as written.
 _FILE_VALUE = {
@@ -480,12 +483,14 @@ def _curl(values: list[str], context: Context) -> list[Say]:
         out += [("d.send_file", {"path": name(path), "to": url}) for path in files]
     elif sent:
         out += _one("d.send", to=url)
-    elif method in ("POST", "PUT", "PATCH"):
+    elif method not in ("", "GET", "HEAD"):
         out = _one("d.web_change", to=url)
     elif not out:
         out = _one("d.download", url=url)
     saved = flags.get("-o", flags.get("--output"))
-    if saved and saved != "/dev/null":
+    if WGET_KEEPS in flags:
+        out += _one("d.save_download_new", path=name(flags[WGET_KEEPS]))
+    elif saved and saved != "/dev/null":
         out += _one("d.save_download", path=name(saved))
     elif {"-O", "--remote-name", "--remote-name-all"} & set(flags):
         out += _one("d.save_download", path=f"{MARK}unnamed")

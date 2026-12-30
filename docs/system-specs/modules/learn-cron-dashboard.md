@@ -4666,6 +4666,11 @@ it may carry, with no prefix, name pattern or list of bad spellings. `calm.py` a
 every other command of the line to be listed, a plain reader of its pipe or one of a few
 words that change nothing; otherwise no command of the line gets one.
 
+Past 32,000 characters, or 2,500 outside here-document bodies, only the whole top-level
+commands that end inside the first 2,500 are read and the rest is one step the card
+cannot explain, with no calm line and no list of losses on the confirm button. With no
+such command the card shows the text as sent. Reading it all takes over 50 ms.
+
 `gateway.py` reads a script only when its path is literal, it is not a network share,
 it is not protected (checked before opening and again on the opened file), it is a
 regular file with one link opened without following a link, and it is under 256 KB;

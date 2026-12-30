@@ -14,11 +14,13 @@ from kiro_crew.approval_reading import analyzer
 from kiro_crew.approval_reading.analyzer import Script, analyze
 from kiro_crew.approval_reading.gateway import TIMEOUT_SECS
 
-N = analyzer.MAX_COMMAND - 100
+N = analyzer.MAX_SHELL - 100
+#: A script file is bounded by its bytes, not by the command's bounds.
+SCRIPT_N = 31_900
 
 
-def fill(head: str, unit: str, tail: str = "") -> str:
-    return head + unit * ((N - len(head) - len(tail)) // len(unit)) + tail
+def fill(head: str, unit: str, tail: str = "", size: int = N) -> str:
+    return head + unit * ((size - len(head) - len(tail)) // len(unit)) + tail
 
 
 CASES = {
@@ -45,7 +47,7 @@ CASES = {
     "words": fill("rm", " a"),
     "steps": fill("ls", ";ls"),
     "steps_cloud": fill("aws s3 ls", ";aws s3 ls"),
-    "steps_300_long": ";".join(["aws s3 ls " + "a" * 90] * 299),
+    "steps_300_long": ";".join(["aws s3 ls " + "a" * 90] * 29),
     "dollars": fill('rm "', "$a", '!"'),
     "braces": fill('rm "', "${a}", '!"'),
     "subst": fill("echo ", "$(", ""),
@@ -63,10 +65,10 @@ CASES = {
     "xargs": fill("xargs ", "xargs ", "rm"),
     "sudo_chain": fill("", "sudo ", "rm x"),
     "redirects": fill("echo", " >a"),
-    "redirects_distinct": " ".join(["echo"] + [f">a{i}" for i in range(4500)]),
+    "redirects_distinct": " ".join(["echo"] + [f">a{i}" for i in range(400)]),
     "varpath_split": fill('rm "', "$aaaaaaaaaa", '!"'),
     "aws_hits": fill("aws s3 rb s3://b", ";aws s3 rb s3://b"),
-    "aws_hits_long": ";".join(["aws s3 rb s3://b" + "a" * 90] * 290),
+    "aws_hits_long": ";".join(["aws s3 rb s3://b" + "a" * 90] * 28),
     "aws_one_step": fill("aws s3 ls", " | aws s3 rb s3://b"),
     "find_exec": fill("find . ", "-exec rm {} + "),
     "flags": fill("git push ", "-f "),
@@ -74,14 +76,14 @@ CASES = {
 }
 
 SCRIPTS = {
-    "shell_varpath": fill('rm "$', "a", '!"\n'),
-    "shell_redirects": fill("echo", " >a", "\n"),
-    "shell_pipes": fill("a", "|a", "\n"),
-    "shell_comments": fill("", "a #\n"),
-    "python_deep": fill("x=", "(", "\n"),
-    "python_attribute": fill("a", ".a", "()\n"),
-    "python_sum": fill("x=1", "+1", "\n"),
-    "python_statements": fill("", "open(1)\n"),
+    "shell_varpath": fill('rm "$', "a", '!"\n', size=SCRIPT_N),
+    "shell_redirects": fill("echo", " >a", "\n", size=SCRIPT_N),
+    "shell_pipes": fill("a", "|a", "\n", size=SCRIPT_N),
+    "shell_comments": fill("", "a #\n", size=SCRIPT_N),
+    "python_deep": fill("x=", "(", "\n", size=SCRIPT_N),
+    "python_attribute": fill("a", ".a", "()\n", size=SCRIPT_N),
+    "python_sum": fill("x=1", "+1", "\n", size=SCRIPT_N),
+    "python_statements": fill("", "open(1)\n", size=SCRIPT_N),
 }
 
 

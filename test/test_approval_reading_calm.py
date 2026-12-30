@@ -159,5 +159,144 @@ def test_a_wget_folder_is_no_address() -> None:
     assert reading["steps"][0]["title"]["a"] == {"url": "https://example.com/a.tgz"}
 
 
+#: Each looks like a listed thing by its prefix, its shape or by being on no bad list.
+LOOKALIKES = [
+    "aws cognito-identity get-id --identity-pool-id p",
+    "aws cognito-idp get-user-attribute-verification-code --attribute-name email",
+    "aws newservice list-things",
+    "curl -X PURGE https://example.com/x",
+    "curl -X MKCOL https://example.com/x",
+    "gh pr viewer 1",
+    "git clean --dry-run-later",
+    "path=1; git clean -n",
+    "for path in 1; do git clean -n; done",
+    "http_proxy=h:1 gh pr view 1",
+]
+
+
+@pytest.mark.parametrize("command", LOOKALIKES)
+def test_a_lookalike_is_never_said_to_be_calmer(command: str) -> None:
+    reading = analyzer.analyze(command)
+    assert not (CALM | {"d.download"}) & set(_keys(command))
+    tips = [p.get("tip", "") for step in reading["steps"] for p in step.get("parts", ())]
+    assert not [t for t in tips if t.startswith(("aws.op_", "aws.verb_"))]
+
+
+def test_a_plain_wget_names_a_new_file() -> None:
+    notes = analyzer.analyze("wget -q https://example.com/dl/x.sh")["steps"][0]["notes"]
+    assert notes == [{"k": "d.save_download_new", "a": {"path": "x.sh"}}]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "wget -O out https://example.com/x.sh",
+        "wget -P dir https://example.com/x.sh",
+        "wget -N https://example.com/x.sh",
+        "wget -c https://example.com/x.sh",
+        "wget https://example.com/x.sh https://example.com/y.sh",
+        "wget https://example.com/",
+        "wget https://example.com",
+        "wget 'https://example.com/get?id=1'",
+        "wget https://example.com/$NAME",
+        "curl -O https://example.com/x.sh",
+    ],
+)
+def test_any_other_fetch_keeps_its_replaces_note(command: str) -> None:
+    assert "d.save_download_new" not in _keys(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["rm !(keep)", "rm -rf build/!(keep)", "rm @(a|b).log", "rm a+(x)", "shred !(keep)"],
+)
+def test_a_pattern_cut_at_its_paren_names_no_target(command: str) -> None:
+    step = analyzer.analyze(command)["steps"][0]
+    assert step["title"] == {"k": "s.delete_files"}
+    assert step["bad"]
+
+
+def test_a_cut_pattern_is_not_the_file_emptied() -> None:
+    title = analyzer.analyze("truncate -s 0 !(keep)")["steps"][0]["title"]
+    assert "!" not in title["a"]["path"]
+
+
+#: Enough to carry a command past the bound.
+LONG = "a" * analyzer.MAX_SHELL
+
+
+@pytest.mark.parametrize("tail", [LONG, "a" * analyzer.MAX_COMMAND], ids=["shell", "whole"])
+def test_past_the_bound_the_start_is_still_red_and_nothing_is_calm(tail: str) -> None:
+    command = f"git clean -n; rm -rf build && echo {tail}"
+    reading = analyzer.analyze(command)
+    assert not CALM & set(_keys(command))
+    assert [step.get("bad", False) for step in reading["steps"]] == [False, True, False]
+    assert reading["steps"][-1]["title"] == {"k": "u.line_unknown"}
+    assert reading["command"] == reading["raw"] == command
+
+
+@pytest.mark.parametrize("unread", ["rm -rf build", "cp a b", "curl -d @f https://example.com"])
+def test_what_is_not_read_leaves_no_calm_line_and_no_count(unread: str) -> None:
+    command = f"rm one.txt; kill -0 1; echo {LONG}; {unread}"
+    reading = analyzer.analyze(command)
+    assert not CALM & set(_keys(command))
+    assert reading["steps"][-1] == {**reading["steps"][-1], "warn": True}
+    assert reading["steps"][-1]["title"] == {"k": "u.line_unknown"}
+    assert reading["losses"] == [] and reading["unchecked"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"for f in *; do rm $f; echo {LONG}; done",
+        f"while true; do echo done; rm x; echo {LONG}; done",
+        f"if true; then rm x; echo {LONG}; fi",
+        f"clean() {{ rm x; echo {LONG}; }}; clean",
+        f"case $x in a) rm x; echo {LONG};; esac",
+        f"echo 'one; rm x; {LONG}'",
+        f"cat <<'E'\nrm x;\n{LONG * 16}\nE",
+        f"(rm x; echo {LONG})",
+        f"echo `rm x; echo {LONG}`",
+        f"[[ -f a && -f {LONG} ]]",
+        "rm " + LONG,
+    ],
+    ids=[
+        "for",
+        "while",
+        "if",
+        "function",
+        "case",
+        "quote",
+        "heredoc",
+        "subshell",
+        "backtick",
+        "test",
+        "one command",
+    ],
+)
+def test_no_cut_is_made_inside_anything_open(command: str) -> None:
+    assert analyzer.analyze(command) == {"v": 1, "ok": False, "raw": command}
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "for f in a; do rm $f; done",
+        "if true; then rm x; fi",
+        "cat > f <<'E'\nbody\nE\nrm x",
+    ],
+    ids=["for", "if", "heredoc"],
+)
+def test_the_cut_keeps_a_closed_block_whole(block: str) -> None:
+    command = f"{block}\necho {LONG}"
+    assert analyzer._head(command) == f"{block}"
+
+
+def test_a_long_here_document_is_still_read_whole() -> None:
+    body = "some words\n" * 1000
+    keys = _keys(f"cat > f <<'E'\n{body}E")
+    assert keys and "u.line_unknown" not in keys
+
+
 def test_a_remote_tracking_branch_is_deleted_without_a_merge_check() -> None:
     assert "s.delete_branch" in _keys("git branch -dr origin/old")

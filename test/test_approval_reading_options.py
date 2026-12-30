@@ -77,7 +77,7 @@ def test_nothing_changes_is_not_said_when_the_shell_may_change_the_run(command: 
         ("curl -c jar http://h", ("s.write_file", {"path": "jar"})),
         ("curl -sLO http://h/a.sh", ("d.save_download", {"path": "\x01unnamed"})),
         ("wget -O rc http://h/a", ("d.save_download", {"path": "rc"})),
-        ("wget http://h/a", ("d.save_download", {"path": "\x01unnamed"})),
+        ("wget http://h/a", ("d.save_download_new", {"path": "a"})),
         ("curl --url-query @s http://h", ("d.send_file", {"path": "s", "to": "http://h"})),
         ("curl --form-string a=b http://h", ("d.send", {"to": "http://h"})),
         ("gh gist create id_rsa --public", ("d.send_file", {"path": "id_rsa", "to": "GitHub"})),

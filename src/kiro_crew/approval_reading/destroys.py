@@ -54,7 +54,6 @@ _GIT_NETWORK = frozenset({"push", "pull", "fetch", "clone", "ls-remote"})
 #: A word that is one variable and nothing else, quoted or not.
 _REFERENCE = re.compile(r'("?)\$(\{)?([A-Za-z_]\w*)(?(2)\})\1')
 #: Operation verbs that say on their own what is done to the rest of the name.
-_SURE_VERBS = ("list", "describe", "get", "create", "delete")
 _DOCKER_PRUNES = (
     ["system", "prune"],
     ["volume", "prune"],
@@ -89,12 +88,9 @@ def _unstage(own: list[str]) -> tuple[str, list[str]] | None:
 
 
 def _operation_tip(service: str, operation: str) -> tuple[str, dict[str, str]]:
-    """What *operation* does, or no tip when that is not certain."""
+    """What *operation* does, or no tip when it is not one listed by name."""
     if f"{service} {operation}" in rules()["cloud_operations"]:
         return f"aws.op_{service}_{operation}".replace("-", "_"), {}
-    verb, _, thing = operation.partition("-")
-    if verb in _SURE_VERBS and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", thing):
-        return f"aws.verb_{verb}", {"thing": thing.replace("-", " ")}
     return "", {}
 
 
@@ -130,10 +126,16 @@ class _Destroys:
     ) -> None:
         """``rm`` and its kin, and ``truncate``, which empties a file and keeps it."""
         reading = self.reading
+        # The reader cuts a pattern such as ``!(keep)`` at its paren: what is left names nothing.
+        cut = command.separator == "("
         if base == "truncate":
-            self._truncate(values, step)
+            self._truncate(values, step, cut)
             return
         noun = "folder" if base == "rmdir" else "files"
+        if cut:
+            step.say("s.delete_files", _DELETE, "bad")
+            reading.lose(step, noun, 0)
+            return
         options, named = _operands(base, values)
         recursive = "--recursive" in options or any(
             not v.startswith("--") and "r" in v.lower() for v in options
@@ -160,7 +162,7 @@ class _Destroys:
             step.say("s.delete_files", _DELETE, "bad")
         reading.lose(step, noun, 0 if recursive else _count(_counted(words)))
 
-    def _truncate(self, values: list[str], step: _Step) -> None:
+    def _truncate(self, values: list[str], step: _Step, cut: bool) -> None:
         size, targets = "", []
         index = 0
         while index < len(values):
@@ -177,7 +179,11 @@ class _Destroys:
             elif not value.startswith("-"):
                 targets.append(value)
             index += 1
-        said = ", ".join(map(said_name, targets)) if targets and _names(targets) != "?" else ""
+        said = (
+            ", ".join(map(said_name, targets))
+            if targets and not cut and _names(targets) != "?"
+            else ""
+        )
         key = "s.empty" if size == "0" else "s.resize"
         step.say(key, _DELETE, "bad", path=said or f"{MARK}unnamed")
         self.reading.lose(step, "overwrite", _count(list(targets)))
