@@ -519,14 +519,22 @@ async def test_a_cron_runs_wait_leaves_its_jobs_tab_alone(session, monkeypatch):
 # ── the tool ──
 
 
+# As the tool's description says: a message of the user ends a wait, not a schedule.
+_AGAIN = (
+    "For a time the user set, call `schedule`, and `wait` again only if it is missing or "
+    "refuses. Otherwise call `wait` again only for something no job of yours watches and no "
+    "command can check. "
+)
+
+
 def test_the_tool_says_the_jobs_result_comes_next():
     step = _WaitStep(seconds=300, reason_safe="CI run", identified=True)
     with patch.object(_WaitStep, "_retire_card"):
         text = step._finish(ended_early=True, ended_by="", end_reason="job_end")
     assert text.startswith("Wait ended early after ")
     assert text.endswith(
-        ": a background job of this session ended, and you read its result next. Wait "
-        "again only for something other than that job. Was waiting for: CI run"
+        ": a background job of this session ended, and you read its result next. "
+        f"{_AGAIN}Was waiting for: CI run"
     )
 
 
@@ -538,4 +546,4 @@ def test_the_tool_says_to_go_on_while_the_job_runs():
     assert "its end reaches you by itself, in this turn or as a new one" in text
     assert "Do not wait for it, and do not end the turn yet" in text
     assert "With none left, end your turn and say what still runs" in text
-    assert text.endswith("Was waiting for: CI run")
+    assert text.endswith(f"{_AGAIN}Was waiting for: CI run")

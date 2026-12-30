@@ -103,6 +103,15 @@ def task_run(name: str, args: dict[str, Any]) -> str:
     return f"Task runner started: {safe_label}"
 
 
+#: What a ``wait`` that a job of the session ended says on waiting on. As in the tool's own
+#: description, a time the user set goes to ``schedule``: a message of the user ends a wait.
+_WAIT_AGAIN = (
+    "For a time the user set, call `schedule`, and `wait` again only if it is missing or "
+    "refuses. Otherwise call `wait` again only for something no job of yours watches and no "
+    "command can check. "
+)
+
+
 def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     """Sleep for ``seconds`` without holding the MCP worker thread.
 
@@ -340,8 +349,8 @@ class _WaitStep(DeferredTool):
         if ended_early and end_reason == "job_end":
             return (
                 f"Wait ended early after {elapsed}: a background job of this session "
-                "ended, and you read its result next. Wait again only for something "
-                f"other than that job. Was waiting for: {self.reason_safe}"
+                f"ended, and you read its result next. {_WAIT_AGAIN}"
+                f"Was waiting for: {self.reason_safe}"
             )
         if ended_early and end_reason == "job_running":
             return (
@@ -351,8 +360,7 @@ class _WaitStep(DeferredTool):
                 "all of its result: a build, a test or a check also runs now, on what is there "
                 "already or on a candidate or a copy; a report or a note needs the result in a "
                 "line or two, so write the rest now. Do these first. With none left, end your "
-                "turn and say what still runs. Call `wait` again only for a time the user set, or "
-                "for something no job of yours watches and no command can check. "
+                f"turn and say what still runs. {_WAIT_AGAIN}"
                 f"Was waiting for: {self.reason_safe}"
             )
         if ended_early:
