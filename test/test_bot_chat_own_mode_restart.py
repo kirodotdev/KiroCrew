@@ -20,7 +20,7 @@ from test_chat_trust_restart_notice import _new_process
 from test_crewmate_worker_approval import _set_mode, home  # noqa: F401
 from test_mate_worker_dispatch import _create, _fresh_create_budget, crewmate  # noqa: F401
 
-from kiro_crew import kept_grants
+from kiro_crew import _durable_vouch, execution_context, kept_grants
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import (
     chat_handlers,
@@ -35,6 +35,7 @@ from kiro_crew.dashboard.chat_handlers import apply_approval_mode
 from kiro_crew.dashboard.chat_turn import approval_defer
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.execution_context import read_session_execution
+from kiro_crew.members_parts import member_sessions
 from kiro_crew.testing.wait import LoopHop
 
 BOTH = pytest.mark.parametrize("kind", ["chat", "worker"])
@@ -104,6 +105,10 @@ async def _restart(state, slot, tmp_path):
 
 async def _start(slot, tmp_path):
     _new_process()
+    # A new process knows no worker by its key.
+    member_sessions._CREWMATE_WORKER_SLOTS.clear()
+    member_sessions._CREWMATE_WORKER_MEMBERS.clear()
+    execution_context._LIVE_EXECUTIONS.clear()
     state = _make_state(tmp_path)
     back = state.get_or_create_slot(slot.key, mode=slot.mode)
     back.agent, back.workspace, back.memory_store = slot.agent, slot.workspace, slot.memory_store
@@ -621,3 +626,28 @@ async def test_an_older_releases_record_gives_no_other_chat_a_mode_it_did_not_ke
     state, back = await _start(worker, tmp_path)
     assert _mode(back) == "normal" and not back._mode_own_pick and not back._own_mode
     assert effective_session_key(back) not in approve_for_me_keys(state)
+
+
+@pytest.mark.parametrize("vouch", ["missing", "unreadable", "another agent"])
+@pytest.mark.asyncio
+async def test_an_older_releases_record_needs_the_gateways_word_for_a_worker(
+    home, monkeypatch, vouch
+):
+    """The worker's own record names it a worker still, and counts for nothing."""
+    state, slot, tmp_path = await _open(home, "", "worker")
+    with monkeypatch.context() as patched:
+        _as_before_over(patched)
+        await _pick(state, slot, "trust_reads")
+        await asyncio.to_thread(chat_trust_restart.record, state)
+    path = _durable_vouch.durable_vouch_path(effective_session_key(slot))
+    stored = json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8"))
+    if vouch == "missing":
+        await asyncio.to_thread(path.unlink)
+    elif vouch == "unreadable":
+        await asyncio.to_thread(path.write_text, "{", encoding="utf-8")
+    else:
+        stored["execution"]["template_id"] = "kirocrew"
+        await asyncio.to_thread(path.write_text, json.dumps(stored), encoding="utf-8")
+    state, slot = await _start(slot, tmp_path)
+    assert _mode(slot) == "normal" and not slot._own_mode
+    assert await _runs_on(state, slot) == "trust"

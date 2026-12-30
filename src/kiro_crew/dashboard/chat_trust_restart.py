@@ -767,9 +767,23 @@ def _bots_session(session: str) -> bool | None:
     try:
         from kiro_crew.dashboard.background_tasks import is_bot_session
 
-        return is_bot_session(session)
+        return is_bot_session(session) or _vouched_worker(session)
     except Exception:  # noqa: BLE001 -- the callers take the stricter answer
         return None
+
+
+def _vouched_worker(session: str) -> bool:
+    """Whether the gateway recorded *session* as a Bot's worker when it was made. A start
+    knows no worker by its key yet, and the session's own record is not proof: this copy
+    (``_durable_vouch``) is in a directory no agent reaches. None there: no."""
+    from kiro_crew._durable_vouch import read_durable_vouch
+    from kiro_crew.execution_context import EXECUTION_CONTEXT_KEY, execution_from_record
+    from kiro_crew.mate_worker import is_own_worker_execution
+
+    record = read_durable_vouch(session)
+    return record is not None and is_own_worker_execution(
+        execution_from_record({EXECUTION_CONTEXT_KEY: record})
+    )
 
 
 def _take_legacy() -> tuple[HeldMode, ...]:
