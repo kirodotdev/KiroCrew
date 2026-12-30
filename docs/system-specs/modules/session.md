@@ -4499,6 +4499,10 @@ its `meta.supersededBy` names the new row's `mid` so pins and links land there. 
 output's length cap bounds the assistant text alone, cut where it always was; a
 carried steer never spends it (each steer is capped like the request), so a
 redirect sent after a long stream is kept.
+A system notice the gateway wrote into the turn (an `assistant` row that
+`system_notice_kinds.is_system_notice` names, such as the compact-after-turn notice)
+is not the model's text: it is left out of the partial output and spends none of
+the cap.
 Only a `role=user` opener is framed as the user's most recent request; a nudge,
 sub-agent, cron, app (`mcp_app`) or synthesis opener is labelled as an automated
 delivery of that kind (`replay._interrupted_opener_kind`), never as something the
