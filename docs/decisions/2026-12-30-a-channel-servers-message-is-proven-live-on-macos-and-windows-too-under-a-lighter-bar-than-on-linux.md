@@ -1,15 +1,19 @@
 # A channel server's message is proven live on macOS and Windows too, under a lighter bar than on Linux
 
-Decided by: DECIDER_PLACEHOLDER
+Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-12-30
 
 ## Decision
 
 A message that the channel server process Kiro Crew itself started received from Slack or WeCom in its current run counts as proven live on Linux, macOS and Windows. What such a message may do is what the earlier entries say, the same on every system.
 
-The maintainer's words: "QUOTE_PLACEHOLDER"
+The rule as recorded on the issue:
 
-What the proof covers on each system:
+> **macOS and Windows use a lighter check than Linux** for whether a channel message is live, for WeCom and Slack. Kiro Crew counts only messages from the channel server it started itself. A program that reads or changes that server's memory is not covered there. On Windows ordinary chats run without a sandbox, so this includes a program that a chat runs. Linux keeps its stricter check.
+
+An agent wrote that rule and put it to the maintainer, who had asked for every system to be supported ("都得支持", all of them must be supported) and answered "ok". The words of the rule are the agent's.
+
+What that means on each system, in the words of the spec:
 
 - **Linux:** no other process of the user can forge a message from inside the sandbox, a debugger included.
 - **macOS:** the same, except by attacking the memory of the server or the gateway.
@@ -19,7 +23,7 @@ How the pull request applies it:
 
 - The server makes a secret at each start, hands it to the gateway over a private channel it inherited, and signs each message with it. That is the proof Linux already had. Linux keeps its extra step, which closes the server's memory to other processes of the user.
 - Any doubt still means not live: no secret, a short one, a late one or a signature that does not match.
-- The Rust Slack server hands over no secret, so its messages still ask on every system.
+- A server that hands over no secret is believed nothing, so its messages ask. In this change that is still the Rust Slack server, on every system.
 
 ## Why
 
@@ -30,6 +34,6 @@ How the pull request applies it:
 
 ## Evidence
 
-- EVIDENCE_LINK -- the record of this decision on GitHub.
+- https://github.com/kirodotdev/KiroCrew/issues/62585#issuecomment-8206661647 -- the record of this decision, rule 2, posted by the maintainer's agent.
 - `docs/guides/windows-install.md` -- what an unconfined chat on Windows can reach.
 - `docs/system-specs/modules/channel-host.md`, "What the proof covers on each system".
