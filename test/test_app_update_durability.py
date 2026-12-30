@@ -1,4 +1,4 @@
-"""An updated app is on disk before its record says it is there.
+"""An installed or updated app is on disk before its record says it is there.
 
 A power cut before the kernel wrote the copied files back leaves them named and empty.
 ``os.fsync`` is spied: a file counts when its device and inode were synced, since a
@@ -62,15 +62,19 @@ def synced(monkeypatch: pytest.MonkeyPatch) -> set[Identity]:
     return seen
 
 
-def test_an_update_is_on_disk_before_its_record_is_written(
+@pytest.mark.parametrize("operation", ["install", "update"])
+def test_an_app_is_on_disk_before_its_record_is_written(
+    operation: str,
     tmp_path: Path,
     app_home: Path,
     synced: set[Identity],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert install_app(_source(tmp_path, "1.0.0")).ok
-    source = _source(tmp_path / "v2", "2.0.0")
-    synced.clear()
+    run, source = install_app, _source(tmp_path, "1.0.0")
+    if operation == "update":
+        assert install_app(source).ok
+        run, source = update_app, _source(tmp_path / "v2", "2.0.0")
+        synced.clear()
     files, folders = _tree(source)
     dest = app_dir("test-app")
     record = dest / "installed.json"
@@ -84,7 +88,7 @@ def test_an_update_is_on_disk_before_its_record_is_written(
 
     monkeypatch.setattr(manager, "atomic_write", _write)
 
-    result = update_app(source)
+    result = run(source)
 
     assert result.ok, result.error
     before = at_record[0]
@@ -94,12 +98,17 @@ def test_an_update_is_on_disk_before_its_record_is_written(
     assert _identity(scripts / "app.js") in before
     assert _identity(grants) in before
     assert _identity(record) in synced
+    secret = protected_app_state.secret_path("test-app")
+    if operation == "install":
+        assert _identity(secret) in before
     if not IS_WINDOWS:  # Windows has no directory descriptor to sync.
         # The root folder is the installed one, synced once the record is in it.
         assert sorted(d for d in folders - {"."} if _identity(dest / d) not in before) == []
         assert _identity(dest) in synced
         for folder in (scripts, scripts.parent, scripts.parent.parent, grants.parent):
             assert _identity(folder) in before
+        if operation == "install":
+            assert _identity(secret.parent) in before
 
 
 def test_a_replaced_legacy_secret_is_on_disk_before_the_old_file_goes(
@@ -139,6 +148,42 @@ def _refuse_file_syncs_of(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
         real(path)
 
     monkeypatch.setattr(tree_sync, "_sync_file", _sync)
+
+
+def test_a_disk_that_refuses_the_sync_installs_nothing(
+    tmp_path: Path, app_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _refuse_file_syncs_of(monkeypatch, "main.py")
+
+    result = install_app(_source(tmp_path, "1.0.0"))
+
+    assert not result.ok
+    assert "disk refused the write" in result.error
+    assert _read_installed("test-app") is None
+    assert not app_dir("test-app").exists()
+
+
+@pytest.mark.parametrize("prior", [None, "kept-secret"])
+def test_a_failed_record_write_puts_the_earlier_secret_back(
+    prior: str | None, tmp_path: Path, app_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if prior:
+        protected_app_state.write_secret("test-app", prior)
+    record = app_dir("test-app") / "installed.json"
+    seen: list[str | None] = []
+    real_write = manager.atomic_write
+
+    def _refuse(path: Path, *args: object, **kwargs: object) -> None:
+        if Path(path) == record:
+            seen.append(protected_app_state.read_secret("test-app"))
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real_write(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(manager, "atomic_write", _refuse)
+
+    assert not install_app(_source(tmp_path, "1.0.0")).ok
+    assert seen and seen[0] and seen[0] != prior
+    assert protected_app_state.read_secret("test-app") == prior
 
 
 def test_a_disk_that_refuses_the_sync_keeps_the_old_version(
