@@ -237,6 +237,7 @@ async def save_widening(
     pick: Pick | None = None,
     own_pick: bool | None = None,
     in_chat: bool = True,
+    makes_own: bool = False,
 ) -> bool:
     """Put a widening pick of *mode* for *slots* in the chats record before it takes effect.
 
@@ -245,6 +246,7 @@ async def save_widening(
     and the caller refuses the pick with :func:`not_saved_response` before any
     write. *pick* releases the saved entries once the pick took effect
     (:func:`after_pick`) or was undone. A narrowing pick saves nothing first.
+    *makes_own*: the pick makes a mode the chats follow from their creator their own.
     """
     if mode not in WIDENING_MODES or not slots:
         return True
@@ -265,6 +267,7 @@ async def save_widening(
         own_pick=own_pick,
         in_chat=in_chat,
         still=None if pick is None else pick.is_newest,
+        makes_own=makes_own,
     )
     if release is None:
         return False
@@ -606,6 +609,10 @@ async def approve_for_me_on(
         return False
     if still is not None and not still():
         return False
+    from kiro_crew.dashboard.approve_for_me import applies_now
+
+    if not applies_now(slot):  # a policy or a profile bound it during the eligibility read
+        return False
     session_key = effective_session_key(slot)
     keys = approve_for_me_keys(state)
     if session_key in keys:
@@ -720,10 +727,14 @@ async def apply_all_chats(
     stops the rest once it answers False; *ends_yolo* is ``apply_approval_mode``'s.
     """
     from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
-    from kiro_crew.dashboard.chat_handlers import apply_approval_mode
+    from kiro_crew.dashboard.chat_handlers import _apply_inherited_postures, apply_approval_mode
     from kiro_crew.dashboard.chat_trust_restart import drop_proposals, note_trust_changed
 
     applied = 0
+
+    def _caller(_label: str) -> str:
+        return caller
+
     yolo_saved = chat_yolo.Saved()
     gens = _pick_gens(state)
     targets = plan if plan is not None else await all_chats_plan(state, pressed, pressed_seen)
@@ -766,7 +777,9 @@ async def apply_all_chats(
             and not _holds_trust(slot)
         ):
             # Already on Approve for me: the Normal write below would end it, and a
-            # running turn could not take it back. It counts as applied.
+            # running turn could not take it back. It counts as applied, and its workers
+            # follow it as they do where it turns on.
+            _apply_inherited_postures(state, slot, may_raise=True, audit_caller=_caller)
             note_own_pick(state, slot, False)
             applied += 1
             continue
@@ -783,11 +796,17 @@ async def apply_all_chats(
                 still_live=_still_follows,
                 owner_set=True,
                 ends_yolo=ends_yolo,
+                # Approve for me: the workers follow once the chat holds its final mode.
+                cascade=mode != "approve_for_me",
             )
         except Exception:
             logger.warning("All chats could not set the mode of %s", slot.key, exc_info=True)
             continue
-        if answer.status != 200 or not _still_follows():
+        if answer.status != 200:
+            continue
+        if not _still_follows():
+            if mode == "approve_for_me":
+                _apply_inherited_postures(state, slot, may_raise=True, audit_caller=_caller)
             continue
         await asyncio.to_thread(
             chat_yolo.end,
@@ -804,6 +823,8 @@ async def apply_all_chats(
         ):
             # Falls back to Normal where Approve for me cannot run.
             pass
+        if mode == "approve_for_me":
+            _apply_inherited_postures(state, slot, may_raise=True, audit_caller=_caller)
         if _still_follows():
             # The chat follows All chats from now on, unless a newer pick in it
             # won meanwhile.
@@ -1503,7 +1524,7 @@ async def chat_yolo_pick(
         state,
         lambda kept: None if (kept.session, kept.mode) == (session, "approve_for_me") else kept,
     )
-    await end_approve_for_me(state, sharing)
+    await end_approve_for_me(state, sharing, audit_caller("dashboard:mode"))
     # Each rule's stop as saved now and the override switch, read off the loop before
     # the check below: a YOLO sweep answers an override card by them.
     stop_of, deny_enabled = await asyncio.to_thread(_stops_and_override_switch)
@@ -1711,7 +1732,13 @@ async def before_pick(
 
 
 async def after_pick(
-    state: DashboardState, slot: Any, *, owner_set: bool, pick: Pick = _NO_PICK, mode: str = ""
+    state: DashboardState,
+    slot: Any,
+    *,
+    owner_set: bool,
+    pick: Pick = _NO_PICK,
+    mode: str = "",
+    then: Callable[[], None] | None = None,
 ) -> None:
     """After a mode was picked in one chat: end its own YOLO, and mark the pick as its own.
 
@@ -1720,6 +1747,8 @@ async def after_pick(
     gateway grant; its policies are re-derived by the change callback. *pick* is
     this pick's :func:`begin_pick`: a grant a newer pick in the chat armed meanwhile
     is left alone, checked under the grant store's lock. *mode* is the mode picked.
+    *then* runs once the chat's own YOLO ended and before the record is written, while
+    no newer pick began in the chat: a walk to the chat's workers from the picked mode.
     """
     if owner_set and slot is not None and mode not in ("", "yolo") and pick.is_newest():
         keep_own_mode(state, slot, mode)
@@ -1736,6 +1765,8 @@ async def after_pick(
     if owner_set and pick.is_newest():
         # A newer pick or an All chats press in the chat since decides its mark.
         note_own_pick(state, slot, True)
+    if then is not None and pick.is_newest():
+        then()
     # Approve for me lives in a key set, not a slot flag: record the change now,
     # and write the record before the pick is answered, so a crash right after
     # the answer still restores the mode it acknowledged.

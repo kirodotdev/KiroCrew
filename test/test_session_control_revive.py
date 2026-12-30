@@ -923,6 +923,9 @@ def test_route_forwards_folder_id_and_fence_to_the_core(monkeypatch):
     resp = asyncio.run(handlers_sc.api_session_control_revive(request))
 
     assert resp.status == 200
+    # The calling turn, kept before the route's first await, is handed on too.
+    assert "caller_turn" in seen
+    seen.pop("caller_turn")
     assert seen == {
         "caller_session_key": "dashboard:chat-1",
         "target": "chat-2",

@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.dashboard import session_managers
+from kiro_crew.dashboard import approve_for_me_lineage, session_managers
 from kiro_crew.dashboard.chat_folders import _slot_meta_txn_lock, _unhide_folder, note_folder_filed
 from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
 from kiro_crew.dashboard.chat_utils import _history_key_for, slot_history_key
@@ -434,6 +434,7 @@ async def revive_session(
     target: str,
     folder_id: str = "",
     caller_fenced: bool | None = None,
+    caller_turn: approve_for_me_lineage.CreatorTurn | None = None,
 ) -> dict[str, Any]:
     """Bring the ARCHIVED session *target* back into the live sidebar.
 
@@ -734,17 +735,45 @@ async def revive_session(
             # own worker is left to its Profile, which its first turn seeds
             # (``crewmate_approval.seed_for_turn``), as create leaves it.
             inherit_posture(built, live_caller)
+            from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+            from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+            # Before it is published, so no turn starts on it without the key.
+            held = effective_session_key(built) in approve_for_me_keys(state)
+            if not held and approve_for_me_lineage.inherit_at_birth(
+                state, built, live_caller, revive_cfg, caller_turn, audit=False
+            ):
+                granted.append(built)
         return None
 
-    outcome = await resume_slot_from_history(
-        state,
-        name=slot_key,
-        history_key=history_key,
-        caller_label=f"session:{caller_key}",
-        containment=_containment,
-        final_check=_final_check,
-        rebind_manager=False,
-    )
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    # The config the revived worker's harness is selected under, read off the loop for the
+    # synchronous last check, which gives it its creator's Approve for me.
+    revive_cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    granted: list[Any] = []
+
+    try:
+        outcome = await resume_slot_from_history(
+            state,
+            name=slot_key,
+            history_key=history_key,
+            caller_label=f"session:{caller_key}",
+            containment=_containment,
+            final_check=_final_check,
+            rebind_manager=False,
+        )
+    except BaseException:
+        # Only a worker that was never published gives its key back; a live one keeps it.
+        published = [b for b in granted if state._slots.get(b.key) is b]
+        approve_for_me_lineage.forget_birth(state, [b for b in granted if b not in published])
+        for built in published:
+            approve_for_me_lineage.audit_birth(built, caller_key, caller_turn)
+        raise
+
+    if outcome.refusal is not None or outcome.already_live:
+        # A worker that was never published, or not this one: its key goes back.
+        approve_for_me_lineage.forget_birth(state, granted)
     if outcome.refusal is not None:
         raise deny(outcome.refusal.error, outcome.refusal.code, status=outcome.refusal.status)
     slot = outcome.slot
@@ -755,6 +784,8 @@ async def revive_session(
         # resolution above and the resume: same authorize-then-name answer as
         # the two pre-resume live branches, through the one builder.
         raise await _live_refusal(slot.key)
+    if granted:
+        approve_for_me_lineage.audit_birth(slot, caller_key, caller_turn)
 
     def _audit_allowed(filed_now: bool) -> None:
         # The revive is committed the moment the core published the slot, so
@@ -1136,6 +1167,7 @@ async def revive_own_archived_worker(
     target: str,
     *,
     caller_fenced: bool | None = None,
+    caller_turn: approve_for_me_lineage.CreatorTurn | None = None,
 ) -> tuple[str, bool]:
     """*target*, or the live key of the archived worker it names, revived for its crewmate.
 
@@ -1175,7 +1207,11 @@ async def revive_own_archived_worker(
         return target, False
     try:
         revived = await revive_session(
-            state, caller_session_key=caller_session_key, target=target, caller_fenced=caller_fenced
+            state,
+            caller_session_key=caller_session_key,
+            target=target,
+            caller_fenced=caller_fenced,
+            caller_turn=caller_turn,
         )
     except SessionControlError as exc:
         logger.info("own-worker revive declined for %r: %s", target, exc.code)

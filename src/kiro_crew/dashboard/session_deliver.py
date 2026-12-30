@@ -862,6 +862,7 @@ async def _deliver_peer(
             held_key=origin.mark,
             held_entry=origin.entry,
             sender_key=origin.caller_key,
+            outside_text=bool(origin.outside_text),
         )
         if outcome == STEER_STEERED:
             return DELIVERED_STEERED
@@ -931,7 +932,12 @@ async def _deliver_peer(
             behind_waiting=not origin.start_only,
             person=origin.owner,
         )
-    if not started and creator_vouches(state, slot, origin.caller_key):
+    from kiro_crew.dashboard.approve_for_me_lineage import CreatorSend
+
+    if not started and (
+        creator_vouches(state, slot, origin.caller_key)
+        or isinstance(origin.caller_key, CreatorSend)
+    ):
         for queue_id in {item["id"] for item in slot._queue} - ids_before:
             stamp_live_sender(slot, queue_id, origin.caller_key)
     if not started and origin.replies_to:

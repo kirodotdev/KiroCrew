@@ -300,7 +300,7 @@ class TestTheRoutesRequireTheInternalSecret:
         req = self._request(tmp_path, internal=True, path="/api/session-control/send")
         seen: dict = {}
 
-        async def _revive(_state, _caller, target, *, caller_fenced=None):
+        async def _revive(_state, _caller, target, *, caller_fenced=None, caller_turn=None):
             seen["caller_fenced"] = caller_fenced
             return target, False
 

@@ -1434,6 +1434,15 @@ def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
     (``deny_override.slot_is_owners``), not a Bot's, holds no remote-dispatch Trust,
     and its own wake mark is clean: a creator someone else wrote in passes the mark on.
     """
+    if getattr(sender_key, "clean", True) is False:
+        # A creator's send that arrived while the creator's own mark was not clean.
+        return False
+    return creator_is_verified(state, slot, sender_key) and wake_mark_is_clean(state, sender_key)
+
+
+def creator_is_verified(state: Any, slot: Any, sender_key: str) -> bool:
+    """:func:`creator_vouches` without the wake mark: *sender_key* is *slot*'s verified,
+    live creator, the owner's, not a Bot's, with no remote-dispatch Trust. Never raises."""
     if not sender_key or state is None:
         return False
     try:
@@ -1446,9 +1455,9 @@ def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
             return False
         if not slot_is_owners(creator) or is_bot_slot(creator):
             return False
-        if str(getattr(creator, "_trust_scope", "") or "").startswith(REMOTE_TRUST_SCOPE_PREFIX):
-            return False
-        return wake_mark_is_clean(state, sender_key)
+        return not str(getattr(creator, "_trust_scope", "") or "").startswith(
+            REMOTE_TRUST_SCOPE_PREFIX
+        )
     except Exception:  # noqa: BLE001 -- unreadable: the send marks the chat
         return False
 

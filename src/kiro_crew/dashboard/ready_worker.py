@@ -206,7 +206,11 @@ async def _open(
         await sc.prewarm_enabled_check()
         opened = yolo_lineage.capture()
         # Untitled, so one that is closed untaken is a never-used session: no history list shows it.
-        reply = await sc.create_session(state, caller_session_key=caller_sk, **ready.want)
+        # No request's turn asked for it, so it is born without Approve for me and takes
+        # the mode at the conductor's next pick (``approve_for_me_lineage``).
+        reply = await sc.create_session(
+            state, caller_session_key=caller_sk, caller_turn=None, **ready.want
+        )
     except Exception:  # noqa: BLE001 - a refused create leaves the conductor as it was
         logger.debug("ready worker: create refused for %s", caller_key, exc_info=True)
         if held.get(caller_key) is ready:
@@ -275,7 +279,12 @@ async def take(
             await sc.prewarm_enabled_check()
             try:
                 await sc.create_session(
-                    state, caller_session_key=caller_session_key, title=title, dry_run=True, **want
+                    state,
+                    caller_session_key=caller_session_key,
+                    title=title,
+                    dry_run=True,
+                    caller_turn=None,
+                    **want,
                 )
             except sc.SessionControlError as refused:
                 # This session's own create paid the rate. The rate guard runs

@@ -296,6 +296,10 @@ async def _withdraw_fork_child(
     child_key = effective_session_key(new_slot)
     state._slots.pop(new_slot.key, None)
     state._restricted_keys.discard(child_key)
+    # And an Approve for me its creator gave it (``approve_for_me_lineage``).
+    from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+
+    approve_for_me_keys(state).discard(child_key)
     # The harness pick the shape published for the child goes with it.
     note_session_backend_pick(new_slot.key, "")
     if announced:
@@ -928,6 +932,7 @@ async def fork_slot(
     memory_mode: object = None,
     make_project: "Callable[[], Awaitable[str | web.Response]] | None" = None,
     seed: "Callable[[_ChatSlot], Awaitable[None]] | None" = None,
+    committed: "Callable[[_ChatSlot], None] | None" = None,
     _promote_from_ephemeral: bool = False,
 ) -> "ForkResult | web.Response":
     """Copy *source*'s transcript up to (or after) the fork point into a new slot.
@@ -985,6 +990,9 @@ async def fork_slot(
     its first ``slots`` frame (the person's route: ``chat_default_mode``). It must
     not raise. It is never given with ``recheck``: its awaits would sit between
     the recheck and the copy.
+
+    ``committed``, when given, is called on the child once the fork is acknowledged
+    (its ``allowed`` row written), before any later await. It must not raise.
 
     ``make_project``, when given, makes the child's own project folder
     (``chat_fork_worktree``) after the transcript checks and before the mint; the
@@ -1860,6 +1868,8 @@ async def fork_slot(
             + (f",promoted_from={slot.memory_mode}" if _promote_from_ephemeral else "")
         ),
     )
+    if committed is not None:  # the fork stands: before any await past its acknowledgment
+        committed(new_slot)
     if reveal_folder and new_slot.folder_id:
         # Model-B un-hide, as create and resume do: a child filed into a hidden
         # folder (inherited from the parent, or named by ``stamp``) would be a

@@ -1021,6 +1021,7 @@ async def _end_turn_tail(
     # authority left lying on the slot. Clearing at a nested exit that was not
     # the turn's end costs only a refusal, the direction that cannot be wrong.
     slot._turn_owner_sent = False
+    slot._turn_creator_sent = None
     slot._turn_teammate_sent = False
     slot._turn_teammate_who = ()
     slot._turn_contributors = ()

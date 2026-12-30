@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
-from kiro_crew.dashboard import deferred_steer, session_managers
+from kiro_crew.dashboard import approve_for_me_lineage, deferred_steer, session_managers
 from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound, start_queue_persist
 from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
@@ -119,6 +119,9 @@ def _neutralize_send_provenance(body: str) -> str:
 #: eight are a fact about the base. A worker that cannot tell which it received
 #: cannot judge whether a sibling is about to make the same change.
 BROADCAST_VIA = "session_broadcast"
+#: The verbs whose text may carry its sender's owner turn for Approve for me: a send, and
+#: the first message a ``session_create`` delivers. A broadcast or a workflow's send never.
+_CREATOR_SEND_VIAS = ("session_send", "session_create")
 
 #: The verbs whose text the calling session's own turn wrote, so that turn says whose
 #: words they are (``outside_text``); a workflow script's send answers for its run.
@@ -256,6 +259,7 @@ async def send_to_target(
     via: str = "session_send",
     outside_text: bool | None = None,
     sender_clean: bool = False,
+    caller_turn: approve_for_me_lineage.CreatorTurn | None = None,
     _delivery_progress: "_DeliveryProgress | None" = None,
 ) -> dict[str, Any]:
     """Deliver *message* to *target* as its next agent turn.
@@ -408,7 +412,17 @@ async def send_to_target(
     caller_key = caller_slot_key(state, caller_session_key)
     # The key the delivery may vouch with, a held steer's and a queued entry's included.
     vouched = sender_clean and creator_vouches(state, slot, caller_key)
-    live_caller = caller_key if vouched else ""
+    from kiro_crew.dashboard.approve_for_me_lineage import CreatorSend, live_sender
+    from kiro_crew.dashboard.background_tasks import creator_is_verified
+
+    # It also says whether the caller's own turn holds the owner's turn rights (Approve for
+    # me), whatever the caller's wake mark says: a teammate's turn in a session marks it.
+    sent = (
+        live_sender(caller_key, caller_turn, clean=vouched)
+        if via in _CREATOR_SEND_VIAS and creator_is_verified(state, slot, caller_key)
+        else ""
+    )
+    live_caller = sent if isinstance(sent, CreatorSend) else caller_key if vouched else ""
 
     def _peer(**arm: Any) -> session_deliver.Origin:
         # Every arm says whose words these are, a fallback and a held steer included.

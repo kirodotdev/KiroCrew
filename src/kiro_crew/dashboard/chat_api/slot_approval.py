@@ -517,6 +517,7 @@ async def apply_approval_mode(
     audit_caller: Callable[[str], str],
     still_live: Callable[[], bool] | None = None,
     cascade_may_raise: bool = True,
+    cascade: bool = True,
     owner_set: bool = False,
     clears_wake_mark: int | None = None,
     ends_yolo: bool = True,
@@ -535,6 +536,11 @@ async def apply_approval_mode(
     policy is written -- for ``trust`` with no yield between, and for
     ``trust_reads`` on one slot again after its trust-scope ending -- and a
     prompt that has stopped waiting gets a 409 and no mode change.
+
+    *cascade* False leaves the creator-mode cascade to the caller, which walks the
+    descendants itself once the slot holds its final mode (an Approve for me pick, which
+    writes Normal first). The descendants still lose a Trust that *slot* does not carry
+    here, at once: only the Approve for me they are to take waits for that walk.
 
     *cascade_may_raise* False keeps the creator-mode cascade lower-only for a
     change that only takes a grant away from *slot* (a Slack Code channel
@@ -941,8 +947,10 @@ async def apply_approval_mode(
         inherited_slots = _apply_inherited_postures(
             state,
             slot,
-            may_raise=not request_app and not cron_creator and cascade_may_raise,
+            may_raise=cascade and not request_app and not cron_creator and cascade_may_raise,
             audit_caller=audit_caller,
+            root_carries_approve_for_me=False,
+            only_from_trust=not cascade,
         )
 
     # The slots whose held calls the sweep below approves; their held Kiro
@@ -1049,7 +1057,9 @@ async def apply_approval_mode(
 
         end_in_missing_chats(state, frozenset({"approve_for_me"}))
     await end_approve_for_me(
-        state, [slot] if slot is not None and mode != "yolo" else list(state._slots.values())
+        state,
+        [slot] if slot is not None and mode != "yolo" else list(state._slots.values()),
+        audit_caller("dashboard:mode"),
     )
 
     await finish_approval_change(state)
@@ -1285,6 +1295,8 @@ def _apply_inherited_postures(
     may_raise: bool,
     audit_caller: Callable[[str], str],
     only: frozenset[str] | None = None,
+    only_from_trust: bool = False,
+    root_carries_approve_for_me: bool = True,
 ) -> set[str]:
     """Hand *slot*'s new mode to the sessions it created, or to those *only* names.
 
@@ -1299,7 +1311,13 @@ def _apply_inherited_postures(
 
     Only a person's own change (*may_raise*) marks *slot* explicit: a mode an app
     or cron set on it must still give way to its creator's next lowering.
+
+    Approve for me goes by session key (``approve_for_me_lineage``): a lowering takes a
+    worker's key out at once, and only an idle worker takes a raise, through its restart.
+    *root_carries_approve_for_me* False is for a pick of another mode on *slot*, whose
+    own key goes only after this walk.
     """
+    from kiro_crew.dashboard import approve_for_me_lineage
     from kiro_crew.dashboard.approval_inheritance import plan_descendant_postures
 
     if only is None:
@@ -1312,28 +1330,73 @@ def _apply_inherited_postures(
         for _sharing in state._slots.values():
             if effective_session_key(_sharing) == target_key:
                 _sharing._posture_inherited = False
-    plan = plan_descendant_postures(list(state._slots.values()), slot, may_raise=may_raise)
+    afm_keys = approve_for_me_lineage.walk_keys(
+        state, slot, root_carries=root_carries_approve_for_me
+    )
+    plan = plan_descendant_postures(
+        list(state._slots.values()), slot, may_raise=may_raise, approve_for_me=afm_keys
+    )
     if only is not None:
         plan = [change for change in plan if change.slot.key in only]
+    if only_from_trust:
+        # Only the workers holding a Trust that *slot* does not carry, lowered now.
+        plan = [change for change in plan if getattr(change.slot, "_trust", False) is True]
     trusted: set[str] = set()
+    lowered = []
+    # Approve for me: only an idle worker takes it, through its restart; a busy one, or one
+    # whose creator did not take it here, keeps what it holds below Trust.
+    raised: list[Any] = []
+    kept: set[str] = set()
+    written: list[str] = []
+    cleared: set[str] = set()
+    caller = audit_caller("dashboard:mode")
+    # The latest walk from *slot* names who a raise still on its way lands under.
+    slot._approve_for_me_walk_caller = caller
     for change in plan:
         key = effective_session_key(change.slot)
         targets = [s for s in state._slots.values() if effective_session_key(s) == key]
+        afm = change.posture == "approve_for_me"
+        keeps = afm and (
+            str(getattr(change.slot, "_created_by", "") or "") in kept
+            or approve_for_me_lineage.busy(state, change.slot)
+        )
+        if keeps:
+            kept.add(change.slot.key)
+        elif afm:
+            raised.append(change.slot)
+            if any(t._trust or t._trust_reads for t in targets):
+                # Its Trust or Reads goes now: audited by the raise, landed or not.
+                cleared.add(change.slot.key)
+        elif approve_for_me_lineage.drop_key(state, change.slot):
+            lowered.append(change.slot)
+        lowers_trust = keeps and any(t._trust for t in targets)
         for _target in targets:
-            _target._trust = change.posture == "trust"
+            _target._posture_inherited = True
             _target._trust_owner_set = False
             _target._trust_card_scoped = False
+            if keeps:
+                _target._trust = False  # a Trust above the mode still goes at once
+                continue
+            _target._trust = change.posture == "trust"
             _target._trust_reads = change.posture == "trust_reads"
-            _target._posture_inherited = True
         if change.posture == "trust":
             trusted.add(change.slot.key)
+        if not afm:
+            written.append(f"{change.slot.key}={change.posture}")
+        elif lowers_trust:
+            written.append(f"{change.slot.key}=normal")
+    # A raise is audited when its restart lands (``approve_for_me_lineage.raise_idle``).
+    approve_for_me_lineage.restart_soon(state, lowered, raised, slot, caller, cleared)
     if plan:
+        # The stored policy a worker's sub-agents and channel cards read follows at once.
+        sync_session_policies(state)
+    if written:
         try:
             sel().log_api_access(
-                caller=audit_caller("dashboard:mode"),
+                caller=caller,
                 operation="mode_change:inherited",
                 outcome="changed",
-                resources=",".join(f"{c.slot.key}={c.posture}" for c in plan) + f"|from:{slot.key}",
+                resources=",".join(written) + f"|from:{slot.key}",
             )
         except Exception:
             logger.warning("SEL audit failed for inherited mode change", exc_info=True)

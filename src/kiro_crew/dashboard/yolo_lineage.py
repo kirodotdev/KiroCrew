@@ -118,8 +118,12 @@ def note_closed(state: Any, slot: Any) -> None:
 
     The ``"auto"`` a borrowed or ended YOLO left on its session is revoked first, unless
     its own Trust wrote it too: no slot is left for the re-derive to write, and its
-    running sub-agents read it.
+    running sub-agents read it. The Approve for me it handed its workers ends with it
+    (``approve_for_me_lineage.creator_closed``).
     """
+    from kiro_crew.dashboard import approve_for_me_lineage
+
+    approve_for_me_lineage.creator_closed(state, slot)
     from kiro_crew.dashboard.approval_posture import trust_reaches_subagents
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 

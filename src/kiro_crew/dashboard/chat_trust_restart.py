@@ -251,18 +251,22 @@ def clear_own_mode(slot: Any, flag: str, on: bool) -> None:
         slot._own_mode = ""
 
 
-def _keepable(slot: Any, own_mode: bool = False) -> bool:
-    """Whether *slot*'s mode is the owner's own pick on it (see the module docstring)."""
+def _keepable(slot: Any, own_mode: bool = False, *, inherited_ends: bool = False) -> bool:
+    """Whether *slot*'s mode is the owner's own pick on it (see the module docstring).
+    *inherited_ends*: a pick about to make an inherited mode its own counts as one."""
     return not (
-        getattr(slot, "_posture_inherited", False)
+        (getattr(slot, "_posture_inherited", False) and not inherited_ends)
         or (_is_bots(slot) and not own_mode)
         or (getattr(slot, "_trust_card_scoped", False) and slot._trust)
     )
 
 
-def _wake_clean(slot: Any, own_mode: bool = False) -> bool:
+def _wake_clean(slot: Any, own_mode: bool = False, *, inherited_ends: bool = False) -> bool:
     """Whether a kept *slot*'s wake mark is clean now (see :class:`HeldMode`)."""
-    return _keepable(slot, own_mode) and getattr(slot, "_wake_foreign_wrote", True) is False
+    return (
+        _keepable(slot, own_mode, inherited_ends=inherited_ends)
+        and getattr(slot, "_wake_foreign_wrote", True) is False
+    )
 
 
 def _session_of(slot: Any) -> str:
@@ -589,6 +593,7 @@ def propose(
     in_chat: bool = True,
     still: Callable[[], bool] | None = None,
     to_come: bool = False,
+    makes_own: bool = False,
 ) -> Callable[[], None] | None:
     """Save a pick that widens a chat's mode before it takes effect.
 
@@ -607,6 +612,8 @@ def propose(
     retryable error and changes nothing. A state no boot keeps a record for (no
     :func:`expect_record`) has nothing to save first. *to_come* says that *slots* stand for
     chats about to be made, whose keys the caller holds (``begin_slot_construction``).
+    *makes_own*: the pick makes a mode *slots* follow from their creator their own, so
+    each is saved as kept although it still reads inherited.
     MAY BLOCK (one write and two syncs): call it off the event loop.
     """
     writer = getattr(state, _WRITER_ATTR, None)
@@ -617,14 +624,14 @@ def propose(
             slot.key,
             mode,
             _session_of(slot),
-            _keepable(slot, own),
+            _keepable(slot, own, inherited_ends=makes_own),
             owner_set=mode == "trust" and owner_set,
             own_pick=(
                 (owner_set or getattr(slot, "_mode_own_pick", False) is True)
                 if own_pick is None
                 else own_pick
             ),
-            wake_clean=_wake_clean(slot, own),
+            wake_clean=_wake_clean(slot, own, inherited_ends=makes_own),
             over=_stands_over(slot) if own else "",
         )
         for slot in slots
@@ -1322,11 +1329,15 @@ def _keep_for_late_sharers(state: Any, slot: Any, entry: HeldMode) -> None:
 
 
 def _hand_to_workers(state: Any, entry: HeldMode) -> None:
-    """Hand *entry*'s mode to its chat's inheriting workers, while the chat holds it."""
+    """Hand *entry*'s mode to its chat's inheriting workers, while the chat holds it.
+
+    Approve for me too: the walk raises each worker through its idle restart
+    (``approve_for_me_lineage``).
+    """
     from kiro_crew.dashboard.chat_handlers import _apply_inherited_postures
 
     slot = state.get_slot(entry.key)
-    if slot is None or entry.mode in _QUIET_MODES or _held_mode(slot) != entry.mode:
+    if slot is None or entry.mode == "normal" or _recorded_mode(state, slot) != entry.mode:
         return
     try:
         _apply_inherited_postures(

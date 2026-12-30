@@ -27,21 +27,24 @@ The rules:
   mode, or a raise it may not make): nothing below such a node moves.
 * A crewmate's own worker (``kirocrew-mate-worker``) is skipped: its mode comes from
   the crewmate's Profile Permissions (``crewmate_approval``), on every path.
+* Approve for me is a session key (``approve_for_me.approve_for_me_keys``), not a slot
+  flag, so the walk is given the keys that carry it. It ranks between Reads and Trust:
+  it lets the engine approve writes, which Reads never does.
 
 Pure: it reads slots and returns the plan; the caller writes it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from kiro_crew.dashboard.approval_posture import trust_carries
 
-Posture = Literal["trust", "trust_reads", "normal"]
+Posture = Literal["trust", "trust_reads", "approve_for_me", "normal"]
 
-_RANK: dict[str, int] = {"normal": 0, "trust_reads": 1, "trust": 2}
+_RANK: dict[str, int] = {"normal": 0, "trust_reads": 1, "approve_for_me": 2, "trust": 3}
 
 
 @dataclass(frozen=True)
@@ -52,21 +55,34 @@ class PostureChange:
     posture: Posture
 
 
-def carried_posture(slot: Any) -> Posture:
-    """The posture *slot* hands to the sessions it creates."""
+def _holds_approve_for_me(slot: Any, approve_for_me: Collection[str]) -> bool:
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    return bool(approve_for_me) and effective_session_key(slot) in approve_for_me
+
+
+def carried_posture(slot: Any, approve_for_me: Collection[str] = frozenset()) -> Posture:
+    """The posture *slot* hands to the sessions it creates.
+
+    *approve_for_me* is the session keys whose Approve for me may be handed on.
+    """
     if trust_carries(slot):
         return "trust"
     if getattr(slot, "_trust_reads", False):
         return "trust_reads"
+    if _holds_approve_for_me(slot, approve_for_me):
+        return "approve_for_me"
     return "normal"
 
 
-def held_posture(slot: Any) -> Posture:
+def held_posture(slot: Any, approve_for_me: Collection[str] = frozenset()) -> Posture:
     """The posture *slot* holds for its own tools (a card-scoped trust counts)."""
     if getattr(slot, "_trust", False):
         return "trust"
     if getattr(slot, "_trust_reads", False):
         return "trust_reads"
+    if _holds_approve_for_me(slot, approve_for_me):
+        return "approve_for_me"
     return "normal"
 
 
@@ -84,22 +100,24 @@ def inherit_posture(child: Any, creator: Any) -> None:
     child._posture_inherited = True
 
 
-def _verified_child(child: Any, parent_key: str) -> bool:
+def _verified_child(child: Any, parent_key: str, *, point: bool = False) -> bool:
     """Whether a gateway-authored record says *parent_key* created *child*.
 
     The record names the slot, so it vouches only for the session the slot's own
     key addresses. A ``linked_session_key`` points the slot's turns at another
     session, and that link is read back from an editable transcript after a
-    restart, so a linked child is never raised.
+    restart, so a linked child is never raised. *point* reads the crew log's record
+    with one lookup (``recorded_creator``), for a caller on a hot path.
     """
     if getattr(child, "linked_session_key", ""):
         return False
     if getattr(child, "_lineage_minted", False) and child._created_by == parent_key:
         return True
     try:
-        from kiro_crew.crew_log.session_tree_projection import creator_of
+        from kiro_crew.crew_log import session_tree_projection as tree
 
-        return creator_of(str(child.key)) == parent_key
+        read = tree.recorded_creator if point else tree.creator_of
+        return read(str(child.key)) == parent_key
     except Exception:  # noqa: BLE001 - an unreadable tree verifies nothing
         return False
 
@@ -112,12 +130,18 @@ def is_profile_worker(slot: Any) -> bool:
 
 
 def plan_descendant_postures(
-    slots: Iterable[Any], root: Any, *, may_raise: bool
+    slots: Iterable[Any],
+    root: Any,
+    *,
+    may_raise: bool,
+    approve_for_me: Collection[str] = frozenset(),
 ) -> list[PostureChange]:
     """What each inheriting descendant of *root* should hold after *root*'s change.
 
     *root* already carries its new mode. *may_raise* is False for a caller that may
     set only *root* itself (an app or a cron); then the plan only ever lowers.
+    *approve_for_me* is the session keys holding Approve for me; *root*'s counts only
+    when its key is there (``approve_for_me_lineage.walk_keys``).
     """
     live = [s for s in slots if s is not root]
     by_creator: dict[str, list[Any]] = {}
@@ -135,14 +159,16 @@ def plan_descendant_postures(
     seen: set[int] = {id(root)}
     # (creator key, the posture that creator now carries, whether every edge
     # from *root* down to that creator is gateway-authored)
-    frontier: list[tuple[str, Posture, bool]] = [(str(root.key), carried_posture(root), True)]
+    frontier: list[tuple[str, Posture, bool]] = [
+        (str(root.key), carried_posture(root, approve_for_me), True)
+    ]
     while frontier:
         parent_key, target, path_verified = frontier.pop()
         for child in by_creator.get(parent_key, []):
             if id(child) in seen or is_profile_worker(child):
                 continue
             seen.add(id(child))
-            current = held_posture(child)
+            current = held_posture(child, approve_for_me)
             if not getattr(child, "_posture_inherited", False):
                 # An explicit choice: this child and everything below it stay. Its
                 # children follow it when ITS mode changes, never past it from here,

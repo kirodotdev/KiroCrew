@@ -6505,10 +6505,104 @@ known to send its verdict (`kas_approve_for_me.engine_supported`), no
 from the dashboard and an owner-sent turn with no channel text
 (`deny_override.slot_is_owners` / `turn_is_owners`), no governance profile
 (`resolve_active_scope`, also for the slot agent's task bind), no Trust, Reads or
-YOLO, no card turn). The picker shows the pick itself (`approve_for_me.picker_shows`,
+YOLO, no card turn of its own; a card turn in the conductor it inherited the mode from
+holds only the conductor's own mode off, so the worker's engine still starts with the
+switch on). The picker shows the pick itself (`approve_for_me.picker_shows`,
 the same check less who sent the running turn), so a job's or a card's turn, which asks as
-Normal does, does not make it read Normal. Anything else is the usual card. Each such approval gets an SEL
-row (`reason=approve_for_me`, `by=<classifier|preset>`, `crew_gate=ran`).
+Normal does, does not make it read Normal. Anything else is the usual card.
+A conductor's Approve for me reaches the workers it creates
+(`approve_for_me_lineage`). A worker created, forked or revived while the conductor
+holds it, from a conductor turn that passes `turn_is_owners` with no outside text
+steered in, starts with it unless it takes Trust or Reads, starts on a harness
+outside `ACP_BACKENDS_APPROVE_FOR_ME`, or a governance profile binds it
+(`approve_for_me.profile_binds`). A created worker takes the key once its birth
+record is on disk, unless a start began on it meanwhile (then it takes the mode at the
+next pick, as a busy worker does), a fork or a revived worker before it is published (a withdrawn one
+gives it back), and each grant is audited as `mode_change:inherited`
+(`<worker>=approve_for_me|from:<conductor>`) once the birth stands (a created worker's
+once its birth is on disk and it is still the chat its key names, a request cancelled
+after that included; a fork's when it is acknowledged, before any later await), under the name of the
+Shared Crew teammate whose turn made the worker where one did; a revived worker that is
+already live keeps its key if its revive is cancelled. Later picks, an All
+chats press included, follow the creation walk (`approval_inheritance`, which ranks it
+`normal < trust_reads < approve_for_me < trust`): a lowering takes the worker's key out
+at once, before any await. The engine reads its switch only when its process starts,
+so, as a busy chat refuses a pick of Approve for me (`turn_in_flight`) and All chats
+skips it (`mode_scope.approve_for_me_eligible`), only an idle worker takes a raise: it
+leaves Trust and Reads, and the key goes in once `mode_scope.approve_for_me_applies`
+allows it, just before its restart, and stays only when that restart ran (a pick made
+meanwhile stands, and a restart a turn beat or that raised leaves it on Normal). The
+raise holds the worker's `slot._lock` and session switch lock, in the order a pick on
+the worker takes them, from its last check to its landing, so a person's pick there
+waits for it and then answers from what it left. The policy and a governance
+profile bound to the worker are asked again under those locks, just before the key goes
+in, as every pick and All chats press asks them again just before its key goes in
+(`approve_for_me.applies_now`). A busy
+worker keeps what it holds below Trust (a Trust goes at once, so it ends on Normal) and
+takes the mode at the conductor's next pick. Workers take it creator first, and only
+while every creator above them holds it (`inherited_key_holds`), before the key goes in
+and again after the restart, so nothing below a worker that does not hold it moves, as
+in the walk. A raise's `mode_change:inherited` row is
+written when it lands, under the caller of the latest walk from its conductor
+(`_approve_for_me_walk_caller`), so a later pick that ends in the same mode is the one
+named; a raise that does not land writes a row only when the walk took
+the worker's Trust or Reads, and one for a worker already on Normal writes none. The
+workers a conductor's ending Approve for me lowers get one row naming them, under the
+caller who ended it, and so do those below a conductor whose chat closes
+(`approve_for_me_lineage.creator_closed`, from `yolo_lineage.note_closed`): their keys
+go at once, the slot list is pushed so their pickers show it, and their idle sessions
+restart, so a revived conductor's next pick raises
+them again. Every inherited change re-derives
+the stored session policies at once, so a worker that leaves Trust stops storing
+`"auto"`. Picking Approve for me on
+a conductor takes Trust from its inheriting workers at once, with the conductor's own
+Trust, and (as for an All chats press, also on a chat that already holds it) walks its
+workers once, from the mode it ends on, after the chat's own YOLO ended
+(`mode_scope.after_pick`'s `then`), and a person's own pick on a worker makes the
+mode that worker's own only once it took effect: a pick refused on the way (a restart a
+turn beat, a newer pick) leaves the worker following its creator and only lowers its
+workers to the Normal it ends on. A re-pick that makes an inherited mode the worker's own
+saves that to the chats record first (`save_widening(makes_own=True)`), answers 503
+`mode_not_saved` and leaves it following when the disk refuses, and writes one
+`mode_change:approve_for_me` row; one on a worker whose mode is already its own writes
+none, and a teammate's re-pick asks their admission again just before it. A worker whose own mode a person set, a Bot's worker and an edge
+that is not gateway-authored are never raised. Every path that ends a conductor's
+Approve for me (`end_approve_for_me`, a per-chat YOLO pick included) walks its inheriting
+workers to what the chat still carries (a lower-only walk), so their keys go and so does a
+Reads or Trust a busy worker kept below the mode, each change audited and the stored
+policies re-derived, and an inherited key counts in `owner_allows` only while every
+creator above it still passes that check (`inherited_key_holds`), so a policy, a
+governance profile, Trust or a closed conductor ends it as well. For a worker made before
+this process started (one made in it carries its own proof, `_lineage_minted`), the
+turn-open check of the creation edge reads the crew log's creator map only as built for
+the tree as it stands (`SessionTreeProjection.creator_record`): while a change since left none built, it
+finds no creator, and the send hands nothing on. A worker's turn also
+passes the owner check when it runs a live `session_send`, or the first message of the
+`session_create` that made it, from its verified creator, sent from a creator turn that
+passed `turn_is_owners` (read when the request arrived, before its first await, by
+`approve_for_me_lineage.entry_turn`, so a turn that starts during the request's awaits
+never answers for it; a birth grant and a create's first message read the create
+request's turn the same way, a create, fork, revive or send no such request made (a
+workflow's, a channel's, a ready worker's) hands nothing on (a ready worker made ahead of
+a create is born without the mode, fails closed, and takes it at its conductor's next
+pick), and a birth grant asks once
+more that every teammate whose words that turn ran is still admitted) (`CreatorSend`,
+in memory only, its creation edge checked once
+when the turn opens, minted from the verified creation edge whatever the creator's job-wake mark says; one minted while that mark was
+not clean never vouches for the worker's wake later), with no channel text or foreign
+steer since (an admitted Shared Crew teammate's steer in a session keeps it, and so does
+the creator's own steer of the same kind, though it marks the worker's wake, and such a
+steer the turn ends before taking keeps its creator send when it is requeued,
+`approve_for_me_lineage.steer_proved`; a steer of text from outside the crew, a
+workflow's or a sub-agent's `session_send` under the creator's key included, ends it
+whatever an earlier steer proved), while
+every teammate whose words either turn ran is still admitted and the creator still holds
+the mode and passes the checks above. A send from a conductor turn a cron delivery, loop
+wake, sub-agent completion or app opened hands nothing on. A worker hands the mode on to
+its own workers the same way, from a turn that passes `turn_is_owners` (one a person
+sent the worker), as Trust follows the whole creation tree. A deny-rule override card is still answered by Approve for me only on the
+owner's own turn (`grant_answers.deny_rule_mode`). Each such approval gets an SEL row
+(`reason=approve_for_me`, `by=<classifier|preset>`, `crew_gate=ran`).
 The same process sends `settings.approveForMe` with both strike limits at 0
 (`ASK_WHEN_UNSAFE_SETTINGS`), so a call the engine finds unsafe is not refused by the
 engine: it arrives as `session/request_permission` with the engine's line in
