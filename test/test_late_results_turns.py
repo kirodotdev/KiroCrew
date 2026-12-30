@@ -54,8 +54,9 @@ _RECORDINGS = (
 
 
 #: These turns still write the whole file once, as every turn with a tool did before: a
-#: refused call that is renamed, a file edit (its card belongs on its own row), a call id
-#: used twice, or new arguments that leave out something the first ones said.
+#: call that is renamed and sends no arguments (a refused one, or a shell command on pi), a
+#: file edit (its card belongs on its own row), a call id used twice, or new arguments that
+#: leave out something the first ones said.
 _ONE_COPY = frozenset(
     {
         "antigravity/turn-live-1.5.2-tools",
@@ -69,6 +70,9 @@ _ONE_COPY = frozenset(
         "kiro/tool-classes-a-live",
         "kiro/tool-classes-b-live",
         "opencode/tool-call-live",
+        "pi/permission-request-live",
+        "pi/steering-live",
+        "pi/zero-tools-refused-live",
         "strands/mcp-relaunch-add-live",
         "strands/mcp-relaunch-remove-live",
     }
