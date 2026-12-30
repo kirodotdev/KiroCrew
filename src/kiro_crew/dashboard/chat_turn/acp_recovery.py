@@ -888,6 +888,7 @@ async def _on_acp_binding_mismatch(turn: _ChatTurn, exc) -> None:
     slot._infra_retries = 0
     slot._fallback_candidate_idx = 0
     slot._fallback_walked = []
+    slot._fallback_walk_excluded_providers = frozenset()
     if turn_credit_cap.ends_on_error(turn):
         # The conversation is still discarded, so the next message starts a fresh one.
         await _on_acp_error_card(turn, exc)
@@ -1305,6 +1306,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
             slot._infra_retries = 0
             slot._fallback_candidate_idx = 0
             slot._fallback_walked = []
+            slot._fallback_walk_excluded_providers = frozenset()
         else:
             _count_turn_retry(slot, exc)
             _queue_recovery(
@@ -1586,6 +1588,7 @@ async def _on_request_timeout(turn: _ChatTurn, exc: BaseException, *, single_att
     slot._infra_retries = 0
     slot._fallback_candidate_idx = 0
     slot._fallback_walked = []
+    slot._fallback_walk_excluded_providers = frozenset()
 
 
 async def _on_acp_posttoken_fallback(turn: _ChatTurn, exc) -> None:
@@ -1738,7 +1741,6 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
         # really is on the fallback until the restore probe moves it back.
         slot._fallback_candidate_idx = 0
         slot._fallback_walked = []
-        slot._fallback_walk_excluded_providers = frozenset()
         slot._fallback_walk_refused = False
         slot._fallback_walk_server_error = False
         slot._fallback_walk_excluded_providers = frozenset()

@@ -259,6 +259,7 @@ class TestUsageLimitCrossProviderFallback:
         client = None
 
         async def _stream(msg):
+            assert client is not None
             attempts.append(client._model)
             if client._model == "zai/glm-5.4":
                 raise self._raised_pi(_ZAI_USAGE_LIMIT_FRAME)
@@ -332,6 +333,7 @@ class TestUsageLimitCrossProviderFallback:
         client = None
 
         async def _stream(msg):
+            assert client is not None
             attempts.append(client._model)
             if client._model == "zai/glm-5.4":
                 raise self._raised_pi(_ZAI_USAGE_LIMIT_FRAME)
@@ -393,3 +395,28 @@ class TestUsageLimitCrossProviderFallback:
         errors = self._rows(slot, "error")
         assert len(errors) == 1
         assert (errors[0].get("meta") or {}).get("kind") == "usage_limit"
+
+    @pytest.mark.asyncio
+    async def test_cleared_walk_does_not_leak_excluded_providers(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard.chat_api.agent_switch import clear_slot_model_binding
+        from kiro_crew.dashboard.chat_runner import _fallback_swap_for_turn
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_runner._agent_fallback_chain",
+            lambda: ("zai/glm-5.3", "kimi-coding/k3.1-pro"),
+        )
+        state = self._make_state(tmp_path, monkeypatch)
+        slot = state.get_or_create_slot("s1")
+        slot._fallback_walk_excluded_providers = frozenset({"zai"})
+        slot._fallback_walked = ["kimi-coding/k3.1-pro"]
+        clear_slot_model_binding(slot)
+        assert slot._fallback_walk_excluded_providers == frozenset()
+
+        async def _stream(_msg):
+            if False:
+                yield
+
+        client = self._client(_stream, advertised=("zai/glm-5.4", "zai/glm-5.3"))
+        client._model = "zai/glm-5.4"
+        client.served_model = "zai/glm-5.4"
+        assert await _fallback_swap_for_turn(slot, client) == "zai/glm-5.3"
