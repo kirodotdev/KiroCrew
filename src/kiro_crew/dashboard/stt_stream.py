@@ -911,6 +911,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_MODEL_PREPARE_SECS,
         _MODEL_FETCH_TASKS,
         _MODEL_PROGRESS_INTERVAL_SECS,
+        _STOP_LOCAL_BUFFER_BYTES,
         _prepare_timeout_ms,
         _relay_download_progress,
         _spawn_model_fetch,
