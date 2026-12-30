@@ -80,7 +80,7 @@ import {
 } from '../utils/pasteTokens'
 import type { SendMode } from '../pages/chat/ChatSettings'
 import InlineMarkdownPlugin, { INLINE_MARKDOWN_THEME } from './InlineMarkdownPlugin'
-import { INPUT_DEFAULT_MAX_H } from './chat-input/sizing'
+import { CHAT_DOCK_INPUT_ROOM_VAR, INPUT_DEFAULT_MAX_H, INPUT_VIEWPORT_MAX_H_CLASS } from './chat-input/sizing'
 
 const CONTROLLED_SYNC_TAG = 'kirocrew-controlled-composer-sync'
 
@@ -978,8 +978,11 @@ export default function LexicalComposerInput({
               data-lexical-composer=""
               data-composer-typo=""
               tabIndex={readOnly && !disabled ? 0 : undefined}
-              className={`relative w-full min-h-[44px] max-h-[50vh] overflow-y-auto border-none bg-transparent text-text outline-hidden whitespace-pre-wrap break-words ${INPUT_TYPO}`}
-              style={maxHeight === null ? undefined : { maxHeight: `min(${maxHeight}px, 50vh)` }}
+              // A pinned height (`maxHeight` null) keeps the 50vh cap and reads no dock room.
+              // If an editor in a pinned wrapper reads the room, its cap frees space that the
+              // next measure counts in `others`, and the room falls to 0.
+              className={`relative w-full min-h-[44px] ${maxHeight === null ? 'max-h-[50vh]' : INPUT_VIEWPORT_MAX_H_CLASS} overflow-y-auto border-none bg-transparent text-text outline-hidden whitespace-pre-wrap break-words ${INPUT_TYPO}`}
+              style={maxHeight === null ? undefined : { maxHeight: `min(${maxHeight}px, 50vh, var(${CHAT_DOCK_INPUT_ROOM_VAR}, 100vh))` }}
             />
           }
           placeholder={
