@@ -167,35 +167,45 @@ def _snippet_rows(messages: list[dict]) -> Iterator[tuple[str, dict]]:
 
 
 def _scrub_snippet(text: str) -> str:
-    """*text* with every fence, prompt-boundary and ``[from: ...]`` look-alike neutralized.
+    """*text* with every fence (dashed turn fences too), prompt-boundary and
+    ``[from: ...]`` look-alike neutralized.
 
     A snippet can be another person's words (a co-member in a shared Crew), so it
     must not be able to frame itself as the host's text or as a message from
     someone else.
     """
     # Imported here: the MCP listing loads this module, and its import budget is capped.
-    from kiro_crew.context_assembly.markers import neutralize_sender_tag, neutralize_untrusted_text
+    from kiro_crew.context_assembly.markers import (
+        _neutralize_dashed_turn_fences,
+        neutralize_sender_tag,
+        neutralize_untrusted_text,
+    )
 
-    return neutralize_sender_tag(neutralize_untrusted_text(text))
+    return neutralize_sender_tag(_neutralize_dashed_turn_fences(neutralize_untrusted_text(text)))
 
 
 def _snippet_author(row: dict) -> str:
-    """``Written by NAME (login): `` for a row a person other than the owner wrote, else ``""``.
+    """``Written by NAME (login): `` for a user row a person wrote, else ``""``.
 
     The prompt names such a writer (``attribution.sender_line``); a search snippet
-    of the same row says who wrote it the same way.
+    of the same row says who wrote it: any person other than the owner's local
+    dashboard tokens, whose rows carry no label. The owner's own tailnet login is known only to
+    the gateway, not to this process, so a row the owner wrote over the tailnet is
+    labelled with the owner's own name. The label is scrubbed like the snippet: a
+    display name is the writer's own text.
     """
     from kiro_crew.shared_crew.attribution import _label, is_person, message_author, person_label
-    from kiro_crew.shared_crew.owner import owner_principal_ids
+    from kiro_crew.shared_crew.owner import local_owner_principal_ids
 
     if str(row.get("role", "")).lower() != "user":
         return ""
     author = message_author(row.get("meta"))
-    if not is_person(author) or author.id in owner_principal_ids():
+    if not is_person(author) or author.id in local_owner_principal_ids():
         return ""
     name = person_label(author) or "unknown"
     login = _label(author.display.login)
-    return f"Written by {name} ({login}): " if login and login != name else f"Written by {name}: "
+    shown = f"{name} ({login})" if login and login != name else name
+    return f"Written by {_scrub_snippet(shown)}: "
 
 
 def _extract_history_snippet(messages: list[dict], needle: str) -> str:
@@ -254,13 +264,15 @@ def _extract_history_snippet(messages: list[dict], needle: str) -> str:
     body = lead + seg
     result = body + ("…" if end < len(content) else "")
     author = _snippet_author(row)
-    if len(result) <= _SNIPPET_MAX_LEN:
+    # The label counts against the cap, so every snippet fits the same length.
+    cap = _SNIPPET_MAX_LEN - len(author)
+    if len(result) <= cap:
         return author + result
     # The length cap cuts text, so one character stays free for the "…" that says
     # the message goes on. A long query can make the cut land between the markers;
     # re-close so no "<<<" dangles. Judge by where the markers went, not by
     # searching the text, which may hold its own "<<<" or ">>>".
-    room = _SNIPPET_MAX_LEN - 1
+    room = cap - 1
     if span and len(lead) + s + 3 <= room < len(lead) + e + 6:
-        return author + body[: _SNIPPET_MAX_LEN - 3] + ">>>"
+        return author + body[: cap - 3] + ">>>"
     return author + body[:room] + "…"
