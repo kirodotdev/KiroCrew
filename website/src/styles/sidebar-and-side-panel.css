@@ -236,3 +236,17 @@
     margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: visible !important;
   }
 }
+
+/* One container per thing you work on: a chat and its right-docked side panel
+   read as a single box. The panel (portaled into the shell's actbar column) keeps
+   its own left border as the 1px divider; the chat pane drops its right edge, and
+   the page frame's right padding, so the two boxes meet with no gap. Scoped to the
+   shell's actbar column: the Bot page docks the same panel inside its own page. */
+#activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] {
+  margin: 8px 8px 8px 0; border-width: 1px; border-radius: 0 12px 12px 0; box-shadow: var(--shadow-sm, 0 1px 2px rgb(0 0 0 / .06));
+}
+#activity-bar-slot [data-testid="side-panel-root"][data-dock="right"] [data-testid="side-panel-strip"] { border-top-left-radius: 0; border-top-right-radius: 12px; }
+[data-testid="dashboard-shell"]:has(#activity-bar-slot [data-testid="side-panel-column"]:not([style*="display: none"]) [data-dock="right"]) {
+  & [data-owns-swipe] { padding-right: 0; }
+  & [data-owns-swipe] [data-chat-scope] { border-right-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; box-shadow: none; }
+}
