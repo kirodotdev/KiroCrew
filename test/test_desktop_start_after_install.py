@@ -305,9 +305,10 @@ def test_kirocrew_status_shows_the_notice(after, install, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("record", [True, False])
-def test_the_next_start_shows_the_notice_once(start, after, install, capsys, record):
+def test_the_next_start_shows_the_notice_once(start, after, install, monkeypatch, capsys, record):
     alive, _record = install
     alive.clear()  # the install is over
+    monkeypatch.setattr(after, "leave_start_to_install", lambda: None)
     if not record:
         desktop._result_path().unlink()
     _notice_path().write_text("the gateway was not started", encoding="utf-8")
@@ -324,11 +325,12 @@ def test_a_supervised_start_fails_so_its_supervisor_starts_it_again(
     from kiro_crew.computer_use import windows_desktop
 
     monkeypatch.setattr(windows_desktop, "session_id", lambda: 0)
-    monkeypatch.setattr(after, "leave_start_to_install", lambda: pytest.fail("left to a script"))
     with pytest.raises(SystemExit) as stop:
         start()
     assert stop.value.code == 1
-    assert "Start the gateway again in a minute" in capsys.readouterr().err
+    out, err = capsys.readouterr()
+    assert "Start the gateway again in a minute" in err
+    assert "starts by itself" not in out
 
 
 @pytest.mark.parametrize(
