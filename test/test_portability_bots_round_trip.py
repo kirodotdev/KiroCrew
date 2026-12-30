@@ -188,7 +188,9 @@ def test_an_export_behind_a_linked_members_root_never_reports_its_bots_whole(
 def _overlay_only_atlas(homes: Homes, tmp_path: Path, *, linked: bool = False) -> Path:
     """Home ``a`` exported, its Bot Atlas named by the overlay alone.
 
-    With *linked* the overlay is first moved outside the home and linked back.
+    With *linked* the overlay is first moved outside the home and linked back. An async
+    test runs this in a thread, as the product writes its config: a saved dashboard leaves
+    a worker that takes the config lock, and the event loop never waits for that lock.
     """
     from kiro_crew.config.loader import update_config_locked
     from kiro_crew.members import member_dir
@@ -215,7 +217,7 @@ def _overlay_only_atlas(homes: Homes, tmp_path: Path, *, linked: bool = False) -
 async def test_s1_replace_restores_the_stores_of_a_bot_only_the_overlay_names(
     homes, tmp_path
 ) -> None:
-    archive = _overlay_only_atlas(homes, tmp_path)
+    archive = await asyncio.to_thread(_overlay_only_atlas, homes, tmp_path)
     homes.use("b")
 
     summary = await asyncio.to_thread(apply_import_zip, archive, mode="replace")
@@ -229,10 +231,10 @@ async def test_s1_replace_restores_the_stores_of_a_bot_only_the_overlay_names(
 async def test_s1_merge_restores_a_bot_only_the_overlay_names(
     homes, tmp_path, own_config, roster
 ) -> None:
-    archive = _overlay_only_atlas(homes, tmp_path)
+    archive = await asyncio.to_thread(_overlay_only_atlas, homes, tmp_path)
     homes.use("b")
     if own_config:
-        create_bot("Zed")
+        await asyncio.to_thread(create_bot, "Zed")
 
     summary = await asyncio.to_thread(apply_import_zip, archive, mode="merge")
 
