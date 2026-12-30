@@ -15,7 +15,7 @@
  * The hook hands back the group and the last failed control's message
  * separately, so each surface places the failure where its layout has room.
  */
-import type { ReactNode, RefObject } from 'react'
+import { useState, type ReactNode, type RefObject } from 'react'
 import { Loader2, MessageSquare, MoreHorizontal, Pause, Play, PlugZap, RotateCcw, RotateCw, Square, Trash2, type LucideIcon } from 'lucide-react'
 
 import type { KasRunRow } from '../../../api/client'
@@ -88,7 +88,14 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
     (control.isPending && control.variables?.workflowId === workflowId) ||
     (retry.isPending && retry.variables?.workflowId === workflowId) ||
     (restart.isPending && restart.variables?.workflowId === workflowId)
-  const act = (action: 'pause' | 'resume' | 'cancel' | 'delete') => control.mutate({ workflowId, action })
+  // The last control sent speaks for the row: an earlier one's failure says
+  // nothing about it, and goes once the next is sent.
+  const [sent, setSent] = useState<'control' | 'reconnect' | 'retry' | 'restart'>('control')
+  const failure = errorText({ control, reconnect, retry, restart }[sent].error)
+  const act = (action: 'pause' | 'resume' | 'cancel' | 'delete') => {
+    setSent('control')
+    control.mutate({ workflowId, action })
+  }
 
   // Each confirm takes where focus goes when it closes: a menu item's passes the
   // menu's opener, a button's nothing (the confirm returns focus to it itself).
@@ -140,7 +147,9 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
       confirmLabel: i18nT('apps.workflows.kas.run_again'),
       returnFocusTo,
     })
-    if (ok) restart.mutate({ workflowId })
+    if (!ok) return
+    setSent('restart')
+    restart.mutate({ workflowId })
   }
   // The controls whose menu item opens a confirm, given the menu's opener.
   const confirmFromMenu: Partial<Record<KasRunControlId, () => void>> = {
@@ -163,12 +172,16 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
     reconnect: {
       label: i18nT('apps.workflows.kas.reconnect'),
       Icon: PlugZap,
-      run: () => slotKey && reconnect.mutate(slotKey),
+      run: () => {
+        if (!slotKey) return
+        setSent('reconnect')
+        reconnect.mutate(slotKey)
+      },
       title: i18nT('apps.workflows.kas.reconnect_hint'),
     },
     // "Stop run" names what ends, and is the confirm's own button text too.
     stop: { label: i18nT('apps.workflows.kas.stop_run'), Icon: Square, run: () => void stop() },
-    retry: { label: i18nT('apps.workflows.kas.retry_failed'), Icon: RotateCcw, run: () => retry.mutate({ workflowId }) },
+    retry: { label: i18nT('apps.workflows.kas.retry_failed'), Icon: RotateCcw, run: () => { setSent('retry'); retry.mutate({ workflowId }) } },
     restart: { label: i18nT('apps.workflows.kas.run_again'), Icon: RotateCw, run: () => void again() },
     'open-chat': {
       label: i18nT('apps.workflows.kas.open_chat'),
@@ -267,13 +280,6 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
       </DropdownMenu>
     ) : null
 
-  // The last control pressed speaks for the row: an earlier one's failure says
-  // nothing about it, and goes once the next is sent.
-  const last = [reconnect, retry, restart].reduce<{ submittedAt: number; error: unknown }>(
-    (a, b) => (b.submittedAt > a.submittedAt ? b : a),
-    control,
-  )
-  const failure = errorText(last.error)
   const controls =
     ids.length > 0 ? (
       <span className={`inline-flex items-center shrink-0 ${look === 'icon' ? 'gap-0.5' : 'gap-1.5'}`} data-testid="kas-run-controls">

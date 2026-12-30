@@ -264,15 +264,19 @@ function KasNewRecipe({ project, onCreated }: { project: string; onCreated: (sou
     )
   }
 
+  // The question may still be open when the workflow is created and the form closes.
   if (!open) {
     return (
-      <Btn
-        onClick={() => setOpen(true)}
-        className="w-full mb-1 px-2.5 py-1.5 justify-start text-left"
-        data-testid="kas-recipe-new"
-      >
-        <FilePlus size={13} className="lucide-inline" /> {i18nT('apps.workflows.kas.new_recipe')}
-      </Btn>
+      <>
+        <Btn
+          onClick={() => setOpen(true)}
+          className="w-full mb-1 px-2.5 py-1.5 justify-start text-left"
+          data-testid="kas-recipe-new"
+        >
+          <FilePlus size={13} className="lucide-inline" /> {i18nT('apps.workflows.kas.new_recipe')}
+        </Btn>
+        {confirmDialog}
+      </>
     )
   }
 

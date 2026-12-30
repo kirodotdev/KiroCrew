@@ -5,13 +5,17 @@ import { useSidePanelLeaveGuard } from '../../../components/SidePanelLayout'
 import { i18nT } from '../../../i18n/t'
 
 /** Whether what holds typed text may go now. `false` means it asks the person,
- *  and it runs `proceed` itself once they discard the text. */
+ *  and it runs `proceed` itself once they agree to lose the text. */
 export type AskDiscard = (proceed?: () => void) => boolean
 
 /**
  * Ask before typed text nothing has taken yet is lost: on a leave of the page,
  * the tab or the side it is on, and on a reload. `ask` is the same question for
  * a surface that puts something else in this one's place. Draw `confirmDialog`.
+ *
+ * A leave with a `proceed` takes the text away itself. Until it does the text
+ * stays: another form on the page may ask its own question next, and a Cancel
+ * there keeps both.
  */
 export function useDiscardGuard(unsaved: boolean, discard: () => void) {
   const { confirm, confirmDialog } = useConfirm()
@@ -22,8 +26,8 @@ export function useDiscardGuard(unsaved: boolean, discard: () => void) {
       confirmLabel: i18nT('pages.artifactDetailPage.discard_changes_button'),
     }).then(yes => {
       if (!yes) return
-      discard()
-      proceed?.()
+      if (proceed) proceed()
+      else discard()
     })
     return false
   }

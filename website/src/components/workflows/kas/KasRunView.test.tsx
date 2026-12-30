@@ -293,7 +293,9 @@ describe('KasRunCard: each failure under the notice, titled', () => {
     }
     await press(/^retry failed steps$/i)
     expect(await screen.findByText('Nothing to retry.')).toBeInTheDocument()
-    // When: the person runs it again, which is taken
+    // When: the device's clock is set back, and the person runs it again, which is taken
+    const now = Date.now()
+    vi.spyOn(Date, 'now').mockReturnValue(now - 3_600_000)
     await press(/^run again$/i)
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: /run again/i }))
     await waitFor(() => expect(again).toHaveBeenCalledTimes(1))

@@ -85,6 +85,20 @@ describe('Kiro Workflows on Kiro Agent — the single Feature Previews toggle', 
     expect(screen.queryByRole('switch', { name: /kiro workflows/i })).toBeNull()
   })
 
+  it('shows no switch when the read after a save fails, rather than the value from before it', async () => {
+    // Given: the switch read as off
+    const patch = stubCard({ engine: 'crew', backend: 'kas', kas_backend: true, kas_workflows: false })
+    renderSection()
+    const off = await openSwitch()
+    // When: the save goes through and the read after it does not
+    vi.mocked(api.workflowEngine).mockRejectedValue(new Error('engine probe unavailable'))
+    fireEvent.click(off)
+    // Then: the row says so
+    expect(await screen.findByText('engine probe unavailable')).toBeInTheDocument()
+    expect(patch).toHaveBeenCalledWith('agent.kas_workflows', true)
+    expect(screen.queryByRole('switch', { name: /kiro workflows/i })).toBeNull()
+  })
+
   it('takes no press until the saved value is read', async () => {
     // Given: an engine read that is still out
     let answer: (engine: Engine) => void = () => {}

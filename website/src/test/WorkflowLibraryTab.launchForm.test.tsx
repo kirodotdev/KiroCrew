@@ -1,6 +1,7 @@
 /** The launch form of a Kiro Agent workflow asks before its typed inputs or
  *  options are lost, whichever way the person leaves it. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ReactNode } from 'react'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
@@ -72,6 +73,10 @@ function AppShell() {
     </>
   )
 }
+/** A page, which the app takes away with everything typed in it once its route is left. */
+function Page({ at, children }: { at: string; children: ReactNode }) {
+  return useLocation().pathname === at ? children : null
+}
 const backAsks = () => {
   const probe = screen.getByRole('button', { name: 'back asks' })
   fireEvent.click(probe)
@@ -82,16 +87,18 @@ async function openCustomize() {
   renderWithProviders(
     <NavigationLeaveGuardProvider>
       <AppShell />
-      <SidePanelLayout
-        title="Customize"
-        tabs={[
-          { key: 'workflows', label: 'Workflows tab', icon: null },
-          { key: 'other', label: 'Other tab', icon: null },
-        ]}
-        rememberKey="lw-l"
-      >
-        {tab => (tab === 'workflows' ? <WorkflowLibraryTab /> : <div data-testid="other-pane" />)}
-      </SidePanelLayout>
+      <Page at="/capabilities">
+        <SidePanelLayout
+          title="Customize"
+          tabs={[
+            { key: 'workflows', label: 'Workflows tab', icon: null },
+            { key: 'other', label: 'Other tab', icon: null },
+          ]}
+          rememberKey="lw-l"
+        >
+          {tab => (tab === 'workflows' ? <WorkflowLibraryTab /> : <div data-testid="other-pane" />)}
+        </SidePanelLayout>
+      </Page>
     </NavigationLeaveGuardProvider>,
     { route: '/capabilities?tab=workflows' },
   )
@@ -229,6 +236,37 @@ describe('a name typed under New workflow', () => {
     expect(nameField()).toHaveValue('my-flow')
   })
 
+  it('stays beside typed launch text when the second question is cancelled', async () => {
+    // Given: a typed name and a typed input
+    await typeName('my-flow')
+    fill('fix the login page')
+    // When: the person agrees to lose one of them and then stays for the other
+    fireEvent.click(engine('crew_scripts'))
+    await answer(DISCARD_BUTTON)
+    await waitFor(() => expect(screen.getAllByRole('dialog')).toHaveLength(1))
+    await answer(CANCEL)
+    // Then: both are still there
+    expect(engine('kiro_agent')).toBeChecked()
+    expect(nameField()).toHaveValue('my-flow')
+    expect(task()).toHaveValue('fix the login page')
+  })
+
+  it('keeps its open question once the workflow is created, and Discard goes where the person asked', async () => {
+    // Given: a create that is out, and a press on Crew scripts meanwhile
+    let finish: () => void = () => {}
+    vi.spyOn(api, 'kasCreateRecipe').mockReturnValue(new Promise(resolve => { finish = () => resolve({ source: DEPLOY.source } as never) }))
+    await typeName('my-flow')
+    fireEvent.click(screen.getByTestId('kas-recipe-create'))
+    fireEvent.click(engine('crew_scripts'))
+    await screen.findByRole('dialog')
+    // When: the workflow is created before the answer
+    await act(async () => { finish() })
+    await waitFor(() => expect(nameField()).toBeNull())
+    // Then: the question is still there and its answer counts
+    await answer(DISCARD_BUTTON)
+    await waitFor(() => expect(engine('crew_scripts')).toBeChecked())
+  })
+
   it('opens the workflow it created with no question about the name', async () => {
     const created = recipe('my-flow')
     vi.spyOn(api, 'kasCreateRecipe').mockImplementation(async () => {
@@ -276,6 +314,43 @@ describe('the launch form while the list under it is read again', () => {
     expect(await screen.findByRole('button', { name: /^Audit/ })).toHaveAttribute('aria-pressed', 'false')
     expect(task()).toHaveValue('fix the login page')
     expect(launchButton()).toBeEnabled()
+  })
+
+  it('stays on the launched workflow when another one comes first', async () => {
+    // Given: the workflow that opened by itself, launched
+    await openCustomize()
+    fill('fix the login page')
+    await readAgain([recipe('Audit'), REVIEW, DEPLOY])
+    fireEvent.click(launchButton())
+    // Then: its form stays, with the way to the run's chat
+    expect(await screen.findByRole('button', { name: i18nT('apps.workflows.kas.open_chat') })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Review/ })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('stays on a workflow launched with nothing typed when another one comes first', async () => {
+    const plain = { ...REVIEW, inputs: [] }
+    vi.mocked(api.kasRecipes).mockResolvedValue({ recipes: [plain, DEPLOY] })
+    await openCustomize()
+    fireEvent.click(launchButton())
+    await screen.findByRole('button', { name: i18nT('apps.workflows.kas.open_chat') })
+    await readAgain([recipe('Audit'), plain, DEPLOY])
+    expect(await screen.findByRole('button', { name: /^Audit/ })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: i18nT('apps.workflows.kas.open_chat') })).toBeInTheDocument()
+  })
+
+  it('does not ask about launched text when the file lists its inputs in another order', async () => {
+    const branch = { name: 'branch', type: 'string' }
+    vi.mocked(api.kasRecipes).mockResolvedValue({ recipes: [{ ...REVIEW, inputs: [...REVIEW.inputs, branch] }] })
+    await openCustomize()
+    fill('fix the login page')
+    fireEvent.change(within(form()).getByRole('textbox', { name: /branch/i }), { target: { value: 'main' } })
+    fireEvent.click(launchButton())
+    await screen.findByRole('button', { name: i18nT('apps.workflows.kas.open_chat') })
+    await readAgain([{ ...REVIEW, inputs: [branch, ...REVIEW.inputs] }])
+    await waitFor(() => expect(within(form()).getAllByRole('textbox')[0]).toHaveValue('main'))
+    fireEvent.click(engine('crew_scripts'))
+    await waitFor(() => expect(engine('crew_scripts')).toBeChecked())
+    noDialog()
   })
 
   it('sends only the inputs the workflow has now', async () => {
