@@ -21,6 +21,7 @@ import { crewRouteNotServed, isWakeOf, liveCrewWorkerRows, liveCrewWorkers, merg
 import { shallowEqual } from 'react-redux'
 import { CREW_CLOSED_PAGE, crewWorkersGapMs, readCrewWorkers, showOlderCrewWorkers } from '../../../lib/crewWorkersPoll'
 import { crewModeRoot, crewRootOf, runsCrewMode } from '../../../lib/crewMode'
+import { useCrewWorkClock } from '../../../lib/crewWork'
 import { creatorParent } from '../../../lib/creatorParent'
 import ConductorModeCrewPanel from './ConductorModeCrewPanel'
 import { registerModuleStateReset } from '../../../lib/moduleStateReset'
@@ -149,16 +150,27 @@ export function crewWorkersPushKey(slots: readonly ChatSlot[], root: string): st
   return parts.join('\n')
 }
 
+function crewKeysOf(slots: readonly ChatSlot[], root: string): Set<string> {
+  const crewKeys = new Set([root])
+  for (const slot of slots) {
+    if (slot.crew_root === root || slot.mate_root === root) crewKeys.add(slot.key)
+  }
+  return crewKeys
+}
+
+function crewWorkFactsOf(state: RootState, root: string): ChatSlot['crew_work'][] {
+  if (!root) return []
+  const crewKeys = crewKeysOf(state.dashboard.slots, root)
+  return state.dashboard.slots.filter(slot => crewKeys.has(slot.key)).map(slot => slot.crew_work)
+}
+
 /** The full key that wakes the worker and board reads: slot activity plus the
  * workflow and automation stores, whose events do not change a slot row, and how
  * many remote workers are still inside their running bound. */
 export function crewWorkersRuntimePushKey(state: RootState, root: string): string {
   if (!root) return ''
   const slots = state.dashboard.slots
-  const crewKeys = new Set([root])
-  for (const slot of slots) {
-    if (slot.crew_root === root || slot.mate_root === root) crewKeys.add(slot.key)
-  }
+  const crewKeys = crewKeysOf(slots, root)
   const normalized = new Set([...crewKeys].map(normalizeRunSessionKey))
   const workflows = selectSidebarWorkflowActiveKeys(state)
     .filter(key => normalized.has(key))
@@ -195,6 +207,7 @@ registerModuleStateReset(__resetPendingRefreshForTests)
  *  state. Every hook mounted for one root shares one coalesced re-read. */
 export function useCrewWorkersPush(root: string, enabled: boolean): void {
   const queryClient = useQueryClient()
+  useCrewWorkClock(useAppSelector(s => (enabled ? crewWorkFactsOf(s, root) : []), shallowEqual))
   const key = useAppSelector(s => (enabled ? crewWorkersRuntimePushKey(s, root) : ''))
   // `null` until the first enabled run: a list cached by an earlier mount may predate
   // pushes that landed while nothing was mounted (queries never go stale on their own).

@@ -44,10 +44,15 @@ export function crewWorkCounts(
   let looping = 0
   let remoteRunning = 0
   let stalled = 0
+  let asked = 0
   for (const item of facts.items) {
     if (!item || typeof item !== 'object') continue
     const at = typeof item.stale_at_ms === 'number' ? item.stale_at_ms : 0
     const remote = typeof item.remote_running_until_ms === 'number' && item.remote_running_until_ms > now
+    if (item.asked === true && !remote) {
+      asked += 1
+      continue
+    }
     const stale = !facts.conductor_looping && !(item.worker && running.has(item.worker)) && at > 0 && now >= at
     if (stale) stalled += 1
     else {
@@ -56,7 +61,7 @@ export function crewWorkCounts(
       if (remote) remoteRunning += 1
     }
   }
-  return { person: Math.max(0, facts.person | 0), moving, looping, remoteRunning, stalled }
+  return { person: Math.max(0, facts.person | 0) + asked, moving, looping, remoteRunning, stalled }
 }
 
 /** The stalled items (same rule as `crewWorkCounts`), each as its worker's slot

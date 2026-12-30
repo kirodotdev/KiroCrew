@@ -167,6 +167,27 @@ describe('useCrewWorkerSummary push', () => {
     expect(api.crewWorkers).toHaveBeenCalledTimes(2)
   })
 
+  it("re-reads once at a sub-conductor's remote running bound with no row clock mounted", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const now = Date.UTC(2026, 10, 2, 12, 0)
+    vi.setSystemTime(now)
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const work: CrewWorkFacts = { open: 1, person: 0, person_workers: [], items: [{ worker: '', stale_at_ms: 0, remote_running_until_ms: now + 30_000 }] }
+    const slots = SLOTS.map(s => (s.key === 'sub' ? { ...s, crew_work: work } : s))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const store = createTestStore({ dashboard: { slots } } as never)
+    render(<QueryClientProvider client={qc}><Provider store={store}><Summary /></Provider></QueryClientProvider>)
+    await waitFor(() => expect(api.crewWorkers).toHaveBeenCalledTimes(1))
+    await settle()
+    expect(api.crewWorkers).toHaveBeenCalledTimes(1)
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000 + 50) })
+    await settle()
+    await waitFor(() => expect(api.crewWorkers).toHaveBeenCalledTimes(2))
+    await settle()
+    expect(api.crewWorkers).toHaveBeenCalledTimes(2)
+  })
+
   it('re-reads a cached list once on remount when the crew moved while unmounted', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })

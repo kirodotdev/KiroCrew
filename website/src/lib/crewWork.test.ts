@@ -68,6 +68,12 @@ describe('crewWorkCounts — the ledger read against the live rows', () => {
     expect(crewWorkCounts(f, idle, NOW)).toEqual({ person: 0, moving: 2, looping: 0, remoteRunning: 1, stalled: 0 })
   })
 
+  it('a standing ask held behind a remote running bound counts on the person once the bound passes', () => {
+    const f = facts([item({ worker: '', stale_at_ms: 0, remote_running_until_ms: NOW + 60_000, asked: true })])
+    expect(crewWorkCounts(f, [], NOW)).toEqual({ person: 0, moving: 1, looping: 0, remoteRunning: 1, stalled: 0 })
+    expect(crewWorkCounts(f, [], NOW + 60_000)).toEqual({ person: 1, moving: 0, looping: 0, remoteRunning: 0, stalled: 0 })
+  })
+
   it('a remote running answer stops counting once its freshness bound passes', () => {
     const f = facts([item({ worker: '', stale_at_ms: 0, remote_running_until_ms: NOW })])
     expect(crewWorkCounts(f, [], NOW)).toEqual({ person: 0, moving: 1, looping: 0, remoteRunning: 0, stalled: 0 })

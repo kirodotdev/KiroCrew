@@ -219,6 +219,61 @@ def test_an_unread_roster_with_no_earlier_bound_never_reads_running(monkeypatch)
     assert heard == []
 
 
+def test_a_standing_ask_on_a_remote_worker_inside_its_running_bound_reads_running():
+    from kiro_crew.work_ledger import REMOTE_PULL_FRESH_SECS
+
+    asked = _item(
+        "r", status="question", reason="needs_human", worker_instance_id="peer-1", ask=ASK
+    )
+    bound = NOW_MS + 60_000
+    summary = crew_work.summarize(
+        [asked],
+        closed=lambda _k: False,
+        looping=lambda _k: False,
+        remote_running_until=lambda _i: bound,
+        now=NOW,
+    )
+    assert summary["person"] == 0
+    assert summary["items"] == [
+        {
+            "worker": "",
+            "stale_at_ms": 0,
+            "looping": False,
+            "remote_running_until_ms": bound,
+            "asked": True,
+        }
+    ]
+    far = NOW_MS + 3 * REMOTE_PULL_FRESH_SECS * 1000
+    for until in (0, NOW_MS - 1, far):
+        summary = crew_work.summarize(
+            [asked],
+            closed=lambda _k: False,
+            looping=lambda _k: False,
+            remote_running_until=lambda _i, u=until: u,
+            now=NOW,
+        )
+        assert (summary["person"], summary["items"]) == (1, [])
+
+
+def test_a_standing_ask_on_a_running_remote_worker_past_the_list_limit_stays_on_the_person():
+    filler = [
+        _item(f"l{n}", worker_instance_id="peer-1") for n in range(crew_work.CREW_WORK_ITEM_LIMIT)
+    ]
+    asked = _item(
+        "r", status="question", reason="needs_human", worker_instance_id="peer-1", ask=ASK
+    )
+    summary = crew_work.summarize(
+        [*filler, asked],
+        closed=lambda _k: False,
+        looping=lambda _k: False,
+        remote_running_until=lambda _i: NOW_MS + 60_000,
+        now=NOW,
+    )
+    assert summary["person"] == 1
+    assert len(summary["items"]) == crew_work.CREW_WORK_ITEM_LIMIT
+    assert not any(entry.get("asked") for entry in summary["items"])
+
+
 @pytest.mark.parametrize(
     "record",
     [

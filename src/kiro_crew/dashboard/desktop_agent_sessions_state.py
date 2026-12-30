@@ -86,9 +86,14 @@ def _work_counts(work: object, running: set[str], now_ms: float) -> tuple[bool, 
     items = work.get("items") if isinstance(work, dict) else None
     if not isinstance(work, dict) or not isinstance(items, list):
         return False, False, False, False
-    moving = stalled = remote = False
+    moving = stalled = remote = asked = False
     for item in items:
         if not isinstance(item, dict):
+            continue
+        until = item.get("remote_running_until_ms")
+        live = isinstance(until, (int, float)) and until > now_ms
+        if item.get("asked") is True and not live:
+            asked = True
             continue
         at = item.get("stale_at_ms")
         stale = (
@@ -97,11 +102,10 @@ def _work_counts(work: object, running: set[str], now_ms: float) -> tuple[bool, 
             and isinstance(at, (int, float))
             and 0 < at <= now_ms
         )
-        until = item.get("remote_running_until_ms")
         stalled, moving = stalled or stale, moving or not stale
-        remote = remote or (not stale and isinstance(until, (int, float)) and until > now_ms)
+        remote = remote or (not stale and live)
     person = work.get("person")
-    return moving, stalled, isinstance(person, int) and person > 0, remote
+    return moving, stalled, asked or (isinstance(person, int) and person > 0), remote
 
 
 def crew_signals(rows: Sequence[Row], now_ms: float) -> dict[str, Signals]:

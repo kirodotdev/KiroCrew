@@ -110,7 +110,8 @@ def summarize(
     bound session's slot key, ``""`` for a remote or unbound worker), ``stale_at_ms``
     (epoch ms it is stale from while its worker's turn is not running; ``0`` for
     never) and, for a remote item, ``remote_running_until_ms`` (epoch ms its worker
-    reads as running until; ``0`` when it does not). ``worker`` and ``stale_at_ms``
+    reads as running until; ``0`` when it does not), with ``asked`` when a standing
+    ask waits behind that bound. ``worker`` and ``stale_at_ms``
     come from ``is_stale``, except for a remote worker's item and one not started
     (no worker, no report), which are never stale here. ``person_workers`` names the
     worker each person-waiting item belongs to, the same way.
@@ -132,10 +133,16 @@ def summarize(
     person = 0
     person_workers: list[str] = []
     listed: list[dict[str, Any]] = []
+    now_ms = moment.timestamp() * 1000
     for raw in items:
         item = WorkItem.from_dict(dict(raw))
         open_count += 1
-        if awaits_person(item, list(raw.get("events") or [])):
+        remote = bool(item.worker_instance_id)
+        until = remote_running_until(item.item_id) if remote else 0
+        if not now_ms < until < now_ms + 2 * REMOTE_PULL_FRESH_SECS * 1000:
+            until = 0
+        asked = awaits_person(item, list(raw.get("events") or []))
+        if asked and not (until and len(listed) < CREW_WORK_ITEM_LIMIT):
             person += 1
             # Which worker it waits for, so the row counts a worker whose tool
             # approval is also open once ("" for a remote or unbound worker).
@@ -145,7 +152,6 @@ def summarize(
             continue
         if len(listed) >= CREW_WORK_ITEM_LIMIT:
             continue
-        remote = bool(item.worker_instance_id)
         key = item.worker_session_key or ""
         # A remote worker's liveness is a stored record read off the loop; here it
         # reads as neither closed nor looping, so only the window can flag it.
@@ -197,10 +203,9 @@ def summarize(
             "looping": shown_looping,
         }
         if remote:
-            until = remote_running_until(item.item_id)
-            now_ms = moment.timestamp() * 1000
-            fresh = now_ms < until < now_ms + 2 * REMOTE_PULL_FRESH_SECS * 1000
-            entry["remote_running_until_ms"] = until if fresh else 0
+            entry["remote_running_until_ms"] = until
+        if asked:
+            entry["asked"] = True
         listed.append(entry)
     return {"open": open_count, "person": person, "person_workers": person_workers, "items": listed}
 
