@@ -21,9 +21,9 @@ of either. A surface
 with nobody to ask (a headless sub-agent, the task runner, a cron agent turn) runs
 the call as before and writes one audit row (:func:`audit_unattended`). A Kiro
 Workflows step writes that row too, and follows the chat that started its run
-(``kas_workflows.router_gate._asks_cloud``): under Trust it asks once per CLI and
-service for the session, with the chat's own yeses; under YOLO, and in an app's chat
-no person has opened, it does not ask; in Normal the step's own approval card is the ask.
+(``router_gate._asks_cloud``): under Trust it asks once per CLI and service, for the
+session with the chat's own yeses, or for the run where it may not use those; under YOLO,
+and in an app's chat no person opened, it does not; in Normal the step's card is the ask.
 
 Matching reads the parsed command (``shell_commands.read_commands``), never the raw
 text, so a command that only mentions another (``echo``, ``grep``, a commit

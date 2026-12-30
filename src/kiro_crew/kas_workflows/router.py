@@ -288,9 +288,9 @@ class KasWorkflowRouter:
         self._slot_identity: dict[str, IdentityReader] = {}
         #: Each chat's reader of whose work its running turn does (note_chat_session).
         self._slot_turn_channel: dict[str, TurnChannelReader] = {}
-        #: Whose work each run does, kept from the run's start or first sighting for its
-        #: whole life (``router_gate._run_origin``).
+        #: Whose work each run does, for its whole life (``router_gate._run_origin``).
         self._run_origins: dict[str, RunOrigin] = {}
+        self._run_yes: dict[str, _r_gate._RunYes] = {}  # its own (``_yes_record``)
         self._outside_answers: dict[str, int] = {}
         #: What each run's own-chat origin holds on (``router_base.HeldOrigin``).
         self._run_holds: dict[str, HeldOrigin] = {}
@@ -879,7 +879,7 @@ class KasWorkflowRouter:
             raw_params=None if is_plan else policy.screen_snapshot(params),
             gate_event=_r_gate._retained_event(gate_event),
             session_limits=_r_gate._session_limits(self, owner[0], gate.limits),
-            session_services=_r_gate._session_services(self, owner[0], gate.services),
+            **_r_gate._covered_services(self, owner[0], gate.services),
             claim=claim,
         )
         self._pending[approval.key] = approval

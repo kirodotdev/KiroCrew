@@ -399,7 +399,7 @@ def _answer(self: KasWorkflowRouter, workflow_id: str) -> Answer:
     identity = _chat_identity(self, slot_key)
     if identity is None or identity[1] or _run_origin(self, workflow_id) is not RunOrigin.CHAT:
         return answering_mode.NOTHING
-    chat = _run_chat(self, workflow_id)
+    chat = getattr(self._slot_mode.get(slot_key), "chat", None)
     mode, reason = _step_mode(self, workflow_id) or ("", "")
     if mode != router_base.MODE_TRUST or deny_override.others_may_steer(chat):
         return answering_mode.NOTHING
@@ -412,9 +412,9 @@ def _asks_cloud(self: KasWorkflowRouter, workflow_id: str, mode: tuple[str, str]
     (``security.soft_confirm``) that *mode* (:func:`_step_mode`) would approve.
 
     Under the chat's Trust, whoever's work the run does; the owner's yes then covers that
-    CLI and service for the chat's session (:func:`_session_services`). Not under YOLO, nor
-    in an app's chat no person has opened (its unattended reader), whose turn does not ask
-    either. Every other mode leaves the call to the step's own card.
+    CLI and service for the chat's session, or for the run (:func:`_yes_record`). Not under
+    YOLO, nor in an app's chat no person has opened (its unattended reader), whose turn does
+    not ask either. Every other mode leaves the call to the step's own card.
     """
     if mode is None or mode[0] != router_base.MODE_TRUST or mode[1] == "yolo":
         return False
@@ -426,30 +426,55 @@ def _asks_cloud(self: KasWorkflowRouter, workflow_id: str, mode: tuple[str, str]
         return True
 
 
-def _run_chat(self: KasWorkflowRouter, workflow_id: str) -> Any:
-    """The chat whose session keeps the cloud services allowed on *workflow_id*'s steps."""
-    return getattr(self._slot_mode.get(self.slot_of(workflow_id) or ""), "chat", None)
+class _RunYes:
+    """What a person allowed on the steps of one run, kept as a chat's session keeps it
+    (``session_approvals.kinds_of``)."""
+
+    def __init__(self) -> None:
+        self._session_approvals: set[str] = set()
+
+
+def _session_chat(self: KasWorkflowRouter, workflow_id: str) -> Any:
+    """The chat whose session's yeses *workflow_id*'s steps read and add to, else None.
+
+    Only where the chat's Trust answers for the run (:func:`_answer`): a listed channel
+    sender's own turn may not use them either (``grant_answers.takes_answers``), and a run
+    read again after a restart may have been anyone's.
+    """
+    from kiro_crew.dashboard import answering_mode
+
+    answer = _answer(self, workflow_id)
+    return answer.chat if answer.mode == answering_mode.TRUST else None
+
+
+def _yes_record(self: KasWorkflowRouter, workflow_id: str) -> Any:
+    """What keeps the cloud services allowed on *workflow_id*'s steps: the chat's session
+    (:func:`_session_chat`), else the run's own record, so such a run asks once per service
+    and not at every command."""
+    chat = _session_chat(self, workflow_id)
+    return chat if chat is not None else self._run_yes.get(workflow_id)
 
 
 def _cloud_allowed(self: KasWorkflowRouter, workflow_id: str) -> Callable[[], frozenset[str]]:
-    """How a step reads the cloud services allowed so far, in its run's chat (:func:`_run_chat`).
+    """How a step reads the cloud services allowed so far (:func:`_yes_record`).
 
     Read when the call is judged, after its hooks: a yes given meanwhile counts.
     """
     from kiro_crew.dashboard import session_approvals
 
-    return lambda: session_approvals.cloud_services(_run_chat(self, workflow_id))
+    return lambda: session_approvals.cloud_services(_yes_record(self, workflow_id))
 
 
-def _session_services(
+def _covered_services(
     self: KasWorkflowRouter, workflow_id: str, services: tuple[str, ...]
-) -> tuple[str, ...]:
-    """Which cloud *services* a person's yes to a step covers for the chat's session: all of
-    them where such a command asks (:func:`_asks_cloud`), whoever's work the run does, so
-    each is asked about once a session. A run first read after a restart, whose start no
-    record names, is no exception."""
-    asks = _asks_cloud(self, workflow_id, _step_mode(self, workflow_id))
-    return services if asks and _run_chat(self, workflow_id) is not None else ()
+) -> dict[str, tuple[str, ...]]:
+    """Which cloud *services* a person's yes to a step covers past the one call, by its
+    ``PendingApproval`` field: all of them where such a command asks (:func:`_asks_cloud`),
+    for the chat's session or for the run alone (:func:`_yes_record`)."""
+    if not _asks_cloud(self, workflow_id, _step_mode(self, workflow_id)):
+        return {}
+    own = _session_chat(self, workflow_id) is None
+    return {"run_services" if own else "session_services": services}
 
 
 def _session_limits(
@@ -457,38 +482,57 @@ def _session_limits(
 ) -> tuple[str, ...]:
     """Which held Bot *limits* a person's yes to a step covers for the chat's session: all of
     them under the chat's Trust, as on the chat's own card, else none."""
-    from kiro_crew.dashboard import answering_mode
-
-    answer = _answer(self, workflow_id)
-    return limits if answer.mode == answering_mode.TRUST and answer.chat is not None else ()
+    return limits if _session_chat(self, workflow_id) is not None else ()
 
 
 def _remember_limits(
     self: KasWorkflowRouter, approval: PendingApproval, gate: policy.StepGate
 ) -> None:
     """Keep a person's yes for each held limit and cloud service of *gate*, what holds the
-    step now, that its card said the yes covers (``PendingApproval.session_limits``,
-    ``session_services``)."""
+    step now, that its card said the yes covers, and as widely as it said: for the chat's
+    session (``PendingApproval.session_limits``, ``session_services``) or for the run
+    (``run_services``)."""
     from kiro_crew.dashboard import session_approvals
 
     workflow_id = approval.workflow_id
-    limits = _session_limits(self, workflow_id, gate.limits)
-    services = _session_services(self, workflow_id, gate.services)
+    services = _covered_services(self, workflow_id, gate.services)
     kinds = session_approvals.held_kinds(
-        [name for name in services if name in approval.session_services],
-        [limit for limit in limits if limit in approval.session_limits],
+        [
+            name
+            for name in services.get("session_services", ())
+            if name in approval.session_services
+        ],
+        [
+            limit
+            for limit in _session_limits(self, workflow_id, gate.limits)
+            if limit in approval.session_limits
+        ],
     )
-    if not kinds:
+    run_kinds = session_approvals.held_kinds(
+        [name for name in services.get("run_services", ()) if name in approval.run_services]
+    )
+    if kinds:
+        session_approvals.remember(_session_chat(self, workflow_id), kinds)
+    elif run_kinds:
+        for gone in [run for run in self._run_yes if run not in self.mirror]:
+            self._run_yes.pop(gone)
+        session_approvals.remember(self._run_yes.setdefault(workflow_id, _RunYes()), run_kinds)
+    else:
         return
-    chat = _run_chat(self, workflow_id)
-    session_approvals.remember(chat, kinds)
+
+    def _answered(held: PendingApproval) -> bool:
+        asked = session_approvals.held_kinds(
+            (*held.session_services, *held.run_services), held.session_limits
+        )
+        record = _yes_record(self, held.workflow_id)
+        return bool(asked) and all(session_approvals.covers(record, kind) for kind in asked)
+
     # Parallel steps ask the same question at once: that yes answers those too.
+    slot_key = self.slot_of(workflow_id)
     covered = [
         key
         for key, held in self._pending.items()
-        if (asked := session_approvals.held_kinds(held.session_services, held.session_limits))
-        and self.slot_of(held.workflow_id) == self.slot_of(workflow_id)
-        and all(session_approvals.covers(chat, kind) for kind in asked)
+        if self.slot_of(held.workflow_id) == slot_key and _answered(held)
     ]
     if covered:
         self._spawn(self.recheck_pending(covered=covered))
@@ -620,6 +664,7 @@ def _note_run_origin(self: KasWorkflowRouter, workflow_id: str, origin: RunOrigi
         return
     self._run_origins.pop(workflow_id, None)
     self._run_holds.pop(workflow_id, None)
+    self._run_yes.pop(workflow_id, None)
     self._run_origins[workflow_id] = origin
     while len(self._run_origins) > MAX_ROUTED_RUNS:
         # The new record's run may not be in the mirror yet: its call came first.

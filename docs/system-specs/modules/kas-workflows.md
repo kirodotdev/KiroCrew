@@ -534,11 +534,18 @@ no-answer reply (`router_gate._run_refusal`).
    write one record of those yeses (`dashboard.session_approvals`, in memory, so after a
    gateway restart the first such command asks again), and the step's card names the services
    in `grant.sessionLimits` as it names the limits. A yes also answers the parallel steps
-   that wait on nothing but what it covers (`recheck_pending`'s `covered`). This holds for
-   every run the chat's Trust answers an ordinary call of, whoever started it: the chat's
-   turn, a monitor's or loop's wake, a listed channel sender, or no one a record names (a
-   run read again after a gateway restart). YOLO asks nothing here, and neither does an app's chat no person
-   has opened (`slot.unattended`), whose own turn does not ask (`router_gate._asks_cloud`).
+   that wait on nothing but what it covers (`recheck_pending`'s `covered`). A run
+   reads and adds to the session's record only where the chat's Trust answers for it
+   (`router_gate._answer`): the chat's own runs, those a monitor's or loop's wake started
+   included. Any other run whose ordinary calls that Trust answers (a listed channel
+   sender's, whose own turn may not use the session's yeses either; one read again after a
+   gateway restart, whose start no record names; a run in an attended app's chat or in one
+   a teammate may steer) keeps a record of its own (`router_gate._yes_record`): it asks
+   once per CLI and service for that run, the card names them in `grant.runLimits` with
+   the scope `run` in place of `once`, and the session's record stays as it was. That
+   record goes when the run's origin is noted again. YOLO asks nothing here, and neither
+   does an app's chat no person has opened (`slot.unattended`), whose own turn does not ask
+   (`router_gate._asks_cloud`).
    In every other mode the step's own request is the question, so an "Always" (step 7)
    answers the next one. The audit row is written at admission in every case.
    Held too is a call no rule may approve

@@ -3,7 +3,9 @@
 Under the chat's Trust it asks once per CLI and service (``gcloud compute``) for the
 chat's session, as the chat's own turn does (``security.soft_confirm``), and both read
 the same record of what the owner allowed (``dashboard.session_approvals``). That
-record is in memory, so after a gateway restart the first such command asks again.
+record is in memory, so after a gateway restart the first such command asks again. A run
+that is not known to be the chat's own neither reads nor adds to it: a yes there covers
+that CLI and service for that run.
 YOLO, and an app's chat no person has opened, ask nothing. In every other mode the step
 waits on its own permission request, as any call of it does.
 """
@@ -176,28 +178,98 @@ async def test_a_run_a_monitors_wake_started_asks_as_the_wakes_own_turn_does():
     assert _sent(run.rt) == ["yes", "yes"] and run.cards == []
 
 
+_FOR_COMPUTE = ["gcloud compute commands that cannot be undone"]
+
+
 @pytest.mark.parametrize("origin", [RunOrigin.CHANNEL, None])
 @pytest.mark.asyncio
-async def test_under_trust_a_run_not_known_to_be_the_chats_own_asks_once_per_service_too(origin):
+async def test_a_run_not_known_to_be_the_chats_own_asks_once_per_service_for_itself(origin):
     """A listed channel sender's run, and one read again after a restart, whose start no
-    record names: the chat's Trust answers their ordinary calls, so its one yes lasts."""
-    # Given: such a run, whose step waits to delete a cloud VM
-    run = _Run("trust", origin=origin)
+    record names. The chat's Trust answers their ordinary calls, but the sender's own turn
+    may not use what the owner allowed in the session (``grant_answers.takes_answers``)."""
+    # Given: such a run, in a chat whose owner allowed the service
+    chat = SimpleNamespace(_session_approvals={session_approvals.cloud_kind("gcloud compute")})
+    run = _Run("trust", origin=origin, chat=chat)
+
+    # When: its step asks to delete a cloud VM
     await run.asks(_VM)
+
+    # Then: it waits for the person, and each allow says it covers the service for this run
     [card] = run.cards
-    assert card["options"][0]["grant"]["sessionLimits"] == [
-        "gcloud compute commands that cannot be undone"
-    ]
+    grants = {option["kind"]: option["grant"] for option in card["options"]}
+    assert _sent(run.rt) == []
+    assert grants["allow_once"] == {"scope": "run", "match": None, "runLimits": _FOR_COMPUTE}
+    assert grants["allow_always"]["runLimits"] == _FOR_COMPUTE
+    assert not any("sessionLimits" in grant for grant in grants.values())
+    assert "runLimits" not in grants["reject_once"]
 
-    # When: the person allows it
+    # When: the person allows it, and later a command of another service
     await run.answers()
-
-    # Then: another command of that service runs, and one of another service asks
-    assert session_approvals.cloud_services(run.chat) == {"gcloud compute"}
     await run.asks(_DISK)
     assert _sent(run.rt) == ["yes", "yes"] and run.cards == []
     await run.asks(_DB)
-    assert _sent(run.rt) == ["yes", "yes"] and len(run.cards) == 1
+    assert len(run.cards) == 1
+    await run.answers()
+
+    # Then: nothing was added to what the chat's session allows
+    assert session_approvals.cloud_services(chat) == {"gcloud compute"}
+
+
+@pytest.mark.asyncio
+async def test_a_yes_for_one_run_answers_no_other_run_of_the_chat():
+    # Given: two runs a channel message started, each with a step that waits on one service
+    run = _Run("trust", origin=RunOrigin.CHANNEL)
+    run.sink.on_notification(
+        wire.NOTIFY_RUN_START,
+        {"workflowId": "w1", "parentSessionId": "acp-parent", "nodeTree": []},
+    )
+    run.sink.on_notification(
+        wire.NOTIFY_NODE_START,
+        {"workflowId": "w1", "nodeId": "a", "type": "step", "sessionId": "s2"},
+    )
+    await run.asks(_VM, "s0")
+    await run.asks(_DISK, "s1")
+    await run.asks(_DISK, "s2")
+    assert len(run.cards) == 3
+
+    # When: the person allows the first
+    await run.answers()
+
+    # Then: that run's parallel step goes ahead too, and the other run keeps waiting
+    await async_wait_until(lambda: len(run.rt.responses) >= 2)
+    await run.router.recheck_pending({"chat-1"})
+    assert _sent(run.rt) == ["yes", "yes"]
+    assert [card["workflowId"] for card in run.cards] == ["w1"]
+
+
+@pytest.mark.asyncio
+async def test_a_yes_covers_no_more_than_its_card_said():
+    # Given: a channel's run whose card says the yes is for this run
+    run = _Run("trust", origin=RunOrigin.CHANNEL)
+    await run.asks(_VM)
+
+    # When: the run counts as the chat's own by the time the person allows it
+    run.router._run_origins["w0"] = RunOrigin.CHAT
+    await run.answers()
+
+    # Then: the chat's session keeps nothing
+    assert _sent(run.rt) == ["yes"]
+    assert session_approvals.cloud_services(run.chat) == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_a_runs_own_yes_goes_with_the_run():
+    # Given: a channel's run whose person allowed a service
+    run = _Run("trust", origin=RunOrigin.CHANNEL)
+    await run.asks(_VM)
+    await run.answers()
+    assert set(run.router._run_yes) == {"w0"}
+
+    # When: someone else directs the run from here on
+    router_gate._note_outside(run.router, "w0")
+
+    # Then: the yes is gone
+    assert run.router._run_yes == {}
 
 
 @pytest.mark.asyncio

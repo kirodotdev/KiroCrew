@@ -489,8 +489,8 @@ project, terminating an instance, releasing an address, and similar commands for
   it. On Trust it asks once per service, and what you allowed there counts for the chat
   and all its steps. On YOLO it never asks. In Normal the step's own approval card asks.
   A run that a channel message started, or one that goes on after Kiro Crew restarted,
-  asks once per service in the same way. A step of Kiro Crew's own workflows runs the
-  command as the line above says.
+  asks once per service too, but what you allow there counts for that run only. A step of
+  Kiro Crew's own workflows runs the command as the line above says.
 - Reads (`describe`, `get`, `list`, `show`) never ask.
 
 Manage the list in **Settings > Security > Irreversible cloud commands**: the
