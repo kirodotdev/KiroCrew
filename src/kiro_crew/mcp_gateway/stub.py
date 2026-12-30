@@ -855,7 +855,7 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
     if runtime_fabric_on():
         from kiro_crew.mcp_gateway import stub_connect_fabric  # noqa: PLC0415 -- on only
 
-        session = stub_connect_fabric.ConnectSession()
+        session = stub_connect_fabric.ConnectSession(stop_event)
         from kiro_crew.platform_compat import leave_own_console  # noqa: PLC0415 -- on only
 
         # From here on the stub starts no program: a server it runs itself instead of

@@ -125,7 +125,7 @@ async def test_a_gatewayd_with_no_admission_step_serves_at_once(held) -> None:
 
 
 def test_a_list_is_kept_until_it_is_answered_or_cancelled() -> None:
-    session = stub_connect_fabric.ConnectSession()
+    session = stub_connect_fabric.ConnectSession(asyncio.Event())
     for req_id, method in ((1, "tools/list"), (2, "prompts/list"), (3, "tools/call")):
         session.note_outbound(b"line", {"id": req_id, "method": method, "params": {}})
     assert list(session.unanswered_lists) == [1, 2]

@@ -27,6 +27,7 @@ from kiro_crew.mcp_gateway import (
     http_front,
     http_rule,
     stub,
+    stub_bridge,
     stub_connect_fabric,
     stub_link,
     transport,
@@ -34,7 +35,7 @@ from kiro_crew.mcp_gateway import (
 from kiro_crew.mcp_gateway.admission import SpawnGateClosed
 from kiro_crew.mcp_gateway.backend import BackendGone
 from kiro_crew.mcp_gateway.daemon import admission_protocol
-from kiro_crew.testing.wait import finished
+from kiro_crew.testing.wait import async_wait_until, finished
 
 _CAPS = ["ensure_backend", "spawn_queue", "poolable_ack", "tenant_nonce"]
 _INIT_RESULT = {"protocolVersion": "2024-11-05", "capabilities": {}, "serverInfo": {"name": "f"}}
@@ -244,8 +245,43 @@ async def test_the_hold_is_bounded_below_the_engines_connect_timeout(monkeypatch
     assert stub_connect_fabric.CONNECT_HOLD_SECS <= clock[0] < 40.0
 
 
+@pytest.mark.asyncio
+async def test_an_engine_that_goes_with_gatewayd_leaves_no_stub_reconnecting() -> None:
+    """A gateway's stop ends both at once: the bridge names the lost connection first and
+    then reads the engine's end of input, which no later reader sees again."""
+    stop = asyncio.Event()
+    session = stub_connect_fabric.ConnectSession(stop)
+    lines: asyncio.Queue[bytes] = asyncio.Queue()
+    session._line_q = lines
+    from_gatewayd = asyncio.StreamReader()
+    writer = MagicMock(drain=AsyncMock(), wait_closed=AsyncMock())
+    bridge = asyncio.ensure_future(
+        stub_bridge.run_bridge(from_gatewayd, writer, stop, session=session)
+    )
+    await async_wait_until(lambda: lines._getters)  # both pumps wait for a line
+    from_gatewayd.feed_eof()
+    lines.put_nowait(b"")
+    await finished(bridge, "the bridge to end")
+    assert session.reason not in session.RECONNECTABLE
+
+
+@pytest.mark.asyncio
+async def test_a_reconnect_ends_when_the_engine_closes_its_input(tmp_path: Path) -> None:
+    stop = asyncio.Event()
+    session = stub_connect_fabric.ConnectSession(stop)
+    session.captured_init, session.reason = b"{}\n", "socket_eof"
+    session._line_q = asyncio.Queue()
+    reconnect = asyncio.ensure_future(
+        stub_link._reconnect_while_draining(
+            str(tmp_path / "no-gatewayd.sock"), {}, session, stop, poolable=True, pool_label="p"
+        )
+    )
+    session._line_q.put_nowait(b"")
+    assert await finished(reconnect, "the reconnect to give up") is None
+
+
 def test_a_list_is_sent_again_once_and_never_after_a_silent_gatewayd() -> None:
-    session = stub_connect_fabric.ConnectSession()
+    session = stub_connect_fabric.ConnectSession(asyncio.Event())
     session.captured_init = b"{}\n"
     line = b'{"id":2,"method":"tools/list"}\n'
 
@@ -428,7 +464,7 @@ def _list(req_id: int, pad: int = 0) -> tuple[bytes, dict[str, Any]]:
 
 
 def _connected() -> stub_connect_fabric.ConnectSession:
-    session = stub_connect_fabric.ConnectSession()
+    session = stub_connect_fabric.ConnectSession(asyncio.Event())
     session.captured_init = {"id": 0, "method": "initialize"}
     session.reason = "socket_eof"
     return session

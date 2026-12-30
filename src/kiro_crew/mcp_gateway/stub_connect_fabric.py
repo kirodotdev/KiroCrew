@@ -11,6 +11,9 @@ for the session. So the stub gives the engine no error the restart alone caused:
   more to the next one (:class:`ConnectSession`, :func:`resend_lists`). An unanswered
   ``initialize`` already is (``stub_link._replay_initialize``).
 
+And a stub whose engine is gone ends, and does not wait for the next gatewayd
+(:meth:`ConnectSession.next_line`).
+
 The daemon's half is ``http_front_stop.leaves_to_next_daemon``. A member of the stub's
 module family that the facade does not mirror: it reads the owners' names on their
 modules at call time, so a patch through ``mcp_gateway.stub`` reaches it.
@@ -132,14 +135,29 @@ async def hold_connect(
 
 
 class ConnectSession(stub_bridge.StubSession):
-    """A :class:`StubSession` that keeps each forwarded list until it is answered."""
+    """A :class:`StubSession` that keeps each forwarded list until it is answered, and
+    sets *stop*, the stub's own stop, once the engine closed its input."""
 
-    def __init__(self) -> None:
+    def __init__(self, stop: asyncio.Event) -> None:
         super().__init__()
+        self._stop = stop
         #: Request id -> the line of a list forwarded and not yet answered.
         self.unanswered_lists: dict[Any, bytes] = {}
         #: Ids the last reconnect sent again: each list is sent again once.
         self.resent: set[Any] = set()
+
+    async def next_line(self) -> bytes:
+        """The engine's next line. Its end of input ends the stub, whoever reads it.
+
+        The end is read once. A gateway's stop ends gatewayd and the engine together, so
+        the reader can be a bridge that already names the lost connection as its ending,
+        or the drain beside a reconnect: either way the reconnect would go on for its
+        whole budget, for an engine that is gone.
+        """
+        line = await super().next_line()
+        if not line:
+            self._stop.set()
+        return line
 
     def note_outbound(self, line: bytes, msg: dict) -> None:
         super().note_outbound(line, msg)
