@@ -31,7 +31,8 @@ vi.mock('./flightLayer', () => ({ launchFlight: () => ({ cancel: () => {} }) }))
 import DecisionTray from './DecisionTray'
 import { DecisionBarSlot } from './barSlot'
 import { TrayBarIcon } from './TrayBarIcon'
-import { TRAY_SETTINGS_KEY, readTraySettings, type TraySettings } from './traySettings'
+import { TRAY_SETTINGS_KEY, readTraySettings, setTraySettings, type TraySettings } from './traySettings'
+import { PAGE_STILL_MS, TRAY_OPENED_KEY, comingOf, noteOpened, notOpenedYet } from './arrival'
 import { applyDecisionCardsFrame, type DecisionCard } from '../../api/decisionCards'
 import { i18next } from '../../i18n/all'
 import { store } from '../../store'
@@ -90,6 +91,10 @@ async function mount({ cards = [card(1), card(2), card(3)], settings = {}, slot,
 /** A chat's input box as `ChatInput` marks it. */
 const Chat = ({ draft = false }: { draft?: boolean }) => <div className="input-area" data-composer-draft={draft ? '' : undefined}><textarea data-composer-input="" aria-label="Message" /></div>
 
+/** A dialog of the page's own, over it. */
+const showDialog = () => { const d = document.createElement('div'); d.setAttribute('role', 'dialog'); d.id = 'over'; document.body.append(d) }
+const hideDialog = () => document.getElementById('over')?.remove()
+
 const titles = () => screen.getAllByRole('article').map(a => a.getAttribute('aria-label'))
 const openTitle = () => document.querySelector('[data-testid=decision-card][data-stage=open]')?.getAttribute('aria-label') ?? null
 /** A phone's first card stands open already. */
@@ -102,7 +107,7 @@ const settingsPanel = () => {
 
 describe('the tray\'s controls', () => {
   beforeEach(() => { get.mockReset(); post.mockReset(); post.mockImplementation(() => Promise.resolve(new Response('{}'))) })
-  afterEach(() => { vi.unstubAllGlobals(); localStorage.removeItem(TRAY_SETTINGS_KEY); motion.reduced = true })
+  afterEach(() => { hideDialog(); delete (document as { hidden?: boolean }).hidden; vi.unstubAllGlobals(); localStorage.removeItem(TRAY_SETTINGS_KEY); localStorage.removeItem(TRAY_OPENED_KEY); motion.reduced = true })
 
   it('keeps room for as many cards when it is measured while it unfolds, drawn smaller than it is', async () => {
     let scale = 1
@@ -668,6 +673,40 @@ describe('the tray\'s controls', () => {
     expect(titles()[0]).toBe('Card 4')
   })
 
+  /** A key pressed where the focus is, with the click a browser makes of it on a button or a link. */
+  const pressKey = (key: string) => {
+    const at = document.activeElement!, native = at.matches(key === 'Enter' ? 'button, a[href]' : 'button')
+    const goes = fireEvent.keyDown(at, { key })
+    if (goes && native && key === 'Enter') fireEvent.click(at)
+    if (fireEvent.keyUp(at, { key }) && goes && native && key === ' ') fireEvent.click(at)
+  }
+
+  describe.each(['phone', 'tablet', 'computer'] as const)('a key pressed after a card came up by itself (%s)', on => {
+    it.each(['Enter', ' '].flatMap(key => ['page', 'icon'].flatMap(from => [true, false].map(reduced => ({ key, from, reduced })))))('answers and declines nothing: $key, the focus on the $from before, reduced motion $reduced', async ({ key, from, reduced }) => {
+      motion.reduced = reduced
+      if (on === 'phone') phone()
+      if (on === 'tablet') tablet()
+      vi.useFakeTimers({ shouldAdvanceTime: true })
+      onTestFinished(() => { vi.useRealTimers() })
+      const run = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+      const told = (n: number) => ({ ...card(n), answers: card(n).answers.map((a, i) => ({ ...a, recommended: i === 0 })) })
+      const qc = await mount({ slot: on === 'phone' ? 'phone' : 'focus', open: false, cards: [told(1), told(2)], settings: { autoOpen: true } })
+      await run(1000)
+      if (from === 'icon') act(() => toggle()!.focus())
+      act(() => applyDecisionCardsFrame(qc, body([1, 2, 3].map(told), 2)))
+      // One step each: read, asked for by the poll, and landed.
+      for (const ms of [20, 1000, 1000]) await run(ms)
+      expect(screen.getAllByRole('article')).toHaveLength(3)
+      const opened = openTitle(), at = (document.activeElement as HTMLElement).dataset.testid
+      pressKey(key)
+      await run(1000)
+      expect(post).not.toHaveBeenCalled()
+      expect(document.querySelector('[data-testid=decision-card-decline][data-asked]')).toBeNull()
+      expect(opened).toBe(on === 'phone' ? 'Card 3' : null)
+      expect(at).toBe(on === 'phone' ? 'decision-card-title' : from === 'icon' ? 'decision-tray-minimize' : undefined)
+    })
+  })
+
   describe.each(['computer', 'tablet'] as const)('over the page (%s)', on => {
     const slot = 'focus'
     const out = () => screen.queryAllByTestId('decision-card').length > 0
@@ -718,6 +757,9 @@ describe('the tray\'s controls', () => {
       ['the box was pressed', () => press(box()), () => press(screen.getByText('The page'))],
       ['the box was typed in', () => { act(() => box().focus()); fireEvent.input(box(), { target: { value: 'H' } }) }, () => act(() => box().blur())],
       ['its draft waits', () => box().parentElement!.setAttribute('data-composer-draft', ''), () => box().parentElement!.removeAttribute('data-composer-draft')],
+      ['a dialog is open', showDialog, hideDialog],
+      ['a native dialog is open', () => { const d = document.createElement('dialog'); d.open = true; d.id = 'over'; document.body.append(d) }, hideDialog],
+      ['another tab is in front', () => { Object.defineProperty(document, 'hidden', { configurable: true, value: true }) }, () => { delete (document as { hidden?: boolean }).hidden }],
     ])('only counts a new card while %s, and comes up for it once after', async (_, use, leave) => {
       const qc = await start()
       use()
@@ -731,6 +773,72 @@ describe('the tray\'s controls', () => {
       minimize()
       await wait()
       expect(out()).toBe(false)
+    })
+
+    it('comes up beside a message that carries a dialog\'s marks', async () => {
+      const qc = await start({ page: <><Chat /><div data-guide-untrusted=""><p data-picture-viewer="" role="dialog">Hi</p></div></> })
+      await list(qc, 2, 1, 2, 3, 4)
+      expect(titles()).toHaveLength(4)
+    })
+
+    it('tells the other tabs of the cards of its first list once the owner opens the tray', async () => {
+      motion.reduced = false
+      await start()
+      const unseen = () => notOpenedYet([1, 2, 3].map(n => comingOf(card(n)))).size
+      expect(unseen()).toBe(3)
+      // Still on its way out of the icon.
+      fireEvent.click(toggle()!)
+      expect(unseen()).toBe(0)
+    })
+
+    it('tells the other tabs of a card that came to the open tray behind another tab, with the next one', async () => {
+      const qc = await start({ open: true })
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+      await list(qc, 2, 1, 2, 3, 4)
+      const unseen = () => notOpenedYet([comingOf(card(4))]).size
+      expect(unseen()).toBe(1)
+      delete (document as { hidden?: boolean }).hidden
+      await list(qc, 3, 1, 2, 3, 4, 5)
+      expect(unseen()).toBe(0)
+    })
+
+    it('only counts and says a new card with its setting off, and comes up for the next once that is on', async () => {
+      const qc = await start({ settings: { autoOpen: false } })
+      await list(qc, 2, 1, 2, 3, 4)
+      await wait()
+      expect([out(), count()]).toEqual([false, 'Decisions waiting for you: 4'])
+      expect(screen.getByTestId('decision-tray-said')).toHaveTextContent('Decisions waiting for you: 4')
+      act(() => setTraySettings({ autoOpen: true }))
+      await wait()
+      expect(out()).toBe(false)
+      await list(qc, 3, 1, 2, 3, 4, 5)
+      expect(titles()).toHaveLength(5)
+    })
+
+    it('does not come up again for the same cards after a reload, or after the gateway came back', async () => {
+      const qc = await start()
+      await list(qc, 2, 1, 2, 3, 4)
+      minimize()
+      act(() => applyDecisionCardsFrame(qc, { ...body([1, 2, 3, 4].map(card), 1), epoch: 2 }))
+      await wait()
+      expect(out()).toBe(false)
+      cleanup()
+      await mount({ slot, open: false, cards: [1, 2, 3, 4].map(card), page: <Chat /> })
+      await wait()
+      expect([out(), count()]).toEqual([false, 'Decisions waiting for you: 4'])
+    })
+
+    it('does not come up for a card another tab opened for while this one waited, and tells the others of its own', async () => {
+      const qc = await start()
+      press(box())
+      await list(qc, 2, 1, 2, 3, 4)
+      noteOpened([comingOf(card(4))])
+      press(screen.getByText('The page'))
+      await wait()
+      expect(out()).toBe(false)
+      await list(qc, 3, 1, 2, 3, 4, 5)
+      expect(titles()).toHaveLength(5)
+      expect([...notOpenedYet([4, 5, 6].map(n => comingOf(card(n))))]).toEqual([comingOf(card(6))])
     })
 
     it('does not come up for a card that left while the box was in use', async () => {
@@ -757,7 +865,8 @@ describe('the tray\'s controls', () => {
       expect(out()).toBe(false)
     })
 
-    it.each([[true], [false]])('a card that comes as the last one fades out waits for a draft like any other (draft: %s)', async draft => {
+    it.each([['draft'], ['setting off'], ['nothing']])('a card that comes as the last one fades out comes up or stays in the bar like any other (in its way: %s)', async way => {
+      const draft = way === 'draft', stays = way !== 'nothing'
       motion.reduced = false
       if (on === 'tablet') tablet()
       // The page's own clock is held; the fade runs on the browser's frames, so the card below comes during it.
@@ -772,6 +881,7 @@ describe('the tray\'s controls', () => {
       await rowStands()
       fireEvent.click(open.getByRole('button', { name: 'Use B' }))
       if (draft) box().parentElement!.setAttribute('data-composer-draft', '')
+      if (way === 'setting off') act(() => setTraySettings({ autoOpen: false }))
       // Its answer lands, the tick shows and goes: from here the tray only fades.
       const tick = () => screen.queryByTestId('decision-tray-count-done')
       const until = async (there: boolean) => { for (let i = 0; i < 500 && (tick() !== null) !== there; i++) await wait(16) }
@@ -781,8 +891,8 @@ describe('the tray\'s controls', () => {
       expect(screen.getByTestId('decision-tray')).not.toHaveAttribute('data-minimized')
       await list(qc, 3, 2)
       await wait(1000)
-      expect(out()).toBe(!draft)
-      if (draft) expect(count()).toBe('Decisions waiting for you: 1')
+      expect(out()).toBe(!stays)
+      if (stays) expect(count()).toBe('Decisions waiting for you: 1')
     })
 
     it('is put away by a press in a frame on the page, not by a frame that takes the focus itself', async () => {
@@ -936,6 +1046,7 @@ describe('the tray\'s controls', () => {
     }
     const start = async (o: Parameters<typeof mount>[0] = {}) => {
       phone()
+      vi.stubGlobal('visualViewport', Object.assign(new EventTarget(), { height: window.innerHeight, offsetTop: 0, scale: 1 }))
       vi.useFakeTimers({ shouldAdvanceTime: true })
       onTestFinished(() => { vi.useRealTimers() })
       return mount({ slot: 'phone', open: false, page: <><Chat /><p>The page</p></>, ...o })
@@ -1003,6 +1114,84 @@ describe('the tray\'s controls', () => {
       await run(WAIT_POLL_MS * 8)
       expect(count()).toBe(waits(4))
       expect(screen.queryAllByTestId('decision-card')).toHaveLength(0)
+    })
+
+    // The newest card is the row's last here, so the first one would be another.
+    const auto = { settings: { newCards: 'last', autoOpen: true } } as const
+    /** As iOS tells of it: it covers the window's bottom. */
+    const keyboard = (h: number) => act(() => { const v = window.visualViewport!; Object.assign(v, { height: window.innerHeight - h }); v.dispatchEvent(new Event('resize')) })
+
+    it('opens a new card itself with the setting on, once', async () => {
+      const qc = await start(auto)
+      await run()
+      expect(openTitle()).toBeNull()
+      await list(qc, 2, 1, 2, 3, 4)
+      await run()
+      expect(openTitle()).toBe('Card 4')
+      minimize()
+      await list(qc, 3, 1, 2, 3, 4)
+      await run()
+      expect([openTitle(), count()]).toEqual([null, waits(4)])
+      await list(qc, 4, 1, 2, 3, 4, 5)
+      await run()
+      expect(openTitle()).toBe('Card 5')
+    })
+
+    it.each([[true], [false]])('puts the focus on the title of a card that opens itself, and on Send of one the pill opens (reduced motion: %s)', async reduced => {
+      motion.reduced = reduced
+      const told = { ...card(4), answers: card(4).answers.map((a, i) => ({ ...a, recommended: i === 0 })) }
+      const qc = await start({ settings: { newCards: 'first', autoOpen: true } })
+      await run()
+      expect(document.body).toHaveFocus()
+      act(() => applyDecisionCardsFrame(qc, body([card(1), card(2), card(3), told], 2)))
+      await run(20)
+      await run()
+      await run()
+      expect(openTitle()).toBe('Card 4')
+      const face = () => within(screen.getByRole('article', { name: 'Card 4' }))
+      expect(face().getByRole('heading', { name: 'Card 4' })).toHaveFocus()
+      // The same card, opened by hand.
+      minimize()
+      await run()
+      expect(openTitle()).toBeNull()
+      fireEvent.click(toggle()!)
+      await run()
+      expect(openTitle()).toBe('Card 4')
+      expect(face().getByRole('button', { name: 'Use A' })).toHaveFocus()
+      pressKey('Enter')
+      await run()
+      expect(post).toHaveBeenCalledOnce()
+    })
+
+    it('opens the first card of all with the setting on', async () => {
+      const qc = await start({ ...auto, cards: [] })
+      await list(qc, 2, 1)
+      await run()
+      expect(openTitle()).toBe('Card 1')
+    })
+
+    const line = document.createElement('p')
+    const touch = (type: string, on: number, at: Element = document.body) => { fireEvent(at, Object.assign(new Event(type, { bubbles: true }), { touches: Array(on).fill({}) })) }
+    it.each<[string, () => void, () => void, boolean]>([
+      ['a draft waits', () => box().parentElement!.setAttribute('data-composer-draft', ''), () => box().parentElement!.removeAttribute('data-composer-draft'), false],
+      ['a dialog is open', showDialog, hideDialog, false],
+      ['a field has the cursor', () => act(() => box().focus()), () => act(() => box().blur()), true],
+      ['a frame has the focus', () => act(() => screen.getByTitle('Widget').focus()), () => act(() => screen.getByTitle('Widget').blur()), false],
+      ['a finger is on the page',() => touch('touchstart', 1), () => touch('touchend', 0), true],
+      ['a finger is on a line that has left the page', () => { document.body.append(line); touch('touchstart', 1, line); line.remove() }, () => touch('touchend', 0, line), true],
+      ['the keyboard is up', () => keyboard(300), () => keyboard(0), true],
+    ])('with the setting on waits while %s, then opens the card', async (_, hold, leave, settles) => {
+      const qc = await start({ ...auto, page: <><Chat /><iframe title="Widget" /></> })
+      hold()
+      await list(qc, 2, 1, 2, 3, 4)
+      await run(PAGE_STILL_MS * 3)
+      expect([openTitle(), count()]).toEqual([null, waits(4)])
+      leave()
+      // The keyboard goes, and a tap lands, a moment after the page is told.
+      await run(PAGE_STILL_MS - 100)
+      if (settles) expect(openTitle()).toBeNull()
+      await run()
+      expect(openTitle()).toBe('Card 4')
     })
 
     it.each<[string, () => void]>([

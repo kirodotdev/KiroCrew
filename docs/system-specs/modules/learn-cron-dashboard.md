@@ -6851,12 +6851,19 @@ in the shell up to z 63 and under a dialog: most stand at `body`, over the shell
 it `tray.css` lowers the tray while one is open. It comes and goes by these rules:
 
 - A page starts with the tray minimized, whatever cards already wait.
-- A new card brings it up, without taking the focus, unless the owner is using a chat's input box
-  (`composerUse.ts`): a box on screen holds a draft (`data-composer-draft`), or it was pressed or
+- With the setting "Auto-open new cards" on, a new card brings it up, without taking the focus, unless the
+  owner is using a chat's input box (`composerUse.ts`), has a dialog open (`dialogOpen`) or is in another
+  tab. A box is in use while one on screen holds a draft (`data-composer-draft`), or it was pressed or
   typed in and still has the cursor. A cursor the page put there by itself is not use.
-- A card that comes while the box is in use only raises the count, and brings the tray up once the
-  box is not. A card, by its id and `created_at`, does so once, and not at all if the owner has had
-  the tray open since.
+- A card that comes while one of these is so only raises the count, and brings the tray up once none is.
+  A card, by its id and `created_at`, does so once, and not at all if the owner has had the tray open
+  since, in this tab or another of the same browser (`arrival.ts`, `kirocrew.decisionTray.opened.v1`,
+  the last 200). A reload or a reconnect does not make a card new.
+- On a phone the new card itself opens, and it also waits while any field has the cursor, a frame has the
+  focus (the page cannot see a field in it), the keyboard is up or a finger is on the page, and for 500 ms
+  after a field, the keyboard or a finger was last heard of (`PageStill`). The focus it takes goes to its
+  title, never to Send or an answer.
+- With the setting off a new card only raises the count, which is read out; a phone's pill also moves a little.
 - A press on the icon opens it at any time. Minimize, Escape (after it has closed an open card), a
   press outside the tray, typing in a chat, and the last answer put it away. An answer picked and not
   sent is kept for as long as its card waits. A press on the dimmed page with the tray's settings open
@@ -6868,6 +6875,8 @@ read is its default):
 
 - New cards first (default) or last. While a card is open or leaving the row keeps its order, and
   a card that comes then waits at the far end.
+- Auto-open new cards. It is stored only once the owner sets it; until then it is on for a computer or a
+  tablet and off for a phone.
 
 A bar gives the icon a place by mounting `DecisionBarSlot` (`barSlot.tsx`) and knows nothing else
 of the tray. The icon (`TrayBarIcon`), the same pill with up to three Bots' faces and the count, and the thin line that sets it apart from the bar's own
