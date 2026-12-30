@@ -365,7 +365,7 @@ async def api_resource_subscribe(request: web.Request) -> web.Response:
     bind_for = None
     if events:
         bind_for, refused = await sink.bind_for_call(
-            state, turn, sk, server, uri, instruction, steer
+            state, turn, sk, server, uri, instruction, steer, body.get("tool_call_id")
         )
         if refused:
             _audit(sk, operation, "denied", f"server={server} refused=not_own_chat")

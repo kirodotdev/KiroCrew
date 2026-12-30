@@ -1100,3 +1100,19 @@ class TestNotificationOwner:
         assert backend._notification_owner({"params": {"_meta": "bad"}}) is None
         # A well-formed _meta that simply carries no routing token.
         assert backend._notification_owner({"params": {"_meta": {"other": 1}}}) is None
+
+
+def test_claudes_tool_use_id_is_the_call_id_it_carries():
+    """Claude Code names the call under ``claudecode/toolUseId``; a ``progressToken`` it may
+    send beside it counts requests, so the tool-use id wins."""
+    from kiro_crew.mcp_caller import harness_call_id
+    from kiro_crew.mcp_shared_dispatch import _approved_tool_call_id
+
+    meta = {"claudecode/toolUseId": "toolu_1", "progressToken": 7}
+    assert harness_call_id(meta) == "toolu_1"
+    assert harness_call_id({"progressToken": 7}) == "7"
+    assert harness_call_id({"progressToken": True, "claudecode/toolUseId": ""}) == ""
+    assert harness_call_id(None) == ""
+    assert _approved_tool_call_id({"_meta": meta}, None) == "toolu_1"
+    msg: dict[str, Any] = {"method": "tools/call", "params": {"_meta": meta, "name": "t"}}
+    assert _carry_tool_call_id(CallerContext(session_key="s"), msg).tool_call_id == "toolu_1"

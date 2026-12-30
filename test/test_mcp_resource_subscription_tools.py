@@ -377,7 +377,9 @@ def test_the_subscribe_tool_relays_the_routes_answer(
 
     monkeypatch.setattr(tools.mcp_core, "_post", _post)
     assert expected in tools.resource_subscribe("resource_subscribe", _subscribe_body())
-    assert sent == [("/api/resource-subscriptions", _subscribe_body(), SESSION)]
+    assert sent == [
+        ("/api/resource-subscriptions", {**_subscribe_body(), "tool_call_id": ""}, SESSION)
+    ]
 
 
 @pytest.mark.parametrize(
@@ -398,7 +400,30 @@ def test_the_subscribe_tool_forwards_steer_only_when_the_key_is_present(
 
     monkeypatch.setattr(tools.mcp_core, "_post", _post)
     tools.resource_subscribe("resource_subscribe", {**_subscribe_body(), **steer})
-    assert sent == [{**_subscribe_body(), **sent_steer}]
+    assert sent == [{**_subscribe_body(), **sent_steer, "tool_call_id": ""}]
+
+
+def test_the_subscribe_tool_sends_the_harness_id_of_its_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The route takes a claude call's open frame only for the request under its own id."""
+    from kiro_crew import mcp_caller
+
+    monkeypatch.setattr(tools.mcp_core, "require_strict_session_key", lambda *_a: (SESSION, ""))
+    sent: list[dict[str, Any]] = []
+
+    def _post(path: str, body: dict[str, Any], *, session_key: str, timeout: float) -> Any:
+        sent.append(body)
+        return {"ok": True, "id": "rsub_1"}
+
+    monkeypatch.setattr(tools.mcp_core, "_post", _post)
+    previous = mcp_caller._CURRENT_TOOL_CALL_ID.get()
+    mcp_caller._CURRENT_TOOL_CALL_ID.set("toolu_1")
+    try:
+        tools.resource_subscribe("resource_subscribe", _subscribe_body())
+    finally:
+        mcp_caller._CURRENT_TOOL_CALL_ID.set(previous)
+    assert sent[0]["tool_call_id"] == "toolu_1"
 
 
 @pytest.mark.parametrize(

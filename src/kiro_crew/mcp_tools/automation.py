@@ -12,6 +12,7 @@ from collections.abc import Callable
 from typing import Any
 
 from kiro_crew import mcp_core
+from kiro_crew.mcp_caller import current_tool_call_id
 from kiro_crew.mcp_tools.catalog.automation import (  # noqa: F401
     CANCEL,
     LIST,
@@ -32,6 +33,8 @@ def _call(name: str, args: dict[str, Any]) -> str:
     # it and acts on that same copy.
     own = {key: value for key, value in args.items() if not key.startswith("__")}
     body: dict[str, Any] = {"op": _OPS[name], "tool": name, "args": own}
+    # The harness id this call came under: only it can take a claude call's open frame.
+    body["tool_call_id"] = current_tool_call_id()
     d = mcp_core._post("/api/automation", body, session_key=sk, timeout=_TIMEOUT_S)
     if isinstance(d, dict) and isinstance(d.get("text"), str):
         return d["text"]

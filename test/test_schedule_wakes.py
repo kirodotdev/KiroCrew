@@ -831,7 +831,7 @@ def test_the_tool_sends_one_copy_of_its_arguments(monkeypatch: pytest.MonkeyPatc
     )
     args = {"text": "check", "in_seconds": 60}
     assert tools._call("schedule", args) == "ok"
-    assert sent == [{"op": "schedule", "tool": "schedule", "args": args}]
+    assert sent == [{"op": "schedule", "tool": "schedule", "args": args, "tool_call_id": ""}]
 
 
 def test_the_tools_arguments_are_checked_and_stay_as_sent() -> None:

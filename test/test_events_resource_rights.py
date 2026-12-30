@@ -130,7 +130,9 @@ def _saved(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict]]:
     asked: list[tuple[str, dict]] = []
     tabs: list[Any] = [object()]
 
-    def take(provider: Any, tool: str, args: dict, *, exact: bool = False) -> bool:
+    def take(
+        provider: Any, tool: str, args: dict, *, exact: bool = False, request_id: str = ""
+    ) -> bool:
         assert exact is True
         asked.append((tool, args))
         return args.get("instruction") == "the one the turn asked for"
@@ -239,7 +241,7 @@ async def test_a_frame_that_comes_after_the_request_still_gives_the_right(
     monkeypatch.setattr(automation, "_OPEN_CALL_LOOKS", 5)
     looks: list[int] = []
 
-    def late(provider: Any, tool: str, args: dict, *, exact: bool = False) -> bool:
+    def late(provider: Any, tool: str, args: dict, *, exact: bool = False, **_: Any) -> bool:
         looks.append(1)
         return len(looks) == 3  # here on the third look
 
@@ -268,7 +270,9 @@ async def test_no_frame_is_taken_once_another_tab_of_the_session_runs(
     monkeypatch.setattr(automation, "_running_slots", lambda *_a: running)
     looks: list[int] = []
 
-    def second_tab_starts(provider: Any, tool: str, args: dict, *, exact: bool = False) -> bool:
+    def second_tab_starts(
+        provider: Any, tool: str, args: dict, *, exact: bool = False, **_: Any
+    ) -> bool:
         looks.append(1)
         running.append(object())
         return False
@@ -291,7 +295,9 @@ async def test_no_frame_is_taken_once_the_calling_turn_has_ended(
     slot, task, follows = _turn()
     looks: list[int] = []
 
-    def ends_after_one_look(provider: Any, tool: str, args: dict, *, exact: bool = False) -> bool:
+    def ends_after_one_look(
+        provider: Any, tool: str, args: dict, *, exact: bool = False, **_: Any
+    ) -> bool:
         looks.append(1)
         task.done = lambda: True  # the turn ends before the frame is read
         return False

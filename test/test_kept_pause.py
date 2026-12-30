@@ -71,7 +71,9 @@ def world(taken: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
         mode="",
         crew_mode_agent="",
     )
-    it = SimpleNamespace(slot=slot, call=dict(WAIT), state=None, provider=MagicMock())
+    it = SimpleNamespace(
+        slot=slot, call=dict(WAIT), state=None, provider=MagicMock(), request_ids=[]
+    )
     agents = SimpleNamespace(
         get_provider=lambda _key: it.provider,
         channel_key_for_stem=lambda _name: "",
@@ -79,8 +81,9 @@ def world(taken: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     it.sessions = agents
     monkeypatch.setattr(crew_mode, "conductor_agents", lambda: frozenset({"kirocrew-conductor"}))
 
-    def take(provider: Any, tool: str, *, seconds: int) -> Any:
+    def take(provider: Any, tool: str, *, seconds: int, request_id: str = "") -> Any:
         assert tool == "wait"
+        it.request_ids.append(request_id)
         if it.call is None or it.call["seconds"] != seconds:
             return None
         call, it.call = it.call, None
@@ -141,6 +144,17 @@ async def test_a_queued_message_leaves_the_rest_of_the_pause_to_one_wake(world, 
         await wakes._fire(job)
         await wakes._fire(job)
         assert len(taken) == 1 and WAIT["reason"] in taken[0]["own_text"]
+    finally:
+        await wakes.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sent, named", [("toolu_1", "toolu_1"), (7, ""), (None, "")])
+async def test_the_ping_names_its_own_call(world, taken, sent, named) -> None:
+    wakes = await _start(world)
+    try:
+        await _ping(world, tool_call_id=sent)
+        assert world.request_ids[0] == named
     finally:
         await wakes.stop()
 
@@ -780,3 +794,31 @@ def test_only_the_one_open_call_gives_its_arguments() -> None:
     assert open_calls.take_only_open_call(provider, "wait", seconds=300) == WAIT
     assert open_calls.take_only_open_call(provider, "wait") is None
     assert open_calls.take_only_open_call(None, "wait") is None
+
+
+def test_a_call_that_may_be_a_sub_agents_still_competes() -> None:
+    """With the conductor's ``wait`` open and a child's not yet owned, which one asks is not
+    known: neither is spent."""
+    from kiro_crew.acp._dispatch import scoped_tool_cache_key
+
+    spent: set[str] = set()
+    own = SimpleNamespace(mcp_server_name="kirocrew-core", tool_name="wait")
+    child = SimpleNamespace(
+        mcp_server_name="kirocrew-core", tool_name="wait", owner_confirmed=False
+    )
+    states = [("c1", own), ("c2", child)]
+    tracker = SimpleNamespace(
+        states=lambda: list(states),
+        is_spent=spent.__contains__,
+        spend=lambda call_id: spent.add(call_id) is None,
+    )
+    raw = {scoped_tool_cache_key("s", call_id): dict(WAIT) for call_id, _ in states}
+    handle = SimpleNamespace(_tool_tracker=tracker, _session_id="s", _tool_call_raw_params=raw)
+    provider = SimpleNamespace(_client=SimpleNamespace(_handle=handle))
+    assert open_calls.take_only_open_call(provider, "wait", seconds=300) is None
+    assert spent == set()
+    states.pop()
+    assert open_calls.take_only_open_call(provider, "wait", seconds=300) == WAIT
+    states[0] = ("c1", child)
+    spent.clear()
+    assert open_calls.take_only_open_call(provider, "wait", seconds=300) is None
