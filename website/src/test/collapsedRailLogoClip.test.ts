@@ -40,15 +40,15 @@ async function appSource(): Promise<string> {
 /** Tailwind spacing step: `-1` = 0.25rem = 4px. */
 const STEP_PX = 4
 /** `rounded-xl` = 0.75rem = 12px (the rail card's border-box corner radius). */
-const ROUNDED_XL_PX = 12
+const ROUNDED_XL_PX = 0
 /** The rail card's 1px border, which the content sits inside. */
 const RAIL_BORDER_PX = 1
 /** Rail hover tilt: `group-hover:rotate-[-8deg]` on the glyph (RailHeaderGlyph). */
 const HOVER_ROTATE_DEG = -8
 /** Collapsed rail TRACK width, from useRailWidth (RAIL_W_COLLAPSED). */
-const RAIL_TRACK_COLLAPSED = 74
+const RAIL_TRACK_COLLAPSED = 58
 /** The rail card's horizontal margin: `mx-2` = 8px on EACH side. */
-const RAIL_MX_EACH_PX = 2 * STEP_PX
+const RAIL_MX_EACH_PX = 0
 
 /** Rail content width inside the card margin and the 1px border, both sides. */
 const RAIL_INNER_WIDTH = RAIL_TRACK_COLLAPSED - 2 * RAIL_MX_EACH_PX - 2 * RAIL_BORDER_PX

@@ -131,7 +131,7 @@ describe('focus mode — shell layout', () => {
     // Not focus mode: the rows come from the Tailwind class and the style object
     // must not override them.
     expect(shell.style.gridTemplateRows).toBe('')
-    expect(shell.style.gridTemplateColumns).toMatch(/^236px /)
+    expect(shell.style.gridTemplateColumns).toMatch(/^220px /)
     expect(screen.queryByTestId('focus-peek-top')).toBeNull()
     expect(screen.queryByTestId('focus-peek-rail')).toBeNull()
     const content = document.querySelector('[style*="grid-area: content"]') as HTMLElement
@@ -848,7 +848,7 @@ describe('focus mode — shell layout', () => {
 
     const rail = screen.getByRole('navigation', { name: 'Main navigation' })
     const shell = screen.getByTestId('dashboard-shell')
-    expect(shell.style.gridTemplateColumns).toMatch(/^74px /)
+    expect(shell.style.gridTemplateColumns).toMatch(/^58px /)
 
     await act(async () => { fireEvent.click(toggle) })
     // Collapsed overlay: 74px track minus the rail's 16px of margin.

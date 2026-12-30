@@ -9,7 +9,7 @@ import { registerModuleStateReset } from '../lib/moduleStateReset'
  * activity panel's beside-vs-fill decision against the space actually left for
  * the chat, and the rail is the first thing subtracted from it.
  *
- * Published as the resolved TRACK value (0 / 74 / 236) rather than measured
+ * Published as the resolved TRACK value (0 / 58 / 220) rather than measured
  * from the DOM on purpose. The rail's collapse is a 150ms grid-template
  * transition, so `getBoundingClientRect()` reports intermediate widths mid
  * animation — enough to flip a width gate twice per toggle. The track value
@@ -18,8 +18,8 @@ import { registerModuleStateReset } from '../lib/moduleStateReset'
  * Module-level (same shape as usePanelTabs) so the value survives consumer
  * remounts and needs no context provider.
  */
-const RAIL_W_EXPANDED = 236
-const RAIL_W_COLLAPSED = 74
+const RAIL_W_EXPANDED = 220
+const RAIL_W_COLLAPSED = 58
 
 /**
  * Duration of the shell's `grid-template-columns` transition (App.tsx), plus a
