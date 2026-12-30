@@ -867,11 +867,26 @@ Three things worth knowing:
   instead of risking an unconfirmed charge.
 
 The record lives in `aws_service_consent.json` in the data home rather than in
-`config.json`, because it is an authorization rather than a preference: it is on
-the read+write keystone floor, so an agent can neither read it nor grant itself
-permission to spend. The authenticated dashboard is the only writer — there is
+`config.json`, because it is an authorization rather than a preference. The
+agent's file tools refuse to read or write it, and Kiro Crew's own
+[sandbox](#sandbox) mounts it read-only for the agent's shell: on the default
+harness a shell there can read the record, and cannot write one through that
+mount. The authenticated dashboard is the only writer — there is
 deliberately no CLI verb, because a terminal command that records a grant on
 request is a grant an automated caller can take.
+
+That mount is only as present as the sandbox. A shell command is not checked by
+the path it names, so where no Kiro Crew sandbox wraps the agent's shell (on
+native Windows, where a chat on the default harness runs unconfined by default,
+and at an effective `agent.sandbox` tier of `off`) the shell can write the file.
+Kiro Crew reads a row written that way as a confirmation when it names the
+profile and region in use and the account that profile resolves to. On such a
+host a command that writes the file is an ordinary shell command to Kiro Crew's
+[tool approval](security-model.md#interactive-approval): whether it asks first
+follows the chat's approval settings, and its card shows the command, not that
+it confirms a paid AWS service. The
+[Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)
+has the setting that refuses those chats instead.
 
 Both local defaults (`system` for TTS, `local` for STT) need no AWS account and no
 confirmation. `system` additionally needs nothing installed on macOS and Windows,
