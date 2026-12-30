@@ -77,6 +77,8 @@ _ASK_GAP_SECS = 1.0
 #: How the event id of a one-time or cron schedule begins.
 _ID_PREFIX = "sch_"
 _NAME_PREFIX = "wake "
+#: The name of the one-shot that keeps the rest of a `wait` (``dashboard.kept_pause``).
+PAUSE_PREFIX = "pause "
 _LOCAL = {"path", "account"}
 _REMOTE = {"url", "token"}
 
@@ -329,6 +331,10 @@ class ChatWakes:
         self._ends: set[asyncio.Task[None]] = set()
         self._lock = asyncio.Lock()
         self._stopping = False
+        #: The kept pauses called off since this start: an event one sent already is dropped.
+        self._called_off: set[str] = set()
+        #: The kept pauses set since this start, by the inbox of their chat.
+        self._pauses: dict[str, set[str]] = {}
         self._port: Port | None = None
         self._port_lock = threading.Lock()
         #: The quiet-time schedules' last turn ends and wake counts (:mod:`.idle`).
@@ -568,13 +574,7 @@ class ChatWakes:
     ) -> None:
         """Send the pending *event_id* of *job*, and keep what the store answered beside it.
         Raises ``Fault`` when the store did not take it."""
-        follows = await asyncio.to_thread(
-            wake_rights.grant_follows,
-            job.header,
-            chat.inbox,
-            job.name,
-            [job.message, time_rule(job)],
-        )
+        follows = await self.rights_of(chat, job)
         try:
             due = float(event_id.rsplit("_", 1)[1])
         except (IndexError, ValueError):
@@ -754,8 +754,11 @@ class ChatWakes:
     def quiet_state(self, chat: Conversation, event_id: object) -> str | None:
         """For an id that names a quiet-time job (:func:`.idle.job_of`): ``live`` while that
         job of *chat* exists, ``gone`` once it does not, ``unknown`` while the job store is
-        not loaded or could not be read. None for any other id. Ask it of a signed event
-        only: an outside sender picks its own id."""
+        not loaded or could not be read. ``gone`` too for a kept pause that was called off.
+        None for any other id. Ask it of a signed event only: an outside sender picks its
+        own id."""
+        if str(event_id).partition("_")[2].rpartition("_")[0] in self._called_off:  # sch_<job>_<n>
+            return "gone"
         job_id = idle_timing.job_of(event_id)
         if job_id is None:
             return None
@@ -985,6 +988,40 @@ class ChatWakes:
             if job.target_session_key == chat.inbox
         ]
 
+    def kept_pauses(self, chat: Conversation) -> list[CronJob]:
+        """The kept pauses of *chat* that nothing called off."""
+        jobs = self._jobs_of(chat) if self.cron is not None else []
+        return [
+            job
+            for job in jobs
+            if job.name.startswith(PAUSE_PREFIX) and job.id not in self._called_off
+        ]
+
+    async def rights_of(self, chat: Conversation, job: CronJob) -> wake_rights.Follows:
+        """What the signed grant of *job* gives its wake-up."""
+        said = [job.message, time_rule(job)]
+        return await asyncio.to_thread(
+            wake_rights.grant_follows, job.header, chat.inbox, job.name, said
+        )
+
+    def call_off(self, chat: Conversation, ids: list[str] | None = None) -> list[str]:
+        """From here on none of the kept pauses *ids* of *chat*, by default all of them, starts
+        a turn: the ids. One whose event waits in the inbox counts too, also when its run gave
+        up waiting and its job is gone. :meth:`remove_called_off` takes them off the disk."""
+        if ids is None:
+            known = {job.id for job in self.kept_pauses(chat)} | self._pauses.get(chat.inbox, set())
+            ids = sorted(known - self._called_off)
+        self._called_off.update(ids)
+        return ids
+
+    def call_back(self, ids: list[str]) -> None:
+        self._called_off.difference_update(ids)
+
+    async def remove_called_off(self, ids: list[str]) -> None:
+        for job_id in ids:
+            if self.cron is not None:
+                await self.cron.remove_job_async(job_id, actor="system", source="kept pause")
+
     async def schedule(
         self,
         chat: Conversation,
@@ -993,6 +1030,7 @@ class ChatWakes:
         *,
         follows: wake_rights.Follows,
         lends: Callable[[], bool] = lambda: True,
+        name_prefix: str = _NAME_PREFIX,
     ) -> dict[str, Any]:
         """Store a schedule for *chat*: ``{id, next}``. *when* holds one of ``at_ts``,
         ``every_secs`` (a quiet-time schedule, :mod:`.idle`) or ``cron_expr``, with
@@ -1015,7 +1053,7 @@ class ChatWakes:
             raise ValueError(refused.removeprefix("Error: ") + ". Nothing was set.")
         # The store may be a service of somebody else.
         safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
-        name = _NAME_PREFIX + secrets.token_hex(6)
+        name = name_prefix + secrets.token_hex(6)
         # The chat's inbox exists before the schedule is confirmed, and before a first
         # schedule starts the engine: a store that is full or cannot be reached refuses it
         # now, with nothing set and no reader started.
@@ -1060,7 +1098,10 @@ class ChatWakes:
                 job.header = wake_rights.NO_GRANT
             await asyncio.to_thread(cron._persist_add_locked, job)
             cron._arm_timer()
-        milestones.record("scheduled-task")  # as ``add_job_async`` records it
+        if name_prefix == PAUSE_PREFIX:
+            self._pauses.setdefault(chat.inbox, set()).add(job.id)
+        else:
+            milestones.record("scheduled-task")  # as ``add_job_async`` records it
         return {"id": job.id, "next": compute_next_run_ts(job)}
 
     async def _engine_for_write(self) -> CronService:
