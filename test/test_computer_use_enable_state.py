@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import stat
+from pathlib import Path
 
 import pytest
 
@@ -380,6 +381,50 @@ class TestSaveState:
             enable_state.save_state({STATE_KEY_ENABLED: True})
         # And nothing was left half-written: the reader still says DISABLED.
         assert enable_state.is_enabled() is False
+
+    def test_a_save_reaches_the_disk_in_order_before_its_note_is_removed(
+        self, state_dir, monkeypatch
+    ):
+        """The note, the endorsed copy and the file are each synced with their folder,
+        and the note is removed only after the file is: a crash then cannot bring back
+        the older state with no note to recover it from."""
+        events: list[tuple[str, str]] = []
+        real_write = enable_state.atomic_write
+
+        def _write(path, content, *args, **kwargs):
+            events.append(("write" if kwargs.get("fsync") else "write-unsynced", str(path)))
+            return real_write(path, content, *args, **kwargs)
+
+        def _sync_dir(path, *args, **kwargs):
+            events.append(("sync-dir", str(path)))
+
+        monkeypatch.setattr(enable_state, "atomic_write", _write)
+        monkeypatch.setattr(enable_state, "fsync_dir", _sync_dir)
+        monkeypatch.setattr(loosening_provenance, "atomic_write", _write)
+        monkeypatch.setattr(loosening_provenance, "fsync_dir", _sync_dir)
+        state_path = str(enable_state.computer_use_state_path())
+        note = str(loosening_provenance._inflight_path(loosening_provenance.LEAF_COMPUTER_USE))
+        copy = str(loosening_provenance._endorsed_path(loosening_provenance.LEAF_COMPUTER_USE))
+
+        def parent(path: str) -> str:
+            return str(Path(path).parent)
+
+        enable_state.save_state({STATE_KEY_ENABLED: False})
+
+        assert ("write-unsynced", note) not in events and ("write-unsynced", copy) not in events
+        assert ("write-unsynced", state_path) not in events
+        order = [
+            events.index(("write", note)),
+            events.index(("sync-dir", parent(note))),
+            events.index(("write", copy)),
+            events.index(("sync-dir", parent(copy))),
+            events.index(("write", state_path)),
+            events.index(("sync-dir", parent(state_path))),
+            len(events) - 1 - events[::-1].index(("sync-dir", parent(note))),
+        ]
+        assert order == sorted(order)
+        assert order[-1] > order[5]
+        assert not Path(note).exists()
 
 
 # THE keystone assertions
