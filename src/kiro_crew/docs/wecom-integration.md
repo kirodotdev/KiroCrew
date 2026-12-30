@@ -198,9 +198,7 @@ How it behaves:
 - **Who is heard in a group.** People on the list. A `*` in the list, written in
   `config.json`, lets anyone in a listed group talk to the Bot, never in a
   one-to-one chat.
-- **What a group can reach.** A group's message goes into the Bot's own chat, the
-  one that holds its memory, its other chats and its files. The Bot may tell a group
-  what it knows from them, as it may in a Slack channel.
+- **What a group can reach.** A group's messages go into the Bot's main chat, so people in the group may learn what the Bot knows from its other chats.
 - **User IDs.** The row under the connection names the last five people whose
   messages were dropped because they are not on the list, by ID only (never their
   text). **Add** puts one on the list.

@@ -522,7 +522,7 @@ class WeComClient:
         (single) unless told, because the documented default when it is ABSENT
         prefers group, which would mis-route a DM. *chat_type* 2 (a group, whose
         ``chat_id`` is its ``chatid``) is for the WeCom channel server
-        (``kirocrew_channel_wecom``), whose groups have their own sessions and list.
+        (``kirocrew_channel_wecom``), which takes only the groups its Bot lists.
 
         This carries the dashboard mirror, cron delivery and threshold notices.
         """
