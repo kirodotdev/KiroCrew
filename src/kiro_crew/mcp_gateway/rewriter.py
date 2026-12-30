@@ -1639,8 +1639,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.mcp_gateway.launch_approval_heal import prefold_digests  # noqa: F401
     from kiro_crew.mcp_gateway.manager import is_credential_env_key  # noqa: F401
     from kiro_crew.mcp_gateway.rewriter_env import (  # noqa: F401
+        _CAMEL_BOUNDARY,
         _ENV_NAMES_CASE_INSENSITIVE,
         _ENV_VAR_PLACEHOLDER,
+        _NON_ALNUM,
         _collision_warn_lock,
         _collision_warned_keys,
         _configured_agent_env,
@@ -1654,6 +1656,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _placeholder_value,
         _reset_collision_warnings,
         _withheld_env_count,
+        credential_shaped_env_key,
+        session_env_overlay,
+        with_session_env,
     )
     from kiro_crew.mcp_gateway.rewriter_launch import (  # noqa: F401
         _CMD_UNSAFE,

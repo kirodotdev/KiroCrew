@@ -19,7 +19,7 @@ import pytest
 from acp_session_mcp_helpers import _by_name, _write_spec
 from kas_agents_helpers import _spec
 
-from kiro_crew.acp import client_mcp_array
+from kiro_crew.acp import client as acp_client
 from kiro_crew.acp import runtime as acp_runtime
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.kas_agents import to_client_custom_agent
@@ -270,7 +270,7 @@ def test_the_client_builds_its_array_inside_its_own_env(tmp_path, monkeypatch):
         seen.append(session_env_reference_names())
         raise _Stop
 
-    monkeypatch.setattr(client_mcp_array, "mirror_for", _mirror_for)
+    monkeypatch.setattr(acp_client, "mirror_for", _mirror_for)
     client = AcpClient(work_dir=tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CODEX)
     client._extra_env = {_NAME: "http://127.0.0.1:1/mcp", "AWS_SESSION_TOKEN": "x"}
     with pytest.raises(_Stop):
