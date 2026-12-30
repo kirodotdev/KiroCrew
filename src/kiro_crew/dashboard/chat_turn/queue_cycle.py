@@ -1352,9 +1352,9 @@ async def _turn_record_outcome(turn: _ChatTurn) -> None:
     # cannot tell a read from a write, which made that label constant-true;
     # this is the same tuple the read-only-preparation check already reads,
     # so the names cost nothing extra to collect. None is retained: the
-    # service reduces them to one boolean and two numbers. A nudge turn
-    # labels its verdict only when its response lands; failed and cancelled
-    # turns keep the retry unlabelled.
+    # service reduces them to one boolean and two numbers. The landing includes
+    # a quiet repeat whose cancelled prompt the provider confirmed it kept.
+    # A synthetic completion settles the monitor but cannot label the verdict.
     turn_exit.outcome = _TurnOutcome(
         auth_required=turn._auth_required,
         memory_admitted=turn._memory_preparation_admitted,
