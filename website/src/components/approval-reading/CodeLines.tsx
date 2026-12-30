@@ -144,9 +144,7 @@ function CodeLine({ line }: { line: ReadingLine }) {
       {(tip?.k || shownPath) && (
         // Keeps focus on the part while the popover is pressed, so it stays open.
         <span ref={tipBox} id={id} role="tooltip" onPointerDown={e => e.preventDefault()} className={`absolute left-0 top-full z-20 max-w-[min(100%,24rem)] rounded-md border border-border-strong bg-bg-elevated px-2 py-1 font-body text-[12px] leading-4 text-text shadow-lg ${shownPath ? 'w-[24rem]' : 'w-max'}`}>
-          {tip?.k && <span className="block">{say({ k: tip.k, a: tip.a })}</span>}
-          {/* A command's meaning rests on its name being the usual program. */}
-          {tip?.k?.startsWith('p.') && <span className="block text-muted">{i18nT('components.approvalReading.path_note')}</span>}
+          {tip?.k && <span className="block whitespace-pre-line">{say({ k: tip.k, a: tip.a })}</span>}
           {shownPath && <PreviewBody path={shownPath} wrote={tip?.w} data={preview.data ?? (preview.isError ? { type: 'refused' } : undefined)} />}
           {shownPath && touch && open !== null && preview.data && preview.data.type !== 'missing' && preview.data.type !== 'refused' && (preview.data.type !== 'dir' || host?.onFolderOpen) && (
             <Btn type="button" onClick={() => { void openPath(open, shownPath); setPinned(null) }} className="mt-1 rounded-md border border-border-strong bg-transparent px-2 py-0.5 text-[12px] text-accent">
@@ -159,9 +157,35 @@ function CodeLine({ line }: { line: ReadingLine }) {
   )
 }
 
+/** The smallest area a finger is given, in CSS pixels. */
+const TAP = 44
+
+/** A tap that just misses a small part goes to the nearest one: a sign is one or two
+ *  characters wide. Nothing is drawn for it, so the code's layout is unchanged. */
+function tapNearest(box: HTMLElement, target: Element, x: number, y: number) {
+  if (target.closest('[data-testid="approval-part"], [role="tooltip"], button')) return
+  let nearest: HTMLElement | undefined
+  let best = Infinity
+  for (const part of box.querySelectorAll<HTMLElement>('[data-testid="approval-part"]')) {
+    for (const rect of part.getClientRects()) {
+      const dx = Math.max(rect.left - x, 0, x - rect.right)
+      const dy = Math.max(rect.top - y, 0, y - rect.bottom)
+      const reachable = dx <= Math.max(0, TAP - rect.width) / 2 && dy <= Math.max(0, TAP - rect.height) / 2
+      if (reachable && Math.hypot(dx, dy) < best) {
+        nearest = part
+        best = Math.hypot(dx, dy)
+      }
+    }
+  }
+  nearest?.focus()
+  nearest?.click()
+}
+
 export function CodeLines({ lines }: { lines: ReadingLine[] }) {
+  const touch = useIsTouchDevice()
   return (
-    <div className="font-mono text-[13px] leading-5 text-text [font-variant-ligatures:none]">
+    // Each part is a button of its own for keyboard and screen readers.
+    <div onClick={touch ? e => tapNearest(e.currentTarget, e.target as Element, e.clientX, e.clientY) : undefined} className="font-mono text-[13px] leading-5 text-text [font-variant-ligatures:none]">
       {lines.map(line => <CodeLine key={line.n} line={line} />)}
     </div>
   )

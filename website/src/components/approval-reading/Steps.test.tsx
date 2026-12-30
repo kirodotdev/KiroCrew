@@ -28,7 +28,7 @@ describe('approval reading', () => {
   const plain: ReadingStep = { title: { k: 's.define', a: { name: 'first' } }, lines: [] }
 
   it("boxes each step's command and leaves its words outside", () => {
-    render(<Steps steps={[plain, { ...plain, title: { k: 's.define', a: { name: 'second' } }, uses: [] }]} />)
+    render(<Steps steps={[plain, { ...plain, title: { k: 's.define', a: { name: 'second' } } }]} />)
     const boxes = screen.getAllByTestId('approval-code')
     expect(boxes).toHaveLength(2)
     for (const box of boxes) {

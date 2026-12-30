@@ -1,5 +1,8 @@
 {
   "normal_dirs": ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin", "/opt/homebrew/bin"],
+  "basic": ["rm", "rmdir", "cp", "mv", "ln", "ls", "cat", "chmod", "chown", "mkdir", "touch", "tee", "sed", "grep", "find", "tar", "unzip", "dd", "truncate", "shred", "curl", "wget", "rsync", "scp", "head", "tail", "wc", "sort", "uniq"],
+  "package_dirs": "/(\\.linuxbrew|homebrew|Cellar)/|^/nix/|/\\.nix-profile/|^/run/current-system/sw/|^/etc/profiles/per-user/",
+  "managed_dirs": "/((mise|\\.asdf|\\.pyenv|\\.rbenv|\\.nvm|\\.volta|\\.cargo|\\.rustup|\\.toolbox|\\.sdkman|\\.npm-packages|\\.npm-global|miniconda3?|anaconda3?|miniforge3?|mambaforge|\\.venv|venv)/(.*/)?(bin|shims)|\\.local/bin|n/bin|go/bin)/$",
   "programs": {
     "cd": "cd", "pushd": "cd", "ls": "ls", "cat": "cat", "grep": "grep", "rg": "grep", "find": "find",
     "head": "head", "tail": "tail", "wc": "wc", "sed": "sed", "awk": "awk", "sort": "sort", "uniq": "uniq",
@@ -22,7 +25,7 @@
     "npm install": "npm_install", "npm ci": "npm_install", "npm run": "npm_run", "npm test": "npm_test",
     "pip install": "pip_install", "pip3 install": "pip_install",
     "docker run": "docker_run", "docker rm": "docker_rm", "docker rmi": "docker_rm",
-    "kubectl delete": "kubectl_delete", "terraform destroy": "terraform_destroy"
+    "kubectl delete": "kubectl_delete", "terraform destroy": "terraform_destroy", "systemctl": "systemctl", "ps": "ps", "pgrep": "pgrep", "df": "df", "du": "du", "free": "free", "uptime": "uptime", "cut": "cut", "tr": "tr", "diff": "diff", "comm": "comm", "sha256sum": "sha256sum", "md5sum": "md5sum", "seq": "seq", "nproc": "nproc", "whoami": "whoami", "id": "id", "uname": "uname", "stat": "stat", "file": "file", "basename": "basename", "dirname": "dirname", "realpath": "realpath", "break": "break", "continue": "continue", "npx": "npx", "black": "black", "isort": "isort", "flake8": "flake8", "mypy": "mypy", "git rev-parse": "git_rev_parse", "git merge-base": "git_merge_base", "git ls-remote": "git_ls_remote", "git rev-list": "git_rev_list", "git cat-file": "git_cat_file", "git ls-files": "git_ls_files", "git for-each-ref": "git_for_each_ref", "git grep": "git_grep", "git merge-tree": "git_merge_tree", "git ls-tree": "git_ls_tree", "git cherry": "git_cherry", "git cherry-pick": "git_cherry_pick", "git bundle": "git_bundle", "git format-patch": "git_format_patch", "git archive": "git_archive", "git remote": "git_remote", "git init": "git_init", "git stash": "git_stash", "git apply": "git_apply"
   },
   "flags": {
     "rm": {"-r": "recursive", "-R": "recursive", "--recursive": "recursive", "-f": "force", "--force": "force", "-rf": "recursive_force", "-fr": "recursive_force"},

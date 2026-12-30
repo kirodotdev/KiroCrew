@@ -167,7 +167,7 @@ A step gets a table description only when its program name can be expected to me
 - A function defined in the command is described by its definition, even when it reuses a known name.
 - An alias defined in the command may or may not be expanded by the shell that runs it. A step that uses it is not checked.
 - A program given as a path, such as `./grep`, is not taken for the system one, unless the path is in a normal install place.
-- For a bare name, the gateway looks it up on its own `PATH` without running anything. A hit outside the normal install places is a local program with the same name, with no table description.
+- For a bare name, the gateway looks it up on its own `PATH` without running anything. A hit outside the normal install places is a local program with the same name, with no table description. A copy a person installed on purpose is not one: any program in a Linuxbrew or Nix folder, and any program other than a basic system command (`rm`, `cp`, `ls`, ...) in a version manager's folder. The lists are in `rules.json`.
 - When the command sets `PATH` or `BASH_ENV`, or runs `source`, `.` or `eval`, later bare names get no description.
 - A custom subcommand, such as a git alias or a cloud CLI alias, is not recognised.
 

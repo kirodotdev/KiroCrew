@@ -34,7 +34,6 @@ export interface ReadingBlock {
   bad?: boolean
   warn?: boolean
   /** For a function set up here: each call of it, and the row it is in. */
-  uses?: { text: string; step: number }[]
 }
 
 export interface ReadingStep extends ReadingBlock {

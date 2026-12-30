@@ -11,12 +11,11 @@ def _titles(reading):
     return [step["title"] for step in reading["steps"]]
 
 
-def test_a_definition_says_what_it_does_and_where_it_is_used():
+def test_a_definition_says_what_it_does_and_comes_last():
     steps = analyze(QUIET + "quiet ls /tmp/demo/build")["steps"]
 
-    assert steps[0]["title"] == {"k": "s.function_all"}
-    assert steps[0]["uses"] == [{"text": "quiet ls /tmp/demo/build", "step": 1}]
-    assert steps[1]["title"] == {"k": "p.ls", "q": "all"}
+    assert steps[0]["title"] == {"k": "d.list", "a": {"path": "/tmp/demo/build"}, "q": "all"}
+    assert steps[1]["title"] == {"k": "s.function_all"}
     assert not any(step.get("warn") or step.get("notes") for step in steps)
 
 
@@ -32,14 +31,14 @@ def test_a_definition_says_what_it_does_and_where_it_is_used():
 )
 def test_the_title_names_what_is_hidden(redirects, key):
     reading = analyze(f'q() {{ "$@"{redirects}; }}\nq ls')
-    assert reading["steps"][0]["title"]["k"] == key
+    assert reading["steps"][-1]["title"]["k"] == key
 
 
 def test_a_delete_through_a_function_is_a_delete():
     reading = analyze(QUIET + "quiet ls a; quiet rm -rf /tmp/x")
 
-    assert reading["steps"][-1]["bad"] is True
-    assert reading["steps"][-1]["title"] == {"k": "s.delete_tree", "a": {"path": "/tmp/x"}}
+    assert reading["steps"][-2]["bad"] is True
+    assert reading["steps"][-2]["title"] == {"k": "s.delete_tree", "a": {"path": "/tmp/x"}}
     assert [loss["noun"] for loss in reading["losses"]] == ["files"]
 
 
@@ -52,23 +51,23 @@ def test_a_script_file_reads_the_same_way():
     script = {"/w/c.sh": Script("#!/bin/bash\nset -e\n" + QUIET + "quiet ls /a\n")}
     blocks = analyze("bash /w/c.sh", script)["steps"][0]["scripts"][0]["blocks"]
 
-    assert [b for b in blocks if "uses" in b][0]["uses"][0]["text"] == "quiet ls /a"
-    assert blocks[-1]["title"] == {"k": "p.ls", "q": "all"}
+    assert blocks[-1]["title"] == {"k": "s.function_all"}
+    assert blocks[-2]["title"] == {"k": "d.list", "a": {"path": "/a"}, "q": "all"}
     assert not any(b.get("warn") for b in blocks)
 
 
 def test_a_call_that_redirects_claims_nothing_hidden():
     reading = analyze(QUIET + "quiet cat f > out")
-    assert "q" not in reading["steps"][-1]["title"]
+    assert "q" not in reading["steps"][0]["title"]
 
 
 def test_a_redirect_of_the_call_still_counts():
-    step = analyze('q() { "$@"; }\nq >out.txt ls')["steps"][-1]
-    assert "s.write_file" in [m["k"] for m in [step["title"], *step.get("notes", [])]]
+    step = analyze('q() { "$@"; }\nq >out.txt ls')["steps"][0]
+    assert "s.save_result" in [m["k"] for m in [step["title"], *step.get("notes", [])]]
 
 
-def test_an_unused_function_has_no_uses():
-    assert analyze(QUIET)["steps"][0]["uses"] == []
+def test_an_unused_function_says_so():
+    assert analyze(QUIET)["steps"][0]["title"] == {"k": "s.function_unused"}
 
 
 @pytest.mark.parametrize(
@@ -100,10 +99,13 @@ def test_an_unused_function_has_no_uses():
 def test_anything_else_is_not_read_through(command):
     reading = analyze(command)
 
-    assert not any("uses" in step or "q" in step["title"] for step in reading["steps"])
+    assert not any(
+        step["title"]["k"].startswith("s.function_") or "q" in step["title"]
+        for step in reading["steps"]
+    )
     assert reading["unchecked"] or any(step.get("warn") for step in reading["steps"])
 
 
 @pytest.mark.parametrize("call", ["quiet $CMD x", "quiet X=1 rm a", "quiet if x"])
 def test_an_unreadable_call_is_amber(call):
-    assert analyze(QUIET + call)["steps"][-1]["warn"] is True
+    assert analyze(QUIET + call)["steps"][0]["warn"] is True

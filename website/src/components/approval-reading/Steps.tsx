@@ -33,11 +33,11 @@ export function Disclosure({ label, initiallyOpen = false, children }: { label: 
 /** A row of words and the code they are about: side by side where the card is
  *  wide enough, on one surface. Where it is not, the code goes under its words
  *  and only the code is boxed, so the two tell apart without being read. */
-function Row({ warn, mark, own, lit, words, code }: { warn?: string; mark?: 'bad' | 'warn'; own?: boolean; lit?: boolean; words: ReactNode; code: ReactNode }) {
+function Row({ warn, mark, own, words, code }: { warn?: string; mark?: 'bad' | 'warn'; own?: boolean; words: ReactNode; code: ReactNode }) {
   return (
-    <div data-warn={warn} data-mark={mark} data-lit={lit ? '' : undefined} className={`${lit ? '@[34rem]:bg-bg-hover ' : ''}flex flex-col gap-1.5 @[34rem]:px-3 @[34rem]:py-2.5 @[34rem]:hover:bg-bg-hover @[34rem]:focus-within:bg-bg-hover @[34rem]:grid @[34rem]:grid-cols-[minmax(0,27%)_minmax(0,1fr)] @[34rem]:gap-x-5`}>
+    <div data-warn={warn} data-mark={mark} className="flex flex-col gap-1.5 @[34rem]:px-3 @[34rem]:py-2.5 @[34rem]:hover:bg-bg-hover @[34rem]:focus-within:bg-bg-hover @[34rem]:grid @[34rem]:grid-cols-[minmax(0,27%)_minmax(0,1fr)] @[34rem]:gap-x-5">
       <div className="flex min-w-0 select-none flex-col items-start gap-1">{words}</div>
-      <div data-testid="approval-code" data-command={own ? '' : undefined} className={`min-w-0 rounded-md border bg-[color-mix(in_srgb,black_5%,var(--bg))] px-2.5 py-2 @[34rem]:border-0 @[34rem]:bg-transparent @[34rem]:p-0 ${lit ? 'border-accent' : 'border-border'}`}>
+      <div data-testid="approval-code" data-command={own ? '' : undefined} className={`min-w-0 rounded-md border bg-[color-mix(in_srgb,black_5%,var(--bg))] px-2.5 py-2 @[34rem]:border-0 @[34rem]:bg-transparent @[34rem]:p-0 border-border`}>
         {/* A script's finding is marked on its own lines. */}
         {/* An amber tint reaches past a part's outline, the same on both sides; the code stays in place. */}
         <div className={mark === 'warn' ? '-mx-1.5 rounded-sm bg-[color-mix(in_srgb,var(--warn)_14%,transparent)] px-1.5' : ''}>{code}</div>
@@ -73,24 +73,8 @@ function scriptLosses(step: ReadingStep): string[] {
   return [...new Set(messages.map(say))].filter(loss => !said.has(loss))
 }
 
-/** Where a function set up in this step is used. Pointing at a use lights its row. */
-function Uses({ uses, onPoint }: { uses: NonNullable<ReadingBlock['uses']>; onPoint: (step: number | null) => void }) {
-  const words = 'font-body text-[12px] leading-4 text-text'
-  if (uses.length === 0) return <div className={words}>{i18nT('components.approvalReading.used_none')}</div>
-  const [first] = uses
-  return (
-    <div className="flex flex-col items-start gap-1">
-      <div className={words}>{uses.length === 1 ? i18nT('components.approvalReading.used_below') : i18nT('components.approvalReading.used_times', { count: uses.length })}</div>
-      {uses.length === 1 && (
-        <code tabIndex={0} onMouseEnter={() => onPoint(first.step)} onMouseLeave={() => onPoint(null)} onFocus={() => onPoint(first.step)} onBlur={() => onPoint(null)} className="max-w-full cursor-default rounded-sm border-border font-mono text-[12px] break-all text-text @[34rem]:border @[34rem]:px-1">{showInvisible(first.text)}</code>
-      )}
-    </div>
-  )
-}
-
 /** A script's text: its own rows, under the step that runs it. */
 function Script({ name, blocks, open, onToggle }: { name: string; blocks: ReadingBlock[]; open: boolean; onToggle: () => void }) {
-  const [lit, setLit] = useState<number | null>(null)
   const body = useRef<HTMLDivElement>(null)
   const was = useRef(open)
   // Opening a long script brings its marked line into view.
@@ -104,7 +88,7 @@ function Script({ name, blocks, open, onToggle }: { name: string; blocks: Readin
       {open && (
         <div ref={body} className="flex flex-col gap-4 pl-3 pt-1.5 @[34rem]:gap-0 @[34rem]:divide-y @[34rem]:divide-border @[34rem]:border-t @[34rem]:border-border @[34rem]:pl-0 @[34rem]:pt-0">
           {blocks.map((block, b) => (
-            <Row key={b} mark={block.bad ? 'bad' : warnOf(block) ? 'warn' : undefined} warn={warnOf(block)} lit={lit === b} words={<><Words block={block} />{block.uses && <Uses uses={block.uses} onPoint={setLit} />}</>} code={<CodeLines lines={block.lines} />} />
+            <Row key={b} mark={block.bad ? 'bad' : warnOf(block) ? 'warn' : undefined} warn={warnOf(block)} words={<Words block={block} />} code={<CodeLines lines={block.lines} />} />
           ))}
         </div>
       )}
@@ -112,7 +96,7 @@ function Script({ name, blocks, open, onToggle }: { name: string; blocks: Readin
   )
 }
 
-function Step({ step, lit, onPoint }: { step: ReadingStep; lit: boolean; onPoint: (step: number | null) => void }) {
+function Step({ step }: { step: ReadingStep }) {
   const [open, setOpen] = useState(false)
   const [shut, setShut] = useState<string[]>([])
   const item = useRef<HTMLLIElement>(null)
@@ -131,12 +115,10 @@ function Step({ step, lit, onPoint }: { step: ReadingStep; lit: boolean; onPoint
     <li ref={item} data-testid="approval-step" data-bad={step.bad ? losses[0] ?? say(step.title) : undefined} className="flex flex-col gap-1.5 @[34rem]:gap-0 @[34rem]:[&>button]:mx-3 @[34rem]:[&>button]:mb-2">
       <Row
         own
-        lit={lit}
         warn={warnOf(block)}
         words={
           <>
             <Words block={block} />
-            {step.uses && <Uses uses={step.uses} onPoint={onPoint} />}
             {/* Above the script: the headline's risk always has a step in view. */}
             {losses.map(loss => (
               <Btn key={loss} type="button" data-offline-local="" data-testid="approval-script-loss" onClick={point} className="self-start border-0 bg-transparent p-0 text-left font-body text-[13px] font-medium leading-5 break-words text-danger hover:bg-transparent hover:underline">{loss}</Btn>
@@ -169,12 +151,11 @@ function copyWhole(event: ClipboardEvent<HTMLElement>, command?: string) {
 /** The steps, one row each. Narrow, they stand further apart than a step's words
  *  do from its code; wide, they share one surface. */
 export function Steps({ steps, command }: { steps: ReadingStep[]; command?: string }) {
-  const [lit, setLit] = useState<number | null>(null)
   return (
     <div className="@container" onCopy={e => copyWhole(e, command)}>
       <ol className="m-0 flex list-none flex-col gap-4 p-0 pt-3 @[34rem]:pt-0 @[34rem]:gap-0 @[34rem]:divide-y @[34rem]:divide-border @[34rem]:overflow-hidden @[34rem]:rounded-md @[34rem]:border @[34rem]:border-border @[34rem]:bg-[color-mix(in_srgb,black_5%,var(--bg))]">
         {steps.map((step, i) => (
-          <Step key={i} step={step} lit={lit === i} onPoint={setLit} />
+          <Step key={i} step={step} />
         ))}
       </ol>
     </div>

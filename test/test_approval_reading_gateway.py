@@ -140,9 +140,9 @@ def test_a_teammate_gets_the_loss_lines_of_a_script_without_its_text(tmp_path):
 @pytest.mark.parametrize(
     "command, key",
     [
-        ("tar -czf out.tgz build", "p.tar_create"),
-        ("tar xzf out.tgz", "p.tar_extract"),
-        ("tar -tzf out.tgz", "p.tar"),
+        ("tar -czf out.tgz build", "d.pack"),
+        ("tar xzf out.tgz", "d.unpack"),
+        ("tar -tzf out.tgz", "d.pack_list"),
     ],
 )
 def test_tar_says_which_way_it_goes(command, key):

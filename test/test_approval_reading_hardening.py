@@ -725,11 +725,14 @@ def test_more_than_reading_one_file_is_not_named_as_shown(command: str) -> None:
 def test_a_path_with_a_variable_is_named_as_written() -> None:
     reading = analyzer.analyze('echo hi > "$HOME/x"')
 
-    assert reading["steps"][0]["title"] == {"k": "s.write_file", "a": {"path": "$HOME/x"}}
+    assert reading["steps"][0]["title"] == {
+        "k": "s.write_text",
+        "a": {"text": "hi", "path": "$HOME/x"},
+    }
 
 
 def test_a_path_made_by_a_command_is_not_named() -> None:
-    assert "s.write_file" not in _keys('echo hi > "$(date).log"')
+    assert not {"s.write_file", "s.write_text"} & set(_keys('echo hi > "$(date).log"'))
 
 
 @pytest.mark.parametrize("command", ["set -o noclobber", "set -C"])

@@ -9,23 +9,46 @@ be trusted to mean, and anything not understood is "not checked", never harmless
 
 from __future__ import annotations
 
-import functools
-import json
 import posixpath
 import re
-import shlex
-from dataclasses import dataclass, field
-from importlib import resources
-from pathlib import PurePosixPath
-from typing import Any, Callable, Mapping, NamedTuple, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from kiro_crew.security import soft_confirm
 from kiro_crew.security.shell_commands import SUBST, HereDoc, ShellCommand, ShellWord, read_commands
 
+from .chips import chips, has_row, merged, option
+from .destroys import _Destroys
 from .functions import PassThrough, pass_throughs
 from .paths import first_move, home_kept, literal_path, operands
 from .python_code import Effect, read_python
+from .sentences import MARK, Context, describe
+from .sentences import name as said_name
+from .sentences import names as said_names
+from .signs import scan_signs, with_signs
 from .source import Numbering, Part, lines_of, python_comments, read_in_full, shell_comments
+from .steps import (
+    _DELETE,
+    _NETWORK,
+    _PROGRAM,
+    _READ,
+    _SCRIPT,
+    _WRITE,
+    Script,
+    _action_first,
+    _installed,
+    _msg,
+    _names,
+    _Note,
+    _part,
+    _printed,
+    _Reading,
+    _short_flag,
+    _shown,
+    _Step,
+    _value,
+    _variable_path,
+    rules,
+)
 
 #: A longer command is shown raw: the bound keeps one hostile call from occupying a
 #: worker thread while its card waits to be raised.
@@ -52,7 +75,17 @@ _WRAPPERS = {
 }
 #: Programs whose own work is project code this reading never opens.
 _OPAQUE = frozenset(
-    {"make", "npm_run", "npm_test", "npm_install", "pip_install", "pytest", "docker_run", "node"}
+    {
+        "make",
+        "npm_run",
+        "npm_test",
+        "npm_install",
+        "pip_install",
+        "pytest",
+        "docker_run",
+        "node",
+        "npx",
+    }
 )
 _ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\+?=(.*)$", re.DOTALL)
 _PYTHON = re.compile(r"^python(\d(\.\d+)?)?$")
@@ -60,27 +93,13 @@ _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 #: Writing to one of these overwrites nothing.
 _SINKS = frozenset({"/dev/null", "/dev/stderr", "/dev/stdout"})
 _SPLIT = frozenset({";", "&&", "||", "\n", "&", ""})
-#: How much a step's heading deserves an effect over the others of the same step.
-_DELETE, _UNCHECKED, _SCRIPT, _WRITE, _CLOUD, _NETWORK, _PROGRAM, _READ = (
-    100,
-    90,
-    80,
-    60,
-    55,
-    50,
-    45,
-    20,
-)
-
-
 _FIND_ACTIONS = frozenset({"-delete", "-exec", "-execdir", "-ok", "-okdir"})
-_FIND_OPERANDS = frozenset(
-    {"-name", "-iname", "-path", "-ipath", "-regex", "-iregex", "-lname", "-ilname"}
-)
 _FIND_OUTPUTS = frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"})
 #: With one of these, ``find`` may print something other than the files it finds.
-_FIND_NOT_LISTING = _FIND_OUTPUTS | (_FIND_ACTIONS - {"-delete"}) | frozenset(
-    {"-printf", "-ls", "-help", "--help", "-version", "--version", "-files0-from"}
+_FIND_NOT_LISTING = (
+    _FIND_OUTPUTS
+    | (_FIND_ACTIONS - {"-delete"})
+    | frozenset({"-printf", "-ls", "-help", "--help", "-version", "--version", "-files0-from"})
 )
 #: Programs that leave every file's content as it was. After any other one, a
 #: script's text on disk may not be what will run.
@@ -94,185 +113,14 @@ _KEEPS_FILES = frozenset(
 _SHELL_FLAGS = re.compile(r"-[euxvlc]+")
 _SHELL_OPTIONS = frozenset({"pipefail", "errexit", "nounset", "xtrace"})
 _PYTHON_FLAGS = re.compile(r"-[bBdEiIOPqRsSuv]*[cm]?")
-#: Short flags of ``git clean`` and ``git push`` that take no value of their own.
-_DRY_RUN = re.compile(r"-[dfiqvuxX]*n[dfiqvuxXn]*")
-_FILE_NAME = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
 #: Builtins that set variables and leave files alone.
 _REBINDS = frozenset({"read", "unset", "declare", "local", "readonly", "typeset", "for"})
 #: One backtick substitution. Matching left to right pairs the ticks.
 _BACKTICKS = re.compile(r"`[^`]*`")
-#: ``git push`` / ``git clean`` flags that take no value, so none can swallow a ``-n``.
-_VALUELESS = re.compile(
-    r"-[dfiqnvuxX]+|--(?:dry-run|force|force-with-lease(?:=.*)?|quiet|verbose|tags|all|delete|mirror)"
-)
-
-
-#: A word that is one variable and nothing else, quoted or not.
-_REFERENCE = re.compile(r'("?)\$(\{)?([A-Za-z_]\w*)(?(2)\})\1')
-#: Operation verbs that say on their own what is done to the rest of the name.
-_SURE_VERBS = ("list", "describe", "get", "create", "delete")
-
-
-class Script(NamedTuple):
-    """A script file the caller read: its text, or why there is none."""
-
-    text: str | None
-    reason: str = ""
-
-
-@functools.lru_cache(maxsize=1)
-def rules() -> dict[str, Any]:
-    """The shipped rule table (``rules.json``)."""
-    return json.loads((resources.files(__package__) / "rules.json").read_text(encoding="utf-8"))
-
-
-def _msg(key: str, **args: str) -> dict[str, Any]:
-    return {"k": key, "a": args} if args else {"k": key}
-
-
-@dataclass
-class _Note:
-    msg: dict[str, Any]
-    rank: int
-    tone: str = ""
-
-
-@dataclass
-class _Step:
-    notes: list[_Note] = field(default_factory=list)
-    said: set[tuple[Any, ...]] = field(default_factory=set)
-    scripts: list[dict[str, Any]] = field(default_factory=list)
-    bad: bool = False
-    fold: tuple[int, int] | None = None
-    #: The pass-through functions defined here.
-    defines: list[str] = field(default_factory=list)
-
-    def say(self, key: str, rank: int, tone: str = "", **args: str) -> None:
-        said = (key, *sorted(args.items()))
-        if said not in self.said:
-            self.said.add(said)
-            self.notes.append(_Note(_msg(key, **args), rank, tone))
-
-
-def _action_first(notes: list[_Note]) -> list[_Note]:
-    """*notes* with what the step does ahead of an amber "not known" one."""
-    if notes and notes[0].tone == "warn":
-        for note in notes[1:]:
-            if not note.tone and note.rank >= _PROGRAM:
-                return [note, *(n for n in notes if n is not note)]
-    return notes
-
-
-@dataclass
-class _Reading:
-    """What is learned as the command is walked in order."""
-
-    files: Mapping[str, Script]
-    locate: Callable[[str], str | None] | None
-    losses: dict[str, int] = field(default_factory=dict)
-    unchecked: bool = False
-    wanted: list[str] = field(default_factory=list)
-    functions: set[str] = field(default_factory=set)
-    aliases: set[str] = field(default_factory=set)
-    path_changed: bool = False
-    #: Variables set to plain text by the command itself.
-    values: dict[str, str] = field(default_factory=dict)
-    folder: str | None = ""
-    #: ``cd`` has run, and a later command runs even if it failed.
-    moved: bool = False
-    adrift: bool = False
-    #: Where the last ``cd`` ended in the command.
-    cd_end: int = 0
-    #: A command that may have changed files has been passed.
-    dirty: bool = False
-    written: dict[str, str | None] = field(default_factory=dict)
-    steps: int = 0
-
-    def lose(self, step: _Step, noun: str, count: int = 0) -> None:
-        """Record something irreversible. A count of 0 means "how many is unknown"."""
-        step.bad = True
-        if noun in self.losses:
-            count = self.losses[noun] + count if count and self.losses[noun] else 0
-        self.losses[noun] = count
-
-    def unread(self, step: _Step, key: str, **args: str) -> None:
-        self.unchecked = True
-        step.say(key, _UNCHECKED, "warn", **args)
-
-    def join(self, path: str) -> str:
-        """*path* from the folder the command is in by now; "" when that is unknown."""
-        if ".." in PurePosixPath(path).parts:
-            # After a link, ".." is not the folder written before it.
-            return ""
-        if path.startswith(("/", "~")):
-            return posixpath.normpath(path)
-        if self.folder is None:
-            return ""
-        return posixpath.normpath(posixpath.join(self.folder, path))
 
 
 class _Too(Exception):
     """The command is past a bound; it is shown raw."""
-
-
-def _name_end(text: str, at: int) -> int:
-    """Where the run of name characters that starts at *at* ends."""
-    while at < len(text) and (text[at].isalnum() or text[at] == "_"):
-        at += 1
-    return at
-
-
-def _variable_path(raw: str) -> tuple[bool, str] | None:
-    """Whether *raw* is in double quotes, and the text inside: a path made of plain
-    characters and ``$name`` / ``${name}``. None for anything else.
-
-    One pass, no pattern: the text is the model's, and no input may take long.
-    """
-    quoted = len(raw) > 1 and raw[0] == raw[-1] == '"'
-    text = raw[1:-1] if quoted else raw
-    at = 0
-    while at < len(text):
-        if text[at] == "$":
-            braced = text.startswith("{", at + 1)
-            name = at + (2 if braced else 1)
-            at = _name_end(text, name)
-            if at == name or (braced and not text.startswith("}", at)):
-                return None
-            at += braced
-        elif text[at].isalnum() or text[at] in "_./~-":
-            at += 1
-        else:
-            return None
-    return (quoted, text) if text else None
-
-
-def _short_flag(word: str, letters: str) -> bool:
-    """Whether *word* is a cluster of short flags (``-xyz``) holding one of *letters*."""
-    cluster = word[1:]
-    return (
-        word.startswith("-")
-        and cluster.isascii()
-        and cluster.isalpha()
-        and any(letter in cluster for letter in letters)
-    )
-
-
-def _value(word: ShellWord) -> str | None:
-    """The word's text after quoting, or None when it is decided at run time."""
-    raw = word.raw
-    if SUBST in raw or "`" in raw or "$(" in raw:
-        return None
-    try:
-        tokens = shlex.split(raw, posix=True)
-    except ValueError:
-        return None
-    if len(tokens) != 1:
-        return "" if not tokens else None
-    # A substituted value is never worked out: the card names only what is written.
-    # ``$'...'`` is one too: its escapes are not decoded here.
-    if "$'" in raw or ("$" in tokens[0] and "'" not in raw):
-        return None
-    return tokens[0]
 
 
 def _glued_backtick(source: str) -> bool:
@@ -286,49 +134,8 @@ def _glued_backtick(source: str) -> bool:
     )
 
 
-def _shown(word: ShellWord) -> str:
-    """The word without its quoting, or as written when something stands in it."""
-    value = _value(word)
-    return word.raw if value is None else value
-
-
 def _is_python(name: str) -> bool:
     return bool(_PYTHON.fullmatch(name))
-
-
-def _part(word: ShellWord, cls: str = "", tip: str = "", **args: str) -> Part:
-    return Part(word.start, word.end, cls, tip, args or None)
-
-
-def _counted(args: list[ShellWord]) -> list[str | None]:
-    """Each target of a removal, or None when it may stand for several.
-
-    A name in double quotes with plain variables in it is one name.
-    """
-    out: list[str | None] = []
-    for word in args:
-        value = _shown(word)
-        if value.startswith("-"):
-            continue
-        quoted = _variable_path(word.raw)
-        if quoted and quoted[0]:
-            out.append("one")
-        else:
-            out.append(None if "$" in value else value)
-    return out
-
-
-def _count(targets: list[str | None]) -> int:
-    if not targets or any(t is None or any(c in t for c in "*?[{") for t in targets):
-        return 0
-    return len(targets)
-
-
-def _names(targets: list[str]) -> str:
-    """The targets as written, or "?" when a ``$(...)`` cut one short or stands in it."""
-    if any(SUBST in t or t.endswith("$") for t in targets):
-        return "?"
-    return ", ".join(targets)
 
 
 def _as_written(command: ShellCommand) -> bool:
@@ -432,22 +239,12 @@ def _plain_values(source: str, top: list[ShellCommand]) -> dict[str, str]:
     return found
 
 
-def _operation_tip(service: str, operation: str) -> tuple[str, dict[str, str]]:
-    """What *operation* does, or no tip when that is not certain."""
-    if f"{service} {operation}" in rules()["cloud_operations"]:
-        return f"aws.op_{service}_{operation}".replace("-", "_"), {}
-    verb, _, thing = operation.partition("-")
-    if verb in _SURE_VERBS and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", thing):
-        return f"aws.verb_{verb}", {"thing": thing.replace("-", " ")}
-    return "", {}
-
-
 def _flag_tip(program: str, raw: str) -> str:
     tip = rules()["flags"].get(program, {}).get(raw.split("=", 1)[0])
     return f"f.{tip}" if tip else ""
 
 
-class _Shell:
+class _Shell(_Destroys):
     """One shell source (the command, inline code or a script) read in order."""
 
     def __init__(self, source: str, reading: _Reading, depth: int, numbering: Numbering) -> None:
@@ -456,6 +253,8 @@ class _Shell:
         self.depth = depth
         self.numbering = numbering
         self.parts: list[Part] = []
+        #: The meanings of options and values, laid over *parts* at the end.
+        self.chips: list[Part] = []
         #: Where each span of *parts* first stands, filled up to ``indexed``.
         self.spans: dict[tuple[int, int], int] = {}
         self.indexed = 0
@@ -493,7 +292,8 @@ class _Shell:
     def steps(self) -> list[dict[str, Any]]:
         every = list(read_commands(self.source, heredocs=True))
         top = list(read_commands(self.source, heredocs=True, nested=False))
-        if _glued_backtick(self.source):
+        # The character that marks a worded name in a line: text holding it is shown raw.
+        if MARK in self.source or _glued_backtick(self.source):
             # A backtick cuts a word short, so no name after it can be trusted.
             raise _Too
         groups = self._groups(top)
@@ -517,8 +317,6 @@ class _Shell:
             if self.depth == 0 or self.local
             else {}
         )
-        #: Each call read through a function, as written, with the step it is in.
-        calls: dict[str, list[dict[str, Any]]] = {name: [] for name in through}
         # A definition is one step, however many commands its braces hold.
         joined: list[list[ShellCommand]] = []
         for group in groups:
@@ -538,6 +336,7 @@ class _Shell:
                 literal[doc.start : doc.end] = b"\1" * (doc.end - doc.start)
         # A body is certain only at the top, in a plain command with no substitution.
         self.plain = self.depth == 0 and len(every) == len(top) and _plain(top)
+        signs = self._signs(top, every, through)
         starts = [0] + [g[0].steps[0].start for g in groups[1:]]
         ends = starts[1:] + [len(self.source)]
         heads = [
@@ -549,7 +348,7 @@ class _Shell:
         self.heads = {c.words[-1].start for c in heads}
         out: list[dict[str, Any]] = []
         hits_before = 0
-        defining: list[tuple[dict[str, Any], list[str]]] = []
+        defining: list[dict[str, Any]] = []
         for start, end in zip(starts, ends):
             step = _Step()
             inside = [c for c in every if c.steps and start <= c.steps[0].start < end]
@@ -561,19 +360,21 @@ class _Shell:
                     # The body is not run here; the calls below are read instead.
                     if defined.name not in step.defines:
                         step.defines.append(defined.name)
-                        step.say(f"s.function_{defined.hides or 'same'}", _PROGRAM)
+                        written = re.findall(
+                            rf"(?<![\w.-]){re.escape(defined.name)}(?![\w.-])", self.source
+                        )
+                        kind = (defined.hides or "same") if len(written) > 1 else "unused"
+                        step.say(f"s.function_{kind}", _PROGRAM)
                     continue
                 called, handed = _called(command, through)
                 if not called:
                     self._command(command, step)
                 else:
-                    text = self.source[command.words[0].start : command.words[-1].end]
-                    calls[called.name].append({"text": text, "step": len(out)})
                     noted = len(step.notes)
                     self._command(handed, step)
                     for note in step.notes[noted:]:
                         # A call that redirects also changes a file: claim nothing hidden.
-                        if called.hides and note.tone != "bad" and not command.redirects:
+                        if called.hides and not note.tone and not command.redirects:
                             note.msg["q"] = called.hides
                 if self.depth == 0 and self.reading.moved:
                     self.reading.adrift |= command.separator not in ("", "&&", "|")
@@ -595,12 +396,18 @@ class _Shell:
                     name = " ".join([hit.row.cli, *hit.row.service])
                     step.say("s.cloud_irreversible", _DELETE, "bad", name=name)
                     self.reading.lose(step, "cloud_resource")
-            notes = sorted(step.notes, key=lambda n: -n.rank)
+            # With nothing to warn of, the lines follow the order things happen in.
+            toned = any(n.tone for n in step.notes)
+            notes = sorted(step.notes, key=lambda n: -n.rank) if toned else list(step.notes)
+            parts = with_signs(
+                merged([p for p in self.parts + self.chips if p.end > start and p.start < end]),
+                [s for s in signs if start <= s.start < end],
+            )
             lines = lines_of(
                 self.source,
                 start,
                 end,
-                self.parts,
+                parts,
                 self.skip,
                 self.numbering,
                 self.bodies,
@@ -608,8 +415,12 @@ class _Shell:
             )
             if not lines and not notes:
                 continue
-            if not notes and out and self.source[start:end].strip().rstrip(";") == "}":
-                # A closing brace ends the step above; it is no step of its own.
+            if (
+                not notes
+                and out
+                and self.source[start:end].strip().rstrip(";") in ("}", "done", "fi")
+            ):
+                # A closing word ends the step above; it is no step of its own.
                 out[-1]["lines"] += lines
                 continue
             if not step.bad:
@@ -617,16 +428,12 @@ class _Shell:
             title = notes[0] if notes else _Note(_msg("s.control"), 0)
             entry: dict[str, Any] = {"title": title.msg, "lines": lines}
             if step.defines:
-                defining.append((entry, step.defines))
+                defining.append(entry)
             if title.tone == "warn":
                 entry["warn"] = True
             if step.bad:
                 entry["bad"] = True
-            rest = [
-                {**n.msg, "tone": n.tone} if n.tone else n.msg
-                for n in notes[1:]
-                if n.rank >= _PROGRAM or n.tone
-            ]
+            rest = [{**n.msg, "tone": n.tone} if n.tone else n.msg for n in notes[1:]]
             if rest:
                 entry["notes"] = rest
             if step.scripts:
@@ -636,9 +443,28 @@ class _Shell:
                 if len(inner) > FOLD_LINES:
                     entry["fold"] = [inner[0], inner[-1]]
             out.append(entry)
-        for entry, names in defining:
-            entry["uses"] = [use for name in names for use in calls[name]]
-        return out
+        # A shortcut's definition is no step of the work: it is explained last.
+        return [e for e in out if e not in defining] + defining
+
+    def _signs(
+        self,
+        top: list[ShellCommand],
+        every: list[ShellCommand],
+        through: Mapping[str, PassThrough],
+    ) -> list[Part]:
+        """A part for each shell sign and each written name of a helper."""
+        calls: dict[str, list[list[str]]] = {name: [] for name in through}
+        names = [(self.source.index(n, f.start), n) for n, f in through.items()]
+        for command in every:
+            called, handed = _called(command, through)
+            if called:
+                calls[called.name].append([w.raw for w in handed.argv if w.raw not in _KEYWORDS])
+                name = next(w for w in command.argv if w.raw not in _KEYWORDS)
+                names.append((name.start, called.name))
+        # A here-document's body is its reader's input, not shell read here.
+        docs = [(d.start, d.tail if d.tail > d.end else d.end) for c in top for d in c.heredocs]
+        values = self.reading.values if self.depth == 0 else {}
+        return scan_signs(self.source, sorted(self.skip + docs), values, through, calls, names)
 
     # -- one command ------------------------------------------------------
 
@@ -657,7 +483,14 @@ class _Shell:
             argv = argv[2:]
             while argv and argv[0].raw in _KEYWORDS:
                 argv.pop(0)
-        if argv and argv[0].raw in ("for", "case", "function", "select"):
+        if len(argv) > 3 and argv[0].raw == "for" and argv[2].raw == "in":
+            listed = said_names([_shown(w) for w in argv[3:]])
+            reading.loops[argv[1].raw] = listed
+            self.chips.append(option(argv[1], "loop_name"))
+            self.chips += chips("for", [_shown(w) for w in argv[3:]], argv[3:])
+            step.say("d.each", _READ, path=listed)
+            argv = []
+        elif argv and argv[0].raw in ("for", "case", "function", "select"):
             step.say("s.control", _READ)
             argv = []
         assigned: list[tuple[str, ShellWord]] = []
@@ -665,15 +498,28 @@ class _Shell:
             assigned.append((match.group(1), argv[0]))
             argv.pop(0)
         for name, word in assigned:
+            if "$" not in word.raw and "`" not in word.raw:
+                profile = re.fullmatch(
+                    r"--profile[= ](\S+)", (_value(word) or "").partition("=")[2]
+                )
+                self.chips.append(
+                    option(word, "account", name=profile[1])
+                    if profile
+                    else option(word, "saved", name=name)
+                )
             if name in ("PATH", "BASH_ENV", "LD_PRELOAD", "PYTHONPATH"):
                 reading.path_changed = True
                 step.say("s.path_changed", _PROGRAM, "warn", name=name)
             if not argv:
                 step.say("s.define", 10, name=name)
+        before = len(step.notes)
         self._redirects(command, argv, step)
+        redirected = step.notes[before:]
+        del step.notes[before:]
         if argv:
             self._paths(argv)
             self._program(command, argv, step, wrapped=False)
+        step.notes += redirected
 
     def _redirects(self, command: ShellCommand, argv: list[ShellWord], step: _Step) -> None:
         reading = self.reading
@@ -710,8 +556,7 @@ class _Shell:
                 # is still not a known file, so nothing is taken to be read back.
                 named = _variable_path(target.raw) if target else None
                 if named:
-                    key = "s.append" if ">>" in op else "s.write_file"
-                    step.say(key, _WRITE, path=named[1])
+                    self._save(op, argv, body, step, named[1])
                 else:
                     step.say("s.write_unknown", _WRITE)
                 reading.dirty = True
@@ -719,10 +564,7 @@ class _Shell:
             if not path or path.isdigit() or path == "-" or path in _SINKS:
                 continue
             append = ">>" in op
-            key = "s.append" if append else "s.write_file"
-            if not append and path.endswith((".sh", ".py")):
-                key = "s.write_script"
-            step.say(key, _WRITE, path=path)
+            self._save(op, argv, body, step, path)
             if target:
                 self.parts.append(
                     _part(target, "", "w.append_to" if append else "w.write_to", path=path)
@@ -747,6 +589,31 @@ class _Shell:
             else:
                 kept = sure and not append
                 reading.written[joined] = body.body if body is not None and kept else None
+
+    def _save(
+        self, op: str, argv: list[ShellWord], body: HereDoc | None, step: _Step, path: str
+    ) -> None:
+        """The line for a redirect of *argv*'s result into *path*."""
+        append = ">>" in op
+        said = said_name(path)
+        program = _value(argv[0]) if argv else None
+        if program in ("echo", "printf"):
+            self._wrote_text(_printed(program, [_shown(w) for w in argv[1:]]), append, said, step)
+        elif argv and body is None and not op.startswith("2"):
+            step.say("s.add_result" if append else "s.save_result", _WRITE, path=said)
+        else:
+            key = "s.append" if append else "s.write_file"
+            if not append and path.endswith((".sh", ".py")):
+                key = "s.write_script"
+            step.say(key, _WRITE, path=said)
+
+    def _wrote_text(self, text: str, append: bool, path: str, step: _Step) -> None:
+        """The line for *text* going into the file *path*."""
+        verb = "append" if append else "write"
+        if text:
+            step.say(f"s.{verb}_text", _WRITE, text=text, path=path)
+        else:
+            step.say(f"s.{verb}_some_text", _WRITE, path=path)
 
     def _folder_kept(self, word: ShellWord) -> bool:
         """Whether a relative path at *word* is still read from ``reading.folder``."""
@@ -817,7 +684,8 @@ class _Shell:
             found = reading.locate(name)
             if found is None:
                 return ("u.not_found", name)
-            if posixpath.dirname(found) not in rules()["normal_dirs"]:
+            folder = posixpath.dirname(found)
+            if folder not in rules()["normal_dirs"] and not _installed(name, folder):
                 return ("u.local_program", name)
         return None
 
@@ -853,6 +721,9 @@ class _Shell:
             self._script(head, name, "python" if name.endswith(".py") else "shell", step)
             return
         values = [_shown(w) for w in args]
+        usual = None
+        if doubt and doubt[0] in ("u.local_program", "u.path_changed") and "/" not in name:
+            usual = head
         if (
             doubt == ("u.local_program", name)
             and name in ("python", "python3")
@@ -869,6 +740,7 @@ class _Shell:
             step,
             head=None if doubt else head,
             doubted=bool(doubt),
+            usual=usual if doubt else None,
         )
 
     def _wrapped(
@@ -900,10 +772,10 @@ class _Shell:
                 index += 1
             else:
                 break
+        own = args[:index]
+        self.chips += chips(wrapper, [_shown(w) for w in own], own)
         if wrapper == "sudo":
             step.say("s.as_admin", _PROGRAM, "warn")
-        if wrapper == "xargs" and self._takes_found(command):
-            step.say("s.from_find", _PROGRAM)
         if index < len(args):
             self._program(command, args[index:], step, wrapped=True)
             if wrapper == "xargs":
@@ -937,11 +809,15 @@ class _Shell:
         *,
         head: ShellWord | None = None,
         doubted: bool = False,
+        usual: ShellWord | None = None,
     ) -> None:
         """Read *program* run with *values*; *args* are their words, to mark."""
         reading = self.reading
         table = rules()["programs"]
         base = "python" if _is_python(program) else program
+        fed, reading.fed = reading.fed, None
+        if base in ("echo", "printf") and command.separator == "|" and not command.redirects:
+            reading.fed = _printed(base, values)
         positional = [(i, v) for i, v in enumerate(values) if not v.startswith("-")]
         sub = positional[0][1] if positional else ""
         key = f"{base} {sub}" if f"{base} {sub}" in table else base
@@ -956,14 +832,31 @@ class _Shell:
                 if i in word_of and word_of[i].raw.startswith("-"):
                     tip = _flag_tip(key if key in rules()["flags"] else base, value)
                     self.parts.append(_part(word_of[i], "fl", tip))
+        if not doubted and (ident or base in ("aws", "git", "docker")):
+            self.chips += chips(self._chip_key(base, values), values, args)
+        if usual is not None and ident:
+            # The words mean what they usually mean; this program may not.
+            tips = [_part(usual, "kw", f"p.{ident}")]
+            for i, value in enumerate(values):
+                if i in word_of and word_of[i].raw.startswith("-"):
+                    tip = _flag_tip(key if key in rules()["flags"] else base, value)
+                    tips.append(_part(word_of[i], "fl", tip))
+            tips += chips(self._chip_key(base, values), values, args)
+            # What the program and its options usually do; a value is what it is.
+            hedged = {usual.start} | {w.start for w in args if w.raw.startswith("-")}
+            self.chips += [
+                (
+                    p._replace(tip="o.usually", args={**(p.args or {}), "of": p.tip})
+                    if p.tip and p.start in hedged
+                    else p
+                )
+                for p in merged(tips)
+            ]
         for i, word in word_of.items():
             if word.raw[:1] in ("'", '"'):
                 self.parts.append(_part(word, "st"))
         targets = [v for _, v in positional]
-        deletes = base == "rsync" and any(
-            v.startswith(("--del", "--remove-source")) for v in values
-        )
-        if deletes or (base == "awk" and any(re.search(r"system|[|>]", v) for v in values)):
+        if base == "awk" and any(re.search(r"system|[|>]", v) for v in values):
             reading.unread(step, "u.unknown", name=base)
 
         if base in ("alias",):
@@ -986,7 +879,7 @@ class _Shell:
         elif base in ("pushd", "popd"):
             reading.folder = None
             # Bare, it goes back to a folder this reader does not keep.
-            step.say("s.folder", 15, path=targets[0] if targets else "-")
+            step.say("s.folder", 15, path=said_name(targets[0]) if targets else "-")
         elif base == "cd":
             target = targets[0] if targets else "-" if "-" in values else "~"
             unknown = "$" in target or target == "-" or SUBST in target
@@ -1006,30 +899,18 @@ class _Shell:
             reading.folder = None if unknown or not first else (reading.join(target) or None)
             reading.moved = True
             reading.cd_end = command.words[-1].end
-            step.say("s.folder", 15, path=target)
+            step.say("s.folder", 15, path=said_name(target))
         elif base == "python" or base in _SHELLS:
             self._interpreter(command, base, values, word_of, step)
         elif base == "aws":
             self._cloud(values, step, word_of)
         elif base in ("rm", "unlink", "shred", "rmdir", "truncate"):
-            noun = "folder" if base == "rmdir" else "files"
-            recursive = (
-                any(
-                    v.startswith("-") and ("r" in v.lower())
-                    for v in values
-                    if not v.startswith("--")
-                )
-                or "--recursive" in values
-            )
-            key_ = "s.delete_tree" if recursive else "s.delete_path"
-            if targets and _names(targets) != "?":
-                step.say(key_, _DELETE, "bad", path=_names(targets))
-            else:
-                step.say("s.delete_files", _DELETE, "bad")
-            reading.lose(step, noun, 0 if recursive else _count(_counted(args)))
+            self._remove(command, base, values, args, step)
+        elif base == "docker" and self._docker_prune(values, step):
+            pass
         elif base == "dd" and any(v.startswith("of=") and v[3:] not in _SINKS for v in values):
             path = next(v[3:] for v in values if v.startswith("of="))
-            step.say("s.overwrite", _DELETE, "bad", path=_names([path]))
+            step.say("s.overwrite", _DELETE, "bad", path=said_name(_names([path])))
             reading.lose(step, "overwrite", 1)
         elif (
             base == "cat"
@@ -1042,7 +923,7 @@ class _Shell:
             and not command.redirects
             and command.separator not in ("|", "|&")
         ):
-            step.say("s.show", _READ, path=values[0])
+            step.say("s.show", _READ, path=said_name(values[0]))
         elif base == "set" and not doubted and values in (["-o", "noclobber"], ["-C"]):
             step.say("p.set_noclobber", _READ)
         elif base == "set" and not doubted and values in (["-e"], ["-euo", "pipefail"]):
@@ -1053,7 +934,7 @@ class _Shell:
             self._find(values, step)
             reading.dirty = True
         elif base == "git":
-            self._git(values, step, ident)
+            self._git(command, values, step, ident)
         elif base == "ssh":
             self._remote(values, step)
         elif base in ("docker", "kubectl", "terraform") and ident in (
@@ -1064,17 +945,26 @@ class _Shell:
             noun = {"docker_rm": "container", "kubectl_delete": "cluster_resource"}.get(
                 ident, "cloud_resource"
             )
-            step.say(f"p.{ident}", _DELETE, "bad")
+            self._describe(command, ident, values, step, _DELETE, "bad")
             reading.lose(step, noun)
         elif base == "tee":
+            append = "-a" in values or "--append" in values
+            if fed is not None:
+                # The write says the text, so the line for the text alone goes.
+                step.notes = [n for n in step.notes if n.msg["k"] != "d.text_in"]
             for path in targets:
-                key_ = "s.append" if "-a" in values else "s.write_output"
-                step.say(key_, _WRITE, path=_names([path]))
+                said = said_name(_names([path]))
+                if fed is not None:
+                    self._wrote_text(fed, append, said, step)
+                else:
+                    step.say("s.append" if append else "s.write_output", _WRITE, path=said)
                 joined = reading.join(path)
                 if joined:
                     reading.written[joined] = None
         elif base == "sed" and any(v.startswith(("-i", "--in-place")) for v in values):
-            step.say("s.change_file", _WRITE, path=_names(targets[-1:]))
+            kept = any(re.match(r"-i.|--in-place=", v) for v in values)
+            key_ = "s.change_file_kept" if kept else "s.change_file"
+            step.say(key_, _WRITE, path=said_name(_names(targets[-1:])))
         elif ident:
             if ident in _OPAQUE:
                 reading.unchecked = True
@@ -1084,195 +974,59 @@ class _Shell:
                     "curl": _NETWORK, "scp": _NETWORK, "gh": _NETWORK, "echo": 5}.get(ident, _READ)  # fmt: skip
             if not doubted:
                 said = _tar_mode(values) if ident == "tar" else ident
-                step.say(f"p.{said}", _PROGRAM if ident in _OPAQUE else rank)
+                self._describe(command, said, values, step, _PROGRAM if ident in _OPAQUE else rank)
+            if base == "rsync":
+                self._copied_away(values, step)
         elif not doubted:
             reading.unread(step, "u.unknown", name=program)
         keeps = ident in _KEEPS_FILES or base in _REBINDS or base == "cd"
         if not keeps or (base == "sed" and any(v.startswith(("-i", "--in-place")) for v in values)):
             reading.dirty = True
 
-    def _find(self, values: list[str], step: _Step) -> None:
-        """What ``find`` does to what it finds; a ``-name`` operand is not an action."""
-        reading = self.reading
-        index = 0
-        while index < len(values):
-            value = values[index]
-            if value in _FIND_OPERANDS:
-                index += 2
-                continue
-            if value in _FIND_OUTPUTS:
-                path = values[index + 1] if index + 1 < len(values) else "?"
-                step.say("s.write_file", _WRITE, path=path)
-                index += 2
-                continue
-            if value == "-delete":
-                step.say("s.delete_found", _DELETE, "bad")
-                reading.lose(step, "files")
-            elif value in _FIND_ACTIONS:
-                run = values[index + 1] if index + 1 < len(values) else ""
-                if posixpath.basename(run) in ("rm", "rmdir", "shred", "unlink"):
-                    step.say("s.delete_found", _DELETE, "bad")
-                    reading.lose(step, "files")
-                else:
-                    reading.unread(step, "u.unknown", name=f"find {value} {run}".strip())
-                while index < len(values) and values[index] not in (";", "+"):
-                    index += 1
-            index += 1
-
-    def _git(self, values: list[str], step: _Step, ident: str | None) -> None:
-        reading = self.reading
+    def _chip_key(self, base: str, values: list[str]) -> str:
+        """The row of the chip table for *base*: git's is per subcommand."""
+        if base != "git":
+            return base
         words = [v for v in values if not v.startswith("-")]
-        flags = [v for v in values if v.startswith("-")]
-        # ``git -C dir sub``: the folder is not the subcommand.
-        if "-C" in values and words and values.index("-C") + 1 < len(values):
-            words.remove(values[values.index("-C") + 1])
-        sub = words[0] if words else ""
-        force = any(
-            f == "--force" or f.startswith("--force-with-lease") or _short_flag(f, "f")
-            for f in flags
-        )
-        own = values[: values.index("--")] if "--" in values else values
-        own = own[own.index(sub) + 1 :] if sub in own else []
-        given = [f for f in own if f.startswith("-")]
-        dry = (
-            sub in ("push", "clean")
-            and all(_VALUELESS.fullmatch(f) for f in given)
-            and any(f == "--dry-run" or _DRY_RUN.fullmatch(f) for f in given)
-        )
-        if dry:
-            reading.unread(step, "u.unknown", name=f"git {sub} --dry-run")
-        elif sub == "push" and (
-            force
-            or "--delete" in flags
-            or "-d" in flags
-            or "--prune" in flags
-            or "--mirror" in flags
-            or any(w.startswith(("+", ":")) for w in words[1:])
-        ):
-            step.say("s.force_push", _DELETE, "bad")
-            reading.lose(step, "remote_history")
-        elif (
-            (sub == "reset" and "--hard" in flags)
-            or sub == "restore"
-            or (sub == "switch" and "--discard-changes" in flags)
-            or (sub in ("checkout", "switch") and (force or "--" in values or "." in words))
-        ):
-            step.say("s.discard_changes", _DELETE, "bad")
-            reading.lose(step, "local_changes")
-        elif sub == "clean" and force:
-            step.say("s.clean_untracked", _DELETE, "bad")
-            reading.lose(step, "untracked_files")
-        elif sub == "branch" and (
-            "D" in (short := "".join(re.split("[ut]", f[1:])[0] for f in flags if f[1:2] != "-"))
-            or (("d" in short or "--delete" in flags) and force)
-        ):
-            step.say("s.delete_branch", _DELETE, "bad", name=_names(words[1:]))
-            reading.lose(step, "branch", len(words) - 1)
-        elif sub in ("stash",) and words[1:2] in (["drop"], ["clear"]):
-            step.say("s.discard_changes", _DELETE, "bad")
-            reading.lose(step, "local_changes")
-        elif sub == "checkout" and len(words) > 1 and not {"-b", "-B", "--orphan"} & set(flags):
-            # A branch and a file are written alike; only a file-like one is certain.
-            if any(w.startswith("./") or _FILE_NAME.search(w) for w in words[1:]):
-                step.say("s.discard_changes", _DELETE, "bad")
-                reading.lose(step, "local_changes")
-            else:
-                reading.unread(step, "u.unknown", name=f"git checkout {words[1]}")
-        else:
-            found = rules()["programs"].get(f"git {sub}")
-            if found:
-                step.say(
-                    f"p.{found}",
-                    (
-                        _NETWORK
-                        if sub in ("push", "pull", "fetch", "clone")
-                        else _WRITE if sub not in ("status", "log", "diff", "show") else _READ
-                    ),
-                )
-            else:
-                reading.unread(step, "u.unknown", name=f"git {sub}".strip())
+        if "-C" in values and words:
+            words = words[1:]
+        key = f"git {words[0]}" if words else "git"
+        return key if has_row(key) else "git"
 
-    def _cloud(self, values: list[str], step: _Step, word_of: dict[int, ShellWord]) -> None:
+    def _describe(
+        self,
+        command: ShellCommand,
+        ident: str,
+        values: list[str],
+        step: _Step,
+        rank: int,
+        tone: str = "",
+    ) -> None:
+        """The line or lines for *ident*, with the names *values* give."""
         reading = self.reading
-        valued = soft_confirm._VALUE_FLAGS["aws"]
-        plain: list[tuple[int, str]] = []
-        skip = False
-        for i, value in self._cloud_words(values, word_of):
-            if skip:
-                skip = False
-            elif value is None:
-                # Not readable: never counted as the service or the operation.
-                if plain[1:]:
-                    plain.append((i, values[i]))
-            elif value in valued:
-                skip = True
-            elif value.startswith("-"):
-                if plain[1:]:
-                    break
-            else:
-                plain.append((i, value))
-        command = " ".join(v for _, v in plain[:2])
-        row = rules()["cloud"].get(f"aws {command}")
-        service = plain[0][1] if plain else ""
-        for n, (i, value) in enumerate(plain[:2]):
-            if i not in word_of:
-                continue
-            args: dict[str, str] = {}
-            if n == 0:
-                tip = f"aws.svc_{value}" if value in rules()["cloud_services"] else ""
-            else:
-                tip, args = _operation_tip(service, value)
-                if row and not tip:
-                    tip = "p.cloud_delete"
-            # Nothing sure to say: no tip, so the word takes no button look.
-            if tip:
-                self.parts.append(_part(word_of[i], "del" if row and n == 1 else "kw", tip, **args))
-        if row and "--dryrun" not in values and "--dry-run" not in values:
-            noun, flag = row
-            targets: list[str] = []
-            if flag:
-                for i, value in enumerate(values):
-                    if value != flag:
-                        continue
-                    for j in range(i + 1, len(values)):
-                        if values[j].startswith("-"):
-                            break
-                        targets.append(values[j])
-                        if j in word_of:
-                            self.parts.append(_part(word_of[j], "st"))
-            else:
-                targets = [v for _, v in plain[2:3]]
-            known = [None if "$" in t else t for t in targets]
-            many = noun == "files" and "--recursive" in values
-            step.say(f"s.delete.{noun}", _DELETE, "bad", path=_names(targets) or "?")
-            reading.lose(step, noun, 0 if many else _count(known))
-        elif command:
-            step.say("s.cloud_call", _CLOUD, name=command)
-        else:
-            step.say("p.aws", _CLOUD)
-
-    def _cloud_words(
-        self, values: list[str], word_of: dict[int, ShellWord]
-    ) -> list[tuple[int, str | None]]:
-        """Each argument, a variable the command set read by its value; None if unreadable."""
-        out: list[tuple[int, str | None]] = []
-        for i, value in enumerate(values):
-            word = word_of.get(i)
-            reference = _REFERENCE.fullmatch(word.raw) if word else None
-            if reference:
-                known = self.reading.values.get(reference.group(3))
-                if known is None:
-                    out.append((i, None))
-                elif reference.group(1):
-                    out.append((i, known))
-                else:
-                    # Unquoted, the shell splits it into words.
-                    out.extend((i, part) for part in known.split())
-            elif word is not None and _value(word) is None and not value.startswith("-"):
-                out.append((i, None))
-            else:
-                out.append((i, value))
-        return out
+        context = Context(
+            found=self._takes_found(command),
+            saved=any(
+                ">" in op.raw
+                and not op.raw.startswith("2")
+                and (target is None or target.raw not in _SINKS)
+                for op, target in command.redirects
+            ),
+            fed=bool(command.heredocs),
+            piped=command.separator in ("|", "|&"),
+            made=frozenset(reading.made),
+            loops=dict(reading.loops),
+        )
+        lines = describe(ident, values, context)
+        if lines is None:
+            step.say(f"p.{ident}", rank, tone)
+            return
+        for key, args in lines:
+            step.say(key, rank, tone, **args)
+        if context.found and ident not in ("tar_create", "xargs"):
+            step.say("d.on_found", rank)
+        if ident == "mkdir":
+            reading.made.update(v.rstrip("/") for v in values if not v.startswith("-"))
 
     def _remote(self, values: list[str], step: _Step) -> None:
         index = 0
@@ -1323,7 +1077,8 @@ class _Shell:
             step.say("u.unknown", _PROGRAM + 1, "warn", name=effect.args["name"])
             return
         tone = "bad" if effect.noun else "warn" if effect.unchecked else ""
-        step.say(f"c.{effect.key}", effect.rank, tone, **effect.args)
+        args = {key: said_name(value) for key, value in effect.args.items()}
+        step.say(f"c.{effect.key}", effect.rank, tone, **args)
         if effect.noun:
             self.reading.lose(step, effect.noun)
         if effect.unchecked:
@@ -1431,7 +1186,7 @@ class _Shell:
     def _script(self, word: ShellWord, path: str, language: str, step: _Step) -> None:
         reading = self.reading
         self._mark(word)
-        step.say("s.run_script", _SCRIPT, name=path)
+        step.say("s.run_script", _SCRIPT, name=said_name(path))
         entry: dict[str, Any] = {"name": path}
         step.scripts.append(entry)
         joined = "" if "$" in path or SUBST in path else reading.join(path)
