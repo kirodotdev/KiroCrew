@@ -100,7 +100,9 @@ gateway shows an unsupported notice. "Verify readiness"
 (`POST /api/session-environments/check`, owner-only, saved configuration only)
 runs `coder whoami` and `CoderClient.probe` per profile, plus
 `git_gateway.login_status` per proxied git host, which runs only status
-commands (`gh auth status`, `glab auth status`, `az account show`) and reads
+commands (`gh api rate_limit` for the GraphQL limit, 0 without a sign-in, which
+asks as the active account the proxy lends and costs no quota,
+`glab auth status`, `az account show`) and reads
 their exit codes with output discarded. A host that falls back to git's
 credential helper reports `unchecked` rather than asking the helper, since
 asking would hand the gateway the secret; the card says that row cannot be

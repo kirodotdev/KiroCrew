@@ -14,6 +14,10 @@ from pathlib import Path
 from kiro_crew import executors, frontmatter, history, llm_helpers, skills, skills_script_validator
 from kiro_crew.history_index import FOLD_SEPARATOR
 
+#: Hand-set stamps count from this moment in 2023. A volume that stores no date before
+#: 1980 keeps every earlier stamp as that first date, so stamps set in 1970 all tie there.
+_EPOCH = 1_700_000_000
+
 
 class _FrozenDateTime(datetime):
     """Keep both metadata and row timestamps stable across host timezones."""
@@ -125,8 +129,8 @@ def test_search_scan_window_reads_the_history_facade_setting(tmp_path: Path, mon
     log = history.ConversationLog(base_dir=tmp_path)
     log.append("older", "user", "window-only-match")
     log.append("newer", "user", "unrelated")
-    os.utime(tmp_path / "older.jsonl", (1, 1))
-    os.utime(tmp_path / "newer.jsonl", (2, 2))
+    os.utime(tmp_path / "older.jsonl", (_EPOCH + 1000, _EPOCH + 1000))
+    os.utime(tmp_path / "newer.jsonl", (_EPOCH + 2000, _EPOCH + 2000))
 
     monkeypatch.setattr(history, "_SEARCH_SCAN_WINDOW", 1)
     assert log.search_sessions("window-only-match") == []

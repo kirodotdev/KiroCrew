@@ -6542,8 +6542,11 @@ so absence clears it.
   send; the composer's starts a turn at once, whatever the busy-send mode. On a running slot, every composer send that reaches the queue carries
   `meta.composer_send`: a Queue choice or an `auto` send Jev decided to queue
   (`queue_for_next_turn(composer_send=True)`), a steer that was unavailable
-  (the same fall-through), or a steer the turn ended before consuming
-  (`_requeue_unconsumed_steers`, from the slot's `_steer_act_now` set).
+  (the same fall-through), a send with `steer` whose first word is a typed command
+  (`is_harness_slash_command`: `/goal`, `/compact`; a command runs only at the
+  start of a turn, so it is queued and never steered; text marked
+  `launch_origin: "software"` is not one and steers), or a steer the turn ended
+  before consuming (`_requeue_unconsumed_steers`, from the slot's `_steer_act_now` set).
   `releases_past_subagent_hold` lets it drain at that turn's end like an
   injection, because Queue means after this turn, not after the background
   work. A card the turn-end read hands the floor (`required_queue_id`) runs
