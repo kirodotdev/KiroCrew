@@ -44,6 +44,7 @@ from kiro_crew.monitoring.gated_rules import (  # noqa: F401 -- the gate's names
     _MAX_QUIET_STREAK,
     _REVIEW_WAIT_QUIET_FLOOR,
     _SHORT_READING_HOLD_CEILING,
+    _WAKE_FOLLOWUP_TICKS,
     _conflict_still_computing,
     _delivery_basis,
     _DeliveryBasis,
@@ -54,6 +55,7 @@ from kiro_crew.monitoring.gated_rules import (  # noqa: F401 -- the gate's names
     _quiet_floor,
     _reading_blockers,
     _record_delivered_reading,
+    _record_delivered_revision,
     _short_reading_digest,
     _short_reading_notice,
     _stage_pr_reading,
@@ -68,16 +70,6 @@ if TYPE_CHECKING:
 
 # The service's own logger: callers and tests filter on it by name.
 logger = logging.getLogger("kiro_crew.autonudge")
-
-
-#: Ticks the gate is bypassed for after each wake, so a woken agent gets a
-#: second turn to finish. One, because the cost is paid per wake and a second
-#: free turn buys progress the probe cannot observe; raising it multiplies the
-#: cost of every wake, and lowering it to zero reintroduces the stall.
-#:
-#: A work-ledger wake gets none: its next news is a worker's report, which pulls
-#: the loop forward by itself.
-_WAKE_FOLLOWUP_TICKS = 1
 
 
 #: Indeterminate settlement-only re-probes before a delivered terminal's tick goes
@@ -133,12 +125,6 @@ def _spend_ledger_wake_retry(svc: AutoNudgeService, loop: NudgeLoop) -> bool:
         return False
     del svc._ledger_wake_streak[loop.id]
     return True
-
-
-def _record_delivered_revision(monitor: MonitorState) -> None:
-    """A turn landed: remember the work-ledger revision it was delivered at."""
-    if monitor.kind == probes.WORK_LEDGER:
-        monitor.ledger_delivered_revision = monitor.ledger_revision
 
 
 def _clear_short_reading_hold(loop: NudgeLoop) -> None:
@@ -449,18 +435,12 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
         # its monitor intact. The stored decision wins over the monitor's presence:
         # polling anyway would let a terminal verdict DEACTIVATE an opted-out loop.
         return False
-    if monitor.floor_fire_pending:
-        # An owed floor delivery fires WITHOUT observing: the streak that earned it
-        # is already reset on disk, so a fresh probe would answer quiet and
-        # suppress the owed turn.
-        #
-        # AHEAD of the follow-up allowance: a refused floor fire leaves the
-        # allowance and this debt standing for ONE owed turn, so the debt consumes
-        # one allowance credit (decremented, not zeroed, to keep credits it did not
-        # create). The claim is re-taken because a restart empties the claim set
-        # while this flag survives; it is a set, so re-taking is idempotent.
-        if monitor.followup_ticks > 0:
-            monitor.followup_ticks -= 1
+    owed = _rules._owed_turn(
+        monitor, pushed=loop.id in (getattr(self, "_pushed_running", None) or ())
+    )
+    if owed == "floor":
+        # The claim is re-taken because a restart empties the claim set while the
+        # durable debt survives; it is a set, so re-taking is idempotent.
         self._pending_floor_tick.add(loop.id)
         self._persist_soon()
         logger.info(
@@ -469,29 +449,7 @@ async def _monitor_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> boo
             loop.id,
         )
         return False
-    # A wake buys the agent one more turn BEFORE any observation: a woken turn that
-    # has not pushed yet leaves the subject unchanged, and observing would starve it.
-    # One tick per wake, because an unbounded allowance disables gating where the
-    # completion signal never arrives. A work-ledger wake is granted none; its only
-    # allowance is the one a refused fire grants to retry its delivery.
-    pushed = loop.id in (getattr(self, "_pushed_running", None) or ())
-    if (
-        monitor.followup_ticks > 0
-        and not monitor.terminal_pending
-        and not monitor.terminal_delivered
-        and not pushed
-    ):
-        # NOT while a delivered terminal is unsettled: a credit a refused final fire
-        # left standing would fire a second final turn for a terminal that landed.
-        #
-        # NOT while a terminal turn is owed: the subject is finished, so there is no
-        # work to protect, and skipping the poll would jump over the clearing that
-        # drops the debt of a REOPENED pull request.
-        #
-        # NOT on a tick a worker's push brought forward: the allowance is owed on the
-        # loop's cadence, and a push right after a wake (a close after ``done``) would
-        # buy a turn without the ledger being read. It stays for the next tick.
-        monitor.followup_ticks -= 1
+    if owed == "followup":
         self._persist_soon()
         logger.debug("AutoNudge: loop %s spending a post-wake follow-up tick", loop.id)
         return False

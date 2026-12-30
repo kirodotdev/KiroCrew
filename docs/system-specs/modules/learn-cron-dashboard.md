@@ -7371,7 +7371,9 @@ importing at load time only those listed before it and never the facade:
 The gated rules both engines run live outside the package, in `monitoring/`, and import
 nothing from it (`test/test_gated_rules_imports.py`): `monitoring/gated_rules.py` holds the
 rules that read only a loop's and its monitor's fields (the reading digest and its
-comparison, the quiet floors, `_newly_blocked`, the short-reading hold, the delivered basis),
+comparison, the quiet floors, `_newly_blocked`, the short-reading hold, the delivered basis,
+the turn a watch owes before it observes again (`_owed_turn`) and the charge of a delivered
+turn (`_charge_delivered_turn`, `_settle_delivered_monitor`), which `firing.py` calls in place),
 and `monitoring/gated_tick.py` holds the quiet branch (`quiet_tick`) and the judge's tick
 (`judge_tick_is_quiet`, the streak floor and the verdict history), which make every save,
 notice and read through a host named by the `GatedHost` and `JudgeHost` Protocols. `gate.py`

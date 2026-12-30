@@ -612,3 +612,133 @@ def _stage_pr_reading(judge_pr_seen: Any, facts: dict[str, Any]) -> tuple[bool, 
     if settled:
         staged_baseline["settled"] = settled
     return unchanged, staged_baseline
+
+
+def _owed_turn(monitor: MonitorState, *, pushed: bool) -> str:
+    """The turn a gated watch owes before it observes again: ``"floor"``, ``"followup"``,
+    or ``""`` for none. Spends the follow-up credit it uses. *pushed* says a worker's
+    push brought this tick forward.
+    """
+    if monitor.floor_fire_pending:
+        # An owed floor delivery fires WITHOUT observing: the streak that earned it
+        # is already reset on disk, so a fresh probe would answer quiet and
+        # suppress the owed turn.
+        #
+        # AHEAD of the follow-up allowance: a refused floor fire leaves the
+        # allowance and this debt standing for ONE owed turn, so the debt consumes
+        # one allowance credit (decremented, not zeroed, to keep credits it did not
+        # create).
+        if monitor.followup_ticks > 0:
+            monitor.followup_ticks -= 1
+        return "floor"
+    # A wake buys the agent one more turn BEFORE any observation: a woken turn that
+    # has not pushed yet leaves the subject unchanged, and observing would starve it.
+    # One tick per wake, because an unbounded allowance disables gating where the
+    # completion signal never arrives. A work-ledger wake is granted none; its only
+    # allowance is the one a refused fire grants to retry its delivery.
+    if (
+        monitor.followup_ticks > 0
+        and not monitor.terminal_pending
+        and not monitor.terminal_delivered
+        and not pushed
+    ):
+        # NOT while a delivered terminal is unsettled: a credit a refused final fire
+        # left standing would fire a second final turn for a terminal that landed.
+        #
+        # NOT while a terminal turn is owed: the subject is finished, so there is no
+        # work to protect, and skipping the poll would jump over the clearing that
+        # drops the debt of a REOPENED pull request.
+        #
+        # NOT on a tick a worker's push brought forward: the allowance is owed on the
+        # loop's cadence, and a push right after a wake (a close after ``done``) would
+        # buy a turn without the ledger being read. It stays for the next tick.
+        monitor.followup_ticks -= 1
+        return "followup"
+    return ""
+
+
+#: Ticks the gate is bypassed for after each wake, so a woken agent gets a
+#: second turn to finish. One, because the cost is paid per wake and a second
+#: free turn buys progress the probe cannot observe; raising it multiplies the
+#: cost of every wake, and lowering it to zero reintroduces the stall.
+#:
+#: A work-ledger wake gets none: its next news is a worker's report, which pulls
+#: the loop forward by itself.
+_WAKE_FOLLOWUP_TICKS = 1
+
+
+def _record_delivered_revision(monitor: MonitorState) -> None:
+    """A turn landed: remember the work-ledger revision it was delivered at."""
+    if monitor.kind == probes.WORK_LEDGER:
+        monitor.ledger_delivered_revision = monitor.ledger_revision
+
+
+def _charge_delivered_turn(loop: LoopFields, now: float) -> None:
+    """A turn this watch fired landed: count it."""
+    loop.cycle_count += 1
+    loop.last_fire_ts = now
+
+
+def _discharge_judge_wake(loop: LoopFields) -> bool:
+    """A delivered turn discharges an owed judge wake. ``True`` when one was owed."""
+    if not loop.judge_wake_pending:
+        return False
+    # The owed judge wake landed, so the doubt it carried across the fire is
+    # discharged -- here and nowhere earlier, because a refused fire settles
+    # nothing and must leave the turn owed.
+    loop.judge_wake_pending = False
+    return True
+
+
+def _mark_terminal_delivered(monitor: MonitorState) -> bool:
+    """A delivered turn was the owed final one: mark it delivered. ``True`` when it was."""
+    if not monitor.terminal_pending:
+        return False
+    # Delivery and settlement are separate durable states, so the owed outcome moves
+    # into ``terminal_delivered`` for its settlement to read.
+    monitor.terminal_delivered = monitor.terminal_pending
+    monitor.terminal_pending = ""
+    return True
+
+
+def _settle_delivered_monitor(
+    loop: LoopFields,
+    monitor: MonitorState,
+    basis: _DeliveryBasis | None,
+    *,
+    claimed_wake: bool,
+    claimed_floor: bool,
+) -> bool:
+    """Charge a delivered turn on its watch: the wake it carried, the floor it paid and
+    the reading it was delivered on. ``True`` when it was a work-ledger watch's wake,
+    whose retry baseline the caller notes.
+    """
+    ledger_wake = False
+    if claimed_wake:
+        # The turn happened, so it is a wake, and only now does the agent own
+        # work the probe cannot see -- which is what the follow-up allowance
+        # protects. A refused fire never reaches here, so it is not charged.
+        monitor.wakes += 1
+        # Not for a work-ledger watch. Its next news is a worker's report, and that
+        # report pulls the loop forward by itself, so a free tick here only buys an
+        # idle turn. The gate re-delivers instead when this woken turn fails.
+        if monitor.kind != probes.WORK_LEDGER:
+            monitor.followup_ticks = _WAKE_FOLLOWUP_TICKS
+        else:
+            ledger_wake = True
+    if claimed_floor:
+        # The floor's turn happened. No follow-up allowance goes with it: the floor
+        # exists to break a silence, not to protect work the agent had already
+        # started, so there is nothing in progress for a bypassed tick to shield.
+        monitor.floor_ticks += 1
+        # And the durable debt is discharged HERE and nowhere earlier, because this
+        # is the one place the turn is known to have landed. A refused fire keeps it
+        # owed, and so does a process that never reaches this line.
+        monitor.floor_fire_pending = False
+    # A work-ledger watch remembers the revision this turn was delivered at, so
+    # a later quiet floor can tell whether the ledger moved since.
+    _record_delivered_revision(monitor)
+    # And a pull-request watch remembers the short reading this turn carried, if
+    # any, so a repeat of it can be held instead of delivering again.
+    _record_delivered_reading(loop, basis)
+    return ledger_wake
