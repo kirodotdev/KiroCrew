@@ -141,16 +141,16 @@ async def wants_workflows(session_key: str) -> bool:
     return await asyncio.to_thread(chat_workflows_enabled)
 
 
-def forget_workflow_chat(session_key: str) -> None:
-    """Forget that *session_key*'s chat runs with workflows on, or can be switched.
+def forget_workflow_chat(session_key: str, session_id: str) -> None:
+    """Forget that *session_key*'s KAS session *session_id* has workflows on, or can be switched.
 
-    Called by a session load KAS accepted with them off and no workflow tool names
-    for the session the record names, so :func:`has_kas_workflows` and
-    :func:`takes_workflow_switch` answer no for it.
+    Called by a session load KAS accepted with them off and no workflow tool names,
+    so :func:`has_kas_workflows` and :func:`takes_workflow_switch` answer no for it.
     """
-    _ENABLED_CHATS.pop(_chat_id(session_key), None)
-    _SWITCHABLE_CHATS.pop(_chat_id(session_key), None)
-    _UNSETTLED_CHATS.pop(_chat_id(session_key), None)
+    digest = _session_key_of(session_id)
+    for record in (_ENABLED_CHATS, _SWITCHABLE_CHATS, _UNSETTLED_CHATS):
+        if record.get(digest) == _chat_id(session_key):
+            del record[digest]
 
 
 def note_workflow_chat(session_key: str, session_id: str) -> None:
@@ -159,9 +159,9 @@ def note_workflow_chat(session_key: str, session_id: str) -> None:
     Called by a session start or load once KAS accepted a frame that turned them on,
     and by the switch once KAS accepted ``workflows: "on"`` for that session.
     """
-    _keep(_ENABLED_CHATS, _chat_id(session_key), _session_key_of(session_id))
-    _keep(_SWITCHABLE_CHATS, _chat_id(session_key), _session_key_of(session_id))
-    _UNSETTLED_CHATS.pop(_chat_id(session_key), None)
+    _keep(_ENABLED_CHATS, session_key, session_id)
+    _keep(_SWITCHABLE_CHATS, session_key, session_id)
+    _UNSETTLED_CHATS.pop(_session_key_of(session_id), None)
 
 
 def note_switchable_chat(session_key: str, session_id: str) -> None:
@@ -172,9 +172,9 @@ def note_switchable_chat(session_key: str, session_id: str) -> None:
     start or load KAS accepted with the names and workflows off, and by the switch
     once KAS accepted ``workflows: "off"`` for that session.
     """
-    _ENABLED_CHATS.pop(_chat_id(session_key), None)
-    _keep(_SWITCHABLE_CHATS, _chat_id(session_key), _session_key_of(session_id))
-    _UNSETTLED_CHATS.pop(_chat_id(session_key), None)
+    _ENABLED_CHATS.pop(_session_key_of(session_id), None)
+    _keep(_SWITCHABLE_CHATS, session_key, session_id)
+    _UNSETTLED_CHATS.pop(_session_key_of(session_id), None)
 
 
 def note_unsettled_switch(session_key: str, session_id: str) -> None:
@@ -185,7 +185,7 @@ def note_unsettled_switch(session_key: str, session_id: str) -> None:
     the switch is sent to it again even where the record agrees, until a start, a
     load or a set KAS answered records the session anew.
     """
-    _keep(_UNSETTLED_CHATS, _chat_id(session_key), _session_key_of(session_id))
+    _keep(_UNSETTLED_CHATS, session_key, session_id)
 
 
 def switch_unsettled(session_key: str, provider: Any) -> bool:
@@ -199,13 +199,14 @@ def switch_unsettled(session_key: str, provider: Any) -> bool:
     binding = session_binding(provider)
     if binding is None or not session_key:
         return False
-    return _UNSETTLED_CHATS.get(_chat_id(session_key)) == _session_key_of(binding[1])
+    return _UNSETTLED_CHATS.get(_session_key_of(binding[1])) == _chat_id(session_key)
 
 
-def _keep(record: dict[str, str], chat_id: str, digest: str) -> None:
-    """Put *chat_id* last in *record* with *digest*, dropping the oldest past the bound."""
-    record.pop(chat_id, None)
-    record[chat_id] = digest
+def _keep(record: dict[str, str], session_key: str, session_id: str) -> None:
+    """Put *session_id* last in *record* with its chat, dropping the oldest past the bound."""
+    digest = _session_key_of(session_id)
+    record.pop(digest, None)
+    record[digest] = _chat_id(session_key)
     while len(record) > _MAX_ENABLED_CHATS:
         record.pop(next(iter(record)))
 
@@ -223,7 +224,7 @@ def takes_workflow_switch(session_key: str, provider: Any) -> bool:
     binding = session_binding(provider)
     if binding is None or not session_key:
         return False
-    return _SWITCHABLE_CHATS.get(_chat_id(session_key)) == _session_key_of(binding[1])
+    return _SWITCHABLE_CHATS.get(_session_key_of(binding[1])) == _chat_id(session_key)
 
 
 def has_kas_workflows(session_key: str, provider: Any) -> bool:
@@ -243,21 +244,23 @@ def has_kas_workflows(session_key: str, provider: Any) -> bool:
 
 
 def started_with_workflows(session_key: str, session_id: str) -> bool:
-    """Whether *session_key*'s chat was last started or loaded on KAS session *session_id*
-    with workflows on (:func:`note_workflow_chat`)."""
+    """Whether KAS session *session_id* of *session_key*'s chat was last started, loaded or
+    switched with workflows on (:func:`note_workflow_chat`)."""
     if not session_key or not session_id:
         return False
-    return _ENABLED_CHATS.get(_chat_id(session_key)) == _session_key_of(session_id)
+    return _ENABLED_CHATS.get(_session_key_of(session_id)) == _chat_id(session_key)
 
 
-#: Chats whose session has the surface for its next turn (insertion-ordered,
-#: bounded), each with the digest of that KAS session's id.
+#: The KAS sessions that have the surface for their next turn, by the digest of the
+#: session's id, each with its chat (insertion-ordered, bounded). By session, not by
+#: chat: a chat whose project or agent is picked right after it opens can have two
+#: starts under way, and the one it does not keep may be accepted last.
 _ENABLED_CHATS: dict[str, str] = {}
-#: Chats whose session's agent list was sent the workflow tool names, so the switch
-#: can reach it (insertion-ordered, bounded the same way), each with that digest.
+#: The sessions whose agent list was sent the workflow tool names, so the switch can
+#: reach them (keyed and bounded the same way).
 _SWITCHABLE_CHATS: dict[str, str] = {}
-#: Chats whose session had a ``workflows`` set fail, so what it has is not known
-#: (bounded the same way), each with that session's digest.
+#: The sessions that had a ``workflows`` set fail, so what they have is not known
+#: (keyed and bounded the same way).
 _UNSETTLED_CHATS: dict[str, str] = {}
 _MAX_ENABLED_CHATS = 1024
 
@@ -471,17 +474,15 @@ def note_accepted_start(session_key: str, session_id: str, start: WorkflowStart)
     """Record what KAS accepted for *session_key*'s session *session_id* (:func:`workflow_start`).
 
     On: the session has the tools (:func:`note_workflow_chat`). Off with the names:
-    the switch can reach it (:func:`note_switchable_chat`). Neither: a record that
-    names this very session goes (:func:`forget_workflow_chat`).
+    the switch can reach it (:func:`note_switchable_chat`). Neither: its record goes
+    (:func:`forget_workflow_chat`).
     """
     if start.on:
         note_workflow_chat(session_key, session_id)
     elif start.names:
         note_switchable_chat(session_key, session_id)
-    elif started_with_workflows(session_key, session_id) or (
-        session_key and _SWITCHABLE_CHATS.get(_chat_id(session_key)) == _session_key_of(session_id)
-    ):
-        forget_workflow_chat(session_key)
+    else:
+        forget_workflow_chat(session_key, session_id)
 
 
 def workflow_settings(enabled: bool) -> dict[str, Any]:

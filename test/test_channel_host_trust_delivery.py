@@ -230,7 +230,7 @@ async def test_a_slack_message_is_held_under_trust_in_a_chat_whose_session_kept_
         async with _host_delivery(monkeypatch, tmp_path, state, slot) as host_deliver:
             assert await host_deliver(_message("U0OTHER22")) is False
     finally:
-        kas_chat.forget_workflow_chat(key)
+        kas_chat.forget_workflow_chat(key, "sid-1")
 
     assert [m for m in slot.messages if m.get("role") == "user"] == []
     assert slot.running is False

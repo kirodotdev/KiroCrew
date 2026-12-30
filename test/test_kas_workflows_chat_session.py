@@ -538,7 +538,7 @@ async def test_enabled_chats_stay_bounded(monkeypatch):
         await rt.load_session(
             "", f"sid-{n}", cwd="/work", agent="kirocrew", session_key=f"chat-{n}"
         )
-    assert list(chat._ENABLED_CHATS) == ["chat-1", "chat-2"]
+    assert list(chat._ENABLED_CHATS.values()) == ["chat-1", "chat-2"]
 
 
 # ── Crew's own workflow tool in such a chat ──

@@ -175,8 +175,11 @@ states on only for a runtime with a sink and only while `chat_workflows_enabled(
 start records what the session got once KAS accepted it, after the agent's tool
 list check, the engine version check and the sink check (`chat.note_accepted_start`:
 `chat.note_workflow_chat` for on, `chat.note_switchable_chat` for off with the tool
-names, each keeping the session id's digest), and `chat.has_kas_workflows` reads
-that record for the chat's live Kiro Agent session: a chat whose router could not
+names, each keyed by the session id's digest and naming its chat), and
+`chat.has_kas_workflows` reads the entry of the chat's live Kiro Agent session. The
+record is by session because one chat can have two starts under way: picking a
+project right after the chat opens starts a second session, and KAS may accept the
+one the chat does not keep last. A chat whose router could not
 be built at its start is recorded without the tools, so Kiro Crew's authoring
 routes take its request and its turns name no chat while the switch is off. Asking
 changes no record; only a start, a load or a switch call KAS accepted does, so an
