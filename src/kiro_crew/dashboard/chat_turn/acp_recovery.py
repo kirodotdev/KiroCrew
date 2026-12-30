@@ -715,7 +715,6 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
     _is_synthetic = turn._is_synthetic
     _message_without_merge_cards = turn._message_without_merge_cards
     _prompt_depth = turn._prompt_depth
-    _turn_emitted = turn._turn_emitted
     session_key = turn.session_key
     slot = turn.slot
     # The backend process is alive but holds no session under the id this
