@@ -448,6 +448,49 @@ async def test_edited_args_and_the_env_start_together_or_not_at_all(
     assert _REFUSED in await start(made_up, **how)
 
 
+def _open_chats_flags():
+    from kiro_crew.mcp_gateway.stub import read_stub_flags
+
+    overlay = json.loads((rewriter.resolve_overlay_dir() / "a.json").read_text())
+    flags = read_stub_flags(overlay["mcpServers"]["srv"]["args"])
+    assert flags is not None
+    return flags
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("env", "edited_env"),
+    [
+        ({"MODE": "1"}, {"MODE": "1"}),
+        ({"MODE": "1"}, {"MODE": "2"}),
+        (_EMPTY, {"MODE": "1"}),
+        ({"MODE": "1"}, _EMPTY),
+    ],
+    ids=["args only", "changed value", "first setting", "last setting removed"],
+)
+async def test_an_open_chat_reconnects_after_an_edit_of_the_args(
+    tmp_path, toggle_home, monkeypatch, start, env, edited_env
+):
+    """With the fields its stub sends on a reconnect: the args of its start, the env of now."""
+    from kiro_crew.mcp_gateway.hashing import hash_effective_env
+    from kiro_crew.mcp_gateway.stub_register import current_launch
+
+    before = (await _saved(tmp_path, toggle_home, monkeypatch, a=(["one"], env)))["a"]
+    flags = _open_chats_flags()
+    started_with = current_launch(flags)
+    assert await start(dataclasses.replace(before, **started_with)) == (["one"], env.get("MODE"))
+
+    await _saved(tmp_path, toggle_home, monkeypatch, a=(["two"], edited_env))
+    sent = current_launch(flags)
+    assert sent["command_args_hash"] == started_with["command_args_hash"]
+    assert sent["effective_env_hash"] == hash_effective_env(edited_env)
+    got = await start(dataclasses.replace(before, **sent))
+    if edited_env:
+        assert _REFUSED in got
+    else:
+        assert got == (["two"], None)
+
+
 @pytest.mark.asyncio
 async def test_edited_args_of_a_server_without_an_env_still_start(
     tmp_path, toggle_home, monkeypatch, start

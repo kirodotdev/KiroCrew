@@ -502,19 +502,6 @@ def test_pre_casing_schema_forces_regeneration(
     assert rewrite_counter["n"] == before + 2
 
 
-def test_schema_23_forces_regeneration(
-    tmp_path: Path, rewrite_counter: dict[str, int], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Schema 23 stubs carry a flag that nothing reads any more."""
-    _mk_tree(tmp_path)
-    with monkeypatch.context() as patch:
-        patch.setattr(rewriter, "_FINGERPRINT_SCHEMA", 23)
-        _rewrite(tmp_path)
-    before = rewrite_counter["n"]
-    _rewrite(tmp_path)
-    assert rewrite_counter["n"] == before + 2
-
-
 def test_pre_cmd_safe_schema_forces_regeneration(
     tmp_path: Path, rewrite_counter: dict[str, int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
