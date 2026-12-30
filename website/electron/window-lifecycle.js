@@ -40,7 +40,7 @@ const {
 } = require("./external-scheme");
 const { sanitizeWindowState, trackFrameDrift, captureWindowState } = require("./window-state");
 const { stepZoomFactor } = require("./zoom");
-const { isDashboardRouteUrl, registerCaptureSurface } = require("./capture-trust");
+const { isPopoutUrl, registerCaptureSurface } = require("./capture-trust");
 const { isLoopbackUrl } = require("./browser-view");
 const { shownRelayPane } = require("./relay-crew-window");
 const { runAnnotateOp } = require("./browser-annotate");
@@ -418,8 +418,8 @@ function createWindowLifecycle(options) {
       get injectLinuxCaptionControls() { return injectLinuxCaptionControls; },
       get IS_MAC() { return IS_MAC; },
       get IS_WIN() { return IS_WIN; },
-      get isDashboardRouteUrl() { return isDashboardRouteUrl; },
       get isGatewayLocalForWindow() { return isGatewayLocalForWindow; },
+      get isPopoutUrl() { return isPopoutUrl; },
       get LINUX_FRAMELESS() { return LINUX_FRAMELESS; },
       get Menu() { return Menu; },
       get menuBarCanOverlap() { return menuBarCanOverlap; },

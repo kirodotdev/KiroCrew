@@ -47,9 +47,11 @@
 "use strict";
 
 /**
- * webContents this app created to host its own documents -> `{ origin, once }`.
- * `once` marks a surface that may be granted a single capture (the Mochi crop
- * window): its entry is dropped by the grant itself.
+ * webContents this app created to host its own documents ->
+ * `{ origin, once, popoutOf }`. `once` marks a surface that may be granted a
+ * single capture (the Mochi crop window): its entry is dropped by the grant
+ * itself. `popoutOf` (the dashboard URL) marks a pop-out window: it is granted
+ * only while its document is still a pop-out page.
  */
 const captureSurfaces = new WeakMap();
 
@@ -70,12 +72,17 @@ const captureSurfaces = new WeakMap();
  * opens. The first granted request unregisters it, so a page that stays open
  * (hidden, say) cannot keep taking whole-screen frames after that one.
  *
+ * `popout` is for a window the dashboard opened on one of its `/popout/` pages.
+ * Same-origin navigation is allowed in it, so each request also checks that
+ * the requesting document is still a pop-out page (`isPopoutUrl`): one that
+ * navigated to an agent-written or app document is refused.
+ *
  * @param {object} wc - the webContents being created
  * @param {string} appUrl - the app URL loaded into it (only its origin is kept)
- * @param {{ once?: boolean }} [opts]
+ * @param {{ once?: boolean, popout?: boolean }} [opts]
  * @returns {boolean} true when the surface was registered
  */
-function registerCaptureSurface(wc, appUrl, { once = false } = {}) {
+function registerCaptureSurface(wc, appUrl, { once = false, popout = false } = {}) {
   if (!wc || typeof wc !== "object") return false;
   if (typeof appUrl !== "string" || !appUrl) return false;
   let origin;
@@ -87,39 +94,30 @@ function registerCaptureSurface(wc, appUrl, { once = false } = {}) {
   // "null" is what URL reports for an opaque origin (data:, some file: forms).
   // Registering it would make two unrelated opaque documents compare equal.
   if (!origin || origin === "null") return false;
-  captureSurfaces.set(wc, { origin, once: once === true });
+  captureSurfaces.set(wc, { origin, once: once === true, popoutOf: popout === true ? appUrl : undefined });
   return true;
 }
 
-/**
- * Same-origin paths that serve a document other than the dashboard shell:
- * agent-written previews and documents (sandboxed by CSP, not by an iframe once
- * they are a window's top frame), app frames and pages, relayed remote panes,
- * and data routes. A child window opened on one of them is not a pop-out of the
- * dashboard, so it must not become a capture surface.
- * shortcut: mirrors the server's SPA_FALLBACK_EXCLUDED_PREFIXES and pane
- * prefixes (dashboard/token_auth_paths.py) by hand; add a prefix here when a
- * new content route lands there.
- */
-const NON_DASHBOARD_PREFIXES = [
-  "/api/", "/v1/", "/assets/", "/static/", "/sprites/", "/vendor/", "/fonts/",
-  "/app-assets/", "/artifact-app/", "/sandbox-doc/", "/feature-videos/",
-  "/app-frame/", "/app-frame-fetch/", "/app-windows/",
-  "/instance-pane/", "/instance-doc/",
-];
-// An installed app's own bundle, files and backend (apps/routes.py). Other
-// /apps/ paths are dashboard routes.
-const APP_SERVED_PATH = /^\/apps\/[^/]+\/(?:ui|art|api)\//;
+// Every window the dashboard pops out is a route under this prefix
+// (chatPopout.ts, artifactPopout.ts, appPopoutRoute.ts, terminalPopout.ts,
+// filePopout.ts, desktopWindowTarget.ts, crewPopout.ts). An allow-list, so a
+// new same-origin content route the server adds is refused until it is one.
+const POPOUT_PREFIX = "/popout/";
 
 /**
- * Is `url` a dashboard route of the app served at `appUrl`: http(s), the same
- * origin, and a path the SPA shell answers? Anything unparseable is refused.
+ * Is `url` one of the dashboard's own pop-out pages for the app served at
+ * `appUrl`: http(s), the same origin, and a path under `/popout/` (after the
+ * mount, if any)? Anything unparseable is refused.
  *
- * @param {string} url - the child window's URL
+ * WHATWG URL has already removed dot segments, `%2e%2e` included. An encoded
+ * slash, backslash or dot is refused as well: the server decodes the path, so
+ * `/popout/x%2f..%2fartifact-app/` could reach a document that is not a pop-out.
+ *
+ * @param {string} url - the window's URL
  * @param {string} appUrl - the dashboard URL (its path is the mount, if any)
  * @returns {boolean}
  */
-function isDashboardRouteUrl(url, appUrl) {
+function isPopoutUrl(url, appUrl) {
   let target;
   let app;
   try {
@@ -129,24 +127,10 @@ function isDashboardRouteUrl(url, appUrl) {
     return false;
   }
   if (!/^https?:$/.test(target.protocol) || target.origin !== app.origin) return false;
+  const path = target.pathname;
+  if (/%(?:2f|5c|2e)|\\/i.test(path)) return false;
   const mount = app.pathname.replace(/\/+$/, "");
-  let path = target.pathname;
-  if (mount) {
-    if (path !== mount && !path.startsWith(`${mount}/`)) return false;
-    path = path.slice(mount.length) || "/";
-  }
-  // WHATWG URL has already removed dot segments; the server also decodes %XX,
-  // so decode before comparing, or `/%61rtifact-app/` would slip past. A pane
-  // prefix anywhere is refused: a relayed pane nests the same paths under it.
-  let lower;
-  try {
-    lower = decodeURIComponent(path).toLowerCase();
-  } catch {
-    return false;
-  }
-  if (lower.includes("/instance-pane/") || lower.includes("/instance-doc/")) return false;
-  if (NON_DASHBOARD_PREFIXES.some((p) => lower.startsWith(p))) return false;
-  return !APP_SERVED_PATH.test(lower);
+  return path.startsWith(`${mount}${POPOUT_PREFIX}`);
 }
 
 /** Test seam: is this webContents registered, and as which origin? */
@@ -220,6 +204,8 @@ function createCaptureTrust(deps) {
     }
     // leg 3: still the document this surface was registered for, port included
     if (actual !== entry.origin) return false;
+    // A pop-out window: only while it still shows a pop-out page.
+    if (entry.popoutOf !== undefined && !isPopoutUrl(url, entry.popoutOf)) return false;
     // A one-shot surface has now had its capture. The grant is used here, before
     // display-media.js's OS permission and source checks; harmless, since the crop
     // page closes on any refused capture and never retries.
@@ -231,6 +217,6 @@ function createCaptureTrust(deps) {
 module.exports = {
   registerCaptureSurface,
   registeredOrigin,
-  isDashboardRouteUrl,
+  isPopoutUrl,
   createCaptureTrust,
 };

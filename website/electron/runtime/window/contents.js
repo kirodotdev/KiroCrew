@@ -390,11 +390,11 @@ function setupWindowContents(deps, win, windowBackendUrl) {
       contents.on("will-redirect", redirectGuard);
       contents.on("did-create-window", (child, details) => {
         const openedOnBlob = typeof details?.url === "string" && details.url.startsWith("blob:");
-        // A route pop-out runs the dashboard, composer snip included, so it is a
-        // capture surface bound to this window's origin. A blob: window, an
-        // agent-written preview or document, or any other non-dashboard page is not.
-        if ((0, deps.isDashboardRouteUrl)(details?.url, windowBackendUrl)) {
-          (0, deps.registerCaptureSurface)(child.webContents, windowBackendUrl);
+        // A /popout/ window runs the dashboard, composer snip included, so it is
+        // a capture surface bound to this window's origin, granted only while it
+        // shows a pop-out page. Any other child (blob:, a preview) is not.
+        if ((0, deps.isPopoutUrl)(details?.url, windowBackendUrl)) {
+          (0, deps.registerCaptureSurface)(child.webContents, windowBackendUrl, { popout: true });
         }
         armWindowOpen(child.webContents, openedOnBlob ? blobPopoutNavigationGuard : navigationGuard);
       });
