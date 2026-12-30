@@ -9232,7 +9232,7 @@
     },
     "schedulePage": {
       "batch_delete_failed": "Batch delete failed",
-      "changes_only_how_the_calendar_grid_is_displayed": "Changes only how the calendar grid is displayed — does not change when any job actually fires.",
+      "changes_only_how_the_calendar_grid_is_displayed": "Sets the zone the calendar shows times in. Does not change when any job runs.",
       "click_again_to_confirm": "Click again to confirm",
       "collapse": "Collapse",
       "go_to_chat": "Go to Chat",

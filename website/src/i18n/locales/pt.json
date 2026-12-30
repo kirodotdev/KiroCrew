@@ -16374,7 +16374,7 @@
       "cancel": "Cancelar",
       "cancel_run": "Cancelar execução",
       "cancel_running_execution": "Cancelar execução em andamento",
-      "changes_only_how_the_calendar_grid_is_displayed": "Altera apenas como a grade do calendário é exibida — não altera quando um job realmente dispara.",
+      "changes_only_how_the_calendar_grid_is_displayed": "Define o fuso horário em que o calendário mostra os horários. Não altera quando os jobs são executados.",
       "clear": "Limpar",
       "click_again_to_confirm": "Clique novamente para confirmar",
       "collapse": "Recolher",

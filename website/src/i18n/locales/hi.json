@@ -15968,7 +15968,7 @@
       "cancel": "रद्द करें",
       "cancel_run": "रन रद्द करें",
       "cancel_running_execution": "चल रहे निष्पादन को रद्द करें",
-      "changes_only_how_the_calendar_grid_is_displayed": "यह केवल कैलेंडर ग्रिड के दिखने का तरीका बदलता है — कोई जॉब असल में कब चलेगी, वह नहीं बदलता।",
+      "changes_only_how_the_calendar_grid_is_displayed": "कैलेंडर किस टाइम ज़ोन में समय दिखाए, यह तय करता है। इससे कोई जॉब कब चलेगी, वह नहीं बदलता।",
       "clear": "साफ़ करें",
       "click_again_to_confirm": "पुष्टि के लिए फिर क्लिक करें",
       "collapse": "समेटें",

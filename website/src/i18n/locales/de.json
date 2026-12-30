@@ -15968,7 +15968,7 @@
       "cancel": "Abbrechen",
       "cancel_run": "Ausführung abbrechen",
       "cancel_running_execution": "Laufende Ausführung abbrechen",
-      "changes_only_how_the_calendar_grid_is_displayed": "Ändert nur die Darstellung des Kalenderrasters — nicht, wann ein Job tatsächlich ausgelöst wird.",
+      "changes_only_how_the_calendar_grid_is_displayed": "Legt die Zeitzone fest, in der der Kalender Zeiten anzeigt. Ändert nicht, wann ein Job ausgeführt wird.",
       "clear": "Leeren",
       "click_again_to_confirm": "Zum Bestätigen erneut klicken",
       "collapse": "Einklappen",

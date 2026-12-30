@@ -15562,7 +15562,7 @@
       "cancel": "取消",
       "cancel_run": "取消运行",
       "cancel_running_execution": "取消正在进行的执行",
-      "changes_only_how_the_calendar_grid_is_displayed": "只改变日历网格的显示方式 — 不会改变任何定时任务的实际触发时间。",
+      "changes_only_how_the_calendar_grid_is_displayed": "设置日历显示时间所用的时区。不会改变任何定时任务的运行时间。",
       "clear": "清除",
       "click_again_to_confirm": "再次点击以确认",
       "collapse": "折叠",

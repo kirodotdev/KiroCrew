@@ -16374,7 +16374,7 @@
       "cancel": "Cancelar",
       "cancel_run": "Cancelar ejecución",
       "cancel_running_execution": "Cancelar la ejecución en curso",
-      "changes_only_how_the_calendar_grid_is_displayed": "Solo cambia cómo se muestra la cuadrícula del calendario — no cambia cuándo se ejecuta realmente cada trabajo.",
+      "changes_only_how_the_calendar_grid_is_displayed": "Define la zona horaria en la que el calendario muestra las horas. No cambia cuándo se ejecuta ningún trabajo.",
       "clear": "Limpiar",
       "click_again_to_confirm": "Haz clic otra vez para confirmar",
       "collapse": "Contraer",
