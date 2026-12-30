@@ -662,10 +662,12 @@ _HEARTBEAT_WORKERS_LEDGER = _HEARTBEAT_BOARD_READ + (
     "back to this thread on its own as a [Worker report] turn, and that turn or "
     "a later wake picks the work up from there rather than starting it again. "
 )
-_HEARTBEAT_SMALL_STEPS = (
+_HEARTBEAT_ONE_PIECE = (
     "Long or heavy work goes in small steps, one piece per wake, so this thread "
-    "stays free between them; note in your work ledger where you stopped, so the "
-    "next wake picks it up from there. "
+    "stays free between them"
+)
+_HEARTBEAT_SMALL_STEPS = _HEARTBEAT_ONE_PIECE + (
+    "; note in your work ledger where you stopped, so the " "next wake picks it up from there. "
 )
 #: Both hand-offs: the cadence itself is the patrol, and a hidden turn is not
 #: one a person opened, so ``monitor_start`` refuses inside it.
@@ -723,15 +725,21 @@ def needs_you_for(slot_key: str) -> str:
     return ledger_attention.block_for_thread(slot_key, titles=True)
 
 
-def _heartbeat_handoff(ledger: bool = False, worker_handoff: bool = True) -> str:
+def _heartbeat_handoff(
+    ledger: bool = False, worker_handoff: bool = True, board_read: bool = True
+) -> str:
     """The hand-off line for a thread with the ``session_*`` tools.
 
     A thread that gets no hand-off to its Bot's own worker (*worker_handoff* False,
-    :func:`member_worker_handoff`) keeps long work in small steps; the board read
-    of a thread with the work ledger stays.
+    :func:`member_worker_handoff`) keeps long work in small steps, one piece per
+    wake. It is asked for nothing its chat cannot do: the note in the work ledger
+    only when the chat can record there (*ledger*), and the board read only when
+    it can also read it (*board_read*).
     """
     if not worker_handoff:
-        return (_HEARTBEAT_BOARD_READ if ledger else "") + _HEARTBEAT_SMALL_STEPS
+        if not ledger:
+            return _HEARTBEAT_ONE_PIECE + ". "
+        return (_HEARTBEAT_BOARD_READ if board_read else "") + _HEARTBEAT_SMALL_STEPS
     return _HEARTBEAT_WORKERS_LEDGER if ledger else _HEARTBEAT_WORKERS_V2
 
 
@@ -758,6 +766,7 @@ def heartbeat_prompt(
     upgrade: str = "",
     needs_you: str = "",
     worker_handoff: bool = True,
+    board_read: bool = True,
 ) -> str:
     """The hidden turn of one heartbeat wake, built from the current goal record.
 
@@ -767,7 +776,9 @@ def heartbeat_prompt(
     knowing now. *has_session_tools* picks how long work is handed off
     (:func:`member_has_session_tools`), and *worker_handoff*
     (:func:`member_worker_handoff`) keeps a thread with the tools on small steps
-    when it answers False. *milestones_waiting* (a milestones card
+    when it answers False; there *board_read*
+    (:func:`kiro_crew.member_mate_tools.member_can_read_ledger`) says whether the
+    chat can read the board it would be asked to read. *milestones_waiting* (a milestones card
     of the crewmate's still waits on the user, :func:`milestones_card_waiting`)
     drops new milestones from the next steps and says why. *ledger*
     (:func:`kiro_crew.member_mate_tools.member_has_ledger_tools`) tracks a
@@ -801,7 +812,7 @@ def heartbeat_prompt(
         "message to someone else) waits for the user, recorded on your Dashboard "
         "tab. "
         + (
-            _heartbeat_handoff(ledger, worker_handoff)
+            _heartbeat_handoff(ledger, worker_handoff, board_read)
             if has_session_tools
             else _HEARTBEAT_SMALL_STEPS
         )
@@ -1163,6 +1174,13 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
         from kiro_crew.member_mate_tools import member_has_ledger_tools
 
         ledger = await asyncio.to_thread(member_has_ledger_tools, member)
+        # Asked only where it chooses a text: a thread that holds the tools, gets no
+        # hand-off and records in the ledger.
+        board_read = True
+        if has_tools and not worker_handoff and ledger:
+            from kiro_crew.member_mate_tools import member_can_read_ledger
+
+            board_read = await asyncio.to_thread(member_can_read_ledger, member)
         stale = await asyncio.to_thread(stale_line_for, slug, member)
         # Only with the page tools the hint's yes needs, and while no Slack thread or
         # DM mirrors the reply: the question is the owner's, in this chat. Else it
@@ -1187,6 +1205,7 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
             upgrade=upgrade,
             needs_you=needs_you,
             worker_handoff=worker_handoff,
+            board_read=board_read,
         )
     else:
         prompt = reminder_prompt(

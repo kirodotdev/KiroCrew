@@ -441,25 +441,55 @@ def test_with_the_ledger_a_heartbeat_handoff_is_a_tracked_item() -> None:
         assert word not in goal_reminder._HEARTBEAT_WORKERS_LEDGER.lower()
 
 
-@pytest.mark.parametrize("ledger", [True, False])
-def test_a_thread_with_the_tools_and_no_handoff_is_on_small_steps(ledger: bool) -> None:
+@pytest.mark.parametrize(
+    ("ledger", "board_read", "kept_handoff"),
+    [
+        # The chat cannot record in the ledger: one piece per wake, and no note there.
+        (False, True, goal_reminder._HEARTBEAT_ONE_PIECE + ". "),
+        (False, False, goal_reminder._HEARTBEAT_ONE_PIECE + ". "),
+        # It records and reads: the board read, then small steps with the note.
+        (True, True, goal_reminder._HEARTBEAT_BOARD_READ + goal_reminder._HEARTBEAT_SMALL_STEPS),
+        # It records and cannot read the board: small steps with the note, no board read.
+        (True, False, goal_reminder._HEARTBEAT_SMALL_STEPS),
+    ],
+)
+def test_a_thread_with_the_tools_and_no_handoff_is_asked_for_what_its_chat_can_do(
+    ledger: bool, board_read: bool, kept_handoff: str
+) -> None:
     rec = {"goals": [{"id": "g1", "text": "Keep docs current"}], "key_results": [], "schedules": {}}
     handed = goal_reminder.heartbeat_prompt(rec, has_session_tools=True, ledger=ledger)
     kept = goal_reminder.heartbeat_prompt(
-        rec, has_session_tools=True, ledger=ledger, worker_handoff=False
+        rec, has_session_tools=True, ledger=ledger, worker_handoff=False, board_read=board_read
     )
     for word in ("session_create", "session_send", "[Worker report]", "your worker"):
         assert word in handed and word not in kept
-    # Only the hand-off changes: the board read of a thread with the ledger stays.
-    board = goal_reminder._HEARTBEAT_BOARD_READ if ledger else ""
-    assert kept == handed.replace(
-        goal_reminder._heartbeat_handoff(ledger), board + goal_reminder._HEARTBEAT_SMALL_STEPS
-    )
-    assert (goal_reminder._HEARTBEAT_BOARD_READ in kept) is ledger
+    # Only the hand-off changes.
+    assert kept == handed.replace(goal_reminder._heartbeat_handoff(ledger), kept_handoff)
+    assert "one piece per wake" in kept
+    assert ("note in your work ledger where you stopped" in kept) is ledger
+    assert (goal_reminder._HEARTBEAT_BOARD_READ in kept) is (ledger and board_read)
+    assert ("work_ledger_read" in kept) is (ledger and board_read)
     # A thread without the session tools reads the same either way.
     assert goal_reminder.heartbeat_prompt(
-        rec, has_session_tools=False, ledger=ledger, worker_handoff=False
+        rec, has_session_tools=False, ledger=ledger, worker_handoff=False, board_read=board_read
     ) == goal_reminder.heartbeat_prompt(rec, has_session_tools=False, ledger=ledger)
+
+
+def test_the_texts_every_other_thread_gets_keep_their_words() -> None:
+    """The three hand-off texts a thread gets outside the no-hand-off path."""
+    assert goal_reminder._HEARTBEAT_SMALL_STEPS == (
+        "Long or heavy work goes in small steps, one piece per wake, so this thread "
+        "stays free between them; note in your work ledger where you stopped, so the "
+        "next wake picks it up from there. "
+    )
+    assert goal_reminder._HEARTBEAT_WORKERS_LEDGER.startswith(goal_reminder._HEARTBEAT_BOARD_READ)
+    assert goal_reminder._heartbeat_handoff(True) == goal_reminder._HEARTBEAT_WORKERS_LEDGER
+    assert goal_reminder._heartbeat_handoff(False) == goal_reminder._HEARTBEAT_WORKERS_V2
+    # With a hand-off, what the chat can read chooses nothing.
+    for ledger in (True, False):
+        assert goal_reminder._heartbeat_handoff(
+            ledger, True, False
+        ) == goal_reminder._heartbeat_handoff(ledger)
 
 
 @pytest.mark.parametrize(
@@ -680,6 +710,106 @@ def test_the_wake_of_a_bot_on_each_backend_and_host(
     assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
     assert ("session_create" in sent[0]) is handoff
     assert ("one piece per wake" in sent[0]) is not handoff
+
+
+@pytest.mark.parametrize(
+    ("records", "reads", "note", "board"),
+    [
+        # A Bot whose own spec leaves the ledger out is not told to note anything there.
+        (False, True, False, False),
+        (False, False, False, False),
+        # A Bot that records and cannot read the board is not told to read it.
+        (True, False, True, False),
+        (True, True, True, True),
+    ],
+)
+def test_a_strands_bots_wake_asks_for_no_ledger_step_its_chat_lacks(
+    _floor_monkeypatch, records: bool, reads: bool, note: bool, board: bool
+) -> None:
+    from kiro_crew import member_mate_tools
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    _routed(_floor_monkeypatch, "strands")
+    _host(_floor_monkeypatch, "linux")
+    sent: list[str] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda _s, _slot, prompt, **_k: sent.append(prompt)
+    )
+    _floor_monkeypatch.setattr(mate_thread_wakes, "dispatch_mounted", lambda _st, _sl: True)
+    _floor_monkeypatch.setattr(member_mate_tools, "member_has_ledger_tools", lambda _m: records)
+    _floor_monkeypatch.setattr(member_mate_tools, "member_can_read_ledger", lambda _m: reads)
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert "session_create" not in sent[0]
+    assert "one piece per wake" in sent[0]
+    assert ("note in your work ledger where you stopped" in sent[0]) is note
+    assert (goal_reminder._HEARTBEAT_BOARD_READ in sent[0]) is board
+
+
+@pytest.mark.parametrize(
+    ("stored", "host", "record", "records", "asked"),
+    [
+        # Asked only where it chooses a text: the tools, no hand-off, and the ledger.
+        ("strands", "linux", True, True, True),
+        ("strands", "linux", None, True, True),
+        ("strands", "linux", True, False, False),
+        ("strands", "linux", False, True, False),
+        ("strands", "windows", True, True, False),
+        ("goose", "linux", True, True, False),
+        ("kas", "linux", None, True, False),
+    ],
+)
+def test_the_board_read_answer_is_asked_only_on_the_no_handoff_path(
+    _floor_monkeypatch, stored: str, host: str, record, records: bool, asked: bool
+) -> None:
+    from kiro_crew import member_mate_tools
+    from kiro_crew.dashboard import mate_thread_wakes
+
+    state = FakeState()
+    slug, _slot = _armed(state)
+    _routed(_floor_monkeypatch, stored)
+    _host(_floor_monkeypatch, host)
+    members: list[str] = []
+    _floor_monkeypatch.setattr(mate_welcome, "dispatch_hidden_turn", lambda *_a, **_k: None)
+    _floor_monkeypatch.setattr(mate_thread_wakes, "dispatch_mounted", lambda _st, _sl: record)
+    _floor_monkeypatch.setattr(member_mate_tools, "member_has_ledger_tools", lambda _m: records)
+    _floor_monkeypatch.setattr(
+        member_mate_tools, "member_can_read_ledger", lambda m: members.append(m) or False
+    )
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert members == ([ORDINARY] if asked else [])
+
+
+def test_the_board_read_answer_reads_the_chats_own_spec(_floor_monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from kiro_crew import member_mate_tools
+    from kiro_crew.config import loader
+
+    spec: dict[str, Any] = {
+        "mcpServers": {"kirocrew-work": {"command": "x"}},
+        "tools": ["@kirocrew-work"],
+    }
+    cfg = SimpleNamespace(agents={"Atlas": SimpleNamespace(kiro_agent="", workspace="")})
+    _floor_monkeypatch.setattr(loader.KiroCrewConfig, "load", staticmethod(lambda: cfg))
+    _floor_monkeypatch.setattr(member_mate_tools, "_chat_spec", lambda _b: spec)
+    assert member_mate_tools.member_can_read_ledger("Atlas") is True
+    assert member_mate_tools.spec_has_ledger_tools(spec) is True
+    # The chat records and cannot read: the state the board read is withheld for.
+    spec["excludedTools"] = ["@kirocrew-work/work_ledger_read"]
+    assert member_mate_tools.member_can_read_ledger("Atlas") is False
+    assert member_mate_tools.spec_has_ledger_tools(spec) is True
+    del spec["excludedTools"]
+    spec["tools"] = ["@kirocrew-work/work_ledger_record"]
+    assert member_mate_tools.member_can_read_ledger("Atlas") is False
+    assert member_mate_tools.member_can_read_ledger("Nobody") is False
+
+    def boom(_binding):
+        raise OSError("unreadable")
+
+    _floor_monkeypatch.setattr(member_mate_tools, "_chat_spec", boom)
+    assert member_mate_tools.member_can_read_ledger("Atlas") is False
 
 
 @pytest.mark.parametrize("error", [RuntimeError, OSError, TypeError, ValueError, KeyError])
