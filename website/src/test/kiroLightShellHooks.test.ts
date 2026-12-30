@@ -134,7 +134,7 @@ describe('kiro-light shell hooks', () => {
   it('kiro-light gives the borderless bg-card surfaces an edge the white canvas would otherwise erase', () => {
     expect(css).toMatch(/\[data-theme="kiro-light"\] \.user-bubble\{background-color:var\(--bg-hover\)\}/)
     expect(css).toMatch(
-      /\[data-theme="kiro-light"\] \.sidebar-inner\{background-color:var\(--panel\)\}/,
+      /\[data-theme="kiro-light"\] \.sidebar-inner\{background-color:var\(--card\)\}/,
     )
   })
 })

@@ -311,6 +311,7 @@ function ChatSidePanels({
                 : sidePanelDock === 'bottom' ? 'w-full overflow-visible flex flex-col justify-end' : 'h-full overflow-visible flex justify-end'}
               style={!deskSlide && isSidePanelHidden(mountInput) ? { display: 'none' } : undefined}
               data-testid="side-panel-column"
+              data-panel-docked={isSidePanelHidden(mountInput) && !deskSlide ? undefined : sidePanelDock === 'bottom' ? 'bottom' : 'right'}
               data-sliding={deskSlide ? 'true' : undefined}
               // A native Browser view (useNativeBrowser) is a layer over the
               // panel's last reported rect, and a slide moves the panel without
