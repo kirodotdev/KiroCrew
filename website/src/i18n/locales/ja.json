@@ -103,6 +103,7 @@
       "approvals_decided_by": "回答済み {{n}} 件（{{breakdown}}）",
       "decision_approved": "承認 {{n}} 件",
       "decision_rejected": "拒否 {{n}} 件",
+      "decision_asked_again": "再確認 {{n}} 件",
       "decision_rejected_once": "今回のみ拒否 {{n}} 件",
       "decision_unknown": "不明 {{n}} 件"
     },
@@ -11895,6 +11896,7 @@
         "scope_note": "このチャットが今書いているログを表示します。リセット、モデルの切り替え、チャットを作り直す圧縮は、新しいログを始めます。",
         "decision_approved": "承認",
         "decision_rejected": "拒否",
+        "decision_asked_again": "再確認",
         "decision_rejected_once": "今回のみ拒否",
         "timeline_entry_heading": "エントリ位置",
         "moment_session_opened": "セッション開始",

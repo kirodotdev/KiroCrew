@@ -322,7 +322,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _reset_app_scope_grant_facts,
     _reset_browser_host_approvals,
     _reset_browser_media_watches,
-    _reset_card_readings,
     _reset_builtin_discovery_scan,
     _reset_channel_turn_ceiling,
     _reset_chromium_opt_in_record,

@@ -121,6 +121,7 @@
       "approvals_decided_by": "risposte: {{n}} ({{breakdown}})",
       "decision_approved": "approvate: {{n}}",
       "decision_rejected": "rifiutate: {{n}}",
+      "decision_asked_again": "richieste di nuovo: {{n}}",
       "decision_rejected_once": "rifiutate una volta: {{n}}",
       "decision_unknown": "sconosciute: {{n}}"
     },
@@ -12439,6 +12440,7 @@
         "scope_note": "Mostra il registro che questa chat sta scrivendo ora. Un reset, un cambio di modello o una compattazione che riavvia la chat ne inizia uno nuovo.",
         "decision_approved": "Approvate",
         "decision_rejected": "Rifiutate",
+        "decision_asked_again": "Richieste di nuovo",
         "decision_rejected_once": "Rifiutate una volta",
         "timeline_entry_heading": "alla voce",
         "moment_session_opened": "sessione aperta",

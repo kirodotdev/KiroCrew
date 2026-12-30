@@ -75,6 +75,7 @@ const DECISIONS = {
   approved: 'commandCenter.crewMain.decision_approved',
   rejected: 'commandCenter.crewMain.decision_rejected',
   rejected_once: 'commandCenter.crewMain.decision_rejected_once',
+  asked_again: 'commandCenter.crewMain.decision_asked_again',
   unknown: 'commandCenter.crewMain.decision_unknown',
 } as const
 

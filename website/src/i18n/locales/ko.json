@@ -103,6 +103,7 @@
       "approvals_decided_by": "{{n}}건 응답함 ({{breakdown}})",
       "decision_approved": "승인 {{n}}건",
       "decision_rejected": "거부 {{n}}건",
+      "decision_asked_again": "다시 요청 {{n}}건",
       "decision_rejected_once": "이번만 거부 {{n}}건",
       "decision_unknown": "알 수 없음 {{n}}건"
     },
@@ -11895,6 +11896,7 @@
         "scope_note": "이 채팅이 지금 쓰고 있는 로그를 보여 줍니다. 리셋, 모델 전환, 채팅을 다시 시작하는 압축은 새 로그를 시작합니다.",
         "decision_approved": "승인",
         "decision_rejected": "거부",
+        "decision_asked_again": "다시 요청",
         "decision_rejected_once": "이번만 거부",
         "timeline_entry_heading": "항목 위치",
         "moment_session_opened": "세션 시작",

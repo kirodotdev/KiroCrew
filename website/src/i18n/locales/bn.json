@@ -112,6 +112,7 @@
       "approvals_decided_by": "{{n}}টির উত্তর দেওয়া হয়েছে ({{breakdown}})",
       "decision_approved": "{{n}}টি অনুমোদিত",
       "decision_rejected": "{{n}}টি প্রত্যাখ্যাত",
+      "decision_asked_again": "{{n}}টি আবার জিজ্ঞাসিত",
       "decision_rejected_once": "{{n}}টি শুধু এবার প্রত্যাখ্যাত",
       "decision_unknown": "{{n}}টি অজানা"
     },
@@ -12167,6 +12168,7 @@
         "scope_note": "এই চ্যাট এখন যে লগ লিখছে সেটিই দেখায়। রিসেট, মডেল বদল, বা চ্যাট নতুন করে শুরু করা কমপ্যাকশন নতুন লগ শুরু করে।",
         "decision_approved": "অনুমোদিত",
         "decision_rejected": "প্রত্যাখ্যাত",
+        "decision_asked_again": "আবার জিজ্ঞাসিত",
         "decision_rejected_once": "একবার প্রত্যাখ্যাত",
         "timeline_entry_heading": "এন্ট্রিতে",
         "moment_session_opened": "সেশন শুরু হয়েছে",

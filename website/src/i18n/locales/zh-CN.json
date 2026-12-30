@@ -103,6 +103,7 @@
       "approvals_decided_by": "已答复 {{n}} 个（{{breakdown}}）",
       "decision_approved": "{{n}} 个已批准",
       "decision_rejected": "{{n}} 个已拒绝",
+      "decision_asked_again": "{{n}} 个重新询问",
       "decision_rejected_once": "{{n}} 个仅拒绝本次",
       "decision_unknown": "{{n}} 个结果未知"
     },
@@ -11895,6 +11896,7 @@
         "scope_note": "显示这个聊天现在正在写的日志。重置、切换模型，或重新开始聊天的压缩都会开始一个新的日志。",
         "decision_approved": "已批准",
         "decision_rejected": "已拒绝",
+        "decision_asked_again": "重新询问",
         "decision_rejected_once": "仅此次拒绝",
         "timeline_entry_heading": "条目位置",
         "moment_session_opened": "会话已打开",

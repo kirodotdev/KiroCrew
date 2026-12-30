@@ -275,9 +275,9 @@ function stopReasonLabel(reason: string): string {
   return reason
 }
 
-/** The three decisions the gateway records, in words.
+/** The decisions the gateway records, in words.
  *
- *  `approved`, `rejected` and `rejected_once` are what the writer stores, and a
+ *  `approved`, `rejected`, `rejected_once` and `asked_again` are what the writer stores, and a
  *  raw key read as a label beside translated rows reads as a guess rather than a
  *  count. An unrecognised value is shown as itself: a decision this panel has not
  *  learned yet is still worth seeing, and inventing a word for it would hide it. */
@@ -285,6 +285,7 @@ function decisionLabel(decision: string): string {
   if (decision === 'approved') return i18nT('pages.chat.crewLog.decision_approved')
   if (decision === 'rejected') return i18nT('pages.chat.crewLog.decision_rejected')
   if (decision === 'rejected_once') return i18nT('pages.chat.crewLog.decision_rejected_once')
+  if (decision === 'asked_again') return i18nT('pages.chat.crewLog.decision_asked_again')
   return decision
 }
 

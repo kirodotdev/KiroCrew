@@ -112,6 +112,7 @@
       "approvals_decided_by": "{{n}} answered ({{breakdown}})",
       "decision_approved": "{{n}} approved",
       "decision_rejected": "{{n}} rejected",
+      "decision_asked_again": "{{n}} asked again",
       "decision_rejected_once": "{{n}} rejected once",
       "decision_unknown": "{{n}} unknown"
     },
@@ -6789,6 +6790,7 @@
         "scope_note": "Covers the log this chat is writing now. A reset, a model switch, or a compaction that restarts the chat starts a new one.",
         "decision_approved": "Approved",
         "decision_rejected": "Rejected",
+        "decision_asked_again": "Asked again",
         "decision_rejected_once": "Rejected once",
         "timeline_entry_heading": "At entry",
         "moment_session_opened": "session opened",

@@ -121,6 +121,7 @@
       "approvals_decided_by": "réponses : {{n}} ({{breakdown}})",
       "decision_approved": "approuvées : {{n}}",
       "decision_rejected": "refusées : {{n}}",
+      "decision_asked_again": "redemandées : {{n}}",
       "decision_rejected_once": "refusées une fois : {{n}}",
       "decision_unknown": "inconnues : {{n}}"
     },
@@ -12439,6 +12440,7 @@
         "scope_note": "Couvre le journal que ce chat écrit maintenant. Une réinitialisation, un changement de modèle ou une compaction qui redémarre le chat en commence un nouveau.",
         "decision_approved": "Autorisés",
         "decision_rejected": "Refusés",
+        "decision_asked_again": "Redemandé",
         "decision_rejected_once": "Refusés une fois",
         "timeline_entry_heading": "à l'entrée",
         "moment_session_opened": "session ouverte",

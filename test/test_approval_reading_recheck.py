@@ -21,6 +21,8 @@ from dashboard_approval_helpers import (
 from kiro_crew import late_approvals
 from kiro_crew.approval_reading import gateway
 from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.crew_log.projection_kernel import fold
+from kiro_crew.crew_log.schema import Entry
 from kiro_crew.dashboard import deferred_approvals
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.chat_handlers import api_chat_slot_approve
@@ -228,9 +230,30 @@ async def test_a_chat_card_asks_again_and_runs_nothing_first(tmp_path):
             first.set_result("approved")
 
     answering = asyncio.create_task(answer())
-    with _patch_stats(), patch.object(crew_log_emit, "on_approval_decided") as decided:
+    logged: list[tuple[str, dict]] = []
+
+    def log(kind: str):
+        def write(_session, _turn, **data) -> None:
+            logged.append((kind, data))
+
+        return write
+
+    with (
+        _patch_stats(),
+        patch.object(crew_log_emit, "on_approval_requested", side_effect=log("requested")),
+        patch.object(crew_log_emit, "on_approval_decided", side_effect=log("decided")) as decided,
+    ):
         await _run_chat(state, slot, "hello")
     await asyncio.wait_for(answering, 30)
+
+    entries = [
+        Entry(type=f"approval/{kind}", seq=seq, time=seq, src="gateway", data=data)
+        for seq, (kind, data) in enumerate(logged, 1)
+    ]
+    counts = fold("approvals", entries)
+    assert (counts["requested"], counts["decided"], counts["pending"]) == (2, 2, 0)
+    assert counts["by_decision"] == {"approved": 1, "asked_again": 1}
+    assert counts["unmatched_decisions"] == 0
 
     client.approve_tool.assert_called_once()
     assert any("changed after this card opened" in str(r.get("content", "")) for r in slot.messages)

@@ -998,9 +998,12 @@ an unmatched request with `decision` `unknown`.
 |---|---|---|---|---|
 | `turn` | int | required | Turn ordinal. | |
 | `approval_id` | string | required | The same id as the request. | |
-| `decision` | string | required | The decision, as the resolving surface worded it. `unknown` is written **only by crash repair**. | `approved`, `rejected`, `rejected_once`, `unknown` (repair only) |
+| `decision` | string | required | The decision, as the resolving surface worded it. `unknown` is written **only by crash repair**. | `approved`, `rejected`, `rejected_once`, `asked_again`, `unknown` (repair only) |
 | `by` | string | optional | Written only for a host-made decision. Omitted for a person's own answer. | `host` |
 | `cause` | string | optional | The host's reason code for an automatic decline. | |
+
+`asked_again` is a yes that ran nothing: a script the card read had changed, so a new
+card follows with its own request and decision.
 
 **Invariants** — Absence of `by` is the signal that a human answered. A reader must
 not read it as an unattributed decision.

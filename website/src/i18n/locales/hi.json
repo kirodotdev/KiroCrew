@@ -112,6 +112,7 @@
       "approvals_decided_by": "{{n}} का जवाब दिया गया ({{breakdown}})",
       "decision_approved": "{{n}} मंज़ूर",
       "decision_rejected": "{{n}} अस्वीकार",
+      "decision_asked_again": "{{n}} दोबारा पूछे गए",
       "decision_rejected_once": "{{n}} इस बार अस्वीकार",
       "decision_unknown": "{{n}} अज्ञात"
     },
@@ -12167,6 +12168,7 @@
         "scope_note": "यह चैट अभी जो लॉग लिख रहा है वही दिखाता है। रीसेट, मॉडल बदलना, या चैट को नए सिरे से शुरू करने वाला संक्षेपण नया लॉग शुरू करता है।",
         "decision_approved": "स्वीकृत",
         "decision_rejected": "अस्वीकृत",
+        "decision_asked_again": "दोबारा पूछा गया",
         "decision_rejected_once": "एक बार अस्वीकृत",
         "timeline_entry_heading": "प्रविष्टि पर",
         "moment_session_opened": "सत्र खुला",

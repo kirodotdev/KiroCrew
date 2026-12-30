@@ -281,27 +281,6 @@ def _forget_tracing_switch():
 
 
 @per_test_guard
-def _reset_card_readings():
-    """Start each test with no approval-card reading kept from an earlier one.
-
-    ``approval_reading.gateway`` keeps one task and one watch per card, process-wide,
-    and the task belongs to the loop of the test that raised the card.
-    """
-
-    def clear():
-        module = sys.modules.get("kiro_crew.approval_reading.gateway")
-        if module is not None:
-            module._kept.clear()
-            module._watches.clear()
-
-    clear()
-    try:
-        yield
-    finally:
-        clear()
-
-
-@per_test_guard
 def _reset_browser_media_watches():
     """Start each test with no media watch and no ending already handed over.
 

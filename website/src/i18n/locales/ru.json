@@ -130,6 +130,7 @@
       "approvals_decided_by": "отвечено: {{n}} ({{breakdown}})",
       "decision_approved": "разрешено: {{n}}",
       "decision_rejected": "отклонено: {{n}}",
+      "decision_asked_again": "запрошено повторно: {{n}}",
       "decision_rejected_once": "отклонено один раз: {{n}}",
       "decision_unknown": "неизвестно: {{n}}"
     },
@@ -12711,6 +12712,7 @@
         "scope_note": "Показывает журнал, который этот чат пишет сейчас. Сброс, смена модели или сжатие, которое перезапускает чат, начинают новый.",
         "decision_approved": "Разрешено",
         "decision_rejected": "Отклонено",
+        "decision_asked_again": "Запрошено повторно",
         "decision_rejected_once": "Отклонено однократно",
         "timeline_entry_heading": "на записи",
         "moment_session_opened": "сессия открыта",

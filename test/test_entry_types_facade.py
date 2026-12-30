@@ -92,7 +92,7 @@ _SCHEMA_DIGESTS: dict[str, str] = {
     "tool/called": "065b59afb41bbc227a40882367dfb6f5",
     "tool/completed": "5b49060395c2e7ff544a9861fd97f035",
     "approval/requested": "69ade2dd5394a25d578f8205938b4179",
-    "approval/decided": "ef3d9661321ce2f3c680864495c31f1b",
+    "approval/decided": "38d3a42066265fa71370834627ae7e91",
     "approval/bridged": "5e63753192118e89cdcf0a25a9dbb778",
     "model/selected": "3b6f12f703b6d53c5e20d98c3afccc27",
     "compaction/applied": "59e1ed367b9351f74b6789c68ddec2f6",

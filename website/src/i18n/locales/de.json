@@ -112,6 +112,7 @@
       "approvals_decided_by": "{{n}} beantwortet ({{breakdown}})",
       "decision_approved": "{{n}} genehmigt",
       "decision_rejected": "{{n}} abgelehnt",
+      "decision_asked_again": "{{n}} erneut gefragt",
       "decision_rejected_once": "{{n}} einmal abgelehnt",
       "decision_unknown": "{{n}} unbekannt"
     },
@@ -12167,6 +12168,7 @@
         "scope_note": "Zeigt das Log, das dieser Chat gerade schreibt. Ein Reset, ein Modellwechsel oder eine Verdichtung, die den Chat neu startet, beginnt ein neues.",
         "decision_approved": "Genehmigt",
         "decision_rejected": "Abgelehnt",
+        "decision_asked_again": "Erneut gefragt",
         "decision_rejected_once": "Einmal abgelehnt",
         "timeline_entry_heading": "bei Eintrag",
         "moment_session_opened": "Sitzung geöffnet",
