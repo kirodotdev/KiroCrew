@@ -62,7 +62,7 @@ def write_record(port: int) -> None:
         logger.info("No start identity for pid %s: not writing the registry-lock record", pid)
         return
     try:
-        atomic_write(record_path(port), _record_for(pid, token), mode=0o600)
+        atomic_write(record_path(port), _record_for(pid, token), mode=0o600, newline="\n")
     except Exception as exc:  # best-effort, like the pid record beside it
         logger.warning("Could not write the registry-lock record for port %s: %s", port, exc)
 
@@ -106,6 +106,7 @@ def gateways_without_lock() -> list[int]:
             continue
         if run_marker.pid_start_token(pid) != token:
             continue
-        if _read_record(int(port_text)) != _record_for(pid, token):
+        # Compared by field, so a record written with Windows line endings still matches.
+        if _read_record(int(port_text)).split() != _record_for(pid, token).split():
             stale.append(pid)
     return stale
