@@ -32,7 +32,10 @@ from kiro_crew.dashboard.chat_runner import _requeue_unconsumed_steers
 from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
 from kiro_crew.dashboard.chat_utils import _dequeue_next_message
 from kiro_crew.dashboard.chat_utils_injected_rows import AUTOMATION_STEER_META
-from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
+from kiro_crew.dashboard.steer_wire_origin import (
+    person_pending_steers,
+    person_took_over_cut_turn,
+)
 from kiro_crew.history import HUMAN_TURN_META_KEY
 
 WAKE = "[work-ledger wake] item=it_1 status=question\n[work-ledger] read the ledger"
@@ -166,18 +169,25 @@ class TestRequeuedAutomationSteer:
         assert (first, len(first_items)) == (WAKE, 1)
         assert (second, len(second_items)) == ("please also fix the login bug", 1)
 
-    def test_it_is_never_a_person_stepping_in(self, tmp_path, monkeypatch):
-        """Neither unread in the running turn nor back in the queue; the person's text is."""
+    def test_it_does_not_take_over_a_cut_turn(self, tmp_path, monkeypatch):
+        """Neither unread in the turn nor back in the queue; the person's text does.
+
+        Every other reader still counts it as input that waits.
+        """
         pending = SimpleNamespace(
-            _pending_steers=[WAKE, "stop, do not merge it"], _steer_automation={WAKE: dict(NUDGE)}
+            _queue=[], _pending_steers=[WAKE], _steer_automation={WAKE: dict(NUDGE)}
         )
-        assert person_pending_steers(pending) == ["stop, do not merge it"]
+        assert person_took_over_cut_turn(pending) is False
+        assert person_pending_steers(pending) == [WAKE]
+        pending._pending_steers.append("stop, do not merge it")
+        assert person_took_over_cut_turn(pending) is True
 
         _state_, slot = self._requeue_with_human_message(tmp_path, monkeypatch)
-        assert _has_user_queued_followup(slot) is True
+        assert person_took_over_cut_turn(slot) is True
         del slot._queue[1]
         assert [q["content"] for q in slot._queue] == [WAKE]
-        assert _has_user_queued_followup(slot) is False
+        assert person_took_over_cut_turn(slot) is False
+        assert _has_user_queued_followup(slot) is True
 
     def test_a_merge_run_stops_before_it(self, tmp_path, monkeypatch):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)

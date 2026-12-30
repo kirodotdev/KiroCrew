@@ -479,6 +479,7 @@ class TestRunChatTransientRetryStreamFailure:
         A person's unread message still takes over from the continue.
         """
         from kiro_crew.acp.client import AcpError
+        from kiro_crew.dashboard import chat_runner
         from kiro_crew.dashboard.chat import _run_chat
         from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 
@@ -502,7 +503,7 @@ class TestRunChatTransientRetryStreamFailure:
         slot = state.get_or_create_slot("s1")
         slot._titled = True
 
-        with patch("asyncio.sleep", new_callable=AsyncMock):
+        with patch.object(chat_runner, "_recovery_delay", new_callable=AsyncMock):
             await _run_chat(state, slot, "hello")
             await self._drain_bg(state)
 

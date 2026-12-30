@@ -25,10 +25,11 @@ from kiro_crew.dashboard.chat_utils import (
     MCP_APP_MESSAGE_KIND,
     STEER_POSSIBLY_DELIVERED_META,
     SUBAGENT_COMPLETION_KIND,
-    RecoveryPayload,
+    RecoveryProvenance,
     _remove_queued_by_id,
     _stamped_turn_actor,
     extend_user_authority,
+    has_recovery_provenance,
     is_synthetic_payload_item,
     is_system_injection_item,
 )
@@ -417,8 +418,8 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
     turn's natural end); without this it would vanish silently.
 
     Requeues at the HEAD of the slot queue — steers were meant to be injected
-    before any queued item ran — preserving their relative order (automation's
-    steer goes behind a continue the turn queued for itself), and
+    before any queued item ran — preserving their relative order (a work-ledger
+    wake goes behind the continue of a turn that was cut before it read the wake), and
     broadcasts a ``queue_push`` per message so open clients render the card.
     The card is visible and individually cancellable: a user whose STOP meant
     "discard" dismisses it with one click; nothing is ever silently lost.
@@ -632,13 +633,16 @@ def _requeue_unconsumed_steers(state: "DashboardState", slot: "_ChatSlot") -> No
         _channels: dict[str, Any] = (
             {"source_channels": _source_channels} if _source_channels else {}
         )
-        # Automation's text runs behind the continue this turn queued for itself: the
-        # cut answer is finished first, and a continue behind it would find nothing left.
-        _behind = (_kind or _nudge is not None) and (slot._queue or [{}])[0].get(
-            "payload"
-        ) == RecoveryPayload.CONTINUATION
+        # A wake runs behind the continue of the turn that was cut before it read the
+        # wake (``person_took_over_cut_turn``). In front, the wake's turn would finish
+        # the cut work and leave the continue nothing to do.
+        _behind_continue = (
+            _nudge is not None
+            and bool(slot._queue)
+            and has_recovery_provenance(slot._queue[0], RecoveryProvenance.TRANSIENT_RETRY)
+        )
         qid = slot.queue_insert(
-            1 if _behind else 0,
+            1 if _behind_continue else 0,
             steer_msg,
             kind=_kind,
             meta=_meta,
@@ -766,14 +770,11 @@ def _queue_entry_is_orchestration(item: dict) -> bool:
     completion queued mid-turn is orchestration, not a user "don't do that", so it
     must NOT block or purge a pending recovery.
 
-    Classification is PURELY STRUCTURAL — the `kind` tag stamped at enqueue, or the
-    mark of a requeued automation steer, never the message text.
-    `is_system_injection_item` covers the three orchestration
+    Classification is PURELY STRUCTURAL — the `kind` tag stamped at enqueue, never
+    the message text. `is_system_injection_item` covers the three orchestration
     kinds (`CRON_NOTIFICATION_KIND`, `SUBAGENT_COMPLETION_KIND`,
     `SYNTHETIC_RECOVERY_KIND`); `is_synthetic_payload_item` additionally covers a
-    recovery entry that replays runner-authored text. A work-ledger wake the running
-    turn never took has no kind: `AUTOMATION_STEER_META` names it, and an edit drops
-    that mark, so edited words are the editor's. There is deliberately NO
+    recovery entry that replays runner-authored text. There is deliberately NO
     content match: a `CRON_NOTIFY_RE.match` / prefix test is prefix-anchored and
     therefore spoofable — a user could queue
     `[Cron notification from "x"]\ndon't delete it` during a promise-only turn and
@@ -781,11 +782,7 @@ def _queue_entry_is_orchestration(item: dict) -> bool:
     anyway. A user message carries no enqueue tag, so it correctly counts as a
     user follow-up and aborts the pending recovery; real cron / sub-agent events
     are tagged at their injection sites and stay excluded."""
-    return (
-        is_synthetic_payload_item(item)
-        or is_system_injection_item(item)
-        or isinstance((item.get("meta") or {}).get(AUTOMATION_STEER_META), dict)
-    )
+    return is_synthetic_payload_item(item) or is_system_injection_item(item)
 
 
 #: Which turn actor an enqueue-time queue ``kind`` names. The tag is stamped by
