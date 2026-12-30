@@ -1228,6 +1228,7 @@ __all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.transcribe_aws import (  # noqa: F401
+        _ASK_SECS,
         _TRANSCRIBE_MAX_BYTES,
         _TRANSCRIBE_SAMPLE_RATE_HZ,
         _VOCABULARY_ACCESS_DENIED_ERRORS,
@@ -1256,6 +1257,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _use_configured_proxy,
         boto3,
         list_custom_vocabularies,
+        use_proxy,
+        use_waiting_body,
+        waiting_body,
     )
     from kiro_crew.transcribe_ffmpeg import (  # noqa: F401
         _DECODER_DETAIL_MAX_CHARS,

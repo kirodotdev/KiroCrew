@@ -30,7 +30,7 @@ describe('mintFailureText', () => {
     expect(mintFailureText('Acme', { reason: 'crew_oauth_callback_port_busy', port: 8765 })).toContain('8765')
     expect(mintFailureText('Acme', { reason: 'mint_url_rejected', endpoint: 'login.acme.test/authorize' }))
       .toContain('The approval address from login.acme.test/authorize')
-    expect(mintFailureText('Acme', { reason: 'mint_url_rejected' })).toContain('The provider returned an approval address')
+    expect(mintFailureText('Acme', { reason: 'mint_url_rejected' })).toContain('The provider\'s approval address')
   })
 
   it('says that a server asked for no sign-in', () => {

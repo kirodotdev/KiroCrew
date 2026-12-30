@@ -400,9 +400,15 @@ class _Session:
     owner_opened: bool = False
     #: The log said this session runs more KAS jobs than :data:`MAX_TASKS_PER_SESSION`.
     over_bound_logged: bool = False
+    #: The prompt that goes on from a failed wake runs, or is about to (``slack.failed_wake``).
+    wake_prompt: bool = False
 
     def running(self) -> list[BackgroundTask]:
         return [t for t in self.tasks.values() if t.status == STATUS_RUNNING]
+
+    def unattended(self) -> bool:
+        """Whether a job's wake turn, or the prompt that goes on from a failed one, runs."""
+        return self.wake_running or self.wake_prompt
 
 
 def _holds_wake(sess: _Session) -> bool:
@@ -410,7 +416,7 @@ def _holds_wake(sess: _Session) -> bool:
     (a native Slack thread's) awaits one a job ended for under :data:`WAKE_GRACE_SECS` ago."""
     ended = sess.ended_awaiting_wake
     return (
-        sess.wake_running
+        sess.unattended()
         or bool(sess.wakes)
         or bool(
             ended
@@ -713,8 +719,15 @@ class BackgroundTaskStore:
         if sess is not None:
             sess.wake_running = running
 
+    def note_wake_prompt(self, session_id: str, running: bool) -> None:
+        """The prompt that goes on from *session_id*'s failed wake opens (*running*) or ended."""
+        sess = self._records.get(session_id)
+        if sess is not None:
+            sess.wake_prompt = running
+
     def unattended_wake_keys(self) -> frozenset[str]:
-        """The native Slack session keys a job's wake turn runs on now, unattended.
+        """The native Slack session keys a job's wake turn, or the prompt that goes on
+        from a failed one, runs on now, unattended.
 
         Only a native Slack thread's own key (``slack:<thread ts>``): a dashboard chat's
         job-end turn keeps main's rules. Read by the owner-data gate
@@ -723,7 +736,7 @@ class BackgroundTaskStore:
         return frozenset(
             sess.session_key
             for sess in list(self._records.values())
-            if sess.wake_running and sess.session_key.startswith(_NATIVE_SLACK_PREFIX)
+            if sess.unattended() and sess.session_key.startswith(_NATIVE_SLACK_PREFIX)
         )
 
     def note_opener(self, session_key: str, *, owner: bool) -> None:
@@ -1095,7 +1108,7 @@ class BackgroundTaskStore:
         return frozenset(
             s.session_key
             for sid, s in self._records.items()
-            if sid in live or s.wake_running or self.wake_may_follow(sid)
+            if sid in live or s.unattended() or self.wake_may_follow(sid)
         )
 
     def interrupted(self, session_key: str) -> list[BackgroundTask]:
@@ -1228,10 +1241,10 @@ class BackgroundTaskStore:
             )
             if victim is None:
                 victim = next(
-                    (k for k, s in others if not s.running() and not s.wake_running), None
+                    (k for k, s in others if not s.running() and not s.unattended()), None
                 )
             if victim is None:
-                victim = next((k for k, s in others if not s.wake_running), others[0][0])
+                victim = next((k for k, s in others if not s.unattended()), others[0][0])
             if jobs := len(self._records[victim].running()):
                 logger.warning("background tasks: dropped a session with %d running jobs", jobs)
             self._drop(victim)
@@ -1417,6 +1430,11 @@ def provider_job_wake_seq(provider: Any) -> tuple[int, int]:
     return started, ended
 
 
+def provider_waiting_turn(provider: Any) -> object | None:
+    """The first frame of the turn *provider*'s agent began, while nobody reads it; else None."""
+    return getattr(getattr(_session_client(provider), "_handle", None), "_agent_turn_start", None)
+
+
 def provider_wake_request(provider: Any, request_id: Any, session_key: str) -> bool:
     """Whether *request_id* on *provider* is an ask a job's wake turn raised.
 
@@ -1448,7 +1466,8 @@ def provider_engine_has_jobs(provider: Any) -> bool | None:
 CHAT_PLAIN = "plain"
 CHAT_WORKER = "worker"
 CHAT_CONDUCTOR = "conductor"
-#: A Bot's thread, app turn, worker or conductor: a non-owner starts the job.
+#: A Bot's thread, an app's turn for it, its conductor anywhere, and its worker outside
+#: an owner-minted chat. Its worker's own chat is a :data:`CHAT_WORKER`.
 CHAT_BOT = "bot"
 #: A messaging channel's own session (``slack:``, ``discord:``, ...): its turns do not
 #: run on a dashboard slot, so nothing reads a wake there.
@@ -1476,7 +1495,8 @@ def chat_kind(session_key: str, agent: str) -> str:
     """Which kind of chat *session_key* / *agent* is, for which sessions get jobs.
 
     A positive test per kind: only a key the owner's gateway minted
-    (``is_owner_minted_session_key``) can be a plain chat, a worker or a conductor, and
+    (``is_owner_minted_session_key``) can be a plain chat, a worker (a Bot's included)
+    or a conductor, and
     only ``slack:<thread ts>`` (``messaging.link.is_legacy_slack_key`` on its thread)
     a native Slack thread. Every other key shape is a kind that stays off.
     """
@@ -1493,13 +1513,15 @@ def chat_kind(session_key: str, agent: str) -> str:
     from kiro_crew.worker_guidance import WORKER_AGENT
 
     key = session_key or ""
+    owner_minted = is_owner_minted_session_key(key)
     if (
         is_member_session_key(key)
         or is_member_app_turn_key(key)
-        or agent in (MATE_WORKER_AGENT, MATE_CONDUCTOR_AGENT)
+        or agent == MATE_CONDUCTOR_AGENT
+        or (agent == MATE_WORKER_AGENT and not owner_minted)
     ):
         return CHAT_BOT
-    if not is_owner_minted_session_key(key):
+    if not owner_minted:
         namespace, _, thread = key.partition(":")
         if (
             namespace == SLACK_NAMESPACE
@@ -1520,7 +1542,7 @@ def chat_kind(session_key: str, agent: str) -> str:
         return CHAT_OTHER
     if is_one_turn(key):
         return CHAT_ONE_TURN
-    if agent == WORKER_AGENT:
+    if agent in (WORKER_AGENT, MATE_WORKER_AGENT):
         return CHAT_WORKER
     if agent in conductor_agents():
         return CHAT_CONDUCTOR
@@ -1570,12 +1592,57 @@ def is_bot_thread(session_key: str, agent: str) -> bool:
     )
 
 
+def _bot_worker_without_trust(session_key: str, agent: str) -> bool:
+    """Whether *session_key* / *agent* is a Bot's worker whose job turns take no Trust.
+
+    A card in a turn a job's end starts in a Bot's chat is declined unasked
+    (``dashboard.background_tasks.wake_asks_nobody``), so its worker gets jobs only where
+    Trust answers there: the Bot's own mode and the worker's chat are both in Trust, and the
+    Shared Crew preview, under which its Bot's sends count as someone else's
+    (``creator_vouches``), is off. Any other worker runs its commands in its turn. An
+    unreadable record or config reads as no Trust (``creator_grant``), as does a session no
+    open chat runs on. A chat that leaves Trust later is reloaded without jobs
+    (``dashboard.bot_worker_jobs``). BLOCKING: reads the session's record and the config.
+    """
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    if agent != MATE_WORKER_AGENT:
+        return False
+    from kiro_crew.cron_service.owner_grant import creator_grant
+    from kiro_crew.shared_crew.preview import preview_enabled
+
+    return (
+        worker_chat_left_trust(session_key, agent)
+        or creator_grant(session_key)[1] != "trust"
+        or preview_enabled()
+    )
+
+
+def worker_chat_left_trust(session_key: str, agent: str) -> bool:
+    """Whether *session_key* / *agent* is a Bot's worker whose own chat is not in Trust.
+
+    A Bot's cron run or sub-agent on the worker's agent has no chat, and is none.
+    """
+    from kiro_crew.dashboard.bot_worker_jobs import chat_in_trust
+    from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
+    return (
+        agent == MATE_WORKER_AGENT
+        and chat_kind(session_key, agent) == CHAT_WORKER
+        and not chat_in_trust(session_key)
+    )
+
+
 def chat_gets_jobs(session_key: str, agent: str) -> bool:
     """Whether *session_key* / *agent* is a kind of chat jobs are for (:data:`JOB_CHAT_KINDS`)
-    or a Bot's own thread (:func:`is_bot_thread`), and is not bound to another crew's
-    item. BLOCKING: reads the session's binding."""
+    or a Bot's own thread (:func:`is_bot_thread`), and is neither a Bot's worker
+    without Trust nor bound to another crew's item. BLOCKING: reads the session's binding."""
     eligible = chat_kind(session_key, agent) in JOB_CHAT_KINDS or is_bot_thread(session_key, agent)
-    return eligible and not _bound_to_another_crew(session_key)
+    return (
+        eligible
+        and not _bot_worker_without_trust(session_key, agent)
+        and not _bound_to_another_crew(session_key)
+    )
 
 
 #: Native Slack thread key -> whether its last typed turn ran it bound to a Bot or a

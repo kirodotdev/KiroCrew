@@ -114,7 +114,11 @@ from kiro_crew.mcp_gateway.backend import INTERNAL_STUB_PREFIXES  # noqa: F401
 from kiro_crew.mcp_gateway.backend import BackendGone  # noqa: F401 - not a seam
 from kiro_crew.mcp_gateway.backend import Backend, BackendSandboxRefused, spawn_backend
 from kiro_crew.mcp_gateway.backend_tmp import sweep_all_backend_tmp  # noqa: F401
-from kiro_crew.mcp_gateway.backend_wire import _compose_call_meta_provider
+from kiro_crew.mcp_gateway.backend_wire import (
+    _compose_call_meta_provider,
+    _declares_vault_reference,
+    _edition_shares_now,
+)
 from kiro_crew.mcp_gateway.breaker import CircuitBreaker
 
 # Every name an owner defines is bound here to the object the owner holds.
@@ -183,6 +187,7 @@ from kiro_crew.mcp_gateway.daemon.connection import (  # noqa: F401
     _confined,
     _declaring_agent,
     _drop_if_confined,
+    _dropped_refusal,
     _frame_lines,
     _handle_connection,
     _holds_answer_off_the_table,
@@ -205,13 +210,15 @@ from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _apply_replace_targets,
     _apply_set_spawn_capacity,
     _apply_stand_down,
+    _checked_target_swap,
     _claimed_for,
     _control_sender_refusal,
     _owner_sender_refusal,
     _pong_payload,
-    _replace_targets_refusal,
     _serve_control_frame,
+    _server_names,
     _session_mounts_reply,
+    _TargetSwap,
 )
 from kiro_crew.mcp_gateway.daemon.control_plane import (  # noqa: F401
     CONTROL_PLANE_BACKENDS,
@@ -314,6 +321,7 @@ from kiro_crew.mcp_gateway.daemon.launch import (  # noqa: F401
     _read_declared_env_sidecar,
     _resolve_once_home,
     _resolve_target_off_loop,
+    _RunsPerChat,
     _target_spec,
     _target_unknown_reason,
     _TargetUnknown,
@@ -340,6 +348,8 @@ from kiro_crew.mcp_gateway.daemon.session_describe import (  # noqa: F401
     _describes,
     _oversized,
     _owned_reply,
+    _served,
+    close_holders,
     describe_session_reply,
     forget_live_conn,
     track_initialize,
@@ -857,6 +867,7 @@ async def run_gatewayd(
     # spawns so the stub falls back to per-session exec instead of churning.
     breaker = CircuitBreaker()
     pool = BackendPool(max_backends=max_backends, breaker=breaker)
+    pool.keep_alive_servers = frozenset(keep_alive_servers)
     # The pool gauges (backends.live / sessions.attached / backends.rss_bytes /
     # process.rss_bytes) read this pool at metric collection; unbound below once
     # the pool is torn down.
@@ -1066,7 +1077,6 @@ async def run_gatewayd(
                 idle_timeout_secs,
                 sweep_interval,
                 stop_event,
-                keep_alive_servers=frozenset(keep_alive_servers),
             ),
             name="mcp-gateway-idle-sweeper",
         )
@@ -1312,6 +1322,7 @@ async def _acquire_backend(
     prewarm: bool = False,
     priority: StartPriority = StartPriority.BACKGROUND,
     queue_session: Optional[Callable[[], str]] = None,
+    new_attach: bool = False,
 ) -> tuple[Backend, bool]:
     """Return ``(backend, was_spawned)`` for ``pool_key`` — spawning one via
     the resolver if absent.
@@ -1373,6 +1384,11 @@ async def _acquire_backend(
     :class:`OwnerPortUnproven` when the owner's port is still unknown at the
     deadline, or when it changed during every attempt
     to spawn a private backend.
+
+    ``new_attach`` is set only for a chat's first attach. It and a prewarm alone
+    ask the edition (:func:`_edition_shares_now`); a ``"per_chat"`` answer raises
+    :class:`_RunsPerChat`, so that chat runs its own copy, unless a declaration
+    holds ``secret://``, which only the gateway resolves.
     """
     await _await_owner_port(
         pool_key, admission=admission, deadline=wait_deadline, on_queued=on_queued
@@ -1381,6 +1397,10 @@ async def _acquire_backend(
     target = await _resolve_target_off_loop(resolver, pool_key, approval_snapshot)
     if target is None:
         raise _TargetUnknown(_target_unknown_reason(pool_key))
+    # A respawn or a reconnect of a running chat is not asked: it keeps the gateway.
+    if (new_attach or prewarm) and not _edition_shares_now(pool_key.server_name):
+        if not await asyncio.to_thread(_declares_vault_reference, pool_key.server_name):
+            raise _RunsPerChat(f"the edition runs {pool_key.server_name!r} in each chat now")
     command, args, env, work_dir = target
 
     was_spawned = False

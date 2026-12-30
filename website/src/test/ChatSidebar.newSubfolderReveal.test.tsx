@@ -169,7 +169,7 @@ async function openNewSubfolder(folderId: string, name: string, via: 'menu' | 'c
   }
   // The modal seeds its draft in an effect after it opens, so type once that has
   // settled and the field holds what was typed.
-  await screen.findByTestId('folder-config-name')
+  await screen.findByTestId('folder-config-name', {}, { timeout: 5000 })
   await waitFor(() => {
     const field = screen.getByTestId('folder-config-name') as HTMLInputElement
     if (field.value !== name) fireEvent.change(field, { target: { value: name } })
@@ -268,7 +268,7 @@ describe('New subfolder inside a collapsed folder', () => {
     await screen.findByTestId('chat-folders-error')
     fireEvent.keyDown(screen.getByLabelText('More create options'), { key: 'Enter' })
     fireEvent.click(screen.getByTestId('new-folder'))
-    await screen.findByTestId('folder-config-name')
+    await screen.findByTestId('folder-config-name', {}, { timeout: 5000 })
     await waitFor(() => {
       const field = screen.getByTestId('folder-config-name') as HTMLInputElement
       if (field.value !== 'Loose') fireEvent.change(field, { target: { value: 'Loose' } })

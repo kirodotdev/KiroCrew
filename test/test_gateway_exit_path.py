@@ -1023,13 +1023,15 @@ async def test_a_deadline_in_the_autonudge_drain_names_the_drain_after_the_cut_t
     names its own steps; the one timeout line still names the drain."""
     from slack_gateway_helpers import _make_orchestrator, _mock_sessions
 
-    from kiro_crew.dashboard import restart_resume
+    from kiro_crew.dashboard import crash_marks, restart_resume
     from kiro_crew.platform import policy_distribution
 
     _graceful_exit_seams(monkeypatch)
-    # A zero budget cuts at the stop's first wait. With the resume record stubbed and
-    # the policy refresher's stop failing at import, nothing before the drain waits.
+    # A zero budget cuts at the stop's first wait. With the stop mark and the resume
+    # record stubbed and the policy refresher's stop failing at import, nothing before
+    # the drain waits.
     monkeypatch.setattr(gw, "GRACEFUL_SHUTDOWN_SECS", 0)
+    monkeypatch.setattr(crash_marks, "mark_planned_exit", AsyncMock())
     monkeypatch.setattr(restart_resume, "record_running_slots", AsyncMock())
     monkeypatch.delattr(policy_distribution, "stop_refresher")
     orch = _make_orchestrator(test_mode=True)
@@ -1054,6 +1056,29 @@ async def test_a_deadline_in_the_autonudge_drain_names_the_drain_after_the_cut_t
     assert line.exc_info is not None and isinstance(line.exc_info[1], TimeoutError)
     # The cut teardown ran after the deadline and renamed the step.
     assert orch._shutdown_step == "stopping cron"
+
+
+@pytest.mark.asyncio
+async def test_the_stop_mark_goes_down_before_any_record(monkeypatch, seams) -> None:
+    """A kill during the stop is then no crash for the next start."""
+    from slack_gateway_helpers import _make_orchestrator, _mock_sessions
+
+    from kiro_crew.dashboard import crash_marks, restart_resume
+
+    _graceful_exit_seams(monkeypatch)
+    calls: list[str] = []
+
+    async def _note(what: str, *_a: Any, **_kw: Any) -> None:
+        calls.append(what)
+
+    monkeypatch.setattr(crash_marks, "mark_planned_exit", lambda: _note("mark"))
+    monkeypatch.setattr(restart_resume, "record_running_slots", lambda *a, **k: _note("chats"))
+    orch = _make_orchestrator(test_mode=True)
+    orch.sessions = _mock_sessions()
+
+    await orch._shutdown_and_exit()
+
+    assert calls == ["mark", "chats"]  # no dashboard here, so no wake record
 
 
 @pytest.mark.asyncio

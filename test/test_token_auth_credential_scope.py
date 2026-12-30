@@ -286,7 +286,7 @@ async def test_app_token_refused_on_a_held_back_entry_is_told_how_to_fix_it(monk
     import kiro_crew.dashboard.token_auth as _ta
     from kiro_crew.dashboard.app_scope_refusal import GrantFacts
 
-    stamp = time.time()
+    stamp = time.monotonic()
     # The scope check pins a not owner-enabled app to an empty allowlist first.
     monkeypatch.setattr("kiro_crew.apps.host_exec_grants.host_exec_granted", lambda _n: True)
     monkeypatch.setattr(_ta, "_app_perms_cache", {"file-explorer": (stamp, ("/api/sessions",))})

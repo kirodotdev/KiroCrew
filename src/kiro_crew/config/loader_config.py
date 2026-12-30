@@ -23,7 +23,12 @@ from kiro_crew.agent_sdk.backends import (
     launch_effort_supported,
     resolve_cc_permission_mode,
 )
-from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_ACP, SubagentRun, capabilities_for
+from kiro_crew.agent_sdk.capabilities import (
+    MODEL_NAMESPACE_ACP,
+    MODEL_NAMESPACE_CLAUDE_CODE,
+    SubagentRun,
+    capabilities_for,
+)
 from kiro_crew.config.integration_sections import (
     AppSettingsConfig,
     AppUpdatesConfig,
@@ -139,6 +144,7 @@ from kiro_crew.config.sections import (
     WorkLedgerConfig,
     WorkspaceConfig,
     _meta,
+    background_cc_model,
     coerce_effort,
     normalize_agent_model,
 )
@@ -1218,8 +1224,10 @@ class KiroCrewConfig:
 
         Precedence: ``model_override`` (an explicit caller model or the value
         the session layer resolved) > a named agent's own kiro ``model`` pin
-        (``kirocrew`` itself and the no-agent case use the global directly) >
-        the collapsed global. ``global_model`` lets the factory pass its
+        (``kirocrew`` itself and the no-agent case use the global directly; on
+        ``claude_code`` a background worker whose spec pins nothing takes
+        :func:`background_cc_model` first, and its caller's ``auto`` is no pin)
+        > the collapsed global. ``global_model`` lets the factory pass its
         build-time collapsed ``agent.model``; when omitted it is recomputed
         the same way (``agent.model``, collapsed through
         :meth:`_resolve_agent_model` when it is the ``auto`` sentinel).
@@ -1272,12 +1280,24 @@ class KiroCrewConfig:
         # Kiro's namespace is ``acp``, so a supplied member route is unambiguous.
         if namespace is None:
             namespace = capabilities_for(self.agent.acp_backend).model_id_namespace
+        # Claude Code cannot resolve ``auto``, so a background agent there names the
+        # Background model's Claude Code spelling instead of falling to the chat
+        # model or Claude Code's own (costly) default. Computed from the settings in
+        # memory: this runs on the event loop.
+        background_cc = (
+            namespace == MODEL_NAMESPACE_CLAUDE_CODE and agent in BACKGROUND_WORKER_AGENTS
+        )
         candidates: list[tuple[str, str]] = []
-        if model_override:
+        # A background caller's ``auto`` means "the Background model", not a pin.
+        if model_override and not (background_cc and model_override == DEFAULT_MODEL):
             candidates.append((model_override, "model_override"))
         if agent and agent != "kirocrew":
             candidates.append((template_model_pin(self, agent), f"templates.{agent}.model"))
-            candidates.append((self._resolve_named_agent_model(agent), f"agent spec {agent}"))
+            spec_model = self._resolve_named_agent_model(agent)
+            if background_cc and spec_model in ("", DEFAULT_MODEL):
+                cc_model = background_cc_model(self.agent.resolve_model("background"))
+                candidates.append((cc_model, "agent.role_models.background (claude_code)"))
+            candidates.append((spec_model, f"agent spec {agent}"))
         candidates.append((global_model, "agent.model"))
         # A pin says WHAT was picked, never for WHICH harness, so a backend switch
         # hands the next session a model the new harness never served. Scope each

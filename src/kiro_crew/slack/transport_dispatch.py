@@ -104,6 +104,7 @@ from kiro_crew.slack.renderer import PARTIAL_TURN_MARKER
 from kiro_crew.slack.renderer import SlackApprovalDecider
 from kiro_crew.slack.renderer import SlackApprovalDecider as _APPROVAL_REGISTRY
 from kiro_crew.slack.renderer import SlackRenderer, _display_safe
+from kiro_crew.slack.retry import post_after_rate_limit
 from kiro_crew.slack.script_hooks import runs_script_hooks
 from kiro_crew.slack.shared_access import SHARED_OWNER_ONLY_TEXT, shared_command_refused
 from kiro_crew.slack.thread_parent import (
@@ -179,8 +180,8 @@ def _transport_error_text(exc: BaseException) -> str:
     """User-facing reply for a failed transport turn.
 
     A classified backend ``AcpError`` (see ``is_user_worded_failure``) carries a
-    user-readable reason, for example a usage limit that retrying cannot fix, so
-    that reason is shown under the same ``❌`` prefix the native path uses. The
+    user-readable reason, for example a throttle or a spent usage limit, so that
+    reason is shown under the same ``❌`` prefix the native path uses. The
     message can still quote a host path or a credential from the backend, so it
     goes through the same redaction and length cap as the ``UnknownMemoryStore``
     refusal. Every other failure, including an unclassified ``AcpError``, keeps
@@ -1842,7 +1843,11 @@ async def handle_message_transport(
             logger.info("Suppressing transport error reply: the answer was already delivered")
         else:
             try:
-                await slack.post_message(channel, _transport_error_text(exc), post_thread_ts)
+                # A 429 that cost the turn its answer would refuse this at once too.
+                error_text = _transport_error_text(exc)
+                await post_after_rate_limit(
+                    lambda: slack.post_message(channel, error_text, post_thread_ts)
+                )
             except Exception:
                 # A failed error reply must not raise out of this handler.
                 pass

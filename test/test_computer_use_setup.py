@@ -614,6 +614,28 @@ def test_every_failure_state_carries_a_problem_and_no_failure_limitation(case: s
     assert problem["message"] not in doc["limitations"]
 
 
+@pytest.mark.parametrize(
+    ("detail", "no_window"),
+    [
+        (desktop_check.ERR_NO_TARGET, True),
+        # A list that was cut short: a window may be open past the cut.
+        (f"{desktop_check.ERR_NO_TARGET}. The list was cut.", False),
+        ("the accessibility tree of 'Editor' holds no controls", False),
+    ],
+)
+def test_a_check_that_found_no_window_says_so_beside_the_failed_code(
+    detail: str, no_window: bool
+) -> None:
+    from kiro_crew.dashboard.handlers import computer_use_setup as handler
+
+    doc = _status(check=dataclasses.replace(CHECKED, passed=False, detail=detail))
+    want = {"code": setup.PROBLEM_VERIFY_FAILED, "message": detail, "recoverable": True}
+    if no_window:
+        want["no_window"] = True
+    assert doc["problem"] == want
+    assert handler.shape_document(doc)["problem"] == want
+
+
 def test_the_failure_table_covers_every_failure_state() -> None:
     covered = {state for _kw, state, _code, _r in _FAILURE_CASES.values()}
     assert setup.FAILURE_STATES - covered == set()

@@ -332,13 +332,14 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_replace_mcp_targets",
             "async method",
-            "(self, servers: 'Collection[str]') -> 'dict'",
+            "(self, servers: 'Collection[str]' = ()) -> 'dict'",
         ),
+        ("_lift_withheld_mcp_servers", "async method", "(self) -> 'None'"),
         ("_apply_mcp_gateway_enabled", "async method", "(self, enabled: 'bool') -> 'dict'"),
         (
             "_apply_mcp_stub",
             "async method",
-            "(self, *, launch_approved: 'bool' = False) -> 'dict'",
+            "(self, *, launch_approved: 'bool' = False, servers: 'Collection[str]' = ()) -> 'dict'",
         ),
         ("_wire_mcp_gateway_dashboard", "method", "(self) -> 'None'"),
     ),
@@ -774,7 +775,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(self, job: 'CronJob', detail: 'str', *, denied: 'bool' = False, "
             "awaiting_sign_in: 'bool' = False, "
             "exit_code: 'int | None' = None, pin: 'tuple[str, str] | None' = None, "
-            "uncounted: 'bool' = False, changed_script: 'bool' = False) -> 'bool'",
+            "uncounted: 'bool' = False, changed_script: 'bool' = False, "
+            "once: 'bool' = False) -> 'bool'",
         ),
         (
             "_alert_cron_interrupted",

@@ -321,9 +321,18 @@ describe('selectContinuable', () => {
     }))).toBe(true)
   })
 
-  it('is false when only a non-heartbeat inject row is present', () => {
+  it.each(['webhook', 'cron', 'resource'])("is true when a %s message is the chat's only request and its turn was cut", (injectKind) => {
     expect(selectContinuable(state({
-      messages: [msg('inject', 'resume', { injectKind: 'recovery' })],
+      messages: [
+        msg('inject', 'report the build', { injectKind }),
+        msg('error', 'cut', { kind: 'gateway_restart_interruption' }),
+      ],
+    }))).toBe(true)
+  })
+
+  it.each(['recovery', 'user_replay'])('is false when only a %s inject row is present', (injectKind) => {
+    expect(selectContinuable(state({
+      messages: [msg('inject', 'resume', { injectKind })],
     }))).toBe(false)
   })
 })
@@ -351,6 +360,13 @@ describe('selectTurnInterrupted', () => {
     const s = state({ messages: [msg('user'), msg('assistant', 'all done')] })
     expect(selectContinuable(s)).toBe(true)
     expect(selectTurnInterrupted(s)).toBe(false)
+  })
+
+  it("reads past a decision card's news to how the turn itself ended", () => {
+    const news = msg('error', 'its card is not back yet', { notice: 'decision_card_save_failed' })
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('assistant', 'done'), news] }))).toBe(false)
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('error', 'boom'), news] }))).toBe(true)
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('assistant', 'x'), msg('error', 'boom'), news] }))).toBe(true)
   })
 
   it('is false after a force-quit that left no error row', () => {

@@ -1224,6 +1224,7 @@ def _write_structured_memory(
     # pass and either can arm the latch for the other.
     budget = _EmbedBudget(_EMBED_BUDGET_SECS_PER_PASS, self._logger)
 
+    from kiro_crew.consolidation_fact_age import newer_fact_kept, said_metadata
     from kiro_crew.consolidation_semantic_shape import read_delete_flags
     from kiro_crew.lesson_events import (
         LESSON_REMOVED,
@@ -1323,6 +1324,10 @@ def _write_structured_memory(
                                 item["key"],
                             )
                         continue
+                    kept = newer_fact_kept(self, vector_store, item, source, key, commit_state)
+                    if kept.stands:
+                        refused += kept.refused
+                        continue
                     with self._publication_hold_checked(key, commit_state) as publication:
                         if private_policy:
                             published = vector_store.propose_semantic_delete(item["key"], source)
@@ -1410,8 +1415,19 @@ def _write_structured_memory(
                 # `consolidation:<key>` the conflict resolution in _write_semantic protects
                 # a genuine user-stated row from a re-summarization (conflict_skip) while
                 # still letting consolidation create new keys and update its own.
-                extra = {}
+                extra: dict[str, Any] = {}
                 metadata = _v1_consolidation_metadata(item, vector_store)
+                if not private_policy:
+                    kept = newer_fact_kept(
+                        self, vector_store, item, source, key, commit_state, conf
+                    )
+                    if kept.stands:
+                        refused += kept.refused
+                        continue
+                    if kept.revision is not None:
+                        # A save that lands while the value embeds below is looked at again.
+                        extra["expected_revision"] = kept.revision
+                    metadata = said_metadata(item, source) if kept.dated else None
                 if metadata is not None:
                     extra["metadata"] = metadata
                 if private_policy and snapshot and messages and item["key"] in snapshot:
@@ -1447,27 +1463,41 @@ def _write_structured_memory(
                             item["key"], previous_value_json
                         )
                     )
-                with (
-                    budget.storage(),
-                    self._publication_hold_checked(key, commit_state) as publication,
-                ):
-                    err = vector_store.set_semantic(
-                        key=item["key"],
-                        value=item["value"],
-                        confidence=conf,
-                        source=source,
-                        facets=facets,
-                        defer_embedding=defer,
-                        embedding=embedding,
-                        embedding_resolved=True,
-                        embedding_generation=embedding_generation,
-                        retirement_embedding=retirement_embedding,
-                        retirement_embedding_resolved=True,
-                        retirement_value_json=previous_value_json,
-                        **extra,
+                for last_try in (False, True):
+                    with (
+                        budget.storage(),
+                        self._publication_hold_checked(key, commit_state) as publication,
+                    ):
+                        err = vector_store.set_semantic(
+                            key=item["key"],
+                            value=item["value"],
+                            confidence=conf,
+                            source=source,
+                            facets=facets,
+                            defer_embedding=defer,
+                            embedding=embedding,
+                            embedding_resolved=True,
+                            embedding_generation=embedding_generation,
+                            retirement_embedding=retirement_embedding,
+                            retirement_embedding_resolved=True,
+                            retirement_value_json=previous_value_json,
+                            **extra,
+                        )
+                        if err is None:
+                            publication.mark_committed()
+                    if (
+                        err is None
+                        or last_try
+                        or private_policy
+                        or "expected_revision" not in extra
+                    ):
+                        break
+                    kept = newer_fact_kept(
+                        self, vector_store, item, source, key, commit_state, conf
                     )
-                    if err is None:
-                        publication.mark_committed()
+                    if kept.stands or kept.revision in (None, extra["expected_revision"]):
+                        break
+                    extra["expected_revision"] = kept.revision
                 if err is None:
                     written += 1
                 else:

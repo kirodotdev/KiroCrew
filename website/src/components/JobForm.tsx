@@ -434,7 +434,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   const defaults = parseJobDefaults(job)
   // In create mode (no job), a preset can seed the prompt + schedule fields.
   // Edit mode always reflects the job as-stored and ignores any prefill.
-  const init = !job && prefill
+  const [init] = useState(!job && prefill
     ? {
       ...defaults,
       name: prefill.name,
@@ -447,7 +447,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
       cronExpr: prefill.cronExpr ?? defaults.cronExpr,
       silent: prefill.silent ?? defaults.silent,
     }
-    : defaults
+    : defaults)
   const [name, setName] = useState(init.name)
   const [msg, setMsg] = useState(init.message)
   // What the two fields opened with, held like the Telegram pick: `job` is
@@ -616,7 +616,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   // A validation hint, not an error, like `autoPauseHint`.
   const [onceHint, setOnceHint] = useState('')
   // Touched = any field diverged from what the form OPENED with. Compared
-  // against `init`/`defaults` (the same sources the state seeded from), so a
+  // against `init`, held as the form opened (`job` is re-fetched under it), so a
   // value typed and then typed back reads as untouched again — the same rule
   // the crew editor's own dirtyPanes uses. tz is the picked zone, never the
   // default `shownTz` displays, so a default that loads late is not an edit.
@@ -624,14 +624,14 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   // hear about EDGES, not every keystroke.
   const dirty =
     name !== init.name || msg !== init.message ||
-    agent !== defaults.agent || model !== defaults.model ||
-    channel !== defaults.channel || telegramTarget !== initialTelegramTarget ||
-    approvalMode !== defaults.approvalMode ||
-    silent !== init.silent || strictSchedule !== defaults.strictSchedule || (waitForHostSignIn ?? true) !== (savedWaitForHostSignIn ?? true) ||
-    hideInChat !== defaults.hideInChat || schedMode !== init.schedMode ||
-    minimalContext !== defaults.minimalContext || freshSession !== stored.freshSession ||
+    agent !== init.agent || model !== init.model ||
+    channel !== init.channel || telegramTarget !== initialTelegramTarget ||
+    approvalMode !== init.approvalMode ||
+    silent !== init.silent || strictSchedule !== init.strictSchedule || (waitForHostSignIn ?? true) !== (savedWaitForHostSignIn ?? true) ||
+    hideInChat !== init.hideInChat || schedMode !== init.schedMode ||
+    minimalContext !== init.minimalContext || freshSession !== stored.freshSession ||
     chatFolderId !== defaults.chatFolderId || newChatPerRun !== defaults.newChatPerRun ||
-    freshTab !== defaults.freshTab ||
+    freshTab !== init.freshTab ||
     autoPause !== initialAutoPause || alertAfter !== initialAlertAfter || tz !== initialTz ||
     timeLimitMin !== runLimitMinutes(timeLimitBase) ||
     intVal !== init.intVal || intUnit !== init.intUnit ||
@@ -1111,7 +1111,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           />
           <Input aria-label={i18nT('components.jobForm.channel_id')} placeholder={i18nT('components.jobForm.channel_id_optional')} style={{ flex: '0 0 170px' }} value={channel} onChange={e => pickChannel(e.target.value)} />
           <TelegramDestinationSelect value={telegramTarget} onChange={pickTelegram} />
-          <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} />
+          <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} routine={job?.works_in_apps} />
           </>)}
           <label htmlFor="jobform-silent" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-silent" aria-label={i18nT('components.jobForm.silent')} type="checkbox" checked={silent} onChange={e => setSilent(e.target.checked)} /> {i18nT('components.jobForm.silent')}</label>
           <label htmlFor="jobform-strict-schedule" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-strict-schedule" aria-label={i18nT('components.jobForm.strict_schedule')} type="checkbox" checked={strictSchedule} onChange={e => setStrictSchedule(e.target.checked)} /> {i18nT('components.jobForm.strict_schedule')}</label>
@@ -1278,7 +1278,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.approval')}</span>
           <span className="text-[11px] text-muted">{i18nT('components.jobForm.how_tool_calls_are_approved_during_execution')}</span>
-          <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} />
+          <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} routine={job?.works_in_apps} />
         </div>
         )}
         <SettingsToggle

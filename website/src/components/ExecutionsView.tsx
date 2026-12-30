@@ -4,6 +4,7 @@ import { ChevronRight, X } from 'lucide-react'
 import { api } from '../api/client'
 import { Badge, Btn, Skeleton } from './ui'
 import ErrorNotice from './ErrorNotice'
+import { buildCronRunReport, isFailedRunStatus } from '../utils/cronRunReport.prompt'
 import { errMessage } from '../utils/thunkError'
 import { isRunPartlyBlocked } from '../utils/cronPartlyBlocked'
 import { usePagerFocus } from '../hooks/usePagerFocus'
@@ -16,7 +17,7 @@ interface HistoryEntry {
   run_id: string
   started_at: number
   duration_ms: number
-  status: 'success' | 'failure' | 'timeout' | 'cancelled' | 'held'
+  status: 'success' | 'failure' | 'timeout' | 'cancelled' | 'held' | 'skipped' | 'stopped'
   trigger: string
   summary?: string
   error?: string
@@ -24,7 +25,8 @@ interface HistoryEntry {
 
 const PAGE_SIZE = 20
 
-const fmtDuration = (ms: number) => {
+const fmtDuration = (ms: number | null) => {
+  if (ms === null) return '\u2014'
   if (ms < 1000) return fmtUnit(ms, 'millisecond', { maximumFractionDigits: 0 })
   // Round to the tenth shown before the minute test, so 59.96s reads `1m 0s`, not `60.0s`.
   const s = Math.round(ms / 100) / 10
@@ -128,7 +130,7 @@ function ExecutionsList({ selectedJobId }: { selectedJobId?: string }) {
               return (<Fragment key={e.run_id}>
                 <tr className={`hover:bg-bg-hover transition-colors cursor-pointer ${isDeleted ? 'opacity-50' : ''}`} onClick={() => toggleExpand(e)}>
                   <td className="px-2.5 py-2 border-b border-border text-sm">
-                    {e.status === 'success' ? <Badge variant="ok">{i18nT('components.executionsView.ok')}</Badge> : isRunPartlyBlocked(e) ? <Badge variant="warn" title={`${i18nT('pages.schedulePage.partial_hint')}\n${e.error}`}>{i18nT('pages.schedulePage.partial')}</Badge> : e.status === 'failure' ? <Badge variant="err">{i18nT('components.executionsView.error')}</Badge> : e.status === 'cancelled' ? <Badge variant="warn">{i18nT('components.executionsView.cancelled')}</Badge> : e.status === 'held' ? <Badge variant="muted" data-testid="execution-usage-limit-held">{i18nT('components.executionsView.held')}</Badge> : <Badge variant="warn">{i18nT('components.executionsView.timeout')}</Badge>}
+                    {e.status === 'success' ? <Badge variant="ok">{i18nT('components.executionsView.ok')}</Badge> : isRunPartlyBlocked(e) ? <Badge variant="warn" title={`${i18nT('pages.schedulePage.partial_hint')}\n${e.error}`}>{i18nT('pages.schedulePage.partial')}</Badge> : e.status === 'failure' ? <Badge variant="err">{i18nT('components.executionsView.error')}</Badge> : e.status === 'cancelled' ? <Badge variant="warn">{i18nT('components.executionsView.cancelled')}</Badge> : e.status === 'held' ? <Badge variant="muted" data-testid="execution-usage-limit-held">{i18nT('components.executionsView.held')}</Badge> : e.status === 'skipped' ? <Badge variant="muted">{i18nT('components.executionsView.not_run')}</Badge> : e.status === 'stopped' ? <Badge variant="muted">{i18nT('components.executionsView.stopped')}</Badge> : <Badge variant="warn">{i18nT('components.executionsView.timeout')}</Badge>}
                   </td>
                   <td className="px-2.5 py-2 border-b border-border text-sm">
                     {/* The row stays clickable for the mouse; this button is the
@@ -145,7 +147,7 @@ function ExecutionsList({ selectedJobId }: { selectedJobId?: string }) {
                     {isDeleted && <span className="ml-1.5 text-muted text-[11px]">{i18nT('components.executionsView.deleted')}</span>}
                   </td>
                   <td className="px-2.5 py-2 border-b border-border text-sm text-muted">{fmtTime(e.started_at)}</td>
-                  <td className="px-2.5 py-2 border-b border-border text-sm text-muted">{fmtDuration(e.duration_ms)}</td>
+                  <td className="px-2.5 py-2 border-b border-border text-sm text-muted">{fmtDuration(e.status === 'skipped' ? null : e.duration_ms)}</td>
                   <td className="px-2.5 py-2 border-b border-border text-sm"><span className="px-1.5 py-[1px] rounded text-[11px] bg-bg-elevated border border-border">{e.trigger}</span></td>
                   <td className="px-2.5 py-2 border-b border-border text-sm text-muted truncate max-w-[300px]">
                     <span className="flex items-center gap-1">
@@ -177,26 +179,32 @@ function traceRowId(runId: string): string {
 }
 
 function TraceRow({ entry }: { entry: HistoryEntry }) {
-  const { data: trace, isLoading, isError, error } = useQuery({
+  // isPending, not isLoading: a read paused while offline has no answer yet.
+  const { data: run, isPending, isError, error } = useQuery({
     queryKey: ['cron-trace', entry.job_id, entry.run_id],
-    queryFn: async () => {
-      const res = await api.cronRunDetail(entry.job_id, entry.run_id)
-      return res.trace || res.output || JSON.stringify(res, null, 2)
-    },
+    queryFn: () => api.cronRunDetail(entry.job_id, entry.run_id),
   })
+  const output = run?.trace || run?.output
 
   return (
     <tr id={traceRowId(entry.run_id)}>
       <td colSpan={6} className="px-4 py-3 border-b border-border bg-bg-elevated">
-        {isLoading ? <Skeleton className="h-4 w-48 rounded" /> : isError ? (
+        {isPending ? <Skeleton className="h-4 w-48 rounded" /> : isError ? (
           // Read failure of a historical run; the row holds no draft, so the hand-off is on.
           <ErrorNotice
             askAgent
             testId="executions-trace-error"
             message={errMessage(error) || i18nT('components.executionsView.failed_to_load')}
           />
+        ) : !output && run?.error && isFailedRunStatus(entry.status) ? (
+          // Only a failed run's text is an error; a held or cancelled run's is status text, shown below.
+          <ErrorNotice
+            message={run.error}
+            report={buildCronRunReport({ jobId: entry.job_id, jobName: entry.job_name, runId: entry.run_id, status: entry.status, startedAt: entry.started_at, trigger: entry.trigger, summary: entry.summary, trace: run.error })}
+            askAgent scrollMessage className="max-h-[300px]" messageClassName="font-mono"
+          />
         ) : (
-          <pre className="text-[12px] font-mono whitespace-pre-wrap break-words max-h-[300px] overflow-y-auto leading-relaxed">{trace}</pre>
+          <pre className="text-[12px] font-mono whitespace-pre-wrap break-words max-h-[300px] overflow-y-auto leading-relaxed">{output || run?.error || JSON.stringify(run, null, 2)}</pre>
         )}
       </td>
     </tr>

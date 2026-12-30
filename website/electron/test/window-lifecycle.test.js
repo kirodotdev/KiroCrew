@@ -17,7 +17,7 @@ const {
   HEADER_CSS_PX,
   createWindowLifecycle,
 } = require("../window-lifecycle");
-const { registerCaptureSurface } = require("../capture-trust");
+const { createCaptureTrust, registerCaptureSurface, registeredOrigin } = require("../capture-trust");
 const { setRemoteHostConfig } = require("../host-config");
 const {
   WIN_CAPTION_RESERVE_CSS_PX,
@@ -747,8 +747,15 @@ describe("dashboard window wiring order", () => {
       ...recordingEmitter("child", []),
       setWindowOpenHandler(handler) { this.windowOpenHandler = handler; },
     });
-    // The session pop-out: a same-origin window.open the dashboard allows in-app.
-    assert.deepEqual(viewContents.windowOpenHandler({ url: "http://localhost:5476/chat/x" }), { action: "allow" });
+    // The session pop-out: a same-origin window.open the dashboard allows in-app,
+    // with the one-setter preload that lets it say it holds an unsaved edit (#59548).
+    const allowed = viewContents.windowOpenHandler({ url: "http://localhost:5476/chat/x" });
+    assert.equal(allowed.action, "allow");
+    assert.deepEqual(Object.keys(allowed.overrideBrowserWindowOptions), ["webPreferences"]);
+    assert.deepEqual(Object.keys(allowed.overrideBrowserWindowOptions.webPreferences), ["preload"]);
+    assert.match(allowed.overrideBrowserWindowOptions.webPreferences.preload, /[\\/]popout-preload\.js$/);
+    // A window opened on a blob: (a widget's own page) gets no preload at all.
+    assert.deepEqual(viewContents.windowOpenHandler({ url: "blob:http://localhost:5476/0b1c" }), { action: "allow" });
     const popout = { webContents: childContents() };
     viewContents.emit("did-create-window", popout);
     const nested = { webContents: childContents() };
@@ -758,6 +765,34 @@ describe("dashboard window wiring order", () => {
       assert.deepEqual(verdict, { action: "deny" }, "no in-app window for an external link");
     }
     assert.deepEqual(openedExternally, ["https://example.com/docs", "https://example.com/docs"]);
+  });
+
+  it("registers a /popout/ window, and its own pop-out child, as capture surfaces, and no other child (#62427)", async (t) => {
+    const { viewContents } = await wireDashboardWindow(t, { platform: "darwin" });
+    const opened = (opener, url) => {
+      const child = { webContents: { ...recordingEmitter("child", []), setWindowOpenHandler() {} } };
+      opener.emit("did-create-window", child, { url });
+      return child.webContents;
+    };
+    const popout = opened(viewContents, "http://localhost:5476/popout/chat/x");
+    assert.equal(registeredOrigin(popout), "http://localhost:5476");
+    // The pop-out's own getDisplayMedia now passes the display-media trust check.
+    popout.mainFrame = { parent: null, url: "http://localhost:5476/popout/chat/x" };
+    const trusted = createCaptureTrust({ fromFrame: () => popout });
+    assert.equal(trusted({ frame: popout.mainFrame }), true);
+    // After a same-origin navigation off the pop-out page, the grant is gone.
+    popout.mainFrame.url = "http://localhost:5476/artifact-app/x/y/";
+    assert.equal(trusted({ frame: popout.mainFrame }), false);
+    assert.equal(registeredOrigin(opened(popout, "http://localhost:5476/popout/chat/y")), "http://localhost:5476");
+    // A blob: window, a web-app preview or sandbox document opened in its own
+    // window, a plain route and a child with no URL are not pop-outs.
+    for (const url of [
+      "blob:http://localhost:5476/0b1c", "http://localhost:5476/artifact-app/x/y/",
+      "http://localhost:5476/sandbox-doc/x/y", "http://localhost:5476/chat/y", undefined,
+    ]) {
+      assert.equal(registeredOrigin(opened(viewContents, url)), undefined, String(url));
+      assert.equal(registeredOrigin(opened(popout, url)), undefined, String(url));
+    }
   });
 
   for (const [label, dialogResponse, expected] of [["Open", 0, true], ["Cancel", 1, false]]) {

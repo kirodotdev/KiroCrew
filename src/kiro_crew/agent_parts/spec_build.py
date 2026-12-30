@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.agent import (
+        _BACKGROUND_CC_MODEL,
         _BUNDLED_CFG_DIR,
         CrewConfigUnreadable,
         SecurityEvent,
@@ -109,7 +110,8 @@ _MAIN_AGENT_NAME = "kirocrew"
 # Last-resort fallback for the claude_code (CC) seam ONLY: that backend cannot
 # resolve the "auto" sentinel, so an unpinned background role needs a concrete
 # cheap model. The kiro-cli path uses the resolved role model (default "auto").
-_BACKGROUND_CC_MODEL = "claude-sonnet-4.6"
+# The value lives with the provider factory's selection (``background_cc_model``);
+# the facade binds it as ``_BACKGROUND_CC_MODEL``.
 
 
 def _background_agent_model() -> str:

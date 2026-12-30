@@ -1003,7 +1003,7 @@ async def adopt_target(
                 if previous_parent
                 else ""
             )
-            settled, landed = _tree_append_waiter(slot.key)
+            settled, landed = _tree_append_waiter(state, slot.key)
             # The edge this adoption will add, visible to a concurrent verb's loop guard
             # for as long as the append is in flight. Cleared with the fence by the same
             # future, so a settled or dropped append takes it away.
@@ -1181,7 +1181,7 @@ async def release_target(
             previous_parent_sid = _freshest_sid(
                 state, previous_parent, previous_parent_sid, previous_at_resolve
             )
-            settled, landed = _tree_append_waiter(slot.key)
+            settled, landed = _tree_append_waiter(state, slot.key)
             crew_log_emit.on_session_released(
                 target_sid,
                 slot=slot.key,
@@ -1374,7 +1374,9 @@ def _reaches_through_pending(target: str, start: str, nodes: "dict[str, Any]") -
     return False
 
 
-def _tree_append_waiter(slot: str) -> "tuple[Callable[[bool], None], asyncio.Future[bool]]":
+def _tree_append_waiter(
+    state: "DashboardState", slot: str
+) -> "tuple[Callable[[bool], None], asyncio.Future[bool]]":
     """A ``(on_settled, future)`` pair for one tree append, fencing *slot* until it lands.
 
     The emitter calls ``on_settled`` from the WRITER's thread, so the result is handed
@@ -1392,6 +1394,9 @@ def _tree_append_waiter(slot: str) -> "tuple[Callable[[bool], None], asyncio.Fut
     that would close through the queued edge is caught by :func:`_reaches_through_pending`
     reading that edge, not by fencing the parent -- which would only refuse a manager
     adopting a second child in parallel, a move that forms no cycle.
+
+    Every move of an open session comes through here, so the record of what the chats are
+    told after a crash is written again too: it names each worker's conductor.
     """
     loop = asyncio.get_running_loop()
     future: "asyncio.Future[bool]" = loop.create_future()
@@ -1407,8 +1412,14 @@ def _tree_append_waiter(slot: str) -> "tuple[Callable[[bool], None], asyncio.Fut
         if _tree_pending_slots.get(slot) is future:
             del _tree_pending_slots[slot]
 
+    def _moved(_f: "asyncio.Future[bool]") -> None:
+        from kiro_crew.dashboard import approval_news
+
+        approval_news.note_open_cards(state)
+
     _tree_pending_slots[slot] = future
     future.add_done_callback(_unfence)
+    future.add_done_callback(_moved)
     return _settled, future
 
 

@@ -76,7 +76,7 @@ def hold_for_usage_limit(job: Any, exc: BaseException, dashboard_state: Any) -> 
         job.limit_hold_until = reset_at
     # This run's own outcome: its history row reads ``held`` (``execution.close_run``).
     job.usage_limit_held_run = True
-    note_hold(reset_at)
+    note_hold(reset_at, from_usage=reset_from_usage(exc))
     when = _when(reset_at, job)
     logger.warning(
         "Cron '%s': usage limit spent; its next run waits for the reset at %s", job.name, when

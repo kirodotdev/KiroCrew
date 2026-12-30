@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { acquireMicStream, humanizeMicError, createLevelMeter, setPreferredMicId, activeDeviceId } from './mic'
+import { acquireMicStream, humanizeMicError, createLevelMeter, setPreferredMicId, activeDeviceId, watchTrackHealth } from './mic'
 import { closeContext } from '../lib/audioContext'
 import type { AudioSample } from './mic'
 import { streamErrorMessage } from '../lib/sttProviders'
@@ -147,6 +147,8 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
   // Claim-check for concurrent device switches — see switchDevice.
   const switchGenRef = useRef(0)
   const levelStopRef = useRef<(() => void) | null>(null)
+  // Detaches the live track's health watch (see watchTrackHealth).
+  const unwatchTrackRef = useRef<(() => void) | null>(null)
   const finalsRef = useRef<string[]>([])
   // Per-start() cancel flag. cancel() flips the CURRENT session's flag; the
   // socket's onclose (which closes over its own session object) reads it to
@@ -217,6 +219,8 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     setMutedState(false)
     try { levelStopRef.current?.() } catch { /* ignore */ }
     levelStopRef.current = null
+    unwatchTrackRef.current?.()
+    unwatchTrackRef.current = null
     // Clear the download line on every teardown, including a cancel and the
     // force-cleanup path: a progress figure left on screen after the session it
     // described is gone reads as a transfer that is still running.
@@ -321,6 +325,43 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
   }, [cleanup, endCaptureOnce, armPreReadyWait, setDraining])
 
   /**
+   * Stop a capture whose track the browser ended or kept muted, with the reason,
+   * so the hold bar cannot read "holding" over a stream that delivers nothing.
+   * Through `stop()`, so whatever was captured before still drains.
+   */
+  const watchTrack = useCallback((stream: MediaStream) => {
+    unwatchTrackRef.current?.()
+    unwatchTrackRef.current = watchTrackHealth(stream, message => {
+      unwatchTrackRef.current = null
+      if (captureStoppedRef.current) return
+      // Through the caller's announce and error paths, so a capture holding its
+      // reports (a press that may still turn out to be a shortcut) holds these too.
+      announceStopped(onStoppedRef.current)
+      onErrorRef.current?.(message)
+      stop()
+    })
+  }, [stop])
+
+  // Immediate discard (Esc). Unlike stop(), does NOT drain: tears down the
+  // socket, mic tracks and AudioContext right away so capture ends the instant
+  // the user cancels, with no graceful-drain window. Marks
+  // the current session cancelled so the resulting onclose delivers no final;
+  // onclose still runs (settling any pending startup promise so the caller is
+  // never wedged), it just discards.
+  const cancel = useCallback(() => {
+    if (sessionRef.current) sessionRef.current.cancelled = true
+    // Detach onmessage so a partial/endpoint message already queued on THIS
+    // socket cannot fire after cancel. Otherwise, if the user Escapes and
+    // immediately restarts, the restart re-arms the shared onPartial/onEndpoint
+    // callbacks, and a late message from the discarded socket would inject or
+    // submit the abandoned dictation into the NEW session. onclose stays
+    // attached so it still settles readyPromise (no startup wedge).
+    const ws = wsRef.current
+    if (ws) ws.onmessage = null
+    cleanup(false)
+  }, [cleanup])
+
+  /**
    * Open a capture. `endpoint: 'vad'` asks the server to end each utterance on
    * silence alone, with no model (the desktop agent's hands-free session, whose
    * words must not reach a model before its addressee check); every other
@@ -331,7 +372,11 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
    * while it waited.
    */
   const start = useCallback(async (opts?: { endpoint?: 'vad'; wanted?: () => boolean }) => {
-    if (!streamingSupported || wsRef.current) return false
+    if (!streamingSupported) return false
+    // A previous session's socket is still set. Callers refuse a start while
+    // one is draining, so this one is left over: cancel it and start fresh
+    // rather than return false with nothing on screen.
+    if (wsRef.current) cancel()
     finalsRef.current = []
     finalTimeoutRef.current = DEFAULT_FINAL_TIMEOUT_MS
     prepareAnnouncedRef.current = false
@@ -363,6 +408,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       return false
     }
     streamRef.current = stream
+    watchTrack(stream)
     onDeviceRef.current?.(stream.getAudioTracks()[0]?.label || '', activeDeviceId(stream))
     levelStopRef.current = createLevelMeter(stream, v => onLevelRef.current?.(v), sampleRef)
 
@@ -454,6 +500,16 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
           // Fatal frames end capture immediately; a native decoder may take
           // time to abort before the server's close reaches the browser.
           cleanup()
+        } else if (msg.type === 'stop') {
+          // The gateway transcribes slower than the person talks and is about to run
+          // out of room. Stopped as a track that ended is: with the reason, and
+          // through `stop()`, so everything said so far still arrives.
+          if (!captureStoppedRef.current) {
+            const code = String(msg.code || '')
+            announceStopped(onStoppedRef.current)
+            onErrorRef.current?.(streamErrorMessage(code), code)
+            stop()
+          }
         } else if (msg.type === 'endpoint') {
           // Backend semantic endpointer judged the utterance complete.
           // The composer already holds the streamed transcript (via onPartial),
@@ -676,7 +732,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
       }
     }).catch(() => { /* onclose delivers the transcript and owns teardown */ })
     return true
-  }, [cleanup, commitStop, sampleRef, stop, armPreReadyWait, setDraining])
+  }, [cleanup, cancel, commitStop, sampleRef, stop, armPreReadyWait, setDraining, watchTrack])
 
 
   /**
@@ -763,6 +819,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     source.connect(worklet)
     sourceRef.current = source
     streamRef.current = next
+    watchTrack(next)
     // Report the ACTUAL device off the live track. With `exact` acquisition a
     // success genuinely IS the requested device, but the session-start fallback
     // path can still land elsewhere, so the track stays the single source of
@@ -775,26 +832,7 @@ export function useStreamingStt ({ onPartial, onFinal, onCaptureStop, onError, o
     // Stop the old tracks LAST: releasing them before the replacement is live
     // would surrender the mic and can drop the device's hardware clock.
     prevStream.getTracks().forEach(t => t.stop())
-  }, [sampleRef])
-
-  // Immediate discard (Esc). Unlike stop(), does NOT drain: tears down the
-  // socket, mic tracks and AudioContext right away so capture ends the instant
-  // the user cancels — no graceful-drain window. Marks
-  // the current session cancelled so the resulting onclose delivers no final;
-  // onclose still runs (settling any pending startup promise so the caller is
-  // never wedged), it just discards.
-  const cancel = useCallback(() => {
-    if (sessionRef.current) sessionRef.current.cancelled = true
-    // Detach onmessage so a partial/endpoint message already queued on THIS
-    // socket cannot fire after cancel. Otherwise, if the user Escapes and
-    // immediately restarts, the restart re-arms the shared onPartial/onEndpoint
-    // callbacks, and a late message from the discarded socket would inject or
-    // submit the abandoned dictation into the NEW session. onclose stays
-    // attached so it still settles readyPromise (no startup wedge).
-    const ws = wsRef.current
-    if (ws) ws.onmessage = null
-    cleanup(false)
-  }, [cleanup])
+  }, [sampleRef, watchTrack])
 
   /**
    * Mute or unmute the live capture. Returns whether the capture is now in the

@@ -4,9 +4,11 @@ reader kind takes (a Bot's, ``bot_inbox``). It finds what waits after a start, w
 inbox a send names, and hands each row to the chat by the claim rules of :mod:`.wake_batch`.
 
 Scheduling (:class:`~kiro_crew.scheduling.chat_wakes.ChatWakes`) keeps the jobs, their
-times and the sends, and knows this only as its ``reader``; it never imports it. What a
-reader settles (a fire's wait, a quiet-time job's turn end) it asks of that ``ChatWakes``,
-the ``wake_batch.Owner`` of a chat's rows.
+times and the sends, and knows this only as its ``reader``; it never imports it. When a
+schedule's row starts its turn, or leaves with none, this owes Scheduling its end: written
+before the row is acked (:mod:`.wake_owed`) and reported through ``ChatWakes.ended`` once
+the turn ended. The quiet-time answers it asks of that ``ChatWakes``, the
+``wake_batch.Owner`` of a chat's rows.
 """
 
 from __future__ import annotations
@@ -15,12 +17,13 @@ import asyncio
 import contextlib
 import functools
 import logging
+import sqlite3
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any, Protocol
 
-from kiro_crew.channel_host import inbox_worker, wake_batch, wake_rights
+from kiro_crew.channel_host import inbox_worker, wake_batch, wake_owed, wake_rights
 from kiro_crew.channel_host.wake_notes import WakeNotes
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.portable_events.worker import Message, NotNow
@@ -126,21 +129,112 @@ class WakeReceiver:
         self._ends: set[asyncio.Task[None]] = set()
         #: The bell notes about closed chats.
         self._notes = WakeNotes()
+        #: The ends of schedule wakes this still owes Scheduling.
+        self._owed = wake_owed.OwedEnds(wakes.ended)
         self._find: asyncio.Task[None] | None = None
         wakes.reader = self
+
+    async def recover(self) -> None:
+        await self._owed.recover()
 
     def start(self) -> None:
         self._find = asyncio.create_task(self._find_waiting(), name="chat-wakes-find")
 
+    async def finished(self, chat: Conversation, event_id: str, delivery: str) -> str | None:
+        """Whether *event_id* (stored under *delivery*, when known) left *chat*'s inbox with
+        no end owed for it and no turn of the chat running here. The inbox must hold nothing
+        waiting and must not have set it aside, so the store finished it: then ``turn`` when
+        the chat's own row carries it, as the claim's repeat check reads it
+        (``wake_batch``), else ``done`` when the store answered its send. None while anything
+        is in doubt. The inbox is read
+        first, as it answers most fires that wait (their event still waits) without a read
+        of the transcript."""
+        state = self._wakes._orch.dashboard_state
+        if not event_id or state is None:
+            return None
+        ids = {i for i in (event_id, delivery) if i}
+        if not await self._quiet_and_unowed(chat, ids):
+            return None
+        if not await self._inbox_finished(chat, delivery):
+            return None
+        if await self._holds(chat, state.get_slot(chat.tab), ids):
+            found = "turn"
+        elif delivery:
+            found = "done"
+        else:
+            return None  # Never known stored: a send that failed leaves an empty inbox too.
+        # Read last, after the evidence: this gateway's reader starts the turn (which
+        # writes the chat's row), owes its end and only then acks the row, so a row it took
+        # while the evidence was read shows here as a running turn or an owed record. One
+        # whose end it reported meanwhile has no pending id left, and its end is a no-op.
+        return found if await self._quiet_and_unowed(chat, ids) else None
+
+    async def _quiet_and_unowed(self, chat: Conversation, ids: set[str]) -> bool:
+        """Whether no turn of *chat* runs here and no owed record names one of *ids*."""
+        state = self._wakes._orch.dashboard_state
+        slot = state.get_slot(chat.tab) if state is not None else None
+        if slot is not None and (slot.turn_running or getattr(slot, "running", False)):
+            return False  # Maybe its own turn: its end comes when that turn ends.
+        return not await self._owed.owes(ids)
+
+    async def _holds(self, chat: Conversation, slot: Any, ids: set[str]) -> bool:
+        """Whether the chat's own rows carry one of *ids*: the open tab's, then its saved
+        transcript's."""
+        from kiro_crew.channel_host.deliver import _holds_delivery, _ids_on_disk
+
+        loaded = getattr(slot, "loaded_messages", None) if slot is not None else None
+        shown = loaded() if callable(loaded) else getattr(slot, "messages", None) or []
+        if any(_holds_delivery(shown, i) for i in ids):
+            return True
+        log = getattr(self._wakes._orch.dashboard_state, "conversation_log", None)
+        if log is None:
+            return False
+        try:
+            found: set[str] = await asyncio.to_thread(_ids_on_disk, log, chat.history, ids)
+        except (OSError, ValueError):
+            return False
+        return bool(found)
+
+    async def _inbox_finished(self, chat: Conversation, delivery: str) -> bool:
+        """Whether *chat*'s inbox holds nothing waiting (a leased row counts) and has not
+        set *delivery* aside, or, with no *delivery* known, set nothing aside. One with
+        other rows waiting is a no: the next look tells."""
+        try:
+            port = await asyncio.to_thread(self._wakes._open)
+            address = await asyncio.to_thread(lambda: port.ensure(key=chat.inbox)["address"])
+            after = None
+            while True:
+                page = await asyncio.to_thread(port.backlog, address=address, after=after)
+                for box in page["inboxes"]:
+                    if box.get("waiting"):
+                        return False
+                    parked = box.get("parked_rows") or ()
+                    if any(not delivery or row.get("id") == delivery for row in parked):
+                        return False
+                after = page["next"]
+                if after is None:
+                    return True
+        except (Fault, OSError, sqlite3.Error, KeyError, TypeError):
+            return False
+
     def reading(self, chat: Conversation | str) -> bool:
         return chat in self._tasks
+
+    def bot_is_deleted(self, chat: Conversation) -> bool:
+        """Whether *chat* is a Bot's own chat and that Bot was deleted: the chat takes no turn
+        any more and cannot be opened. Any doubt is a no. Blocking."""
+        from kiro_crew.channel_host.bot_inbox import bot_is_gone
+        from kiro_crew.members import slug_from_dm_slot_key
+
+        slug = slug_from_dm_slot_key(chat.tab)
+        return slug is not None and bot_is_gone(slug)
 
     def news_for(self, chat: Conversation | str) -> asyncio.Event | None:
         """What marks a new event for *chat*'s reader (``wake_batch.Owner``)."""
         return self._news.get(chat)
 
     def cancel(self) -> list[asyncio.Task[None]]:
-        tasks = [*self._tasks.values(), *self._ends]
+        tasks = [*self._tasks.values(), *self._ends, *self._owed.cancel()]
         if self._find is not None:
             tasks.append(self._find)
         for task in tasks:
@@ -268,8 +362,34 @@ class WakeReceiver:
             self._wakes._open,
             functools.partial(self._receive, chat, address=address, audited={}),
             idle,
-            dispatch=wake_batch.Batcher(self._wakes, chat).dispatch,
+            dispatch=wake_batch.Batcher(
+                self._wakes, chat, settled=functools.partial(self._row_settled, chat)
+            ).dispatch,
         )
+
+    async def _row_settled(self, chat: Conversation, row: wake_batch.Row, turn: bool) -> None:
+        await self._settle(chat, row.id, row.event, signed=row.signed is not None, turn=turn)
+
+    async def _settle(
+        self,
+        chat: Conversation,
+        row_id: str,
+        event: dict[str, Any],
+        *,
+        signed: bool,
+        turn: bool,
+        outcome: dict[str, Any] | None = None,
+    ) -> None:
+        """The row *row_id* of *chat* left the inbox: its turn started (*turn*), or it went
+        with none. A schedule's row owes Scheduling its end, written before this returns."""
+        if event.get("type") != wake_rights.WAKE_TYPE:
+            return  # Only a schedule's rows end a schedule's wait.
+        running = None
+        if turn:
+            state = self._wakes._orch.dashboard_state
+            slot = state.get_slot(chat.tab) if state is not None else None
+            running = slot.task if slot is not None and slot.turn_running else None
+        await self._owed.owe(row_id, signed=signed, turn=running, outcome=outcome or {})
 
     async def _receive(
         self,
@@ -279,8 +399,7 @@ class WakeReceiver:
         audited: dict[str, Any],
         address: str = "",
     ) -> NotNow | None:
-        """*address* is the inbox *message* came from: with the store's delivery id it names
-        the send it answers (:meth:`ChatWakes.settle_id`)."""
+        """*address* is the inbox *message* came from."""
         state = self._wakes._orch.dashboard_state
         store_id = message.delivery_id
         signed = await asyncio.to_thread(wake_rights.event_follows, chat.inbox, message.event)
@@ -297,6 +416,11 @@ class WakeReceiver:
             # A signed event's id names its turn: a store that hands the same event over
             # under another delivery id, or after its own window, starts no second one.
             message = replace(message, delivery_id=str(message.event["id"]))
+        # A signed event's own id names its send; an unsigned one only its delivery id, which
+        # no outside sender can choose.
+        settle = str(message.event["id"]) if signed is not None else store_id
+        if state is not None and await asyncio.to_thread(self.bot_is_deleted, chat):
+            return await self._drop_for_deleted_bot(chat, message, crew, settle, signed is not None)
         # An outside sender's event is shown by the inbox's own formatter, whole.
         line = (
             wake_line(message, crew=crew or listed, now=time.time()) if signed is not None else None
@@ -309,8 +433,9 @@ class WakeReceiver:
             if not await self._wakes.loops.at_delivery(chat, loop["job"]):
                 # Its loop ended while the wake waited: taken with no turn, as a stopped
                 # nudge loop's waiting wake is dropped.
-                own_id = str(message.event["id"])
-                self._wakes._end(self._wakes.settle_id(address, store_id, own_id), {})
+                await self._settle(
+                    chat, str(message.event["id"]), message.event, signed=True, turn=False
+                )
                 return None
             # Its own ``nudge`` row draws it, so it carries no wake-up frame.
             line, loop_wake["nudge"] = await _loop_turn(chat, message, loop)
@@ -335,25 +460,62 @@ class WakeReceiver:
                 chat,
             ),
         )
-        own = str(message.event["id"]) if signed is not None else None
-        settle = self._wakes.settle_id(address, store_id, own)
         if left is None:
-            self._wakes._taken(chat, settle, job_event=own)
+            await self._settle(chat, settle, message.event, signed=signed is not None, turn=True)
             return None
         if left.reason != inbox_worker.NOT_OPEN or state is None:
             return left
+        if await asyncio.to_thread(self.bot_is_deleted, chat):
+            # Deleted while the closed tab was looked for.
+            return await self._drop_for_deleted_bot(chat, message, crew, settle, signed is not None)
         due = chat_wakes.due_of(message.event, time.time())
         late = time.time() - due
         if await asyncio.to_thread(chat_wakes._is_gone, state, chat, late):
             logger.info("chat wakes: %s is gone, so event %s is dropped", chat, message.delivery_id)
             await self._wakes._forget(chat, state, late)
-            self._wakes._end(settle, {"error": "the chat is gone"})
+            await self._settle(
+                chat,
+                settle,
+                message.event,
+                signed=signed is not None,
+                turn=False,
+                outcome={"error": "the chat is gone"},
+            )
             return None
-        # Only the chat's own words are shown: what a third party wrote stays out of the note.
-        said = (message.event.get("data") or {}).get("text") if crew else ""
-        said = said if isinstance(said, str) else ""
+        said = _own_words(message, crew)
         await self._notes.tell(state, chat, message.delivery_id, due=due, said=said)
         return left
+
+    async def _drop_for_deleted_bot(
+        self, chat: Conversation, message: Message, crew: bool, settle: str, signed: bool
+    ) -> NotNow | None:
+        """Tell the person what the deleted Bot of *chat* was to be woken for, then drop it.
+
+        An open tab of the Bot would only show that the Bot is unavailable. The Bot's
+        repeating schedules go too: no page lists them, so nobody else could end them."""
+        state = self._wakes._orch.dashboard_state
+        due = chat_wakes.due_of(message.event, time.time())
+        said = _own_words(message, crew)
+        if not await self._notes.tell(
+            state, chat, message.delivery_id, due=due, said=said, bot_deleted=True
+        ):
+            return NotNow("the note about it could not be stored")
+        await self._wakes._forget(chat, state, time.time() - due)
+        await self._settle(
+            chat,
+            settle,
+            message.event,
+            signed=signed,
+            turn=False,
+            outcome={"error": "the chat's Bot is deleted"},
+        )
+        return None
+
+
+def _own_words(message: Message, crew: bool) -> str:
+    """What the chat itself wrote in *message*: a third party's words stay out of a note."""
+    said = (message.event.get("data") or {}).get("text") if crew else ""
+    return said if isinstance(said, str) else ""
 
 
 def build(orch: Any, entry: dict[str, Any]) -> ChatWakes:
@@ -391,3 +553,9 @@ async def start_chat_wakes(orch: Any, entry: dict[str, Any], *, lazy: bool = Fal
         return
     orch._wakes = wakes
     orch.dashboard_state._wakes = wakes
+    svc = getattr(orch, "autonudge_svc", None)
+    if svc is not None:
+        from kiro_crew.autonudge import join_loop_jobs
+
+        # Its loops' changes reach the nudge service's watchers from the first one.
+        join_loop_jobs(svc, lambda: getattr(orch, "_wakes", None))

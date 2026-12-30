@@ -1,6 +1,6 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { useAppSelector, useAppStore } from '../../../store'
-import { selectOpeningSession } from '../../../store/chatSlice'
+import { PENDING_OPEN_LEASE_MS, selectNewChatOpening, selectOpeningSession } from '../../../store/chatSlice'
 import { ChatTranscriptSkeleton } from '../../../components/ChatTranscriptSkeleton'
 import { COMPOSER_RADIUS } from '../../../components/composerRadius'
 import { INPUT_TYPO } from '../../../components/PasteHighlightLayer'
@@ -40,6 +40,20 @@ export function useOpeningSession(): OpeningSession | null {
   if (opening || !composing) shown.current = opening
   const session = shown.current
   return useMemo(() => session && { key: session.key, title: session.title, startedAt: session.startedAt, onComposing }, [session])
+}
+
+/** Whether the new chat the person asked for is on its way (`selectNewChatOpening`). No write to
+ *  the store marks the moment its request counts as hung, so a timer draws the page again then. */
+export function useNewChatOpening(): boolean {
+  const opening = useAppSelector(s => selectNewChatOpening(s))
+  const startedAt = useAppSelector(s => s.chat.foregroundCreateOrigin?.startedAt)
+  const [drawn, redraw] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => {
+    if (!opening || !startedAt) return
+    const hung = setTimeout(redraw, startedAt + PENDING_OPEN_LEASE_MS - Date.now())
+    return () => clearTimeout(hung)
+  }, [opening, startedAt, drawn])
+  return opening
 }
 
 /** Spread on what belongs to the chat being left while a closed session *opening* shows
