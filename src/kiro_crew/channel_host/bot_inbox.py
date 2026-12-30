@@ -40,6 +40,8 @@ _WAKE, _WAIT, _GONE = "wake", "wait", "gone"
 _NOTHING, _DROPPED, _NO_KEY, _READY = "nothing", "dropped", "no key", "ready"
 #: Why a row waits while this process cannot read the signing key.
 NO_KEY = "the signing key cannot be read on this computer now"
+#: Why an event for a ``bot_id`` waits: the Bot's ``bot_id`` cannot be read now.
+OWNER_UNKNOWN = "this Bot's bot_id cannot be read now"
 
 
 def address_of(slug: str) -> str:
@@ -86,6 +88,39 @@ async def own_address(state: Any, tab: str) -> str | None:
         return None
     slug = members.slug_from_dm_slot_key(slot.key)
     return address_of(slug) if slug else None
+
+
+def foreign(address: str, event: dict[str, Any]) -> bool | None:
+    """Whether *event*, read from the inbox at *address*, was sent for a ``bot_id`` that is
+    not the Bot at *address* now (a deleted Bot whose store another adopted): True, then it
+    wakes nobody. None when that cannot be told now, so it waits. An event with no
+    ``owner`` is its address's, as before owners. The owner is not signed: removing it
+    gives no more than an event without one; the signed address still decides which Bot it
+    may wake. Blocking."""
+    from kiro_crew.channel_host.bot_id import stale
+
+    data = event.get("data")
+    owner = data.get("owner") if isinstance(data, dict) else None
+    if not isinstance(owner, str) or not owner:
+        return False
+    return stale(address, owner)
+
+
+def _follows(address: str, event: dict[str, Any]) -> bool | None:
+    """``wake_rights.event_follows``, and None for a :func:`foreign` event or one whose
+    owner cannot be told: a batch then hands it to ``_receive`` alone. Blocking."""
+    from kiro_crew.channel_host import wake_rights
+
+    return (
+        None if foreign(address, event) is not False else wake_rights.event_follows(address, event)
+    )
+
+
+def _hold(address: str, rows: list[Any]) -> str | None:
+    """Why a turn of several waits: one of its wakes is now another ``bot_id``'s, or that
+    cannot be told (the next look hands each such row to ``_receive`` alone). Blocking."""
+    owned = any(foreign(address, row.event) is not False for row in rows)
+    return OWNER_UNKNOWN if owned else None
 
 
 def bot_is_gone(slug: str) -> bool:
@@ -204,7 +239,13 @@ class BotInbox(NoQuietTime):
         from kiro_crew.channel_host import inbox_worker, wake_batch
 
         thread = _Thread(key)
-        batcher = wake_batch.Batcher(self, thread, is_for=thread.is_for)  # type: ignore[arg-type]
+        batcher = wake_batch.Batcher(
+            self,  # type: ignore[arg-type]
+            thread,  # type: ignore[arg-type]
+            is_for=thread.is_for,
+            follows=_follows,
+            hold=_hold,
+        )
         ended = asyncio.Event()
         # The session whose turn a waiting event is tried again after, the moment it ends.
         slug = slug_in(key) or ""
@@ -303,9 +344,10 @@ class BotInbox(NoQuietTime):
                 port.release, delivery_id=lease["delivery_id"], lease=lease["lease"], reason=NO_KEY
             )
             return _NO_KEY
-        if signed is None:
+        if signed is None or await asyncio.to_thread(foreign, address, lease["event"]) is True:
             logger.warning(
-                "bot inbox: dropped delivery %s, not signed for it", lease["delivery_id"]
+                "bot inbox: dropped delivery %s, not signed for it or for another Bot",
+                lease["delivery_id"],
             )
             await asyncio.to_thread(
                 port.ack, delivery_id=lease["delivery_id"], lease=lease["lease"]
@@ -391,6 +433,14 @@ class BotInbox(NoQuietTime):
             return NotNow(NO_KEY)  # Kept: nothing can tell it from one that is not signed.
         if signed is None:
             logger.warning("bot inbox: dropped delivery %s, not signed for it", message.delivery_id)
+            return None
+        other = await asyncio.to_thread(foreign, thread.inbox, event)
+        if other is None:
+            return NotNow(OWNER_UNKNOWN)  # Kept until the Bot's bot_id reads again.
+        if other:
+            logger.warning(
+                "bot inbox: dropped delivery %s, sent for another Bot", message.delivery_id
+            )
             return None
         # A third party's text never runs in the thread's mode, whatever its grant says.
         crew = signed is True and await asyncio.to_thread(
