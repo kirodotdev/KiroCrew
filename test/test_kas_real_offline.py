@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -148,8 +149,8 @@ def _stub_engine(tmp_path: Path) -> tuple[_Engine, Path]:
     node = root / "node"
     node.write_text(
         "#!/bin/sh\n"
-        f"{sys.executable} -c 'import json,sys; json.dump(sys.argv[2:], open(sys.argv[1], \"w\"))' "
-        f'{argv_log} "$@"\n',
+        f"{shlex.quote(sys.executable)} -c 'import json,sys; json.dump(sys.argv[2:], open(sys.argv[1], \"w\"))' "
+        f'{shlex.quote(str(argv_log))} "$@"\n',
         encoding="utf-8",
     )
     node.chmod(0o755)
