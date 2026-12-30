@@ -9032,7 +9032,7 @@ open to a teammate. When the job has an import step, the progress card keeps the
 prompt but offers no Skip action. A job with an import step that a gateway restart interrupts is failed
 with no step left active and no sign-in code kept (`LaunchJobStore.reap_orphans`).
 
-The parent rechecks the selection and resolves its registered owner. After sign-in on the fresh instance, SSM stops the gateway and runs the worker as the service user. The worker checks the local policy, personal-home status and the source registration using the destination’s own sign-in. No credentials travel over SSM.
+The parent rechecks the selection and resolves its registered owner. SSM drops the import command if it has not started within 30 seconds, so an instance returning online after the launch times out cannot start a queued import. After sign-in on the fresh instance, SSM stops the gateway and runs the worker as the service user. The worker checks the local policy, personal-home status and the source registration using the destination’s own sign-in. No credentials travel over SSM.
 
 **Which setting decides.** Nothing is sent or fetched unless the owner turned `memory.cloud_sync_enabled` on or chose a source in this wizard:
 

@@ -9,6 +9,8 @@ from kiro_crew.cloud import ssm
 from kiro_crew.memory_cloud_sync import records
 
 FAILURE = "Could not confirm memory import on the new Crew."
+_DELIVERY_SECONDS = 30
+_POLL_BUDGET_SECONDS = 900
 _DONE = "KIROCREW_LAUNCH_MEMORY_ACTIVE"
 
 
@@ -49,7 +51,13 @@ systemctl is-active --quiet kirocrew.service
 printf '%s\\n' {_DONE}"""
     try:
         result = ssm.run_command(
-            instance_id, script, profile, region, run_as="root", total_wait=900
+            instance_id,
+            script,
+            profile,
+            region,
+            run_as="root",
+            start_within=_DELIVERY_SECONDS,
+            total_wait=_POLL_BUDGET_SECONDS,
         )
         if result.ok and result.stdout.strip() == _DONE:
             return

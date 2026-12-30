@@ -88,6 +88,8 @@ def test_only_the_new_handle_is_addressed(monkeypatch):
     assert (iid, profile, region) == tuple(TARGET[k] for k in ("instance_id", "profile", "region"))
     assert SOURCE + ":" + OWNER in script and "runuser -u ec2-user" in script
     assert opts["run_as"] == "root"
+    # Leave time after delivery for the worker, its kill grace and the readiness probes.
+    assert 30 <= opts["start_within"] <= opts["total_wait"] - (12 * 60 + 10 + 30 * 3)
     with pytest.raises(RuntimeError, match=transport.FAILURE):
         engine.import_memory(**TARGET, **SELECTION)
     assert len(sent) == 1
