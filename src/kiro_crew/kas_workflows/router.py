@@ -37,8 +37,8 @@ its run, exactly as one of that chat's own tool calls would: under Trust (or a
 process-wide override) it is allowed, under Trust reads only a read-only shell
 command that runs no git is, and under Normal it waits for a person. An auto-approval selects the
 request's ALLOW-ONCE option, never an always-allow one, so nothing persists in
-KAS past the call; it also passes the same name-grant check every Crew
-auto-approve tier runs, and it is written to the security event log. A step
+KAS past the call, and it is written to the security event log. A Trust reads
+approval also passes the name-grant check, as the chat turn's does. A step
 whose chat is unknown (no turn has named it yet) waits for a person.
 
 Reads that need no parent (the recipe catalog, a project's or a chat's run list,
@@ -919,7 +919,7 @@ class KasWorkflowRouter:
         *judged* is the mode its checks ran under (``router_gate._step_refusal``).
         True when the request was answered here; False leaves it for a person.
         Every doubt -- an unknown chat, a reader that raises, no allow-once
-        option, a command the name-grant check refuses, a log write that fails
+        option, a read the name-grant check refuses, a log write that fails
         -- lands on False, so the cost of a wrong guess is one more prompt.
         """
         workflow_id, node_id = owner
@@ -940,14 +940,14 @@ class KasWorkflowRouter:
                 return False
             if await self._reads_unfamiliar_share(read, workflow_id, claim):
                 return False
+            if not await _r_gate._names_granted(self, command, event):  # Trust takes any program
+                logger.info("workflow step not auto-approved: the name-grant check refused it")
+                return False
             reason = MODE_TRUST_READS
         else:
             return False
         option_id = _allow_once(options)
         if option_id is None:
-            return False
-        if not await _r_gate._names_granted(self, command, event):
-            logger.info("workflow step not auto-approved: the name-grant check refused it")
             return False
         if claim is None or not claim.owed():
             return False  # stopped meanwhile: no approval row for it

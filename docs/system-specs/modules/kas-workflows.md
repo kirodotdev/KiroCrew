@@ -596,9 +596,11 @@ no-answer reply (`router_gate._run_refusal`).
    The turn that reads such a run's end, an observe turn or the turn Kiro Agent folds
    the end into (`_mark_running_turn`), takes them as its contributors
    (`observe_senders`), checked at each of its calls. An auto-approval
-   selects the request's allow-once option only, passes the name-grant check every
-   auto-approve tier runs, and is written to the security event log first; a write
-   that fails holds the request instead.
+   selects the request's allow-once option only and is written to the security event
+   log first; a write that fails holds the request instead. One under Trust reads, and
+   a step's own "Always", also pass the name-grant check, as the chat turn's two tiers
+   that approve a command for the program it names do. Trust and YOLO approve any
+   program (`bash -c`, `python3 -c`, `env`), so neither runs it, as on a chat turn.
 9. A held request waits on a card, at most 64 at once; past that it is rejected. A
    command the router cannot read is held too, and no mode answers it.
 

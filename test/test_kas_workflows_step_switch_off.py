@@ -252,9 +252,9 @@ async def test_a_new_request_under_trust_is_held_once_workflows_go_off_before_it
     chat = _Chat("trust")
     router, rt, sink = _step_router(chat, [])
 
-    # When: the step asks for a write, and workflows are turned off during the
-    # name-grant check, after the admission's own switch read
-    chat.off_in_name_check = True
+    # When: the step asks for a write, and workflows are turned off while its approval
+    # is logged, after the admission's own switch read
+    chat.off_after_approval_row = True
     await _asks(router, rt, sink, 1, _WRITE)
 
     # Then: no approval reaches Kiro Agent, and the request waits for a person
