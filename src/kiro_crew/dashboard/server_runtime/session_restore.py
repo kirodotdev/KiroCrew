@@ -268,7 +268,21 @@ async def _restore_dashboard_sessions(
 
         # A crewmate thread the restore deferred is built once more after boot.
         schedule_member_slot_retry(state)
+        from kiro_crew.dashboard import decision_cards_gate
+
+        if decision_cards_gate.enabled():
+            from kiro_crew.dashboard import decision_cards_kept
+
+            # An answer that waited when the last run stopped is in its chat's queue first.
+            await decision_cards_kept.give_back_now(state)
         await drain_restored_parked_sends(state)
+
+        # A decision card the last run left ``sending`` is settled from its thread on disk.
+        # The store module loads only with the preview on.
+        if decision_cards_gate.enabled():
+            from kiro_crew.dashboard import decision_cards
+
+            decision_cards.schedule_settle(state, 0.0)
 
         if state._dynamic_cards is not None:
             state._dynamic_cards.seed_open_sessions()

@@ -12,6 +12,10 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard.gateway_notice import (
+    GATEWAY_NOTICE_DECISION_CARD_SAVE_FAILED,
+    GATEWAY_NOTICE_META_KEY,
+)
 from kiro_crew.dashboard.system_notices import (
     is_gateway_subagent_card,
     is_harness_advisory_row,
@@ -238,8 +242,10 @@ def chat_message_note(slot_key: str, msg: dict, *, workspace: str | None = None)
     direct_meta = msg.get("meta")
     if direct_meta and isinstance(direct_meta, dict):
         from kiro_crew.dashboard.crew_tool_data import without_tool_data
+        from kiro_crew.dashboard.decision_card_face import without_held_page
 
-        payload["meta"] = {**(payload.get("meta") or {}), **without_tool_data(direct_meta)}
+        sent = without_held_page(without_tool_data(direct_meta))
+        payload["meta"] = {**(payload.get("meta") or {}), **sent}
     # The blocked-link records of the text this frame sends, under the same
     # allowed-host scope as _prepare_messages, so the live frame and the history
     # agree on which links render as a Blocked link card. A value the row's meta
@@ -526,6 +532,13 @@ def is_turn_interrupted(messages: list[dict]) -> bool:
             # user, inject or assistant row returns above first.
             if is_model_unavailable_row(m) and not saw_later_opener:
                 return False
+            # A decision card's news is an error row (a Bot's chat draws no
+            # notice row), but no turn ended in it.
+            if (
+                isinstance(meta, dict)
+                and meta.get(GATEWAY_NOTICE_META_KEY) == GATEWAY_NOTICE_DECISION_CARD_SAVE_FAILED
+            ):
+                continue
             saw_trailing_error = True
     # The walk ran off the start of the window without meeting a conversational
     # row: a long turn can push its own opener and reply into the frozen prefix,

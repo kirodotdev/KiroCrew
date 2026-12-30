@@ -9,7 +9,9 @@ route (``chat_api/slot_create.py``) calls :func:`seed_new_chat` once, on a slot 
 just minted, before the slot's first frame, and only when the create asks for it
 (``start_mode_default: true``): the browser sends that from the person's own New
 chat entry points (``createSlot``'s ``startModeDefault``, implied by
-``crewModeDefault``), so an app page's create through the same client never gets it. The mode goes through
+``crewModeDefault``), so an app page's create through the same client never gets it. A
+person's fork (``chat_fork.api_chat_slot_fork``, Keep this chat included) is a new chat
+too and calls it the same way, before the child's first frame. The mode goes through
 :func:`slot_approval_seed.seed_slot_approval`, the seed a crewmate's thread and a
 Slack code channel take, never through ``apply_approval_mode``: that is a person's
 press, and its Reads ends a declared YOLO grant, which opening a chat must not do.

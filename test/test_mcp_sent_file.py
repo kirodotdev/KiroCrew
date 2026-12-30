@@ -14,7 +14,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from mcp_shared_helpers import _framing_undetected, _LoopHarness, _tools_call  # noqa: F401
@@ -27,12 +27,13 @@ from kiro_crew.mcp_gateway.stub import StubSession, run_bridge
 from kiro_crew.mcp_reply_limit import REPLY_LIMIT_META_KEY
 from kiro_crew.mcp_sent_file import NotCopiedError
 from kiro_crew.mcp_tools import messaging
+from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import default_timeout
 
 _NONCE, _TOKEN = "0" * 32, "a" * 32
 _SECRET, _MINE = b"not this chat's", b"mine, and nobody else's"
 
-posix_only = pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="plants POSIX links")
+posix_only = pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="plants POSIX links or pipes")
 
 
 @pytest.fixture(name="spill_dir")
@@ -224,12 +225,11 @@ class TestWhatAChatCanPlant:
             assert _not_copied(mine)
             entry.write_bytes(whole)
 
-    @posix_only
     def test_a_folder_swapped_for_a_link_is_refused(self, shared, mine, tmp_path):
         _stub_copies(mine)
         moved = tmp_path / "moved"
         shared.rename(moved)  # rename-ok: another program swaps the folder
-        shared.symlink_to(moved, target_is_directory=True)
+        make_dir_link(shared, moved)
         assert _not_copied(mine)
 
     @posix_only
@@ -284,6 +284,7 @@ class TestFileSendOnASharedServer:
         with patch.object(mcp_core, "_post") as post:
             answer = messaging.file_send("file_send", {"path": str(foreign)})
         assert answer.startswith("Error: the file could not be copied")
+        assert "smaller file" in answer and "new chat" not in answer
         assert mcp_sent_file.NOT_OPENED_HINT not in answer
         assert list(mcp_core.outbox_dir().iterdir()) == []
         post.assert_not_called()
@@ -337,7 +338,7 @@ class _Writer:
 
     def write(self, data: bytes) -> None:
         if b"tools/call" in data:
-            self.there.append(len(list(self.spill_dir.glob("sent-copy-*"))))
+            self.there.append(len(list(self.spill_dir.glob(".sent-copy-*"))))
             self.sent.append(json.loads(data))
 
     async def drain(self) -> None: ...
@@ -422,6 +423,24 @@ class TestTheStub:
         with patch.object(asyncio, "create_subprocess_exec") as start:
             assert await mcp_sent_file.copy_for_call(server, key, msg) is None
         start.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_copy_that_takes_too_long_is_told_as_that(self, shared, mine, monkeypatch):
+        async def never(_order):
+            await asyncio.Event().wait()
+
+        child = SimpleNamespace(communicate=never, returncode=None, kill=Mock())
+        monkeypatch.setattr(mcp_sent_file, "_COPY_TIMEOUT_SECS", 0)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=child))
+        key = mcp_sent_file.key_for(_NONCE)
+        line = await mcp_sent_file.copy_for_call(
+            "kirocrew-core", key, _call("file_send", str(mine))
+        )
+        assert line is not None
+        child.kill.assert_called_once_with()
+        mcp_caller.CURRENT_CALL_META.set(json.loads(line)["params"]["_meta"])
+        with pytest.raises(NotCopiedError, match="took longer than 20 seconds"):
+            mcp_sent_file.read_chat_file(str(mine))
 
     @pytest.mark.asyncio
     async def test_a_child_that_cannot_start_does_not_stop_the_call(self, caplog):

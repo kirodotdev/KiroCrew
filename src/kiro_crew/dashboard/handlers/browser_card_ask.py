@@ -73,7 +73,6 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.browser_harness import ops as harness_ops
@@ -544,7 +543,7 @@ async def open_card(
     session_key: str,
     op: str,
     args: dict[str, Any],
-    read_allowed: Callable[[str], bool] = lambda _path: True,
+    ctx: Any = None,
     hidden: bool = False,
     request: Any = None,
     supervisor: Any = None,
@@ -554,8 +553,8 @@ async def open_card(
     *hidden* marks an upload the op turned to the card (``needs_card``) because a
     file is in a folder the sandbox hides, so its notice says why it still asks.
 
-    An upload's entries are expanded first, as the op would (*read_allowed* is the
-    caller's governance read check), and the card lists what goes; an Allow sends
+    An upload's files are listed first, as the op would send them (*ctx* is the op's
+    context), and the card names what goes; an Allow sends
     that list (:func:`approved_upload`). The site the card names and keeps is the one the
     tab is on now, read through *supervisor* (:func:`_page_url`).
     """
@@ -574,7 +573,7 @@ async def open_card(
     if op == "upload":
         from kiro_crew.browser_harness import upload
 
-        preview = await asyncio.to_thread(upload.card_preview, args, read_allowed)
+        preview = await asyncio.to_thread(upload.card_preview, args, ctx)
         if isinstance(preview, dict):
             return preview
         groups = preview
@@ -614,7 +613,7 @@ async def open_card(
     # call only once ``open_agent_ask`` returns, so wait for it and reuse that card.
     while (pending := opening.get(key)) is not None:
         await asyncio.shield(pending)
-    reused = _unanswered_card(state, slot_key, session_key, digest, questions, page_host)
+    reused = _unanswered_card(state, slot_key, session_key, digest, questions, page_host, groups)
     if reused and not _expiring(state, reused):
         return _join(state, reused)
     opened: asyncio.Future[None] = asyncio.get_running_loop().create_future()
@@ -669,13 +668,14 @@ def _unanswered_card(
     digest: bytes,
     questions: list[dict[str, Any]],
     page_host: str,
+    groups: tuple[list[Any], int] | None,
 ) -> str:
     """The id of this caller's open, unanswered card for this very call, or ``""``.
 
     A post repeated after its reply was lost would otherwise put a second card
     beside the first, whose Allow then runs nothing. Only the same card is reused:
     same slot, session and call, opened on the same site and showing the same thing
-    (an upload's files, the site it offers to trust). An answered card is spent (:func:`take_approval`)
+    (an upload's files, each at the same size, the site it offers to trust). An answered card is spent (:func:`take_approval`)
     and never reused, so one Allow still runs one call.
     """
     asks = getattr(state, "_agent_asks", None)
@@ -691,6 +691,7 @@ def _unanswered_card(
             and ask.get(_CALL_FIELD) == digest
             and ask.get(_CARD_FIELD) == questions
             and ask.get(_PAGE_FIELD) == page_host
+            and ask.get(_UPLOAD_FIELD) == groups
         ):
             return str(ask_id)
     return ""
@@ -924,7 +925,7 @@ async def gate(
     op: str,
     args: dict[str, Any],
     approval: str,
-    read_allowed: Callable[[str], bool] = lambda _path: True,
+    ctx: Any = None,
     request: Any = None,
     supervisor: Any = None,
 ) -> dict[str, Any] | None:
@@ -939,7 +940,7 @@ async def gate(
         return take_approval(state, session_key, op, args, approval)
     if trusts_all_tools(state, session_key, op, request):
         return None
-    return await open_card(state, session_key, op, args, read_allowed, False, request, supervisor)
+    return await open_card(state, session_key, op, args, ctx, False, request, supervisor)
 
 
 __all__ = [

@@ -16,6 +16,7 @@ import threading
 from unittest.mock import patch
 
 import pytest
+from metric_shard_helpers import shard_paths
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
@@ -311,7 +312,7 @@ def test_observable_counters_survive_provider_rebuild(tmp_path):
     run_provider(100.0)
     run_provider(150.0)
 
-    result = _aggregate(sorted(tmp_path.glob("metrics-*.jsonl")))
+    result = _aggregate(shard_paths(tmp_path))
     rows = [o for o in result["other"] if o["name"] == "kirocrew.process.cpu.seconds"]
     assert rows, "cpu.seconds missing from aggregation"
     # Window-relative per (PID, attrs) stream: baseline 100, max 150 → 50 of

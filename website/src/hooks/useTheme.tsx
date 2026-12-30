@@ -705,6 +705,8 @@ export interface ThemeContextValue {
   themeBootReady: boolean
   /** The boot read answered. `themeBootReady` also turns true when it failed. */
   themeBootRead: boolean
+  /** The boot read says that the `first_run_cards` preview is on: first run ends without its screens. */
+  firstRunCards: boolean
   /** Ask for the boot read again, after it failed. */
   retryThemeBoot: () => void
   markOnboarded: () => void
@@ -1821,6 +1823,7 @@ function useThemeState(): ThemeContextValue {
     importOnboarded,
     themeBootReady,
     themeBootRead: !!bootData,
+    firstRunCards: bootData?.first_run_cards === true,
     retryThemeBoot,
     markOnboarded,
     markImportOnboarded,

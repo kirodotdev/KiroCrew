@@ -856,6 +856,7 @@ def build_v2_essentials(
         render_essentials,
     )
     from kiro_crew.memory import _DEFAULT_PREFERENCES, _DEFAULT_PROJECTS
+    from kiro_crew.steering_selection import message_paths
 
     owner, template = member_context_identity(member, member_is_id=member_is_id)
     template = member_template or template
@@ -968,8 +969,17 @@ def build_v2_essentials(
                 raise MemberEssentialContextError(
                     f"Essential source {source}: changed during preparation"
                 )
+            # A pointer wins over the other template's body, whose template lacked the longer
+            # name the message spells; a core body, such as a persona file, stays beside it.
+            guide = source.removesuffix("#selection")
+            if guide not in core_sources:
+                if source == guide and f"{guide}#selection" in sources:
+                    continue
+                if source != guide:
+                    sources.pop(guide, None)
             sources[source] = body
         documents = list(sources.items())
+    message_paths.cache_clear()  # every guide has read the message: keep none of it
     # A guide Claude Code loads itself from ``~/.claude/rules`` would reach
     # the member twice. A validation pass keeps it, as it keeps inheritance.
     if profile_overrides is None and include_project:
