@@ -332,15 +332,15 @@ def _stdio_envs(spec: Any, wire_servers: Any, *, backend: str) -> list[tuple[str
     return out
 
 
-def _env_values(env: Any) -> list[str]:
-    """The string values of a server's ``env``, as a spec map or an ACP pair list."""
+def _env_map(env: Any) -> dict[str, str]:
+    """A server's ``env`` as ``{key: value}``, from a spec map or an ACP pair list."""
     if isinstance(env, Mapping):
-        values: list[Any] = list(env.values())
+        pairs: list[tuple[Any, Any]] = list(env.items())
     elif isinstance(env, (list, tuple)):
-        values = [item.get("value") for item in env if isinstance(item, Mapping)]
+        pairs = [(i.get("name"), i.get("value")) for i in env if isinstance(i, Mapping)]
     else:
-        values = []
-    return [v for v in values if isinstance(v, str)]
+        pairs = []
+    return {k: v for k, v in pairs if isinstance(k, str) and isinstance(v, str)}
 
 
 def warn_unset_env_placeholders(
@@ -366,10 +366,10 @@ def warn_unset_env_placeholders(
     session-array paths expand from. *session_env*, the session's own extra
     environment, is laid over that view for an element the array translates from
     the spec, as the array's expansion does; never for a broker stub, whose
-    backend's env comes from the shared sidecar, nor for a goose element that still
-    carries a reference: goose's mirror puts it back, so the session's env never
-    reaches that server, and its entry and log line say the reference is sent as
-    written. Both views look a name up by the one rule of
+    backend's env comes from the shared sidecar, nor for a goose value sent
+    unchanged: goose's mirror puts the reference back, so the session's env never
+    reaches it. A goose server's entry and log line say the reference is sent as
+    written, without the advice to set it. Both views look a name up by the one rule of
     ``rewriter._placeholder_value``: exact, then in any letter case on Windows,
     as that platform's environment does. Names only, never a value: a
     reference that is not a plain identifier, such as ``${NAME:-default}``, is
@@ -393,73 +393,78 @@ def warn_unset_env_placeholders(
         if isinstance(e, dict)
     ]
     stubs = {e.get("name") for e in wire if stub_server(e)}
-    # goose's mirror puts a spec server's reference back on the wire to keep the
-    # value off its disk (session_mcp_env_refs.keep_env_references), and goose
-    # hands it to the server as written, so the session's env never reaches it.
-    as_written = {
-        e.get("name")
+    # goose hands a server its env as written. Its mirror puts a spec server's
+    # reference back on the wire to keep the value off its disk
+    # (session_mcp_env_refs.keep_env_references), so a value sent unchanged never
+    # took the session's env.
+    goose_sent = {
+        e.get("name"): _env_map(e.get("env"))
         for e in wire
-        if backend == ACP_BACKEND_GOOSE
-        and e.get("name") not in stubs
-        and any(_ENV_VAR_PLACEHOLDER.search(value) for value in _env_values(e.get("env")))
+        if backend == ACP_BACKEND_GOOSE and e.get("name") not in stubs
     }
     # The kiro-cli child's names, held the way the routed view holds them, so one
     # lookup rule answers as the child's own environment does: on Windows kiro-cli
     # resolves ``${SystemRoot}`` against ``SYSTEMROOT`` in any case.
     child_view = {_placeholder_key(name): "" for name in child_env}
     found: list[str] = []
-    logged: list[str] = []
-    written: list[str] = []
+    lines: dict[bool, list[str]] = {False: [], True: []}
+    more: dict[bool, int] = {False: 0, True: 0}
     seen: set[str] = set()
-    omitted = 0
     for name, env, by_kiro_cli in _stdio_envs(spec, wire_servers, backend=backend):
-        view = (
-            child_view
-            if by_kiro_cli
-            else routed_view if name in stubs or name in as_written else session_view
-        )
+        sent = goose_sent.get(name)
+        view = child_view if by_kiro_cli else routed_view if name in stubs else session_view
         unset = dict.fromkeys(
             ref
-            for value in _env_values(env)
+            for key, value in _env_map(env).items()
             for ref in _ENV_VAR_PLACEHOLDER.findall(value)
-            if ref.isidentifier() and _placeholder_value(view, ref) is None
+            if ref.isidentifier()
+            and (
+                _placeholder_value(
+                    routed_view if sent is not None and sent.get(key) == value else view, ref
+                )
+                is None
+            )
         )
         server = sanitize_sink_text(name, NAME_CAP)
         names = [n for n in (sanitize_sink_text(ref, NAME_CAP) for ref in unset) if n]
         if not names or not server or server in seen:
             continue
         seen.add(server)
+        as_written = sent is not None
         if len(found) >= _REPORT_CAP:
-            omitted += 1
+            more[as_written] += 1
             continue
-        note = "; sent as written" if name in as_written else ""
+        note = "; sent as written" if as_written else ""
         found.append(f"{server} ({display_header_names(names)}{note})")
-        (written if note else logged).append(
+        lines[as_written].append(
             f"{_log_safe(server)} ({display_header_names([_log_safe(n) for n in names])})"
         )
     if not found:
         return [], 0
-    more = f" (+{omitted} more servers)" if omitted else ""
     agent_label = _log_safe(sanitize_sink_text(agent, NAME_CAP))
-    if logged:
-        logger.warning(
-            "stdio MCP server env references a variable that is not set: backend=%r agent=%r "
-            "servers=%s. These servers start with the literal ${NAME} text as that value. A "
-            "gateway not started from your shell (an app opened from Finder or the Dock, a "
-            "service) does not read your shell profile: store the value as a secret and "
-            "reference it with secret://NAME on a server routed through the MCP gateway, or "
-            "set it in the environment that starts the gateway.",
-            backend,
-            agent_label,
-            "; ".join(logged) + more,
-        )
-    if written:
-        logger.warning(
-            "stdio MCP server env references a variable that is not set: backend=%r agent=%r "
-            "servers=%s. This harness is sent the reference as written and hands it to these "
-            "servers, so they receive the reference as written.",
-            backend,
-            agent_label,
-            "; ".join(written) + ("" if logged else more),
-        )
-    return found, omitted
+    for as_written, advice in (
+        (
+            False,
+            "These servers start with the literal ${NAME} text as that value. A gateway not "
+            "started from your shell (an app opened from Finder or the Dock, a service) does "
+            "not read your shell profile: store the value as a secret and reference it with "
+            "secret://NAME on a server routed through the MCP gateway, or set it in the "
+            "environment that starts the gateway.",
+        ),
+        (
+            True,
+            "This harness hands these servers their env as written, so they receive the "
+            "reference as written.",
+        ),
+    ):
+        if lines[as_written] or more[as_written]:
+            logger.warning(
+                "stdio MCP server env references a variable that is not set: backend=%r "
+                "agent=%r servers=%s. %s",
+                backend,
+                agent_label,
+                "; ".join(lines[as_written])
+                + (f" (+{more[as_written]} more servers)" if more[as_written] else ""),
+                advice,
+            )
+    return found, more[False] + more[True]

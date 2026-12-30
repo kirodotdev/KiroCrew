@@ -313,6 +313,38 @@ def test_the_guard_judges_the_element_the_harness_is_sent(backend, held_by, agen
     assert all(("sent as written" in entry) == goose for entry in found)
 
 
+def test_goose_judges_each_value_on_what_it_was_sent():
+    """A value Crew filled from the session is not reported beside one sent as written.
+
+    A managed app element keeps Crew's filled-in values on goose; only its miss
+    stays a reference.
+    """
+    spec = {
+        "mcpServers": {
+            "app": {"command": "/bin/app", "env": {"S": "${" + _NAME + "}", "M": "${PROBE_MISS}"}}
+        }
+    }
+    wire = [
+        {
+            "name": "app",
+            "command": "/bin/app",
+            "env": [
+                {"name": "S", "value": "http://127.0.0.1:1/mcp"},
+                {"name": "M", "value": "${PROBE_MISS}"},
+            ],
+        }
+    ]
+    found, _ = warn_unset_env_placeholders(
+        spec,
+        wire,
+        backend=ACP_BACKEND_GOOSE,
+        agent="a",
+        child_env=(),
+        session_env={_NAME: "http://127.0.0.1:1/mcp"},
+    )
+    assert found == ["app ('PROBE_MISS'; sent as written)"]
+
+
 @pytest.mark.parametrize("backend", [ACP_BACKEND_GOOSE, ACP_BACKEND_CODEX])
 def test_a_filled_value_that_holds_a_reference_is_not_reported(backend, agents_dir):
     """A value whose own text holds ``${NAME}`` is the server's, not a miss."""
