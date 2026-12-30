@@ -786,7 +786,7 @@ def edition_serves(server: str, url: str, helper: Optional[tuple[str, ...]]) -> 
     user declared (another account, a tenant header) keeps the runtime's own bridge, so
     its identity and headers reach the server as configured.
     """
-    from kiro_crew.agent_parts.spec_build import _extra_mcp_servers
+    from kiro_crew.agent import _extra_mcp_servers
     from kiro_crew.mcp_gateway.remote_sign_in import helper_argv
 
     shipped = _extra_mcp_servers().get(server)

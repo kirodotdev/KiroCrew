@@ -823,9 +823,9 @@ def _served_by_edition(monkeypatch, served: bool) -> None:
 
 def _ships(monkeypatch, entry: dict) -> None:
     """The edition ships *entry* as its own server ``files``."""
-    from kiro_crew.agent_parts import spec_build
+    from kiro_crew import agent
 
-    monkeypatch.setattr(spec_build, "_extra_mcp_servers", lambda: {"files": entry})
+    monkeypatch.setattr(agent, "_extra_mcp_servers", lambda: {"files": entry})
 
 
 def test_an_edition_signed_helper_entry_reaches_the_server_through_the_share(home, monkeypatch):
