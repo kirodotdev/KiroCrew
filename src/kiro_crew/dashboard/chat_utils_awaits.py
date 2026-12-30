@@ -7,6 +7,8 @@ patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 
 
 async def run_config_write(fn, /, *args, **kwargs):
@@ -47,35 +49,33 @@ async def run_config_write(fn, /, *args, **kwargs):
         # drain is itself a suspension point, so a SECOND cancel (a graceful
         # shutdown escalating after its timeout, which is exactly when a config
         # write is most likely to be in flight) unwinds the `async with` with the
-        # thread still writing. Hence the loop: every cancellation is absorbed,
-        # and only a finished future ends it.
+        # thread still writing. Hence run_to_completion's loop: every cancellation
+        # of THIS await is absorbed, and only a finished worker ends it.
+        #
+        # The worker is the executor's own future, not a task (``to_thread`` without
+        # its task wrapper). ``asyncio.run``'s teardown cancels every pending TASK;
+        # a cancelled ``to_thread`` task would cancel its executor future too, and a
+        # write still queued behind a busy executor would then never run. The bare
+        # future is not cancelled there, so a queued write still starts, and the
+        # caller's teardown cancellation is absorbed until it is done.
         #
         # Draining cannot change WHETHER the write happens -- the thread runs to
         # completion either way -- so this only decides whether the lock outlives
         # it. The cancellation is re-raised once, never swallowed.
-        fut = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
-        cancelled = False
-        while True:
-            try:
-                result = await asyncio.shield(fut)
-            except asyncio.CancelledError:
-                cancelled = True
-                continue
-            break
-        if cancelled:
-            raise asyncio.CancelledError
-        return result
+        call = functools.partial(contextvars.copy_context().run, fn, *args, **kwargs)
+        return await run_to_completion(asyncio.get_running_loop().run_in_executor(None, call))
 
 
 async def run_to_completion(aw):
     """Await *aw* so that a cancellation cannot abandon it part-way.
 
-    The awaitable runs as its own task behind ``asyncio.shield``; a
-    ``CancelledError`` delivered to the CALLER is remembered and the caller
-    keeps waiting until the task finishes, then the cancellation is re-raised.
-    The loop, not a single re-await, is what makes that hold under repeated
-    cancellation (a graceful shutdown escalating after its timeout): each
-    re-shield absorbs one more cancel, and only a finished task ends it.
+    A coroutine runs as its own task, and a future is awaited as itself, behind
+    ``asyncio.shield``; a ``CancelledError`` delivered to the CALLER is
+    remembered and the caller keeps waiting until it finishes, then the
+    cancellation is re-raised. The loop, not a single re-await, is what makes
+    that hold under repeated cancellation (a graceful shutdown escalating after
+    its timeout): each re-shield absorbs one more cancel, and only a finished
+    awaitable ends it.
 
     For a multi-phase write -- a channel saver's config.json commit followed by
     its ``.env`` credential write, the MCP gateway toggle's persist followed by

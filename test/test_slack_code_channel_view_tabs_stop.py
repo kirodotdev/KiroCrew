@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from slack_code_channel_view_tabs_helpers import (  # noqa: F401 - fixtures by name
@@ -893,6 +894,46 @@ async def test_an_idle_workers_stop_still_stops_the_agents_it_started(
         "*Idle one* isn't running. Stopped 1 agent it started.",
     )
     assert "result=idle subagents=1" in env.sel.ops(worker_stop.OPERATION)[-1]["resources"]
+
+
+@pytest.mark.asyncio
+async def test_an_idle_workers_stop_tells_its_conductor(
+    env: Any, stop_world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import undelivered_call_watch
+
+    told: list[str] = []
+    kept = AsyncMock()
+
+    def person_stops_idle(slot: Any) -> Any:
+        told.append(slot.key)
+        return kept
+
+    monkeypatch.setattr(undelivered_call_watch, "person_stops_idle", person_stops_idle)
+    assert await worker_stop._handle(env.orch, _stop_payload(value="it_00000002")) == "idle"
+    assert told == ["chat-w2"]
+    kept.wait.assert_awaited_once()  # stored before it answers
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError, RuntimeError])
+@pytest.mark.asyncio
+async def test_an_idle_workers_stop_is_stored_when_its_sweep_is_cut_short(
+    env: Any, stop_world: Any, monkeypatch: pytest.MonkeyPatch, error: type[BaseException]
+) -> None:
+    from kiro_crew import crew_pause
+    from kiro_crew.slack.code_channels import stop_helpers
+
+    stop_world.slots["chat-w2"]._turn_generation = 3
+    saved: list[str] = []
+
+    async def save_stops(*slots: Any) -> None:
+        saved.extend(slot.key for slot in slots if crew_pause.stop_pressed(slot))
+
+    monkeypatch.setattr(crew_pause, "save_stops", save_stops)
+    monkeypatch.setattr(stop_helpers, "_cancel_subagents", AsyncMock(side_effect=error))
+    with pytest.raises(error):
+        await worker_stop._handle(env.orch, _stop_payload(value="it_00000002"))
+    assert saved == ["chat-w2"]
 
 
 @pytest.mark.parametrize("worker", ["it_00000001", "it_00000002"])  # running, idle

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew.config.fields import _meta, _safe_int, field_default
-from kiro_crew.config.sections_defaults import _report_clamp
+from kiro_crew.config.sections_defaults import SectionReader, _report_clamp
 
 #: Bounds of a context-threshold percentage, and the single statement of the range.
 #: The floor is 1, not 0, because a 0% threshold means "always over" and would fire the
@@ -1161,6 +1161,29 @@ class ChannelServersConfig:
             restart=True,
         ),
     )
+    join_waiting_messages: bool = field(
+        default=False,
+        metadata=_meta(
+            "Join waiting Slack messages",
+            "When on, the Slack messages that waited while a Bot's chat ran a turn "
+            "start the next turn together, oldest first, each under its own header, "
+            "instead of one turn each. A turn joins one sender's messages in one "
+            "thread whose turns would take the same Trust; a message of more than 2,000 characters runs alone, "
+            "and one turn holds at most 8,000 characters of message text. Off (the "
+            "default), each message starts its own turn.",
+        ),
+    )
+    join_waiting_max_messages: int = field(
+        default=5,
+        metadata=_meta(
+            "Most waiting Slack messages in one turn",
+            "With Join waiting Slack messages on, how many waiting messages one turn "
+            "may take, from 1 (one message per turn) to 50.",
+            # 50: the most one server read holds (``kirocrew_channel_kit.inbox.PAGE``).
+            min=1,
+            max=50,
+        ),
+    )
 
 
 def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
@@ -1192,4 +1215,11 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
         # gateway refuses it by name (``chat_wakes.entry_error``), not the local default.
         wakes=dict(wakes) if isinstance(wakes, dict) else wakes,
         webhook_inbox=data.get("webhook_inbox") is True,
+        join_waiting_messages=data.get("join_waiting_messages") is True,
+        join_waiting_max_messages=SectionReader(ChannelServersConfig, data).read(
+            "join_waiting_max_messages",
+            _safe_int,
+            1,
+            50,
+        ),
     )

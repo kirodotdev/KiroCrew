@@ -92,12 +92,15 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
     server_id = server_id.strip() if isinstance(server_id, str) else ""
     if not server_id:
         return web.json_response({"error": "server_id required"}, status=400)
-    # Ownership BEFORE the first mutation: the package manager runs ahead of
-    # the spec write, so a refusal reached only at the write leaves the
-    # package installed while the spec still declares none of it.
+    # Check ownership and both registries before installing the package.
+    # A refusal during spec sync would leave the package installed.
     from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402 circular: mcp imports agents
         _agent_home_not_owned,
+        _global_mcp_json,
+        _kirocrew_mcp_json,
+        _load_json_or_empty,
     )
+    from kiro_crew.mcp_file_save import HalfSaved
 
     not_owned = await asyncio.to_thread(_agent_home_not_owned, server_id)
     if not_owned is not None:
@@ -108,21 +111,25 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
     try:
         from kiro_crew.apps.dependencies import install_for_person
 
+        await asyncio.to_thread(_load_json_or_empty, _global_mcp_json())
+        await asyncio.to_thread(_load_json_or_empty, _kirocrew_mcp_json())
         res = await install_for_person(mgr, "mcp", server_id)
         if not res.ok:
             return web.json_response({"error": (res.message or "install failed")[:500]}, status=500)
         from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402 circular: mcp imports agents
+            _get_mcp_lock,
             _mark_live_sessions,
+            _offload_config_write,
             _sync_mcp_to_agent,
         )
 
-        async with _get_config_lock():
+        async with _get_mcp_lock(), _get_config_lock():
             # Off the loop: _sync_mcp_to_agent acquires bridges' synchronous
             # _mcp_lock and does a full RMW of kirocrew.json. If a concurrent app
             # registration holds that lock, a direct call would block the gateway
             # loop until it releases. Every other caller offloads — match it.
             try:
-                await asyncio.to_thread(_sync_mcp_to_agent, server_id, True)
+                await _offload_config_write(_sync_mcp_to_agent, server_id, True)
             except SharedAgentHomeRefused:
                 # Reached only when ownership flipped DURING the package call
                 # above: the preflight ran before it. Answered as the refusal it
@@ -138,6 +145,8 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
 
         await agent_folders.announce_written(state)
         return web.json_response({"ok": True, "server_id": server_id})
+    except HalfSaved:
+        raise
     except Exception as exc:
         return _err500(exc)
 

@@ -77,13 +77,40 @@ _OLDER_SUB_AGENTS_SENTENCE = (
     "`spawn_sub_agents` blocks for inline results; use only if you cannot end the "
     "turn without them."
 )
-#: The first words of the shipped contract's three orchestration steps, which name
-#: ``spawn_run`` and its completion events; the chats that drop it read
-#: :data:`ENGINE_STEPS` in their place.
-_SPAWN_STEP_STARTS = (
-    "1. Submit all independent tasks in ONE `spawn_run(tasks=[…])` batch.",
-    "2. Report the dispatch and **END YOUR TURN**.",
-    "3. Results arrive as `[Subagent completion event]` messages.",
+_STEP_1 = (
+    "1. Submit all independent tasks in ONE `spawn_run(tasks=[…])` batch. Each task states "
+    "its goal, ready inputs, file/worktree ownership, verifiable output and stop condition. "
+    "Never dispatch a task that needs a still-running result; serialize overlapping writers "
+    "and shared services"
+)
+_STEP_2_END = (
+    " Do not poll or duplicate child work. `spawn_continue` always means yield immediately."
+)
+#: The shipped contract's three orchestration steps, which name ``spawn_run`` and its
+#: completion events; the chats that drop it read :data:`ENGINE_STEPS` in their place. Each
+#: holds this release's line first, then an older one, which a ``prompt.md`` copied from
+#: that release holds. The lines are whole, so a step a person edited stays theirs.
+_SPAWN_STEPS: tuple[tuple[str, ...], ...] = (
+    (
+        f"{_STEP_1}, or give writers on one repository their own tree with "
+        '`isolate: "worktree"`.',
+        f"{_STEP_1}.",
+    ),
+    (
+        "2. Report the dispatch. When the spawn receipt says parent work is supported, go on "
+        "with your own ready work that no child has, for as long as there is any. Then, or at "
+        "once without such a receipt, **END YOUR TURN**: results reach you only after it."
+        f"{_STEP_2_END}",
+        "2. Report the dispatch and **END YOUR TURN**. Only when the spawn receipt says parent "
+        "work is supported may you keep one independent task yourself and first finish at most "
+        f"one minute of it.{_STEP_2_END}",
+    ),
+    (
+        "3. Results arrive as `[Subagent completion event]` messages. Wait for the whole batch "
+        "before spawning again. Read actual outcomes: a dispatch receipt or a child's success "
+        "claim is not completion, and failed/cancelled runs are not success. Inspect side "
+        "effects before retrying, and say work is still in progress while any remains.",
+    ),
 )
 #: The orchestration steps for a mounted chat, which drops ``spawn_run``.
 ENGINE_STEPS = (
@@ -93,7 +120,8 @@ ENGINE_STEPS = (
     f"2. Each call's result comes back in this turn as the tool's own result: read "
     "the actual outcome before you answer; a failed or refused call is not success.\n"
     f"3. When `{KAS_SUBAGENT_TOOL}` is not in your tool list, submit the tasks in ONE "
-    "`spawn_run(tasks=[…])` batch instead, report the dispatch and END YOUR TURN, then "
+    "`spawn_run(tasks=[…])` batch instead, report the dispatch, do what its receipt "
+    "allows of your own ready work, and END YOUR TURN, then "
     "wait for the whole batch's `[Subagent completion event]` messages before you "
     "answer."
 )
@@ -318,7 +346,7 @@ def _with_engine_steps(prompt: str) -> str:
     """
     lines = prompt.split("\n")
     for i in range(len(lines) - 2):
-        if all(lines[i + n].startswith(_SPAWN_STEP_STARTS[n]) for n in range(3)):
+        if all(lines[i + n].rstrip() in _SPAWN_STEPS[n] for n in range(3)):
             return "\n".join([*lines[:i], ENGINE_STEPS, *lines[i + 3 :]])
     return prompt
 

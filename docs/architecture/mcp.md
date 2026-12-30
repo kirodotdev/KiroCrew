@@ -42,6 +42,14 @@ panel's writers emit plain JSON, so a save over a file that holds comments or
 trailing commas is refused with a `409 mcp_config_has_comments`
 (`_refuse_commented_config` / `McpConfigHasComments`) rather than rewriting the
 file and dropping them; edit such a file by hand, or remove the comments first.
+On Linux, ordinary saves of the Kiro Crew and kiro-cli registries keep the inode that
+running sandboxes hold read-only. The writer marks an unfinished save at byte zero.
+Kiro Crew readers wait for two matching, unmarked reads. An interrupted save that stays
+marked blocks new chats until recovery. The MCP page's saves and its server list answer
+`409 config_unreadable` with the repair, and `GET /api/mcp/unreadable` names the file.
+A snapshot compares pinned copies of the Kiro Crew registry. If it cannot stage a
+complete version, the command refuses the backup and keeps the earlier archives.
+An editor that saves by rename puts a new file at the path.
 
 `rebuild_agent_config()` writes exactly **one** file, `~/.kiro/agents/kirocrew.json`.
 There is no second rendered agent file: Kiro Crew's provider is ACP-only, and
@@ -1120,6 +1128,24 @@ one (`test/test_mcp_probe_stale_error.py`).
   value (`""`, `[]`, `null`) declares no headers and probes like an entry without
   any. A stdio server's `env` follows the same rule (`_ENV_NOT_A_MAP_ERROR`).
   Pinned by `test/test_mcp_discovery_probe_headers_shape.py`.
+- `kirocrew doctor`'s MCP Tools probe reads a managed server's `env` before that
+  rule (`cli_doctor_parts.mcp_sections._probe_env`): a list whose every item is a
+  pair (`"KEY=VALUE"` with a variable-name key, or `["KEY", "VALUE"]`, two strings
+  with a key holding no `=` or NUL) is probed as those keys and values, with a
+  warn line giving only their count, because a spec rewrite drops a list `env` and
+  a name read out of a list item can be a credential; any other non-object value
+  reaches the probe as written and gets its row, so the report never stops there.
+  Doctor never prints an env value, escapes surrogates and terminal controls in a
+  probe error, and probes a `disabled` entry as disabled, so it starts nothing; a
+  non-boolean `disabled` (read as a mute) gets a failing row naming its type and a
+  `disabled` issue, and the rebuild's withheld mute (`is_withheld_mute`) gets a
+  failing row naming the gateway routing fix, no key, and a `probe` issue. A
+  server the running gateway serves (probe status `routed`) gets an info row and
+  no issue when its `env` is an object; with a list `env` it gets a failing row
+  and an `env` issue, because the gateway rewriter reads only an object `env`, so
+  the server never gets its `secret://` value; with the gateway stopped, a list
+  `env` holding a `secret://` value gets that same row instead of the refusal that
+  names keys. Pinned by `test/test_doctor_mcp_env_not_a_map.py`.
 - On Windows a placeholder name matches its variable in any letter case, as the
   platform's environment does: `${SystemRoot}`, `${env:Path}` and `${SYSTEMROOT}`
   all resolve. Every lookup against `_placeholder_source_env()` goes through
@@ -1165,8 +1191,13 @@ one (`test/test_mcp_probe_stale_error.py`).
   any other array element on its own. A server the attempt pruned as
   unstartable is not judged, and neither is a
   KAS spec server off the wire: KAS's projection withholds its env or hands it to
-  Crew's launcher, whose expansion logs an unset name itself. Both composition
-  sites call it, beside the remote-header `secret://` guard it mirrors.
+  Crew's launcher, whose expansion logs an unset name itself. A reference in a
+  spec server's own env value that goose is sent unchanged is always reported,
+  whoever holds the name: goose's mirror puts the reference back to keep the value
+  off its disk (`keep_env_references`), and goose hands it to the server as
+  written. Its entry and log line say the reference is sent as written, and leave
+  out the advice to set the variable. Both composition sites call it, beside the
+  remote-header `secret://` guard it mirrors.
 - KAS expands only `${VAR}` in the `mcp.json` files it reads itself (global,
   `KIRO_HOME` and workspace), never `${env:VAR}`. A server it starts from one
   whose stdio `env` or remote `headers` holds `${env:` is therefore shadowed in
@@ -1991,7 +2022,10 @@ the process that ran it, the path and SHA-256 of every file it merged, taken
 before the merge reads them (`mcp_sources.sources_fingerprint`: the Kiro global
 `mcp.json`, each provider global, the `~/.kiro/crew/mcp.json` store).
 `ensure_agent_materialized` reruns the rebuild before a default-agent session
-when one of those files no longer matches. The digest
+when one of those files no longer matches. A file the merge got no answer from
+because it could not be read at that moment (another program held it) is kept as
+no file's digest, so the next session start rebuilds; a file with no answer to
+give (malformed, say) keeps its own. The digest
 (`agent_spec_format.mcp_file_digest`) leaves out the value of a per-launch env
 nonce (`agent_spec_format.volatile_env_keys()`): a launcher that re-stamps one
 into such a file on every launch has not edited it, so no session start and no
@@ -2766,11 +2800,19 @@ start adopted a daemon that lacks a marked server's target, and the page shows i
 restart notice (**Saved. Restart Kiro Crew to use it.**) instead of the
 not-running error it shows when `ping_ok` is false for any other reason.
 
-A per-server share (`POST /api/mcp-gateway/servers/stub`) applies the same way,
-with the configured set: the broker is stopped and started with it
-(`mcp_broker._apply_mcp_stub`), because a routed server's target lives in the
-daemon's environment from spawn (`daemon.launch.env_target_resolver`) and the
-overlays are written with it. The gateway keeps running. Chats attached to the old
+A per-server share (`POST /api/mcp-gateway/servers/stub`) changes just that server
+in the running broker (`mcp_broker._apply_mcp_stub`, `_replace_mcp_targets`; the
+frame is under "Changing one server in place" in
+[mcp-gateway-daemon-lifecycle.md](../system-specs/modules/mcp-gateway-daemon-lifecycle.md)).
+Calls on every other server go on, a server switched off takes no new call and one
+running on it has `DRAIN_DEADLINE_SECS` to end, and only the chats that need the change are reset, a
+busy one when its turn ends. The declaration watch applies a server added to, edited
+in or removed from `mcp.json` the same way.
+
+When the running broker cannot take the change, it is stopped and started with the
+configured set: for the first server and the last, for a changed setting that is
+fixed at the broker's start, for more servers than it has backend slots, and when the
+daemon refuses the frame. The gateway keeps running. Chats attached to the old
 daemon get their in-flight routed calls failed with a retryable error after
 `DRAIN_SECS`. Stubs for retained targets reconnect (`stub.py`) unless they have
 requested resource subscriptions, which the new daemon cannot recover. A stub for
@@ -2794,7 +2836,7 @@ left alone, and the answer carries `apply_deferred: true`. After the last write,
 and only if one landed, the page sends `{"apply": true}` alone to the same route.
 That request writes nothing and runs `_apply_mcp_stub()` under
 `_MCP_GATEWAY_APPLY_LOCK`, with no `launch_approved`: it brings the broker to the
-saved set, so N servers cost one broker restart and one round of chat resets, and
+saved set, so N servers cost one broker change and one round of chat resets, and
 a set the declaration watch already served costs none. If that apply fails, the
 page names every server it covered as failed, as it does for a failed write. The
 Review dialog's **Share across chats** still applies once per press.
@@ -3009,6 +3051,42 @@ against the host as it is at the moment of the fork. The daemon's drain closes
 admission FIRST -- queued waiters fail with `SpawnGateClosed`, watchers are
 cancelled (releasing their permits neutral), charges are dropped -- then
 proceeds with the existing teardown.
+
+**Files a call names.** A shared server serves many chats, so the file a call names is
+read by the calling chat's stub, not by the server. `mcp_sent_file.SENT_FILES` lists the
+tools that send a file and where their arguments hold the paths. Before the stub forwards
+such a call it runs a short-lived child beside itself. The child checks the arguments as
+the server does, so both mean the same path, and copies nothing for a call the server will
+refuse. It reads each path with `safe_read_file_bytes` and puts a sealed copy, or a sealed
+note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it with
+`read_chat_file`.
+
+- Every chat can read and write that folder, so the copy is sealed with AES-GCM. The key
+  comes from the connection's tenant nonce: the daemon gives it to the stub as `sent_key`
+  on the `registered` reply, and the server derives it from the nonce injected into the
+  call.
+- The stub draws a token for each call and writes it in the call's `_meta`
+  (`kirocrew.sent-file`). The copy is named after the token and the path, and the seal
+  covers that name, so a copy serves one path in one call.
+- The server opens the folder and the copy without following a link, and reads only a
+  regular file with one name, no larger than a sealed `MAX_FILE_BYTES`. It checks the
+  same descriptor it reads (`PinnedDirectory._read_bytes`).
+- The server removes the copy after reading or refusing it. The daemon's cleanup of
+  `mcp_spill/` removes the rest after 24 hours.
+- The stub waits up to 20 seconds for the child (a browser op's own budget,
+  `budgets.OP_TIMEOUT_S`), and forwards the call either way. A child that took longer is
+  stopped, and the call says so (`kirocrew.sent-file-slow`), so the tool can too. It
+  notes the request first, so a bridge that ends meanwhile still answers it.
+- A file the chat could not open is refused with the advice to ask the user to put it in
+  the working folder. With no usable copy (`NotCopiedError`) the tool says the file was not copied.
+- A server the chat runs for itself is not shared, and `read_chat_file` opens the path
+  directly.
+- A browser `upload` ends in the gateway, not in the server, so its copy is a kind of its
+  own (`browser_harness/upload_copy.py`): one sealed file with every file the call names,
+  under the same token. The `browser` tool passes the token on and removes the copy when
+  the call ends. See [browser](../system-specs/modules/browser.md), "Who reads an
+  `upload`'s files".
+- This covers a chat whose engine starts its `kirocrew-core` stub.
 
 **Wire.** The `registered` reply carries the daemon's `code_fingerprint`.
 A stub whose `--server` names one of Kiro Crew's own MCP servers and whose
@@ -4179,7 +4257,7 @@ Managed servers, registered by `agent._MANAGED_MCP_SERVERS` and installed into
 | `kirocrew-debug` | `kirocrew mcp-debug` (`mcp_debug.py`) | `debug_gateway`, `debug_refusals`, `debug_threads`, `debug_processes`, `debug_snapshots` |
 | `kirocrew-panel` | `kirocrew mcp-panel` (`mcp_panel.py`; its tool list in `mcp_panel_tool_list.py`) | `panel_publish`, `panel_templates`, `dashboard_fields`, `dashboard_types`, `dashboard_write`, `dashboard_save`, `dashboard_templates`, `dashboard_preview`, `dashboard_apply`, `dashboard_rollback`, `dashboard_snapshot` |
 | `kirocrew-guide` | `kirocrew mcp-guide` (`mcp_guide.py`) | `guide_list_actions`, `guide_start`, `guide_status`, `guide_cancel`, `list_change_kinds`, `find_setting`, `get_member_capabilities`, `diagnose_settings`, `propose_change`, `get_change_status`, `search_docs`, `find_ui` |
-| `kirocrew-mate` | `kirocrew mcp-mate` (`mcp_mate.py`) | `update_self`, `set_model`, `set_approval_mode`, `find_capabilities`, `request_capabilities`, `goal_read`, `set_goal`, `set_key_results`, `set_check_ins`, `offer_dashboard_page`, `key_result_progress`, `save_goal_report`, `save_notes`, `memory_list`, `propose_memory_changes` |
+| `kirocrew-mate` | `kirocrew mcp-mate` (`mcp_mate.py`) | `update_self`, `set_model`, `set_approval_mode`, `find_capabilities`, `request_capabilities`, `goal_read`, `set_goal`, `set_key_results`, `set_check_ins`, `offer_dashboard_page`, `key_result_progress`, `save_goal_report`, `save_notes`, `memory_list`, `propose_memory_changes`; `decision_card`, `decision_card_withdraw` and `decision_card_list` (`mcp_mate_decision_cards.py`) only while the `decision_cards` Feature Preview is on |
 | `kirocrew-secrets` | `kirocrew mcp-secrets` (`mcp_secrets.py`) | `call_api_with_secret` |
 
 `kirocrew-guide` is a platform capability: it is always emitted (not `opt_in`),
@@ -6906,7 +6984,7 @@ The marker: `npm run build` runs the generator first with
 `--auto-out node_modules/.cache/kc-ui-auto/ui-index.auto.json --sites-out
 node_modules/.cache/kc-ui-auto/sites.json`. Every other build that loads the
 plugin writes its own first too: `npm run analyze`, `npm run bench:render:build`,
-the bundle-size build in CI and the prepare-pr profile, and
+the bundle-size build in CI and the pre-push gate, and
 `scripts/capture-overview-builtin-suppression.mjs` run `npm run gen:ui:auto`,
 which writes the same two files and sends the index to a scratch file beside
 them, never the committed one, and the i18n render gate
@@ -8941,8 +9019,7 @@ session files (kiro-cli's replay transcript under `<kiro home>/sessions/cli`).
 ### The one allowed exception: caller-agnostic process caches
 
 A module-level cache is fine when it is keyed on an **external** signature and is
-identical for every caller. `mcp_core._KNOWLEDGE_CACHE` is keyed on the
-knowledge-DB and config file signature and is shared safely across calls. Never
+identical for every caller, such as a cache keyed on a file's signature. Never
 key a cache, or any retained object, on caller identity, session, or "the last
 request I saw".
 

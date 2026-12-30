@@ -21,6 +21,7 @@ Covers RFC *mate-owned-agent-config* §5.3/§5.4 where no live pod is needed:
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -314,6 +315,133 @@ def test_a_create_that_lost_the_race_leaves_the_winners_file(layout, monkeypatch
     with pytest.raises(MemberAlreadyExists):
         write_mate_config("ada", unbound=True)
     assert json.loads((mates / "ada.json").read_text()) == edited
+
+
+def test_a_create_racing_its_case_twin_keeps_the_twins_file(layout, monkeypatch, tmp_path):
+    """A dashboard create of ``Reviewer`` that a CLI create of ``reviewer`` beat.
+
+    The dashboard captured an absent file, then the CLI published ``reviewer``
+    and wrote its file. A case-insensitive file system gives both names that one
+    file, so neither the dashboard's write nor its rollback may touch it.
+    """
+    from kiro_crew.config import loader as config_loader
+    from kiro_crew.mate_config import capture_mate_config, restore_mate_config
+    from kiro_crew.memory_stores import MemberAlreadyExists
+
+    _user, mates, _checkout = layout
+    config = tmp_path / "config.json"
+    monkeypatch.setattr(config_loader, "config_path", lambda: config)
+    config.write_text(json.dumps({"agents": {}}))
+    prior = capture_mate_config("Reviewer")
+    assert prior["bytes"] is None
+
+    cli_file = {"name": "reviewer", "prompt": "the CLI crew's file"}
+    config.write_text(json.dumps({"agents": {"reviewer": {"kiro_agent": "reviewer"}}}))
+    _write(mates, "reviewer", cli_file)
+    if not (mates / "Reviewer.json").exists():
+        # A case-sensitive file system here: link the two names to one file,
+        # as a case-insensitive one gives them.
+        os.link(mates / "reviewer.json", mates / "Reviewer.json")
+    with pytest.raises(MemberAlreadyExists):
+        write_mate_config("Reviewer", unbound=True)
+    restore_mate_config("Reviewer", prior)
+    assert json.loads((mates / "Reviewer.json").read_text()) == cli_file
+
+
+def test_a_twin_that_won_the_shared_file_keeps_it_and_the_loser_drops_its_own_entries(
+    layout, monkeypatch, tmp_path
+):
+    """The dashboard create of ``Reviewer`` wrote its file, then a CLI create of
+    ``reviewer`` published first and wrote the one file both names reach.
+
+    The rollback leaves that file as the CLI wrote it, and still takes the
+    refused ``Reviewer`` out of the owner record and the dispatch snapshot.
+    """
+    from kiro_crew.config import loader as config_loader
+    from kiro_crew.config import loader_snapshots
+    from kiro_crew.mate_config import _read_owners, capture_mate_config, restore_mate_config
+
+    _user, mates, _checkout = layout
+    config = tmp_path / "config.json"
+    monkeypatch.setattr(config_loader, "config_path", lambda: config)
+    config.write_text(json.dumps({"agents": {}}))
+    prior = capture_mate_config("Reviewer")
+    write_mate_config("Reviewer", unbound=True)
+    assert "Reviewer" in _read_owners()
+    assert "Reviewer" in loader_snapshots._MATERIALIZED_MATE_ONLY
+
+    if not (mates / "reviewer.json").exists():
+        # A case-sensitive file system here: link the two names to one file,
+        # as a case-insensitive one gives them.
+        os.link(mates / "Reviewer.json", mates / "reviewer.json")
+    cli_file = {"name": "reviewer", "prompt": "the CLI crew's file"}
+    config.write_text(json.dumps({"agents": {"reviewer": {"kiro_agent": "reviewer"}}}))
+    _write(mates, "reviewer", cli_file)
+    restore_mate_config("Reviewer", prior)
+    assert json.loads((mates / "Reviewer.json").read_text()) == cli_file
+    assert "Reviewer" not in _read_owners()
+    assert "Reviewer" not in loader_snapshots._MATERIALIZED_MATE_ONLY
+
+
+def test_a_file_identity_that_cannot_be_read_leaves_the_twins_file(layout, monkeypatch, tmp_path):
+    """When the rollback cannot tell whether the twin's file is its own, it changes nothing."""
+    import kiro_crew.mate_config as mate_config_mod
+    from kiro_crew.config import loader as config_loader
+    from kiro_crew.mate_config import capture_mate_config, restore_mate_config
+
+    _user, mates, _checkout = layout
+    config = tmp_path / "config.json"
+    monkeypatch.setattr(config_loader, "config_path", lambda: config)
+    config.write_text(json.dumps({"agents": {}}))
+    prior = capture_mate_config("Reviewer")
+
+    cli_file = {"name": "reviewer", "prompt": "the CLI crew's file"}
+    config.write_text(json.dumps({"agents": {"reviewer": {"kiro_agent": "reviewer"}}}))
+    _write(mates, "reviewer", cli_file)
+    if not (mates / "Reviewer.json").exists():
+        os.link(mates / "reviewer.json", mates / "Reviewer.json")
+
+    def unreadable(*_paths):
+        raise PermissionError("stat refused")
+
+    monkeypatch.setattr(mate_config_mod.os.path, "samefile", unreadable)
+    restore_mate_config("Reviewer", prior)
+    assert json.loads((mates / "Reviewer.json").read_text()) == cli_file
+    assert json.loads((mates / "reviewer.json").read_text()) == cli_file
+
+
+def test_a_case_twin_with_a_file_of_its_own_does_not_stop_the_rollback(
+    layout, monkeypatch, tmp_path
+):
+    """On a case-sensitive file system ``Reviewer.json`` and ``reviewer.json`` are two files.
+
+    The dashboard create of ``Reviewer`` wrote its file, then a CLI create of
+    ``reviewer`` published first and wrote its own. The dashboard's rollback
+    removes what it wrote and leaves the CLI crew's file as it is.
+    """
+    from kiro_crew.config import loader as config_loader
+    from kiro_crew.config import loader_snapshots
+    from kiro_crew.mate_config import _read_owners, capture_mate_config, restore_mate_config
+
+    _user, mates, _checkout = layout
+    _write(mates, "reviewer", {})
+    if (mates / "Reviewer.json").exists():
+        pytest.skip("this file system gives the two names one file")
+    (mates / "reviewer.json").unlink()
+    config = tmp_path / "config.json"
+    monkeypatch.setattr(config_loader, "config_path", lambda: config)
+    config.write_text(json.dumps({"agents": {}}))
+    prior = capture_mate_config("Reviewer")
+    write_mate_config("Reviewer", unbound=True)
+
+    cli_file = {"name": "reviewer", "prompt": "the CLI crew's file"}
+    config.write_text(json.dumps({"agents": {"reviewer": {"kiro_agent": "reviewer"}}}))
+    _write(mates, "reviewer", cli_file)
+    restore_mate_config("Reviewer", prior)
+    assert not (mates / "Reviewer.json").exists()
+    assert "Reviewer" not in _read_owners()
+    assert "Reviewer" not in loader_snapshots._MATERIALIZED_MATE_ONLY
+    assert json.loads((mates / "reviewer.json").read_text()) == cli_file
 
 
 @pytest.mark.parametrize("text", ['{"agents": {"ada": ', '{"agents": []}'])

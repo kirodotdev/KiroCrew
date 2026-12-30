@@ -1547,6 +1547,20 @@ conditions (`crew_removal._remove_member_leftovers`, `crew_pause.forget_root`),
 continuing nothing, so a Bot re-made under that slug does not start paused;
 `kirocrew agent delete` leaves it, as it leaves the map, since the gateway holds the
 pause state in memory.
+They also remove each AutoNudge loop on the Bot's own chat (`member-<slug>` and every
+`member-<slug>.memory-<store>`), the conductor patrol included, with stop reason
+`bot_deleted` (`crew_removal._remove_member_leftovers`), under the same live-crew
+condition. The thread slot outlives the delete, so a loop left there would keep
+firing, each cycle failing with `memory_unavailable`. A structured monitor is not
+removed: a finished one keeps its outcome, and a running one is retired
+(`retire_monitor_for_session_close`, outcome `session_close`) and keeps its record.
+With no live AutoNudge service (the startup prune runs before it starts, or
+AutoNudge is off) the saved store is swept through
+`AutoNudgeService.maintenance_service()`, serialized with startup; its `remove`
+takes no stop reason, and its `retire_monitor_for_session_close` arms no completion
+timer, since an unstarted service has accepted no monitor turn. A loop whose removal
+fails or is refused is reported and the rest are still removed. `kirocrew agent
+delete` leaves the loops, as it leaves the pause state.
 The dashboard delete, an app's `ctx.members.retire` and the `POST /api/agents/sync`
 prune also close the open sessions each open thread of the Bot (`member-<slug>` and
 every `member-<slug>.memory-<store>`) still manages, by the managed close a tab close
@@ -1599,7 +1613,8 @@ another template and deleted through every ordinary path (`DELETE /api/agents/{n
 Bot to use. The `mate_member_created.json` sidecar records the attempt and
 whether it created the row (`created`), so a deleted first Bot is never
 re-created. The creation is skipped when the key already
-exists in `config.json` or the `config.local.json` overlay, or when the overlay supplies the
+exists in `config.json` or the `config.local.json` overlay, in any case (`Mate` counts, as
+the locked create refuses it), or when the overlay supplies the
 whole roster; an empty base roster is seeded with the same `default` row the loader's
 migration writes, so the implicit default member survives. The reserved `default` member
 is never changed.
@@ -2034,10 +2049,18 @@ turn had queued for itself, so the turn is continued in its place, by Resume all
 member's own Continue (`handlers/crew_pause.py::continues_first`), which runs it before what
 queued without a person, as Resume all does. A person's Stop ends what is owed, before,
 during or after the pause (`crew_pause.stop_for_person`, `note_idle_stop` for a session
-already idle; in memory only). It names that one turn: Pause all still records a later one it
-stops. The debt ends with the
-Resume however that ends; a session whose Continue is refused (live sub-agents, say) stays
-paused with its queue kept.
+already idle). It names that one turn: Pause all still records a later one it stops. An
+accepted Stop is stored before it answers (`crew_pause.save_stops`, the record's `ended`,
+which a version without it ignores), after everything the Stop cancels is cancelled, so a
+restart does not bring the turn back. The session stays held and among the stopped ones, so
+the Board and the chat still offer its own Continue, which runs that turn. Every write of the
+pause file reads the Stops accepted so far (`crew_pause._with_stops`), so none under way
+undoes one. When the disk or the size cap refuses it, or the file cannot be read, the Stop
+still holds until a restart, the chat says that it is not saved, and another Stop tries
+again. The debt ends with the Resume however that ends; a session whose Continue is refused
+(live sub-agents, say) stays paused with its queue kept. While memory is still being prepared,
+Resume all waits for it, and answers `memory_preparing` when it is not ready in time, only if
+a turn is still owed (`stopped` without `ended`); a crew that owes none resumes at once.
 
 **Pause.** A Bot's pause IS conductor mode's Pause all with the Bot's own pinned
 thread as the root: one record in `crew_pause.py`, no store of its own
@@ -4423,7 +4446,14 @@ view: a stage opened for another of its sessions closes the older one.
   `drain_restored_parked_sends`), so an accepted parked send runs before the wake.
   The check-in jobs are not listed on the Schedule page or in the Bot's
   Schedules tab (`GET /api/crons` drops them through
-  `goal_reminder.is_reminder_job`); the switches are their only control;
+  `goal_reminder.is_reminder_job`); the switches are their only control. A
+  switch whose job was paused outside the tab (`kirocrew cron pause`) reads off
+  on the tab and on a check-ins card (`goal_reminder.running_cadences`), a save
+  of another switch leaves that job paused, and turning the switch on resumes
+  it; a save's `expected` is compared with the switches as shown (a goal card's
+  Undo compares with what its Apply wrote), and the Undo of a check-ins card
+  that resumed a paused check-in pauses that same job again (`hold`), and is
+  refused when that job is gone;
 - the **Heartbeat**, a fourth cadence of the same record (`member_goals.CADENCE_HEARTBEAT`; related:
   the RFC "Mate heartbeat", rfc-crewmate-heartbeat.md under
   docs/request-for-change; its switch is the first row of the Schedules tab's
@@ -6292,7 +6322,7 @@ different prompt sources. The work protocol both need (brief first, the plan as
 the first `progress` report unless the seed's budget is 15m or less and the item
 opens no pull request, a false premise as `question`, a `budget:` overrun as
 `progress` (`question` only when a decision is needed), the statuses and `reason`, which reports wake the conductor and `progress` before
-parking, a needed conductor reply as a report and a turn end, never a `wait`,
+it waits for something outside, once no later step has a part it can do without that, a needed conductor reply as a report and a turn end, never a `wait`,
 `sleep` or file poll that holds back the reply, `done` as a claim staged from named files only, the `summary` bar, `decision` as the one instruction
 field, dependent calls in a later step) is written once, in
 `agent_parts/spec_prompts.py` `_LEDGER_WORKER_RULES`: `_WORKER_SYSTEM_PROMPT` is
@@ -8573,6 +8603,13 @@ provider not yet registered, spawning on the kit it already projected) stays owe
 too. One not running reads the new spec at its next spawn.
 The `[Capabilities added]` nudge tells the conductor to send the waiting work back
 to that same worker (`test/test_crewmate_worker_reload.py`).
+A background job that has ended keeps a worker busy until the turn that reads its result
+has run, and for at most `WAKE_GRACE_SECS` when none comes. One that still runs does not:
+the reload runs at once and stops the job, and the chat gets one turn that names it
+(`interrupted_job_turns.wake_after_reload`),
+also when only a notice for its next turn is queued, which starts none. The limits of the turn
+after a crash hold for it too ([acp-client](acp-client.md)): none while the chat is paused, and
+at most `CRASH_TURNS_MAX` in an hour. The same holds for a Bot's own chat reloaded this way.
 
 The user adds or removes worker capabilities by hand in the Bot's advanced
 settings (`/api/agents/{member}/capabilities` through `mate_capabilities.put`,

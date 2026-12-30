@@ -339,6 +339,20 @@ export const REASON_LABEL_KEY: Record<string, string> = {
 }
 
 /**
+ * A server row as every view reads it. A remote server the gateway shares as one session
+ * has no stdio pipe to stub (`can_stub` is false), yet it has the same per-server switch,
+ * written to the same setting (an opt-out; switching on drops it, with no launch to
+ * approve). It is drawn as a switchable row, on while the gateway reports `remote_shared`.
+ * Applied once where the rows are read, so the Servers and Assessment views, the counts
+ * and the bulk actions all see the same state.
+ */
+export function remoteShareView(s: McpManagedServer): McpManagedServer {
+  if (s.remote_share !== true || s.can_stub) return s
+  // A remote server has no working-folder question, so none is asked.
+  return { ...s, can_stub: true, stub: s.remote_shared === true, cwd_proven: true }
+}
+
+/**
  * The states a row can be in, as a closed set -- deliberately not the i18n keys,
  * so "is this row shared" is a type check rather than a string compare against a
  * key that lives in 13 catalogs.
@@ -365,6 +379,9 @@ export function rowState(
 ): McpRowState {
   if (!s.can_stub) return 'no_stub'
   if (s.stub && refused?.[s.name]) return 'needs_reapproval'
+  // A remote server has no stdio env to withhold: the gateway's own answer (`remote_shared`)
+  // decides, ahead of the env rule below.
+  if (s.remote_share === true) return s.remote_shared === true ? 'shared' : 'direct'
   if (s.stub && s.pooling_blocked_by_env === true) return 'direct_env'
   // A server whose env names a vault secret is wrapped onto a backend of its
   // own: started by the gateway, but never shared. That is what `stub` means
@@ -614,17 +631,23 @@ export type ShareManyOutcome = {
 
 /**
  * Share each planned server, pinned to the launch read for it, then apply them
- * all at once. Each write is recorded with `defer_apply`, so the broker restarts
+ * all at once. Each write is recorded with `defer_apply`, so the broker changes
  * and open chats reset once for the whole gesture, not once per server. A failed
  * apply counts every server it would have applied as failed, as a failed write does.
  */
-export async function shareMany(plan: ReadonlyArray<{ name: string; expected: string }>): Promise<ShareManyOutcome> {
+export async function shareMany(plan: ReadonlyArray<{ name: string; expected: string; remote?: boolean }>): Promise<ShareManyOutcome> {
   const written: string[] = []
   const skipped: string[] = []
   const failed: string[] = []
   let sharingOn: boolean | undefined
-  for (const { name, expected } of plan) {
+  for (const { name, expected, remote } of plan) {
     try {
+      if (remote) {
+        // No launch to approve: the write only drops the operator's opt-out.
+        await api.mcpGatewaySetStub(name, true)
+        written.push(name)
+        continue
+      }
       const w = await api.mcpGatewaySetStub(name, true, expected, true, undefined, false, true)
       if (w.stubbed?.includes(name)) written.push(name)
       else skipped.push(name)

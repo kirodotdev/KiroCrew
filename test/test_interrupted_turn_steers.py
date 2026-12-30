@@ -132,6 +132,32 @@ def test_a_steered_automated_opener_stays_the_boundary():
         assert "earlier answered request" not in out, kind
 
 
+def test_a_sub_agent_result_steered_into_a_completion_turn_is_carried_not_the_opener():
+    # The card a completion steer writes (completion_steer._consumed): a second
+    # result taken by the completion turn the first result opened.
+    steered = {
+        "role": "subagent",
+        "content": "result B",
+        # The card's own shape: no ``steerState``, which only a person's steer carries.
+        "meta": {"steer": True, "textInjected": True},
+    }
+    rows = _earlier_turn() + [
+        {"role": "subagent", "content": "result A"},
+        {"role": "assistant", "content": "text one"},
+        steered,
+        {"role": "assistant", "content": "text two"},
+        {"role": "error", "content": "connection lost"},
+    ]
+
+    out = _resume(rows)
+
+    assert "Interrupted automated delivery:\nresult A" in out
+    partial = out.split("Partial response before the interruption:\n", 1)[1]
+    assert partial.index("text one") < partial.index("[Steered mid-turn] result B")
+    assert partial.index("[Steered mid-turn] result B") < partial.index("text two")
+    assert "earlier answered request" not in out
+
+
 def test_a_steer_after_an_earlier_resume_press_still_finds_the_request():
     rows = _earlier_turn() + [
         {"role": "user", "content": "migrate the table"},

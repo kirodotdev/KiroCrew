@@ -118,6 +118,12 @@ the setup dialog's words: turn it on for the app macOS records, with an icon for
 what kind of app it is: the Kiro Crew app, a terminal, another app, or a program
 that is not an app. For any of these but the Kiro Crew app, the info icon beside
 it says that macOS gives the permission to the app that started Kiro Crew. When
+another app, such as a launcher, opened the Kiro Crew app and that app started its
+own gateway, macOS checks that app's permission, not Kiro Crew's. There are two ways
+on. Turn the permission on for the app the card names, or do what the line under it
+says: quit Kiro Crew, which stops a reply in progress, and open it from the Dock or the
+Applications folder. macOS then checks Kiro Crew's own permission, so turn that one on.
+Where the card has no such line, turn the permission on for the app it names. When
 macOS names no app, the card names the permission alone, and its info icon adds
 that this app may be Terminal or the desktop app. Sometimes macOS holds Kiro
 Crew's own program responsible instead: when it runs as a background service, or
@@ -157,7 +163,7 @@ Before the desktop check passed, a permission that reads as missing makes the ca
 say **Needs permission**, with the dialog's heading for that permission under it,
 such as "Turn on Accessibility for Terminal", and **Continue setup** opens the setup dialog on that
 permission: Accessibility first, then Screen Recording. Each step says what to
-turn on, with the card's info icon beside it, and offers **Open System Settings**,
+turn on, with the card's info icon or line, and offers **Open System Settings**,
 which opens that permission's pane, and **Run check**, in case the permission
 works although it reads as missing. Where the card has
 it, the **Ask macOS** button takes the place of Run check until the app
@@ -319,7 +325,9 @@ once you have answered. A declined
 question can make the check fail: turn the app on in **System Settings → Privacy
 & Security → Screen & System Audio Recording**, then run the check again. A failed
 check says what the check needs: a window of another app open for the check to
-read. Its own reason, which names the window
+read. While a permission reads as missing, setup asks for that permission instead,
+because the check cannot pass without it. When the check found no window at all, setup
+says so there too, because a permission can read as missing and still work. The check's own reason, which names the window
 and what it found, is in the Setup card's **Diagnostics** list. The check runs
 only when you choose **Run check**, so these questions appear only after your
 click.

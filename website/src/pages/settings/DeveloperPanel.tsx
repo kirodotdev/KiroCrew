@@ -28,6 +28,8 @@ const ConfigPage = lazy(() => import('../overview').then(m => ({
 const DebugToolsTab = lazy(() => import('../developer/DebugToolsTab').then(m => ({ default: m.DebugToolsTab })))
 /** Its own chunk too: the Settings chunk sits at its 500 KB budget (`scripts/check-bundle-size.mjs`). */
 const SessionControlSection = lazy(() => import('./SessionControlSection').then(m => ({ default: m.SessionControlSection })))
+/** Its own chunk for the same budget. */
+const DevSwitchesSection = lazy(() => import('./DevSwitchesSection').then(m => ({ default: m.DevSwitchesSection })))
 
 /** One lazy page under its loading skeleton. */
 const loading = (page: ReactNode) => (
@@ -136,6 +138,9 @@ export function DeveloperPanel({ basePath }: { basePath?: string } = {}) {
                   </SettingsCard>
                 </SettingsSection>
               )}
+              {/* The event and wake config switches (`DevSwitchesSection.tsx`), last
+                  so nothing above them moves. */}
+              <Suspense fallback={null}><DevSwitchesSection /></Suspense>
             </div>
           )
 

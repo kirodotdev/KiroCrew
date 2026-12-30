@@ -200,6 +200,7 @@ from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
     _identity_gate_path,
     _note_validated_read_refusal,
     _own_realpath,
+    open_file_nolink,
     safe_copy_file_nolink,
     safe_file_identity,
     safe_read_file,

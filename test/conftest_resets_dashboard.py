@@ -247,7 +247,7 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     undoes) and ``agent_sdk.background_tasks.STORE`` (the gateway's one record, which the
     KAS and Claude adapters write), so no test inherits another's tasks or listeners, and
     so are ``agent_sdk.held_job_notices._HELD`` (the notices KAS holds for a running turn),
-    its drop counts and the order it holds them in.
+    its drop counts, the order it holds them in and the turns told of a running job.
     Each module is only reset when it is loaded, so the floor imports nothing.
     """
     for name, attr in (
@@ -275,6 +275,7 @@ def _fresh_kas_workflow_dashboard_state(_floor_monkeypatch):
     held = sys.modules.get("kiro_crew.agent_sdk.held_job_notices")
     if held is not None:
         _floor_monkeypatch.setattr(held, "_HELD", OrderedDict())
+        _floor_monkeypatch.setattr(held, "_TOLD", OrderedDict())
         _floor_monkeypatch.setattr(held, "_DROPPED", dict.fromkeys(held._DROPPED, 0))
         _floor_monkeypatch.setattr(held, "_ORDER", itertools.count())
     dash = sys.modules.get("kiro_crew.dashboard.background_tasks")
@@ -455,6 +456,10 @@ def _forget_workers_a_person_ended():
     """
     if mod := sys.modules.get("kiro_crew.worker_ended"):
         mod._ended.clear()
+        # ``getattr``: prove.py runs these tests against the base's module too.
+        getattr(mod, "_ran", set()).clear()
+        mod._loaded_from = None
+        mod._unsaved = False
 
 
 @per_test_guard

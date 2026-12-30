@@ -47,6 +47,7 @@ from kiro_crew.acp.harness_notices import (
     title_ends_sentence,
 )
 from kiro_crew.acp.install_removed import is_own_install_removed
+from kiro_crew.acp.kas_wait_notices import NOTICE_KIND_ENGINE_WAIT
 from kiro_crew.acp.liveness import InFlightToolTracker
 from kiro_crew.acp.raw_sdk_tasks import (
     END_COMPLETED,
@@ -210,6 +211,8 @@ __all__ = [
     "NOTICE_KIND_ADAPTER",
     "NOTICE_KIND_MODE",
     "SEVERITY_WARNING",
+    # Kiro's engine waiting to send a limited request again (``acp/kas_wait_notices.py``).
+    "NOTICE_KIND_ENGINE_WAIT",
     "title_ends_sentence",
     # Claude Code's background work (``acp/raw_sdk_tasks.py``): the kinds of the two
     # notices it makes, how a task ended, the row types of an Agent's card (which also says

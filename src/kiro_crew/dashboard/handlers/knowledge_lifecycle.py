@@ -22,6 +22,7 @@ from kiro_crew.dashboard.handlers.knowledge_agent_context import (
     add_agent_document_route,
     agent_remove_source,
     agent_scope,
+    agent_search,
     remote_search,
     search_for_context,
 )
@@ -449,6 +450,7 @@ def setup_knowledge_routes(app: web.Application) -> None:
     app.router.add_get("/api/knowledge/search-for-context", search_for_context)
     app.router.add_post("/api/knowledge/remote-search", remote_search)
     app.router.add_get("/api/knowledge/agent-scope", agent_scope)
+    app.router.add_post("/api/knowledge/agent-search", agent_search)
     app.router.add_post("/api/knowledge/agent-remove-source", agent_remove_source)
 
     # Ask the artifact reconcile to stop before the pools it extracts through
