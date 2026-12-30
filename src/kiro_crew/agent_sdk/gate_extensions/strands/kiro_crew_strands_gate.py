@@ -23,6 +23,10 @@ itself non-dumpable. They are withheld from every shell and code child the defau
 local sandbox starts, and the load marker records a proof of both, taken on a real
 child.
 
+The CLI's project mode parses no slash command, so this module serves ``/compact``
+for the agent the CLI serves: the prompt is not sent to the model, the history is
+summarized with the SDK's own summarizer, the session is saved, and the turn ends.
+
 This file is package data. Kiro Crew verifies its digest and loads a sealed,
 read-only copy; it is never imported by Kiro Crew itself.
 """
@@ -845,6 +849,156 @@ def _answers_interrupts(prompt: object) -> bool:
     )
 
 
+# ── /compact ──
+#
+# The CLI's worker can compact (its terminal UI sends it a ``compact`` command), but
+# its project-mode ACP server never does: ``/compact`` arrives as an ordinary prompt
+# and would reach the model as text. So the stream wrapper below serves it, for the
+# agent the CLI serves, with the call the worker's own ``compact`` makes.
+
+_COMPACT_COMMAND = "/compact"
+# The worker's own values (``COMPACT_PRESERVE_RECENT_MESSAGES``, ``summary_ratio``).
+_COMPACT_KEEP_RECENT = 2
+_COMPACT_SUMMARY_RATIO = 0.8
+_COMPACT_NOTHING = "Nothing to compact yet."
+_COMPACT_FAILED = (
+    "Kiro Crew could not compact this conversation: the model returned no usable "
+    "summary. The conversation is unchanged."
+)
+
+
+def _compacted_result(agent: Agent, text: str, tokens: int | None) -> Any:
+    """The result of a turn that compacted: no model answered it, so the context
+    size it reports is the one measured after the compaction, not the last call's."""
+    from strands.agent.agent_result import AgentResult
+
+    class CompactedResult(AgentResult):  # type: ignore[misc]
+        @property
+        def context_size(self) -> int | None:
+            return tokens
+
+        @property
+        def projected_context_size(self) -> int | None:
+            return tokens
+
+    return CompactedResult(
+        stop_reason="end_turn",
+        message={"role": "assistant", "content": [{"text": text}]},
+        metrics=agent.event_loop_metrics,
+        state={},
+    )
+
+
+class _CompactView:
+    """What the summarizer reads off an agent, with a history list of its own.
+
+    The summarizer runs in a thread and replaces ``messages`` in place when it is
+    done. On this view that leaves the agent's history alone until the turn that
+    asked is still there to take it, so a cancelled or failed compaction changes
+    nothing.
+    """
+
+    def __init__(self, agent: Agent) -> None:
+        self._agent = agent
+        self.messages = list(agent.messages)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._agent, name)
+
+
+def _compact_request(agent: Agent, prompt: object) -> str | None:
+    """The text after ``/compact`` when *prompt* is that command for the served
+    agent (``""`` when there is none), else ``None``.
+
+    Only a prompt made of text alone is a command, and only for the agent the CLI
+    serves: a sub-agent handed ``/compact`` by the model reads it as text.
+    """
+    if getattr(agent, "_kirocrew_served", False) is not True:
+        return None
+    if isinstance(prompt, str):
+        text = prompt
+    elif isinstance(prompt, list) and prompt:
+        parts = []
+        for block in prompt:
+            if not isinstance(block, dict) or set(block) != {"text"}:
+                return None
+            if not isinstance(block["text"], str):
+                return None
+            parts.append(block["text"])
+        text = "\n".join(parts)
+    else:
+        return None
+    head, command, rest = text.strip().partition(_COMPACT_COMMAND)
+    if head or not command or (rest and not rest[0].isspace()):
+        return None
+    return rest.strip()
+
+
+async def _context_tokens(agent: Agent) -> int | None:
+    try:
+        return int(
+            await agent.model.count_tokens(
+                agent.messages,
+                tool_specs=agent.tool_registry.get_all_tool_specs(),
+                system_prompt=agent.system_prompt,
+                system_prompt_content=agent.system_prompt_content,
+            )
+        )
+    except Exception:
+        # No estimate: the turn reports no size and the next model call does.
+        return None
+
+
+def _compacted_tokens(reported: int | None, before: int | None, after: int | None) -> int | None:
+    """The worker's own rule: the model-reported size less the estimated cut."""
+    if reported is None or before is None or after is None:
+        return after
+    return max(0, reported - max(0, before - after))
+
+
+async def _compact(agent: Agent, context: str) -> Any:
+    """Summarize the older history, save the session, and end the turn."""
+    from strands.agent.conversation_manager.summarizing_conversation_manager import (
+        DEFAULT_SUMMARIZATION_PROMPT,
+        SummarizingConversationManager,
+    )
+
+    before = list(agent.messages)
+    if len(before) <= _COMPACT_KEEP_RECENT:
+        text, tokens = _COMPACT_NOTHING, None
+    else:
+        metrics = agent.event_loop_metrics
+        reported = metrics.projected_context_size or metrics.latest_context_size
+        estimated_before = await _context_tokens(agent)
+        view = _CompactView(agent)
+        manager = SummarizingConversationManager(
+            summary_ratio=_COMPACT_SUMMARY_RATIO,
+            preserve_recent_messages=_COMPACT_KEEP_RECENT,
+            summarization_system_prompt=(
+                f"{DEFAULT_SUMMARIZATION_PROMPT}\n\n{context}" if context else None
+            ),
+        )
+        # A reduce_context with no error to recover from logs a failed summary and
+        # returns, so an unchanged history is the failure.
+        await asyncio.to_thread(manager.reduce_context, view)
+        if [id(message) for message in view.messages] == [id(message) for message in before]:
+            raise RuntimeError(_COMPACT_FAILED)
+        agent.messages[:] = view.messages
+        try:
+            manager_ = getattr(agent, "_session_manager", None)
+            if isinstance(manager_, SnapshotSessionManager):
+                # The worker saves after its own compact; nothing else saves a turn
+                # that never reached the model.
+                await manager_.save_snapshot(agent, is_latest=True)
+        except BaseException:
+            agent.messages[:] = before
+            raise
+        tokens = _compacted_tokens(reported, estimated_before, await _context_tokens(agent))
+        text = f"Conversation compacted: {len(before)} messages are now {len(agent.messages)}."
+    yield {"data": text}
+    yield {"result": _compacted_result(agent, text, tokens)}
+
+
 async def _gated_stream_async(self: Agent, prompt: Any = None, **kwargs: Any) -> Any:
     """Deny every interrupt a cancelled turn left open, then run *prompt*.
 
@@ -873,6 +1027,11 @@ async def _gated_stream_async(self: Agent, prompt: Any = None, **kwargs: Any) ->
             # Nothing left to answer, or the deny pass paused again: never leave
             # the session unable to take a prompt.
             state.deactivate()
+    compact_context = _compact_request(self, prompt)
+    if compact_context is not None:
+        async for event in _compact(self, compact_context):
+            yield event
+        return
     async for event in _original_stream_async(self, prompt, **kwargs):
         yield event
 
@@ -1322,6 +1481,8 @@ def _serve_exported_instance(agent: Agent, session_id: object, overrides: dict[s
 
 def _gated_and_marked(agent: object) -> Agent:
     gated = _require_gated(agent)
+    # The one agent this worker serves: ``/compact`` is a command for it alone.
+    gated._kirocrew_served = True  # type: ignore[attr-defined]
     _write_marker()
     return gated
 
