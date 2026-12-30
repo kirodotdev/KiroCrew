@@ -59,6 +59,12 @@ def _clean_cache():
     probe.clear_probe_cache()
 
 
+@pytest.fixture(autouse=True)
+def _no_host_saved_path(_floor_monkeypatch):
+    """A Windows host's registry PATH must not add folders to the re-check's search."""
+    _floor_monkeypatch.setattr("kiro_crew.env_windows_path.persisted_path_additions", lambda: ())
+
+
 def _stub_resolvers(
     monkeypatch,
     *,
@@ -1031,10 +1037,14 @@ class TestEndpointPayloadShape:
                 "installed",
                 "missing_components",
                 "install_command",
+                # A tool that command needs and this host lacks (goose's bzip2).
+                "install_tool_missing",
                 # Text for an install no one command performs (Antigravity); MISSING-only.
                 "install_instructions",
                 # Non-empty only on a wrong-release MISSING verdict (Copilot's pin).
                 "found_version",
+                # Non-empty only on an INSTALLED OpenCode whose release is unreadable.
+                "required_version",
                 # The harness's own CLI beside a missing ACP adapter; MISSING-only.
                 "present_components",
                 "restart_required",
@@ -1066,7 +1076,11 @@ class TestEndpointPayloadShape:
             # Sign-in is the harness's own third fact, so every row carries it --
             # including a row whose harness this build cannot serve, which is the
             # one an operator is most likely to be asking about.
-            assert set(row["auth"]) == {"sign_in_remedy", "signs_in_separately"}
+            assert set(row["auth"]) == {
+                "sign_in_remedy",
+                "signs_in_separately",
+                "sign_in_steps",
+            }
             # Every row carries the WHOLE card, including a harness this build
             # cannot serve: an operator comparing two harnesses is reading the
             # same questionnaire for each, and a row short of a line would make
@@ -1094,8 +1108,10 @@ class TestEndpointPayloadShape:
             "installed": "installed",
             "missing_components": [],
             "install_command": "",
+            "install_tool_missing": "",
             "install_instructions": "",
             "found_version": "",
+            "required_version": "",
             "present_components": [],
             "restart_required": False,
             # Compared against the declaration rather than a literal copy of the
@@ -1105,6 +1121,7 @@ class TestEndpointPayloadShape:
             "auth": {
                 "sign_in_remedy": host_auth.declaration_for("kas").sign_in_remedy,
                 "signs_in_separately": False,
+                "sign_in_steps": [],
             },
             # Compared against the projection for the same reason: the card is
             # DERIVED from capability membership, so a literal copy here would
@@ -1754,6 +1771,30 @@ class TestRecheckEndpoint:
         assert kwargs["operation"] == "acp_backend_recheck"
         assert kwargs["outcome"] == "success"
         assert kwargs["resources"] == ACP_BACKEND_CLAUDE
+
+    @pytest.mark.parametrize(
+        ("installed", "status", "error"),
+        [(probe.INSTALLED, 200, ""), (probe.MISSING, 503, "saved_path_read_failed")],
+    )
+    def test_a_too_long_path_is_a_failed_read(self, monkeypatch, caplog, installed, status, error):
+        """Windows refuses a PATH over its length limit; the old PATH is still probed and audited."""
+        from kiro_crew.dashboard.handlers import acp_backend_status as handler
+
+        recorder, too_long = MagicMock(), MagicMock(side_effect=ValueError("too long"))
+        monkeypatch.setattr(handler, "sel", lambda: recorder)
+        monkeypatch.setattr(handler.env_windows_path, "persisted_path_additions", lambda: ("x",))
+        monkeypatch.setattr(handler, "extend_process_path", too_long)
+        monkeypatch.setattr(handler, "_recheck", lambda backend: {"installed": installed})
+
+        response = asyncio.run(
+            handler.api_acp_backend_recheck(_request(json_body={"backend": ACP_BACKEND_CLAUDE}))
+        )
+
+        assert response.status == status
+        assert json.loads(response.text or "{}").get("code", "") == error
+        assert "Quit the terminal or desktop app" in caplog.text
+        recorder.log_api_access.assert_called_once()
+        assert recorder.log_api_access.call_args.kwargs["error"] == error
 
     def test_a_raising_reprobe_records_no_success(self, monkeypatch):
         """The audit follows the work, so it cannot claim an outcome that did not happen.

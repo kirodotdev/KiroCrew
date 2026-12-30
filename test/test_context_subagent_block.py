@@ -28,7 +28,7 @@ from kiro_crew.skills import SkillsLoader
 _SHIPPED_PROMPT = Path(sections.__file__).resolve().parents[1] / "config" / "prompt.md"
 # Phrases only the full span carries.
 _SPAN_ONLY = (
-    "Do the task yourself by default",
+    "do the task yourself by default",
     "Submit all independent tasks in ONE `spawn_run",
     "Scope context deliberately",
     "Reuse runs instead of re-spawning",
@@ -119,6 +119,18 @@ def test_kept_span_reads_as_if_the_file_had_no_markers() -> None:
         f"\n{sections.SUBAGENTS_END}", ""
     )
     assert sections.subagent_section(raw, conductor=False) == unmarked
+
+
+def test_kept_person_chat_spans_read_as_if_the_file_had_no_markers() -> None:
+    """Every session but a sub-agent's keeps them (``test_subagent_contract_diet.py``)
+    and gets nothing of the agent-reader span."""
+    raw = _SHIPPED_PROMPT.read_text(encoding="utf-8")
+    unmarked = raw.replace(f"{sections.PERSON_CHAT_BEGIN}\n", "").replace(
+        f"{sections.PERSON_CHAT_END}\n", ""
+    )
+    before, _, rest = unmarked.partition(f"{sections.AGENT_READER_BEGIN}\n")
+    unmarked = before + rest.partition(f"{sections.AGENT_READER_END}\n")[2]
+    assert sections.person_chat_section(raw, "dashboard:subagents") == unmarked
 
 
 @pytest.mark.parametrize(

@@ -4,16 +4,18 @@
  * the app suggests, and every change goes through the app's `setConfig`.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import { ShortcutsPanel } from './ShortcutsPanel'
 import { DesktopAgentShortcutRow } from '../desktop-agent/DesktopAgentShortcutRow'
 import { i18nT } from '../../i18n/t'
-import { DESKTOP_AGENT_CONFIG_QUERY_KEY } from '../../hooks/useDesktopAgent'
+import { cachePreviewFlag, PREVIEW_ASK_KIRO_CREW } from '../../utils/previewFlags'
+import { DESKTOP_AGENT_CONFIG_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 
 type Config = { enabled: boolean; hotkey: string; suggested: string; offered: boolean }
 
 function installBridge(config: Config, answer: () => Promise<{ ok: boolean; error: DesktopAgentConfigError }> = async () => ({ ok: true, error: '' })) {
+  localStorage.setItem(PREVIEW_ASK_KIRO_CREW, '1')
   let current = config
   const setConfig = vi.fn(async (cfg: { enabled?: boolean; hotkey?: string }) => {
     const result = await answer()
@@ -41,6 +43,7 @@ const recordButton = (el: HTMLElement) => within(el).getByRole('button', { name:
 
 afterEach(() => {
   delete window.desktopAgentAPI
+  localStorage.removeItem(PREVIEW_ASK_KIRO_CREW)
 })
 
 describe('Settings > Shortcuts: desktop agent shortcut', () => {
@@ -54,6 +57,18 @@ describe('Settings > Shortcuts: desktop agent shortcut', () => {
     await waitFor(() => expect(window.desktopAgentAPI?.getConfig).toHaveBeenCalled())
     expect(screen.queryByTestId('desktop-agent-shortcut-row')).toBeNull()
     expect(set).not.toHaveBeenCalled()
+  })
+
+  it('shows only while the feature preview is on, and follows the switch', async () => {
+    installBridge(OFF)
+    cachePreviewFlag(PREVIEW_ASK_KIRO_CREW, false)
+    renderWithProviders(<ShortcutsPanel />)
+    await waitFor(() => expect(window.desktopAgentAPI?.getConfig).toHaveBeenCalled())
+    expect(screen.queryByTestId('desktop-agent-shortcut-row')).toBeNull()
+    act(() => { cachePreviewFlag(PREVIEW_ASK_KIRO_CREW, true) })
+    expect(await row()).toBeInTheDocument()
+    act(() => { cachePreviewFlag(PREVIEW_ASK_KIRO_CREW, false) })
+    expect(screen.queryByTestId('desktop-agent-shortcut-row')).toBeNull()
   })
 
   it('the row itself renders nothing where the app did not start this gateway', async () => {

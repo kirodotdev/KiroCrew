@@ -10,10 +10,13 @@ sessions, so each of those steps has to be one session's, not the process's.
 that never starts a process: the seed, the side-session deny rules, the floor
 refusal, the envelope, the pin and the seed's teardown are the same methods the
 per-session client runs, so the two paths cannot drift. What differs is where the
-two transport steps of the pin go, and that is the whole of this class:
+transport steps of the pin go, and that is the whole of this class:
 
 * ``_claude_set_mode`` sends ``session/set_mode`` for THIS session on the shared
   connection;
+* ``_claude_send_session_title`` sends a rename's ``session/set_title`` on the same
+  connection, and ``_claude_session_title_advertised`` answers from the host's
+  handshake;
 * ``_claude_stop_session`` ends THIS session with ``session/close`` and leaves the
   process, which other sessions are running on, alone.
 
@@ -36,7 +39,7 @@ from kiro_crew.acp.spec_tools_allowlists import (
     spec_write_globs,
 )
 from kiro_crew.acp.transport_errors import AcpError, AcpTimeoutError
-from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, METHOD_SET_MODE
+from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, METHOD_SESSION_SET_TITLE, METHOD_SET_MODE
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 
 
@@ -84,6 +87,9 @@ class ClaudeSharedSession(ClaudeAcpClient):
         # The built-in held-limit asks :meth:`prepare` reads; ``session_meta`` adds the
         # array's ``mcp__<server>`` asks to them on each start.
         self._claude_held_builtin_asks: tuple[str, ...] = ()
+        # Whether the shared host's handshake advertised ``session/set_title``
+        # (``ClaudeHarness.session_meta``).
+        self._shared_title_advertised = False
 
     async def prepare(self, argv: list[str]) -> None:
         """Write this session's seed and side-session deny rules, before its request.
@@ -177,6 +183,18 @@ class ClaudeSharedSession(ClaudeAcpClient):
             raise AcpTimeoutError(message=f"session/set_mode timed out: {exc}") from exc
         except AcpRuntimeError as exc:
             raise AcpError(str(exc)) from exc
+
+    def _claude_session_title_advertised(self) -> bool:  # type: ignore[override]
+        """What the shared host's handshake advertised."""
+        return self._shared_title_advertised
+
+    async def _claude_send_session_title(self, session_id: str, title: str) -> None:  # type: ignore[override]
+        """``session/set_title`` for this session, on the shared connection, which also
+        reads its answer."""
+        if self._shared_send is not None:
+            await self._shared_send(
+                METHOD_SESSION_SET_TITLE, {"sessionId": session_id, "title": title}
+            )
 
     async def _claude_stop_session(self) -> None:  # type: ignore[override]
         """End THIS session only: other sessions share the process."""

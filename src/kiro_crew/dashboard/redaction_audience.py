@@ -41,6 +41,7 @@ from aiohttp import web
 
 from kiro_crew import redaction_seams
 from kiro_crew.dashboard import conditional_get, host_sandbox_refusal
+from kiro_crew.dashboard.owner_identity import owner_view_for_request
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +143,7 @@ def request_audience(request: web.Request) -> str:
     """Who reads what *request* is answered with, as a ``redaction_seams`` audience.
 
     :data:`~kiro_crew.redaction_seams.OWNER_DASHBOARD` for the owner's own session
-    (``handlers.source_providers.is_owner_dashboard_request``), and
+    (``owner_identity.owner_view_for_request``), and
     :data:`~kiro_crew.redaction_seams.MODEL` for the crew's own agent: a caller that
     proved the internal secret and carries no app claim (kiro-cli, an MCP server), whose
     answer goes to the model. Anything else, an app token included, is
@@ -151,10 +152,6 @@ def request_audience(request: web.Request) -> str:
     try:
         if request.get("internal_auth") is True and not request.get("app"):
             return redaction_seams.MODEL
-        from kiro_crew.dashboard.handlers.source_providers import (
-            owner_view_for_request,
-        )
-
         # The machine owner alone: a Shared Crew teammate passes the owner gate, but
         # the owner's OFF covers only what the owner sees; a request the pane relay
         # forwarded for a capability holder is no owner view either.

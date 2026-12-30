@@ -213,9 +213,9 @@ def _needs_the_chain() -> dict[str, str]:
         "control-character": f"key {secret[:20]}\x00{secret[20:]} done",
         "control-character-outside-ascii": f"\u5bc6\u94a5 {secret[:20]}\x00{secret[20:]} done",
         "invisible-character": f"key {secret[:20]}\ufff9{secret[20:]} done",
-        "document": json.dumps({"note": secret[:10] + "\x01" + secret[10:] + " opens it"}),
-        "document-after-blanks": " \n" + json.dumps([secret[:10] + "\x01" + secret[10:]]),
-        "document-string": json.dumps(secret[:10] + "\x01" + secret[10:]),
+        "document": json.dumps({"note": secret[:10] + "\ufff9" + secret[10:] + " opens it"}),
+        "document-after-blanks": " \n" + json.dumps([secret[:10] + "\ufff9" + secret[10:]]),
+        "document-string": json.dumps(secret[:10] + "\ufff9" + secret[10:]),
     }
 
 
@@ -1182,6 +1182,7 @@ def test_the_build_child_opens_no_console_window(tmp_path: Path, monkeypatch) ->
 
 
 def test_the_spawn_is_the_child_tied_to_the_gateway(tmp_path: Path, monkeypatch) -> None:
+    from kiro_crew.embeddings_child import parent_identity_argv
     from kiro_crew.platform_compat import isolated_python_argv
 
     seen: dict = {}
@@ -1198,7 +1199,7 @@ def test_the_spawn_is_the_child_tied_to_the_gateway(tmp_path: Path, monkeypatch)
         "build",
         str(db),
         str(out),
-        str(gl.os.getpid()),
+        *parent_identity_argv(),
     )
     assert seen["stdin"] is subprocess.PIPE
     assert seen["env"] == {**gl.os.environ, **gl.ONE_THREAD_ENV}

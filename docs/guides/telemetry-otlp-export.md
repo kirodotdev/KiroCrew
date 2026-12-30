@@ -848,8 +848,19 @@ recorder:
 KIROCREW_TELEMETRY=1 kirocrew gateway
 # after one export interval (60s by default)
 ls ~/.kiro/crew/metrics/
-latest="$(ls -t ~/.kiro/crew/metrics/metrics-*.jsonl | head -1)"
-tail -n 1 "$latest" | python3 -m json.tool | head -40
+latest="$(ls -t ~/.kiro/crew/metrics/metrics-*.jsonl.gz | head -1)"
+gzip -dc "$latest" | tail -n 1 | python3 -m json.tool | head -40
+```
+
+Each shard is gzip, one member per export cycle, so read it with `gzip -dc`
+(on Linux `zcat` works too; the macOS `zcat` reads only `.Z` files). A shard
+that is being written at that moment can end in a short member: `gzip -dc` then
+prints part of a last line and reports `unexpected end of file`, so run the
+command again. Shards written before this format are plain
+`metrics-*.jsonl`:
+
+```bash
+tail -n 1 "$(ls -t ~/.kiro/crew/metrics/metrics-*.jsonl | head -1)" | python3 -m json.tool
 ```
 
 If instruments appear there but not at your backend, the problem is the endpoint,

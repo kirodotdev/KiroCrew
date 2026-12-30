@@ -33,6 +33,7 @@ import { activeElementIsEditable } from '../../utils/editableTarget'
 import type { SideMessage, SideQueueEntry } from '../../store/chatSlice'
 import type { ChatMessage } from '../../types'
 import { searchableText } from '../../utils/searchableText'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 import { i18nT } from '../../i18n/t'
 import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement } from '../../hooks/useTranscriptAnnouncement'
@@ -71,6 +72,14 @@ type SideSubmit = { q: string; steer: boolean; optimistic: boolean; slot: string
    *  `q` was expanded from a collapsed paste or carries staged attachments — what a
    *  failed submit hands back, so the pill returns as a pill and a file as its chip. */
   display?: string; pastes?: PasteBlock[]; files?: string[] }
+
+/** Per chat, the question that would start a turn and has no answer yet: Stop ends it,
+ *  asking again included, as the main composer's Stop does (`holdForStop`). Kept outside
+ *  the panel, which can be closed and opened again meanwhile. */
+const unansweredQuestions = new Map<string, AbortController>()
+/** Why Stop aborts one. The send's own deadline gives no such reason. */
+const STOPPED = Symbol('stopped')
+registerModuleStateReset(() => unansweredQuestions.clear())
 
 /** Put `released` text back in the composer without discarding what is there.
  *
@@ -501,10 +510,18 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
     // true in both cases: after a failed read, the restore notice and its Retry sit
     // beside it; while the read is still in flight past the deadline, nothing else
     // says why the text came back.
-    mutationFn: async ({ q, steer, slot: target }: SideSubmit): Promise<SendReceipt> => {
-      const restored = await dispatch(awaitSideRestore({ slot: target, ms: SEND_ABORT_MS })).unwrap()
-      if (restored !== 'restored') return { status: 'refused', body: {}, reason: i18nT('pages.chat.sideChat.send_blocked_not_loaded') }
-      return sendTurn({ message: q, slot: target, wire: sideTurnWire(target, steer) })
+    mutationFn: async ({ q, steer, optimistic, slot: target }: SideSubmit): Promise<SendReceipt> => {
+      const stopHold = optimistic ? new AbortController() : undefined
+      if (stopHold) unansweredQuestions.set(target, stopHold)
+      try {
+        const restored = await dispatch(awaitSideRestore({ slot: target, ms: SEND_ABORT_MS })).unwrap()
+        if (restored !== 'restored') return { status: 'refused', body: {}, reason: i18nT('pages.chat.sideChat.send_blocked_not_loaded') }
+        const receipt = await sendTurn({ message: q, slot: target, wire: sideTurnWire(target, steer), stopHold })
+        // Ended before `/side/turn` was sent, which the wire reports as it does a stalled `/side/open`.
+        return receipt.status === 'transport-error' && stopHold?.signal.reason === STOPPED ? { ...receipt, status: 'response-late', unsent: true } : receipt
+      } finally {
+        if (stopHold && unansweredQuestions.get(target) === stopHold) unansweredQuestions.delete(target)
+      }
     },
     onMutate: ({ q, optimistic, slot: target, override }: SideSubmit) => {
       setLocalError(null)
@@ -570,6 +587,11 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
       }
       if (receipt.status === 'response-late' || receipt.status === 'unknown') {
         if (vars.optimistic) dispatch(sideOptimisticRollback(vars.slot))
+        // The Stop came before the question went out, so nothing is left to confirm.
+        if (receipt.unsent) {
+          if (!vars.override) recoverFor(vars.slot, handBack(vars))
+          return
+        }
         recoverFor(vars.slot, vars.override
           ? { notice: { text: deliveryUnconfirmedCopy(false), restoredDraft: false } }
           : { ...handBack(vars), notice: { text: deliveryUnconfirmedCopy(true), restoredDraft: true } })
@@ -877,11 +899,12 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
   // completion returns ``{ok: true}`` (not an error), and the terminal frame —
   // or the turn ending on its own — is the real feedback either way.
   const stopMutation = useMutation({
-    mutationFn: ({ slot: target }: { slot: string }) => api.sideStop(target),
+    mutationFn: ({ slot: target }: { slot: string; endedQuestion: boolean }) => api.sideStop(target),
     // A rejected stop (transport failure, or the handler's own 404/409) must not
     // be a silent dead end: the hung turn is still busy and this is its only
-    // escape hatch, so surface the failure through the file's ErrorNotice.
-    onError: () => setLocalError(i18nT('pages.chat.sideChat.stop_failed')),
+    // escape hatch, so surface the failure through the file's ErrorNotice. A press
+    // that ended a question on its way out leaves that question's receipt to speak.
+    onError: (_error, { endedQuestion }) => { if (!endedQuestion) setLocalError(i18nT('pages.chat.sideChat.stop_failed')) },
   })
 
   // Scroll follow lives in the virtualizer behind ChatMessageList; no
@@ -1028,7 +1051,9 @@ export default function SideChat({ slot, onFileOpen, onFolderOpen, onArtifactOpe
   // Fire-and-forget: the terminal frame the backend broadcasts drives the UI
   // back to idle, so there is nothing to await here.
   const handleStop = useCallback(() => {
-    stopMutation.mutate({ slot })
+    const question = unansweredQuestions.get(slot)
+    question?.abort(STOPPED)
+    stopMutation.mutate({ slot, endedQuestion: question !== undefined })
   }, [stopMutation, slot])
 
   return (

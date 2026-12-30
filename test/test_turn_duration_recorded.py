@@ -100,7 +100,10 @@ EXPECTED_SITES = {
     # persist emit (default True) would mis-file a linked-channel turn under the
     # slot's `dashboard` key.
     "dashboard/handlers/hooks.py": 1,
+    # turn_usage_row: the stream_and_collect turns with no writer of their own.
+    "dashboard/handlers/usage.py": 1,
     "dashboard/handlers/hooks_scripts.py": 0,
+    "dashboard/handlers/hooks_webhook_admission.py": 0,
     "dashboard/handlers/hooks_webhook_intake.py": 0,
     "dashboard/handlers/hooks_webhooks.py": 0,
     "dashboard/side_turn_usage.py": 1,  # a Side Chat turn's and a reply-thread turn's row

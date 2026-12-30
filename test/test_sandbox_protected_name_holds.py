@@ -43,14 +43,14 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture(autouse=True)
-def _no_host_ssh_probe(monkeypatch):
+def _no_host_ssh_probe(_floor_monkeypatch):
     """A namespace plan asks the HOST's ``ssh -V`` for accept-new support.
 
     The protected-name populations read out of the plan do not depend on that
     answer, and a real ssh spawned from the test process is a host dependency this
     module is not about. Pinned so no binary runs.
     """
-    monkeypatch.setattr(sandbox, "_ssh_supports_accept_new", lambda: True)
+    _floor_monkeypatch.setattr(sandbox, "_ssh_supports_accept_new", lambda: True)
 
 
 TIERS = ("standard", "cc", "strict")
@@ -102,6 +102,22 @@ def _hooks_dir_as_the_live_home_spells_it(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
         sandbox, "_resolved_kiro_hooks_targets", lambda: [str(Path.home() / ".kiro" / "hooks")]
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_moved_tool_store(_floor_monkeypatch):
+    """Pin the tool-store variables off, so the population is the one a host without them plans.
+
+    A store such a variable moves is masked by its own name below one of the person's
+    own folders, so the population would follow the environment the suite runs in. The
+    config home stays the floor's.
+    """
+    # Imported on use: without that module this setup errors, not the file's collection.
+    from kiro_crew.sandbox_moved_stores import _MOVED_STORE_VARS
+
+    for _rel, name, _leaf, _is_file in _MOVED_STORE_VARS:
+        if name != "XDG_CONFIG_HOME":
+            _floor_monkeypatch.delenv(name, raising=False)
 
 
 #: Protected names held by an ENCLOSING stand-in mask today. The scratch
@@ -361,9 +377,11 @@ class TestLeafOnlyNamesHaveNoBetterHold:
             "<crew>/workspace/md-notebook/vaults.json",
             # The default home's ``run`` under the suite's relocated ``$HOME``.
             "<isolated>/kiro-home/.kiro/crew/run",
-            # The Bot-move ledger: ``mates/`` keeps the Bots' agent files, owner record
-            # and the ledger's lock beside it, all of which stay writable.
+            # The Bot records that gate an approval: ``mates/`` keeps the Bots' agent
+            # files, owner record and the locks beside them, all of which stay writable.
             "<isolated>/kiro-mates/migrated.json",
+            "<isolated>/kiro-mates/revoked-approvals.json",
+            "<isolated>/kiro-mates/revoked-approvals.next.json",
             # ``~/.config`` and ``~/.kiro`` hold the user's other tools' state.
             "~/.config/gcloud",
             "~/.config/gh",
@@ -453,6 +471,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/computer-use": "standard",
         "<crew>/computer-use-desktop": "standard",
         "<crew>/computer_use.json": "standard",
+        "<crew>/config-history": "standard",
         "<crew>/config-provenance": "standard",
         "<crew>/config.json": "standard",
         "<crew>/config.local.json": "standard",
@@ -501,6 +520,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/oauth_endpoints.json": "standard",
         "<crew>/ops_mission_control_policy.json": "standard",
         "<crew>/ops_mission_control_secrets.json": "standard",
+        "<crew>/owner-action-grants": "standard",
         "<crew>/panel-dismissals": "standard",
         "<crew>/panel-templates": "standard",
         "<crew>/pi-gate": "standard",
@@ -549,6 +569,8 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<isolated>/kiro-agents": "standard",
         "<isolated>/kiro-home/.kiro/crew/run": "standard",
         "<isolated>/kiro-mates/migrated.json": "standard",
+        "<isolated>/kiro-mates/revoked-approvals.json": "standard",
+        "<isolated>/kiro-mates/revoked-approvals.next.json": "standard",
         "~/.aws": "cc",
         "~/.azure": "standard",
         "~/.config/gcloud": "standard",

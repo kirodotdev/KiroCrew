@@ -352,7 +352,7 @@ class _FakeList:
         self.keys.append(key)
         return entry.get(key)
 
-    def _dict_bounds(self, entry: _Entry) -> Any:
+    def _dict_bounds(self, entry: _Entry, *, empty: bool = False) -> Any:
         self.keys.append(macos_ffi.CG_WINDOW_BOUNDS)
         return entry.get(macos_ffi.CG_WINDOW_BOUNDS)
 

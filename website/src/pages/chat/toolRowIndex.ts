@@ -150,21 +150,26 @@ export function isRestoredRowRunning(index: ToolRowIndex, message: ChatMessage, 
 }
 
 /**
- * The Refused: deny-sibling for a pill: the newest tool message sharing the pill's
- * tool_call_id whose content starts with Refused:, looking only ABOVE the pill's own
- * message (the old scan walked from the end and stopped at the pill itself).
+ * The Refused: deny-sibling for one Tool: occurrence. A reused tool_call_id can
+ * name several calls, so pair the pill with the first refusal after its own
+ * row and before the next Tool: row with that id.
  * O(k) over the id's own sibling group — in practice 2 messages.
  */
-export function denySiblingContent(index: ToolRowIndex, toolCallId: string | undefined, ownMessage: ChatMessage): string {
-  if (!toolCallId) return ''
+export function denySibling(index: ToolRowIndex, toolCallId: string | undefined, ownMessage: ChatMessage): ChatMessage | undefined {
+  if (!toolCallId) return undefined
   const siblings = index.toolMsgsById.get(toolCallId)
-  if (!siblings) return ''
-  for (let j = siblings.length - 1; j >= 0; j--) {
+  if (!siblings) return undefined
+  const ownIndex = siblings.indexOf(ownMessage)
+  if (ownIndex < 0) return undefined
+  for (let j = ownIndex + 1; j < siblings.length; j++) {
     const m = siblings[j]
-    if (isToolRefusedRow(m.content)) return m.content
-    // The pill's own Tool: message reached without a Refused: sibling above it — any
-    // earlier match would predate this call; stop scanning.
-    if (m === ownMessage) break
+    if (isToolCallRow(m.content)) break
+    if (isToolRefusedRow(m.content)) return m
   }
-  return ''
+  return undefined
+}
+
+/** The content of the pill's Refused: deny-sibling (`denySibling`), or ''. */
+export function denySiblingContent(index: ToolRowIndex, toolCallId: string | undefined, ownMessage: ChatMessage): string {
+  return denySibling(index, toolCallId, ownMessage)?.content ?? ''
 }

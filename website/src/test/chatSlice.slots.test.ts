@@ -508,8 +508,16 @@ describe('create activation tracking — which create activated which slot', () 
     expect(state.foregroundCreateId).toBe('r1')
     state = reducer(state, fulfilled('r1', 'A', 'new-slot'))
     expect(state.activeSlot).toBe('new-slot')
-    expect(state.lastCreatedActivation).toEqual({ slot: 'new-slot', requestId: 'r1', seq: expect.any(Number), burst: expect.any(Number) })
+    expect(state.lastCreatedActivation).toEqual({ slot: 'new-slot', requestId: 'r1', seq: expect.any(Number), burst: expect.any(Number), fromSlot: 'A' })
     expect(state.foregroundCreateId).toBeNull()
+  })
+
+  it('records the session the create opened over, or null when none was active', () => {
+    const over = reducer(reducer({ ...initial, activeSlot: 'A' }, pending('r1')), fulfilled('r1', 'A', 'new-slot'))
+    expect(over.lastCreatedActivation?.fromSlot).toBe('A')
+    const fresh = reducer(reducer({ ...initial, activeSlot: null }, pending('r2')), fulfilled('r2', null, 'first-slot'))
+    expect(fresh.activeSlot).toBe('first-slot')
+    expect(fresh.lastCreatedActivation?.fromSlot).toBeNull()
   })
 
   it('records no activation when the user switched away during the create', () => {
@@ -532,7 +540,7 @@ describe('create activation tracking — which create activated which slot', () 
     state = reducer(state, fulfilled('bg', 'A', 'bg-slot', false))
     expect(state.foregroundCreateId).toBe('fg')
     state = reducer(state, fulfilled('fg', 'A', 'fg-slot'))
-    expect(state.lastCreatedActivation).toEqual({ slot: 'fg-slot', requestId: 'fg', seq: expect.any(Number), burst: expect.any(Number) })
+    expect(state.lastCreatedActivation).toEqual({ slot: 'fg-slot', requestId: 'fg', seq: expect.any(Number), burst: expect.any(Number), fromSlot: 'A' })
   })
 
   it('a second foreground create takes over the pending id, and the first one activating carries its own id', () => {
@@ -540,7 +548,7 @@ describe('create activation tracking — which create activated which slot', () 
     state = reducer(state, pending('r2'))
     expect(state.foregroundCreateId).toBe('r2')
     state = reducer(state, fulfilled('r1', 'A', 'slot-1'))
-    expect(state.lastCreatedActivation).toEqual({ slot: 'slot-1', requestId: 'r1', seq: expect.any(Number), burst: expect.any(Number) })
+    expect(state.lastCreatedActivation).toEqual({ slot: 'slot-1', requestId: 'r1', seq: expect.any(Number), burst: expect.any(Number), fromSlot: 'A' })
     expect(state.foregroundCreateId).toBe('r2')
   })
 

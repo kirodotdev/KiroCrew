@@ -268,7 +268,7 @@ def test_an_unrelated_entry_does_not_wake_the_work_fold():
 
 
 def test_a_full_queue_drops_and_counts_instead_of_blocking(monkeypatch):
-    """Overflow is dropped and counted; the append path is never made to wait.
+    """Overflow of DISTINCT keys is dropped and counted; the append path is never made to wait.
 
     ``_run`` is stubbed, not just stopped: ``note_commit`` starts the worker itself, so a
     live consumer would make the drop count a race instead of the bound.
@@ -277,9 +277,126 @@ def test_a_full_queue_drops_and_counts_instead_of_blocking(monkeypatch):
     monkeypatch.setattr(eager, "_run", lambda: None)
     before = eager._dropped
     for index in range(eager.QUEUE_LIMIT + 8):
-        eager.note_commit("s-missing", "work/recorded", index + 1)
+        eager.note_commit(f"s-missing-{index}", "work/recorded", 1)
 
     assert eager._dropped - before == 8
+    assert eager.queue_depth() == eager.QUEUE_LIMIT
+
+
+def test_a_burst_of_appends_to_one_key_takes_one_slot_and_drops_nothing(monkeypatch):
+    """MUTATION-SENSITIVE: wakes for a key already queued merge at enqueue and take no slot.
+
+    Before, every wake held its own slot until the worker took it, so a worker that stood
+    still for a few minutes dropped a burst to one unit even though the batch would have
+    merged all of them into one fold. The newest seq must win the merge, and the merged
+    wakes must still count so ``drain`` settles them.
+    """
+    eager.stop_for_tests()
+    monkeypatch.setattr(eager, "_run", lambda: None)
+    before = eager._dropped
+    burst = eager.QUEUE_LIMIT + 8
+    for seq in range(1, burst + 1):
+        eager.note_commit("s-burst", "tool/called", seq)
+
+    assert eager._dropped == before, "a burst to one key dropped wakes"
+    assert eager.queue_depth() == 1, "the burst held more than one slot"
+    assert eager._queue is not None
+    batch, closers, taken = eager._coalesce(eager._queue.get_nowait())
+    assert taken == burst, "merged wakes were not counted, so drain would never settle"
+    assert [wake.seq for wake in batch.values()] == [burst], "the newest seq did not win"
+    assert closers == {}
+    assert not eager._pending, "the merge table kept a key the queue no longer holds"
+
+
+def test_a_burst_of_appends_to_one_slot_costs_far_fewer_folds_than_appends(monkeypatch):
+    """The real worker over a burst: no drops, and a handful of slot advances, not one per append."""
+    slot = WORK_SLOT
+    handle = _slot_log("s-burst-real", slot)
+    seq = _work_entry(handle, "it-1", slot=slot)
+    eager.stop_for_tests()
+    advanced: list[tuple[str, str]] = []
+    inner = eager._advance
+    monkeypatch.setattr(eager, "_advance", lambda s, n: (advanced.append((s, n)), inner(s, n))[1])
+    gate, held = threading.Event(), threading.Event()
+    inner_batch = eager._fold_batch
+
+    def _held_batch(*args):
+        # Hold the worker inside its first batch, which is what a stalled worker looks like.
+        held.set()
+        assert gate.wait(FALLBACK_TIMEOUT_SECS)
+        return inner_batch(*args)
+
+    monkeypatch.setattr(eager, "_fold_batch", _held_batch)
+    before = eager._dropped
+    eager.note_commit("s-burst-real", "work/recorded", seq, board=slot)
+    assert held.wait(FALLBACK_TIMEOUT_SECS), "the worker never took its first batch"
+    burst = eager.QUEUE_LIMIT + 8
+    for index in range(burst):
+        eager.note_commit("s-burst-real", "work/recorded", seq + 1 + index, board=slot)
+    gate.set()
+    assert eager.drain(timeout=FALLBACK_TIMEOUT_SECS)
+
+    assert eager._dropped == before, "the burst dropped wakes"
+    assert len(advanced) < 10, f"{len(advanced)} slot advances for {burst + 1} appends"
+
+
+def test_a_batch_past_the_stall_bound_logs_the_workers_stack_once(monkeypatch, caplog):
+    """The next stall names its call: an append past the bound logs where the worker is, once."""
+    eager.stop_for_tests()
+    gate, held = threading.Event(), threading.Event()
+
+    def _stuck_in_here(*args):
+        held.set()
+        assert gate.wait(FALLBACK_TIMEOUT_SECS)
+
+    monkeypatch.setattr(eager, "_fold_batch", _stuck_in_here)
+    eager.note_commit("s-stall", "tool/called", 1)
+    assert held.wait(FALLBACK_TIMEOUT_SECS), "the worker never took its batch"
+    # Only now: an earlier append past a zero bound would report a frame before the call.
+    monkeypatch.setattr(eager, "_STALL_SECONDS", 0.0)
+    with caplog.at_level("WARNING", logger=eager.logger.name):
+        eager.note_commit("s-stall", "tool/called", 2)
+        eager.note_commit("s-stall", "tool/called", 3)
+    gate.set()
+    assert eager.drain(timeout=FALLBACK_TIMEOUT_SECS)
+
+    stalls = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == eager.logger.name and "in one batch for" in r.getMessage()
+    ]
+    assert len(stalls) == 1, "one stuck batch must log once"
+    assert "_stuck_in_here" in stalls[0], "the log did not name the call the worker is in"
+
+
+def test_a_stuck_worker_logs_its_stack_on_the_drop_path_too(monkeypatch, caplog):
+    """A full queue is the long stall, so a drop must still name the call the worker is in."""
+    eager.stop_for_tests()
+    monkeypatch.setattr(eager, "QUEUE_LIMIT", 2)  # before the queue is built
+    gate, held = threading.Event(), threading.Event()
+
+    def _stuck_in_here(*args):
+        held.set()
+        assert gate.wait(FALLBACK_TIMEOUT_SECS)
+
+    monkeypatch.setattr(eager, "_fold_batch", _stuck_in_here)
+    eager.note_commit("s-full-0", "tool/called", 1)
+    assert held.wait(FALLBACK_TIMEOUT_SECS), "the worker never took its batch"
+    monkeypatch.setattr(eager, "_STALL_SECONDS", 0.0)
+    before = eager._dropped
+    with caplog.at_level("WARNING", logger=eager.logger.name):
+        for index in range(1, 5):
+            eager.note_commit(f"s-full-{index}", "tool/called", 1)
+    gate.set()
+    assert eager.drain(timeout=FALLBACK_TIMEOUT_SECS)
+
+    assert eager._dropped - before == 2, "the fixture never filled the queue"
+    stalls = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == eager.logger.name and "in one batch for" in r.getMessage()
+    ]
+    assert len(stalls) == 1 and "_stuck_in_here" in stalls[0]
 
 
 def test_a_dropped_wake_is_recovered_by_the_next_read():

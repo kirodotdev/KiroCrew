@@ -1,11 +1,11 @@
 ---
 title: A cron tab that hits a cron-profile refusal offers a Fork button
-status: draft
+status: implemented
 author: smeyffret, with kirocrew
 created: 2026-12-08
-last-audited: 2026-12-08
-audited-at: f8e25d96e1
-doc-pr: null
+last-audited: 2026-12-21
+audited-at: 9676e25e71
+doc-pr: 49672
 implementation-prs: []
 tracking-issues: [33992]
 supersedes: []
@@ -14,19 +14,20 @@ superseded-by: []
 
 # RFC: A cron tab that hits a cron-profile refusal offers a Fork button
 
-Status: draft. Nothing built; this document changes no code. It answers the narrow
-part of [#33992](https://github.com/kirodotdev/KiroCrew/issues/33992) (item 4: "when
-a write is blocked in a cron thread, offer a way out"), which a maintainer asked to
-see as a design before any pull request. Acceptance is requested from a maintainer.
+Status: implemented. Accepted 2026-12-18 by maintainer bolichen97 in
+[the approval of #49672](https://github.com/kirodotdev/KiroCrew/pull/49672#pullrequestreview-6408914406).
+It answers the narrow part of [#33992](https://github.com/kirodotdev/KiroCrew/issues/33992)
+(item 4: "when a write is blocked in a cron thread, offer a way out"). Phase 1 below is built.
 Code references were read on main at `f8e25d96e1`.
 
 ## Summary
 
 When a person replies in a cron job's chat tab and the agent's tool call is refused by
 the cron governance profile, the dashboard shows one hint under the refused call:
-"This chat runs under the cron job's permissions. Fork it to keep this context in a
-normal chat." with a **Fork** button. The button runs the existing fork. The cron
-profile does not change, and no new chat type is added.
+"This scheduled job's chat has limited permissions. A new chat uses your usual ones."
+with a **Continue in new chat** button. The
+button runs the existing fork. The cron profile does not change, and no new chat type
+is added.
 
 ## Motivation
 
@@ -119,7 +120,9 @@ on, and the usual reaction is to open a new chat and paste the context by hand
    - no hint was shown yet in this turn.
 
    `_api_chat_send` (`src/kiro_crew/dashboard/chat_api/chat_send.py`) computes
-   `_from_composer` as a local value today. Phase 1 carries it onto the turn.
+   `_from_composer` as a local value today. Phase 1 carries it onto the turn, and
+   through the queue on a send that waits for a busy tab: the drain reads the
+   composer-send mark of its live entries, which a restored entry does not keep.
    `_card_origin` is already on the turn: `_api_chat_send` sets it for a card send,
    and `_decide_permission_request` already reads it.
 
@@ -128,20 +131,24 @@ on, and the usual reaction is to open a new chat and paste the context by hand
 
    The branch then attaches a `fork_offer` to the refused call's pill. It changes
    nothing else: the call is refused exactly as today.
-2. **Display.** The pill shows the hint sentence and a **Fork** button. The button
-   runs the existing fork-and-open flow, `useForkSession`
+2. **Display.** The pill shows the hint sentence and a **Continue in new chat** button.
+   The button runs the existing fork-and-open flow, `useForkSession`
    (`website/src/pages/useChatPageSlotSwitches.ts`), for the cron tab from the head.
    That flow captures the fork origin, dispatches `forkSlot`, and, when `forkMayOpen`
    allows it, switches to the child and opens its sidebar folder. `forkSlot` alone
-   only creates the child; it does not open it.
+   only creates the child; it does not open it. When the refused call sits in the
+   turn's step fold, the hint shows under the step toggle instead, folded or open,
+   so it is never drawn inside the dimmed steps and one hint is always in view.
 3. **Once per turn.** A turn with several refused calls shows one hint, on the first.
 4. **No data in the hint.** The hint is fixed text. It does not echo the refusal
    reason, which the pill already shows.
 
-A refusal of the KAS harness's own (kiro-cli) permission layer does not pass through
-this branch. Phase 1 checks whether a cron-profile refusal can reach a person's turn
-by that route; if it can, the same trigger is added there, or the gap is recorded
-here.
+A cron-profile refusal does not reach a person's turn through the KAS harness's own
+permission layer. The KAS spec projection drops every `allowedTools` grant a profile
+of the session governs (`_ceiling_permitted` in `src/kiro_crew/acp/kas_agents.py`,
+asked through `may_skip_gate_for_session` in `src/kiro_crew/platform/governance.py`),
+so such a call keeps prompting, and its permission request reaches the deny branch
+above.
 
 ## Migration plan
 
@@ -158,8 +165,8 @@ Exit criteria:
   `ToolHookResult` for a profile refusal and for a policy refusal.
 - A frontend test: the button forks the cron tab and makes the child the active
   session.
-- A pod run: a cron tab whose reply is refused shows the hint; Fork opens a chat that
-  holds the transcript and runs the refused tool. Screenshots in the PR.
+- A pod run: a cron tab whose reply is refused shows the hint; the button opens a forked
+  chat that holds the transcript and runs the refused tool. Screenshots in the PR.
 
 ## Backward compatibility
 

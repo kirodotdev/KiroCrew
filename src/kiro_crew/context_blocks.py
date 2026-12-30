@@ -66,7 +66,7 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
     ("mcp_servers", r"\[MCP SERVERS\]"),
     ("aws_access", r"\[AWS ACCESS\]"),
     ("worker_mcp", r"\[WORKER MCP\]"),
-    ("approval_mode", r"\[APPROVAL MODE\]"),
+    ("scratch_moved", r"\[SCRATCH MOVED\]"),
     ("slack_sender", r"\[SLACK SENDER --"),
     ("user_display", r"\[CURRENT USER\]"),
     ("user_profile", r"\[USER PROFILE\]"),
@@ -81,7 +81,8 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
     ("interrupted_turn", r"\[INTERRUPTED TURN"),
     ("change_card_results", r"\[CHANGE CARD RESULTS"),
     ("memory_received", r"\[MEMORY RECEIVED"),
-    (REPLY_FORMAT_LABEL, r"\[REPLY FORMAT RULES\]"),
+    # A run no person reads carries the slow-work paragraph of these rules alone.
+    (REPLY_FORMAT_LABEL, r"(?:\[REPLY FORMAT RULES\]|\(Slow work: )"),
     ("request_header", r"\[CURRENT USER REQUEST"),
 )
 
@@ -94,11 +95,12 @@ _MARKERS: Final[tuple[tuple[str, str], ...]] = (
 # prompt to those blocks. Anchoring to line start makes "the assembly emitted
 # this marker" and "the marker matched" the same statement.
 #
-# ``request_header`` is the one exception: the interactive-guidance paragraphs
-# before it end with ``)`` and no newline, so the header legitimately follows
-# them on the same line. The hyphenated form the assembly emits is scrubbed out
-# of every untrusted source before assembly; a bare ``[CURRENT USER REQUEST]``
-# is not, and can still count as a header hit here. That affects only the
+# ``request_header`` is the one exception. The assembly starts the header on its
+# own line (the reply-format rules before it end with a blank line); the
+# exemption stays so a header after a part that ends mid-line is still counted.
+# The hyphenated form the assembly emits is scrubbed out of every untrusted
+# source before assembly; a bare ``[CURRENT USER REQUEST]`` is not, and can
+# still count as a header hit here. That affects only the
 # breakdown (the span the panel trusts comes from the assembly, not from this
 # scan), so it cannot forge a boundary.
 #
@@ -195,7 +197,7 @@ _CLOSERS: Final[dict[str, re.Pattern[str]]] = {
 # The reply-format / tool-contract paragraphs the assembly appends after the
 # user's text. They open with a parenthesis at the start of a line and are the
 # only trailing blocks, so one anchored pattern covers all of them.
-_TRAILING_CONTRACTS: Final = re.compile(r"\n\n\((?:If |When )", re.MULTILINE)
+_TRAILING_CONTRACTS: Final = re.compile(r"\n\n\((?:If |When |Slow work: )", re.MULTILINE)
 
 # Blocks that ride along on EVERY turn rather than once at session start.
 # Grouped under one display label because individually they are a few hundred

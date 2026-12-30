@@ -36,7 +36,6 @@ from kiro_crew import platform_compat
 from kiro_crew import platform_compat_files as pcf
 from kiro_crew import snapshot as snap
 from kiro_crew.apps import registry
-from kiro_crew.apps.builtins.auto_improvement.backend import pr_watchers as W
 from kiro_crew.pod import runtime as pod_runtime
 from kiro_crew.pod.config import PodConfig
 
@@ -108,31 +107,6 @@ class TestRule1RemovingAGitTreeClearsTheReadOnlyBit:
         # Removed, not merely set aside: a `.partial-*` sibling is what a survivor becomes.
         assert [p.name for p in tmp_path.iterdir() if ".partial-" in p.name] == []
         assert any("Restored the previous checkout" in line for line in log)
-
-    def test_a_watchers_clone_is_removed_with_its_objects(
-        self, tmp_path: Path, read_only_objects: None
-    ) -> None:
-        reg = W.PRWatcherRegistry(
-            autostart=False, isolate_clone=False, clones_root=str(tmp_path / "clones")
-        )
-        mine = Path(reg._clone_dir("fp1"))
-        _plant_checkout(mine)
-
-        reg._cleanup_clone(W.WatcherState(fp="fp1", pr="x"), str(mine))
-
-        assert not mine.exists()
-
-    def test_an_unowned_clone_is_reclaimed_with_its_objects(
-        self, tmp_path: Path, read_only_objects: None
-    ) -> None:
-        reg = W.PRWatcherRegistry(
-            autostart=False, isolate_clone=False, clones_root=str(tmp_path / "clones")
-        )
-        orphan = tmp_path / "orphan"
-        _plant_checkout(orphan)
-
-        assert W._delete_clone_if_unowned(reg, orphan) is True
-        assert not orphan.exists()
 
     def test_a_replace_restore_replaces_a_live_checkout(
         self, tmp_path: Path, read_only_objects: None
@@ -323,16 +297,6 @@ _GIT_TREE_SITES = [
     ("apps/registry_pipeline/install_rollback.py", "_unpoison_rejected_checkout", "pkg_dir"),
     ("apps/registry_pipeline/install_clone.py", "_clone_build_app_locked", "pkg_dir"),
     ("apps/routes_uninstall.py", "_run_uninstall", "ws_dir"),
-    ("apps/builtins/auto_improvement/backend/pr_watchers.py", "setup_isolated_clone", "dest"),
-    (
-        "apps/builtins/auto_improvement/backend/pr_watchers.py",
-        "PRWatcherRegistry._cleanup_clone",
-        "clone",
-    ),
-    ("apps/builtins/auto_improvement/backend/pr_watchers.py", "_delete_clone_if_unowned", "child"),
-    ("apps/builtins/auto_improvement/spine/gate.py", "Gate.run_bug", "base_src.parent"),
-    ("apps/builtins/auto_improvement/spine/gate.py", "Gate._stage_test_only_base", "base_tree"),
-    ("apps/builtins/auto_improvement/spine/gate.py", "Gate._stage_test_only_base", "gitlink"),
     ("dashboard/handlers/themes.py", "_do_install", "tmp_root"),
     # A restored component tree can hold a git checkout (`workspace/` usually does).
     ("snapshot_restore.py", "_clear_store_directories", "entry"),

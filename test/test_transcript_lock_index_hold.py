@@ -325,6 +325,35 @@ def test_a_long_hold_is_logged_with_its_caller(tmp_path, monkeypatch, caplog) ->
     assert "test_a_long_hold_is_logged_with_its_caller" in held[0]
 
 
+@pytest.mark.parametrize("seam", ["publication_hold", "derive_messages", "derive_messages_chained"])
+def test_a_long_derivation_hold_names_its_caller_not_the_seam(
+    tmp_path, monkeypatch, caplog, seam
+) -> None:
+    log = _chat(tmp_path, rows=1)
+    monkeypatch.setattr(
+        history_locks, "_LONG_HOLD_LOG_S", -1.0
+    )  # flake-ok: a threshold below any hold, not a wait
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.history"):
+        if seam == "publication_hold":
+            with log.publication_hold(KEY):
+                pass
+        else:
+            getattr(log, seam)(KEY)
+
+    held = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.history" and "held the transcript lock" in r.getMessage()
+    ]
+    assert len(held) == 1
+    entry, caller = held[0].split(" at ", 1)[1].split(" < ")
+    assert entry.startswith("history_derivation.py:")
+    assert entry.endswith(f" {seam}")
+    assert caller.startswith("test_transcript_lock_index_hold.py:")
+    assert caller.endswith(" test_a_long_derivation_hold_names_its_caller_not_the_seam")
+
+
 @contextlib.contextmanager
 def _held(base: Path, *, other_spelling: bool) -> Iterator[None]:
     """A thread named ``test-holder`` holds the chat's lock until the block ends.

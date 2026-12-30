@@ -239,6 +239,38 @@ def _scan_bare_secret_runs(text: str, origin: str) -> list[Leak]:
     return found
 
 
+#: An ``args`` value that says where a secret lives and does not hold it: an environment
+#: variable (``env:GITHUB_TOKEN``), a keychain item, a secret file, a CI secrets
+#: expression. The whole value must match, so nothing can follow the name.
+_SECRET_REFERENCE_RE = re.compile(
+    r"env:[A-Z_][A-Z0-9_]*"
+    r"|keychain:[A-Za-z0-9][A-Za-z0-9._@/-]*"
+    r"|file:(?:/|~/|\./|\.\./)[A-Za-z0-9._/~-]*"
+    r"|\$\{\{[ \t]*secrets\.[A-Za-z_][A-Za-z0-9_]*[ \t]*\}\}"
+)
+#: A run of letters and digits this long reads as a generated value, not as a name. By
+#: form the two cannot be told apart, so such a value is not taken for a reference.
+_GENERATED_RUN_RE = re.compile(r"[A-Za-z0-9]{15,}")
+
+
+def _is_secret_reference(value: str) -> bool:
+    """Whether an ``args`` value names where a secret lives, in one of the forms above.
+
+    The refusal for a credential in ``args`` tells the owner to pass a reference. With a
+    label in front, the detectors take any value of some length for the secret itself,
+    so an option whose value is a reference is not read as ``--flag=value``. The value
+    is still scanned as written, in the JSON text of the list.
+
+    A value with more than two digits is not taken for a reference either: a key cut
+    into short parts (a UUID, ``sk-`` segments) holds many, and a name holds few.
+    """
+    return (
+        _SECRET_REFERENCE_RE.fullmatch(value) is not None
+        and _GENERATED_RUN_RE.search(value) is None
+        and sum(char.isdigit() for char in value) <= 2
+    )
+
+
 def scan_text(text: str, origin: str) -> list[Leak]:
     """Hard credential findings in *text*. A finding aborts the build."""
     leaks: list[Leak] = []
@@ -275,6 +307,34 @@ def scan_text(text: str, origin: str) -> list[Leak]:
     if _CANONICAL_REDACTOR is not None:
         try:
             _, warnings = _CANONICAL_REDACTOR(text)
+            # A base64 block wrapped over lines is read as the run it wraps, by the same
+            # redactor, so a wrapped block answers as its one-run form does. The reader is
+            # the repo's own and is imported here, where the redactor is known to import.
+            from kiro_crew.security.redaction import _wrapped_b64_runs
+
+            # The redactor decodes both base64 alphabets, so a block is read in each.
+            seen: set[str] = set()
+            literal = ("Redacted credential pattern (", "Redacted token parameter value (")
+            # An indented block (a Markdown code block, the body of a list item) is read
+            # too, with each line's leading spaces and tabs removed. A blank line ends it.
+            views = dict.fromkeys((text, re.sub(r"(?m)^[ \t]+", "", text)))
+            for view, urlsafe in ((view, flag) for view in views for flag in (False, True)):
+                for run in _wrapped_b64_runs(view, urlsafe=urlsafe):
+                    # Two words a line break apart are a run too. One under this module's
+                    # own floor for a base64 run is too short to hide a credential.
+                    standard = run.replace("-", "+").replace("_", "/")
+                    # A run that is hex digits from end to end is wrapped hex, which the
+                    # redactor would read as hex. That is left as on main: not read here.
+                    hex_only = _BARE_SECRET_HEX_ONLY_RE.match(run)
+                    if run not in seen and _B64_RUN_RE.fullmatch(standard) and not hex_only:
+                        seen.add(run)
+                        # Lines that wrap no encoding join into words, so a literal
+                        # match on the join is no finding (`pypi-package` over
+                        # `metadata-configuration`). An exempt-list, not a keep-list: a
+                        # warning this scan does not know, the redactor's "unavailable"
+                        # among them, still refuses, so a renamed text refuses more.
+                        found = _CANONICAL_REDACTOR(run)[1]
+                        warnings.extend(w for w in found if not w.startswith(literal))
         except Exception:  # a detector fault must not become a silent pass
             warnings = ["credential redactor raised; treating the content as unscannable"]
         for warning in warnings:

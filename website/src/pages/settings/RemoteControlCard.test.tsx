@@ -290,6 +290,43 @@ describe('RemoteControlCard', () => {
     expect(effect.querySelector('code')).toHaveTextContent(/^kirocrew remote-control on$/)
   })
 
+  it('shows the relay endpoint id with a copy button only while connected', async () => {
+    const id = '3wceq35zisecvpblib4jncx2g4v4sqxz'
+    get.mockResolvedValue(state({ requested: true, running: true, endpoint_id: id }))
+    const { queryClient, unmount } = renderWithProviders(<RemoteControlCard />)
+    const row = await screen.findByTestId('remote-control-endpoint-id')
+    expect(row).toHaveTextContent(`Endpoint ID ${id}`)
+    fireEvent.click(within(row).getByRole('button', { name: 'Copy endpoint ID' }))
+    await waitFor(() => expect(copyCode).toHaveBeenCalledWith(id))
+
+    // A failed refresh keeps the cached status, but not its id to copy.
+    get.mockRejectedValue(new ApiError(502, 'bad gateway'))
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: ['remote-control'] })
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent('bad gateway')
+    expect(screen.queryByTestId('remote-control-endpoint-id')).toBeNull()
+    unmount()
+
+    // So does a refused refresh (an expired session), which shows no error notice.
+    get.mockResolvedValue(state({ requested: true, running: true, endpoint_id: id }))
+    const refused = renderWithProviders(<RemoteControlCard />)
+    await screen.findByTestId('remote-control-endpoint-id')
+    get.mockRejectedValue(new ApiError(403, 'owner only'))
+    await act(async () => {
+      await refused.queryClient.refetchQueries({ queryKey: ['remote-control'] })
+    })
+    await waitFor(() => expect(screen.queryByTestId('remote-control-endpoint-id')).toBeNull())
+    refused.unmount()
+
+    // A stale id on a card that is not connected stays hidden.
+    get.mockResolvedValue(state({ requested: true, running: false, endpoint_id: id }))
+    renderWithProviders(<RemoteControlCard />)
+    await screen.findByTestId('remote-control-card')
+    expect(screen.queryByTestId('remote-control-endpoint-id')).toBeNull()
+    expect(screen.queryByText(id)).toBeNull()
+  })
+
   it('offers a copy button for the turn-on command, before and after the click', async () => {
     get.mockResolvedValue(state({ requested: true, running: true }))
     put.mockResolvedValue(state({}))

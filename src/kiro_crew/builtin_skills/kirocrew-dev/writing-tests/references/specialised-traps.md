@@ -87,6 +87,10 @@ Moved verbatim from the writing-tests `SKILL.md` core (Checklist).
       from the code under test without a per-test reset
 - [ ] Nothing can block forever: every await the test itself must unblock is wrapped in a
       bounded `wait_for`; no `sleep(0.05)` standing in for "let the other task register"
+- [ ] No `while busy(): await asyncio.sleep(0)`, in a fake clock or anywhere else: await
+      the tasks or an `Event` (testing-conventions, class 2)
+- [ ] A test double takes what the real function takes: a wrapper forwards
+      `*args, **kwargs`, a replacement matches the signature or uses `create_autospec`
 - [ ] A test of a coalescing / single-flight path holds the shared operation open (a
       gated stub) until every reader has registered, then releases it — an instant stub
       lets the leader finish before the others arrive, and a done future never yields

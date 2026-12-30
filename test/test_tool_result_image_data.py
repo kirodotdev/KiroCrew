@@ -150,19 +150,30 @@ def test_a_kiro_cli_json_item_carrying_an_image_shows_no_base64(blocks, expected
             assert json.loads(output) == {"content": want}, parser
 
 
-#: A block that carries ``data`` but is not an image: the scrub must leave it alone.
-_AUDIO = {"type": "audio", "data": "UklGRgAAAABXQVZF", "mimeType": "audio/wav"}
+#: What any other binary value reads as in a serialised result.
+BINARY_DATA_OMITTED = "[binary data omitted]"
+_AUDIO = {"type": "audio", "data": _B64, "mimeType": "audio/wav"}
+_OMITTED_AUDIO = {**_AUDIO, "data": BINARY_DATA_OMITTED}
 
 
 @pytest.mark.parametrize(
     "raw_output",
     [
-        {"items": [{"Json": {"content": [_AUDIO]}}]},
         {"response": "ok", "message": "ok", "data": "QUJD"},
-        {"result": {"content": [_AUDIO], "data": "QUJD"}, "error": None},
+        {"result": {"data": "QUJD", "blob": "QUJD"}, "error": None},
         {"response": "ok", "imageBase64Urls": [], "content": "not-a-list"},
+        {"response": "data: 42", "url": "data:text/plain,hello", "type": "text", "data": "x"},
+        {"response": 'data: {"thumbnail":"data:image/png;base64,QUJD","status":"failed"}'},
+        {"response": 'data:application/json;{"thumb":"x;base64,QUJD","status":"failed"}'},
     ],
-    ids=["kiro-cli-json-audio", "kas-flat-no-image", "codex-audio", "empty-image-list"],
+    ids=[
+        "kas-flat-no-image",
+        "codex-untyped-data",
+        "empty-image-list",
+        "non-base64-data-text",
+        "text-record-that-starts-with-data",
+        "json-record-after-a-media-type",
+    ],
 )
 def test_a_result_without_an_image_field_is_serialised_as_before(raw_output):
     """Byte for byte the dump an unscrubbed object gives, on both parsers."""
@@ -252,4 +263,111 @@ def test_a_kiro_cli_json_item_with_an_image_and_no_text_block_dumps_without_the_
     }
     for parser, output in _outputs(frame).items():
         _assert_no_base64(output)
-        assert json.loads(output) == {"content": [_OMITTED_MCP_IMAGE, _AUDIO]}, parser
+        assert json.loads(output) == {"content": [_OMITTED_MCP_IMAGE, _OMITTED_AUDIO]}, parser
+
+
+_PDF_SOURCE = {"type": "base64", "media_type": "application/pdf", "data": _B64}
+_ANTHROPIC_IMAGE = {
+    "type": "image",
+    "source": {"type": "base64", "media_type": "image/jpeg", "data": _B64},
+}
+_RESOURCE_BLOB = {
+    "type": "resource",
+    "resource": {"uri": "file:///spool/a.pdf", "mimeType": "application/pdf", "blob": _B64},
+}
+
+
+def _json_item(content: Any) -> dict[str, Any]:
+    return {"items": [{"Json": {"content": content}}]}
+
+
+#: Every blob shape the scrub covers, each as the ``rawOutput`` that carries it.
+_BLOB_SHAPES = {
+    "audio-beside-text": _json_item([_MCP_TEXT, _AUDIO]),
+    "resource-blob-beside-text": _json_item([_MCP_TEXT, _RESOURCE_BLOB]),
+    "flat-resource-blob": _json_item([_MCP_TEXT, {"type": "resource", "blob": _B64}]),
+    "pdf-document-source": _json_item([_MCP_TEXT, {"type": "document", "source": _PDF_SOURCE}]),
+    "image-url-data-url": _json_item(
+        [_MCP_TEXT, {"type": "image_url", "image_url": {"url": _DATA_URL}}]
+    ),
+    "capitalised-image-type": _json_item([_MCP_TEXT, {**_MCP_IMAGE, "type": "Image"}]),
+    "content-is-a-dict": {"items": [{"Json": {"content": _MCP_IMAGE}}]},
+    "image-and-audio-no-text": _json_item([_MCP_IMAGE, _AUDIO]),
+    "anthropic-image-source-and-audio": _json_item([_ANTHROPIC_IMAGE, _AUDIO]),
+    "image-url-key-and-audio": _json_item([{"type": "image", "url": _DATA_URL}, _AUDIO]),
+    "structured-content-image-and-audio": {
+        "items": [
+            {"Json": {"content": [_MCP_TEXT, _AUDIO], "structuredContent": {"image": _MCP_IMAGE}}}
+        ]
+    },
+    "image-at-depth-3": {"result": {"result": {"content": [_MCP_TEXT, _MCP_IMAGE]}}},
+    "json-item-under-result-items": {"result": {"items": [{"Json": _json_item([_MCP_IMAGE])}]}},
+    "image-base64-urls-string": {"response": _TEXT, "imageBase64Urls": _DATA_URL},
+    "flat-anthropic-image": {"content": [_ANTHROPIC_IMAGE]},
+    "flat-structured-content-image": {"structuredContent": {"content": [_MCP_IMAGE]}},
+    "flat-audio": {"content": [_AUDIO]},
+    "image-base64-urls-object-entry": {"response": _TEXT, "imageBase64Urls": [{"url": _DATA_URL}]},
+    "data-url-with-spaces-around-the-flag": {"response": f"data:image/png; base64 ,{_B64}"},
+    "data-url-with-an-apostrophe-in-a-parameter": {
+        "attachment": f"data:application/pdf;name=O'Brien.pdf;base64,{_B64}"
+    },
+    "data-url-with-an-extended-parameter-name": {
+        "attachment": f"data:application/pdf;name*=utf-8''r%C3%A9sum%C3%A9.pdf;base64,{_B64}"
+    },
+    "data-url-with-a-long-header": {
+        "attachment": f"data:application/pdf;name={'a%20' * 100}.pdf;base64,{_B64}"
+    },
+    "data-url-string-value": {
+        "response": _TEXT,
+        "screenshot": _DATA_URL.upper()[:5] + _DATA_URL[5:],
+    },
+}
+
+
+@pytest.mark.parametrize("raw_output", list(_BLOB_SHAPES.values()), ids=list(_BLOB_SHAPES))
+def test_a_result_carrying_any_blob_shape_shows_no_base64(raw_output):
+    frame = {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tc-blob",
+        "status": "completed",
+        "rawOutput": raw_output,
+    }
+    for parser, output in _outputs(frame).items():
+        _assert_no_base64(output)
+        if output:
+            assert IMAGE_DATA_OMITTED in output or BINARY_DATA_OMITTED in output, parser
+
+
+def test_the_scrub_names_an_image_as_an_image_and_anything_else_as_binary():
+    from kiro_crew.acp._dispatch import _without_image_data
+
+    scrubbed = _without_image_data(
+        {
+            "content": [
+                _ANTHROPIC_IMAGE,
+                _AUDIO,
+                _RESOURCE_BLOB,
+                {"type": "image_url", "image_url": {"url": _DATA_URL}},
+                {"type": "file", "url": "data:application/pdf;base64,QUJD"},
+            ]
+        }
+    )
+    assert scrubbed["content"] == [
+        {**_ANTHROPIC_IMAGE, "source": {**_ANTHROPIC_IMAGE["source"], "data": IMAGE_DATA_OMITTED}},
+        _OMITTED_AUDIO,
+        {**_RESOURCE_BLOB, "resource": {**_RESOURCE_BLOB["resource"], "blob": BINARY_DATA_OMITTED}},
+        {"type": "image_url", "image_url": {"url": IMAGE_DATA_OMITTED}},
+        {"type": "file", "url": BINARY_DATA_OMITTED},
+    ]
+
+
+def test_the_scrub_walks_a_deeply_nested_result_without_recursing():
+    from kiro_crew.acp._dispatch import _without_image_data
+
+    deep: Any = {"content": [_MCP_IMAGE]}
+    for _ in range(5000):
+        deep = {"result": deep}
+    node = _without_image_data(deep)
+    for _ in range(5000):
+        node = node["result"]
+    assert node == {"content": [_OMITTED_MCP_IMAGE]}

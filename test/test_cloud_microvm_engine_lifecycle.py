@@ -220,13 +220,23 @@ class TestTheControlSecretExistsBeforeTheVmReadsIt:
         """The call is shelled out like the rest of this lane, and the IAM action it
         names is what an operator's policy has to allow -- so a typo here is a
         permission error at teardown and a node nobody can remove."""
-        import inspect
-
         from kiro_crew.cloud.microvm import engine as engine_mod
 
-        source = inspect.getsource(engine_mod._deregister_node)
-        assert "ssm:DeregisterManagedInstance" in source
-        assert "deregister-managed-instance" in source
+        seen: list[tuple[list, str]] = []
+
+        def _call(args, profile, region, **kw):
+            seen.append((list(args), kw["action"]))
+            return {}
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(engine_mod, "checked_json", _call)
+            engine_mod._deregister_node("mi-0123", profile="p", region="us-east-1")
+        assert seen == [
+            (
+                ["ssm", "deregister-managed-instance", "--instance-id", "mi-0123"],
+                "ssm:DeregisterManagedInstance",
+            )
+        ]
 
     def test_the_delete_is_scheduled_not_forced(self):
         """The recovery window is the only thing that makes a mistaken teardown

@@ -106,7 +106,8 @@ function createDesktopAgentHotkey({ globalShortcut, reservations, parseRecordedH
    * when either refuses, the previous chord is put back as it was.
    *
    * @param {{ configured: string, active: boolean, previous?: string }} want
-   *   `previous` is the chord configured before this change, restored on a refusal
+   *   `previous` is the chord configured before this change, restored on a refusal;
+   *   the same chord keeps its reservation when it could not be registered
    * @returns {"" | "reserved" | "unavailable"}
    */
   function apply({ configured, active, previous = live }) {
@@ -128,7 +129,7 @@ function createDesktopAgentHotkey({ globalShortcut, reservations, parseRecordedH
       return "";
     }
     reserve(restore);
-    if (restore && active && tryRegister(restore)) live = restore;
+    if (restore && restore !== configured && tryRegister(restore)) live = restore;
     return "unavailable";
   }
 

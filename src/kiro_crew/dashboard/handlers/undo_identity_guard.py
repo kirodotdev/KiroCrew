@@ -34,6 +34,17 @@ REQ_CARD_UNDO_CREWMATE_EXPECT = "card_undo_crewmate_expect"
 #: refuse every write.
 EXPECT_NO_MEMBER_ID = "\x00no-member-id"
 
+#: ``request[...]`` key for the ``source`` the record must still hold when it is
+#: written. Set beside the key above for an ``owner_remote`` credential alone, which
+#: may write only the Bots it made: ``source`` can change while ``member_id`` stays.
+REQ_CREWMATE_EXPECT_SOURCE = "crewmate_expect_source"
+
+#: ``request[...]`` key for a callable the create, the update and the delete of a Bot run
+#: under the lock on the config file, right before they change it. What it raises refuses
+#: the write and reaches the caller of the route. Set for an ``owner_remote`` credential
+#: alone (``crew_api_owner_bot_config.run_twin``), whose grant may end meanwhile.
+REQ_CREWMATE_BEFORE_WRITE = "crewmate_before_write"
+
 
 def identity_mismatch(expected: Any, current: Any) -> bool:
     """Whether a recorded identity and the live one disagree enough to refuse.

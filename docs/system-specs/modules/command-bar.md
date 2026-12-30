@@ -409,7 +409,8 @@ stale window.
   it would never turn off, so the cue lives on the active OPTION. The one state with no option
   to highlight is an empty scope (`rowCount === 0`), and there the field carries the ring
   instead — a keyboard user is never left with no cue.
-- Opening a session — an attention or recent row on the root, or a row of the sessions view —
+- Opening a session — New Session, Ask the agent, an app's command, an attention or recent row on
+  the root, or a row of the sessions view —
   leaves the caret in that session's composer once the bar has closed, the outcome a sidebar
   click has. The bar says so itself (`focusComposerForOpenedSession` /
   `focusComposerForResumedSession` in `composerFocus.ts`) rather than leaning on the composer's
@@ -423,6 +424,8 @@ stale window.
   unwinds and evicts, and the page would file that text under the evicted key. A rejected switch
   gets no focus from the bar: the selection unwinds to the origin, the pane notice explains the
   gesture, and the composer's own autofocus treats that key transition as it treats any other.
+  A session the bar has just made is the exception: it stays selected when its first read fails,
+  so the caret goes to its composer.
   A fulfilment the user has already moved past focuses nothing, as the `switchSlot.fulfilled`
   reducer ignores it. Two switches to the same key can overlap (a second gesture, or the chat
   page's mount-time `switchSlot(activeSlot)` when the bar was used from another page); when the
@@ -485,6 +488,7 @@ stale window.
 | the folders view's query key nests under `['chat-folders']` (`CommandBarOverlay.folders.test.tsx`) | a sidebar folder write leaves the bar listing folders that were renamed, moved or deleted |
 | the folders view offers a Bot's home only while the Sessions list draws it, and its key carries the listed sessions' folders (`CommandBarOverlay.folders.test.tsx`) | a pick reveals a folder with no row and lands on nothing |
 | that query holds its rows across that key part, and the selection follows its row, in either direction (`CommandBarOverlay.folders.test.tsx`) | a session entering or leaving the list blanks the view, or moves the reader's selection onto another folder |
+| Ask the agent and an app's command leave Split View, as New Session does (`CommandBarOverlay.test.tsx`, `CommandBarOverlay.contributedCommands.test.tsx`; the page: `ChatPage.reopenLeavesSplit.test.tsx`) | the text waits, or is already at work, in a new chat that is not on the screen |
 | in split view the caret goes only to the pane whose `data-pane-slot` is the opened key (`paletteOpenSessionFocusesPaneComposer.test.tsx`) | keystrokes land in a pane bound to a session the gesture did not open |
 | every `['apps']` reader goes through the one api call | a divergent shape silently poisons the shared cache |
 | no builtin declares both `ui.overlays` and `ui.entry` | origin downgrade on restart refuses its own slot |

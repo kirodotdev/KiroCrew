@@ -816,7 +816,13 @@ class TestOneEnforcementPointForEnumeratedReads:
         src_dir = pathlib.Path(__file__).resolve().parents[1] / "src/kiro_crew"
         tree = ast.parse((src_dir / "skills_body_reads.py").read_text(encoding="utf-8"))
 
-        wanted = {"_cached_frontmatter", "load_skill", "_read_enumerated_skill_bytes"}
+        wanted = {
+            "_cached_frontmatter",
+            "load_skill",
+            "load_selected_skill",
+            "_read_project_skill_text",
+            "_read_enumerated_skill_bytes",
+        }
         found: dict[str, ast.FunctionDef] = {}
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name in wanted:
@@ -838,10 +844,15 @@ class TestOneEnforcementPointForEnumeratedReads:
 
         offenders: list[str] = []
 
-        for name in ("_cached_frontmatter", "load_skill"):
+        for name in ("_cached_frontmatter", "_read_project_skill_text"):
             names = [c for c, _ in calls(found[name])]
             if "_read_enumerated_skill_bytes" not in names:
                 offenders.append(f"{name}() no longer reads through _read_enumerated_skill_bytes")
+        # The two project body readers share that one confined read.
+        for name in ("load_skill", "load_selected_skill"):
+            names = [c for c, _ in calls(found[name])]
+            if "_read_project_skill_text" not in names:
+                offenders.append(f"{name}() no longer reads through _read_project_skill_text")
 
         # The metadata reader must not read the file itself. load_skill is NOT
         # swept for this: its global-skills and extra-path branches read directly
@@ -1225,16 +1236,14 @@ class TestProjectSkillsIndexConfinement:
             )
         skill_trust.grant_project_trust(project)
         loader = SkillsLoader(skills_path=tmp_path / "home-skills", install_builtins=False)
-        original_load = loader.load_skill
+        original_load = loader.load_selected_skill
         reads: list[tuple[str, int | None]] = []
 
-        def recording_load(
-            name: str, project_dir=None, *, max_bytes: int | None = None
-        ) -> str | None:
+        def recording_load(name: str, *args, max_bytes: int | None = None, **kwargs) -> str | None:
             reads.append((name, max_bytes))
-            return original_load(name, project_dir, max_bytes=max_bytes)
+            return original_load(name, *args, max_bytes=max_bytes, **kwargs)
 
-        loader.load_skill = recording_load  # type: ignore[method-assign]
+        loader.load_selected_skill = recording_load  # type: ignore[method-assign]
 
         context = loader.get_context(
             budget=None,

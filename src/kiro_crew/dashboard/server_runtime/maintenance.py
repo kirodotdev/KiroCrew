@@ -2,19 +2,22 @@
 
 The warm-mint scavenge and its cleanup, the local decision model, the session search
 indexer with the Older Sessions listing index build it runs first, the knowledge
-orphan reclaim, the data home's owner-only mode repair, the pinned-session order
-load, the own-address read for the ssh self-target floor, and the carry-over of an
-install that used Kiro CLI.
+orphan reclaim, the data home's owner-only mode repair, the old desktop driver's file
+removal, the pinned-session order load, the own-address read for the ssh self-target
+floor, and the carry-over of an install that used Kiro CLI.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import TYPE_CHECKING
 
 from aiohttp import web
 
 if TYPE_CHECKING:
+    import functools
+
     from kiro_crew.dashboard.server import (
         _OWN_HOST_WARM_TASKS,
         DashboardState,
@@ -22,6 +25,7 @@ if TYPE_CHECKING:
         data_home,
         logger,
         shutdown_event,
+        subprocess_executor,
         tighten_data_home,
         warm_own_host_names,
     )
@@ -94,11 +98,18 @@ def _kick_local_decision_model(state: DashboardState) -> None:
     listener is serving and a switch made meanwhile is never undone by a stale read.
     """
 
+    loop = asyncio.get_running_loop()
+
+    def _tell_dashboards() -> None:
+        # Who gets a decision's text changes with it, so open cards read their answers again.
+        with contextlib.suppress(RuntimeError):  # The loop closed: no dashboard is left.
+            loop.call_soon_threadsafe(state.push_refresh, "decisions")
+
     async def _resume() -> None:
         try:
             from kiro_crew.dashboard.handlers.decisions import resume_local_decision_model
 
-            preset = await resume_local_decision_model()
+            preset = await resume_local_decision_model(_tell_dashboards)
         except Exception:  # noqa: BLE001 - an optional subsystem never fails the gateway
             logger.warning("local decision model: resume at startup failed", exc_info=True)
             return
@@ -131,6 +142,31 @@ def _kick_display_verdicts(state: DashboardState) -> None:
             logger.warning("display verdicts could not be enabled", exc_info=True)
 
     task = asyncio.create_task(_display_verdicts_enable())
+    state._background_tasks.add(task)
+    task.add_done_callback(state._background_tasks.discard)
+
+
+def _kick_driver_removal(state: DashboardState) -> None:
+    """Remove the old downloaded desktop driver's files, post-bind, off the loop.
+
+    ``computer_use.driver_removal_migration`` lstats a closed list under
+    ``<data-home>/computer-use/`` and removes what an older release installed there. It
+    runs on a worker thread after the listener is serving, every start: an entry it
+    could not remove (a file held open on Windows) is tried again at the next one.
+    """
+
+    def _remove_in_thread() -> None:
+        from kiro_crew.computer_use import driver_removal_migration
+
+        driver_removal_migration.run(data_home())
+
+    async def _driver_removal() -> None:
+        try:
+            await asyncio.to_thread(_remove_in_thread)
+        except Exception:  # noqa: BLE001 -- a leftover file never fails the gateway
+            logger.warning("computer use: removing the old driver's files failed", exc_info=True)
+
+    task = asyncio.create_task(_driver_removal())
     state._background_tasks.add(task)
     task.add_done_callback(state._background_tasks.discard)
 
@@ -174,8 +210,11 @@ def _kick_owner_only_sweep(state: DashboardState) -> None:
     owner-only from creation, and the sweep changes modes without opening a file,
     so it releases no lock a store's connection holds. ``shutdown_event`` ends the
     walk at its next entry, so a stopping gateway does not wait out the sweep's
-    budget in the executor.
+    budget in the executor. It takes its turn in the quiet queue, which starts it at
+    most a minute after the last saved chat is back, headless included, and after ready in
+    the API-only server, which brings none back.
     """
+    from kiro_crew.dashboard import quiet_queue
 
     def _sweep_in_thread() -> None:
         tighten_data_home(data_home(), should_stop=shutdown_event.is_set)
@@ -186,9 +225,7 @@ def _kick_owner_only_sweep(state: DashboardState) -> None:
         except Exception:  # noqa: BLE001 -- a permission repair never fails the gateway
             logger.warning("owner-only sweep of the data home failed", exc_info=True)
 
-    task = asyncio.create_task(_owner_only_sweep())
-    state._background_tasks.add(task)
-    task.add_done_callback(state._background_tasks.discard)
+    quiet_queue.run_when_quiet(state, quiet_queue.OWNER_ONLY_SWEEP, _owner_only_sweep)
 
 
 def _kick_session_search_index(state: DashboardState) -> None:
@@ -211,20 +248,22 @@ def _kick_session_search_index(state: DashboardState) -> None:
     before unlinking the transcript and aborts if it cannot).
 
     What is left here is supervision: start the child, restart it if it dies,
-    stop it when this gateway stops. Three things retire the child, and the
-    order matters because the first two can be skipped: this task's ``finally``
-    asks it to stop, ``daemon=True`` has ``multiprocessing`` reap it at
-    interpreter exit, and failing both the child retires ITSELF once it sees this
-    process is gone. Only the third survives a hard exit — the shutdown and
-    restart paths can end this process with ``os._exit``, which runs no
-    ``atexit`` handler, so neither parent-side path is guaranteed to run. That is
-    why the child re-checks its parent on a short slice rather than once per pass:
-    it bounds how long an orphan can keep indexing beside its replacement.
+    stop it when this gateway stops. This task's ``finally`` does that when the task is
+    cancelled. The exit and the in-place restart end this process with the task still
+    running, so the same stop is registered with ``pre_exec_stops``, which both run: a
+    child that outlived this process would go on writing the index under a copy of the
+    data home made after the stop. A gateway that dies runs neither, and the child
+    retires ITSELF once it sees this process is gone, which it re-checks on a short slice
+    rather than once per pass.
 
     A failure to keep a child running is logged once and then left alone: a
     missing row costs one scanned file, so the honest response to an indexer that
     will not stay up is to keep serving searches from the transcripts.
+
+    First in the quiet queue: its turn lasts until the search warm-up is done, and the
+    supervision goes on after it.
     """
+    from kiro_crew.dashboard import quiet_queue
 
     # The child's own pass cadence lives with the loop that honours it, in
     # ``history_index_worker``. Blocking calls (``Process.start`` costs a fresh
@@ -269,7 +308,8 @@ def _kick_session_search_index(state: DashboardState) -> None:
         schema is current, off the loop and after readiness. ``shutdown_event``
         stops the build at its next check and skips the warm-up. Best effort: a
         failed build leaves the index for the first listing to build, and a failed
-        warm-up only means the first search pays that cost itself.
+        warm-up only means the first search pays that cost itself. Last, the index's
+        rows are kept on disk for the next start.
         """
         log = state.conversation_log
         if log is None:
@@ -287,6 +327,12 @@ def _kick_session_search_index(state: DashboardState) -> None:
             log.warm_search()
         except Exception:  # noqa: BLE001 — a warm-up must never stop indexing
             logger.warning("Session search warm-up failed", exc_info=True)
+        save_listing = getattr(log, "save_listing_index", None)
+        if save_listing is not None and not shutdown_event.is_set():
+            try:
+                save_listing()
+            except Exception:  # noqa: BLE001 -- the next start reads them
+                logger.warning("Session listing index save failed", exc_info=True)
 
     async def _session_vector_fill() -> None:
         """Embed the chunk store's pending text while ``session.semantic_search`` is on.
@@ -312,7 +358,7 @@ def _kick_session_search_index(state: DashboardState) -> None:
         finally:
             fill.close()
 
-    async def _session_index_supervisor() -> None:
+    async def _session_index_supervisor(warmed: asyncio.Event) -> None:
         log = state.conversation_log
         if log is None:
             # No transcript store on this gateway: nothing to index, and the
@@ -320,12 +366,22 @@ def _kick_session_search_index(state: DashboardState) -> None:
             return
         # Deferred import, per ``no-new-work-on-gateway-boot-path``: this module
         # is reached only once the listener is already serving.
-        from kiro_crew.history_index_worker import SessionIndexWorkerSupervisor
+        from kiro_crew.history_index_worker import EXIT_GRACE_SECS, SessionIndexWorkerSupervisor
+        from kiro_crew.pre_exec_stops import register_pre_exec_stop
 
         # The supervisor refuses a transcript directory that is not an existing
         # absolute path, because the child would otherwise resolve it against
         # its own working directory and create it there.
         supervisor = SessionIndexWorkerSupervisor(log._dir)
+
+        async def _end_with_the_gateway() -> None:
+            supervisor.request_stop()
+            await asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(),
+                functools.partial(supervisor.reap, grace_secs=EXIT_GRACE_SECS),
+            )
+
+        unregister = register_pre_exec_stop("Session search index writer", _end_with_the_gateway)
         fill_task: "asyncio.Task[None] | None" = None
         try:
             await asyncio.to_thread(_migrate_index_schema)
@@ -339,6 +395,7 @@ def _kick_session_search_index(state: DashboardState) -> None:
             # exits immediately.
             await asyncio.to_thread(supervisor.start)
             await asyncio.to_thread(_warm_search)
+            warmed.set()
             if not supervisor.gave_up:
                 # The fill drains what the worker chunks, so it lives as long as
                 # the worker's supervision does.
@@ -364,6 +421,7 @@ def _kick_session_search_index(state: DashboardState) -> None:
             supervisor.request_stop()
             try:
                 await asyncio.shield(asyncio.to_thread(supervisor.reap))
+                unregister()
             except asyncio.CancelledError:
                 # Cancelled mid-reap. The signal is already delivered and the
                 # child is daemonic, so ``multiprocessing`` reaps it at
@@ -373,9 +431,16 @@ def _kick_session_search_index(state: DashboardState) -> None:
             except Exception:  # noqa: BLE001 — the loop may already be closing
                 logger.warning("Session search index writer did not stop cleanly", exc_info=True)
 
-    task = asyncio.create_task(_session_index_supervisor())
-    state._background_tasks.add(task)
-    task.add_done_callback(state._background_tasks.discard)
+    async def _start_and_warm() -> None:
+        warmed = asyncio.Event()
+        task = asyncio.create_task(_session_index_supervisor(warmed))
+        state._background_tasks.add(task)
+        task.add_done_callback(state._background_tasks.discard)
+        # A supervisor that ends before its warm-up ends this turn too.
+        task.add_done_callback(lambda _task: warmed.set())
+        await warmed.wait()
+
+    quiet_queue.run_when_quiet(state, quiet_queue.SEARCH_WARM_UP, _start_and_warm)
 
 
 def _kick_knowledge_orphan_reclaim(state: DashboardState) -> None:
@@ -399,7 +464,9 @@ def _kick_knowledge_orphan_reclaim(state: DashboardState) -> None:
     sweep therefore runs inside the store's ``maintenance_window``: it waits
     for in-flight ingestion to drain, holds new ingestion off while it runs,
     and is skipped (logged, never forced) if ingestion does not drain in time.
+    It takes its turn in the quiet queue.
     """
+    from kiro_crew.dashboard import quiet_queue
 
     def _reclaim_in_thread() -> None:
         store = state._knowledge_store
@@ -467,15 +534,19 @@ def _kick_knowledge_orphan_reclaim(state: DashboardState) -> None:
             logger.warning("Knowledge store orphan reclaim failed", exc_info=True)
         # The memory prebuild follows the knowledge maintenance rather than racing
         # it: both are O(data) CPU passes, and the one a session waits on should
-        # not share the cores with the other.
+        # not share the cores with the other. A task of its own: it can wait minutes
+        # for memory preparation, which must not hold the jobs behind this one.
+        task = asyncio.create_task(_memory_prebuild())
+        state._background_tasks.add(task)
+        task.add_done_callback(state._background_tasks.discard)
+
+    async def _memory_prebuild() -> None:
         try:
             await _prebuild_memory_after_preparation(state)
         except Exception:  # noqa: BLE001 -- a warm-up must never take the gateway down
             logger.warning("Memory prebuild failed", exc_info=True)
 
-    task = asyncio.create_task(_knowledge_orphan_reclaim())
-    state._background_tasks.add(task)
-    task.add_done_callback(state._background_tasks.discard)
+    quiet_queue.run_when_quiet(state, quiet_queue.KNOWLEDGE_SWEEP, _knowledge_orphan_reclaim)
 
 
 async def _prebuild_memory_after_preparation(

@@ -143,6 +143,8 @@ class Answer:
     value: object
     p: float
     confidence: float | None = None
+    #: For a ``Choice``: the most that any other option can have, when the provider says.
+    next_p: float | None = None
 
 
 Answers = dict[str, Answer]

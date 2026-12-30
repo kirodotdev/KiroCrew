@@ -18,6 +18,7 @@ import argparse
 from typing import TYPE_CHECKING
 
 from kiro_crew import cli_help
+from kiro_crew.artifact_store.images import IMAGE_NEEDS_PICTURE
 from kiro_crew.cli_arg_types import interval_secs, non_negative_int, positive_int
 from kiro_crew.cron_service import approval_modes as job_modes
 from kiro_crew.cron_service.model import (
@@ -286,7 +287,8 @@ Examples:
     cron_add.add_argument(
         "message",
         help="Message to send to the agent. For a --script job this is ctx.message; "
-        "for a --command job it is recorded but not used.",
+        "for a --command job it is recorded as typed but not used. Otherwise '-' reads "
+        "it from a piped stdin (keeps double quotes Windows PowerShell 5.1 drops).",
     )
     cron_add_schedule = cron_add.add_mutually_exclusive_group()
     cron_add_schedule.add_argument(
@@ -485,7 +487,9 @@ Examples:
     cron_update = cron_sub.add_parser("update", help="Update a cron job")
     cron_update.add_argument("job_id", help="Job ID to update")
     cron_update.add_argument("--name", help="New job name")
-    cron_update.add_argument("--message", help="New message")
+    cron_update.add_argument(
+        "--message", help="New message; '-' reads it from a piped stdin (keeps double quotes)"
+    )
     cron_update.add_argument(
         "--every",
         type=interval_secs,
@@ -655,9 +659,20 @@ Examples:
     )
     cron_history.add_argument(
         "--status",
-        choices=("success", "failure", "timeout", "cancelled", "error"),
+        choices=(
+            "success",
+            "failure",
+            "timeout",
+            "cancelled",
+            "held",
+            "skipped",
+            "stopped",
+            "error",
+        ),
         default=None,
-        help="Keep only runs with this status; 'error' keeps every run that did not succeed",
+        help="Keep only runs with this status; 'held' is a run that waits for your usage "
+        "limit, 'skipped' one that did not start, 'stopped' one the person stopped, and 'error' "
+        "keeps every run that went wrong",
     )
     cron_history.add_argument(
         "--run",
@@ -693,7 +708,12 @@ Examples:
     cron_preview.add_argument(
         "script", help="Script file in file.py:function format (e.g. ~/.kiro/crew/crons/my.py:run)"
     )
-    cron_preview.add_argument("--message", "-m", default="", help="ctx.message value")
+    cron_preview.add_argument(
+        "--message",
+        "-m",
+        default="",
+        help="ctx.message value; '-' reads it from a piped stdin (keeps double quotes)",
+    )
     cron_preview.add_argument(
         "--env", "-e", action="append", metavar="K=V", help="Extra env vars (repeatable)"
     )
@@ -883,14 +903,18 @@ Examples:
     )
     learn_sub = learn_parser.add_subparsers(dest="learn_action")
     learn_add = learn_sub.add_parser("add", help="Save a lesson")
-    learn_add.add_argument("rule", help="The rule or correction to remember")
+    learn_add.add_argument(
+        "rule",
+        help="The rule or correction to remember; '-' reads it from a piped stdin "
+        "(keeps double quotes Windows PowerShell 5.1 drops from an argument)",
+    )
     learn_add.add_argument(
         "--category",
         choices=["tool", "preference", "knowledge"],
         default="knowledge",
         help="Lesson category (default: knowledge)",
     )
-    learn_add.add_argument("--negative", help="What NOT to do (optional)")
+    learn_add.add_argument("--negative", help="The thing to avoid, without 'do not' (optional)")
     learn_add.add_argument(
         "--applies",
         choices=list(LESSON_APPLIES_VALUES),
@@ -937,6 +961,13 @@ Examples:
     skills_list.add_argument("--json", action="store_true", help="Print JSON")
     skills_show = skills_sub.add_parser("show", help="Show a pending candidate")
     skills_show.add_argument("slug", help="Pending candidate slug")
+
+
+def _save_kind(value: str) -> str:
+    """``artifact save --kind``: refuse ``image`` with the way to keep a picture."""
+    if value == "image":
+        raise argparse.ArgumentTypeError(IMAGE_NEEDS_PICTURE)
+    return value
 
 
 def register_artifact_parser(sub: _Commands) -> None:
@@ -1012,7 +1043,8 @@ Examples:
     )
     art_save.add_argument(
         "--kind",
-        choices=["widget", "html", "markdown", "svg", "json", "text", "image"],
+        type=_save_kind,
+        choices=["widget", "html", "markdown", "svg", "json", "text"],
         default=None,
         help="Artifact kind (default: inferred from content / file extension)",
     )
@@ -1315,7 +1347,7 @@ def register_memory_parser(sub: _Commands) -> None:
     mem_shown.add_argument("--since", default=None, help="Start no earlier than YYYY-MM-DD or <n>d")
     mem_shown.add_argument("--store", default=None, help="Store to read (default: default store)")
     mem_shown.add_argument(
-        "--limit", type=positive_int, default=20, help="Never-shown lessons to list (default 20)"
+        "--limit", type=positive_int, default=20, help="Lessons each list shows (default 20)"
     )
     mem_shown.add_argument("--json", action="store_true", help="Print JSON")
 
@@ -1531,6 +1563,9 @@ Examples:
   kirocrew app disable oncall-watchtower
   kirocrew app info oncall-watchtower
   kirocrew app uninstall oncall-watchtower
+
+The app.json keys (permissions, their consent, contributes.*):
+  https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/manifest-reference.md
 """,
         formatter_class=_examples_formatter,
     )
@@ -1593,6 +1628,11 @@ Examples:
             "(default: the recorded source, where it was installed or last updated from)"
         ),
     )
+    app_update.add_argument(
+        "--approve-permissions",
+        action="store_true",
+        help="Allow what the new version adds without being asked (it is still listed)",
+    )
     app_config = app_sub.add_parser(
         "config",
         help="Read or set an installed app's config (needs a running gateway; not on "
@@ -1654,7 +1694,18 @@ Examples:
     )
     app_startup.add_argument("name", help="App name")
     app_startup.add_argument("--revoke", action="store_true", help="Withdraw the approval")
-    app_init = app_sub.add_parser("init", help="Scaffold a new app")
+    app_init = app_sub.add_parser(
+        "init",
+        help="Scaffold a new app",
+        # Raw, so argparse does not wrap a URL at its hyphen.
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Extension points (contributes) and permissions in app.json:\n"
+            "  https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/manifest-reference.md\n"
+            "App Kit docs:\n"
+            "  https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/README.md"
+        ),
+    )
     app_init.add_argument("name", help="App name (kebab-case)")
     app_init.add_argument("--dir", default=".", help="Output directory (default: current)")
     app_init.add_argument("--backend", action="store_true", help="Include backend stub")

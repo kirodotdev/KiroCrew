@@ -71,11 +71,11 @@ describe('UsageTab refused-transcript warning (#6733)', () => {
   it('shows the incomplete-counts warning when transcripts were refused', async () => {
     current = usage(7)
     mount()
-    // The English catalog string names the actor and leads with "couldn't load".
+    // The English catalog string names the actor and leads with "couldn't read".
     await waitFor(() => {
-      expect(screen.getByText(/couldn't load/i)).toBeInTheDocument()
+      expect(screen.getByText(/couldn't read/i)).toBeInTheDocument()
     })
-    expect(screen.getByText(/incomplete/i)).toBeInTheDocument()
+    expect(screen.getByText(/numbers leave out/i)).toBeInTheDocument()
     // The count is interpolated into the message.
     expect(screen.getByText(/\b7\b/)).toBeInTheDocument()
   })
@@ -87,7 +87,7 @@ describe('UsageTab refused-transcript warning (#6733)', () => {
     await waitFor(() => {
       expect(screen.getByText(/Session Activity/i)).toBeInTheDocument()
     })
-    expect(screen.queryByText(/couldn't load/i)).toBeNull()
+    expect(screen.queryByText(/chat transcripts/i)).toBeNull()
     expect(screen.queryByTestId('usage-unreadable-session-dirs')).toBeNull()
   })
 
@@ -97,10 +97,9 @@ describe('UsageTab refused-transcript warning (#6733)', () => {
     current = usage(0, 2)
     mount()
     const notice = await screen.findByTestId('usage-unreadable-session-dirs')
-    expect(notice).toHaveTextContent(/couldn't read your chat history/i)
-    expect(notice).toHaveTextContent(/incomplete/i)
+    expect(notice).toHaveTextContent(/leave out chat history .* couldn't read/i)
     expect(notice.textContent).not.toMatch(/\d/)
-    expect(screen.queryByText(/couldn't load/i)).toBeNull()
+    expect(screen.queryByText(/chat transcripts/i)).toBeNull()
   })
 
   it('shows only the directory warning when transcripts and directories both did not load', async () => {
@@ -108,6 +107,6 @@ describe('UsageTab refused-transcript warning (#6733)', () => {
     mount()
     const notice = await screen.findByTestId('usage-unreadable-session-dirs')
     expect(notice.textContent).not.toMatch(/\d/)
-    expect(screen.queryByText(/couldn't load/i)).toBeNull()
+    expect(screen.queryByText(/chat transcripts/i)).toBeNull()
   })
 })

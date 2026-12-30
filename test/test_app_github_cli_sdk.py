@@ -148,6 +148,9 @@ def _sdk() -> gh_sdk.GithubCliSDK:
         ["api", "--method", "DELETE", "repos/o/r/issues/1/labels/area%2F.."],
         ["api", "--method", "DELETE", "repos/o/r/issues/1/labels/%252e%252e"],
         ["api", "--method", "DELETE", "repos/o/r/issues/1/labels/%2525252525252e"],
+        ["api", "repos/o/r/labels/:branch"],
+        ["api", "--method", "DELETE", "repos/o/r/issues/1/labels/x:owner"],
+        ["api", "--method", "GET", "repos/o/r/pulls/7/merge-async/:repo"],
         [],
     ],
 )
@@ -167,6 +170,7 @@ def test_the_catalog_matches_the_shapes_the_copies_ran() -> None:
         ],
         (COMMENT, ""): ["api", "--method", "POST", "repos/o/r/issues/5/comments", "--input", "-"],
         (USER, ""): ["api", "user", "--jq", ".login"],
+        ("GET repos/{owner}/{repo}/labels/{name}", ""): ["api", "repos/o/r/labels/kind:bug"],
     }
     for (command_id, host), args in cases.items():
         matched = catalog.match(args, catalog.COMMAND_IDS)
@@ -202,6 +206,31 @@ def test_the_issue_list_takes_a_labels_filter_of_encoded_names_only() -> None:
         assert catalog.match(["api", endpoint], catalog.COMMAND_IDS) is None, endpoint
 
 
+def test_a_branch_head_read_takes_an_encoded_name_and_only_its_name_and_sha_filter() -> None:
+    branch = "GET repos/{owner}/{repo}/branches/{name}"
+    head = "{name: .name, sha: .commit.sha}"
+    for args in (
+        ["api", "repos/o/r/branches/main", "--jq", head],
+        ["api", "repos/o/r/branches/release%2F1.0", "--jq", head, "--hostname", "ghe.example"],
+        ["api", "repos/o/r/branches/fix:branches", "--jq", head],
+        ["api", "repos/o/r/branches/%3Abranch", "--jq", head],
+    ):
+        matched = catalog.match(args, catalog.COMMAND_IDS)
+        assert matched is not None and matched.command.id == branch, args
+        assert not matched.command.writes
+    for args in (
+        ["api", "repos/o/r/branches/main"],
+        ["api", "repos/o/r/branches/:branch", "--jq", head],
+        ["api", "repos/o/r/branches/x:owner", "--jq", head],
+        ["api", "repos/o/r/branches/release/1.0", "--jq", head],
+        ["api", "repos/o/r/branches/..%2F..", "--jq", head],
+        ["api", "repos/o/r/branches/main", "--jq", ".commit"],
+        ["api", "repos/o/r/branches/main", "--jq", head, "--paginate"],
+        ["api", "--method", "PATCH", "repos/o/r/branches/main"],
+    ):
+        assert catalog.match(args, catalog.COMMAND_IDS) is None, args
+
+
 def test_a_declaration_keeps_only_catalog_ids_once_in_catalog_order() -> None:
     declared = catalog.declared_commands([COMMENT, "gh auth token", USER, 3, USER])
     assert declared == [USER, COMMENT]
@@ -228,6 +257,30 @@ def test_the_context_offers_it_only_for_a_declared_command(tmp_path) -> None:
     assert ctx({"githubCli": True}).github_cli is None
     sdk = ctx({"githubCli": [USER]}).github_cli
     assert isinstance(sdk, gh_sdk.GithubCliSDK) and sdk.app_name == APP
+
+
+def test_an_approval_reaches_a_context_built_while_the_command_waited(
+    granted, spawned, tmp_path
+) -> None:
+    """The hook context is built once: it carries the seam, and each call reads the approval."""
+    from kiro_crew.apps.manager_records import approved_manifest_permissions
+
+    granted["approved"] = set()
+    info = {"name": APP, "manifest": {"permissions": {"githubCli": [USER]}}}
+    sdk = build_app_context(
+        APP, tmp_path, permissions=approved_manifest_permissions(info)
+    ).github_cli
+    assert sdk is not None
+    assert sdk.commands() == ()
+    assert sdk.run(["api", "user"]).refused == gh_sdk.COMMAND_NOT_APPROVED
+    assert spawned == []
+    granted["approved"] = {USER}
+    assert sdk.commands() == (USER,)
+    assert sdk.run(["api", "user"]).refused == ""
+    assert len(spawned) == 1
+    granted["enabled"] = False
+    assert sdk.run(["api", "user"]).refused == gh_sdk.NOT_ENABLED
+    assert len(spawned) == 1
 
 
 @pytest.mark.parametrize(
@@ -681,6 +734,7 @@ _ENDPOINTS = {
         f"repos/o/r/commits/{_SHA}/check-runs?per_page=100"
     ),
     "GET repos/{owner}/{repo}/commits/{sha}/status": f"repos/o/r/commits/{_SHA}/status?per_page=100",
+    "GET repos/{owner}/{repo}/branches/{name}": "repos/o/r/branches/release%2F1.0",
     "GET repos/{owner}/{repo}/actions/runs": "repos/o/r/actions/runs?per_page=20",
     "PATCH repos/{owner}/{repo}/issues/{number}": "repos/o/r/issues/5",
     "POST repos/{owner}/{repo}/issues/{number}/labels": "repos/o/r/issues/5/labels",

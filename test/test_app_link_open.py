@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -22,6 +21,7 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from node_vm_child import require_node
 
 from kiro_crew.apps import app_frame as af
 from kiro_crew.apps import link_open_frame as lof
@@ -375,9 +375,7 @@ console.log(JSON.stringify({
 
 
 def test_the_script_answers_each_invocation_once() -> None:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
+    node = require_node()
     src = _HARNESS + af._RUNTIME + af._INVOCATION + lof.LINK_OPEN_POINT_SCRIPT + _DRIVER
     out = subprocess.run(
         [node, "--input-type=module", "-e", src],

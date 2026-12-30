@@ -244,7 +244,7 @@ describe('ChatHeaderMenu — MCP submenu and colour-pick close', () => {
     })
 
     it.each([
-      ['refused', 'busy', 'Send failed: busy'],
+      ['refused', 'busy', "Couldn't send this message. busy"],
       ['transport-error', undefined, "Couldn't send — check your connection and try again."],
     ])('names a %s send in place and keeps the menu open', async (status, reason, shown) => {
       vi.mocked(sendTurn).mockResolvedValueOnce({ status, reason } as Awaited<ReturnType<typeof sendTurn>>)

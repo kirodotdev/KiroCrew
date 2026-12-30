@@ -11,6 +11,7 @@ routes answer those lines as ``warnings`` (which the dashboard and the CLI print
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +20,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from apps_routes_coverage_helpers import APP, _install, _make_app, _setup_env
 
 import kiro_crew.apps.routes as routes_mod
-from kiro_crew.apps.manager import AppResult, app_dir, enable_app
+from kiro_crew.apps.manager import AppResult, app_dir, enable_app, update_app
 from kiro_crew.cron import CronService
 
 CRON = f"{APP}/tick"
@@ -86,6 +87,51 @@ async def test_sync_answers_a_refused_script_cron_as_a_warning(
     [line] = body["warnings"]
     assert line.startswith(f"cron {CRON!r} was not scheduled: ")
     assert MISSING_FILE in line
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        (f"/api/apps/{APP}/enable", {}),
+        (f"/api/apps/{APP}/update", {}),
+        (f"/api/apps/{APP}/update", {"source": f"registry:{APP}"}),
+        ("/api/apps/registry/install", {"name": APP}),
+        ("/api/apps/registry/install-stream", {"name": APP}),
+    ],
+    ids=["enable", "update-local", "update-registry", "install", "install-stream"],
+)
+async def test_a_refused_cron_joins_the_unknown_permission_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, body: dict[str, Any]
+) -> None:
+    """The dashboard shows ``warnings`` alone, so neither line may replace the other."""
+    home = _setup_env(tmp_path, monkeypatch)
+    _install(tmp_path, crons=[MISSING], permissions={"cron": True, "chat": True})
+    if not path.endswith("/enable"):
+        enable_app(APP)
+
+    async def _from_registry(name: str, **_: Any) -> dict[str, Any]:
+        result = update_app(tmp_path / "source" / APP, expected_name=name)
+        assert result.ok, result.error
+        return {**result.to_dict(), "warnings": list(result.warnings)}
+
+    monkeypatch.setattr(routes_mod, "install_from_registry", _from_registry)
+    monkeypatch.setattr(routes_mod, "git_unavailable_refusal", lambda name: None)
+    monkeypatch.setattr(routes_mod, "stop_app_backend", lambda n: None)
+    monkeypatch.setattr(routes_mod, "start_app_backend", lambda n: None)
+    app = _make_app(dashboard_user="owner")
+    app["state"].crons = CronService(base_dir=home / "crons")
+
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(path, json=body)
+        assert resp.status in (200, 201), await resp.text()
+        text = await resp.text()
+
+    if path.endswith("-stream"):
+        text = text.split("event: done\ndata: ")[1].split("\n")[0]
+    unknown, cron = json.loads(text)["warnings"]
+    assert unknown.startswith("ignored unknown manifest keys") and "permissions.chat" in unknown
+    assert cron.startswith(f"cron {CRON!r} was not scheduled: ")
 
 
 def test_cli_enable_prints_a_refused_script_cron(

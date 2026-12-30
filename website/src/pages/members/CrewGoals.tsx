@@ -352,6 +352,10 @@ export function CrewSpendSections({ slug, member, name, pausedAt = '' }: {
 function Reports({ goals, limit }: { goals: MemberGoals; limit: number }) {
   const { t } = useTranslation()
   const switchTab = useContext(ProfileTabSwitchContext)
+  // A check-in that writes reports is on: the line does not ask to turn one on.
+  if (!goals.reports.length && (goals.schedules.weekly || goals.schedules.monthly)) {
+    return <p className="px-3.5 py-3 text-[13px] text-muted" data-testid="crew-goals-reports-none">{t('pages.membersPage.recap_no_report')}</p>
+  }
   // The check-ins that write reports are on the Schedules tab: the empty
   // line names them and links there (the card's tab switch, when there is one).
   if (!goals.reports.length) {
@@ -385,7 +389,7 @@ function Reports({ goals, limit }: { goals: MemberGoals; limit: number }) {
 }
 
 /** The heartbeat's intervals in minutes (`member_goals.HEARTBEAT_INTERVALS`). */
-export const HEARTBEAT_INTERVALS = [30, 60, 120, 240] as const
+export const HEARTBEAT_INTERVALS = [10, 30, 60, 120, 240] as const
 
 /** The most wakes a heartbeat at *minutes* makes in a day inside its active hours
  *  (*from* up to *to*), the bound the user consents to; over the whole day, the

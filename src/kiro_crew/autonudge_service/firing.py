@@ -25,15 +25,14 @@ from copy import deepcopy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
-from kiro_crew import probes, shutdown_event
+from kiro_crew import shutdown_event
+from kiro_crew.autonudge_service import schedule_bridge
 from kiro_crew.autonudge_service.gate import (
     _WAKE_FOLLOWUP_TICKS,
     _delivery_basis,
     _DeliveryBasis,
     _failure_streak,
     _note_ledger_wake,
-    _record_delivered_reading,
-    _record_delivered_revision,
 )
 from kiro_crew.autonudge_service.memory_hold import holds_for_critical_memory
 from kiro_crew.autonudge_service.model import (
@@ -71,6 +70,7 @@ from kiro_crew.autonudge_service.timers import (
     _drained_bookkeeping,
 )
 from kiro_crew.metrics import monitor_loops as monitor_loop_metrics
+from kiro_crew.monitoring import gated_rules as _rules
 
 if TYPE_CHECKING:
     from kiro_crew.autonudge import AutoNudgeService
@@ -682,8 +682,7 @@ async def _settle_fire_cycle(
         # like a return, after the terminal write drains, so the finished loop's
         # last turn would go uncounted.
         self._rearm_fail_count.pop(loop.id, None)
-        loop.cycle_count += 1
-        loop.last_fire_ts = time.time()
+        _rules._charge_delivered_turn(loop, time.time())
         # What this turn's ledger looked like, read at the top of its tick: the
         # person-wait hold compares later ticks against it. Read BEFORE the turn,
         # so a write that lands during it counts as news for the next tick.
@@ -697,13 +696,10 @@ async def _settle_fire_cycle(
         # marked delivered in any of those cases would be handed the actions of
         # whatever turn finishes next.
         self._confirm_judge_delivery(loop)
-        if loop.judge_wake_pending:
-            # The owed judge wake landed, so the doubt it carried across the fire is
-            # discharged -- here and nowhere earlier, because a refused fire settles
-            # nothing and must leave the turn owed. A debounced write is enough: this
-            # process survived, and a lost clear costs one extra fire rather than a
-            # missed one, which is the direction to be wrong in.
-            loop.judge_wake_pending = False
+        if _rules._discharge_judge_wake(loop):
+            # A debounced write is enough: this process survived, and a lost clear
+            # costs one extra fire rather than a missed one, which is the direction to
+            # be wrong in.
             self._persist_soon()
     else:
         # The re-arm below only promises a fresh countdown, so a claim left on disk here
@@ -727,14 +723,10 @@ async def _settle_fire_cycle(
         settlement.result()
         if settle_cancelled:
             raise asyncio.CancelledError
-    if delivered and loop.monitor is not None and loop.monitor.terminal_pending:
-        # Delivery and settlement are separate durable states. Move the owed outcome
-        # into ``terminal_delivered`` and persist it before the shared helper's single
-        # provider re-probe, so a restart can finish settlement without repeating the
-        # channel turn, and a gateway that predates the field reads nothing owed.
-        monitor = loop.monitor
-        monitor.terminal_delivered = monitor.terminal_pending
-        monitor.terminal_pending = ""
+    if delivered and loop.monitor is not None and _rules._mark_terminal_delivered(loop.monitor):
+        # Persisted before the shared helper's single provider re-probe, so a restart
+        # can finish settlement without repeating the channel turn, and a gateway that
+        # predates the field reads nothing owed.
         # A fresh delivery earns its own settlement-only re-probes.
         self._terminal_reprobe_unknowns.pop(loop.id, None)
         try:
@@ -745,44 +737,20 @@ async def _settle_fire_cycle(
                 "keeping the delivered marker in memory for the cycle persist",
                 loop.id,
             )
-    if claimed_wake and delivered and loop.monitor is not None:
-        # The turn happened, so it is a wake, and only now does the agent own
-        # work the probe cannot see -- which is what the follow-up allowance
-        # protects. A refused fire falls through here uncharged.
-        #
+    if delivered and loop.monitor is not None:
         # No persist call of its own: the delivered path below reaches
         # ``await self._persist_locked()`` with no await in between, so these
         # counters are already in the state that write serialises -- and that
         # write is the stronger one, since it holds the lock and cannot be
         # clobbered by a concurrent update()'s snapshot.
-        loop.monitor.wakes += 1
-        # Not for a work-ledger watch. Its next news is a worker's report, and that
-        # report pulls the loop forward by itself, so a free tick here only buys an
-        # idle turn. The gate re-delivers instead when this woken turn fails.
-        if loop.monitor.kind != probes.WORK_LEDGER:
-            loop.monitor.followup_ticks = _WAKE_FOLLOWUP_TICKS
-        else:
+        if _rules._settle_delivered_monitor(
+            loop,
+            loop.monitor,
+            delivery_basis,
+            claimed_wake=claimed_wake,
+            claimed_floor=claimed_floor,
+        ):
             _note_ledger_wake(self, loop, sent_streak)
-    if delivered and claimed_floor and loop.monitor is not None:
-        # The floor's turn happened. No follow-up allowance goes with it: the floor
-        # exists to break a silence, not to protect work the agent had already
-        # started, so there is nothing in progress for a bypassed tick to shield.
-        loop.monitor.floor_ticks += 1
-        # And the durable debt is discharged HERE and nowhere earlier, because this
-        # is the one place the turn is known to have landed. A refused fire keeps it
-        # owed alongside the re-taken claim above, and so does a process that never
-        # reaches this line -- which is the case the in-memory claim alone cannot
-        # carry. The clear may ride the delivered path's own write: losing it costs
-        # one extra fire, which is the direction to be wrong in.
-        loop.monitor.floor_fire_pending = False
-    if delivered and loop.monitor is not None:
-        # A work-ledger watch remembers the revision this turn was delivered at, so
-        # a later quiet floor can tell whether the ledger moved since. Rides the
-        # delivered path's own write, like the counters above.
-        _record_delivered_revision(loop.monitor)
-        # And a pull-request watch remembers the short reading this turn carried, if
-        # any, so a repeat of it can be held instead of delivering again.
-        _record_delivered_reading(loop, delivery_basis)
     if not delivered:
         # If the fire path already removed the loop (e.g. slot missing →
         # remove()), or a reload replaced it, do NOT resurrect it with a fresh
@@ -948,7 +916,9 @@ async def _pull_remote_reports(self: AutoNudgeService, loop: NudgeLoop) -> None:
 
     The injected puller (``remote_puller.on_patrol_tick``) is bounded per board and
     decides itself whether the board needs a pull; the probe cannot reach a peer. It
-    also sweeps retired peer slots to close (``remote_puller.sweep_closes``).
+    also sweeps retired peer slots to close (``remote_puller.sweep_closes``). Its
+    answer, True when the board needed a pull, is kept in ``_remote_patrols`` until the
+    next tick, for the stranded-loop reconciler.
     """
     pull = self._remote_report_puller
     if pull is None or not loop.active or not self._observes_work_ledger(loop):
@@ -963,13 +933,20 @@ async def _pull_remote_reports(self: AutoNudgeService, loop: NudgeLoop) -> None:
     if held:
         self._firing.add(loop.id)
     try:
-        await pull(loop.slot_key)
+        pulled = await pull(loop.slot_key)
     except Exception:  # noqa: BLE001 - a failed pull must never fail the tick
+        pulled = False
         logger.debug("AutoNudge: remote report pull failed for loop %s", loop.id, exc_info=True)
     finally:
         if held:
             self._firing.discard(loop.id)
             self._pulled_forward.discard(loop.id)
+    # Only a ``True`` answer marks the patrol remote; a loop removed during the pull
+    # is not marked again, since its removal already cleared the mark.
+    if pulled is True and loop.id in self._loops:
+        self._remote_patrols.add(loop.id)
+    else:
+        self._remote_patrols.discard(loop.id)
 
 
 async def _holds_for_person_wait(self: AutoNudgeService, loop: NudgeLoop) -> bool:
@@ -1350,6 +1327,11 @@ async def fire_now(
     already accepts. The countdown reset still happens: a delivered cycle clears
     ``next_due_ts`` in :meth:`_run_fire_cycle`.
     """
+    bridge = schedule_bridge.by_id(self, loop_id)
+    if bridge is not None:
+        if not schedule_bridge.admitted(self):
+            return None, SERVICE_SHUTTING_DOWN_MESSAGE, 503
+        return await schedule_bridge.drained(self, bridge.fire_now(loop_id))
     loop = self.get_by_id(loop_id)
     if loop is None:
         return None, "loop not found", 404

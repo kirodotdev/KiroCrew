@@ -49,7 +49,6 @@ from kiro_crew.apps.job_sdk import (
     UnknownJobKind,
     forget_sdk,
     get_sdk,
-    reconcile_all,
     register_sdk,
     registered_apps,
 )
@@ -1579,33 +1578,3 @@ class TestProcessRegistry:
 
     def test_get_sdk_unknown_returns_none(self) -> None:
         assert get_sdk("never-registered-app") is None
-
-    def test_reconcile_all_sums_across_sdks_and_survives_raise(self, tmp_path: Path) -> None:
-        good = JobSDK("good-app", tmp_path / "good")
-        bad = JobSDK("bad-app", tmp_path / "bad")
-
-        # good has one foreign non-terminal record to flip.
-        good.store.dir.mkdir(parents=True, exist_ok=True)
-        run = JobRun(
-            run_id="e" * 32,
-            app="good-app",
-            kind="work",
-            status=RUNNING,
-            origin="foreign-origin-token",
-        )
-        (good.store.dir / f"{run.run_id}.json").write_text(json.dumps(run.to_dict(), indent=1))
-
-        # bad raises from reconcile — reconcile_all must survive it.
-        def boom() -> int:
-            raise RuntimeError("store is broken")
-
-        bad.reconcile = boom  # type: ignore[method-assign]
-
-        try:
-            register_sdk(good)
-            register_sdk(bad)
-            total = reconcile_all()
-            assert total == 1  # good's one flip; bad's raise swallowed
-        finally:
-            forget_sdk("good-app")
-            forget_sdk("bad-app")

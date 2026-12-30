@@ -38,6 +38,13 @@ MAX_TIMED_GRANT_SECONDS = 24 * 60 * 60
 #: Every browser host trust key starts with this (:mod:`kiro_crew.browser_host_trust`).
 #: Host keys and every other key are two namespaces: neither matches a pattern of the other.
 HOST_TRUST_KEY_PREFIX = "browser-trust:v1:"
+#: Every MCP tool key and every one-file key starts with one of these two
+#: (:func:`canonical_non_shell_trust_key`, :func:`path_trust_key`).
+_MCP_TRUST_KEY_PREFIX = "mcp-trust:v1:"
+_PATH_TRUST_KEY_PREFIX = "path-trust:v1:"
+#: The prefix of every key built for a call that is not a shell command. A shell
+#: command that spells one gets no key (:func:`approval_command`).
+_RESERVED_KEY_PREFIXES = (HOST_TRUST_KEY_PREFIX, _MCP_TRUST_KEY_PREFIX, _PATH_TRUST_KEY_PREFIX)
 
 _REDIRECT_PLACEHOLDER = "\x00REDIR\x00"
 _REDIRECT_RE = re.compile(r"[0-9]*>&[0-9]*|&>>?")
@@ -105,7 +112,7 @@ def canonical_non_shell_trust_key(mcp_server_name: str, tool_name: str) -> str:
         return ""
     server = _trust_identity_component(mcp_server_name)
     tool = _trust_identity_component(tool_name)
-    return f"mcp-trust:v1:{server}:{tool}"
+    return f"{_MCP_TRUST_KEY_PREFIX}{server}:{tool}"
 
 
 def path_trust_target(tool_name: str, mcp_server_name: str, raw_tool_params: object) -> str:
@@ -161,7 +168,7 @@ def path_trust_key(tool_name: str, path: str) -> str:
     """
     tool = _trust_identity_component(tool_name)
     target = path.encode("utf-8", "surrogatepass").hex()
-    return f"path-trust:v1:{tool}:{target}"
+    return f"{_PATH_TRUST_KEY_PREFIX}{tool}:{target}"
 
 
 def path_trust_unresolved(path: str) -> bool:
@@ -230,12 +237,14 @@ def approval_command(
         return browser_host_trust.trust_key(host, cls) if host else ""
     if is_shell:
         command = extract_bash_command(tool_input) if tool_input else ""
-        # A command that IS a host key, whole or as one segment, would reach that
-        # site's grant, so it gets none. One that only mentions the prefix in an
+        # A command that IS a reserved key (a site, an MCP tool or a file), whole or
+        # as one segment, would reach that key's grant, so it gets none. The base
+        # names are read too: a base grant stores them, and its split can cut a
+        # line this one leaves whole. One that only mentions a prefix in an
         # argument (a search for it) keeps its key.
         split = split_command_segments(command)
-        parts = [command, *(split[1] if split else ())]
-        return "" if any(_in_host_namespace(part.strip()) for part in parts) else command
+        parts = [command, *(split[1] if split else ()), *extract_base_command(command).split(",")]
+        return "" if any(_spells_reserved_key(part) for part in parts) else command
     if not tool_input and not isinstance(raw_tool_params, dict):
         return canonical_non_shell_trust_key(mcp_server_name, tool_name)
     path = (
@@ -292,6 +301,15 @@ def approval_display_command(
 def _in_host_namespace(text: str) -> bool:
     """Whether *text* is in the browser host-key namespace, as the matcher folds case."""
     return text.lower().startswith(HOST_TRUST_KEY_PREFIX)
+
+
+def _spells_reserved_key(text: str) -> bool:
+    """Whether *text*, blanks around it aside, starts as a reserved key does.
+
+    Case is folded as the matcher folds it, so no spelling the matcher would
+    read as a key gets past.
+    """
+    return text.strip().lower().startswith(_RESERVED_KEY_PREFIXES)
 
 
 def _tool_matches(pattern: str, tool_name: str) -> bool:

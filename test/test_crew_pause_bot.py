@@ -489,7 +489,7 @@ async def test_a_paused_skip_leaves_a_failing_schedules_outcome_and_failure_coun
     assert (job.last_status, job.last_error, job.last_error_kind) == ("error", "boom", "throttle")
     # Its own history row still reads the skip, not a failure.
     _, status, _ = close_run(job, started_at=1000.0, generation=1, being_cancelled=False)
-    assert status == "success"
+    assert status == "skipped"
 
 
 def test_the_export_still_counts_a_several_agent_schedule_naming_the_bot():
@@ -645,6 +645,50 @@ async def test_pause_all_stops_a_bots_job_wake_and_resume_does_not_continue_it(r
     # Stopped, like the workers, but owed nothing: Resume all continues only w1, w2.
     assert sorted(k for k, _ in routes.calls["stop"]) == [BOT, "w1", "w2"]
     assert crew_pause.record(BOT)["stopped"] == ["w1", "w2"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("person", [False, True], ids=["pause", "a-persons-stop-too"])
+async def test_a_message_behind_a_bots_job_turn_waits_out_the_pause(
+    routes, monkeypatch, tmp_path, person: bool
+):
+    """Its first try failed and the job's turn ran before the retry. No Continue stands in
+    for it, so Resume all sends the retry itself, unless a person pressed Stop as well."""
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard import chat_handlers, chat_runner
+    from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
+    from kiro_crew.dashboard.chat_utils import SYNTHETIC_RECOVERY_KIND
+
+    real = _make_state(tmp_path)
+    slot = real.get_or_create_slot(BOT, agent="ada", mode="member")
+    meta = {TURN_ACTOR_META_KEY: "user", chat_runner._RECOVERY_TURN_META_KEY: "t1"}
+    slot.queue_insert(0, "the message", kind=SYNTHETIC_RECOVERY_KIND, meta=meta)
+    monkeypatch.setattr(chat_runner, "_waiting_job_wake", lambda *_a: slot)
+    monkeypatch.setattr(chat_runner, "_spawn_agent_turn", lambda *_a: None)
+    assert chat_runner._start_waiting_job_wake(real, slot, ("user", "t1")) is True
+    slot._turn_kas_wake_sid = "sid-bot"
+    real_stop = chat_handlers.stop_slot_turn
+
+    async def _stop(state, stopped, **kw):
+        if stopped is slot:
+            slot._stopping = True
+            slot._stopping = False
+            if person:
+                crew_pause.note_stop(slot)
+        return await real_stop(state, stopped, **kw)
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", _stop)
+    rows = _bot_tree()
+    slots = {r["key"]: _fake_slot(r["key"]) for r in rows} | {BOT: slot}
+    state = _state(rows, slots)
+    state.sessions = real.sessions
+    resp = await routes.handler.api_crew_pause(_req(state, BOT))
+    assert resp.status == 200, resp.text
+    assert BOT not in crew_pause.record(BOT)["stopped"]
+
+    await chat_runner._drop_revoked_replays(real, slot)
+    assert [q["content"] for q in slot._queue] == ([] if person else ["the message"])
 
 
 @pytest.mark.asyncio

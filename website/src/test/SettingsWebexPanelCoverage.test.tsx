@@ -704,7 +704,7 @@ describe('WebexPanel threshold validation', () => {
     fireEvent.click(saveBtn())
 
     expect(save).not.toHaveBeenCalled()
-    expect(await screen.findByText(/must not be higher than the hard one/i)).toBeInTheDocument()
+    expect(await screen.findByText(/no higher than the hard one/i)).toBeInTheDocument()
   })
 
   it('accepts a valid pair and forwards it as numbers', async () => {

@@ -109,7 +109,9 @@ export default function EmbeddingSetupStatus() {
     if (inProgress && !pollRef.current) {
       setEnabling(true)
       poll()
-      return () => { if (pollRef.current) { pollRef.current(); pollRef.current = null } }
+      // A poll still running here means a read the tick did not make (the page's
+      // re-read, a remount) saw the setup end first, so the progress view ends too.
+      return () => { if (pollRef.current) { pollRef.current(); pollRef.current = null; setEnabling(false) } }
     }
   }, [inProgress, poll])
   useEffect(() => () => { if (pollRef.current) pollRef.current() }, [])

@@ -231,6 +231,10 @@ class TestApplierTerminalSignal:
         assert out.ends_turn is False
         assert out.text == sda.QUIET_END_REFUSED_USER_TURN
         assert out.text.startswith("Error:")
+        # The refusal is read in the same turn, so it asks for the text reply
+        # there, before the turn ends with none and a recovery turn is injected.
+        assert "in text now, in this same turn" in out.text
+        assert "Do not call nothing_to_do again" in out.text
 
     def test_a_channel_turn_is_refused_until_it_carries_wake_provenance(self):
         """The channel driver cannot yet tell a human's message from a loop's

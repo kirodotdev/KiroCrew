@@ -158,13 +158,12 @@ describe('StartupModules', () => {
     expect(view.container.textContent).toBe('')
   })
 
-  it('mounts only admitted, enabled, available apps, from their startup entry', async () => {
+  it('mounts only admitted, enabled apps, from their startup entry', async () => {
     state.apps = [
       app('ghost', {}),
       app('pending', { state: 'needs-approval' }),
       app('refused', { state: 'denied' }),
       app('off', {}, { enabled: false }),
-      app('broken', {}, { unavailable: { reason: 'ImportError: x' } }),
       app('plain', undefined),
     ]
     renderWithProviders(<StartupModules />)

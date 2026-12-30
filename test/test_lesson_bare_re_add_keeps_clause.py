@@ -92,8 +92,8 @@ def test_learn_add_says_the_persons_lesson_was_kept(tmp_path, capsys):
     jsonl.save_or_enrich.assert_not_called()
     out = capsys.readouterr().out
     assert out.splitlines()[0] == (
-        "Not saved: a stored lesson with a NOT-clause overlaps this one and was kept "
-        "(stored_clause_kept); `learn list` shows it"
+        "Not saved: a stored lesson with a NOT-clause overlaps this one and was kept. "
+        "`kirocrew learn list` shows it."
     )
     # A re-add with a clause retires every lesson the keyword rule matches, a
     # delete-then-add can meet another overlapping lesson's decline, and the Memory
@@ -131,10 +131,11 @@ def test_the_learn_add_tool_names_the_lesson_kept():
     assert "NOT saved" in text
     assert f"The stored lesson that was kept: {winner}" in text
     assert (
-        "The user's own stored lesson with a NOT-clause overlaps it and was kept, "
-        "NOT-clause included. Tell the user it was kept. Do not remove or replace it "
-        "on their behalf." in text
+        "A stored lesson with a NOT-clause overlaps it and was kept, NOT-clause "
+        "included. Tell the user it was kept. Do not remove or replace it on their "
+        "behalf." in text
     )
+    assert "user's own" not in text
     for advice in (
         "own --negative",
         "its own negative",

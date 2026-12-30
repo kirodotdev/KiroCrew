@@ -49,7 +49,7 @@ def press(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     async def _read(request):
         return request.body, None
 
-    monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a: None)
+    monkeypatch.setattr(mode_scope, "_owner_only", lambda *_a, **_k: None)
     monkeypatch.setattr(chat_handlers, "read_bounded_json", _read)
     monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
     monkeypatch.setattr(approval_mode_policy, "session_mode_permitted", lambda _m: True)
@@ -62,7 +62,9 @@ def press(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(mode_scope, "_write_default", _write_default)
     monkeypatch.setattr(mode_scope, "apply_all_chats", AsyncMock(return_value=0))
-    monkeypatch.setattr(yolo_migration, "cancel", lambda: seen.cancels.append(True) or True)
+    monkeypatch.setattr(
+        yolo_migration, "cancel", lambda *_a, **_k: seen.cancels.append(True) or True
+    )
     import kiro_crew.sel as sel_module
 
     monkeypatch.setattr(sel_module, "sel", MagicMock())
@@ -102,7 +104,13 @@ class TestTheAnswerSaysWhetherTheDefaultIsSaved:
         state = SimpleNamespace(_slots={}, notify=lambda _k, _t, body: notes.append(body))
         resp = await mode_scope.api_all_chats_mode(_Req(state, {"mode": "off"}))
         assert resp.status == 200
-        assert _body(resp) == {"ok": True, "mode": "off", "applied": 0, "saved": False}
+        assert _body(resp) == {
+            "ok": True,
+            "mode": "off",
+            "applied": 0,
+            "later": 0,
+            "saved": False,
+        }
         assert notes == [kept_grants.NOT_SAVED]
 
     @pytest.mark.asyncio
@@ -176,7 +184,7 @@ class TestASettingsSaveOfTheDefaultDropsTheOldYoloMove:
         config_client_app: web.Application,  # noqa: F811
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        monkeypatch.setattr(yolo_migration, "cancel", lambda: False)
+        monkeypatch.setattr(yolo_migration, "cancel", lambda *_a, **_k: False)
         async with TestClient(TestServer(config_client_app)) as client:
             resp = await client.put("/api/dashboard/config", json={"default_approval_mode": "off"})
             assert resp.status == 503
@@ -287,7 +295,8 @@ async def test_the_pressed_chats_pick_count_is_read_before_the_overlay_read(
 
     seen: list[int | None] = []
 
-    async def _press(_state, _mode, _pressed, pressed_seen, *_rest):
+    async def _press(_state, _mode, _pressed, pressed_seen, *_rest, arrived, **_order):
+        assert arrived.get(session, 0) == pressed_seen
         seen.append(pressed_seen)
         return web.json_response({"ok": True})
 

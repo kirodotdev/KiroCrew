@@ -57,7 +57,9 @@ async def test_the_gateway_runs_bot_messaging_and_delivers_to_the_channel_s_sess
         got.append((session_key, text))
         return True
 
-    async def open_session(get_state: Any, load: Any, crew_bot: str, channel: str) -> str:
+    async def open_session(
+        get_state: Any, load: Any, crew_bot: str, channel: str, home: bool = False
+    ) -> str:
         opened.append((crew_bot, channel))
         return f"dashboard:{crew_bot}-{channel}"
 
@@ -146,14 +148,18 @@ async def test_a_closed_channel_session_is_replaced_and_the_message_still_arrive
         got.append((session_key, text))
         return True
 
-    async def open_session(get_state: Any, load: Any, crew_bot: str, channel: str) -> str:
+    async def open_session(
+        get_state: Any, load: Any, crew_bot: str, channel: str, home: bool = False
+    ) -> str:
         key = f"dashboard:{crew_bot}-{channel}-{len(opened) + 1}"
         opened.append(key)
         return key
 
     async def resolve(state: Any, session_key: str) -> Any:
         # The owner closed it: the dashboard finds it neither now nor after a restart.
-        return None if session_key in closed else SimpleNamespace(key=session_key)
+        if session_key in closed:
+            return None
+        return SimpleNamespace(key=session_key, _member_approval_from="")
 
     monkeypatch.setattr(deliver_mod, "deliver_to_session", harness)
     monkeypatch.setattr(deliver_mod, "_resolve_slot", resolve)

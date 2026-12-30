@@ -210,7 +210,7 @@ class AgentAuthDeclaration:
     #: need.
     adapter_own_leaves: Tuple[str, ...]
 
-    #: What an operator DOES to sign this harness in. Rendered VERBATIM, through
+    #: What an operator DOES to sign this harness in. Rendered as sent, through
     #: :func:`sign_in_remedy`, which names the kiro-cli command runnable here.
     #:
     #: States the ACTION and never the STATE, because most of the places it
@@ -228,11 +228,13 @@ class AgentAuthDeclaration:
     #: dash. :attr:`signed_out_message` is under no such rule -- it goes to a
     #: terminal row and to the chat error card, which render both.
     #:
-    #: Server-owned and untranslated on purpose. A translated per-harness string
+    #: Server-owned and untranslated by default. A translated per-harness string
     #: is a per-harness edit to thirteen locale files by construction, and an
     #: untranslated remedy that is correct beats a translated one nobody adds.
-    #: Carries no product name for the same reason: the string must survive being
-    #: handed to a renderer that does no interpolation.
+    #: Carries no ``{{productName}}`` placeholder for the same reason: the string
+    #: must survive being handed to a renderer that does no interpolation. The
+    #: dashboard translates one only where its catalog holds that exact English
+    #: (``website/src/components/agentHarness/serverCopy.ts``).
     sign_in_remedy: str
 
     #: The message for a harness the host has EVIDENCE is signed out. Read through
@@ -271,6 +273,11 @@ class AgentAuthDeclaration:
     #: entry must be a trailing slice of its leaf's own segments: a declaration may
     #: re-spell where its file lands, never name a different file.
     override_relative_leaves: Tuple[str, ...] = ()
+
+    #: What a person types to sign in: the command to run in a terminal, then what to
+    #: type inside it (``("pi", "/login")``). The panel shows it beside the remedy, so
+    #: it is a command and never prose. Empty when no one command signs it in.
+    sign_in_steps: Tuple[str, ...] = ()
 
     #: The phrase in this harness's OWN error text that means it cannot reach a
     #: model until the operator signs it in or configures a provider.
@@ -435,6 +442,26 @@ _KIRO_SIGNED_OUT = (
 _KAS_CARD = "Settings → Kiro account"
 _KAS_REMEDY = f"Sign in from {_KAS_CARD}, then send your message again."
 _KAS_SIGNED_OUT = f"Not signed in to Kiro. Sign in from {_KAS_CARD}, then send your message again."
+#: A sign-in that could not be renewed now and was not refused: no sign-in needed.
+KAS_SIGN_IN_NOT_RENEWED = (
+    "Couldn't renew your Kiro sign-in. You don't need to sign in again. Try again in a "
+    "minute. If it keeps happening, check your network."
+)
+
+
+def renewal_failure(organization_blocked: bool) -> tuple[str, str]:
+    """The text and the error tag of a renewal that failed without a refusal.
+
+    *organization_blocked* is that renewal's own answer, never an older one's: the rule
+    wins over "try again in a minute", since waiting changes nothing.
+    """
+    from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT
+
+    if organization_blocked:
+        return ORGANIZATION_BLOCKED_TEXT, "organization_blocked"
+    return KAS_SIGN_IN_NOT_RENEWED, "sign_in_not_renewed"
+
+
 #: The same sign-in as a terminal names it: the command first, because a host
 #: reached by ssh may have no browser to open the dashboard in.
 KAS_TERMINAL_SIGN_IN = f"Sign in with `kirocrew kas login` (or in the dashboard: {_KAS_CARD})"
@@ -524,6 +551,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # still refuses that leaf to the AGENT's file tools, so the two controls
         # cover different readers rather than cancelling each other.
         adapter_own_leaves=(".codex/auth.json",),
+        sign_in_steps=("codex login",),
         sign_in_remedy=(
             "Codex is a separate tool that signs in on its own — complete its "
             "sign-in, or name a model provider in ~/.codex/config.toml "
@@ -533,7 +561,8 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         signed_out_message=(
             "Codex is not signed in. In a terminal on the gateway host, complete "
             "Codex's own sign-in, or name a model provider in ~/.codex/config.toml "
-            "(CODEX_HOME moves that folder), then start a new chat. "
+            "(CODEX_HOME moves that folder), then resume this chat. If that file "
+            "already names Amazon Bedrock, check its AWS credentials instead. "
             f"{HOST_TERMINAL_NOTE}"
         ),
         # Excluded deliberately: it signs in through its own credentials file, so
@@ -541,6 +570,10 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # is still authenticated.
         host_logout_retires_children=False,
         entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
+        # codex-acp with no sign-in and no model provider answers ``session/new``
+        # with -32000 ``Authentication required``, and gives the same answer when
+        # its AWS credentials do not load, so the message above names both.
+        signed_out_signature="Authentication required",
     ),
     AgentAuthDeclaration(
         backend=ACP_BACKEND_CLAUDE,
@@ -552,6 +585,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # nothing to carve an exception out of. Declaring an exclusion anyway would
         # be an assertion about a control that never runs.
         adapter_own_leaves=(),
+        sign_in_steps=("claude",),
         sign_in_remedy=(
             "Claude Code is a separate app you sign into yourself — run claude in "
             "a terminal on the gateway host and complete its sign-in. "
@@ -586,6 +620,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # States the ACTION only, and asserts no state, because for this harness
         # there may be no state to assert: a model served locally on the operator's
         # own machine needs no sign-in at all.
+        sign_in_steps=("opencode auth login",),
         sign_in_remedy=(
             "OpenCode signs in on its own — run opencode auth login in a terminal "
             f"on the gateway host to reach a hosted model. {HOST_TERMINAL_NOTE} "
@@ -658,6 +693,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # Action only, and no state, because for this harness there may be no state
         # to assert: a model served locally on the operator's own machine needs no
         # provider secret at all.
+        sign_in_steps=("goose configure",),
         sign_in_remedy=(
             "goose signs in on its own — run goose configure in a terminal on the "
             "gateway host to name a provider and store its key. "
@@ -685,7 +721,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # still reach its model.
         host_logout_retires_children=False,
         entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
-        # goose 1.63.0, driven live with no provider configured, answers
+        # goose 1.64.0, driven live with no provider configured, answers
         # ``session/new`` with -32603 and ``Failed to resolve provider and model:
         # Configuration value not found: GOOSE_PROVIDER`` (1.50.1 and 1.52.0 say
         # ``Failed to resolve provider:``). No session opens, so no retry can help
@@ -711,6 +747,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         adapter_own_leaves=(".pi/agent/auth.json",),
         # Action only, no state: a model served locally on the operator's own
         # machine needs no sign-in, only a provider entry.
+        sign_in_steps=("pi", "/login"),
         sign_in_remedy=(
             "Pi signs in on its own — run pi in a terminal on the gateway host and use "
             f"its /login command to reach a hosted model. {HOST_TERMINAL_NOTE} "
@@ -857,6 +894,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         adapter_own_leaves=(".copilot/config.json",),
         # Action only, and no state: a provider of the operator's own
         # (``COPILOT_PROVIDER_BASE_URL``) needs no GitHub sign-in at all.
+        sign_in_steps=("copilot login",),
         sign_in_remedy=(
             "GitHub Copilot CLI signs in on its own — run copilot login in a "
             "terminal on the gateway host, or sign the GitHub CLI in there with gh "
@@ -902,6 +940,7 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         adapter_own_leaves=(".local/share/mimocode/auth.json",),
         # Action only, no state: a provider configured in the project's
         # mimocode.json may need no sign-in at all.
+        sign_in_steps=("mimo providers login",),
         sign_in_remedy=(
             "MiMo Code signs in on its own — run mimo providers login in a terminal "
             "on the gateway host to reach a hosted model, or name a provider in the "
@@ -1120,7 +1159,12 @@ def _with_kas_route(backend: str, text: str, *, quoted: bool, route: Any = _LAST
         route = None
     if route is None:
         return text
-    note = kas_key_waits_note(quoted=quoted) if getattr(route, "key_waits", False) else ""
+    if getattr(route, "key_waits", False):
+        note = kas_key_waits_note(quoted=quoted)
+    elif getattr(route, "config_unread", False):
+        note = kas_config_unread_note(quoted=quoted)
+    else:
+        note = ""
     # After the sentence, so the sentence still reads back as its route
     # (:func:`kas_sentence_route`).
     return f"{route.describe()}. {text} {note}" if note else f"{route.describe()}. {text}"
@@ -1146,6 +1190,22 @@ def kas_key_waits_note(*, quoted: bool, environ: Optional[Mapping[str, str]] = N
         "KIRO_API_KEY is set and agent.kas_api_key_sign_in is on, but the sign-in stored "
         "in Kiro Crew is used first, even an expired one. To sign in with the key instead, "
         f"run {logout}, then {restart}."
+    )
+
+
+def kas_config_unread_note(*, quoted: bool) -> str:
+    """Why ``KIRO_API_KEY`` does not sign in while the settings cannot be read.
+
+    For a caller that knows it (``KasRoute.config_unread``,
+    ``auth.bridge.api_key_off_for_unread_config``). *quoted* wraps the command in
+    backticks, as in :func:`kas_key_waits_note`.
+    """
+    doctor = "`kirocrew doctor`" if quoted else "kirocrew doctor"
+    return (
+        "KIRO_API_KEY is set, but Kiro Crew does not use it while it cannot read its "
+        "settings (config.json or config.local.json), which may say to keep the key off. "
+        "Fix the damaged file, or review a held change in Settings > Security; "
+        f"{doctor} says what is wrong."
     )
 
 
@@ -1177,6 +1237,11 @@ def bedrock_auth_remedy(backend: str) -> str:
     host's AWS profiles never reach it: the remedy is the Strands Model provider card,
     which keeps the Bedrock key in the vault.
 
+    OpenCode's own mask plan exposes nothing under ``~/.aws`` but leaves its ``auth.json``
+    readable, so its remedy is a Bedrock API key saved there. The text does not promise
+    that ``~/.aws`` is unreadable: on Windows a live Codex session's plan keeps
+    ``~/.aws/config`` readable to every masked session.
+
     kiro-cli and KAS sign in with Kiro's own login, never the host's AWS profile,
     so no AWS step can fix their refusal. The frame does not say whether the
     account lacks the chosen model or the Kiro sign-in expired (an expired login
@@ -1197,7 +1262,32 @@ def bedrock_auth_remedy(backend: str) -> str:
             "AWS_REGION there, then start a new chat. A Bedrock Mantle model also needs "
             "the key's IAM identity to allow bedrock-mantle:CallWithBearerToken."
         )
+    if backend == ACP_BACKEND_OPENCODE:
+        return (
+            "Bedrock authentication failed. OpenCode's own credential mask plan exposes no files "
+            "under ~/.aws, on purpose, so do not rely on an AWS profile kept there (static "
+            "keys, SSO or credential_process). Use a Bedrock API key instead: run `opencode "
+            "auth login` in a terminal on the gateway host, choose Amazon Bedrock and save "
+            f"the key, then start a new chat. {HOST_TERMINAL_NOTE} The key's IAM identity "
+            "must allow bedrock:CallWithBearerToken and the model, and a short-term key "
+            "lasts at most 12 hours."
+        )
     return ""
+
+
+#: The AWS SDK's words when its whole default credential chain found nothing, as
+#: OpenCode 1.19.6 relays them for its ``amazon-bedrock`` provider.
+_AWS_CHAIN_EMPTY = "could not load credentials from any providers"
+
+
+def reports_hidden_aws_profile(backend: str, text: str) -> bool:
+    """Whether *text* is OpenCode failing to find an AWS credential under the mask.
+
+    OpenCode never runs without the credential mask (``tool_gate`` refuses the start),
+    so an empty chain there means ``~/.aws`` was hidden or held nothing: either way
+    :func:`bedrock_auth_remedy` is the way out.
+    """
+    return backend == ACP_BACKEND_OPENCODE and _AWS_CHAIN_EMPTY in text.casefold()
 
 
 def signed_out_message(

@@ -45,6 +45,12 @@ _OWNER_TARGETS = (*_VISITOR_TARGETS, "/fake-home/.kube")
 @pytest.fixture(autouse=True)
 def _cold_models(_floor_monkeypatch):
     _floor_monkeypatch.setattr(client_claude_file_asks, "_claude_write_ask_rules", lambda: ())
+    # The session's one read builds both sets: the rules above, no row cut first.
+    _floor_monkeypatch.setattr(
+        client_claude_file_asks,
+        "_claude_write_ask_rule_sets",
+        lambda: (client_claude_file_asks._claude_write_ask_rules(), frozenset()),
+    )
     _floor_monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
     _floor_monkeypatch.setattr(
         client_claude_seed, "other_sources_define_available_models", lambda *a, **k: False
@@ -57,14 +63,16 @@ def _seeded(client) -> None:
 
 def _bot_chat_seed(tmp_path, monkeypatch):
     """A Bot's own chat seeds the folder and stays open."""
-    monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: _OWNER_TARGETS)
+    monkeypatch.setattr(
+        client_mod, "credential_rule_targets", lambda: _OWNER_TARGETS, raising=False
+    )
     monkeypatch.setattr(
         session_mcp_crewmate, "crewmate_worker_deny_rules", lambda *a, **k: list(_CONDUCTOR_DENIES)
     )
     owner = _client(tmp_path)
     _seeded(owner)
     assert _seed(tmp_path)["permissions"]["deny"] == _CONDUCTOR_DENIES
-    monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: _VISITOR_TARGETS)
+    monkeypatch.setattr(client_mod, "credential_rule_targets", lambda: _VISITOR_TARGETS)
     monkeypatch.setattr(session_mcp_crewmate, "crewmate_worker_deny_rules", lambda *a, **k: None)
     return owner
 
@@ -108,7 +116,7 @@ def test_a_visitor_is_not_stopped_when_the_bot_chat_seeds_again(tmp_path, monkey
     assert "Read(//fake-home/.kube)" in permissions["ask"]
 
     monkeypatch.setattr(
-        client_mod, "sandbox_credential_targets", lambda: (*_OWNER_TARGETS, "/fake-home/.gnupg")
+        client_mod, "credential_rule_targets", lambda: (*_OWNER_TARGETS, "/fake-home/.gnupg")
     )
     monkeypatch.setattr(
         session_mcp_crewmate, "crewmate_worker_deny_rules", lambda *a, **k: list(_CONDUCTOR_DENIES)

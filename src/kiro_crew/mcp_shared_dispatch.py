@@ -27,6 +27,7 @@ from typing import Any, Callable, Optional
 from kiro_crew import platform_compat
 from kiro_crew.install_liveness import install_pruned, is_pooled_backend, respawned_by_pool
 from kiro_crew.mcp_caller import (
+    CURRENT_CALL_META,
     INFLIGHT_NOTIFICATION,
     CallerContext,
     set_current_caller,
@@ -329,8 +330,14 @@ def _run_stdio_dispatch_loop(
         call_tool_fn if tools_owner is None else tools_owner
     )
 
-    def _tool_response(text: str) -> dict[str, Any]:
-        """Frame a tool result, flagging ``Error:`` prose when opted in."""
+    def _tool_response(text: str, caller: "CallerContext | None" = None) -> dict[str, Any]:
+        """Frame a tool result, flagging ``Error:`` prose when opted in.
+
+        *text* is first fitted to what *caller*'s engine passes on whole.
+        """
+        from kiro_crew.mcp_reply_limit import fit_answer, limit_for
+
+        text = fit_answer(text, limit_for(caller), server_name)
         flagged = error_prefix_is_error and text.startswith("Error:")
         return build_tool_response(text, is_error=flagged)
 
@@ -349,6 +356,7 @@ def _run_stdio_dispatch_loop(
         caller_ctx: "CallerContext | None" = None,
         tenant_nonce: str = "",
         tool_call_id: str = "",
+        call_meta: Any = None,
     ) -> None:
         """Worker thread: run tool, store result unless cancelled."""
         # Install the verified per-call caller for identity resolvers. A
@@ -363,6 +371,7 @@ def _run_stdio_dispatch_loop(
         # The harness ACP toolCallId this call was approved under, for the one
         # tool (kirocrew-secrets) whose host-side claim is keyed by it.
         set_current_tool_call_id(tool_call_id)
+        CURRENT_CALL_META.set(call_meta)
         try:
             result = call_tool_fn(tool_name, tool_args)
         except ToolCancelled:
@@ -398,7 +407,11 @@ def _run_stdio_dispatch_loop(
                 # A DeferredTool is boxed as-is: the loop registers it and
                 # answers the request when a later step settles it.
                 _result_box.append(
-                    result if isinstance(result, DeferredTool) else _tool_response(result)
+                    (
+                        result
+                        if isinstance(result, DeferredTool)
+                        else _tool_response(result, caller_ctx)
+                    )
                 )
                 if _tool_errored:
                     # Exception escaped call_tool_fn (may bypass its internal
@@ -967,6 +980,7 @@ def _run_stdio_dispatch_loop(
                         _caller_ctx,
                         _tenant_nonce,
                         _tool_call_id,
+                        params.get("_meta"),
                     ),
                     daemon=True,
                 )
@@ -1084,7 +1098,7 @@ def _run_stdio_dispatch_loop(
             f"Error: {neutralize_markers(str(exc))}"  # not a directive: see call_tool_with_logging
         )
         _sel_audit("failed", entry.tool_name, entry.req_id, entry.session_key)
-        respond(entry.req_id, _tool_response(text))
+        respond(entry.req_id, _tool_response(text, entry.caller_ctx))
 
     def _refuse_pool_start(entry: _DeferredEntry, exc: Any) -> None:
         """Answer a call whose step pool could not start, after letting the
@@ -1137,7 +1151,7 @@ def _run_stdio_dispatch_loop(
             set_current_tenant_nonce("")
         # A write that raises propagates before the hook below: unanswered, the
         # call is told nothing, which claims nothing delivered.
-        frame = _tool_response(text)
+        frame = _tool_response(text, entry.caller_ctx)
         written = respond(entry.req_id, frame) is True
         # A pooled backend writes into the MCP gateway's broker, whose relay to
         # the client confirms nothing back, so none of its answers counts as

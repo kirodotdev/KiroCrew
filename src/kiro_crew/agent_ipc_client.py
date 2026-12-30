@@ -215,8 +215,9 @@ def open_with_capability(
     try:
         return _open(capability_request(req, capability), timeout, socket_path, gateway_pid)
     except ListenerNotGateway as exc:
-        # Reported to the caller's transport handling as an undelivered request.
-        raise urllib.error.URLError(str(exc)) from None
+        # Reported to the caller's transport handling as an undelivered request; the
+        # reason stays this exception, so a caller can tell it from a lost answer.
+        raise urllib.error.URLError(exc) from None
 
 
 def capability_session_key() -> str:

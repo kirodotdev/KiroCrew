@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.recovery import _notice_compaction_after_turn
     from kiro_crew.dashboard.chat_turn.tool_rows import (
+        _mark_call_failed,
         _persist_tool_result_rows,
         _rows_of_other_sessions,
         _tcid_identity_key,
@@ -180,6 +181,14 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     )
     if _loop_notice:
         await _steer_repeat_loop_notice(client, _redact_tool_field(_loop_notice), slot)
+    _parse_hint = turn._shell_parse_hint.hint_for(
+        event.tool_output, is_shell=event.tool_call_id in _shell_tool_calls
+    )
+    # shortcut: a steer that timed out after it was written leaves the hint
+    # eligible, so a later refusal may repeat it once; upgrade if the steer
+    # helper ever reports written-but-unconfirmed apart from not written.
+    if _parse_hint and await _steer_repeat_loop_notice(client, _parse_hint, slot):
+        turn._shell_parse_hint.mark_sent()
     if event.tool_output_credentials and _tcid_identifies:
         # The call's own input (already redacted) names the source;
         # the fingerprints say which credentials it produced. An id
@@ -296,6 +305,9 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         if event.mcp_app is not None and _tcid_identifies
         else None
     )
+    # The record the seam below reads: the engine's id, else the marker. Taken
+    # before the seam strips the marker, for the lead row's reference.
+    _app_spool = _kas_app_spool or mcp_apps_render.find_marker(_out)
     _render = await mcp_apps_render.handle_tool_result(
         state,
         slot_key=slot.key,
@@ -338,6 +350,11 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # claim was already spent, which is how a row recovers after a
     # gateway death between the claim and this flag reaching disk.
     _app_on_row = _render.app_on_row
+    # The lead row's reference to its record, so a reload, a reopened chat or
+    # an unattended turn can rebuild the frame (`POST /api/mcp-apps/rebuild`,
+    # `mcp_apps_render.rebuild_frame`). An index only: the route re-checks the
+    # owner, the session and the claim before it returns anything.
+    _app_ref: dict[str, Any] = {"spool_id": _app_spool} if _app_on_row and _app_spool else {}
     # Session directive: a stateless session-bound tool
     # (monitor_start / monitor_update / autonudge_stop / set_project
     # / suggest_followup / ask_question) returns a directive marker
@@ -359,6 +376,8 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
     # combined with spawn_run sub-agents running their own loop, no
     # sub-agent can ever arm/mutate its parent (isolation).
     _dir_tool = _pending_dir_tool.get(event.tool_call_id, "")
+    _dir_was_consumed = event.tool_call_id in _dir_consumed_out
+    _applied_outcome = None
     # DIAGNOSTIC ONLY (never a grant): a marker arrived under a call
     # the identity gate did not record. That is the correct outcome
     # for a forged shell result, and ALSO what a backend which emits
@@ -822,9 +841,22 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # `done`, `output` and read mark. Otherwise nothing tells the result's
         # own row apart, so the walk stays id-wide, as it always was.
         _other_call_rows = _rows_of_other_sessions(turn, _tcid)
+        _not_completed = _tool_terminal and (event.refusal is not None or not event.tool_final)
         # A read that ended without completing read no file: its rows preview none.
-        if _tool_terminal and (event.refusal is not None or not event.tool_final):
+        if _not_completed:
             _withdraw_read_path_arg(state, slot, _tcid, keep_mids=_other_call_rows)
+        # A directive's tool completes with "requested"; this frame is where it was applied or
+        # refused.
+        _not_applied = (
+            not _dir_was_consumed
+            and event.tool_call_id in _dir_consumed_out
+            and not (_applied_outcome is not None and _applied_outcome.applied)
+        )
+        from kiro_crew.agent_sdk import kas_mcp_apps
+
+        _said_error = kas_mcp_apps.is_error_result((event.mcp_app or {}).get("result"))
+        if (_not_completed or _said_error or _not_applied) and _tcid_identifies:
+            _mark_call_failed(state, slot, _tcid, _other_call_rows, _rows_before_turn)
         for m in slot.messages:
             if m.get("role") == "tool" and m.get("meta", {}).get("tool_call_id") == _tcid:
                 _meta = m.setdefault("meta", {})
@@ -930,6 +962,8 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                     # needs no ordering comparison to read.
                     if not _app_flag_rows:
                         _row_flags["mcp_app_lead"] = True
+                        if _app_ref:
+                            _row_flags["mcp_app_ref"] = dict(_app_ref)
                     _meta.update(_row_flags)
                     _app_flag_rows.append(str(m.get("ts") or ""))
                 # A terminal frame carrying no renderable output states a
@@ -968,6 +1002,8 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
             _patch_meta: dict[str, Any] = {"mcp_app": True}
             if _i == 0:
                 _patch_meta["mcp_app_lead"] = True
+                if _app_ref:
+                    _patch_meta["mcp_app_ref"] = _app_ref
             try:
                 state.broadcast_ws(
                     "chat_message_update",
@@ -1050,7 +1086,11 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # working. Compaction waits for the turn to end, so say so to
         # the person, once per turn.
         _compact_after_turn_noticed = await _notice_compaction_after_turn(
-            state, slot, client, session_key
+            state,
+            slot,
+            client,
+            session_key,
+            rotation_method=turn._rotation_method,
         )
         turn._compact_after_turn_noticed = _compact_after_turn_noticed
 
@@ -1211,6 +1251,8 @@ async def _render_subagent_app(turn: _ChatTurn, event) -> None:
         # Both flags in one update, as `_on_tool_result` writes its row's: a flush
         # snapshot never holds one without the other.
         flags.update({"mcp_app": True, "mcp_app_lead": True})
+        if spool_id or marker:
+            flags["mcp_app_ref"] = {"spool_id": spool_id or marker}
     else:
         # shortcut: a record whose render this row does not get (a claim another
         # call spent, as for a marker the sub-agent read back, or a claim error)

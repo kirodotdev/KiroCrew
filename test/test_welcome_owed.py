@@ -95,19 +95,14 @@ def test_a_member_that_arrived_any_other_way_owes_nothing() -> None:
     assert _owed("imported") is False
 
 
-def test_an_existing_first_crewmate_key_is_not_given_a_welcome() -> None:
+@pytest.mark.parametrize("key", [ASSISTANT_MEMBER_NAME, ASSISTANT_MEMBER_NAME.capitalize()])
+def test_an_existing_first_crewmate_key_is_not_given_a_welcome(key: str) -> None:
+    """A key that differs only in case is the first crewmate's key too: the step stops."""
     from kiro_crew.agent_materialization import first_crewmate
 
-    config_path().write_text(
-        json.dumps(
-            {
-                "agents": {
-                    "default": {"kiro_agent": "kirocrew"},
-                    ASSISTANT_MEMBER_NAME: {"kiro_agent": "my-template"},
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
+    rows = {"default": {"kiro_agent": "kirocrew"}, key: {"kiro_agent": "my-template"}}
+    config_path().write_text(json.dumps({"agents": rows}), encoding="utf-8")
     first_crewmate.create_first_crewmate_once()
-    assert _owed(ASSISTANT_MEMBER_NAME) is False
+    assert _owed(key) is False
+    assert first_crewmate.first_crewmate_pending() is False
+    assert json.loads(config_path().read_text(encoding="utf-8"))["agents"] == rows

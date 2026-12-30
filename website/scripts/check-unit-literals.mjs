@@ -108,7 +108,7 @@ function computeScope() {
     from = baseRef
   }
 
-  const raw = parseAddedLines(git(['diff', '-U0', '--no-color', from, '--', 'website/src']))
+  const raw = parseAddedLines(git(['diff', '--no-ext-diff', '-U0', '--no-color', from, '--', 'website/src']))
   const written = new Map()
   for (const [repoRel, lines] of Object.entries(raw)) {
     written.set(repoRel, lines === ALL_LINES ? null : lines)

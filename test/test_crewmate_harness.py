@@ -1123,6 +1123,50 @@ class TestSaveWithAnUnstartableStoredPin:
         assert judged == [STRANDED_PINS["model"]]
         assert KiroCrewConfig.load().agents[stranded].acp_backend == "codex"
 
+    @pytest.mark.asyncio
+    async def test_a_harness_only_move_reads_the_evidence_for_the_stored_models(
+        self, stranded, monkeypatch
+    ):
+        """The locked check judges them, so it must not judge them on no evidence."""
+        probed: list[tuple[str, bool, str]] = []
+
+        async def probe(model, request, *, for_workers=False, crew="", acp_backend=None):
+            probed.append((model, for_workers, acp_backend))
+            return None
+
+        def judge(model, *args, **kwargs):
+            assert len(probed) == 2
+            return "not served here"
+
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.agents._revalidate_crew_pin", probe)
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.agents._model_pin_rejected", judge)
+        async with TestClient(TestServer(_app())) as client:
+            resp = await client.put(f"/api/agents/{stranded}", json={"acp_backend": "claude"})
+            assert resp.status == 400
+            assert (await resp.json())["code"] == "invalid_model"
+        assert probed == [
+            (STRANDED_PINS["model"], False, "claude"),
+            (STRANDED_PINS["worker_model"], True, "claude"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_harness_only_move_waits_while_the_model_list_is_re_read(
+        self, stranded, monkeypatch
+    ):
+        """Not ``invalid_model``: a caller clears a stored model on that answer."""
+        from kiro_crew.dashboard.handlers.core import _ROLE_PIN_REVALIDATING
+
+        async def probe(*args, **kwargs):
+            return _ROLE_PIN_REVALIDATING
+
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.agents._revalidate_crew_pin", probe)
+        async with TestClient(TestServer(_app())) as client:
+            resp = await client.put(f"/api/agents/{stranded}", json={"acp_backend": "claude"})
+            assert resp.status == 503
+            assert (await resp.json())["code"] == "model_list_revalidating"
+        stored = KiroCrewConfig.load().agents[stranded]
+        assert (stored.acp_backend, stored.model) == ("codex", STRANDED_PINS["model"])
+
     @pytest.mark.parametrize("field", ["model", "worker_model"])
     @pytest.mark.asyncio
     async def test_the_locked_check_refuses_a_real_pin(self, stranded, field, monkeypatch):

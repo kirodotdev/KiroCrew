@@ -248,6 +248,13 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
     channel_type = str(body.get("channel_type", "") or "").strip()
     target_id = str(body.get("target_id", "") or "").strip()
     thread_id = str(body.get("thread_id", "") or "").strip() or None
+    # A sandboxed caller admitted on its own slot is held to that session here, after
+    # the body read: a slot rebound meanwhile is refused (``rebound_refusal``).
+    from kiro_crew.dashboard.chat_utils import effective_session_key as _effective_key
+    from kiro_crew.dashboard.sandboxed_internal_caller import rebound_refusal
+
+    if (rebound := rebound_refusal(request, _effective_key(slot), slot)) is not None:
+        return rebound
 
     # An EMPTY body on an existing mirror mirrors Slack's "Post reminder"
     # behavior. Gate on the body being empty, NOT on channel_type/conversation_id
@@ -598,8 +605,24 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
                 exc_info=True,
             )
 
+    # The claim is written for the session this link was judged for: a binder that
+    # rebound the slot during the awaits above is refused before anything is written.
+    if effective_session_key(slot) != session_key:
+        from kiro_crew.dashboard.sandboxed_internal_caller import audit_late_rebind
+
+        await audit_late_rebind(request)
+        return web.json_response(
+            {"error": "the session changed while linking", "code": "session_changed"},
+            status=409,
+        )
     try:
         await asyncio.to_thread(_claim_binding)
+        # Persist before publishing, like the pause and unlink routes: from here on
+        # the notice in the channel, the transcript that follows it, the slots push
+        # and the `{ok, ...}` answer all report a link the user acts on. The claim
+        # ran off the loop, where a batch writes the file inline without a disk
+        # sync, so this await writes it again, synced. A failure here undoes the claim.
+        await state.sessions.aflush()
     except ConversationOwnershipConflict:
         # The precheck above covers the common case; this is the genuine race —
         # someone claimed the conversation while this request was resolving. Report
@@ -632,14 +655,6 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "failed to create channel link", "code": "channel_link_failed"}, status=502
         )
-    # Persist before publishing, like the pause and unlink routes: from here on
-    # the notice in the channel, the transcript that follows it, the slots push
-    # and the `{ok, ...}` answer all report a link the user acts on. The claim
-    # above ran off the loop, where a batch writes the file inline on the way
-    # out, so this await normally finds nothing owed -- it is here so the four
-    # publish sites share one visible contract that does not hinge on which
-    # thread the claim happened to run on.
-    await state.sessions.aflush()
 
     try:
         # Recheck at the actual send boundary as well: target resolution can
@@ -675,6 +690,9 @@ async def api_chat_slot_mirror_link(request: web.Request) -> web.Response:
     # off-window, and that read parses every tab_id sibling file. On the loop
     # thread it would stall every other chat turn and the liveness heartbeat.
     selection = await asyncio.to_thread(select_backfill_messages, state, slot)
+    if effective_session_key(slot) != session_key:
+        # Rebound during the reads: those rows are another session's, so none are sent.
+        selection = selection._replace(first_turn=[], recent=[], skipped_turns=0)
     capabilities = getattr(live_transport, "capabilities", None)
     max_chars = getattr(capabilities, "max_message_chars", 0) or _FALLBACK_MAX_MESSAGE_CHARS
     # An answer is markdown and goes out through ``send_markdown``, as the live

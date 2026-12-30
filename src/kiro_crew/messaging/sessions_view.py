@@ -20,9 +20,11 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kiro_crew import history_state_line, history_turn_state
 from kiro_crew.config.paths import data_home
 from kiro_crew.cron_service.identity import is_stateless_cron_run_key
 from kiro_crew.history import transcript_sort_key, transcript_stem
+from kiro_crew.history_late_results import merged
 from kiro_crew.mrkdwn_title import (
     is_slack_session_key,
     slack_title_text,
@@ -84,7 +86,8 @@ def _rank_by_human_activity(jsonl: Path, mtime: float) -> float:
     content, so archival, consolidation, rotation, backup and migration all leave
     it alone.
 
-    Costs ONE line. Line 0 is always the metadata line -- every writer in
+    Costs ONE line, and the small file a newer turn's time is kept in
+    (``history_turn_state``). Line 0 is always the metadata line -- every writer in
     ``history`` rewrites it in place instead of appending a second record -- so a
     stamp that is missing, malformed, or not on a metadata line costs a single
     ``readline`` and falls back rather than raising.
@@ -112,7 +115,7 @@ def _rank_by_human_activity(jsonl: Path, mtime: float) -> float:
         return mtime
     if not isinstance(head, dict) or head.get("_type") != "metadata":
         return mtime
-    stamped = head.get(_META_LAST_USER_AT)
+    stamped = history_turn_state.overlay(head, jsonl).get(_META_LAST_USER_AT)
     if not isinstance(stamped, str) or not stamped:
         return mtime
     try:
@@ -337,7 +340,8 @@ def _collect_recent_sessions(
     line and cannot be read from ``stat``, and because the alternative --
     letting a dismissed row hold its slot -- is the bug this exists to fix. It
     is bounded by the directory and cheap to bound further:
-    ``with_messages=False`` reads only line 0, which is where the flag is.
+    ``with_messages=False`` reads line 0 and the last state line, which is where the
+    flag is. Finding that line searches a file once (``history_state_places``).
 
     A stateless cron job's per-run transcript never becomes a candidate (see
     :func:`_is_untabbed_stateless_run`).
@@ -421,7 +425,8 @@ def _collect_recent_sessions(
 
         try:
             if with_messages:
-                lines = jsonl.read_text(encoding="utf-8").splitlines()
+                data = history_state_line.folded(jsonl.read_bytes())
+                lines = data.decode("utf-8").splitlines()
             else:
                 # Only the metadata is needed, and it is ALWAYS line 0: every writer
                 # in ``history`` rewrites ``lines[0]`` in place rather than appending
@@ -429,9 +434,10 @@ def _collect_recent_sessions(
                 # that can be multiple MB into memory to throw all but its header
                 # away. This is the saving the parameter exists for; skipping only
                 # the ``msgs`` append would leave the read cost untouched.
-                with jsonl.open(encoding="utf-8") as fh:
-                    first = fh.readline()
-                lines = [first] if first else []
+                # The chat's close can be on a later line, which is looked up for it.
+                with jsonl.open("rb") as raw:
+                    head = history_state_line.head_with_state(raw.readline(), raw, jsonl)
+                lines = [head.decode("utf-8")] if head else []
         except (OSError, UnicodeError):
             # UnicodeError alongside the I/O clause for the same reason the rank
             # helper catches it, and this is a SECOND decode site the helper
@@ -447,6 +453,7 @@ def _collect_recent_sessions(
         agent = "kirocrew"
         dismissed = False
         msgs: list[dict] = []
+        saved: list[dict] = []
 
         for line in lines:
             try:
@@ -469,8 +476,11 @@ def _collect_recent_sessions(
                 agent = d.get("agent") or agent
                 dismissed = bool(d.get("closed"))
                 continue
-            if not with_messages:
-                continue
+            if with_messages:
+                saved.append(d)
+
+        # A reply's last word can be on a later row of the file.
+        for d in merged(saved):
             role = d.get("role", "")
             if role not in ("user", "assistant"):
                 continue

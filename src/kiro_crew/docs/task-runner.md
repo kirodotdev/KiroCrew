@@ -63,6 +63,29 @@ task_run(spec="__inline__: Step 1: do X\nStep 2: do Y")
 `include_memory` (boolean) is optional too: left unset, `agent.subagent_memory`
 decides whether the run's steps get your memory.
 
+## Where the Work Lands
+
+A run is started for one folder. Files its steps write by a relative path go there, or, in
+a git repository, to a separate checkout of the whole repository (see below).
+
+- Started from the **Task Runner** page: the workspace folder you set there.
+- Started from a chat, Slack, the `task_run` tool or `kirocrew run`: the folder in
+  `taskrunner.workspace_dir`. When that is not set, a folder named after the spec
+  file inside Kiro Crew's own work folder. It is **not** the folder the spec file is in.
+
+To have such a run change a repository, set `taskrunner.workspace_dir` to it, or start
+the run from the page.
+
+In a git repository the steps work at the top of a separate checkout of the whole
+repository, on a new branch, also when the run was started for a subfolder. Look for the
+result on that branch, not in your own checkout. For example, in a run started for
+`repo/packages/api`, a file written as `result.txt` is at the top of the branch, not in
+`packages/api`. When that checkout cannot be made at the start (a repository with no
+commit, for one), the steps work straight in the folder.
+
+The agent's reply, `kirocrew run` and the notice of a completed run name the folder. That
+notice also names the branch, if there is one.
+
 ## Spec File Format
 
 A nonempty text or Markdown file is accepted. The runner sends its content to the task decomposer, which derives executable steps; Markdown headings and numbered steps are a useful convention, not a required schema.
@@ -82,7 +105,7 @@ A nonempty text or Markdown file is accepted. The runner sends its content to th
 
 Approval depends on how the run was launched:
 
-- **Dashboard / chat / Slack `task run`** (inside the gateway): tool calls that aren't allow/deny-listed **prompt** interactively.
+- **Dashboard / chat / Slack `task run`** (inside the gateway): tool calls that aren't allow/deny-listed **prompt** interactively. With `agent.tool_approval_timeout_secs` at its default, a call the step's own agent makes waits 30 seconds for the answer; then the step goes on with other work and the card stays open for up to 2 hours. With another positive value, or for a call Kiro Crew cannot name exactly (a sub-agent's call, a Claude shell call), the step waits on the card until you answer or its window ends. If you approve a card the step went past, the step is told and can make the same call again with the same arguments; if you reject it or nobody answers, the step is told not to make it. A step that has nothing else to do waits for your answer. The end of the step's attempt closes its open cards.
 - **`kirocrew run TASK.md`** (standalone CLI): no interactive channel, so it's **deny-by-default** — a tool runs only if it matches `hooks.auto_approve_tools`; otherwise it's rejected and logged with `reason: headless_no_authorization`. (`TOOL_DENY` / `auto_deny_tools` always wins; the allowlist works with or without a handler.) A step with a call rejected this way did not do its work, so it fails on that attempt, with no retry or re-plan, and the run fails with it: `kirocrew run` exits 1 and its error says how many calls were refused.
 
 During **step execution**, an allowlisted **shell** tool is additionally

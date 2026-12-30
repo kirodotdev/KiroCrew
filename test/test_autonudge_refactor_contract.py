@@ -165,7 +165,7 @@ _BASE_REACHED_IMPORTS = frozenset(
 #: twelve hex digits of the SHA-256 of ``_signature_text`` -- every parameter, ``self``/``cls``
 #: included, with its kind, default and annotation, and the return annotation.
 _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
-    "__init__": ("method", "4864a5958612"),
+    "__init__": ("method", "19e5f5ceebe4"),
     "_acquire_mutation_lock": ("method+async", "34bd8c98b4d6"),
     "_add_locked": ("method+async", "71d798975d9e"),
     "_add_monitor_locked": ("method+async", "b4507b9f02c8"),
@@ -242,7 +242,7 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "_timer": ("method+async", "e290ef84f151"),
     "_unpublish": ("method", "35d06f40fb45"),
     "_update_locked": ("method+async", "426a50e84b7e"),
-    "_update_monitor_admitted": ("method+async", "36817a5b72b8"),
+    "_update_monitor_admitted": ("method+async", "169bcd0b173d"),
     "_update_unserialized": ("method+async", "426a50e84b7e"),
     "_waits_for_terminal_completion": ("method", "3a33d55b099b"),
     "_withdraw_judge_suppression": ("method", "fa9fb3019298"),
@@ -314,7 +314,7 @@ _BASE_SERVICE_MEMBERS: dict[str, tuple[str, str]] = {
     "stop_monitor_if_budget_exhausted": ("method+async", "7ab50d99dd32"),
     "subscribe": ("method", "7a1b8e1c52f1"),
     "update": ("method+async", "db9765212236"),
-    "update_monitor": ("method+async", "9901ed7bb7ff"),
+    "update_monitor": ("method+async", "3e9dad0d7f93"),
 }
 
 #: The same, for the maintenance view.
@@ -836,9 +836,9 @@ class TestModuleSeamsReachTheCodeThatReadsThem:
         calls: list[tuple[str, str]] = []
         real_replace, real_fsync = autonudge.replace_with_retry, autonudge.fsync_dir
 
-        def _replace(src, dst):
+        def _replace(src, dst, **kwargs):
             calls.append(("replace", Path(dst).name))
-            real_replace(src, dst)
+            real_replace(src, dst, **kwargs)
 
         def _fsync(directory):
             calls.append(("fsync_dir", Path(directory).name))
@@ -1248,6 +1248,7 @@ _BOUND_AS = {"_serialize_loop": "LoopStore.serialize_loop"}
 _OWNER_ORDER = (
     "boot_pacer",
     "model",
+    "schedule_bridge",
     "memory_hold",
     "subject",
     "store",

@@ -448,6 +448,83 @@ class TestLessonDedupPaths:
         assert result.superseded == ()
         assert _lesson_texts(store) == [taught]
 
+    @pytest.mark.parametrize(
+        ("taught", "submitted"),
+        [
+            ("Use uv", "Reuse uvicorn workers for the API server"),
+            ("Use sudo", "Never misuse sudoers edits on shared hosts"),
+            ("go", "Pango rendering is pinned to version 1.50 for the Gopher theme"),
+            ("lint", "Linting config lives in the tools folder"),
+            ("Use tab", "Always use tabs"),
+        ],
+    )
+    def test_a_user_rule_inside_a_word_of_a_consolidation_write_does_not_decline_it(
+        self, tmp_path: Path, taught: str, submitted: str
+    ) -> None:
+        """A user rule that sits only inside a word of the write is not contained in it.
+
+        "use uv" is in "reuse uvicorn" as characters, not as words. The vectors are
+        orthogonal and the keyword sets share nothing, so no other rule claims the pair:
+        the write is stored beside the user's rule, which stays.
+        """
+        store = _store(tmp_path)
+        store.embed_fn = _TableEmbedder({taught: _unit(0), submitted: _unit(1)})
+        assert store.write_lesson(taught)  # user_explicit
+        result = store.write_lesson(submitted, source="consolidation")
+        assert result.outcome is LessonWriteOutcome.INSERTED
+        assert result.reason is None
+        assert result.superseded == ()
+        assert sorted(_lesson_texts(store)) == sorted([taught, submitted])
+
+    @pytest.mark.parametrize(
+        ("taught", "submitted", "cosine", "reason"),
+        [
+            # A near-duplicate by cosine: the pre-pass does not leave the row to the scan.
+            ("Use tab", "Always use tabs", 0.95, "semantic_similarity"),
+            # Half the keywords shared ("config" of "config", "lint" / "linting").
+            ("Config lint", "Config linting", 0.0, "higher_authority_overlap"),
+        ],
+    )
+    def test_a_user_rule_inside_a_word_is_still_compared_by_keywords_and_cosine(
+        self, tmp_path: Path, taught: str, submitted: str, cosine: float, reason: str
+    ) -> None:
+        """Not contained is not skipped: the rules for a row the write does not hold decide."""
+        store = _store(tmp_path)
+        near = [cosine, (1 - cosine**2) ** 0.5] + [0.0] * (_DIM - 2)
+        store.embed_fn = _TableEmbedder({taught: _unit(0), submitted: near})
+        assert store.write_lesson(taught)  # user_explicit
+        result = store.write_lesson(submitted, source="consolidation")
+        assert result.outcome is LessonWriteOutcome.DEDUPED
+        assert result.reason == reason
+        assert result.winner == taught
+        assert _lesson_texts(store) == [taught]
+
+    @pytest.mark.parametrize(
+        ("taught", "submitted"),
+        [
+            # Quotes and brackets end a word.
+            ("Use uv", 'Prefer "use uv" over pip installs'),
+            ("Use uv", "Pin versions (use uv)"),
+            # Inside a word first, whole words later: every occurrence is tried.
+            ("Use uv", "Reuse uvicorn workers and use uv for installs"),
+            # Text with no spaces between words: a CJK neighbour ends a word.
+            ("使用uv", "请始终使用uv安装依赖"),
+        ],
+    )
+    def test_a_user_rule_standing_as_whole_words_still_declines_the_write(
+        self, tmp_path: Path, taught: str, submitted: str
+    ) -> None:
+        """The whole-word test is ASCII only, so these writes are declined as before."""
+        store = _store(tmp_path)
+        store.embed_fn = _TableEmbedder({taught: _unit(0), submitted: _unit(1)})
+        assert store.write_lesson(taught)  # user_explicit
+        result = store.write_lesson(submitted, source="consolidation")
+        assert result.outcome is LessonWriteOutcome.DEDUPED
+        assert result.reason == "higher_authority_overlap"
+        assert result.winner == taught
+        assert result.superseded == ()
+        assert _lesson_texts(store) == [taught]
+
     @pytest.mark.parametrize("stored_source", ["user_explicit", "import"])
     def test_a_topic_overlap_write_is_declined_against_an_outranking_row(
         self, tmp_path: Path, stored_source: str

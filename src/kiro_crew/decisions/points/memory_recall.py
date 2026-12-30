@@ -127,10 +127,12 @@ import uuid
 from typing import Any, Callable, Mapping, Sequence, TypeVar
 
 from kiro_crew import decisions as core
+from kiro_crew.credential_cut import MARK, cut_head
 from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.local_models import is_loopback_endpoint
-from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text
+from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text, clip_message
+from kiro_crew.decisions.scan_text import UNREAD, redact_readings
 from kiro_crew.decisions.types import Answer, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -381,9 +383,9 @@ async def keep_decision(
     IS the egress of the owner's remembered notes. Earlier checks only save work;
     the tab can close while the search runs. ``None`` asserts nothing further.
 
-    *candidates* are WIRE rows (``{key, snippet}`` from :func:`screen_candidates`),
+    *candidates* are SCREENED rows (``{key, snippet}`` from :func:`screen_candidates`),
     already capped, key-screened and redacted, and not re-screened here. A store
-    row carries ``id`` instead of ``key``, so it cannot pass for a wire row.
+    row carries ``id`` instead of ``key``, so it cannot pass for a screened row.
 
     *trace* receives the outcome row's fields (turn id, menu size, excerpt cost,
     mean keep probability).
@@ -433,12 +435,21 @@ def question_id(index: int) -> str:
     return f"m{index}"
 
 
+def memory_label(index: int) -> str:
+    """The name candidate *index* goes by on the wire, in its question and in its state row.
+
+    One label on both sides, so the model can tell which row a question asks about.
+    The episode id stays off the wire for the reason :func:`question_id` gives.
+    """
+    return f"Memory {index + 1}"
+
+
 def build_questions(rows: Sequence[Mapping[str, str]]) -> list[Question]:
     """One keep/drop question per screened candidate, in candidate order."""
     return [
         Choice(
             question_id(index),
-            f"Memory {index + 1} is offered to this turn's prompt. "
+            f"{memory_label(index)} is offered to this turn's prompt. "
             f"Answer {KEEP_OPTION} if it helps with this message, "
             f"{DROP_OPTION} if it is not worth its place in the prompt.",
             options=list(KEEP_OPTIONS),
@@ -454,8 +465,15 @@ def scrubbed(text: object, limit: int) -> str:
     one old memory quoting an env file would then stop the point firing on that
     store for good. Replacing the match keeps the question answerable.
 
+    A memory can quote JSON text, so it is also read with its escapes undone
+    (``scan_text.redact_readings``). It runs under ``redaction_switch.always_scan``: the
+    decision model is not the owner, so a caller inside a chat turn's seam gets the same
+    result.
+
     Clipped AFTER redaction: clipping first can cut a secret into a fragment no
     redactor matches. A HEAD clip, since a memory's opening says what it is about.
+    The clip is ``credential_cut.cut_head``, which never halves a key: the redactors
+    leave some that only the gate's scan reads (a short vendor key).
 
     Never raises: a failed redactor yields ``""``, never unredacted text.
     """
@@ -464,15 +482,17 @@ def scrubbed(text: object, limit: int) -> str:
         return ""
     try:
         from kiro_crew.security import redact
+        from kiro_crew.security.redaction_switch import always_scan
 
-        cleaned = redact(raw)
+        with always_scan():
+            cleaned = redact_readings(raw, lambda value: redact(value))
     except Exception:
         # A scan that did not complete cannot clear text for the wire. Dropping
         # the snippet is a worse question, not a worse outcome: the gate would
         # refuse the request anyway, and this keeps the refusal free of a call.
         logger.debug("memory.recall: redaction failed; dropping the snippet", exc_info=True)
         return ""
-    return cleaned[:limit]
+    return cut_head(cleaned, limit)
 
 
 def key_of(row: Mapping[str, Any]) -> str:
@@ -493,7 +513,8 @@ def screen_candidates(candidates: Sequence[Mapping[str, Any]]) -> list[dict[str,
     machine and :data:`MAX_CANDIDATES` otherwise. A row with no id, an over-long id
     or a duplicate id is DROPPED rather than repaired: the id is what maps an answer
     back to a memory, so a row that cannot carry one cannot be decided about, and it
-    stays in the baseline block exactly as it is today.
+    stays in the baseline block exactly as it is today. So does a row whose text the clip
+    leaves nothing of (one long run with no space, or one escaped too deep to read).
     """
     local = is_loopback_endpoint(_gate.configured_endpoint())
     cap = LOCAL_MAX_CANDIDATES if local else MAX_CANDIDATES
@@ -506,7 +527,11 @@ def screen_candidates(candidates: Sequence[Mapping[str, Any]]) -> list[dict[str,
         if not key or len(key) > MAX_KEY_CHARS or key in seen:
             continue
         seen.add(key)
-        rows.append({"key": key, "snippet": scrubbed(candidate.get("text", ""), MAX_SNIPPET_CHARS)})
+        snippet = scrubbed(candidate.get("text", ""), MAX_SNIPPET_CHARS)
+        if snippet == MARK or not snippet.replace(UNREAD, "").strip():
+            # Nothing of it can be sent, so nothing is asked and the memory is kept.
+            continue
+        rows.append({"key": key, "snippet": snippet})
     return rows
 
 
@@ -538,7 +563,7 @@ def message_excerpt(text: str) -> str:
     cannot disagree: :func:`build_state` sends this and :func:`message_chars`
     measures the same call.
     """
-    return (text or "")[:MAX_MESSAGE_CHARS]
+    return clip_message(text, MAX_MESSAGE_CHARS)
 
 
 def message_chars(text: str) -> int:
@@ -553,11 +578,16 @@ def build_state(text: str, rows: Sequence[Mapping[str, str]]) -> dict[str, Any]:
     conversation, already chosen by relevance to this message, so spending the
     consented history ceiling on a second, unranked copy of the same transcript
     would make the question worse and the egress larger.
+
+    Each row's ``key`` is its :func:`memory_label`, the name its question uses, so
+    *rows* must be in the order and count :func:`build_questions` is given. The
+    episode id in the screened row is not sent.
     """
     return {
         "message": message_excerpt(text),
         "candidates": [
-            {"key": str(row.get("key", "")), "snippet": str(row.get("snippet", ""))} for row in rows
+            {"key": memory_label(index), "snippet": str(row.get("snippet", ""))}
+            for index, row in enumerate(rows)
         ],
     }
 
