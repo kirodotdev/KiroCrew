@@ -149,7 +149,10 @@ def task_run(name: str, args: dict[str, Any]) -> str:
             "repository, on a new branch, also when the run was started for a subfolder. When that "
             "checkout cannot be made, or outside a git repository, they work straight in this "
             "folder. Tell the user this folder, and about the branch if it is a git "
-            "repository."
+            "repository.\n"
+            "No message comes to this conversation when the run ends, so do not promise to say "
+            "here that it is done, also when the user asked for that. Tell the user that the "
+            "Task Runner page shows when and how it ends."
         )
     return reply
 
