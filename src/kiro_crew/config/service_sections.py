@@ -202,21 +202,23 @@ class CronHistoryConfig:
     )
     cron_trace_cap_kb: int = field(
         default=50,
-        metadata=_meta("Trace Cap KB", "Max kilobytes for run trace field."),
+        metadata=_meta("Trace Cap KB", "Max kilobytes for run trace field. 0 = no limit."),
     )
     cron_max_records_per_job: int = field(
         default=100,
-        metadata=_meta("Max Records Per Job", "Max history records kept per job file."),
+        metadata=_meta(
+            "Max Records Per Job", "Max history records kept per job file. 0 = no limit."
+        ),
     )
     cron_max_index_records: int = field(
         default=2000,
-        metadata=_meta("Max Index Records", "Max records in the global index."),
+        metadata=_meta("Max Index Records", "Max records in the global index. 0 = no limit."),
     )
 
     def __post_init__(self) -> None:
         # A negative cap is unreadable: ``trace[:-1024]`` drops the END of the trace and
-        # a negative summary cap does the same. Read it as the field default; 0 keeps its
-        # current meaning (``_trim_file`` skips trimming at 0).
+        # a negative summary cap does the same. Read it as the field default; 0 on the
+        # trace and record caps means no limit (``_fit`` and ``_trim_file`` skip at 0).
         for name in (
             "cron_summary_cap",
             "cron_trace_cap_kb",

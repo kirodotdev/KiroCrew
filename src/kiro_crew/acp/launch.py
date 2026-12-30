@@ -49,17 +49,13 @@ from types import ModuleType
 from typing import Any, Awaitable, Callable, Iterator, Mapping, Protocol, Sequence
 
 from kiro_crew import _facade_mirror, acp_tool_gate, platform_compat
-from kiro_crew.acp.mcp_relay_note import NOTES_ENV
+from kiro_crew.acp.mcp_relay_note import NOTES_ENV, STAND_IN_BACKENDS
 from kiro_crew.acp.npm_windows_shim import _npm_windows_shim_target  # noqa: F401
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
 from kiro_crew.acp.spawn_env_record import log_spawn_env
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.acp.transport_framing import _STDOUT_BUFFER_LIMIT
-from kiro_crew.agent_sdk.backends import (
-    ACP_BACKENDS_MCP_FAILURE_ENDS_START,
-    ACP_BACKENDS_MCP_SILENCE_HOLDS_START,
-    launch_for,
-)
+from kiro_crew.agent_sdk.backends import launch_for
 from kiro_crew.constants import (
     KIROCREW_SPAWN_INSTANCE_ENV,
     KIROCREW_SPAWNED_ENV,
@@ -1850,8 +1846,7 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         # Own allocation failed (inherited temp) but the tree's work directory is
         # mounted: the prompt-visible name still points there.
         env["KIROCREW_SCRATCH"] = str(host._shared_scratch)
-    stood_in_for = ACP_BACKENDS_MCP_FAILURE_ENDS_START | ACP_BACKENDS_MCP_SILENCE_HOLDS_START
-    if request.backend in stood_in_for:
+    if request.backend in STAND_IN_BACKENDS:
         # Where a relay in front of one of its servers says why it stood in for it.
         env[NOTES_ENV] = str(host._scratch_dir or "")
     request.env_after_scratch(env)

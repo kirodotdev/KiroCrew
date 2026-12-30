@@ -1574,9 +1574,10 @@ Off by default: with `channel_servers.inboxes` empty the gateway imports neither
 `inbox_worker` nor `kiro_crew.portable_events`, and writes nothing. An LTS build ignores
 the setting. It is read at gateway start.
 
-**Set one up.** `python -m kiro_crew.portable_events --db FILE --account NAME create KEY`
-prints the address. A plain file name as `path` is under `<data home>/channel-host/`,
-which sandboxed agents cannot write. One gateway reads an inbox: two that read the same
+**Set one up.** `python -m kiro_crew.portable_events --db "<data home>/channel-host/<file name>"
+--account NAME create KEY` prints the address. Give `path` the same plain file name: it is
+read under `<data home>/channel-host/`, which sandboxed agents cannot write. An absolute
+`path` replaces that folder, so do not use one. One gateway reads an inbox: two that read the same
 address split its messages, and each knows only what its own chats hold.
 
 ```json

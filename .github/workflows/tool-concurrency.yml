@@ -5,9 +5,10 @@ name: Tool Concurrency (nightly)
 # synthetic 22,000-row member store. Three runs on separate runners, so a table that
 # differs between runs shows the runner's noise next to the numbers.
 #
-# It REPORTS, it does not fail on speed: the table and the tools over the line go to
-# the job summary. A run fails only when the bench could not measure (no sandbox, no
-# model, a harness error), never because a tool was slow.
+# A bench run fails when the bench could not measure (no sandbox, no model, a harness
+# error). The table over all runs goes to the job summary, and that job is red on any
+# timeout, or on a tool over the line that test/perf/tool_concurrency/known_slow.txt
+# does not list (summary.py has the line).
 #
 # The sandbox stays on. The hosted runner grants unprivileged user namespaces once
 # AppArmor's restriction is lifted, and the two checks below fail the job by name if
@@ -98,12 +99,16 @@ jobs:
           path: ${{ env.BENCH_BASE }}/crew/models
           key: gguf-${{ steps.model.outputs.digest }}
 
+      # Building the store takes 19 to 36 minutes, nearly all of it embedding.
+      # The key leaves out the docs text: an edit to the docs changes what the
+      # rows say, not how many there are or how they are searched, so it must
+      # not force a rebuild. It keeps the two schemas the store is written in.
       - name: Cache the synthetic store
         id: store
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.BENCH_BASE }}/store
-          key: tool-bench-store-${{ steps.model.outputs.digest }}-${{ hashFiles('test/perf/tool_concurrency/make_store.py', 'src/kiro_crew/memory_schema.py', 'src/kiro_crew/docs/**/*.md') }}
+          key: tool-bench-store-${{ steps.model.outputs.digest }}-${{ hashFiles('test/perf/tool_concurrency/make_store.py', 'src/kiro_crew/memory_schema.py', 'src/kiro_crew/knowledge/store_parts/schema_migrations.py') }}
 
       # The two caches can miss apart, so fetch the model on its own; the
       # bench needs it even when the store comes from the cache.
@@ -196,4 +201,4 @@ jobs:
             echo "No run produced a result." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          python3 test/perf/tool_concurrency/summary.py ${files[@]+"${files[@]}"} >> "$GITHUB_STEP_SUMMARY"
+          python3 test/perf/tool_concurrency/summary.py --gate ${files[@]+"${files[@]}"} >> "$GITHUB_STEP_SUMMARY"
