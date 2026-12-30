@@ -112,7 +112,7 @@ describe('useKasWorkflowLaunch', () => {
 
   it.each([
     ['a saved pick makes another chat with no session read its value again', false],
-    ['a pick that could not be saved leaves the other chats as they are', true],
+    ['a pick that could not be saved for new chats makes a chat on the same session read its value again', true],
   ])('%s', async (_, notSaved) => {
     // Given: this chat, another chat in view and a third one read earlier
     readCapabilities.mockResolvedValue(capabilities('when-asked'))
@@ -123,7 +123,7 @@ describe('useKasWorkflowLaunch', () => {
     await waitFor(() => expect(other.result.current.setting?.value).toBe('when-asked'))
     readCapabilities.mockClear()
 
-    // When: the person picks a value here, which new chats start on once it is saved
+    // When: the person picks a value here, which the other chat's next read answers too
     readCapabilities.mockResolvedValue(capabilities('delegate-all'))
     writeLaunch.mockResolvedValue({
       ok: true,
@@ -133,11 +133,31 @@ describe('useKasWorkflowLaunch', () => {
     act(() => { result.current.choose('delegate-all') })
     await waitFor(() => expect(result.current.setting?.value).toBe('delegate-all'))
 
-    // Then: a saved pick re-reads the chat in view and marks the other stale; this chat keeps its read-back
-    await waitFor(() => expect(other.result.current.setting?.value).toBe(notSaved ? 'when-asked' : 'delegate-all'))
+    // Then: the pick re-reads the chat in view and marks the other stale; this chat keeps its read-back
+    await waitFor(() => expect(other.result.current.setting?.value).toBe('delegate-all'))
     await waitFor(() => expect(qc.isFetching()).toBe(0))
-    expect(readCapabilities.mock.calls.map(([slot]) => slot)).toEqual(notSaved ? [] : ['chat-2'])
-    expect(qc.getQueryState(['slot-selection-capabilities', 'chat-3'])?.isInvalidated).toBe(!notSaved)
+    expect(readCapabilities.mock.calls.map(([slot]) => slot)).toEqual(['chat-2'])
+    expect(qc.getQueryState(['slot-selection-capabilities', 'chat-3'])?.isInvalidated).toBe(true)
+  })
+
+  it('a saved pick starts another chat\'s first read again when it was still on its way', async () => {
+    // Given: another chat whose first read, of the earlier value, has not answered
+    let early: (body: Awaited<ReturnType<typeof api.chatSlotSelectionCapabilities>>) => void = () => {}
+    readCapabilities.mockImplementation(slot =>
+      slot === 'chat-2' ? new Promise(resolve => { early = resolve }) : Promise.resolve(capabilities('when-asked')))
+    const { result } = renderHook(() => useKasWorkflowLaunch('chat-1'), { wrapper })
+    const other = renderHook(() => useKasWorkflowLaunch('chat-2'), { wrapper })
+    await waitFor(() => expect(result.current.setting?.value).toBe('when-asked'))
+
+    // When: a pick is saved here, and only then does that read answer
+    readCapabilities.mockResolvedValue(capabilities('delegate-all'))
+    writeLaunch.mockResolvedValue({ ok: true, workflow_launch: { value: 'delegate-all', options: OPTIONS } })
+    act(() => { result.current.choose('delegate-all') })
+    await waitFor(() => expect(result.current.setting?.value).toBe('delegate-all'))
+    await act(async () => early(capabilities('when-asked')))
+
+    // Then: the other chat shows the value its next prompt runs on
+    await waitFor(() => expect(other.result.current.setting?.value).toBe('delegate-all'))
   })
 
   it('keeps a pick with the chat it was made in when the surface moves to another chat', async () => {

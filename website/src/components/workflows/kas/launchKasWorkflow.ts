@@ -21,7 +21,7 @@
  */
 import { useCallback } from 'react'
 
-import { AcceptedBodyUnreadable } from '../../../api/apiError'
+import { AcceptedBodyUnreadable, ApiError } from '../../../api/apiError'
 import { api, type KasRecipe, type KasRunRow } from '../../../api/client'
 import { useAppDispatch, type RootState } from '../../../store'
 import { clearSlotState, createSlot, dropActiveSlot } from '../../../store/chatSlice'
@@ -123,6 +123,10 @@ export async function launchKasWorkflow(steps: KasLaunchSteps, args: KasLaunchAr
     // lives in this chat. Discarding it would close the chat and cancel that
     // run, so keep it and pass the error on (as `appSendWire.ts` does).
     if (err instanceof AcceptedBodyUnreadable) throw err
+    // No answer from the gateway at all: a restart that dropped the launch also
+    // drops its record of it, and could then discard the chat of a run that Kiro
+    // Agent created and has not listed yet. So the chat stays.
+    if (!(err instanceof ApiError)) throw err
     // A refused launch leaves the chat empty, and an empty "Workflow: …" chat
     // left behind would read as a run that started. But an error does not say
     // there is no run: a reply can be lost, and Kiro Agent can fail to answer the

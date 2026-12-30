@@ -72,7 +72,7 @@ describe('launchKasWorkflow', () => {
   })
 
   it('removes the chat it created when the launch is refused, and surfaces the refusal', async () => {
-    const refusal = new Error('engine_not_kas')
+    const refusal = new ApiError(409, 'engine_not_kas')
     const { steps, calls } = recordingSteps({ launch: vi.fn(async () => { throw refusal }) })
     await expect(launchKasWorkflow(steps, { recipe: RECIPE, project: '/p' })).rejects.toBe(refusal)
     expect(calls.at(-1)).toEqual(['discardChat', 'chat-new'])
@@ -86,7 +86,7 @@ describe('launchKasWorkflow', () => {
   })
 
   it('still surfaces the refusal when cleaning up the chat fails too', async () => {
-    const refusal = new Error('bad source')
+    const refusal = new ApiError(400, 'bad source')
     const { steps } = recordingSteps({
       launch: vi.fn(async () => { throw refusal }),
       discardChat: vi.fn(async () => { throw new Error('delete failed') }),
@@ -148,9 +148,22 @@ describe('launchKasWorkflow into a given chat', () => {
 })
 
 describe('kasLaunchSteps', () => {
-  it('leaves the chat of a launch whose reply was lost to the server, which keeps a chat it launched in', async () => {
-    // Given: the real rollback, and a launch the server accepted whose reply never arrived
+  it('keeps the chat of a launch the gateway gave no answer to', async () => {
+    // Given: a gateway that restarted under the launch, whose new process knows of no run in the chat
     const lost = new TypeError('Failed to fetch')
+    vi.mocked(api).kasLaunchRun = vi.fn().mockRejectedValue(lost)
+    vi.mocked(api).discardChatSlot = vi.fn().mockResolvedValue({ ok: true })
+    const store = createTestStore()
+    const steps = { ...kasLaunchSteps(store.dispatch), ensureFolder: async () => 'folder-wf', createChat: async () => 'chat-new' }
+
+    // When / Then: the launch fails as it did, and nothing asks to discard the chat
+    await expect(launchKasWorkflow(steps, { recipe: RECIPE, project: '/p' })).rejects.toBe(lost)
+    expect(vi.mocked(api).discardChatSlot).not.toHaveBeenCalled()
+  })
+
+  it('leaves the chat of a launch that may have left a run to the server, which keeps it', async () => {
+    // Given: the real rollback, and a launch the server answered without knowing its outcome
+    const lost = new ApiError(409, 'Kiro Agent refused new: timed out')
     vi.mocked(api).kasLaunchRun = vi.fn().mockRejectedValue(lost)
     vi.mocked(api).discardChatSlot = vi.fn().mockRejectedValue(
       new ApiError(409, 'the session is not empty', JSON.stringify({ error: 'the session is not empty', code: 'slot_not_empty' })),

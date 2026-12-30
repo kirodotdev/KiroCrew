@@ -11,8 +11,8 @@ The dashboard reads the option as the chat's live session reports it, from the
 ``configOptions`` the session keeps: the ``session/new`` and ``session/load``
 answers, the ``session/set_config_option`` answer and the agent's
 ``config_option_update`` notifications, each for that session only. A chat with no
-session yet reads the value its first session will be set to
-(:func:`capability`).
+session yet reads the value its first session will be set to, and one whose saved session
+is not loaded reads no value where that cannot be told (:func:`capability`).
 
 Only the person's own pick is remembered, twice, by the dashboard's write route
 alone. The chat's own pick is a setting of its chat slot, saved and restored with it as
@@ -232,19 +232,32 @@ async def remember_pick(value: str, order: int) -> None:
         _REMEMBERED_ORDER = order
 
 
+def resumes_saved_session(sessions: Any, session_key: str) -> bool:
+    """Whether the next session of *session_key*'s chat brings back a saved one.
+
+    In memory, so it can say yes for a saved session whose files are gone.
+    """
+    saved = sessions._session_map
+    key = sessions._fold_key(session_key)
+    return bool(saved.may_resume(key)) or saved.get_native_fork(key) is not None
+
+
 async def capability(
-    provider: object, session_key: str, backend: str, *, own_pick: str
+    provider: object, session_key: str, backend: str, *, own_pick: str, sessions: Any
 ) -> dict[str, Any] | None:
     """The chat's ``workflow_launch`` field, or None when the chat offers no such option.
 
     *provider* is the chat's registered provider (None when it has none), *backend*
-    the harness it runs on or would start on and *own_pick* the chat's own pick (its
-    slot's ``workflow_launch``, ``""`` for none). A live Kiro Agent session
+    the harness it runs on or would start on, *own_pick* the chat's own pick (its
+    slot's ``workflow_launch``, ``""`` for none) and *sessions* the session manager, which
+    tells whether its next session is a saved one (:func:`resumes_saved_session`). A live Kiro Agent session
     answers with its own option, and with None when it offers none. A dashboard chat
-    with no session yet answers the value its next session will be set to (*own_pick*,
+    with no session running answers the value its next session will be set to (*own_pick*,
     else the remembered one, else :data:`DEFAULT_VALUE`) over the known values,
     while Kiro Workflows is on for new chats; the agent's names for them are known
-    only to a live session, so those entries carry no ``name``.
+    only to a live session, so those entries carry no ``name``. A saved session keeps the
+    value it was saved with, not the remembered one, so with no own pick its value is
+    ``""``, unknown until it is loaded, once anyone has picked at all.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_NATIVE_WORKFLOWS
     from kiro_crew.kas_workflows.chat import chat_workflows_enabled, is_chat_session_key
@@ -263,7 +276,9 @@ async def capability(
     if not value:
         remembered = await asyncio.to_thread(load_remembered)
         value = remembered or DEFAULT_VALUE
-    values = KNOWN_VALUES if value in KNOWN_VALUES else (*KNOWN_VALUES, value)
+        if remembered and resumes_saved_session(sessions, session_key):
+            value = ""
+    values = KNOWN_VALUES if not value or value in KNOWN_VALUES else (*KNOWN_VALUES, value)
     return {"value": value, "options": [{"value": v} for v in values]}
 
 
