@@ -1,13 +1,13 @@
 # On a Bot connected to WeCom through a channel server, a live message from a person whose id is written in `allow_senders` starts a turn that follows the chat's approval settings
 
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
-Date: 2026-12-29
+Date: 2026-12-30
 
 ## Decision
 
 On a Bot connected to WeCom (企业微信) through a channel server, a one-to-one message that the Bot's own server received from WeCom in its current run, from a sender whose id is written in the Bot's `allow_senders`, starts a turn that follows the chat's approval settings exactly as a listed Slack sender's proven live message does.
 
-The maintainer asked for the fix: "it must be fixed". An agent wrote the rule above and offered it to the maintainer. The words of the rule are the agent's.
+The maintainer asked for the fix: "it must be fixed". An agent wrote the rule and put it to the maintainer, who answered "ok" on 2026-12-30.
 
 How the pull request applies it, which the maintainer was not asked about in detail:
 
@@ -26,7 +26,7 @@ How the pull request applies it, which the maintainer was not asked about in det
 
 ## Evidence
 
-- EVIDENCE_LINK -- the record of this decision on GitHub.
+- https://github.com/kirodotdev/KiroCrew/issues/62585#issuecomment-8206661647 -- the record of this decision on GitHub (its rule 1).
 - https://developer.work.weixin.qq.com/document/path/101463 -- WeCom's long connection: the address, the sign-in, `from.userid` and `chattype`.
 - https://developer.work.weixin.qq.com/document/path/101903 -- WeCom's AI assistant calls a bot with `chattype` `group`.
 - `docs/decisions/2026-12-18-a-listed-senders-live-slack-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md`, `docs/decisions/2026-12-20-a-slack-message-a-channel-server-read-from-slack-in-its-current-run-is-proven-live.md`, `docs/decisions/2026-12-21-a-listed-id-a-bots-included-and-everyone-in-a-listed-channel-under-star-follow-a-slack-bots-trust.md` and `docs/decisions/2026-12-28-a-wake-up-a-listed-slack-senders-turn-sets-follows-the-chats-trust.md` -- the Slack entries this one follows, unchanged.

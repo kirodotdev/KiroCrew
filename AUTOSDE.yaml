@@ -1416,7 +1416,7 @@ custom-rules:
         docs/decisions/2026-12-28-a-wake-up-a-listed-slack-senders-turn-sets-follows-the-chats-trust.md,
         a wake-up such a turn sets for its own chat runs as such a turn
         (`wake_rights.LISTED`), never with more. By
-        docs/decisions/2026-12-29-a-listed-senders-live-wecom-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md,
+        docs/decisions/2026-12-30-a-listed-senders-live-wecom-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md,
         the same holds on a Bot connected to WeCom through a channel server,
         for a one-to-one message its server received from WeCom in its
         current run, from a sender whose id is written in `allow_senders`

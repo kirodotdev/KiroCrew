@@ -30,7 +30,7 @@ How the pull request applies it:
 - With a card for each tool call and each text reply, a Bot on Slack or WeCom cannot be used from there on macOS or Windows.
 - macOS and Windows have no call by which a process closes its memory to its own user's other processes. Waiting for one would leave those systems out for good.
 - A program that can attack the server's memory can attack the gateway's too, which holds more than one connection does. On Windows an ordinary chat runs with no sandbox and can already get the owner's dashboard credential.
-- No entry is replaced, so there is no `Supersedes:` line. The entries of 2026-12-18, 2026-12-20, 2026-12-21 and 2026-12-29 say "proven live" and name no system.
+- No entry is replaced, so there is no `Supersedes:` line. The entries of 2026-12-18, 2026-12-20 and 2026-12-21, and the WeCom entry of 2026-12-30, say "proven live" and name no system.
 
 ## Evidence
 
