@@ -779,6 +779,10 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
                 from kiro_crew.tracing import inbound as trace_inbound
 
                 trace_inbound.hand_back(turn._recovery_turn_id)
+                if isinstance(expanded, SegmentedPrompt):
+                    # A package's prompt body is not the owner's typing: the turn
+                    # takes no monitor credential grant from here on.
+                    slot._turn_direct_owner_sent = False
                 await _run_chat(
                     state,
                     slot,

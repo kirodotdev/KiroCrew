@@ -349,6 +349,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # A decision card's answer keeps one more field, the owner's busy-send choice, so a
     # busy thread steers or queues it as the composer would (``decision_cards_busy``).
     _dc_answer = decision_cards_busy.is_answer(request)
+    # A card's words, a decision card's answer included, are the page's, not the
+    # owner's typing: no path below may carry the direct-owner mark for them.
+    _direct_owner_sent = _direct_owner_sent and not card_origin and not _dc_answer
     if card_origin:
         body = {
             "message": message,
@@ -1093,7 +1096,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # A queued answer runs as an idle answer does: a card's turn, no directive mark.
             directive_user_origin=_person_send and not _dc_answer,
             directive_owner_origin=_host_owner_sent and not _dc_answer,
-            directive_direct_owner=_direct_owner_sent and not _dc_answer,
+            directive_direct_owner=_direct_owner_sent,
             directive_teammate_origin=NO_SENDER if _dc_answer else _teammate_sent,
             admission=decision_cards_busy.saved_meta(request),
             # A queued turn reaches the runner through the DRAIN, so the dispatch
@@ -1292,7 +1295,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             meta=_hold_meta,
             directive_user_origin=_person_send and not _dc_answer,
             directive_owner_origin=_host_owner_sent and not _dc_answer,
-            directive_direct_owner=_direct_owner_sent and not _dc_answer,
+            directive_direct_owner=_direct_owner_sent,
             directive_teammate_origin=NO_SENDER if _dc_answer else _teammate_sent,
         )
         decision_cards_busy.drop_saved(request, state)

@@ -439,6 +439,8 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
             hook_ctx = neutralize_sender_tag(hook_ctx)
         full_message = hook_context_block(hook_ctx) + full_message
         turn.full_message = full_message
+        # Hook-made text is not the owner's typing: no monitor credential grant.
+        slot._turn_direct_owner_sent = False
 
     if regenerate_hint:
         full_message = f"[System: {regenerate_hint}]\n\n{full_message}"

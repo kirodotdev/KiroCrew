@@ -172,6 +172,9 @@ async def _steer_pre_tool_hook_notes(turn: _ChatTurn) -> None:
             # A True is a submitted write: the engine reads it at its next step.
             # A note is hook-authored text, so the turn stops being a Bot's own
             # check-in before it goes (*slot*).
+            # Hook text joins the turn: its words are not all the owner's own
+            # typing, so the turn loses its claim to a monitor credential grant.
+            turn.slot._turn_direct_owner_sent = False
             sent = await _steer_repeat_loop_notice(turn.client, text, turn.slot)
             feed = "PreToolUse hook note " + (
                 "submitted to the model" if sent else "could not be sent to the model"

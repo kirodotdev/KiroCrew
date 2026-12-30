@@ -1908,7 +1908,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             prompt_expanded = True
             turn.prompt_expanded = prompt_expanded
             if isinstance(message, SegmentedPrompt):
-                # A package's prompt body: context, but the typed words.
+                # A package's prompt body: context, but the typed words. The owner
+                # did not write it, so it takes no monitor credential grant.
+                slot._turn_direct_owner_sent = False
                 turn._mention_typed_words = "".join(
                     text for source, text in message.segments if source == SOURCE_USER
                 )
