@@ -63,10 +63,10 @@ channel's do. The built-in WeCom channel is unchanged.
   `u:<user id>` or a listed group (`chat_type` 2) and refuses anything else.
 - **Senders.** A one-to-one chat needs the sender's own id in the Bot's list; `*`
   never admits one, a DM restored from the inbox after a restart included (the
-  server keeps `*` apart from the ids), and the Bots page refuses `*` for WeCom. In
+  server keeps `*` apart from the ids), and the Bots page adds no `*` for WeCom (`bot_channels.parse_request`: a `*` in a new list or in `add_senders` is refused, since the page lists no groups and cannot say whom it reaches; one written in `config.json` is kept on other edits and may be removed). In
   a listed group a sender is heard by id, or by a `*` written in `config.json`, which
   admits everyone in that group (`Inbox(hears=...)`, so a restored event is judged
-  the same way). A group sender no rule hears is logged once and never shown on the
+  the same way, and one kept from a group no longer listed is heard by no one). A group sender no rule hears is logged once and never shown on the
   Bots page, whose **Add** would let them into one-to-one chats too. WeCom sends a plain
   user id only when the company's super admin created the AI bot, otherwise a
   coded one, so the server logs each sender it drops once (`dropped_sender`, with

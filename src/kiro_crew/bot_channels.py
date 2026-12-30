@@ -374,6 +374,15 @@ def parse_request(
         if conversations is None
         else _ids(conversations, ct.conversation_id, "allow_conversations", MAX_ALLOW_CONVERSATIONS)
     )
+    if not ct.conversations and (
+        EVERYONE in add_senders or (creating and EVERYONE in (allow_senders or []))
+    ):
+        # The Bots page lists no conversations for this app, so it cannot say whom a
+        # ``*`` reaches (on WeCom, everyone in each hand-listed group): it adds none.
+        # One written in ``config.json`` is kept on other edits and may be removed.
+        raise ChannelRequestError(
+            "invalid_allow_senders", f"* is not added from the Bots page on {ct.name}"
+        )
     # A list left out on an edit keeps the stored one, which build_entry checks.
     if relay and (
         (allow_conversations is None and creating)

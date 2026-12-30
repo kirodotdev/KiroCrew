@@ -174,3 +174,38 @@ def test_an_ai_assistant_s_or_a_wecom_channel_s_group_message_is_dropped(
         assert sorted(dropped) == ["ai_assistant", "channel"]
 
     _run(tmp_path, body)
+
+
+def test_the_bots_page_adds_no_star_for_wecom_and_keeps_one_written_by_hand() -> None:
+    from kiro_crew import bot_channels
+
+    tokens = {"bot_id": "aib-1", "secret": "s"}
+    for body, creating in (
+        ({"tokens": tokens, "allow_senders": ["*"]}, True),
+        ({"add_senders": ["*"]}, False),
+    ):
+        with pytest.raises(bot_channels.ChannelRequestError) as caught:
+            bot_channels.parse_request("wecom", body, creating=creating)
+        assert caught.value.code == "invalid_allow_senders"
+    # Removing a hand-written "*", or an edit that names other ids, is still taken.
+    assert bot_channels.parse_request("wecom", {"remove_senders": ["*"]}, creating=False)
+    assert bot_channels.parse_request("wecom", {"add_senders": ["bob"]}, creating=False)
+
+
+def test_a_kept_event_from_a_group_no_longer_listed_is_heard_by_no_one(tmp_path: Path) -> None:
+    async def body(fake: FakeWeCom, mcp: Any) -> None:
+        await fake.callback(_group("m1", "wrA"))
+        await _queued(mcp, "m1")
+
+    _run(tmp_path, body)
+    # The group is delisted, then the server starts again on the same inbox file.
+    env = {**_env(tmp_path, "ws://127.0.0.1:9", ("alice",))}
+    env["CHANNEL_GROUP_LISTS"] = json.dumps({"momo": []})
+    mcp = wecom_server.create_server(env)
+
+    async def main() -> None:
+        async with mcp.settings.lifespan(mcp):
+            page = await poll(mcp, HARNESS, "0")
+            assert page["events"] == []
+
+    anyio.run(main)

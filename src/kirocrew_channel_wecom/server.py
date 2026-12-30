@@ -315,6 +315,9 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
         """A sender listed by id; or, under ``*``, anyone in a listed group, never in a
         one-to-one chat. Asked of each event the inbox keeps, a restored one too."""
         conversation = str(data.get("conversation_id") or "")
+        if not conversation.startswith(DM_PREFIX) and conversation not in groups:
+            # A group no longer listed (an event kept from before a restart): no one.
+            return False
         return data.get("user_id") in allowed or (everyone and conversation in groups)
 
     state_dir = Path(env["CHANNEL_STATE_DIR"]) if env.get("CHANNEL_STATE_DIR") else None
