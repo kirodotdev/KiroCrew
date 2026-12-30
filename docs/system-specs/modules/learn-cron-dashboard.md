@@ -644,7 +644,9 @@ scheduler until its next restart, and no one told.
 ## Self-Learning (`learn.py`)
 
 Global Memory V1 retains the background LLM contradiction sweep after a
-successful lesson write. `api_lessons_create` embeds the rule under a 5 s
+successful lesson write. On a private (V2) store `api_lessons_create` writes the rule
+with no vector and embeds it after the answer (`lesson_embed_after`, see
+memory-skills-hooks). On V1 and Global it embeds the rule under a 5 s
 `PRIORITY_NORMAL` budget (`_LESSON_EMBED_DEADLINE_SECS`) so a full embedding
 queue cannot hold the write past the MCP client timeout; when that embed returns
 no vector, the lesson is stored without one and its sweep is skipped, like any

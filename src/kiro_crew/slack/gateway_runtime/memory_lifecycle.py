@@ -202,6 +202,9 @@ def _initialize_memory_worker(self: GatewayOrchestrator, dashboard_state: Any = 
 def _stop_memory_startup(self: GatewayOrchestrator) -> None:
     """Called off-loop; an in-flight initializer owns its own final close."""
     self._memory_repair_stop.set()
+    from kiro_crew.vector_memory_runtime import lesson_embed_after
+
+    lesson_embed_after.stop()
     # End the memory graph's build children now and remove their files. Only for
     # promptness: a child this misses exits when its stdin pipe closes, on Windows
     # when this gateway's pid is gone.
@@ -224,6 +227,9 @@ def _start_memory_after_ready(self: GatewayOrchestrator) -> None:
     startup = self._memory_startup
     if startup is None or startup.stopped or not startup.ready:
         return
+    from kiro_crew.vector_memory_runtime import lesson_embed_after
+
+    lesson_embed_after.resume()
     if "default" not in startup.store_errors and self._auto_migrate_task is None:
         self._auto_migrate_task = asyncio.create_task(self._auto_migrate_memory())
         self._background_tasks.add(self._auto_migrate_task)

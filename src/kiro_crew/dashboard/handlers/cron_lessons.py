@@ -547,8 +547,8 @@ async def api_lessons_create(request: web.Request) -> web.Response:
     # Rows the JSONL store's row cap dropped to make room; the vector store has none.
     evicted: Any = []
     if vs:
-        # Embed the rule once off the event loop and reuse it for both the
-        # contradiction scan and write_lesson's own dedup pass — the store
+        # On V1 and Global, embed the rule once off the event loop and reuse it for
+        # both the contradiction scan and write_lesson's own dedup pass — the store
         # methods otherwise each perform a blocking in-process embed of the same
         # text. find_contradiction_candidates and write_lesson are synchronous
         # (blocking embed + O(N) cosine scan), so run them via to_thread to
@@ -557,19 +557,27 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         # space of a vector computed out here, and a model swap landing between this
         # embed and the write would otherwise commit it into the wrong space.
         rule_emb_generation = vs.space_generation
-        # Bounded: a saturated inference queue yields None here rather than holding
-        # the request past the client timeout, and the lesson still lands below.
-        rule_emb = await asyncio.to_thread(_embed_lesson_bounded, vs, rule)
-        # The lesson tier policy's re-teach signal, before the write can merge into
-        # the lesson it compares with: does this rule repeat one shadow would demote?
-        # Only a person re-teaches: an agent's own write counts only when the chat's
-        # latest input row is the person's (the origin gate's fail-closed rule).
         from kiro_crew import injection_receipts
         from kiro_crew import memory_shadow_trace as _trace
         from kiro_crew import memory_tier_policy as _tier_policy
         from kiro_crew.memory_origin_gate import TURN_HUMAN, triggering_turn
 
         tier_mode = _tier_policy.configured_mode()
+        # A private store's write compares no vectors (its only duplicate pass is
+        # the exact rule), so unless a shadow signal below reads one, the lesson
+        # is written first and embedded after the answer (lesson_embed_after).
+        embed_after = (
+            vs.algorithm_version == "v2"
+            and tier_mode != _tier_policy.MODE_SHADOW
+            and not _trace.observing()
+        )
+        # Bounded: a saturated inference queue yields None here rather than holding
+        # the request past the client timeout, and the lesson still lands below.
+        rule_emb = None if embed_after else await asyncio.to_thread(_embed_lesson_bounded, vs, rule)
+        # The lesson tier policy's re-teach signal, before the write can merge into
+        # the lesson it compares with: does this rule repeat one shadow would demote?
+        # Only a person re-teaches: an agent's own write counts only when the chat's
+        # latest input row is the person's (the origin gate's fail-closed rule).
         # The shadow report's re-teach signal for every stage: the stored lessons
         # this rule comes within the re-teach bar of, read before the write too.
         teach = rule_emb is not None and _trace.observing()
@@ -638,6 +646,10 @@ async def api_lessons_create(request: web.Request) -> web.Response:
         stored = result.stored
         # The row this write landed on, so the chat's saved-lesson row can open it.
         saved_key = result.key
+        if embed_after and result.wrote and saved_key:
+            from kiro_crew.vector_memory_runtime import lesson_embed_after
+
+            await asyncio.to_thread(lesson_embed_after.schedule, vs, saved_key)
         # The row that already held it, on an exact repeat only.
         matched_key = result.match_key
         proposal_id, proposal_restores = result.proposal_id, result.proposal_restores

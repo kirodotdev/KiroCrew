@@ -561,6 +561,7 @@ from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest an
     _no_background_launcher_check,
     _undecided_opt2_launch,
 )
+from conftest_resets_lesson_embed import _end_lesson_embed_jobs  # noqa: E402,F401
 from conftest_resets_lesson_triggers import _reset_lesson_triggers  # noqa: E402,F401
 from conftest_resets_lite_start_models import _forget_lite_start_models  # noqa: E402,F401
 from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest and importers

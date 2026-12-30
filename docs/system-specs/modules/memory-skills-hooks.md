@@ -7470,7 +7470,16 @@ An embed inside the request would be `PRIORITY_BULK` work with no deadline, queu
 every other bulk job, so it could hold the request past the `learn_add` client's read
 timeout (the `mcp_core._post` default) while the write still landed. Until the sweep fills such a row, semantic dedup
 and the contradiction scan pass it over; the exact-rule, substring and keyword-overlap
-rules still apply. When the `learn_add` POST fails after the request may have reached
+rules still apply. On a private (V2) store the request does not embed at all, unless
+`memory.lesson_tier_policy` is `shadow` or a memory stage flag is on (their re-teach
+signals read the vector): that store's `write_lesson()` runs only the exact-rule pass, so
+the row is written with no vector, the request answers, and the key goes to
+`vector_memory_runtime.lesson_embed_after`. It queues the key first in the store
+(`queue_fresh_vectors`) and runs the sweep's own `_backfill_lesson_embeddings` at
+`PRIORITY_BULK` on one thread of its own (`mc-lesson-embed`), one job per store; the
+gateway's stop ends it, and a key it never reached keeps its NULL vector for the repair
+visit. Nothing folds the lesson once its vector lands. A V1 or Global store embeds
+before the write, as above. When the `learn_add` POST fails after the request may have reached
 the gateway (`transport_error`, typically a read timeout), the tool reports the outcome
 as unknown and points the caller at `learn_list` before a retry, never at a refusal.
 
