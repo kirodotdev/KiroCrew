@@ -390,6 +390,9 @@ function setupWindowContents(deps, win, windowBackendUrl) {
       contents.on("will-redirect", redirectGuard);
       contents.on("did-create-window", (child, details) => {
         const openedOnBlob = typeof details?.url === "string" && details.url.startsWith("blob:");
+        // A route pop-out runs the dashboard, composer snip included, so it is a
+        // capture surface bound to this window's origin. A blob: window is not.
+        if (!openedOnBlob) (0, deps.registerCaptureSurface)(child.webContents, windowBackendUrl);
         armWindowOpen(child.webContents, openedOnBlob ? blobPopoutNavigationGuard : navigationGuard);
       });
     };

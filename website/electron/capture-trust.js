@@ -57,7 +57,8 @@ const captureSurfaces = new WeakMap();
  * Note a webContents as one of the app's own capture surfaces.
  *
  * Call this at every creation site whose renderer may call getDisplayMedia:
- * the dashboard view and the Mochi panel/crop windows. An unregistered
+ * the dashboard view, its same-origin route pop-outs, and the Mochi panel/crop
+ * windows. An unregistered
  * webContents is refused, so a NEW surface that forgets this call loses screen
  * capture — a visible, testable failure, rather than a silent grant to
  * something nobody authorized.

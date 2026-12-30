@@ -17,7 +17,7 @@ const {
   HEADER_CSS_PX,
   createWindowLifecycle,
 } = require("../window-lifecycle");
-const { registerCaptureSurface } = require("../capture-trust");
+const { registerCaptureSurface, registeredOrigin } = require("../capture-trust");
 const { setRemoteHostConfig } = require("../host-config");
 const {
   WIN_CAPTION_RESERVE_CSS_PX,
@@ -765,6 +765,19 @@ describe("dashboard window wiring order", () => {
       assert.deepEqual(verdict, { action: "deny" }, "no in-app window for an external link");
     }
     assert.deepEqual(openedExternally, ["https://example.com/docs", "https://example.com/docs"]);
+  });
+
+  it("registers a route pop-out, and its own route child, as capture surfaces, but not a blob: window (#62427)", async (t) => {
+    const { viewContents } = await wireDashboardWindow(t, { platform: "darwin" });
+    const opened = (opener, url) => {
+      const child = { webContents: { ...recordingEmitter("child", []), setWindowOpenHandler() {} } };
+      opener.emit("did-create-window", child, { url });
+      return child.webContents;
+    };
+    const popout = opened(viewContents, "http://localhost:5476/chat/x");
+    assert.equal(registeredOrigin(popout), "http://localhost:5476");
+    assert.equal(registeredOrigin(opened(popout, "http://localhost:5476/chat/y")), "http://localhost:5476");
+    assert.equal(registeredOrigin(opened(viewContents, "blob:http://localhost:5476/0b1c")), undefined);
   });
 
   for (const [label, dialogResponse, expected] of [["Open", 0, true], ["Cancel", 1, false]]) {
