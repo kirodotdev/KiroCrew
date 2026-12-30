@@ -488,6 +488,7 @@ stale window.
 | the folders view's query key nests under `['chat-folders']` (`CommandBarOverlay.folders.test.tsx`) | a sidebar folder write leaves the bar listing folders that were renamed, moved or deleted |
 | the folders view offers a Bot's home only while the Sessions list draws it, and its key carries the listed sessions' folders (`CommandBarOverlay.folders.test.tsx`) | a pick reveals a folder with no row and lands on nothing |
 | that query holds its rows across that key part, and the selection follows its row, in either direction (`CommandBarOverlay.folders.test.tsx`) | a session entering or leaving the list blanks the view, or moves the reader's selection onto another folder |
+| Ask the agent and an app's command leave Split View, as New Session does (`CommandBarOverlay.test.tsx`, `CommandBarOverlay.contributedCommands.test.tsx`; the page: `ChatPage.reopenLeavesSplit.test.tsx`) | the text waits, or is already at work, in a new chat that is not on the screen |
 | in split view the caret goes only to the pane whose `data-pane-slot` is the opened key (`paletteOpenSessionFocusesPaneComposer.test.tsx`) | keystrokes land in a pane bound to a session the gesture did not open |
 | every `['apps']` reader goes through the one api call | a divergent shape silently poisons the shared cache |
 | no builtin declares both `ui.overlays` and `ui.entry` | origin downgrade on restart refuses its own slot |
