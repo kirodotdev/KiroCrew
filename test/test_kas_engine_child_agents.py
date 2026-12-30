@@ -34,7 +34,8 @@ _GATE_ONLY = (
     "only to the agent a chat runs"
 )
 _OWN_HOOKS = (
-    "'mine' of 'kirocrew' is not registered: its preToolUse hooks aren't in kirocrew's file"
+    "'mine' of 'kirocrew' is not registered: kirocrew's turn is not known to run all of "
+    "its preToolUse hooks"
 )
 
 

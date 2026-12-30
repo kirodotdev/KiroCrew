@@ -4243,9 +4243,10 @@ spec the same way kiro-cli v2 does where the wire allows it:
   denies its sub-agent tool the agents of the batch whose hooks its own turn
   would not fire, the session's first agent among them, and each target the
   session's agent is denied for its hooks, or that has such hooks and is left
-  out for another reason (`_deny_unfired`); the security event gives a mode
-  switch as the reason for the first kind (`_UNFIRED`) and "not registered" for
-  the left-out targets (`_LEFT_OUT`). A deny names an
+  out for another reason (`_deny_unfired`); the security event says the first
+  kind's hooks are not known to run after a mode switch, which also covers hooks
+  that could not be read (`_UNFIRED`), and "not registered" for the left-out
+  targets (`_LEFT_OUT`). A deny names an
   agent by the id it is registered under (`kas_wire_agent_id`) and is read as
   the engine reads it (`kas_subagent_rules.refuses_agent`). The session-start
   notice names the targets left out for their hooks in one line, the names no
@@ -4349,8 +4350,12 @@ spec the same way kiro-cli v2 does where the wire allows it:
   projection and at each claim-time re-check; with no `hooks` list and the
   capability on, every name is permitted. These checks write no decision row
   per hook. The log line and the security event's reason for such an agent name
-  the hook policy (`_HOOKS_REFUSED`), not a hook missing from the session agent's
-  file (`_OWN_HOOKS`); both are left out and denied alike. The turn fires that entry on the sub-agent's requests too,
+  the hook policy, or a check that could not be made (`_HOOKS_REFUSED`), and
+  name no identity, and its session-start notice offers no chat of its own
+  (`_HOOKS_REFUSED_NOTICE`); for any other miss (no entry, another order or
+  count, another policy answer, or no cover at all) it says the session agent's
+  turn is not known to run all of its preToolUse hooks (`_OWN_HOOKS`). Both are
+  left out and denied alike. The turn fires that entry on the sub-agent's requests too,
   with the request's own tool name and input, so the hook loses no call. A
   folder agent's consented hooks never count as that cover; an agent that
   declares a Crew server the session's own entry does not, whose copy would

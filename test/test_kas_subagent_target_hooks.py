@@ -137,7 +137,7 @@ async def test_every_hook_of_the_target_meets_an_entry_of_its_own_in_order(
 
 
 #: Why a target is left out, as the projection logs it.
-_NOT_FIRED = "its preToolUse hooks aren't in delegator's file"
+_NOT_FIRED = "delegator's turn is not known to run all of its preToolUse hooks"
 
 
 @pytest.mark.asyncio
@@ -338,7 +338,7 @@ async def test_a_file_that_cannot_be_used_gets_one_warning_with_its_cause(
     ]
     assert [m for m in warned if m.startswith("sub-agent 'reviewer' ")] == [
         "sub-agent 'reviewer' of 'delegator' is not registered: "
-        "its agent file could not be used (an absolute prompt path)"
+        "it could not be set up for this chat (an absolute prompt path)"
     ]
 
 
@@ -540,6 +540,38 @@ async def test_a_hooked_target_left_out_for_another_reason_is_denied_as_not_regi
     ]
 
 
+@pytest.mark.asyncio
+async def test_a_parent_whose_hooks_cannot_be_read_is_denied_as_not_known_to_run(
+    agents_dir, monkeypatch
+):
+    """Nothing about the delegator's hooks was read, so the registered target's
+    security event says they are not known to run, not that they would not."""
+    from kiro_crew.acp import kas_subagent_targets as targets
+
+    events: list[dict] = []
+    log = SimpleNamespace(log_api_access=lambda **kw: events.append(kw))
+    monkeypatch.setattr(targets, "sel", lambda: log)
+    monkeypatch.setattr(targets, "session_hooks", lambda *_a, **_k: None)
+    _write(agents_dir, _delegator("helper"))
+    _write(agents_dir, _hands_back("helper"))
+
+    extras = await _extras()
+
+    assert _ids(extras) == ["delegator", "helper"]
+    assert _denied_to(extras, "helper") == ["delegator"]
+    helper = [
+        e
+        for e in events
+        if e["operation"] == "kas_subagent_target_denied" and "for agent helper" in e["resources"]
+    ]
+    assert [e["metadata"]["reasons"] for e in helper] == [
+        {
+            "delegator": "its turn after a mode switch is not known to run all of this "
+            "agent's preToolUse hooks"
+        }
+    ]
+
+
 def test_the_same_entry_from_another_kind_of_folder_is_another_hook(agents_dir, tmp_path):
     """The hook runner vets a hook by where its spec came from."""
     from kiro_crew.acp.kas_target_hooks import NOT_FIRED, RUN, declared_hooks, hooks_left_out
@@ -624,7 +656,7 @@ async def test_a_target_the_hook_policy_refuses_is_logged_for_that_reason(
     agents_dir, monkeypatch, caplog
 ):
     """The delegator's file carries the hook, so the log and the security event
-    name the policy, not a hook missing from that file."""
+    name the policy, not the delegator's turn."""
     from kiro_crew.acp import kas_subagent_targets as targets
 
     events: list[dict] = []
@@ -642,10 +674,18 @@ async def test_a_target_the_hook_policy_refuses_is_logged_for_that_reason(
     # Denied as before, to the delegator and to the target it registers.
     assert "reviewer" in _denied(extras)
     assert "reviewer" in _denied_to(extras, "helper")
-    assert "reviewer can't be used from this chat" in extras.withheld_credentials_notice
-    why = "the hook policy does not let all of its preToolUse hooks run under its name"
+    assert (
+        "ℹ reviewer can't be used from this chat: the hook policy did not allow one of its "
+        "preToolUse hooks, or whether one may run could not be checked."
+    ) in extras.withheld_credentials_notice
+    # Its own chat may refuse the hook too, so none is offered.
+    assert "Open a new chat session with reviewer" not in extras.withheld_credentials_notice
+    why = (
+        "the hook policy did not allow one of its preToolUse hooks, or whether one may run "
+        "could not be checked"
+    )
     assert f"'reviewer' of 'delegator' is not registered: {why}" in caplog.text
-    assert "aren't in delegator's file" not in caplog.text
+    assert "delegator's turn is not known to run" not in caplog.text
     reasons = [e["metadata"]["reasons"] for e in events if e.get("metadata")]
     assert any(r.get("reviewer", "").startswith(why) for r in reasons), reasons
 
@@ -678,7 +718,10 @@ async def test_a_targets_carried_name_permits_nothing_outside_a_bots_worker(
 
 
 @pytest.mark.asyncio
-async def test_a_policy_refusing_a_live_targets_hook_makes_it_stale(agents_dir, monkeypatch):
+async def test_a_policy_refusing_a_live_targets_hook_makes_it_stale(
+    agents_dir, monkeypatch, caplog
+):
+    caplog.set_level(logging.INFO, logger="kiro_crew.acp.kas_target_hooks")
     _write(agents_dir, _delegator("reviewer", hooks=_HOOK))
     _write(agents_dir, _agent("reviewer", hooks=_HOOK))
     live = _live(await _extras())
@@ -687,6 +730,11 @@ async def test_a_policy_refusing_a_live_targets_hook_makes_it_stale(agents_dir, 
     _hook_policy(monkeypatch, {"hooks": {"mode": "allow", "allow": ["delegator/PreToolUse/1"]}})
 
     assert await _stale(live) is True
+    # The log names no identity: the check does not say whose copy was refused.
+    assert (
+        "sub-agent 'reviewer' declares a preToolUse hook the hook policy did not allow, "
+        "or whether it may run could not be checked; re-projecting the session"
+    ) in caplog.text
     extras = await _extras()
     assert _ids(extras) == ["delegator"]
     assert "reviewer" in _denied(extras)
@@ -952,7 +1000,8 @@ async def _stale(live) -> bool:
         pytest.param({"preToolUse": [{**_RELAY, "matcher": "fs_read"}]}, id="its-matcher-narrowed"),
     ],
 )
-async def test_the_session_agent_losing_the_hook_makes_the_session_stale(agents_dir, now):
+async def test_the_session_agent_losing_the_hook_makes_the_session_stale(agents_dir, caplog, now):
+    caplog.set_level(logging.INFO, logger="kiro_crew.acp.kas_target_hooks")
     _write(agents_dir, _delegator("reviewer", hooks=_HOOK))
     _write(agents_dir, _agent("reviewer", hooks=_HOOK))
     extras = await _extras()
@@ -963,6 +1012,10 @@ async def test_the_session_agent_losing_the_hook_makes_the_session_stale(agents_
     _write(agents_dir, _delegator("reviewer", **({"hooks": now} if now else {})))
 
     assert await _stale(live) is True
+    assert (
+        "sub-agent 'reviewer' declares a preToolUse hook the turn of 'delegator' is not "
+        "known to run; re-projecting the session"
+    ) in caplog.text
     # The re-projection leaves the target out, so the fresh batch is not stale again.
     again = await _extras()
     assert _ids(again) == ["delegator"]

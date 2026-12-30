@@ -81,8 +81,8 @@ logger = logging.getLogger(__name__)
 OwnHooks = tuple[list[dict[str, Any]], tuple[str, ...], bool]
 
 #: :func:`hooks_left_out`'s answers: every hook that needs to runs; a
-#: ``preToolUse`` hook has no entry of its own; the policy does not let one run
-#: under the agent's name, or that could not be checked.
+#: ``preToolUse`` hook has no entry of its own; the hook policy refused one, or
+#: its permission could not be checked.
 RUN = ""
 NOT_FIRED = "not-fired"
 POLICY_REFUSED = "policy-refused"
@@ -270,7 +270,7 @@ def hooks_left_out(own: OwnHooks, cover: list[dict[str, Any]]) -> str:
     fires *cover* (:func:`session_cover`), or :data:`RUN`.
 
     :data:`RUN` for an agent with no such hook. Otherwise each ``preToolUse`` hook
-    must be one the policy lets run under the agent's name (:data:`POLICY_REFUSED`)
+    must be one the hook policy is known to let run (:data:`POLICY_REFUSED`)
     and meet an entry of *cover* of its own, in order (:data:`NOT_FIRED`). A hook
     on another event refuses no call, so it is not asked about.
     """
@@ -408,9 +408,9 @@ def _targets_stale(provider: Any, agent: str, session_key: str, project_hooks: b
                     "sub-agent %r declares a preToolUse hook %s; re-projecting the session",
                     name,
                     (
-                        "the hook policy refuses under its name"
+                        "the hook policy did not allow, or whether it may run could not be checked"
                         if why == POLICY_REFUSED
-                        else f"the turn of {agent!r} does not fire"
+                        else f"the turn of {agent!r} is not known to run"
                     ),
                 )
                 return True
