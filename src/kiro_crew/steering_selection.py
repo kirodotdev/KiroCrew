@@ -1,10 +1,10 @@
 """Whether a message selects a conditional steering guide in a Bot chat.
 
-On a harness without native steering, a Bot chat's essentials inline a
-conditional guide only when the user's text selects it, and otherwise carry a
-pointer to the guide (:func:`kiro_crew.member_essential_context.documents_for_member`):
-a ``fileMatch`` guide by a path its ``fileMatchPattern`` matches
-(:func:`file_match_selected`).
+On a harness without native steering, a Bot chat's essentials inline a conditional guide
+only when the user's text selects it, and otherwise carry a pointer to the guide
+(:func:`kiro_crew.member_essential_context.documents_for_member`): a ``fileMatch`` guide by
+a path its ``fileMatchPattern`` matches (:func:`file_match_selected`), any conditional
+guide by ``#<name>`` (:func:`guide_mentions`).
 
 A path is read the way people write one: without a sentence-final ``.`` or a bracket
 that closes around it, with any Next.js ``(group)`` or ``[id]`` folder, npm ``@scope``
@@ -32,11 +32,13 @@ from __future__ import annotations
 
 import fnmatch
 import functools
+import hashlib
 import itertools
 import logging
 import posixpath
 import re
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +50,11 @@ _PATH_START = r"(?:^|(?<=[\s\"'`(\[<=:*]))"
 _OPENER = {")": "(", "]": "["}
 _REPEATED_FOLDERS = re.compile(r"/\*\*(?=/\*\*(?:/|$))")
 _FOLDERS = "/**/"
+_MENTION = re.compile(r"(?<![\w-])#")
+# A ``#name`` ends where the text stops spelling a guide name: after ``.md`` when no
+# word, ``-`` or ``.x`` follows, or before a character other than a word character,
+# ``-`` or a symbol file names hold.
+_NAME_END = r"(?:\.[mM][dD](?![\w-]|\.\w)|(?![\w+@#$%&=~^-]|\.[\w+@#$%&=~^-]))"
 _MAX_PATTERN = 1024
 _MAX_FOLDER_SKIPS = 3
 _MAX_COMPARISONS = 20_000
@@ -83,6 +90,45 @@ def file_match_selected(pattern: str, text: str, project_roots: Iterable[str] = 
             pattern,
         )
     return False
+
+
+def guide_mentions(text: str, guide_names: Collection[str]) -> set[str]:
+    """The *guide_names* that *text* names as ``#<name>``, with or without ``.md``.
+
+    Each ``#`` names the longest of *guide_names* it spells, and the text that name spells
+    is not read again, so ``#api(v2)`` names only ``api(v2).md``; *text* is read once.
+    """
+    longest_first = sorted(set(guide_names), key=lambda name: (-len(name), name))
+    if not longest_first:
+        return set()
+    spelling = re.compile("(" + "|".join(map(re.escape, longest_first)) + ")" + _NAME_END)
+    named = set()
+    resume = 0
+    for mention in _MENTION.finditer(text):
+        if mention.start() < resume:
+            continue
+        spelled = spelling.match(text, mention.end())
+        if spelled:
+            named.add(spelled.group(1))
+            resume = spelled.end()
+    return named
+
+
+def selection_pointer(path: Path, inclusion: str, fields: Mapping[str, str], body: str) -> str:
+    """The pointer a snapshot carries for a conditional guide its message does not select."""
+    condition = {
+        "manual": f"Only when the user explicitly requests #{path.stem} or this guide.",
+        "filematch": "Only before working on a file matching fileMatchPattern; an empty pattern never matches.",
+        "auto": "Only when the description is relevant to the current task; an empty description requires an explicit request.",
+    }[inclusion]
+    return (
+        "CONDITIONAL GUIDE, NOT ACTIVE INSTRUCTIONS. "
+        + condition
+        + f"\nRead {path} with the file tool when that condition holds, then apply its full current contents."
+        + f"\nDescription: {fields.get('description', '')}"
+        + f"\nfileMatchPattern: {fields.get('fileMatchPattern', '')}"
+        + f"\nContent version: {hashlib.sha256(body.encode('utf-8')).hexdigest()}"
+    )
 
 
 def _fnmatch(path: str, glob: str) -> bool:

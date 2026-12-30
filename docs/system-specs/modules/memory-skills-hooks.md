@@ -4786,7 +4786,15 @@ without a sentence-final `.` or a closing bracket it does not open, keeps
 target apart, and when it starts with `./` or with the project's root (in the caller's
 spelling or the resolved one, where a path starts) is also matched by its
 project-relative form; a path outside the project has no such form
-(`steering_selection.file_match_selected`). A supplied user-text span
+(`steering_selection.file_match_selected`). A `#guide` reference names the guide's
+whole file stem, with or without `.md` (`steering_selection.guide_mentions`):
+`#api.v2`, `#c++` and `#react@18` select `api.v2.md`, `c++.md` and `react@18.md`,
+not `api.md`, `c.md` and `react.md`. Each `#` names the longest name it spells
+among the steering guides the snapshot holds, found under `.kiro/steering` or
+declared by the template, and that span is not read again: `#api(v2)` selects
+`api(v2).md` alone. A guide one template's snapshot inlines and the other's points
+at stays a pointer, as that template held the longer name; a persona file keeps its
+body beside the pointer. A supplied user-text span
 excludes generated prefixes from selection; a modify hook's replacement is the
 effective request. Other conditional guides remain guarded discovery pointers.
 Auto relevance and file paths first discovered through tools remain agent-driven:
@@ -5113,7 +5121,7 @@ past the cap is read, the snapshot names the file with its size and the cap in o
 core `essential-context#oversized-skipped:<template>` note, and the KAS document
 reader and `kiro_launch_documents` skip it with a warning. It is never truncated:
 a file that size could not fit the 65,000-character envelope whole, and a prefix
-would present partial rules as complete. Steering past the 64-document cap (`_MAX_DOCUMENTS`) is left out unread instead of refusing the turn: steering is admitted in sorted order once its `inclusion` is known, so a conditional file that is not loaded takes no slot and the first steering documents that load fill the cap, a member's own source (persona, `SOUL.md`, declared resource, context settings) takes the last kept non-core steering file's slot, and one core `essential-context#over-cap-skipped:<template>` note counts and names what was left out; the KAS document reader and `kiro_launch_documents` count only the always-included steering they keep. A steering document whose `inclusion` value
+would present partial rules as complete. Steering past the 64-document cap (`_MAX_DOCUMENTS`) is left out unread instead of refusing the turn: steering is admitted in sorted order once its `inclusion` is known, so a conditional file that is not loaded takes no slot and the first steering documents that load fill the cap, a member's own source (persona, `SOUL.md`, declared resource, context settings) takes the last kept non-core steering file's slot (a conditional guide that is also the persona file is core as its pointer too, so a named one keeps its body), and one core `essential-context#over-cap-skipped:<template>` note counts and names what was left out; the KAS document reader and `kiro_launch_documents` count only the always-included steering they keep. A steering document whose `inclusion` value
 is not `always`, `fileMatch`, `manual` or `auto` reads as `always` in the snapshot,
 the KAS document reader and `kiro_launch_documents` alike (`_steering_inclusion`),
 with a warning naming the file, as `steering-and-hooks.md` documents; it never

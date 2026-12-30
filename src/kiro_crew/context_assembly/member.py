@@ -969,6 +969,14 @@ def build_v2_essentials(
                 raise MemberEssentialContextError(
                     f"Essential source {source}: changed during preparation"
                 )
+            # A pointer wins over the other template's body, whose template lacked the longer
+            # name the message spells; a core body, such as a persona file, stays beside it.
+            guide = source.removesuffix("#selection")
+            if guide not in core_sources:
+                if source == guide and f"{guide}#selection" in sources:
+                    continue
+                if source != guide:
+                    sources.pop(guide, None)
             sources[source] = body
         documents = list(sources.items())
     message_paths.cache_clear()  # every guide has read the message: keep none of it
