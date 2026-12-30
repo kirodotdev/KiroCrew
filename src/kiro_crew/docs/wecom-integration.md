@@ -164,7 +164,8 @@ the WeCom console — re-add it and restart.
 ## Each Bot its own AI bot (WeCom v2, preview)
 
 The channel above is one AI bot all your Bots share. With the **WeCom v2** Feature
-Preview, each Bot can have its own AI bot instead, for one-to-one chats. It is off
+Preview, each Bot can have its own AI bot instead, for one-to-one chats and the
+groups you list. It is off
 by default, and the built-in channel above does not change.
 
 1. Turn on **Settings → Developer → Feature previews → MCP events**, then **Give
@@ -182,15 +183,32 @@ by default, and the built-in channel above does not change.
 
 How it behaves:
 
-- **One-to-one chats** go to the Bot's own chat. Group chats are not taken yet: a
-  group's message is dropped before anything in it is read.
+- **One-to-one chats** go to the Bot's own chat.
+- **Groups** are taken only when you list them. A listed group's message goes to the
+  Bot's own chat too, naming who wrote it and which group, and the Bot decides
+  whether and where to answer. Any other group's message is dropped before anything
+  in it is read. WeCom hands the Bot only the group messages that @mention it.
+- **Listing a group.** The Bots page has no field for it yet: add the group's chat ID
+  to the Bot's WeCom entry in `config.json`, under
+  `channel_servers.servers.<entry>.bots.<bot>.allow_conversations`, then restart. To
+  find the ID, add the AI bot to the group and @mention it once: the connection's
+  `server.log` (under `channel-host/servers/<entry>/` in the Kiro Crew data folder)
+  gets one line `"event": "dropped_unlisted_group", "group": "<ID>"`. It names the
+  group only, never the message.
+- **Who is heard in a group.** People on the list. A `*` in the list, written in
+  `config.json`, lets anyone in a listed group talk to the Bot, never in a
+  one-to-one chat.
+- **What a group can reach.** A group's message goes into the Bot's own chat, the
+  one that holds its memory, its other chats and its files. The Bot may tell a group
+  what it knows from them, as it may in a Slack channel.
 - **User IDs.** The row under the connection names the last five people whose
   messages were dropped because they are not on the list, by ID only (never their
   text). **Add** puts one on the list.
 - **Strangers** (anyone not on the list by their own ID) are dropped.
 - **Tools follow the Bot chat's approval setting.** On **Trust**, a message from
-  anyone on the list runs ordinary tools without asking you, so list only people you
-  would let use the Bot as you do. On **Normal** it asks on the dashboard, except for
+  anyone on the list runs ordinary tools without asking you, in a one-to-one chat or a
+  listed group, and under a `*` from anyone in a listed group, so list only people
+  you would let use the Bot as you do. On **Normal** it asks on the dashboard, except for
   what you already set to always allow. On Trust, a question only you may answer still
   asks, and a command one of your deny rules blocks is refused. A short reconnect
   keeps a waiting message live, so it still follows Trust. If the server or Kiro Crew

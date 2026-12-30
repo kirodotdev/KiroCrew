@@ -34,7 +34,12 @@ from typing import Any, BinaryIO
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.routing import Delivery, Routes
-from kiro_crew.channel_host.settings import BotSpec, ServerSpec
+from kiro_crew.channel_host.settings import (
+    GROUPS_NEED_LIST,
+    BotSpec,
+    ServerSpec,
+    is_direct_message,
+)
 from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim, Joined
 from kiro_crew.http_proxy import _PROXY_ENV_VARS
 from kiro_crew.owner_only_files import ensure_directory
@@ -455,6 +460,19 @@ class ServerProcess:
         if self.spec.shared:
             env["CHANNEL_CONVERSATIONS"] = json.dumps(
                 {b.name: list(b.allow_conversations) for b in self.spec.bots}
+            )
+        if self.spec.policy_member in GROUPS_NEED_LIST:
+            # The Bot's group list, so the server fetches and keeps nothing from a
+            # group it does not take (``settings.GROUPS_NEED_LIST``).
+            env["CHANNEL_GROUP_LISTS"] = json.dumps(
+                {
+                    b.name: [
+                        c
+                        for c in b.allow_conversations
+                        if not is_direct_message(c, self.spec.policy_member)
+                    ]
+                    for b in self.spec.bots
+                }
             )
         env.update(self.host_env)
         return env

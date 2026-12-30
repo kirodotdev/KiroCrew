@@ -1,0 +1,158 @@
+"""The WeCom server in groups: the groups the Bot lists, the senders it hears there.
+
+The real server against the fake WeCom on loopback. Group messages reach the Bot's own
+chat as events, as a Slack channel's do; the Bot answers with its own tools.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import anyio
+import pytest
+from mcp.server.mcpserver.exceptions import ToolError
+
+from kiro_crew.testing.wait import default_timeout
+from kirocrew_channel_wecom import server as wecom_server
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fake_wecom import BOT_ID, SECRET, FakeWeCom, text_body  # noqa: E402
+from wecom_events import poll  # noqa: E402
+
+MODEL = SimpleNamespace(headers={"authorization": "Bearer act"})
+HARNESS = SimpleNamespace(headers={"authorization": "Bearer ev"})
+
+
+def _env(tmp: Path, url: str, senders: tuple[str, ...]) -> dict[str, str]:
+    return {
+        "WECOM_BOT_ID": BOT_ID,
+        "WECOM_BOT_SECRET": SECRET,
+        "WECOM_WS_URL": url,
+        "CHANNEL_ACTION_KEYS": json.dumps({"act": "momo"}),
+        "CHANNEL_EVENT_KEYS": json.dumps({"ev": "momo"}),
+        "CHANNEL_ALLOW_SENDERS": json.dumps({"momo": list(senders)}),
+        "CHANNEL_GROUP_LISTS": json.dumps({"momo": ["wrA"]}),
+        "CHANNEL_STATE_DIR": str(tmp / "state"),
+        "CHANNEL_WORK_DIRS": json.dumps({"momo": str(tmp / "work")}),
+    }
+
+
+def _group(msgid: str, group: str, user: str = "alice") -> dict[str, Any]:
+    return text_body(msgid, "hi", user=user, chattype="group", chatid=group)
+
+
+async def _tool(mcp: Any, name: str, ctx: Any, **args: Any) -> Any:
+    return await mcp._tool_manager.get_tool(name).fn(ctx, **args)
+
+
+def _run(tmp: Path, body: Any, senders: tuple[str, ...] = ("alice",)) -> None:
+    async def main() -> None:
+        fake = FakeWeCom()
+        await fake.start()
+        try:
+            mcp = wecom_server.create_server(_env(tmp, fake.url, senders))
+            async with mcp.settings.lifespan(mcp):
+                await _tool(mcp, "set_posting", HARNESS, allowed=True)
+                with anyio.fail_after(default_timeout()):
+                    await fake.subscribed.wait()
+                await body(fake, mcp)
+        finally:
+            await fake.stop()
+
+    anyio.run(main)
+
+
+async def _queued(mcp: Any, last: str) -> list[dict[str, Any]]:
+    """The events queued, read once *last* is there."""
+    for _ in range(200):
+        events = (await poll(mcp, HARNESS, "0"))["events"]
+        if any(e["data"]["message_id"] == last for e in events):
+            return events
+        await anyio.sleep(0.05)
+    raise AssertionError(f"{last} never reached the inbox")
+
+
+@pytest.fixture
+def logged(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
+    lines: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(wecom_server, "log", lambda event, **f: lines.append((event, f)))
+    return lines
+
+
+def test_only_a_listed_group_and_a_listed_sender_get_through(tmp_path: Path, logged: list) -> None:
+    async def body(fake: FakeWeCom, mcp: Any) -> None:
+        await fake.callback(_group("m1", "wrZ"))
+        await fake.callback(_group("m2", "wrZ"))
+        await fake.callback(_group("m3", "wrA", user="mallory"))
+        await fake.callback(_group("m4", "wrA"))
+        [event] = await _queued(mcp, "m4")
+        # The event names the sender and the group, so the Bot can answer there.
+        assert (event["data"]["conversation_id"], event["data"]["user_id"]) == ("wrA", "alice")
+        # An unlisted group's id is logged once, never its text, so an owner can list it.
+        assert [f for e, f in logged if e == "dropped_unlisted_group"] == [{"group": "wrZ"}]
+
+    _run(tmp_path, body)
+
+
+def test_star_hears_anyone_in_a_listed_group_and_nobody_else(tmp_path: Path) -> None:
+    async def body(fake: FakeWeCom, mcp: Any) -> None:
+        await fake.callback(_group("z1", "wrZ", user="mallory"))
+        await fake.callback(text_body("d1", "hi", user="mallory"))
+        await fake.callback(_group("a1", "wrA", user="mallory"))
+        await fake.callback(text_body("d2", "hi"))
+        events = await _queued(mcp, "d2")
+        # Anyone in listed group wrA; not in unlisted wrZ, not in a one-to-one chat.
+        assert sorted(e["data"]["message_id"] for e in events) == ["a1", "d2"]
+
+    _run(tmp_path, body, senders=("*", "alice"))
+
+
+def test_the_bot_posts_in_a_listed_group_and_one_to_one_chats_only(tmp_path: Path) -> None:
+    async def body(fake: FakeWeCom, mcp: Any) -> None:
+        await fake.callback(_group("m1", "wrA"))
+        await _queued(mcp, "m1")
+        await _tool(mcp, "send_message", MODEL, conversation="wrA", text="hello")
+        await _tool(mcp, "send_message", MODEL, conversation="u:alice", text="hi")
+        sent = [(p["body"]["chatid"], p["body"]["chat_type"]) for p in fake.sent("aibot_send_msg")]
+        assert sent == [("wrA", 2), ("alice", 1)]
+        with pytest.raises(ToolError, match="groups the Bot lists"):
+            await _tool(mcp, "send_message", MODEL, conversation="wrZ", text="x")
+        assert len(fake.sent("aibot_send_msg")) == 2
+
+    _run(tmp_path, body)
+
+
+def test_a_wecom_bot_takes_only_the_groups_it_lists() -> None:
+    from kiro_crew.channel_host.settings import BotSpec
+
+    empty = BotSpec("momo", "s", ("alice",))
+    listed = BotSpec("momo", "s", ("alice",), allow_conversations=("wrA",))
+    assert empty.listens_in("u:alice", "wecom") and not empty.listens_in("wrA", "wecom")
+    assert listed.listens_in("wrA", "wecom") and not listed.listens_in("wrB", "wecom")
+    assert listed.listens_in("u:bob", "wecom")
+    # Slack is unchanged: an empty list is every conversation.
+    assert empty.listens_in("C1", "slack")
+
+
+def test_the_host_hands_a_wecom_server_its_bot_s_group_list(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from kiro_crew.channel_host import host, settings
+
+    raw = {
+        "command": [sys.executable, "-m", "kirocrew_channel_wecom"],
+        "env": {},
+        "account": "momo",
+        "channel_type": "wecom",
+        "bots": {"momo": {"session": "s", "allow_senders": ["alice"]}},
+    }
+    spec = settings.parse_server("wecom-momo", raw)
+    assert spec is not None
+    bot = replace(spec.bots[0], allow_conversations=("wrA", "u:bob"))
+    env = host.ServerProcess(replace(spec, bots=(bot,)), tmp_path, dict)._child_env()
+    # The groups alone: a one-to-one id in the list is no group.
+    assert json.loads(env["CHANNEL_GROUP_LISTS"]) == {"momo": ["wrA"]}

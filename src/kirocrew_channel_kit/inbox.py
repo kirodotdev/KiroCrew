@@ -109,14 +109,19 @@ class Inbox:
         held: bool = False,
         conversations: dict[str, list[str]] | None = None,
         defer_load: bool = False,
+        hears: Callable[[frozenset[str], dict[str, Any]], bool] = _hears,
     ):
         """*defer_load* leaves the state file unread, and unwritten, until :meth:`load`:
-        a caller that must hold while the file cannot be read retries that call."""
+        a caller that must hold while the file cannot be read retries that call.
+
+        *hears(allowed, data)*: whether a bot whose list is *allowed* hears an event's
+        sender (default: by id, or ``*`` for everyone)."""
         self.channel, self.account, self.fetch = channel, account, fetch
         #: While True no bot is shown an event, restored or new (``visible``,
         #: ``stops``). The relay feed lifts and sets it (``admit``).
         self.held = held
         self.allow = {bot: frozenset(users) for bot, users in allow.items()}
+        self.hears = hears
         self.conversations = conversations
         self.state_file = state_file
         self.own = own_user_ids
@@ -181,7 +186,7 @@ class Inbox:
                 if str(m.get("user", "")) in self.own:
                     continue  # the bot's own post echoed back
                 event = self._event(u)
-                if not any(_hears(allowed, event["data"]) for allowed in self.allow.values()):
+                if not any(self.hears(allowed, event["data"]) for allowed in self.allow.values()):
                     # No bot hears this sender: kept out of the queue, so a flood of
                     # them cannot push a held message past the cap.
                     self.log("dropped_sender", eventId=event["eventId"])
@@ -193,7 +198,8 @@ class Inbox:
                     if not takers:
                         takers = [b for b, ids in self.conversations.items() if not ids]
                     if not any(
-                        _hears(self.allow.get(bot, frozenset()), event["data"]) for bot in takers
+                        self.hears(self.allow.get(bot, frozenset()), event["data"])
+                        for bot in takers
                     ):
                         # Reply-only grants still follow senders, not conversation ownership.
                         self.on_event(event)
@@ -317,7 +323,7 @@ class Inbox:
             c = int(e["cursor"])
             if c <= after:
                 continue
-            if _hears(allowed, e["data"]):
+            if self.hears(allowed, e["data"]):
                 if len(out) == limit:
                     break  # the cursor must stop at the last event returned
                 out.append(e)
@@ -338,7 +344,7 @@ class Inbox:
             for e in self.events
             if int(e["cursor"]) > after
             and e["data"].get("kind") == "stop"
-            and _hears(allowed, e["data"])
+            and self.hears(allowed, e["data"])
         ]
         return out[:PAGE]
 

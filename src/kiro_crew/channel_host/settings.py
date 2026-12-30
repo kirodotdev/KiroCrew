@@ -35,6 +35,9 @@ MAX_ALLOW_CONVERSATIONS = 500
 #: ``channel_type``. A chat app not named here has no direct-message rule, so a
 #: bot's conversation list holds for every conversation of it.
 _DM_PREFIX = {"slack": "D", "wecom": "u:"}
+#: Chat apps whose group chats a bot takes only when its list names them: there an
+#: empty list is one-to-one chats only, since a WeCom group is any room of the company.
+GROUPS_NEED_LIST = frozenset({"wecom"})
 
 
 def entry_fingerprint(raw: dict[str, Any]) -> str:
@@ -76,11 +79,14 @@ class BotSpec:
         """Whether this bot takes an event from *conversation* of a *channel_type* app.
 
         A one-to-one direct message always passes: its id is not known before the person
-        writes, and ``allow_senders`` already says who may write.
+        writes, and ``allow_senders`` already says who may write. An empty list is
+        every conversation, except on a chat app in :data:`GROUPS_NEED_LIST`.
         """
-        if not self.allow_conversations or conversation in self.allow_conversations:
+        if conversation in self.allow_conversations or is_direct_message(
+            conversation, channel_type
+        ):
             return True
-        return is_direct_message(conversation, channel_type)
+        return not self.allow_conversations and channel_type not in GROUPS_NEED_LIST
 
     def lists_channel(self, conversation: str, channel_type: str = "") -> bool:
         """Whether *conversation* is written in this bot's list and is no one-to-one
