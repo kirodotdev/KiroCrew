@@ -251,15 +251,15 @@ async def test_a_completion_closes_the_card_of_the_session_shown_it(monkeypatch)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("success", [True, False])
 @pytest.mark.parametrize("snapshot_while_open", [True, False])
-async def test_a_mid_session_card_is_left_to_the_turn_that_reads_the_sign_ins_end(
+async def test_a_mid_session_card_closes_between_turns_only_on_its_success(
     monkeypatch, success, snapshot_while_open
 ):
-    """The session's report watch does not close a mid-session sign-in's card.
+    """The session's report watch closes a mid-session sign-in's card on the host's success.
 
     The engine's status snapshot still lists the server connected, so the report
     reads ready while the sign-in is open, and again after a failed end, which is
-    not folded. The provider's ``mcp_signing_in`` names the open flow, and the watch
-    keeps a server that waited on one for the turn that reads the end's frame.
+    not folded. The provider's ``mcp_signing_in`` names the open flow, so the
+    watch takes only the success frame the sign-in's end folds as its completion.
     """
     from types import SimpleNamespace
     from unittest.mock import MagicMock
@@ -311,10 +311,11 @@ async def test_a_mid_session_card_is_left_to_the_turn_that_reads_the_sign_ins_en
 
     assert outer.mcp_signing_in("remote") is False
     assert report.payload()["ready"] == ["remote"]
-    assert not card().get("completed")
-    # The turn that reads the end's frame closes the card.
-    _mark_mcp_oauth_completed(state, slot, "remote", success=success)
-    assert card().get("completed" if success else "failed") is True
+    assert bool(card().get("completed")) is success
+    if not success:
+        # The turn that reads the failed end's frame marks the card failed.
+        _mark_mcp_oauth_completed(state, slot, "remote", success=False)
+        assert card().get("failed") is True
 
 
 @pytest.mark.asyncio

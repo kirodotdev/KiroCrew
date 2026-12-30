@@ -608,8 +608,10 @@ class AcpSessionProvider(LLMProvider):
         )
 
     def mcp_signing_in(self, server_name: str) -> bool:
-        """See LLMProvider. ``kas_mcp_lazy_sign_in.flow_open`` for this session."""
-        return kas_mcp_lazy_sign_in.flow_open(self._runtime, self._handle.session_id, server_name)
+        """See LLMProvider. ``kas_mcp_lazy_sign_in.flow_open`` for this session, by report name."""
+        return kas_mcp_lazy_sign_in.flow_open_by_report_name(
+            self._runtime, self._handle.session_id, server_name
+        )
 
     def starts_mcp_sign_in_when_named(self) -> bool:
         """See LLMProvider. The same live-host test ``begin_mcp_sign_in`` makes."""

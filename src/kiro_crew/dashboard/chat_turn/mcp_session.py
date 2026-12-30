@@ -29,6 +29,13 @@ from kiro_crew.dashboard.mcp_banner_dedupe import (
 )
 from kiro_crew.dashboard.mcp_oauth_expiry_watch import watch_open_oauth_banners
 from kiro_crew.dashboard.mcp_oauth_provenance import record_emitted
+from kiro_crew.dashboard.mcp_sign_in_cards import (
+    new_sign_in_settles,
+    note_sign_in_attempts,
+    sign_in_card_may_close,
+    sign_in_card_stamp,
+    sign_in_event_settle,
+)
 from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
 from kiro_crew.dashboard.state import SlotOrigin
@@ -196,6 +203,7 @@ async def _drain_session_init_oauth_requests(
             card_owned=await _card_owns_sign_in(client, server_name, managed),
             minted_by=minted_by,
             session_id=session_id,
+            attempt=sign_in_card_stamp(client, server_name, _redact_acp_string),
         )
 
 
@@ -759,20 +767,13 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
     session's current report, so each turn sets it on the report it will read.
     A server Crew learns it left out after that gets its row here.
 
-    A server that leaves ``awaiting_auth`` for ``ready`` gets its Authorize card
-    completed here: most sign-ins end after the turn that offered them,
-    and the engine's ``mcp_server_initialized`` reaches a turn only with the next
-    message. A server the report never showed waiting is left alone, and so is
-    one that waits on the engine's mid-session sign-in: its consent link put it
-    in ``awaiting_auth``, but a status snapshot that still lists it connected
-    moves it back to ``ready`` while that sign-in is open, or after it failed
-    (a failed end is not folded into the report). That card is left to the
-    sign-in's own end. The slot keeps which servers those are
-    (:func:`_mid_session_waits`), since a turn's admission sets a new hook.
+    A sign-in attempt the report settles gets its Authorize card completed here:
+    most sign-ins end after the turn that offered them, and the engine's
+    ``mcp_server_initialized`` reaches a turn only with the next message. Which
+    card a settle may close is :mod:`kiro_crew.dashboard.mcp_sign_in_cards`'s rule.
     """
     told = _left_out_names(provider)
-    waiting = _reported_names(provider, "awaiting_auth")
-    _note_mid_session_waits(slot, provider, waiting)
+    note_sign_in_attempts(slot, provider)
 
     def republish() -> None:
         # Only while the slot still shows THIS session's report: a reset clears
@@ -784,45 +785,10 @@ def _watch_session_mcp_report(state: "DashboardState", slot: "_ChatSlot", provid
             if left_out - told:
                 _notice_crew_left_out_mcp(state, slot, provider, frozenset(told))
                 told.update(left_out)
-            mid_session = _mid_session_waits(slot, provider)
-            for name in sorted((waiting - mid_session) & _reported_names(provider, "ready")):
-                if not provider.mcp_signing_in(name):
-                    _mark_mcp_oauth_completed(state, slot, name, success=True)
-            waiting.clear()
-            waiting.update(_reported_names(provider, "awaiting_auth"))
-            # Kept while the name waits: the flow ends before its success is folded.
-            mid_session.intersection_update(waiting)
-            _note_mid_session_waits(slot, provider, waiting)
+            for name, attempt in new_sign_in_settles(slot, provider):
+                _mark_mcp_oauth_completed(state, slot, name, success=True, up_to=attempt)
 
     provider.set_mcp_report_changed_hook(republish)
-
-
-def _mid_session_waits(slot: "_ChatSlot", provider: Any) -> set[str]:
-    """The servers of *provider*'s session seen waiting on a mid-session sign-in.
-
-    Held on the slot for its current session only: another session id starts
-    an empty set.
-    """
-    session_id = str(getattr(provider, "session_id", "") or "")
-    held_for, names = slot._mcp_mid_session_waits
-    if held_for != session_id:
-        names = set()
-        slot._mcp_mid_session_waits = (session_id, names)
-    return names
-
-
-def _note_mid_session_waits(slot: "_ChatSlot", provider: Any, names: Collection[str]) -> None:
-    """Add each of *names* whose mid-session sign-in is open now."""
-    _mid_session_waits(slot, provider).update(
-        name for name in names if provider.mcp_signing_in(name)
-    )
-
-
-def _reported_names(provider: Any, bucket: str) -> set[str]:
-    """The names the session's MCP report lists under *bucket* now."""
-    report = _session_mcp_report(provider)
-    payload = report.payload() if report is not None else None
-    return {name for name in (payload or {}).get(bucket) or () if isinstance(name, str)}
 
 
 def _redact_acp_string(s: str) -> str:
@@ -898,6 +864,7 @@ def _emit_mcp_oauth_request(
     card_owned: bool = False,
     minted_by: str = "",
     session_id: str = "",
+    attempt: dict[str, Any] | None = None,
 ) -> None:
     """Append an mcp_oauth banner so the user can authorize an MCP server.
 
@@ -1102,6 +1069,8 @@ def _emit_mcp_oauth_request(
     }
     if card_owned:
         meta["card_owned"] = True
+    # The sign-in attempt this link belongs to (``mcp_sign_in_cards.sign_in_card_stamp``).
+    meta.update(attempt or {})
     # Recorded before the append, so the first read of this row (a refetch the
     # append's broadcast may trigger) already finds it. Every later read of the
     # banner goes through `_redact_meta_for_role`, which shows the link only for
@@ -1300,12 +1269,20 @@ def _session_mcp_report(provider: Any) -> "SessionMcpReport | None":
 
 
 def _mark_mcp_oauth_completed(
-    state: "DashboardState", slot: "_ChatSlot", server_name: str, success: bool, error: str = ""
+    state: "DashboardState",
+    slot: "_ChatSlot",
+    server_name: str,
+    success: bool,
+    error: str = "",
+    *,
+    up_to: int | None = None,
 ) -> None:
     """Patch the most recent open mcp_oauth banner for ``server_name`` to a terminal state.
 
     A success also clears the server's rejected-banner record, so a later
-    sign-out is announced again even when its rejection reads the same.
+    sign-out is announced again even when its rejection reads the same. With
+    *up_to*, the settled sign-in attempt, a card drawn for a newer attempt is
+    not touched (``mcp_sign_in_cards.sign_in_card_may_close``).
     """
     safe_name = _redact_acp_string(server_name)
     if success:
@@ -1317,7 +1294,7 @@ def _mark_mcp_oauth_completed(
             continue
         meta = m.get("meta") or {}
         # Compare against the redacted form already stored on the banner.
-        if meta.get("server_name") != safe_name:
+        if not sign_in_card_may_close(meta, server_name, up_to, _redact_acp_string):
             continue
         # A success still lands on a timed-out attempt's row: the server is
         # signed in, however the sign-in finished. Not past a newer row that is
@@ -1446,6 +1423,7 @@ async def _show_mcp_oauth_request(
         card_owned=card_owned,
         minted_by=str(getattr(client, "process_instance", "") or ""),
         session_id=_provider_session_id(client),
+        attempt=sign_in_card_stamp(client, name, _redact_acp_string),
     )
     if client.mcp_sign_in_ended(name):
         _expire_ended_mcp_oauth_banners(state, slot, name)
@@ -1515,8 +1493,11 @@ async def _on_mcp_server_initialized(turn: _ChatTurn, event) -> None:
     # kiro-cli emits this once an MCP server has finished init
     # (typically right after a successful OAuth callback completes).
     # Patch the matching mcp_oauth banner so the user sees a
-    # confirmation instead of a stale "Authorize" prompt.
-    _mark_mcp_oauth_completed(state, slot, event.server_name, success=True)
+    # confirmation instead of a stale "Authorize" prompt, unless this event
+    # repeats a settle already shown (``mcp_sign_in_cards.sign_in_event_settle``).
+    closes, up_to = sign_in_event_settle(slot, client, event.server_name)
+    if closes:
+        _mark_mcp_oauth_completed(state, slot, event.server_name, success=True, up_to=up_to)
     _record_session_mcp_event(
         state,
         slot,
