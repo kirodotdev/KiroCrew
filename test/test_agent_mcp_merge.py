@@ -803,10 +803,13 @@ class TestASourceEditReachesTheNextSession:
             assert agent_mod.ensure_agent_materialized(managed) is True
         rebuild.assert_not_called()
 
-    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO and a terminal")
     @pytest.mark.timeout(30)
-    def test_a_fifo_source_is_not_opened_again(self, tmp_path: Path, monkeypatch) -> None:
-        """The reader never opens a FIFO, so the rebuild's second look does not either."""
+    @pytest.mark.parametrize("kind", ["fifo", "link-to-fifo", "terminal", "link-to-terminal"])
+    def test_a_source_whose_read_can_wait_is_not_opened_again(
+        self, tmp_path: Path, monkeypatch, kind: str
+    ) -> None:
+        """The reader opens neither a FIFO nor a terminal, so the rebuild's second look does not."""
         import threading
 
         import kiro_crew.agent as agent_mod
@@ -814,20 +817,43 @@ class TestASourceEditReachesTheNextSession:
 
         cfg_dir = _bundled_defaults(tmp_path)
         merge = mcp_sources.merge_mcp_sources
-        with mcp_merge_env(tmp_path, cfg_dir, cc_servers={}, kiro_servers={}) as kiro_mcp:
+        fds: tuple[int, ...] = ()
+        env = mcp_merge_env(tmp_path, cfg_dir, cc_servers={}, kiro_servers={})
+        with env as kiro_mcp, monkeypatch.context() as scoped:
             kiro_mcp.unlink()
-            os.mkfifo(kiro_mcp)
+            source = kiro_mcp
+            if kind.endswith("terminal"):
+                fds = os.openpty()
+                if kind == "terminal":  # the source path is the terminal itself, with no link
+                    source = Path(os.ttyname(fds[1]))
+                    scoped.setattr(agent_mod, "_KIRO_MCP_JSON", source)
+                else:
+                    kiro_mcp.symlink_to(os.ttyname(fds[1]))
 
-            def write() -> None:
-                threading.Thread(target=kiro_mcp.write_bytes, args=(b"{}",), daemon=True).start()
+                def write() -> None:
+                    os.write(fds[0], b"{}\n\x04")  # one document, then one end of file
+
+            else:
+                fifo = tmp_path / "fifo" if kind == "link-to-fifo" else kiro_mcp
+                os.mkfifo(fifo)
+                if fifo != kiro_mcp:
+                    kiro_mcp.symlink_to(fifo)
+
+                def write() -> None:
+                    threading.Thread(target=fifo.write_bytes, args=(b"{}",), daemon=True).start()
 
             # One writer for the fingerprint's read; from the merge on, one more waits for
             # any later open, so a second look is seen in what is stored and blocks nothing.
-            monkeypatch.setattr(mcp_sources, "merge_mcp_sources", lambda c: (write(), merge(c))[1])
+            scoped.setattr(mcp_sources, "merge_mcp_sources", lambda c: (write(), merge(c))[1])
             write()
-            agent_mod.install_agent()
-            assert b"" not in dict(agent_mod._mcp_sources_read[1]).values()
-            assert kiro_mcp.read_bytes() == b"{}"  # that writer still waits: nothing opened it
+            try:
+                agent_mod.install_agent()
+                assert b"" not in dict(agent_mod._mcp_sources_read[1]).values()
+                # That writer still waits: nothing opened the path again.
+                assert source.read_bytes().strip() == b"{}"
+            finally:
+                for fd in fds:
+                    os.close(fd)
 
     def test_a_directory_in_the_files_place_for_one_rebuild_is_retried(
         self, tmp_path: Path, monkeypatch
