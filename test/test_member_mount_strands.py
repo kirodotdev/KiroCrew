@@ -102,10 +102,10 @@ def _host(monkeypatch, platform: str, *, socket: bool) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _linux_with_an_agent_socket(monkeypatch):
+def _linux_with_an_agent_socket(_floor_monkeypatch):
     """Every test here names its host: Linux with an agent socket unless a class
     says otherwise, whatever host runs it."""
-    _host(monkeypatch, "linux", socket=True)
+    _host(_floor_monkeypatch, "linux", socket=True)
 
 
 def _frames(name: str) -> list[dict]:
@@ -370,12 +370,18 @@ class TestTheCredential:
         assert launched["env"][PICKUP_ENV] == _env(out[-1])[PICKUP_ENV]
         assert launched["env"][GATEWAY_PID_ENV] == str(os.getpid())
 
-    def test_the_gateway_redeems_it_for_a_process_of_the_session(self, agents_dir, tmp_path):
+    def test_the_gateway_redeems_it_for_a_process_of_the_session(
+        self, agents_dir, tmp_path, monkeypatch
+    ):
         """Bound to this session's token and root pid; a process outside is refused."""
+        # A parent table of the test's own, so the answer does not rest on which
+        # process started pytest: every process is a child of init, outside the session.
+        outsider = 4242
+        monkeypatch.setattr(agent_ipc, "STORE", agent_ipc.CapabilityStore(ppid_fn=lambda pid: 1))
         client = _client(tmp_path, MEMBER_KEY)
         pickup = _env(client._resolve_session_mcp_servers()[-1])[PICKUP_ENV]
         assert agent_ipc.STORE.redeem(pickup, 1)[1] == agent_ipc.REFUSE_PICKUP_UNKNOWN
-        assert agent_ipc.STORE.redeem(pickup, os.getppid())[1] == agent_ipc.REFUSE_NOT_IN_SESSION
+        assert agent_ipc.STORE.redeem(pickup, outsider)[1] == agent_ipc.REFUSE_NOT_IN_SESSION
 
     def test_a_relaunch_composes_fresh_pickups(self, agents_dir, tmp_path):
         """Every Strands launch composes the array again (``_prepare_session_mcp``)."""
@@ -410,9 +416,9 @@ class TestNoAgentSocket:
     outside the set gets, and nothing ever says "mounted"."""
 
     @pytest.fixture(autouse=True, params=sorted(NO_SOCKET_HOSTS))
-    def host(self, request, monkeypatch, _linux_with_an_agent_socket):
+    def host(self, request, _floor_monkeypatch, _linux_with_an_agent_socket):
         platform, socket = NO_SOCKET_HOSTS[request.param]
-        _host(monkeypatch, platform, socket=socket)
+        _host(_floor_monkeypatch, platform, socket=socket)
         return platform
 
     @pytest.mark.parametrize("agent", ["kirocrew", "ar-tpm"])
@@ -540,8 +546,8 @@ class TestNoAgentSocket:
 
 class TestWhereAnAgentSocketIsServed:
     @pytest.fixture(autouse=True, params=["linux", "macos"])
-    def _platform(self, request, monkeypatch, _linux_with_an_agent_socket):
-        _host(monkeypatch, request.param, socket=True)
+    def _platform(self, request, _floor_monkeypatch, _linux_with_an_agent_socket):
+        _host(_floor_monkeypatch, request.param, socket=True)
 
     def test_a_launch_records_the_mount_and_its_file_carries_it(
         self, agents_dir, tmp_path, monkeypatch
