@@ -461,7 +461,8 @@ async def execute_single_task(
             success, review_unverified = False, True  # the review's own commands did it
         elif not review_ok:
             undone = False
-            # The review's own commands can change files: a reset takes some of that back.
+            # The review's own commands can change files, and a reset takes only some of that
+            # back: then no comparison tells whether the re-run made the rejected files again.
             left = await git_coord.snapshot(run) if run.branch_name else ""
             if committed and run.branch_name:
                 try:
@@ -495,7 +496,9 @@ async def execute_single_task(
                     again = await git_coord.commit_step(run, task)
                 except Exception:
                     pass
-                if await git_coord.re_run_needs_review(run, task, judged, left, before):
+                if left != judged or await git_coord.re_run_needs_review(
+                    run, task, judged, left, before
+                ):
                     # Rejected, and the re-run may still lack the work: it passes only when
                     # the reviewer finds the task done in the files as they are.
                     success = await self_review(

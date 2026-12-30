@@ -18,6 +18,7 @@ from conftest import requires_git
 from kiro_crew import context as context_mod
 from kiro_crew import git_coord, task_executor
 from kiro_crew.taskrunner import Step, StepStatus, TaskRun, TaskRunner
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture(autouse=True)
@@ -70,11 +71,11 @@ def _scripted_runner(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, turn, judg
 @requires_git
 @pytest.mark.asyncio
 @pytest.mark.parametrize("second_ok", [True, False])
-@pytest.mark.parametrize("review_writes", ["", "seed.txt", "report.txt"])
+@pytest.mark.parametrize("review_writes", ["", "seed.txt", "report.txt", "seed.txt report.txt"])
 async def test_a_re_run_that_makes_the_rejected_files_again_is_reviewed_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_ok: bool, review_writes: str
 ) -> None:
-    """Also when a command of the reviewer changed a tracked file or left a new one."""
+    """Also when a command of the reviewer changed a tracked file, left a new one, or both."""
     step = Step(index=1, title="write a", description="a.txt")
     run = await _git_run(tmp_path, step)
     verdicts = [{"ok": False, "issue": "wrong"}, {"ok": second_ok, "issue": "still wrong"}]
@@ -86,8 +87,8 @@ async def test_a_re_run_that_makes_the_rejected_files_again_is_reviewed_again(
         (Path(run.work_dir) / "a.txt").write_text("the same wrong text")
 
     def judge(_prompt: str) -> dict:
-        if review_writes:
-            (Path(run.work_dir) / review_writes).write_text("from the review")
+        for name in review_writes.split():
+            (Path(run.work_dir) / name).write_text("from the review")
         return verdicts.pop(0)
 
     runner = _scripted_runner(monkeypatch, tmp_path, turn, judge)
@@ -213,5 +214,5 @@ async def test_a_cancel_leaves_no_file_behind(
     with pytest.raises(asyncio.CancelledError):
         await removal
     go.set()
-    await done.wait()
+    await asyncio.wait_for(done.wait(), FALLBACK_TIMEOUT_SECS)
     assert not left.exists()
