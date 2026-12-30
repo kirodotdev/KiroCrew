@@ -23,6 +23,7 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.mcp_sent_file import (
     _COPY_TIMEOUT_SECS,
+    INLINE_SPEC,
     SENT_FILE_META_KEY,
     SENT_FILE_SLOW_META_KEY,
     SENT_FILES,
@@ -30,6 +31,8 @@ from kiro_crew.mcp_sent_file import (
 
 logger = logging.getLogger(__name__)
 
+#: The argument of each tool in ``SENT_FILES`` that holds its path.
+_PATH_ARGUMENT = {"file_send": "path", "task_run": "spec"}
 #: The parts of the engine's wrap that decide which paths its children can open.
 _OPENS = (
     "extra_hidden_dirs",
@@ -54,10 +57,12 @@ async def naming_sent_file(session: Any, msg: dict[str, Any]) -> dict[str, Any]:
         return msg
     if tool not in SENT_FILES and not (tool == "browser" and args.get("op") == "upload"):
         return msg
+    if tool == "task_run" and str(args.get("spec")).startswith(INLINE_SPEC):
+        return msg
     if launch is None or not session.sent_key:
         logger.warning("a file to send was not copied (no launch to read it with)")
         return msg
-    args, token, slow = _in_folder(args, launch.work_dir), secrets.token_hex(16), False
+    args, token, slow = _in_folder(tool, args, launch.work_dir), secrets.token_hex(16), False
     order = {"key": session.sent_key, "token": token, "tool": tool, "args": args}
     try:
         await _copy_in_sandbox(launch, json.dumps(order).encode())
@@ -71,15 +76,16 @@ async def naming_sent_file(session: Any, msg: dict[str, Any]) -> dict[str, Any]:
     return {**msg, "params": {**params, "arguments": args, "_meta": meta}}
 
 
-def _in_folder(args: dict[str, Any], folder: str) -> dict[str, Any]:
-    """*args* with a relative ``path`` made one in *folder*: the server runs elsewhere.
+def _in_folder(tool: str, args: dict[str, Any], folder: str) -> dict[str, Any]:
+    """*args* with a relative path made one in *folder*: the server runs elsewhere.
 
     An ``upload`` keeps its own: it takes absolute paths only.
     """
-    path = args.get("path")
+    name = _PATH_ARGUMENT.get(tool, "")
+    path = args.get(name)
     if not isinstance(path, str) or not path or os.path.isabs(os.path.expanduser(path)):
         return args
-    return {**args, "path": os.path.join(folder, path)}
+    return {**args, name: os.path.join(folder, path)}
 
 
 async def _copy_in_sandbox(launch: Any, order: bytes) -> None:

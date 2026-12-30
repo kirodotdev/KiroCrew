@@ -121,13 +121,15 @@ async def _with_chat(calls: list[dict[str, Any]], run: Any, engine: Any) -> None
         release()
 
 
-def _server_reads(params: dict[str, Any], path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """What ``file_send`` reads on the shared server for a call that came with *params*."""
+def _server_reads(
+    params: dict[str, Any], path: Path, monkeypatch: pytest.MonkeyPatch, tool: str = "file_send"
+) -> Any:
+    """What *tool* reads on the shared server for a call that came with *params*."""
     monkeypatch.setenv(POOLED_BACKEND_ENV, POOLED_BACKEND_VALUE)
     mcp_caller.set_current_tenant_nonce(NONCE)
     mcp_caller.CURRENT_CALL_META.set(params.get("_meta"))
     try:
-        return mcp_sent_file.read_chat_file(str(path))
+        return mcp_sent_file.read_chat_file(str(path), tool)
     finally:
         mcp_caller.CURRENT_CALL_META.set(None)
         mcp_caller.set_current_tenant_nonce("")
@@ -188,7 +190,7 @@ async def test_a_copy_that_takes_too_long_is_told_as_that(calls, tmp_path, monke
 @pytest.mark.asyncio
 async def test_a_relative_path_is_a_file_in_the_chats_folder(calls, tmp_path, monkeypatch):
     """The front and the server each run in another folder."""
-    assert list(mcp_sent_file.SENT_FILES) == ["file_send"], "a new tool names its paths elsewhere"
+    assert set(http_sent_file._PATH_ARGUMENT) == set(mcp_sent_file.SENT_FILES)
     folder = tmp_path / "project"
     (folder / "out").mkdir(parents=True)
     (folder / "out" / "report.txt").write_bytes(b"the report")
@@ -203,6 +205,27 @@ async def test_a_relative_path_is_a_file_in_the_chats_folder(calls, tmp_path, mo
     assert named == folder / "out" / "report.txt"
     assert _server_reads(sent, named, monkeypatch) == b"the report"
     assert from_home["arguments"] == {"path": "~/notes.txt"}
+
+
+@pytest.mark.asyncio
+async def test_a_task_runs_spec_is_read_in_the_chats_folder(calls, tmp_path, monkeypatch):
+    """Its text sent in place of a path names no file, so nothing is copied for it."""
+    folder = tmp_path / "project"
+    folder.mkdir()
+    spec, inline = folder / "plan.md", f"{mcp_sent_file.INLINE_SPEC}- [ ] one step"
+    spec.write_bytes(b"- [ ] one step")
+
+    async def run(chat: _Chat) -> None:
+        await chat.call(2, "task_run", spec="plan.md")
+        await chat.call(3, "task_run", spec=inline)
+
+    await _with_chat(calls, run, _engine(folder))
+    sent, whole = calls
+    assert sent["arguments"] == {"spec": str(spec)}
+    read = _server_reads(sent, spec, monkeypatch, "task_run")
+    assert read == os.fsencode(os.path.realpath(spec)) + b"\0- [ ] one step"
+    assert whole["arguments"] == {"spec": inline}
+    assert mcp_sent_file.SENT_FILE_META_KEY not in whole.get("_meta", {})
 
 
 @pytest.mark.asyncio
