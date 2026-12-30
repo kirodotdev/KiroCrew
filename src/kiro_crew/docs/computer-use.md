@@ -1440,7 +1440,14 @@ action is refused and the agent is told to click the field and type instead.
 Text the agent types goes in as characters. A line break in it is a newline
 character, and each app handles that its own way: one starts a new line, another
 ignores it, a chat box may send the message. So the agent presses Return as its own
-key when it means Enter.
+key when it means Enter. On macOS and Linux, a field that takes one line, such as a search
+field, gets none: one at the start or end of the text is left out and one inside becomes a space,
+and the agent is told so. On Windows, where a field does not say how
+many lines it takes, one at the start or end is left out too, and one inside goes out as a
+character. A terminal runs what stands there, so on macOS one at the start or end is left out
+there too, and in any field that does not say its text can be written, as a terminal panel inside
+an editor does not. One inside the text still goes in and can run the line before it. A web page on macOS drops a typed line break, so there Kiro Crew writes the
+whole field once with the text in it. The page's undo does not take that back.
 
 The outline lists each control under the one that contains it, on Windows as on
 macOS, so a toolbar's buttons come right after the toolbar, one level in. A plain

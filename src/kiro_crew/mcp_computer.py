@@ -580,9 +580,11 @@ def _tool_definitions() -> list[dict[str, Any]]:
                         "type": "string",
                         "maxLength": MAX_TYPE_TEXT_LEN,
                         "description": (
-                            "The literal text to type. A newline is typed as the "
-                            "character U+000A, which each app handles its own way; "
-                            f"to press Enter, use {TOOL_PRESS_KEY} with key 'return'."
+                            "The literal text to type. A newline goes in as a line break "
+                            "where the field takes one. One at the start or end is left out "
+                            "where it could count as Enter, as in a terminal, and the result "
+                            "says so. In a terminal one inside the text can run the line "
+                            f"before it. To press Enter, use {TOOL_PRESS_KEY} with key 'return'."
                         ),
                     },
                     # REQUIRED, matching ``MCP_COMPUTER_SCHEMAS``. Keystrokes go
