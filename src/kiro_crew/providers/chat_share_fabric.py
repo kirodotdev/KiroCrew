@@ -1015,7 +1015,7 @@ def _folder_inputs(
 
     return (
         (
-            *hidden_credential_paths(sandbox_mode),
+            *hidden_credential_paths(sandbox_mode, work_dir),
             *(project_seal_of(work_dir) if "work_dir" in per_session_fields(backend) else ()),
         ),
         kiro_cli_code_intelligence_enabled(work_dir) if backend == ACP_BACKEND_KAS else True,

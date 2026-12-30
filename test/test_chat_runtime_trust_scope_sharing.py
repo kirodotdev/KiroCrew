@@ -338,7 +338,7 @@ def linux_home(tmp_path, monkeypatch):
 
 
 def _hidden(mode: str) -> set[str]:
-    return {entry.split("\0")[0] for entry in sharing_fabric.hidden_credential_paths(mode)}
+    return {entry.split("\0")[0] for entry in sharing_fabric.hidden_credential_paths(mode, "/w")}
 
 
 def test_the_key_holds_the_credential_folders_the_spawn_hides(linux_home, monkeypatch):
@@ -357,7 +357,7 @@ def test_the_key_holds_the_credential_folders_the_spawn_hides(linux_home, monkey
     assert _hidden("strict") == set()  # Seatbelt denies a path before it exists
 
 
-def test_the_key_holds_the_stores_the_environment_moves(linux_home, monkeypatch):
+def test_the_key_holds_the_stores_the_environment_moves(linux_home, monkeypatch, tmp_path):
     moved = linux_home / "stores"
     (moved / "gh").mkdir(parents=True)
     (moved / "docker").mkdir()
@@ -369,6 +369,25 @@ def test_the_key_holds_the_stores_the_environment_moves(linux_home, monkeypatch)
     monkeypatch.setenv("KUBECONFIG", os.pathsep.join(map(str, kube)))
     assert _hidden("auto") == {str(moved / "docker")}
     assert _hidden("strict") == {str(p) for p in (moved / "docker", moved / "gh", *kube)}
+    # docker drops a ``..`` as text, whatever the name before it links to.
+    (linux_home / "link").symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.setenv("DOCKER_CONFIG", str(linux_home / "link" / ".." / "stores" / "docker"))
+    assert _hidden("auto") == {str(moved / "docker")}
+
+
+def test_an_engine_that_leaves_a_store_open_to_its_folder_serves_no_other(linux_home, monkeypatch):
+    """The spawn leaves a moved store inside the project it works in open to the agent."""
+    project = linux_home / "project"
+    (project / "docker").mkdir(parents=True)
+    monkeypatch.setenv("DOCKER_CONFIG", str(project / "docker"))
+
+    def key(folder):
+        seals, _ = chat_share_fabric._folder_inputs(folder, ACP_BACKEND_KAS, "auto")
+        return _kas_placement(LEAD, POOL, work_dir="/w", sealed_paths=seals).key
+
+    other = key(linux_home / "other")
+    assert key(project) == key(project) != other
+    assert key(linux_home) == other, "the home as a folder opens no store"
 
 
 @pytest.mark.parametrize("how", ["renamed over", "deleted and made again"])
@@ -380,18 +399,18 @@ def test_an_object_put_in_the_place_of_a_hidden_one_is_another_key(linux_home, h
         path.write_text("old", encoding="utf-8")
     else:
         path.mkdir()
-    before = sharing_fabric.hidden_credential_paths("strict")
-    assert before == sharing_fabric.hidden_credential_paths("strict")
+    before = sharing_fabric.hidden_credential_paths("strict", "/w")
+    assert before == sharing_fabric.hidden_credential_paths("strict", "/w")
     if how == "renamed over":
         path.write_text("same file", encoding="utf-8")
-        assert before == sharing_fabric.hidden_credential_paths("strict")
+        assert before == sharing_fabric.hidden_credential_paths("strict", "/w")
         new = linux_home / "new"
         new.write_text("new", encoding="utf-8")
         replace_with_retry(new, path)
     else:
         path.rmdir()
         path.mkdir()
-    after = sharing_fabric.hidden_credential_paths("strict")
+    after = sharing_fabric.hidden_credential_paths("strict", "/w")
     assert _hidden("strict") == {str(path)} and after != before
 
 
