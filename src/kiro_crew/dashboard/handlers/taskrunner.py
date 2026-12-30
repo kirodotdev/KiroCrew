@@ -635,17 +635,14 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
         )
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    # With the runtime fabric on, a named ``mcp_servers`` scopes the run's steps; off it
-    # is ignored, as on main.
-    fabric = runtime_fabric_on()
-    mcp_servers = None
-    if fabric:
-        from kiro_crew import worker_mcp_selection as sel
+    scope = None  # The servers of the run's steps; off, ``mcp_servers`` is ignored.
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.handlers.taskrunner_fabric import step_scope
 
-        try:  # refused as the spawn routes refuse it, never dropped
-            mcp_servers = sel.parse(body.get("mcp_servers"))
-        except sel.SelectionRefused as exc:
-            return web.json_response({"error": str(exc), "code": exc.code}, status=400)
+        named = step_scope(body)
+        if isinstance(named, web.Response):
+            return named
+        scope = named
 
     # The spec as the calling chat read it, with its real path, which only names the run.
     sent = body.get("content")
@@ -703,8 +700,7 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             body.get("auto_approve") is True,
             include_memory,
             memory_default,
-            # Absent, the digest is main's, so a retry across the switch is the same request.
-            *((list(mcp_servers),) if fabric and mcp_servers is not None else ()),
+            *(scope.identity() if scope else ()),
         ),
     )
     if run_admission.rejected:
@@ -753,13 +749,11 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
         run_id = "" if run_principal is None else str(runner.mint_task_id(spec_path))
         if run_id and not await link_run(run_admission, run_id):
             raise _RunNotLinked
-        optional: dict[str, Any] = {}
+        optional: dict[str, Any] = {} if scope is None else scope.start_arguments()
         if inline_content is not None:
             optional["input_content"] = inline_content
         if run_id:
             optional["task_id"] = run_id
-        if fabric:  # the runtime fabric's step scope; off, main's call names no servers
-            optional["mcp_servers"] = None if mcp_servers is None else list(mcp_servers)
         with principal_scope(run_principal), owner_grants.dispatching(withheld):
             task_id = await state.task_runner.start_background(
                 spec_path,
@@ -808,32 +802,14 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             return _not_linked_response()
         if isinstance(exc, WorkflowInitializing):
             return web.json_response({"error": str(exc), "code": exc.code}, status=503)
-        if fabric:
-            from kiro_crew import worker_mcp_selection as sel
-            from kiro_crew.agent import DerivedSpecStale
-
-            if isinstance(exc, DerivedSpecStale):
-                return web.json_response(
-                    {"error": f"{sel.STALE_TEXT}; nothing was started", "code": sel.STALE_CODE},
-                    status=400,
-                )
+        if scope and (stale := scope.refusal(exc)) is not None:
+            return stale
         return web.json_response({"error": str(exc)}, status=400)
     # The run's workers use ``taskrunner:<id>:...`` keys, which inherit this binding.
     await run_admission.attach_child(
         str(task_id), session_key=origin, also=(f"taskrunner:{task_id}",)
     )
     started = state.task_runner._runs.get(task_id)
-    told: dict[str, Any] = {}
-    if fabric:
-        from kiro_crew.automated_mcp_scope import run_reply_keys, scopes_task_run
-
-        if scopes_task_run(source, mcp_servers):
-            told = await run_reply_keys(
-                execution,
-                None if mcp_servers is None else list(mcp_servers),
-                agent=agent,
-                cwd=None if started is None else started.work_dir,
-            )
     return web.json_response(
         {
             "ok": True,
@@ -842,7 +818,7 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             # What the run was started for, seldom the spec's folder. In a git repository the
             # steps work at the top of a checkout made later (``git_coord.init_workspace``).
             **({"work_dir": started.work_dir} if started is not None else {}),
-            **told,
+            **(await scope.reply(source, execution, agent, started) if scope else {}),
         }
     )
 
