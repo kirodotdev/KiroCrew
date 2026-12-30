@@ -14,6 +14,7 @@ import { RemoteControlCard } from './RemoteControlCard'
 import { SETTINGS_REGISTRY } from '../../components/commandPalette/settingsRegistry.gen'
 import { scoreSettingEntry } from '../../components/commandPalette/settingsSearchCore'
 import { EMPTY_INSTANCE_FORM } from './InstanceFormFields'
+import { registerRemoteControlNotice } from '../../components/remoteControlNotice'
 
 const state = (over: Partial<RemoteControlState>): RemoteControlState => ({
   requested: false,
@@ -71,6 +72,52 @@ describe('RemoteControlCard', () => {
     expect(done).toHaveTextContent('managed by this build and cannot be turned on here')
     expect(done).not.toHaveTextContent('kirocrew remote-control on')
     expect(done.querySelector('code')).toBeNull()
+  })
+
+  it('reads as a locked build on an edition with its own tunnel and no notice', async () => {
+    // Even if a stale read said restart_needed, no restart connects the relay here.
+    get.mockResolvedValue(state({ requested: true, edition_tunnel: true, restart_needed: true }))
+    renderWithProviders(<RemoteControlCard />)
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Remote Control is managed by this build and cannot be turned on here.',
+    )
+    expect(screen.queryByText(/Restart/)).toBeNull()
+    expect(screen.queryByText(/on but not connected/)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Turn off' })).toBeInTheDocument()
+    expect(screen.queryByTestId('remote-control-off-effect')).toBeNull()
+  })
+
+  it("draws the edition's notice in place of the relay lines", async () => {
+    registerRemoteControlNotice({ id: 'test:notice', component: () => <p>edition notice</p> })
+    get.mockResolvedValue(state({ requested: true, edition_tunnel: true }))
+    renderWithProviders(<RemoteControlCard />)
+    const card = await screen.findByTestId('remote-control-card')
+    expect(within(card).getByText('edition notice')).toBeInTheDocument()
+    expect(within(card).queryByText(/Restart/)).toBeNull()
+    expect(within(card).queryByText(/managed by this build/)).toBeNull()
+    expect(within(card).queryByRole('button', { name: 'Turn off' })).toBeNull()
+  })
+
+  it('shows the locked line when the notice throws', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    registerRemoteControlNotice({
+      id: 'test:boom',
+      component: () => {
+        throw new Error('boom')
+      },
+    })
+    get.mockResolvedValue(state({ requested: true, edition_tunnel: true }))
+    renderWithProviders(<RemoteControlCard />)
+    expect(await screen.findByRole('status')).toHaveTextContent('managed by this build')
+    err.mockRestore()
+  })
+
+  it('keeps the relay lines without the flag, a notice registered or not', async () => {
+    registerRemoteControlNotice({ id: 'test:notice', component: () => <p>edition notice</p> })
+    get.mockResolvedValue(state({ requested: true, running: true }))
+    renderWithProviders(<RemoteControlCard />)
+    await screen.findByTestId('remote-control-card')
+    expect(screen.queryByText('edition notice')).toBeNull()
   })
 
   it('says on only while the relay is running, and what connects a waiting Crew otherwise', async () => {

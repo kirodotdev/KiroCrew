@@ -68,6 +68,23 @@ def locked() -> bool:
     return config_path_locked(SETTING_PATH)
 
 
+def edition_tunnel() -> bool:
+    """Whether an edition composed its own tunnel, so the Kiro relay never runs here.
+
+    A companion composes its own context and its own tunnel provider, so it never
+    reaches the public choice that builds the relay client
+    (``bootstrap._public_tunnel_provider``). Unless that provider is the relay's own
+    (``kiro_relay``), the setting cannot host, and a restart does not connect.
+    The public composition answers no: with the relay off at boot, a restart builds it.
+    """
+    from kiro_crew.platform.context import PROFILE_STANDALONE, current_context
+
+    context = current_context()
+    if context.profile == PROFILE_STANDALONE:
+        return False
+    return not getattr(context.tunnel, "kiro_relay", False)
+
+
 def _set_in(doc: dict, value: bool) -> dict:
     section = doc.get("tunnel")
     if not isinstance(section, dict):
