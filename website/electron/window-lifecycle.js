@@ -1531,6 +1531,7 @@ function createWindowLifecycle(options) {
     createConnectionWindow,
     connectionWindows: {
       rememberOnQuit: relaunchWindows.rememberOnQuit,
+      keepForSuccessor: relaunchWindows.keepForSuccessor,
       restore: restoreConnectionWindows,
     },
     openNewSessionWindow,
