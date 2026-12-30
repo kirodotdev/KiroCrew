@@ -69,18 +69,17 @@ export function useKasWorkflowLaunch(slot: string | null): KasWorkflowLaunch {
         if (answer.workflow_launch) next.workflow_launch = answer.workflow_launch
         return next
       })
-      // The saved pick is what new chats start on, which every other chat with no
-      // session yet shows. A chat no view reads is only marked stale.
+      // A saved pick is what new chats start on, which every other chat with no session
+      // yet shows, and any pick, saved or not, is the value of each chat on the same
+      // session. A chat no view reads is only marked stale.
       // A first read on its way would answer the earlier value and is not started again
       // by the invalidation, so it is cancelled first.
-      if (answer.not_saved !== true) {
-        const others = {
-          queryKey: SELECTION_CAPABILITIES_PREFIX,
-          predicate: (query: Query) => query.queryKey[1] !== pick.slot,
-        }
-        await queryClient.cancelQueries(others)
-        void queryClient.invalidateQueries(others)
+      const others = {
+        queryKey: SELECTION_CAPABILITIES_PREFIX,
+        predicate: (query: Query) => query.queryKey[1] !== pick.slot,
       }
+      await queryClient.cancelQueries(others)
+      void queryClient.invalidateQueries(others)
     },
   })
   const setting = read.data?.workflow_launch ?? null

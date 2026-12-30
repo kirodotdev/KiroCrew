@@ -1359,9 +1359,10 @@ composer's pickers share), `null` while the chat offers none, and `choose` posts
 `api.chatSlotWorkflowLaunch`. A landed write puts the agent's read-back in that
 query's cache, dropping the field when the reply no longer carries the option; a
 refused one leaves the cache as it was and gives `errorMessage`
-(`agentSwitchFailureMessage`). A saved pick is also what new chats start on, so it marks
-every other chat's `selection-capabilities` read stale, which reads the one in view
-again, a first read still on its way included. `notSaved` is a landed write's `not_saved`:
+(`agentSwitchFailureMessage`). A saved pick is also what new chats start on, and any
+pick is the value of every chat on the same session, so a landed write marks every other
+chat's `selection-capabilities` read stale, which reads the one in view again, a first
+read still on its way included. `notSaved` is a landed write's `not_saved`:
 the chat keeps the pick, and new chats do not start on it. `shownValue` is the pick on
 its way, else the chat's value (`''` while unknown). The labels and subtitles a surface draws for each value id are that
 surface's; the hook carries only the agent's value ids and names.
