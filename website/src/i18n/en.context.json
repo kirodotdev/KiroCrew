@@ -856,6 +856,7 @@
     "desktopAgent.talk.stop_talking": "Name of the small stop button on the desktop agent panel while the live voice speaks. It ends what the voice says; listening and work go on. Keep it short.",
     "desktopAgent.talk.talking": "Status on the desktop agent panel while the live voice speaks to the person. The voice is the one who talks, not the person.",
     "desktopAgent.talk.talks": "One of the two short choices under the Live conversation switch: the voice answers the person itself and gives work to agents. An imperative-like label, no more than five words.",
+    "desktopAgent.talk.talks_anyone": "Line under the choice desktopAgent.talk.talks, shown before it is picked too: with it, a spoken yes can answer an approval card for an ordinary step of a task (running tests, changing a file), and the voice does not know who said it. 'Allow' is the word on the card's own button. At most ten words in English.",
     "desktopAgent.talk.talks_listens": "Second line under the choice desktopAgent.talk.talks, only while it is picked: the microphone stays on while a task the voice handed out is at work, and the conversation ends after one hour in any case. 'It' is the live voice.",
     "desktopAgent.talk.talks_sends": "Line under the choice desktopAgent.talk.talks, only while it is picked: what is sent beside the voice. Chat names are the titles of the person's chats; the end of a reply is its last part.",
     "desktopAgent.talk.talks_sends_to": "As desktopAgent.talk.talks_sends, for a voice service of another company. {{provider}} is its product name.",

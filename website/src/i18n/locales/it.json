@@ -24274,6 +24274,7 @@
       "mode": "Cosa fa {{provider}}",
       "reads": "Dettare all’agente",
       "talks": "Parlare e affidare il lavoro",
+      "talks_anyone": "Chiunque sia vicino al microfono può consentire i passaggi ordinari.",
       "talks_listens": "Finché un’attività è in corso continua ad ascoltare, per un’ora al massimo.",
       "talks_sends": "I nomi delle chat e la fine delle risposte vanno al tuo account AWS.",
       "talks_sends_to": "I nomi delle chat e la fine delle risposte vanno a {{provider}}."

@@ -12556,8 +12556,10 @@ transcript is read again before each tool and each look for news, by the roster'
   refused and never cut. They
   carry what the recognizer heard, marked as that. A panel request made this way is never a fast
   run.
-- **No tool answers a card.** A card that waits is told, and a spoken yes to it does nothing. The card
-  that allows or denies a step of the chat's browser is one too, though it comes as a question.
+- **No tool answers a card.** The model has none, and its instructions say so. A spoken yes of the
+  person can answer an ordinary one, by code alone (`live_voice_cards.py`, below). The card that
+  allows or denies a step of the chat's browser is one too, though it comes as a question: it needs
+  a click.
 - **What goes to the provider**: the microphone's sound, the instructions, what was said, and
   tool answers and news: names, states and up to 600 characters of a chat's last reply, without the agent's steering
   notes. All text
@@ -12570,6 +12572,93 @@ transcript is read again before each tool and each look for news, by the roster'
 something, waits for a permission. It is told in a pause, one piece at a time, the newest of a
 task alone, and first what waits for the person. A card that was answered meanwhile is not told. News
 stays in the memory until the model spoke of it; one it says nothing to is given twice at most.
+
+**A spoken yes to a card.** An ordinary operation may be approved by saying yes
+([decision](../../decisions/2026-12-30-a-spoken-yes-may-approve-an-ordinary-operation.md)). The gateway writes one sentence from the card's own fields ("Task 2 wants to run the tests
+with pytest. Say go ahead to allow it.", in Chinese when the person spoke Chinese last) and sends it as a
+`reply` with `sound: false`, its own text as `spoken` and `confirm: true`, so the page's reader speaks it: the person hears
+exactly what they answer, and no word of the model comes between. The page says
+`{"type": "heard", "id"}` when that sentence was played to its end, and before that no yes counts;
+when it does not come within 25 s the card is told for a click.
+
+- **Which cards.** The task's own oldest one, when the sentence can say all of it. Three kinds:
+  running tests or a build with a tool the table knows; `npm run`, `pnpm run` or `yarn run` with a
+  script whose whole name is on a closed list (`test`, `tests`, `build`, `compile`, `lint`,
+  `typecheck`, `type-check`, `format:check`), since only its name is known; and a write of one plain
+  file in the project of the turn that asks (`own_project`, set on the card's row as it is opened,
+  since the chat's own project can change while the turn runs). The first two run the project's own
+  code, and the sentence names what runs. The command is compared with a table word by word, and an option
+  or an operand the table does not account for makes it a click. One name at most, since two read
+  aloud can pass for one that has "and" in it, and none with a word the sentence itself uses:
+  `report_in_docs` is read aloud as `report` in `docs`. What it runs on is said, and the folder too;
+  one more than two names deep needs a click.
+- **What needs a click.** All else. An install does: it runs the package's code, and a name that is
+  one letter off can not be heard. So does a command whose effect a setting of the project or the
+  person can change without a word in the command: `git fetch` can delete tags, a linter can write files,
+  `git commit` runs hooks. A pipe, a redirect, a variable, a second command (but for a `cd` in
+  front), a control character, and a card that does not show its command whole. A file with any
+  ending but that of a text or a program (a closed list), so a key, a setting and a build pipeline;
+  one whose name or folder starts with a dot, says "secret", "credential", "password", "token" or
+  "key", or is one that programs or agents obey (`_RESERVED`: `vite.config.ts`, `setup.py`,
+  `Package.swift`, `AGENTS.md`, `SOUL.md`, `sitecustomize.py`); a write that brings no text, since it empties the file or takes something out
+  (`own_text`, read from the call itself, since the card shows an edit as a diff). A file that is a folder, a pipe, a socket or a
+  device, or is under a link, and a folder or a file that a command names and that is or is under a link, since another
+  project's scripts can be behind it: looked at when the card is offered and again before a yes. A card with a mark this
+  module does not know has a rule of its own: a denied command, a held cloud command, a first use of
+  AWS, an organisation's rule, a yes for the whole session, a sub-agent, another computer's shell. A
+  call that Kiro Agent's safety check flagged: its yes counts only from a card that said so, and the
+  spoken question does not. A card of the task's crew, and a call that the agent's transport does
+  not prove to be the agent's own (`own_call`, set by `call_is_agents_own`).
+- **Which words.** One rule: all that the person said must be a plain yes or no and a politeness,
+  with 0.8 s of silence after its told end (`verdict`). A yes counts in the two languages the
+  question is asked in, English and Chinese: a yes of one language is another word in the next
+  ("fallo"). A no counts in any language of the dashboard. Anything else is speech for the voice
+  model as always, and the card is read again before a yes counts, so the end of a sentence with a
+  pause in it is none. "Yes, but not the backend" is such a one: the model can send it to the task,
+  which reads it after the card. "Just", "then", "那", "那就", "这个" and "请" stand in front of a yes only: "Yes,
+  just ..." goes on with a condition. So does "Kiro": "Okay, Kiro" can begin another wish or a no, so
+  alone it is unclear, and the person is asked for a clear answer. "I do it" ("我去做吧") is no yes, and neither is "that is okay",
+  which can mean "no, thanks". A word that can turn a yes into something else stands beside a no
+  alone ("可以吧" asks, "可以了" is "enough"). The end of speech is told 0.6 s late or more: with a pause of up
+  to 1 s before the "but" no yes counted alone (0 of 98, synthesized voices), with 1.2 s four of 14 did. Two that refuse are no
+  answer, as in "do not deny it", but for an order not to do it after a no ("No, don't approve it"). A yes
+  counts only when the person began to speak once since the question: the service can lose the words
+  of a part, and the lost one can be a "not". A bare sound and a question are no answer, and one
+  syllable of Chinese is no yes: a synthesized "否" (no) was written down as "好". What the service writes down
+  as a longer yes counts as one: one synthesized "行" came as "yes" (of 54 plays of one syllable), and none of 163 plays by people.
+- **From when to when.** The service tells the start of speech late, by a time nobody knows, so the
+  microphone's sound decides: the page sends it and `heard` on one line, in the order they came to
+  be. A yes counts only when the loudest 0.1 s since the question ended is more than five times
+  as loud as the loudest while it was read, up to and with the piece under way at its end
+  (`LOUDER`). Else it can have begun over the question, or be the question heard back, and the card
+  is read again. The last two pieces before the end are a soft start of the answer when they are
+  louder than twice the usual moment (the median) of the question's time, and than a hush. Then the
+  answer has to be more than 20 times as loud as they are (`LOUDER_THAN_END`). So a "go ahead" that
+  begins softly over the question and gets loud after it does not count, also with a pause in it,
+  and one that begins as soon as the question ends does. What comes after
+  the told end of their speech counts for neither, so a knock does not make an answer of it. Measured
+  on 142 short answers of people (23 speakers), each placed in four ways against the 0.1 s pieces, 568 tries, in a room
+  put together from the quiet pieces of each: 139 of the 142 were so much louder than their room, and none that began
+  0.2 s or more before the question's end was. Begun softly 0.2 s before it (an eighth as loud), 547 tries were held back
+  (498 without the soft-start rule), and 436 with a pause of 0.25 s after the soft part (31 without it). What that rule
+  costs an honest answer, begun 0.1 to 1.2 s after the end: 12 to 16 of the 568 tries are asked again, and 11 are without
+  it. On 28 other recordings with 0.7 s or more of their real room before the words, 112 tries, it is 4 with and without
+  it up to 0.3 s after the end, and 7 or 8 with it 0.5 to 0.8 s after it; one of the 28 begins so softly that it counts
+  from 0.4 s before the end. It has an end too:
+  15 s after the question or the hint was heard (`ANSWER_SECS`, with 1 s more for the service to tell that they began) the card is told for a click, since
+  a "yes" minutes later is said to somebody else. An answer that began by then counts.
+- **The hint.** After a bare sound, a yes in two parts, or 5 s with no word, the person hears once a card how to
+  answer: "Please answer in two or three words." It has no yes in it, is confirmed by `heard` as the
+  question is, and nothing that begins before its end is an answer. After it an answer that is not
+  clear has the card read again: the rest of a "mm ... do not ... approve it" is no yes.
+- **What it answers.** Only the card read last. The chat's own approve route is called with the
+  card's `request_id` and `request_mid`, as a press on it is, for this one call and with no trust,
+  after the grants were read again and the card was found unchanged. It is audited as
+  `desktop_agent.voice.card_yes` or `card_no`. The person hears what became of it.
+- **When it is asked again.** When its sentence was cut off, something else was said since, by the
+  person or the model, or the socket went; twice at most, then it waits for a click. From then on,
+  and after a yes that the gateway could not take, `get_task_status` says so too (`Desk.only_click`), as it does for a session that is no task of the
+  conversation. Other news waits 8 s for the answer, and once it is told a yes no longer means the card.
 
 **True words.** `create_task` answers "started, not finished" and `send_message` "passed on, not
 done yet". As the person begins to speak the model gets the ids and states of now, when they changed. Neither
@@ -12620,8 +12709,9 @@ English remark about its own state that it speaks beside it is not told. Each `s
 the other tools are. AWS allows 20 sessions at
 once in one account and region; one more, a 429, is `duplex_too_many`, and a renewal tries again.
 
-Pinned by `test_live_voice.py`, `test_live_voice_tasks.py`, `test_live_voice_route.py`,
-`test_live_voice_words.py` and `test_duplex_nova_conversation.py`. The page's
+Pinned by `test_live_voice.py`, `test_live_voice_tasks.py`, `test_live_voice_cards.py`, `test_live_voice_task_cards.py`,
+`test_live_voice_approvals.py`,
+`test_live_voice_route.py`, `test_live_voice_words.py` and `test_duplex_nova_conversation.py`. The page's
 side: `liveConversation.test.ts`, `useLiveConversation.test.tsx`, `DesktopAgentPage.liveTalk.test.tsx`
 and `LiveVoiceMode.test.tsx`.
 
