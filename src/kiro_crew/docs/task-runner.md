@@ -66,7 +66,7 @@ decides whether the run's steps get your memory.
 ## Where the Work Lands
 
 A run is started for one folder. Files its steps write by a relative path go there, or, in
-a git repository, to a separate copy of it (see below).
+a git repository, to a separate checkout of the whole repository (see below).
 
 - Started from the **Task Runner** page: the workspace folder you set there.
 - Started from a chat, Slack, the `task_run` tool or `kirocrew run`: the folder in
@@ -74,10 +74,14 @@ a git repository, to a separate copy of it (see below).
   file inside Kiro Crew's own work folder. It is **not** the folder the spec file is in.
 
 To have such a run change a repository, set `taskrunner.workspace_dir` to it, or start
-the run from the page. In a git repository the steps work in a separate copy (a
-worktree) on a new branch, so look for the result on that branch, not in your checkout.
-When the copy cannot be made (a repository with no commit, for one), the steps work
-straight in the folder.
+the run from the page.
+
+In a git repository the steps work at the top of a separate checkout of the whole
+repository, on a new branch, also when the run was started for a subfolder. Look for the
+result on that branch, not in your own checkout. For example, in a run started for
+`repo/packages/api`, a file written as `result.txt` is at the top of the branch, not in
+`packages/api`. When that checkout cannot be made at the start (a repository with no
+commit, for one), the steps work straight in the folder.
 
 The agent's reply, `kirocrew run` and the notice of a completed run name the folder. That
 notice also names the branch, if there is one.

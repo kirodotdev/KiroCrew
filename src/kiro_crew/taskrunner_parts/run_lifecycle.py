@@ -216,8 +216,9 @@ async def run(
         await self._notify(
             "Task started",
             f"Spec: `{spec_path.name}`\nStarted for: `{task_dir}`\n"
-            "In a git repository the steps work in a separate copy on a new branch, when one can "
-            "be made.",
+            "In a git repository the steps work at the top of a separate checkout of the whole "
+            "repository, on a new branch, also when the run was started for a subfolder. When "
+            "that checkout cannot be made, they work straight in the folder.",
             run=run,
         )
         if source == "yaml":

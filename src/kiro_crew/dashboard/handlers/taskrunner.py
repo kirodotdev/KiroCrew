@@ -763,7 +763,8 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             "ok": True,
             "spec": spec_path,
             "task_id": task_id,
-            # What the run was started for, which is seldom the folder the spec is in.
+            # What the run was started for, seldom the spec's folder. In a git repository the
+            # steps work at the top of a checkout made later (``git_coord.init_workspace``).
             **({"work_dir": started.work_dir} if started is not None else {}),
         }
     )

@@ -108,9 +108,10 @@ def task_run(name: str, args: dict[str, Any]) -> str:
         reply += (
             f"\nIt was started for this folder: {safe_folder}\n"
             "That is not the spec's folder or this chat's project, unless it is the same folder. "
-            "In a git repository the steps work in a separate copy of it on a new branch, when "
-            "one can be made, and else straight in this folder. Anywhere else they work straight "
-            "in this folder. Tell the user this folder, and about the branch if it is a git "
+            "In a git repository the steps work at the top of a separate checkout of the whole "
+            "repository, on a new branch, also when the run was started for a subfolder. When that "
+            "checkout cannot be made, or outside a git repository, they work straight in this "
+            "folder. Tell the user this folder, and about the branch if it is a git "
             "repository."
         )
     return reply

@@ -1112,7 +1112,7 @@ class TestTaskRunTool:
         assert out.startswith("Task runner started: /repo/spec.md\n")
         assert "started for this folder: /crew/work/spec\n" in out
         assert "not the spec's folder" in out
-        assert "a separate copy of it on a new branch, when one can be made, and else" in out
+        assert "at the top of a separate checkout of the whole repository, on a new branch" in out
 
     def test_a_backend_error_is_surfaced(self) -> None:
         with patch.object(mcp_core, "_resolve_session_key", return_value="dashboard:c"):
