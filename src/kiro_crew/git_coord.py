@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import ctypes
 import hashlib
 import logging
@@ -278,18 +277,24 @@ async def step_changed_nothing(run: Project, step: Task) -> bool:
 
 
 async def remove_files(*paths: str) -> None:
-    """Remove *paths* off the event loop, best effort; a cancel leaves none behind."""
+    """Remove *paths* off the event loop; a cancel leaves none behind, a failure is logged."""
 
     def _remove() -> None:
         for path in paths:
-            with contextlib.suppress(OSError):
+            try:
                 os.unlink(path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logger.warning("could not remove %s", path, exc_info=True)
 
     await asyncio.shield(asyncio.to_thread(_remove))
 
 
-async def snapshot(run: Project) -> str:
+async def snapshot(run: Project, commit: str = "") -> str:
     """The id of all files in the run's worktree, committed or not, "" when unknown.
+
+    With a *commit*, of the files in that commit.
 
     What git ignores is left out. The files are staged in a copy of the index: staging
     them in the real one would mark a merge conflict in it as resolved.
@@ -298,6 +303,8 @@ async def snapshot(run: Project) -> str:
         return ""
     copy = ""
     try:
+        if commit:
+            return (await _git(run.work_dir, "rev-parse", f"{commit}^{{tree}}")).strip()
         name = git_path_output(await _git(run.work_dir, "rev-parse", "--git-path", "index"))
         index = os.path.join(run.work_dir, name)
         copy = f"{index}.kirocrew-{uuid.uuid4().hex[:12]}"
@@ -317,13 +324,13 @@ async def snapshot(run: Project) -> str:
 async def re_run_needs_review(run: Project, step: Task, *seen: str) -> bool:
     """True when a re-run of *step* may lack its work.
 
-    *seen* are the snapshots of the files the reviewer rejected and of those the re-run
-    began with. True when the re-run left one of these, or the files the first attempt began
-    with, when any of the snapshots is unknown, and when git ignores something in the
-    worktree: the file the task asked for may be there and go away with it. Files are
+    *seen* are the snapshots of the files the reviewer was given, of those it left and of those
+    the re-run began with. True when the re-run left one of these, or the files the first
+    attempt began with, when any of the snapshots is unknown, and when git ignores something in
+    the worktree: the file the task asked for may be there and go away with it. Files are
     compared, not commits: who committed them, and whether a commit went through, does not
-    count. False outside the run's own worktree, where a step has no diff, so its first
-    review already fails closed.
+    count. False outside the run's own worktree, where a step has no diff, so its first review
+    already fails closed.
     """
     if not _git_runs_in_own_worktree(run):
         return False

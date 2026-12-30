@@ -40,7 +40,7 @@ from kiro_crew.task_models import (
 from kiro_crew.task_planner import group_parallel_tasks
 from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_reporting import decompose_recording_refusal
-from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
+from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX, is_saved_run
 from kiro_crew.workflow_memory import TaskSnapshotError, inherited_step_agent
 
 if TYPE_CHECKING:
@@ -57,7 +57,6 @@ _STALL_TIMEOUT = STALL_TIMEOUT
 _STALL_CANCEL_TIMEOUT = STALL_CANCEL_TIMEOUT
 _DEFAULT_TOKEN_BUDGET = DEFAULT_TOKEN_BUDGET
 _HEARTBEAT_INTERVAL = 30  # watchdog checks process liveness every 30s
-_SAVE_RETRY_DELAYS = (0.5, 2.0)  # waits between the tries to save that a step passed
 _DEAD_THRESHOLD = 2  # consecutive dead checks before fail-fast reset
 _RESULT_MEM_CAP = 4000  # truncate task.result in memory after step completes
 _WORKFLOW_RESULT_SUMMARY_CAP = 120
@@ -132,23 +131,25 @@ async def _past_limit(runner: TaskRunner, run: Project) -> bool:
 
 
 async def _save_passed_step(runner: TaskRunner, run: Project, task: Task) -> bool:
-    """Save that *task* passed, a few times if need be; False, with *run* failed, when it
-    could not be saved: a restart would bring the step back as pending and carry it out
-    twice, so nothing may be built on it. While the gateway stops, the run is left as it is
-    (``begin_shutdown``)."""
-    for delay in (*_SAVE_RETRY_DELAYS, None):
-        try:
-            await runner._apersist_runs()
-            return True
-        except TaskSnapshotError:
-            logger.warning("Could not save that task %d passed", task.index, exc_info=True)
-        if delay is not None:
-            await asyncio.sleep(delay)
+    """Save that *task* passed, before anyone is told; False, with *run* paused, when that fails.
+
+    A restart would bring the step back as pending and carry it out twice, so nothing may be
+    built on it. Paused, not failed: Resume goes on after this step, while the Restart that
+    the Projects page offers for a failed run carries out every step again. While the gateway
+    stops, the run is left as it is (``begin_shutdown``).
+    """
+    if not is_saved_run(run):
+        return True
+    try:
+        await runner._apersist_runs()
+        return True
+    except TaskSnapshotError:
+        logger.warning("Could not save that task %d passed", task.index, exc_info=True)
     if run.status == "running" and not runner._stopping():
-        run.status = "failed"
+        run.status = "paused"
         run.error = (
-            f"Task {task.index} is done, but that could not be saved, so the run stopped. "
-            "Check the free disk space, then resume the run."
+            f"Task {task.index} is done, but that could not be saved, so the run is paused. "
+            "Check the free disk space, then press Resume."
         )
         await runner._notify("Error: Task not saved", run.error, run=run)
     return False
@@ -345,14 +346,15 @@ async def _execute_single_task(
             task.error = f"the durable queue refused the step: {exc}"
             task.finished_at = time.time()
             return False
-    if handle is not None and run.status != "running":
-        # A sibling paused or failed the run while this step waited for its lane
-        # slot: the admitted row ends and the step stays PENDING for a Resume.
-        await handle.cancel_async(f"run {run.status}")
-        return False
     marked = True
     if handle is not None:
         try:
+            if run.status != "running" or await _past_limit(self, run):
+                # A sibling paused or failed the run, or its time or tokens ran out, while
+                # this step waited for its lane slot: the admitted row ends and the step
+                # stays PENDING for a Resume.
+                await handle.cancel_async(f"run {run.status}")
+                return False
             marked = await handle.running_async({"index": task.index, "title": task.title[:120]})
         except asyncio.CancelledError:
             # Synchronous, like the body's cancel arm below, which is not
@@ -408,6 +410,7 @@ async def _execute_single_task(
             session_key=session_key,
             require_verification=self._require_verification,
             stopping=self._stopping,
+            save_passed=lambda: _save_passed_step(self, run, task),
             **({"taskq": handle} if handle is not None else {}),
         )
     except asyncio.CancelledError:
@@ -427,21 +430,19 @@ async def _execute_single_task(
             if success:
                 await handle.done_async()
             elif run.status == "paused":
-                await handle.cancel_async(task.error or "run paused")
+                await handle.cancel_async(task.error or run.error or "run paused")
             else:
                 await handle.fail_async(task.error or "step failed")
-    # Saved per step, not only when its group ends, and before it is published as finished:
-    # a crash while a sibling or a revised plan's next step runs would lose it.
-    if success and not await _save_passed_step(self, run, task):
-        return False
     # A step back at PENDING did not finish: it paused the run (an [OPTIONS:] ask,
     # a denied approval) and Resume runs it again under the same agent id, so it
     # gets no ``agent_finished``, like a step a pause or a restart cut. So does a
     # step that failed once the gateway began to stop: the run stays ``running``
     # and the restart runs every step that did not pass again under the same agent
-    # id (``begin_shutdown``), so that run, not this one, decides its outcome.
+    # id (``begin_shutdown``), so that run, not this one, decides its outcome. A step that
+    # passed but could not be saved did not fail either.
     cut = not success and (
-        task.status == TaskStatus.PENDING or (run.status == "running" and self._stopping())
+        task.status in (TaskStatus.PENDING, TaskStatus.PASSED)
+        or (run.status == "running" and self._stopping())
     )
     if service is not None and run.workflow_run_id and not cut:
         try:

@@ -32,7 +32,7 @@ from kiro_crew.task_reporter import (
     save_progress,
 )
 from kiro_crew.taskrunner_log import logger
-from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX, _auto_approve_scope
+from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX, _auto_approve_scope, is_saved_run
 from kiro_crew.workflow_memory import TaskSnapshotError
 
 if TYPE_CHECKING:
@@ -160,9 +160,7 @@ def _serialize_runs(self: TaskRunner) -> str:
     """
     data: list[dict] = []
     for run in self._runs.values():
-        if run.source == "cron" or (
-            run.execution_context and run.execution_context.memory_mode != "persistent"
-        ):
+        if not is_saved_run(run):
             continue
         if run.status in (
             "planning",

@@ -304,13 +304,15 @@ async def execute_single_task(
     taskq: "Admitted | None" = None,
     require_verification: bool = False,
     stopping: Callable[[], bool] | None = None,
+    save_passed: Callable[[], Awaitable[bool]] | None = None,
 ) -> bool:
     """Execute one task with approval gate, self-review, and memory update.
 
     ``taskq`` is the step's admitted task-queue row (``taskq.adapters.runner``)
     when the runner has one attached; it carries the stop-reason recovery and
     the dependency / input waits through the shared store. ``None`` is the
-    legacy path. ``stopping`` is the runner's ``_stopping``.
+    legacy path. ``stopping`` is the runner's ``_stopping``. ``save_passed`` saves that the
+    step passed; when it cannot, the step stays PASSED, nobody is told and this is False.
     """
     if not session_key:
         session_key = f"{SESSION_PREFIX}:{run.task_id}:task{task.index}"
@@ -443,6 +445,7 @@ async def execute_single_task(
                 commit_failed = True
                 logger.debug("Git commit failed for task %d", task.index, exc_info=True)
 
+        judged = await git_coord.snapshot(run, task.commit_sha) if run.branch_name else ""
         # Passed only when set, so the common call keeps its existing shape.
         _review_kw = {"commit_failed": True} if commit_failed else {}
         review_ok = await self_review(
@@ -458,7 +461,8 @@ async def execute_single_task(
             success, review_unverified = False, True  # the review's own commands did it
         elif not review_ok:
             undone = False
-            rejected = await git_coord.snapshot(run) if run.branch_name else ""
+            # The review's own commands can change files: a reset takes some of that back.
+            left = await git_coord.snapshot(run) if run.branch_name else ""
             if committed and run.branch_name:
                 try:
                     undone = await git_coord.revert_step(run, task)
@@ -491,7 +495,7 @@ async def execute_single_task(
                     again = await git_coord.commit_step(run, task)
                 except Exception:
                     pass
-                if await git_coord.re_run_needs_review(run, task, rejected, before):
+                if await git_coord.re_run_needs_review(run, task, judged, left, before):
                     # Rejected, and the re-run may still lack the work: it passes only when
                     # the reviewer finds the task done in the files as they are.
                     success = await self_review(
@@ -505,6 +509,9 @@ async def execute_single_task(
 
     if success:
         task.status = TaskStatus.PASSED
+        task.finished_at = _time.time()
+        if save_passed is not None and not await save_passed():
+            return False
         log_task_fn(history_key, run, task)
         result_preview = (task.result or "")[:500]
         await on_notify(
@@ -526,7 +533,7 @@ async def execute_single_task(
         if not review_unverified:  # nothing was judged, so nothing to learn
             await extract_lesson_fn(task, run)
 
-    if task.status != TaskStatus.PENDING:
+    if not success and task.status != TaskStatus.PENDING:
         task.finished_at = _time.time()
     return success
 

@@ -70,9 +70,11 @@ def _scripted_runner(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, turn, judg
 @requires_git
 @pytest.mark.asyncio
 @pytest.mark.parametrize("second_ok", [True, False])
+@pytest.mark.parametrize("review_writes", ["", "seed.txt", "report.txt"])
 async def test_a_re_run_that_makes_the_rejected_files_again_is_reviewed_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_ok: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_ok: bool, review_writes: str
 ) -> None:
+    """Also when a command of the reviewer changed a tracked file or left a new one."""
     step = Step(index=1, title="write a", description="a.txt")
     run = await _git_run(tmp_path, step)
     verdicts = [{"ok": False, "issue": "wrong"}, {"ok": second_ok, "issue": "still wrong"}]
@@ -83,7 +85,12 @@ async def test_a_re_run_that_makes_the_rejected_files_again_is_reviewed_again(
         assert not (Path(run.work_dir) / "a.txt").exists(), "the rejected commit was taken back"
         (Path(run.work_dir) / "a.txt").write_text("the same wrong text")
 
-    runner = _scripted_runner(monkeypatch, tmp_path, turn, lambda _p: verdicts.pop(0))
+    def judge(_prompt: str) -> dict:
+        if review_writes:
+            (Path(run.work_dir) / review_writes).write_text("from the review")
+        return verdicts.pop(0)
+
+    runner = _scripted_runner(monkeypatch, tmp_path, turn, judge)
     await runner._execute_tasks(run, "hk")
 
     assert len(turns) == 2
@@ -206,5 +213,5 @@ async def test_a_cancel_leaves_no_file_behind(
     with pytest.raises(asyncio.CancelledError):
         await removal
     go.set()
-    await asyncio.wait_for(done.wait(), 10)
+    await done.wait()
     assert not left.exists()
