@@ -171,6 +171,26 @@ def pytest_collection(session):
     _started = time.monotonic()
 
 
+def pytest_runtest_logstart(nodeid, location):
+    # pytest-timeout's thread method ends the whole process at a test's bound, before
+    # any hook can write the report, so the report the run would then end on is kept
+    # ready beside it: this test timed out, after everything that ran before it.
+    ended = json.loads(json.dumps(_counts))
+    ended["tests_run"] += 1
+    ended["errors"] += 1
+    ended["timed_out"] += 1
+    if "timeout" not in ended["error_phases"]:
+        ended["error_phases"].append("timeout")
+    if len(ended["error_details"]) < _MAX_ERROR_DETAILS:
+        ended["error_details"].append(
+            {"test": nodeid, "when": "timeout", "error": "pytest-timeout ended the process"}
+        )
+    else:
+        ended["errors_not_shown"] += 1
+    with open(os.environ["PROVE_REPORT"] + ".if-ended", "w", encoding="utf-8") as fh:
+        json.dump(ended, fh)
+
+
 def _marker_secs(marker):
     value = marker.kwargs.get("timeout", marker.args[0] if marker.args else None)
     try:
@@ -388,8 +408,13 @@ DEFAULT_BASE = "refs/remotes/origin/main"
 
 # Per-run wall-clock ceiling.  A proof is meant to cost seconds over one or two
 # files; a run that reaches this bound is reported as an environment fault
-# rather than silently read as a verdict.
+# rather than silently read as a verdict.  A mutated run's ceiling sits past its
+# own stop when that comes later (``run_ceiling``).
 PYTEST_TIMEOUT_SECS = 900
+
+# How long a mutated run may go on after the test in flight at its budget reached its
+# own bound: the session finishing and writing its report.
+RUN_STOP_GRACE_SECS = 60
 
 # Per-test bound of the baseline run: the suite's own ``--timeout`` in setup.cfg, which
 # the addopts override would otherwise drop, so the baseline judges each test as CI does.
@@ -833,6 +858,24 @@ def mutated_run_budget(baseline_wall_secs: float, test_timeout: int) -> int:
     return max(MUTATED_RUN_BUDGET_FLOOR_SECS, scaled) + test_timeout
 
 
+def run_ceiling(run_budget: Optional[int], test_timeout: int) -> int:
+    """Seconds after which a pytest run is killed and reported as a timeout.
+
+    A mutated run stops itself once the test in flight at *run_budget* ends, which takes
+    up to *test_timeout* more. A slow baseline can put that stop past
+    ``PYTEST_TIMEOUT_SECS``, and a kill there would turn the stop's verdict into an
+    environment fault, so the ceiling moves past it.
+    """
+    if run_budget is None:
+        return PYTEST_TIMEOUT_SECS
+    return max(PYTEST_TIMEOUT_SECS, run_budget + test_timeout + RUN_STOP_GRACE_SECS)
+
+
+# pytest-timeout's thread method writes this title around its stack dump on stderr
+# before it ends the process.
+_THREAD_TIMEOUT_TITLE = re.compile(r"\++ Timeout \++")
+
+
 def run_pytest(
     worktree: Path,
     test_files: list[str],
@@ -843,17 +886,17 @@ def run_pytest(
 ) -> Optional[int]:
     """Run only *test_files* in *worktree*, writing a JSON count file to *report*.
 
-    Returns pytest's exit code, or None if it exceeded the time bound.
+    Returns pytest's exit code, or None if it exceeded ``run_ceiling``.
 
     *test_timeout* is pytest-timeout's per-test bound. A test that reaches it is an
     error, never an assertion. With *run_budget*, a mutated run: a timeout marker
     longer than *test_timeout* is capped to it, and the run starts no test once it has
     run *run_budget* seconds, which the reporter records as an error.
 
-    shortcut: pytest-timeout's thread method (the only one without SIGALRM, and one a
-    test's marker can ask for) ends the whole process at the bound, which leaves no
-    report and reads as an environment fault; read the timeout from the test's own
-    output there if that case turns up.
+    pytest-timeout's thread method (the only one without SIGALRM, and one a test's
+    marker can ask for) ends the whole process at the bound, before the report is
+    written. The reporter keeps the report that ending would leave ready as each test
+    starts, and it becomes the report when stderr shows that timeout.
 
     *watched* are paths relative to *worktree*; the report names each one a test opened
     (``read_opened``). They go to the reporter in a file, not in the environment, because
@@ -910,12 +953,19 @@ def run_pytest(
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=PYTEST_TIMEOUT_SECS,
+            timeout=run_ceiling(run_budget, test_timeout),
             env=env,
         )
     except subprocess.TimeoutExpired:
         return None
     lines = (r.stderr or "").strip().splitlines()
+    ended = report.with_name(report.name + ".if-ended")
+    if (
+        not report.exists()
+        and ended.exists()
+        and any(_THREAD_TIMEOUT_TITLE.fullmatch(line.strip()) for line in lines)
+    ):
+        report.write_bytes(ended.read_bytes())
     tail = lines[-1][:_MAX_STDERR_TAIL_CHARS] if lines else ""
     _stderr_file(report).write_text(tail, encoding="utf-8")
     return r.returncode
@@ -1423,6 +1473,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
         read_by_a_test = set(read_opened(baseline_report))
         test_timeout = mutated_test_timeout(read_secs(baseline_report, "slowest_secs"))
         run_budget = mutated_run_budget(read_secs(baseline_report, "wall_secs"), test_timeout)
+        ceiling = run_ceiling(run_budget, test_timeout)
 
         results: list[dict[str, Any]] = []
         for idx, (label, reverted_paths, mutation) in enumerate(mutations):
@@ -1435,7 +1486,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
                 worktree, tests, report, test_timeout=test_timeout, run_budget=run_budget
             )
             if code is None:
-                raise ProveTimeout(f"mutated run exceeded {PYTEST_TIMEOUT_SECS}s")
+                raise ProveTimeout(f"mutated run exceeded {ceiling}s")
 
             failures, errors, total = read_outcome(report)
             failed = read_failed_ids(report)
@@ -1458,7 +1509,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
                     )
                     is None
                 ):
-                    raise ProveTimeout(f"confirming run exceeded {PYTEST_TIMEOUT_SECS}s")
+                    raise ProveTimeout(f"confirming run exceeded {ceiling}s")
                 # A test that errors here never reached its assertion, so its revert is
                 # judged inconclusive rather than uncaught.
                 errors += read_outcome(confirm_report)[1]

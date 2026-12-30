@@ -98,7 +98,7 @@ describe('KasBundleCard', () => {
     })
     renderWithProviders(<KasBundleCard />)
     const note = await screen.findByTestId('kas-bundle-route-auto')
-    expect(note).toHaveTextContent('The ACP runtime sharing preview is on')
+    expect(note).toHaveTextContent('the ACP runtime sharing preview is on')
     expect(note).not.toHaveTextContent('Kiro CLI')
   })
 

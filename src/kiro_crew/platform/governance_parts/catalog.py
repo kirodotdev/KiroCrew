@@ -126,6 +126,16 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
         profile_always_permitted=("trust", "trust_reads"),
     ),
     "mcp": ScopeSpec(RULESET, matcher="mcp"),
+    # Which MCP servers a person may add, install and run, by what the server IS and
+    # not by the name it was given: its address, its package or its command
+    # (``platform.mcp_identity``).
+    #   {"mcp_servers": {"mode": "allow", "allow": ["https://mcp.example.com",
+    #    "npm:@playwright/mcp", "oci:ghcr.io/acme/*", "command:/opt/acme/bin/*"]}}
+    # Asked by ``mcp_server_policy`` at add, update, install, session start and tool
+    # call. Kiro Crew's own servers and an installed app's are never asked: the
+    # ``apps`` scopes answer for an app. An absent scope permits every server
+    # (unchanged behavior), in an LTS build too (``BASELINE_UNGATED``).
+    "mcp_servers": ScopeSpec(RULESET, matcher="mcp_server"),
     # Which KGL web terms (``web_fetch``, ``web_search``) a KAS permission request
     # may be approved for with no person asked: trust, YOLO or any other
     # auto-approve. The LTS policy fetch denies a term an ``ask`` rule names, so
@@ -156,7 +166,7 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     # by the host of the provider's ``api_base``:
     #   {"external_access.registry_hosts": {"mode": "allow", "allow": ["skills.sh"]}}
     # One list covers both catalogs, so an allow list that names only skill hosts
-    # also drops the official MCP registry. Asked by
+    # also drops every MCP source. Asked by
     # ``extension_governance.registry_host_denied`` from
     # ``_shared_access.admits_registry``, where the edition's ``external_access``
     # policy must admit too. RFC LTS edition, appendix row "Extension sources".

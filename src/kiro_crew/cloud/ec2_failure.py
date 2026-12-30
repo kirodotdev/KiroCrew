@@ -1,4 +1,5 @@
-"""Why a ``cloudformation deploy`` of the EC2 stack failed, in plain words.
+"""What CloudFormation answered for the EC2 stack: what a create call's refusal proves,
+how a ``describe-stacks`` answer is read, and why a failed launch failed, in plain words.
 
 ``ec2.deploy`` hands the CLI's stderr and the stack's failed events here and
 raises the :class:`aws.AWSError` this module builds. The cause leads, ahead of
@@ -11,9 +12,63 @@ resource handler drops EC2's error code from the event reason.
 
 from __future__ import annotations
 
-from typing import Optional
+import json
+from typing import Any, Optional
 
 from kiro_crew.cloud import aws, sizes
+
+#: The CloudFormation calls whose refusal, on the first deploy attempt, proves the
+#: launch created nothing: a denied create ends the call before any stack exists. A
+#: refused ``DescribeStacks`` is no proof here, since the CLI also reads the stack
+#: after the change set ran (a denied lookup before the deploy is caught at
+#: ``find_stack``), and neither is a refusal of a later call (``ExecuteChangeSet``,
+#: ``DescribeChangeSet``).
+CREATE_REFUSED_ACTIONS = frozenset(
+    {
+        "cloudformation:CreateChangeSet",
+        "cloudformation:CreateStack",
+    }
+)
+
+
+#: The answers of ``create-stack`` that prove it created nothing: the account's stack
+#: quota is full, the caller may not create, the sign-in ended, or the request is not
+#: valid. Throttling and AWS's own failures are left out: the CLI sends those again, and a
+#: send before the last may have been accepted with its answer lost.
+CREATE_REJECTED_CODES = frozenset(
+    {
+        "AccessDenied",
+        "AccessDeniedException",
+        "ExpiredToken",
+        "ExpiredTokenException",
+        "InsufficientCapabilitiesException",
+        "InvalidClientTokenId",
+        "LimitExceededException",
+        "UnrecognizedClientException",
+        "ValidationError",
+    }
+)
+
+
+def described_stack(out: str, name: str) -> dict[str, Any]:
+    """The stack in a successful ``describe-stacks`` answer for *name*.
+
+    A missing stack is never a success: by name it is an error, by id
+    ``DELETE_COMPLETE``. So an answer with no readable stack raises, and a caller never
+    reads it as "no stack".
+    """
+    try:
+        stack = json.loads(out)["Stacks"][0]
+        if not isinstance(stack, dict):
+            raise TypeError(type(stack).__name__)
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise aws.AWSError(
+            f"could not read stack {name}: describe-stacks answered "
+            f"{out.strip()[:120] or 'nothing'!r} ({type(exc).__name__})",
+            action="cloudformation:DescribeStacks",
+        ) from None
+    return stack
+
 
 # EC2's InsufficientInstanceCapacity message, as CloudFormation relays it:
 # "We currently do not have sufficient m7g.2xlarge capacity in the
@@ -106,7 +161,8 @@ def deploy_error(
     capacity_zones: list[str],
     explicit_subnet: bool,
 ) -> aws.AWSError:
-    """The error ``ec2.deploy`` raises for a failed ``cloudformation deploy``.
+    """The error ``ec2.deploy`` raises for a stack that was not created, by
+    ``create-stack`` or ``cloudformation deploy``.
 
     ``capacity_zones`` lists the zones that refused for lack of capacity; empty
     when no attempt did.
@@ -150,12 +206,12 @@ def deploy_error(
         denials = [d for d in denials if "iam:AttachRolePolicy" not in d]
     cause = f"{plain} — {raw}" if plain else raw
     return aws.AWSError(
-        f"cloudformation deploy failed: {cause}{detail}",
+        f"creating the stack failed: {cause}{detail}",
         action="cloudformation:CreateStack",
         missing_action=missing,
         returncode=rc,
         stderr=err,
-        summary=f"cloudformation deploy failed: {plain}" if plain else "",
+        summary=f"creating the stack failed: {plain}" if plain else "",
         detail=f"{raw}{detail}" if plain else "",
         denials=denials,
     )

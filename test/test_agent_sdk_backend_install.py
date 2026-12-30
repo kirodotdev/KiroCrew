@@ -1043,6 +1043,8 @@ class TestEndpointPayloadShape:
                 "install_instructions",
                 # Non-empty only on a wrong-release MISSING verdict (Copilot's pin).
                 "found_version",
+                # Non-empty only on an INSTALLED OpenCode whose release is unreadable.
+                "required_version",
                 # The harness's own CLI beside a missing ACP adapter; MISSING-only.
                 "present_components",
                 "restart_required",
@@ -1074,7 +1076,11 @@ class TestEndpointPayloadShape:
             # Sign-in is the harness's own third fact, so every row carries it --
             # including a row whose harness this build cannot serve, which is the
             # one an operator is most likely to be asking about.
-            assert set(row["auth"]) == {"sign_in_remedy", "signs_in_separately"}
+            assert set(row["auth"]) == {
+                "sign_in_remedy",
+                "signs_in_separately",
+                "sign_in_steps",
+            }
             # Every row carries the WHOLE card, including a harness this build
             # cannot serve: an operator comparing two harnesses is reading the
             # same questionnaire for each, and a row short of a line would make
@@ -1105,6 +1111,7 @@ class TestEndpointPayloadShape:
             "install_tool_missing": "",
             "install_instructions": "",
             "found_version": "",
+            "required_version": "",
             "present_components": [],
             "restart_required": False,
             # Compared against the declaration rather than a literal copy of the
@@ -1114,6 +1121,7 @@ class TestEndpointPayloadShape:
             "auth": {
                 "sign_in_remedy": host_auth.declaration_for("kas").sign_in_remedy,
                 "signs_in_separately": False,
+                "sign_in_steps": [],
             },
             # Compared against the projection for the same reason: the card is
             # DERIVED from capability membership, so a literal copy here would

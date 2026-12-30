@@ -900,6 +900,14 @@ def register_pod_parser(sub: _Commands) -> None:
         action="store_true",
         help="Permit POST, PUT, PATCH, or DELETE (off by default)",
     )
+    pod_api.add_argument(
+        "--path-stdin",
+        action="store_true",
+        help=(
+            "Read the path from one line of standard input (give - as PATH), so its "
+            "query is not in this process's arguments"
+        ),
+    )
     _add_expect_checkout(pod_api, "make the request")
     pod_logs = pod_sub.add_parser(
         "logs",

@@ -25,6 +25,7 @@ from kiro_crew import kiro_cli
 from kiro_crew.agent_sdk.kas_floor_wait import note_warm_pool_start_failed, warm_pool_start_held
 from kiro_crew.config.loader import resolve_agent_identity
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
+from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_reinjecting_providers
 
 if TYPE_CHECKING:
     from kiro_crew.providers.base import LLMProvider
@@ -289,7 +290,7 @@ class WarmSessionPool:
         fill loop compares this generation across the start and marks such a
         provider at its enqueue re-check, so its first turn re-sends the
         projection like every other re-injecting session. A provider that
-        does not re-inject ignores the mark, as it does everywhere else.
+        cannot apply the change live is discarded there and started again.
         """
         self._mcp_config_generation += 1
 
@@ -515,13 +516,14 @@ class WarmSessionPool:
                             and self._warm_pool.qsize() < self._pool_size
                         )
                         stale_identity = self._claimed_under_previous_identity(provider, spawn_time)
-                        if factory_ok and not stale_identity:
-                            if self._mcp_config_generation != mcp_generation:
-                                # An MCP write landed while this provider started,
-                                # after the gate's snapshots could include it.
-                                mark = getattr(provider, "mark_mcp_config_changed", None)
-                                if callable(mark):
-                                    mark()
+                        # An MCP write landed while this provider started, after the
+                        # gate's snapshots could include it: one that cannot apply
+                        # it live is not enqueued, any other is marked.
+                        mcp_changed = self._mcp_config_generation != mcp_generation
+                        stale_mcp = mcp_changed and not live_sessions_apply_mcp_live([provider])
+                        if factory_ok and not stale_identity and not stale_mcp:
+                            if mcp_changed:
+                                mark_reinjecting_providers([provider])
                             self._warm_pool.put_nowait((provider, spawn_time))
                             provider = None
                     if provider is None:
@@ -533,7 +535,8 @@ class WarmSessionPool:
                         )
                 finally:
                     if provider is not None:
-                        # Enqueue refused (factory swapped, pool full, or the
+                        # Enqueue refused (factory swapped, pool full, an MCP
+                        # change it cannot apply, or the
                         # provider authenticated before an identity epoch), or
                         # the stamp was cancelled: the child started but is
                         # unusable, so discard it here rather than leak it.

@@ -9,6 +9,7 @@ ceiling and proved nothing. Each case here misbehaves on the reverted tree only:
 from __future__ import annotations
 
 import signal
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -53,8 +54,15 @@ def prove(monkeypatch):
         3,  # flake-ok: the budget under test; only a stop that runs fewer tests is asserted
         raising=False,
     )
-    # A lost child fails this test by name, well inside the suite's own timeout.
+    # A lost child fails this test by name, well inside the suite's own timeout. A
+    # mutated run's ceiling would otherwise grow past it with the run budget.
     monkeypatch.setattr(module, "PYTEST_TIMEOUT_SECS", FALLBACK_TIMEOUT_SECS)
+    monkeypatch.setattr(
+        module,
+        "run_ceiling",
+        lambda run_budget, test_timeout: FALLBACK_TIMEOUT_SECS,
+        raising=False,
+    )
     return module
 
 
@@ -107,6 +115,69 @@ def test_a_revert_that_slows_every_test_stops_at_the_run_budget(
     assert result["verdict"] == "INCONCLUSIVE", result
     assert "time budget" in result["reason"]
     assert _only_row(result)["error_phases"] == ["budget"], "a stop with tests left to run"
+
+
+_THREAD_TIMEOUT = "@pytest.mark.timeout(method='thread')\n"
+
+
+def test_a_thread_method_timeout_that_ends_the_process_is_inconclusive(
+    tmp_path: Path, prove
+) -> None:
+    repo = _repo(tmp_path)
+    tests = _tests(1, _HANGS, marker=_THREAD_TIMEOUT)
+    _commit_files(repo, {"mod.py": _FIXED_MOD, "test_mod.py": tests})
+
+    result = prove.prove(repo, "main", False)
+
+    assert result["verdict"] == "INCONCLUSIVE", result
+    row = _only_row(result)
+    assert row["error_phases"] == ["timeout"]
+    assert [d["test"] for d in row["error_details"]] == ["test_mod.py::test_0"]
+
+
+def test_an_assertion_before_a_thread_method_timeout_still_proves(
+    tmp_path: Path, prove, monkeypatch
+) -> None:
+    # Only the per-test bound is under test, as in the SIGALRM case below.
+    monkeypatch.setattr(prove, "MUTATED_RUN_BUDGET_FLOOR_SECS", FALLBACK_TIMEOUT_SECS)
+    repo = _repo(tmp_path)
+    tests = "import time\n\nimport pytest\n\nfrom mod import last_char\n"
+    tests += "\n\ndef test_first():\n    assert last_char('abc') == 'c'\n"
+    tests += f"\n\n{_THREAD_TIMEOUT}def test_hangs():\n" + _HANGS
+    _commit_files(repo, {"mod.py": _FIXED_MOD, "test_mod.py": tests})
+
+    result = prove.prove(repo, "main", False)
+
+    assert result["verdict"] == "PROVEN", result
+    assert result["named"] == ["test_mod.py::test_first"]
+
+
+def test_a_slow_baselines_run_is_not_killed_before_its_budget_stops_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    prove = _load_prove()
+    # A changed test that took 180 s and a baseline of 300 s put the stop past 900 s.
+    test_timeout = prove.mutated_test_timeout(180.0)
+    run_budget = prove.mutated_run_budget(300.0, test_timeout)
+    asked: list[float] = []
+
+    def run(cmd, **kwargs):
+        asked.append(kwargs["timeout"])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(prove._bounded_run, "run", run)
+    report = tmp_path / "mutated.json"
+    prove.run_pytest(
+        tmp_path,
+        [],
+        report,
+        test_timeout=test_timeout,  # flake-ok: the run is stubbed; only the ceiling it is given is read
+        run_budget=run_budget,
+    )
+    prove.run_pytest(tmp_path, [], report)
+
+    assert asked[0] > run_budget + test_timeout, "the kill would come before the stop"
+    assert asked[1] == prove.PYTEST_TIMEOUT_SECS, "a baseline run keeps the default ceiling"
 
 
 def test_a_deliberate_fail_worded_like_a_timeout_still_proves(tmp_path: Path, prove) -> None:

@@ -46,7 +46,10 @@ action itself and never words the question.
    `needs_dashboard`; with no owner present the answer is `owner_absent`, naming the grant
    that would cover it or saying none can; otherwise a carrier asks
    (`no_approval_surface` when none can) and the flow waits, then answers
-   `owner_no_answer` with the request id.
+   `owner_no_answer` with the request id. A tool that waits and has no time left hears that
+   too; `asked` is only for one that does not wait. Every step before the question shares the
+   tool's remaining time (`requests.handle`'s `deadline`): facts still being read then are
+   refused `facts_not_in_time` and nobody is asked, and a yes no person gave acts within it.
 4. The relay puts the outcome where the envelope was, before the tool's own output (the
    first line of a text tool's result, the first key of a JSON one), so the tool's result
    cap cuts the app's text, never the outcome.
@@ -77,8 +80,10 @@ new card for it closes the older failed one, whose Retry would do the action a s
 (`CardStore.propose`); when the new card cannot be saved, the older one is put back. A card being applied is never closed,
 and stays the question's card past its expiry.
 
-The request registry keeps at most 256 requests; when it is full, the oldest goes first. One
-whose yes is being acted on is not dropped, for its age or for the cap.
+The request registry keeps at most 256 requests; when it is full, the answered go first,
+then the oldest. One a tool waits on, or whose yes is being acted on, is not dropped, for
+its age or for the cap. A yes for an app that was disabled after the ask is refused
+`app_not_enabled` (`requests.run_now`, read after the facts are read again).
 
 The `owner_action.request` audit row's outcome is what was decided: `granted` for `done`
 and `approved`, `denied` for `declined` and `refused`, and `no_decision` for
@@ -156,13 +161,19 @@ the user code and when it was shown, never a token or the launch record.
 
 - **Dashboard chat**: an `owner.action` card, raised by core only (an agent cannot propose
   the kind). Its title is core's line, except a `host.attach` card's: that title says what
-  attaching does (`request_kinds.attach_title`, "<App> asks to run a pod on <host>"), its
+  attaching does and what a pod is (`request_kinds.attach_title`, "Let <App> run a pod, a
+  copy of Kiro Crew that does its work, on <host>"), its
   ssh facts are rows (`attach_rows`), and the body carries the risk sentence in the
   owner's language, so the card says it once; a channel and the audit keep the whole line.
   Its rows name the app, not the asking tool's id. Its yes reads "Allow" for a kind whose
   effect lasts (`host.attach`, `pod_sign_in.set_mode`, `pod_sign_in.set_key`) and
   "Allow once" otherwise. It expires after an hour. A secret kind's step
-  carries a typed field (`user` fill); the value goes only into that step's body.
+  carries a typed field (`user` fill); the value goes only into that step's body. The owner's
+  no is a saved Decline or a dismiss; a card that closed by itself (it expired, its chat
+  closed, the store dropped it) answers `owner_no_answer` with `card_closed`. A card that
+  hands the pods' Kiro API key to pods names the attached machines that get a copy
+  (`key_machines`), and an `owner.grant` card with a destination names the attached machines
+  the glob matches now.
 - **Channel**: the spawn-approval seam widened to an owner question
   (`messaging.spawn_approval_delivery.deliver_owner_question`). Telegram and Discord
   register it. Slack does not: its spawn approval goes to the Slack DM and dashboard gate
@@ -171,7 +182,11 @@ the user code and when it was shown, never a token or the launch record.
   is the owner (`_is_owner`), or a group Topic or thread on a channel that names an owner;
   anywhere else is `no_approval_surface`. So is a question longer than `channel_carrier.MAX_LINE_CHARS` (1,500 characters once HTML-escaped), which a channel would cut while keeping its buttons: the owner sees every fact before a button can approve it. A prompt whose wait elapsed with no press (the
   seam's `OWNER_NO_PRESS`, from `unpressed_wait_answer`) answers `owner_no_answer`, never
-  `declined`: nobody said no.
+  `declined`: nobody said no. The request is asked once the prompt is posted
+  (`on_posted`): a post that fails or is refused is `no_approval_surface`, for a tool that
+  does not wait too. Only the owner's press answers an owner question, Deny too: another
+  member's press leaves the prompt open. A channel conversation that resumed a dashboard
+  session asks on the channel while its turn runs (`messaging.link.driving`).
 
 The transcript line a finished card leaves is built from its saved title, not from the
 kind read again.
@@ -185,7 +200,8 @@ tool a new question is in the chat and not to ask again). A press that was refus
 the question open, as its card's Retry says, unless a fresh card asks it. The asking chat learns the outcome without
 a status tool: a card's result reaches its next turn through the card store's results
 block; a channel's yes leaves a notice row and queues the line (`notes.leave`,
-`[Owner action] ...`). The arguments and facts never hold a credential (step 3 refuses
+`[Owner action] ...`). With no tab showing the chat, the line is kept in memory for the
+asking session's next turn. The arguments and facts never hold a credential (step 3 refuses
 one), so neither does the line. A card's summary names who pressed it. A yes that restarts the gateway (`gateway.restart`,
 `gateway.cutover`) ends the asking turn: its line is kept on disk under a MAC before the
 action runs and queued again on the next start (`dashboard.restart_resume`) before the
@@ -236,6 +252,12 @@ The manifest block:
   `approved_kinds_on_install`); an install no card preceded (the CLI, a folder, a registration)
   approves none, and they wait on the app's page. An update that adds a kind or changes one
   holds its entry back until the owner approves it on the app's page. Only approved kinds pass the flow's `kind_not_declared` check.
+- The facts carry a digest of the declaration the line was worded from, so a yes after an
+  update changed the kind refuses `facts_changed`. `for_app` names another app only for
+  core's kinds: an app's own kind may take an argument of that name.
+- A `perform` call that is redirected, cancelled by the app itself, or answered with a body
+  core cannot read is an end nobody knows (`outcome_unknown`); one whose status arrived and
+  whose body broke off keeps the status.
 - Core calls the route with `POST {"owner_action": {"phase": "check", "kind", "args"}}`
   for the facts, and `{"phase": "perform", "kind", "args", "facts", "request_id", "via"}`
   on a yes. A list fact is kept as at most 20 names, a count and a digest of the whole
@@ -351,7 +373,9 @@ above already apply to it. `slot_is_owners` is unchanged.
 - The grants are kept in the data home's `owner-action-grants` folder (`grants.json`), a directory hidden in every
   sandbox (`sandbox._CREW_HIDDEN_LEAVES`, pre-created), so no agent reads it or writes an
   older copy back to restore a revoked grant or spent uses. A store re-reads the file when
-  another writer (an uninstall) changed it. Uninstalling an app drops every grant it holds or that names it
+  another writer (an uninstall) changed it, and every change (a grant made, spent or
+  dropped) re-reads and saves it under an exclusive lock on `grants.lock` beside it, so a
+  change in another process or another store never saves over this one. Uninstalling an app drops every grant it holds or that names it
   as `for_app` (`GrantStore.revoke_app`), so an app later installed under the name starts
   with none.
 - The grants and kept-notes files are MACed under vault subkeys; a record the gateway did

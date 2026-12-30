@@ -273,27 +273,8 @@ def _is_memory_provider_route(name: str, path: str) -> bool:
     return False
 
 
-async def handle_app_api_proxy(
-    request: web.Request, *, read_body: bytes | None = None
-) -> web.StreamResponse:
-    """Reverse proxy: /apps/{name}/api/{path} → app backend.
-
-    Allows dashboard app UIs to call their own backend through the gateway
-    (same-origin), avoiding CORS issues. The gateway authenticates the
-    request and forwards it to the app's backend.
-
-    *read_body* is the body of a request a gateway handler already read before
-    handing it on: once the payload is at EOF ``request.can_read_body`` is False,
-    so without it the backend would receive no body under the client's
-    ``Content-Length``.
-    """
-    name = request.match_info["name"]
-    path = request.match_info.get("path", "")
-
-    # Path traversal guard (input validation first)
-    if ".." in path:
-        return web.json_response({"error": "invalid path"}, status=400)
-
+async def _proxy_refusal(request: web.Request, name: str, path: str) -> web.Response | None:
+    """Why *request* may not be sent to app *name*'s backend at *path*, or None."""
     # A declared memory provider route answers the gateway's own provider calls,
     # which carry the store scope Crew resolved for the caller. The proxy signs
     # with the same secret, so a proxied call could name any store; it is refused.
@@ -371,11 +352,56 @@ async def handle_app_api_proxy(
             {"code": "app_not_enabled", "error": f"app {name!r} is not enabled"},
             status=403,
         )
+    return None
+
+
+async def handle_app_api_proxy(
+    request: web.Request, *, read_body: bytes | None = None
+) -> web.StreamResponse:
+    """Reverse proxy: /apps/{name}/api/{path} → app backend.
+
+    Allows dashboard app UIs to call their own backend through the gateway
+    (same-origin), avoiding CORS issues. The gateway authenticates the
+    request and forwards it to the app's backend.
+
+    *read_body* is the body of a request a gateway handler already read before
+    handing it on: once the payload is at EOF ``request.can_read_body`` is False,
+    so without it the backend would receive no body under the client's
+    ``Content-Length``.
+    """
+    name = request.match_info["name"]
+    path = request.match_info.get("path", "")
+
+    # Path traversal guard (input validation first)
+    if ".." in path:
+        return web.json_response({"error": "invalid path"}, status=400)
+
+    # Until an app's backend is up, its declared port may be held by another process, and
+    # this proxy signs what it sends. So a request starts an app that has not started and
+    # waits for it: after the checks below, so that a refused one starts nothing, and they
+    # are asked again after the wait, because what they read can change meanwhile (a
+    # ``kirocrew app disable`` in another process). Imported here: a module-level name
+    # would join the ``apps.routes`` facade surface.
+    from kiro_crew.apps.boot_start import is_starting, start_or_refuse
+
+    refused = await _proxy_refusal(request, name, path)
+    if refused is None and is_starting(name, backend=True):
+        refused = await start_or_refuse(name, backend=True)
+        if refused is None:
+            refused = await _proxy_refusal(request, name, path)
+    if refused is not None:
+        return refused
 
     backend_url = _resolve_app_backend_url(name)
     if not backend_url:
+        from kiro_crew.apps.backend import port_shortage
+
+        shortage = await asyncio.to_thread(port_shortage, name)
         return web.json_response(
-            {"error": f"app {name!r} has no reachable backend"},
+            {
+                "error": f"app {name!r} has no reachable backend"
+                + (f": {shortage}" if shortage else "")
+            },
             status=502,
         )
 

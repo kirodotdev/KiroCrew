@@ -33,10 +33,10 @@ def _steer_client(*, prompt_in_flight: bool | None) -> MagicMock:
     return client
 
 
-async def _post_steer(state, message: str) -> dict:
+async def _post_steer(state, message: str, *, steer: "bool | str" = True) -> dict:
     async with TestClient(TestServer(_make_app(state))) as http:
         resp = await http.post(
-            "/api/chat", json={"slot": "test", "message": message, "steer": True}
+            "/api/chat", json={"slot": "test", "message": message, "steer": steer}
         )
         assert resp.status == 200
         return await resp.json()
@@ -89,3 +89,29 @@ async def test_a_client_that_cannot_say_keeps_the_steer_path(tmp_path, monkeypat
     client.steer.assert_awaited_once_with("keep going")
     assert body.get("steered") is True
     assert list(slot._queue) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pressed", ["before the send", "while it is decided"])
+async def test_a_steer_waits_while_the_desktop_request_of_the_chat_is_being_stopped(
+    tmp_path, monkeypatch, pressed
+):
+    """The turn that runs is the one that Stop ends: words for it would go with it."""
+    client = _steer_client(prompt_in_flight=True)
+    state, slot = _slot_with_client(tmp_path, monkeypatch, client)
+
+    async def decided(asked, _message):
+        """The answer to "steer or queue" takes a moment, and the Stop comes in it."""
+        asked._desktop_stopping = True
+        return False, None
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.decided_message_handling", decided)
+    slot._desktop_stopping = pressed == "before the send"
+    try:
+        steer = True if slot._desktop_stopping else "auto"
+        body = await _post_steer(state, "and then this", steer=steer)
+        assert body.get("queued") is True
+        assert [entry["content"] for entry in slot._queue] == ["and then this"]
+        client.steer.assert_not_called()
+    finally:
+        slot.task.cancel()

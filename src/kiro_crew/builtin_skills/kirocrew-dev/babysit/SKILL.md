@@ -25,7 +25,8 @@ On Webex, use the finite legacy path even for a supported pull request.
 
 | Work | Driver |
 |---|---|
-| User is waiting, total work under 30 minutes | Bounded in-turn `wait` + poll, or a poll job where your rules name `start_in_background` |
+| A check the user wants at a time or after a delay, minutes included ("check in 3 minutes whether the build finished") | `schedule` (`in_seconds` or `at`) with the check as its text; end the turn once it says the check is set. If it refuses or you do not have it, use the next row |
+| User is waiting, no time named, total work under 30 minutes | Bounded in-turn `wait` + poll, or a poll job where your rules name `start_in_background` |
 | One supported pull request, readiness decided by typed provider facts | `monitor_watch` |
 | One GitHub pull request that waits on others | `monitor_watch`, up to 3 of them in `also_wake_on` |
 | PR comments/advisory findings | Finite `monitor_start`, `judge: false` |
@@ -59,7 +60,8 @@ See [references/arming-preference.md](references/arming-preference.md).
 ### In-turn wait and poll
 
 For a user who is waiting and work that fits in about 30 minutes, poll it yourself
-rather than arming a loop:
+rather than arming a loop. Any message the user sends ends a `wait`, so a check
+they want at a set time goes to `schedule`, and here only if that cannot set it:
 
 1. Make the change and publish it (push the revision, submit the review).
 2. `wait(seconds=300, reason="Waiting for <what> on <target>")`.
@@ -184,13 +186,8 @@ security. Fix, commit and push only within the user's authorization.
   such as chasing a missing reviewer or tracking a moving base. `max_cycles`
   counts DELIVERED turns, including quiet-floor deliveries and fallbacks, not
   just useful changes.
-- A short `banner` keeps a long instruction out of stored transcript rows while
-  the model receives it whole. Dashboard only; channel loops refuse it with 400.
-  `monitor_update(banner="")` clears it.
-- `monitor_update(message?, interval_secs?, max_cycles?, max_runtime_secs?, banner?)`
-  preserves the count and omitted fields. Do not mix these with structured-only
-  `target`, `objective`, `max_agent_turns`, `max_tokens`, `max_provider_errors`
-  or `wake_instructions`. On Webex, stop and create a new finite loop instead.
+- Before setting a `banner` or calling `monitor_update` on a loop, read
+  [references/loop-fields.md](references/loop-fields.md): which fields go together.
 - One automation occupies a session. `monitor_start` is create-only; update an
   active loop rather than replacing it. A new arm replaces a cap/budget-stopped
   legacy loop, only with user authorization. Manual pauses and user
@@ -259,20 +256,9 @@ verdicts; duplicate dispatch can inflate failure counts. If conclusions are not
 trustworthy, use the current-head marker/comment body and needed job logs.
 Record that finding in the repo's own tracker, not this general skill.
 
-On GitHub, read the repo's aggregate commit status when present, otherwise the
-full `statusCheckRollup` (`gh pr view <n> --json
-state,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup`), and read
-review threads plus comments/reviews for the current head separately. The rollup
-is a `CheckRun | StatusContext` union: classify `.conclusion` AND `.state`,
-respecting the repo's named aggregate status. A same-named CheckRun is not that
-commit status.
-
-Other-host guidance is not live-verified here. On another host (GitLab, Bitbucket,
-an enterprise forge) derive the same two answers, lifecycle plus aggregate merge
-verdict and a separate review-thread axis, from that host's own verdict fields,
-using its CLI or API help rather than field names remembered from elsewhere. Wait
-states, hidden allowed-failure jobs and "no single merge verdict" hosts all fail
-closed until you have confirmed the mapping on the actual host.
+Before the first state read, on GitHub or any other host, read
+[references/host-reading.md](references/host-reading.md): which fields to read, and
+when to fail closed. Other-host guidance is not live-verified here.
 
 A conflict, `BEHIND` or `green_age.py` exit 30 needs an authorized sync, not
 another unchanged poll; a draft or `CHANGES_REQUESTED` hold also survives waiting.
@@ -311,9 +297,9 @@ only the provider facts above; it does not satisfy this comment-aware contract.
 ## Durable work state
 
 Record the workstream's goal, phase and concrete `next` with
-`session_ledger_record`, and resume with `session_ledger_read`. Its `[work ledger]`
-snapshot is re-injected after a compaction and into each cycle, and it outranks
-your recollection of earlier cycles. The stall key below is a separate file.
+`session_ledger_record`, and resume with `session_ledger_read`. Its `[session ledger]`
+snapshot is re-injected after a compaction and into each cycle, and says when it
+was last saved. The stall key below is a separate file.
 
 ## Stall tripwire
 
@@ -325,17 +311,10 @@ shell default does not expand. The engine does not track this streak for you.
 
 The key's fields are in [references/stall-key.md](references/stall-key.md).
 
-On a settled cycle (`0` or `20`), matching key increments the streak; a new key
-sets it to 1. Three byte-identical settled keys with no push means stop and
-escalate when nothing can be changed without a human. Apply a diagnosed fix
-within authorization instead of waiting for this tripwire. Running (`10`) cycles
-are skipped, not counted AND not reset; environment (`2`) escalates. The wall-clock
-budget bounds a wait that never settles.
-
-Exclude finding counts (rewording/rebuttals keep changing them) and thread counts
-(unknown API results are not progress). Preserve both key and count through
-compaction. A deliberate stop reason names success, the blocker or the terminal
-state; merely exhausting a cap is never success.
+Before counting a settled cycle, read
+[references/stall-counting.md](references/stall-counting.md): when the streak counts,
+when to stop and escalate, and what stays out of the key. Running (`10`) cycles
+are skipped, not counted AND not reset.
 
 With an active loop do not also wait/poll. On a deliberate early end of `wait`,
 read its end reason; do not reissue a wait the user stopped.

@@ -12,7 +12,8 @@ Instance fields written: ``_active_run_id``, ``_active_tool_calls``,
 ``_between_turn_credits``, ``_cancelled``, ``_codex_compaction_pending``,
 ``_compaction_failed_at``, ``_compaction_failed_turn``, ``_last_stop_reason``,
 ``_native_child_redactors``, ``_oauth_emitted_servers``, ``_observed_tool_calls``,
-``_observed_tool_inputs``, ``_permission_options``, ``_prompt_or_tool_seen``, ``_sent_images_req``,
+``_observed_tool_inputs``, ``_permission_options``, ``_prompt_or_tool_seen``,
+``_relay_notes_due``, ``_sent_images_req``,
 ``_sent_images_staged``, ``_skill_reads``, ``_stale_eligible``, ``_stale_idle_secs``,
 ``_steers_awaiting_echo``, ``_tool_call_diff_path``, ``_tool_call_harness_tool_name``,
 ``_tool_call_identity_unreadable``, ``_tool_call_input_redacted``, ``_tool_call_inputs``,
@@ -22,11 +23,12 @@ Instance fields written: ``_active_run_id``, ``_active_tool_calls``,
 
 Instance fields read: ``_agent_accepts_image``, ``_batch_window``, ``_buffer``,
 ``_copilot_ambiguous_mcp_calls``, ``_copilot_unmatched_titles``, ``_engine_fallback``,
-``_last_activity``, ``_liveness_oracle``, ``_mimocode_repeats``, ``_model``,
+``_last_activity``, ``_liveness_oracle``, ``_mcp_report``, ``_mimocode_repeats``, ``_model``,
 ``_permission_gate_events``, ``_pid``,
-``_process``, ``_registered_session``, ``_resolved_model_id``, ``_retryable_stderr_line``,
-``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
-``_session_key``, ``_steer_turn``, ``_turn_clock``, ``_turn_lock``.
+``_process``, ``_registered_session``, ``_resolved_model_id``,
+``_retryable_stderr_line``,
+``_scratch_dir``, ``_sel_settled_tool_calls``, ``_sent_images``, ``_session_id``,
+``_session_key``, ``_session_mcp_cache``, ``_steer_turn``, ``_turn_clock``, ``_turn_lock``.
 """
 
 from __future__ import annotations
@@ -39,6 +41,7 @@ from typing import TYPE_CHECKING, AsyncGenerator, AsyncIterator, Callable
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import (
+    antigravity_mcp_failure,
     batch_guard,
     claude_queued_steer,
     client_mimocode_session,
@@ -49,6 +52,7 @@ from kiro_crew.acp import (
     pi_steer_turn,
     plan_checklist,
     raw_sdk_tasks,
+    tool_output_facts,
     workflow_agent_calls,
     workflow_steer,
 )
@@ -70,6 +74,7 @@ from kiro_crew.acp.client_timeouts import (
     _TOOL_STALL_TIMEOUT,
     _effective_prompt_timeout_async,
 )
+from kiro_crew.acp.client_tool_events import _result_output_parts
 from kiro_crew.acp.client_transport import _AGENT_STARTED_REQUEST_ID, _is_safe_oauth_url
 from kiro_crew.acp.client_turn_control import format_command_result, parse_slash_command
 from kiro_crew.acp.elicitation import is_elicitation_request
@@ -77,6 +82,7 @@ from kiro_crew.acp.end_token import drop_end_token
 from kiro_crew.acp.engine_fallback import is_v2_model_fallback, normalize_kiro_v2
 from kiro_crew.acp.failure_text_hold import hold_failure_text, hold_read_receipts
 from kiro_crew.acp.liveness import EVIDENCE_SAMPLING, VERDICT_WORKING, consult_offloaded
+from kiro_crew.acp.mcp_relay_note import record_stand_ins
 from kiro_crew.acp.oauth_offline import with_google_offline_access
 from kiro_crew.acp.prompt_blocks import (
     SentImageLedger,
@@ -111,6 +117,7 @@ from kiro_crew.acp.types import (
     EVENT_SUBAGENT_LIST,
     EVENT_TEXT_CHUNK,
     EVENT_THINKING_CHUNK,
+    EVENT_TOOL_CALL,
     METHOD_AGENT_SWITCHED,
     METHOD_CLEAR_STATUS,
     METHOD_COMPACTION_STATUS,
@@ -137,6 +144,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
     ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR,
     ACP_BACKENDS_INLINE_COMPACTION,
+    ACP_BACKENDS_MCP_FAILURE_ENDS_TURN,
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
     prompt_command_issue,
 )
@@ -653,6 +661,8 @@ async def _prompt_loop(
             if self._settle_steering_answer(msg):
                 continue
 
+            if self.backend in ACP_BACKENDS_MCP_FAILURE_ENDS_TURN:  # a server that did not load
+                await antigravity_mcp_failure.raise_if_turn_ends_on_it(self, msg, req_id, remaining)
             action = self._process_message(msg, req_id)
             if self.backend == ACP_BACKEND_MIMOCODE:
                 # A grant ``approve_tool`` refused under an ``mcp`` control installed
@@ -935,6 +945,10 @@ async def send_message_stream(
     self._turn_done.set()
 
 
+#: What only a model that was asked can yield, or the end of its turn.
+_ANSWER_KINDS = frozenset({EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK, EVENT_TOOL_CALL, EVENT_COMPLETE})
+
+
 async def stream_events(
     self: AcpClient,
     message: str,
@@ -974,6 +988,11 @@ async def stream_events(
         turn_anomalies.watched(self, trace_turns.traced(self, _turn_events))
     ) as events:
         async for event in events:
+            if self._relay_notes_due and event.kind in _ANSWER_KINDS:
+                self._relay_notes_due = False
+                await record_stand_ins(
+                    self._mcp_report, self._scratch_dir, self._session_mcp_cache or (), late=True
+                )
             if not _started and not event.synthetic_completion:
                 # The same span ``session_handle_turn._run_turn`` counts, on the
                 # arm a session that does not share takes: this client owns its
@@ -1410,6 +1429,8 @@ async def _dispatch_events(
                         self.last_prompt_stats.text_chunks += 1
                         self._stale_eligible = not self._active_tool_calls.possibly_open
                         self._prompt_or_tool_seen = True
+                    else:
+                        self.last_prompt_stats.thinking_chunks += 1
                     yield AcpEvent(
                         kind=kind,
                         text=chunk,
@@ -1455,7 +1476,10 @@ async def _dispatch_events(
                 # (content blocks vs rawOutput) details.
                 await self._tripwire_pi_gate(msg)
                 await self._tripwire_permission_state(msg)
-                tool_result_event = self._extract_tool_call_update(msg)
+                with tool_output_facts.offered(
+                    await tool_output_facts.precompute_frame(msg, _result_output_parts)
+                ):
+                    tool_result_event = self._extract_tool_call_update(msg)
                 if tool_result_event:
                     if tool_result_event.tool_status in TERMINAL_TOOL_STATUSES:
                         self._active_tool_calls.discard(tool_result_event.tool_call_id or "")
@@ -1811,6 +1835,7 @@ async def _send_prompt(
     def before_write() -> None:
         start.under_lock()
         self.prompt_unanswered = True
+        self._owed_prompt = start._request_id
 
     req_id = await self._send_request(
         METHOD_PROMPT, params, on_id=start.reserved, before_write=before_write
@@ -1931,7 +1956,10 @@ async def _read_prompt_response(self: AcpClient, req_id: int, timeout: float) ->
                     await self._maybe_fire_pre_tool_hooks(tool_event)
                 await self._tripwire_pi_gate(msg)
                 await self._tripwire_permission_state(msg)
-                tool_result_event = self._extract_tool_call_update(msg)
+                with tool_output_facts.offered(
+                    await tool_output_facts.precompute_frame(msg, _result_output_parts)
+                ):
+                    tool_result_event = self._extract_tool_call_update(msg)
                 if tool_result_event:
                     self._skill_reads.credit(tool_result_event)
                     await self._maybe_fire_post_tool_hooks(tool_result_event)

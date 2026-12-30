@@ -1,0 +1,183 @@
+"""The pull request watch rows of :class:`~kiro_crew.events.mcp_source.McpSource`.
+
+A watch row (``SOURCE_WATCH``) is polled, resumed and cancelled as an event row is; what
+its pages, errors and wake turns do is here, beside the source, and the state change is
+``events.pr_watch`` on ``monitoring.transitions``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import logging
+from collections.abc import Callable
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Optional
+
+from kiro_crew.events.api import HEALTH_GONE, HEALTH_OK, HEALTH_PAUSED, SOURCE_WATCH
+
+if TYPE_CHECKING:
+    from kiro_crew.events.local import LocalEvents
+    from kiro_crew.events.mcp_source import Holders, WatchStopped
+
+logger = logging.getLogger("kiro_crew.events.mcp_source")
+
+
+def _src() -> ModuleType:
+    """``events.mcp_source``, which imports this module: read when called."""
+    from kiro_crew.events import mcp_source
+
+    return mcp_source
+
+
+class WatchRows:
+    """The watch-row half of the MCP source; mixed into ``McpSource``."""
+
+    _events: "LocalEvents"
+    holders: "Optional[Holders]"
+    _on_watch_stop: "Optional[WatchStopped]"
+    _closed: bool
+    _checked: dict[str, Any]
+    _now: Callable[[], float]
+
+    if TYPE_CHECKING:
+
+        def _lock(self, row_id: str) -> Any: ...
+
+        def _send_soon(self, row_id: str) -> None: ...
+
+        def _release_later(self, row: dict[str, Any]) -> None: ...
+
+    async def _watch_page(
+        self, row: dict[str, Any], events: list[dict[str, Any]], cursor: Optional[str]
+    ) -> str:
+        """One page of a watch row, under its lock: every page is a tick."""
+        from kiro_crew.events import pr_watch
+
+        stored, again = _src().holder_answers()
+
+        state = dict(row["state"])
+        seen = list(state.get("seen") or [])
+        fresh = [e for e in events if e["eventId"] not in set(seen)]
+        seen += [e["eventId"] for e in fresh]
+        target = str((row["source"].get("arguments") or {}).get("url") or "")
+        step = pr_watch.on_page(state, fresh, target=target, now=self._now())
+        step.state.update(cursor=cursor, seen=seen[-_src().SEEN_MAX :], accepted=True)
+        try:
+            # A stored page is a good read: a row marked retrying reads as live again,
+            # as an event row's page does; a paused one keeps its pause.
+            health = None if row["health"] == HEALTH_PAUSED else HEALTH_OK
+            await self._apply_watch(row, step, health=health)
+        except Exception:  # noqa: BLE001 - nothing was written: the page is read again
+            logger.warning("events: watch %s could not store its page", row["id"], exc_info=True)
+            return again
+        # STORED even when this page stopped the watch: the holder then answers a
+        # first-page waiter, and its next check finds the row ended.
+        return stored
+
+    async def _apply_watch(
+        self, row: dict[str, Any], step: Any, *, health: Optional[str] = None
+    ) -> bool:
+        """Store one watch step: its state, and its wake in the outbox, in one write; a
+        stopped watch ends the row and tells its owner. True when the row ended."""
+        entries = [("w:" + step.wake["occurrence"], {"wake": step.wake})] if step.wake else []
+        if step.stopped is None:
+            await asyncio.to_thread(
+                functools.partial(
+                    self._events.take, row["id"], state=step.state, entries=entries, health=health
+                )
+            )
+            if entries:
+                self._send_soon(row["id"])
+            return False
+        reason = _src()._cut(str(step.stopped.stopped_reason or "stopped"), _src().REASON_MAX_CHARS)
+        await asyncio.to_thread(
+            functools.partial(
+                self._events.take,
+                row["id"],
+                state={**step.state, "ended": HEALTH_GONE, "reason": reason},
+                health=HEALTH_GONE,
+                reason=reason,
+            )
+        )
+        self._checked.pop(row["id"], None)
+        from kiro_crew.events import pr_watch
+
+        pr_watch.release(step.state)
+        if self.holders is not None:
+            self.holders.remove(row["id"])
+        self._release_later(row)
+        if self._on_watch_stop is not None:
+            try:
+                await self._on_watch_stop(row, step.stopped)
+            except Exception:  # noqa: BLE001 - the stop is stored; only its notice is lost
+                logger.warning("events: the stop notice of %s failed", row["id"], exc_info=True)
+        return True
+
+    async def watch_turn(
+        self,
+        row_id: str,
+        occurrence: str,
+        chat: str,
+        *,
+        billed: tuple[Optional[int], Optional[int]] = (None, None),
+        ended: Any = None,
+    ) -> bool:
+        """The wake *occurrence* of watch row *row_id* started a turn in the chat whose
+        inbox is *chat*, with the chat's *billed* token totals, or (with *ended*,
+        ``(disposition, input total, output total)``) that turn ended. Only that row is
+        read, and only its own wake is settled (``pr_watch.turn_started``,
+        ``turn_ended``). True when *occurrence* is that row's wake in flight, False when
+        it is not; :class:`SourceClosed` when this source closed, so the caller keeps the
+        fact for the next one. A source closed after this check still writes: the store
+        stays open."""
+        from kiro_crew.events import pr_watch
+
+        if self._closed:
+            raise SourceClosed("the event source is closed")
+        async with self._lock(row_id):
+            current = await asyncio.to_thread(self._events.get, row_id)
+            if (
+                current is None
+                or _src()._terminal(current)
+                or _src().source_kind(current) != SOURCE_WATCH
+                or current["to"] != chat
+            ):
+                return False
+            flight = pr_watch.flight_of(current["state"]) or {}
+            if flight.get("occurrence") != occurrence or (ended is None and flight.get("chat")):
+                return False
+            now = self._now()
+            if ended is None:
+                step = pr_watch.turn_started(
+                    current["state"], occurrence, chat, now=now, billed=billed
+                )
+            else:
+                disposition, input_tokens, output_tokens = ended
+                step = pr_watch.turn_ended(
+                    current["state"],
+                    chat,
+                    disposition,
+                    occurrence=occurrence,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    now=now,
+                )
+            await self._apply_watch(current, step)
+            return True
+
+
+class SourceClosed(Exception):
+    """A watch turn was told to a source that closed: nothing was read or written."""
+
+
+def _finished_watch(row: Optional[dict[str, Any]]) -> str:
+    """The stop reason of a watch row its own decision ended, else ""."""
+    from kiro_crew.events import pr_watch
+
+    if row is None or _src().source_kind(row) != SOURCE_WATCH or not _src()._terminal(row):
+        return ""
+    monitor = pr_watch.watch_of(row["state"])
+    if monitor is None or monitor.outcome is None:
+        return ""
+    return str(monitor.stopped_reason or monitor.outcome.value)

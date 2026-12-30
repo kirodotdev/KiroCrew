@@ -10,6 +10,7 @@ import logging
 import os
 import secrets
 import shutil
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from kiro_crew import platform_compat
@@ -27,6 +28,30 @@ _SKILLS_DIR = Path(__file__).resolve().parent / "skills"
 
 
 _MANAGED_MARKER = ".kirocrew-managed"
+
+
+def _is_current_copy(copy: Path, source: Path) -> bool:
+    """Whether the managed *copy* holds exactly what copying *source* again would.
+
+    The same entries, modes and bytes, the marker aside. An edited, added, missing,
+    linked or unreadable entry answers False, and so does a compile cache beside a
+    script, so the copy is made again.
+    """
+    # Imported here for the reason _register_core_skills gives.
+    from kiro_crew.skills_builtin_provenance import _tree_entries
+
+    held = [entry for entry in _tree_entries(copy) if entry[0] != _MANAGED_MARKER]
+    wanted = list(_tree_entries(source, assume_owner_rwx_dirs=True))
+    if held != wanted or any(kind == "unreadable" for _rel, kind, _detail in wanted):
+        return False
+    try:
+        return all(
+            (copy / rel).read_bytes() == (source / rel).read_bytes()
+            for rel, kind, _detail in wanted
+            if kind == "file"
+        )
+    except OSError:
+        return False
 
 
 def _publish_copy(packaged: Path, copy: Path, *, keep_old: bool) -> None:
@@ -154,7 +179,46 @@ def _recover_copy(copy: Path) -> bool:
     return True
 
 
-def _register_core_skills(only: str | None = None) -> None:
+def _refresh_opted_out_copy(packaged: Path, copy: Path, carried: bytes) -> None:
+    """Write each packaged file over *copy*, with *carried* as its ``SKILL.md``.
+
+    Nothing is removed or moved, so a stop at any point leaves every file there and the
+    switch off. *copy* stays open from its marker check to the last write: POSIX writes
+    into that folder even if its name moves, and Windows refuses to move it. A link at
+    *copy* or at a folder in it is refused, never followed.
+    """
+    # Lazy for the same import budget as ``read_uninstalled`` below.
+    from kiro_crew.atomic_write import atomic_write
+
+    def _raise(exc: OSError) -> None:
+        raise exc
+
+    files = sorted(
+        (Path(at, name) for at, _, names in os.walk(packaged, onerror=_raise) for name in names),
+        key=lambda p: (p != packaged / "SKILL.md", p.relative_to(packaged).as_posix()),
+    )
+    root = copy.parent.resolve() / copy.name  # ``skills`` itself can be a link
+    # shortcut: a file the package dropped stays until the switch is on again; removing
+    # it here is worth it once a leftover can do harm.
+    with platform_compat.pinned_directory(root) as pin:
+        if _MANAGED_MARKER not in pin.names():
+            raise OSError("it is no longer the managed copy")
+        for src in files:
+            *folders, name = src.relative_to(packaged).parts
+            content = src.read_bytes() if folders or name != "SKILL.md" else carried
+            with ExitStack() as held:
+                folder = pin
+                for part in folders:
+                    at = folder.fileno() if platform_compat.IS_POSIX else None
+                    with suppress(FileExistsError):
+                        os.mkdir(part if at is not None else Path(folder.path, part), dir_fd=at)
+                    folder = held.enter_context(folder.child(part))
+                at = folder.fileno() if platform_compat.IS_POSIX else None
+                mode = src.stat().st_mode & 0o7777
+                atomic_write(Path(folder.path, name), content, mode=mode, parent_dir_fd=at)
+
+
+def _register_core_skills(only: str | None = None, *, locked: bool = False) -> None:
     """Idempotently install deploy skills into <home>/skills/.
 
     ``only`` limits the pass to that one skill, so restoring one deleted skill
@@ -164,16 +228,35 @@ def _register_core_skills(only: str | None = None) -> None:
     check sees the skill files as living inside the skill root. A symlink whose
     target is in site-packages resolves outside the root and gets pruned.
 
-    Called at gateway startup. Uses config_dir() so pods/tests isolate correctly.
+    Called at gateway startup, where a copy that is already current is left alone.
+    Uses config_dir() so pods/tests isolate correctly.
 
     Safety: only removes/replaces directories that contain a `.kirocrew-managed`
     marker file (written by us on creation). User-placed directories with the
     same name are left untouched with a warning.
+
+    A copy the user switched to a pointer (``inject_on_trigger: false``) keeps that switch,
+    as in the builtin sync: the packaged ``SKILL.md`` never carries it.
     """
     target = config_dir() / "skills"
     target.mkdir(parents=True, exist_ok=True)
+    if not locked:  # Hold the dashboard's switch from the read to the last write.
+        from kiro_crew.skills_builtin_sync import inject_switch_lock
+
+        with ExitStack() as held:
+            try:
+                held.enter_context(inject_switch_lock(target))
+            except OSError as exc:
+                if only is not None:
+                    raise
+                logger.warning(
+                    "Did not refresh deploy skills in %s; each start tries again (%s)", target, exc
+                )
+                return
+            return _register_core_skills(only, locked=True)
     # Imported here, not at the top: ``kiro_crew.deploy`` loads on mcp-core's tool-list
     # path, which test_mcp_listing_import_budget holds to a module ceiling.
+    from kiro_crew.skills_builtin_sync import _carried_skill_md, _dest_opted_out_of_injection
     from kiro_crew.skills_uninstalled import read_uninstalled
 
     # Same contract as the builtin sync: a deploy skill the user deleted from
@@ -217,6 +300,27 @@ def _register_core_skills(only: str | None = None) -> None:
                     link,
                 )
                 continue
+            if _is_current_copy(link, skill_dir):
+                continue
+            # Without a sure answer the copy stays: the packaged file would turn a switch
+            # that is off back on for good.
+            try:
+                opted_out = _dest_opted_out_of_injection(link)
+                if opted_out is None:
+                    raise OSError("could not read its SKILL.md")
+                if opted_out:
+                    carried = _carried_skill_md(skill_dir)
+                    if carried is None:
+                        raise OSError("could not carry its Context-budget switch")
+                    _refresh_opted_out_copy(skill_dir, link, carried)
+                    continue
+            except OSError as exc:
+                if only is not None:
+                    raise
+                logger.warning(
+                    "Did not refresh %s; it stays in use, each start tries again (%s)", link, exc
+                )
+                continue
             # On Windows a held file would stop the removal below part way, with
             # the marker already gone, so there renames replace the copy.
             if platform_compat.IS_WINDOWS:
@@ -224,8 +328,7 @@ def _register_core_skills(only: str | None = None) -> None:
                 continue
             # A managed copy made from a read-only source carries read-only
             # FILES (copytree preserves file modes), which plain rmtree
-            # refuses on Windows -- and this runs at startup, so that refusal
-            # aborts the gateway. rmtree_force clears the read-only bit and
+            # refuses on Windows. rmtree_force clears the read-only bit and
             # retries; a tree that still survives is a genuinely failed
             # install and keeps the fail-loud contract below.
             if not rmtree_force(link):
@@ -236,9 +339,8 @@ def _register_core_skills(only: str | None = None) -> None:
             shutil.copytree(skill_dir, link)
             # copytree preserves source modes verbatim, so a read-only
             # install source (0o555 -- a Nix store path, a read-only mount)
-            # yields a copy whose directories reject the marker write below,
-            # which the OSError re-raise turns into a gateway abort. Add
-            # owner rwx to the copy's directories first: marker creation
+            # yields a copy whose directories reject the marker write below.
+            # Add owner rwx to the copy's directories first: marker creation
             # needs a writable and searchable parent.
             ensure_owner_rwx_dirs(link)
             # Write the managed marker so future refreshes know it's ours

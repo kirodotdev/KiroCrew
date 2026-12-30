@@ -55,6 +55,9 @@ _STARTUP: set["asyncio.Task[None]"] = set()
 
 
 async def _load_cards(state: Any) -> None:
+    from kiro_crew.dashboard import tab_restore
+
+    await tab_restore.until_jobs_may_start(state)
     # Deferred: boot path, and a circular import (the handler module imports this one).
     from kiro_crew.dashboard.handlers.change_cards import warm_after_start
 
@@ -186,6 +189,11 @@ def close_question(slot: Any, future: "asyncio.Future[str]") -> None:
         held.discard(future)
         if not held:
             _OPEN_QUESTIONS.pop(slot, None)
+
+
+def is_question(slot: Any, future: "asyncio.Future[str]") -> bool:
+    """Whether *future* waits for the answer to an MCP question of *slot*."""
+    return future in _OPEN_QUESTIONS.get(slot, ())
 
 
 def holds_open_question(slot: Any) -> bool:

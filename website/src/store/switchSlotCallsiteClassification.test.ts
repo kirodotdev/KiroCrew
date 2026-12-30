@@ -18,7 +18,8 @@
  * pick in this window. Only those switches record `ChatState.userOpen`, which
  * marks the chat's cron notes read (#23564). Every gesture site also
  * announces, but not every announced site is a gesture: the late `?sid=`
- * recovery in useChatPageSessionController and the two forwarded deep-link
+ * recovery and the return to a spent `?new=1` link in
+ * useChatPageSessionController and the two forwarded deep-link
  * and nav-intent suppliers in appShell are the page's own switches.
  *
  * The table below pins the per-file counts. Adding a `dispatch(switchSlot(`
@@ -63,7 +64,7 @@ const PINNED: Record<string, Counts> = {
   'src/pages/chat/PinnedMemoryTab.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'a pinned-memory line pressed in a split pane whose chat the side panel is not showing switches the panel to that chat: a click on a chat row, so it announces and is a gesture' },
   'src/pages/chat/memoryModeSwitch.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 2, reason: 'switches to the just-created memory-mode replacement, awaited with in-page error UI: the main chat\'s switch, and a Split View pane\'s when the pane holds the main chat\'s own session' },
   'src/pages/chat/useChatPageResourcesController.tsx': { gesture: 1, announced: 1, keepTarget: 0, plain: 0, reason: 'a folder chip clicked in a split pane whose chat the side panel is not showing switches the panel to that chat: a click on a listed session, so it announces and is a gesture' },
-  'src/pages/chat/useChatPageSessionController.ts': { gesture: 3, announced: 4, keepTarget: 0, plain: 7, reason: 'tab-strip select + foreground open-in-tab + late-frame deep-link recovery + a short-name notice row announce, and all but the late-frame recovery are gestures; the plain sites are close-tab successor selection, URL deep-link restore (x2), the short-name deep link opening a slot it just found in the live roster, mount re-sync, tab fallback and app-launch activation with its own sidError notice' },
+  'src/pages/chat/useChatPageSessionController.ts': { gesture: 3, announced: 5, keepTarget: 0, plain: 7, reason: 'tab-strip select + foreground open-in-tab + late-frame deep-link recovery + a short-name notice row + Back to a `?new=1` link that already made its chat announce, and all but the late-frame recovery and that Back are gestures; the plain sites are close-tab successor selection, URL deep-link restore (x2), the short-name deep link opening a slot it just found in the live roster, mount re-sync, tab fallback and app-launch activation with its own sidError notice' },
   'src/pages/chat/usePromoteSlot.ts': { gesture: 0, announced: 1, keepTarget: 0, plain: 0, reason: 'opening the kept copy announces; the copy is a slot the keep just created, not a session the user picked, so it is not a gesture' },
   'src/pages/overview/PromptsTab.tsx': { gesture: 0, announced: 0, keepTarget: 0, plain: 1, reason: 'switches to a just-created slot' },
   'src/pages/useArtifactDetailPageCompanion.ts': { gesture: 0, announced: 0, keepTarget: 0, plain: 2, reason: 'in-page nav intent + just-created slot; both self-handle within the page' },

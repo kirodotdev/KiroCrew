@@ -413,7 +413,10 @@ class TestCIProgress(unittest.TestCase):
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
         job = workflow["jobs"]["backend-test-windows"]
-        self.assertEqual(job["timeout-minutes"], 60)
+        self.assertEqual(
+            job["timeout-minutes"],
+            "${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && 60 || 70 }}",
+        )
         count = job["env"]["SHARD_COUNT"]
         self.assertEqual(count, 8)
         self.assertEqual(job["strategy"]["matrix"]["group"], list(range(1, count + 1)))
@@ -431,9 +434,9 @@ class TestCIProgress(unittest.TestCase):
         # and logs both the count and the host's peak memory.
         self.assertNotIn("-n auto", command)
         self.assertIn('echo "pytest workers: $WORKERS"', command)
-        # One worker per 1.5 GiB after 2 GiB for the host: 8 on the 16,111 MiB
+        # One worker per 1.75 GiB after 2 GiB for the host: 7 on the 16,095 MiB
         # fleet runner. Still capped by the core count and never below 1.
-        self.assertIn("by_mem=$(( (mem_mib - 2048) / 1536 ))", command)
+        self.assertIn("by_mem=$(( (mem_mib - 2048) / 1792 ))", command)
         self.assertIn("WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))", command)
         self.assertIn('[ "$WORKERS" -ge 1 ] || WORKERS=1', command)
         peak = next(s for s in job["steps"] if s.get("name") == "Report peak memory")

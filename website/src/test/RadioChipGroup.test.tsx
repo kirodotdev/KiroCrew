@@ -165,7 +165,6 @@ describe('RadioChipGroup — behaviour', () => {
  * `aria-pressed` and are not listed.
  */
 const CONVERTED = [
-  'apps/crew-companion/PanelViews.tsx',
   'components/workflows/WorkflowsRuns.tsx',
   'components/FileRenderers.tsx',
   'components/FolderConfigModal.tsx',

@@ -123,6 +123,14 @@ async def test_each_pushed_event_reaches_the_inbox_once_across_every_restart(
         async with _daemon(monkeypatch, paths, **env):
             _happen(paths, "e4")
             await _arrives(inbox, row_id, "e4")
+            # An event is owed until its send is recorded, so a stop in between sends it
+            # again under the same id. This test counts sends: it stops with nothing owed.
+            events = source._events
+            await async_wait_until(
+                lambda: events.outbox_size(row_id) == 0,
+                off_loop=True,
+                describe=lambda: "e4 stayed owed",
+            )
             # This process restarts mid-stream: the row and its cursor come from events.db.
             await _close(source)
             source = _source(paths, inbox)

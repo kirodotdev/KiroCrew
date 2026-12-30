@@ -8,11 +8,12 @@ import NotificationInbox, { NotificationInboxCard } from './NotificationInbox'
 import type { NotificationInboxData } from './useNotificationInbox'
 import type { Notification } from '../../types'
 
-export function InboxWithCard({ inbox: given, narrow = false, onOpenChat = () => {}, onOpenUrl = () => {}, onHandoff, openInbox }: {
+export function InboxWithCard({ inbox: given, narrow = false, onOpenChat = () => {}, onOpenUrl = () => {}, onOpenCrewChat, onHandoff, openInbox }: {
   inbox: NotificationInboxData
   narrow?: boolean
   onOpenChat?: (slot: string, note?: Notification) => void
   onOpenUrl?: (url: string) => void
+  onOpenCrewChat?: (crewId: string, slot: string) => void
   onHandoff?: () => void
   openInbox?: ReactNode
 }) {
@@ -30,7 +31,7 @@ export function InboxWithCard({ inbox: given, narrow = false, onOpenChat = () =>
   return <div>
     <NotificationInbox inbox={inbox} openId={openId} onOpen={setOpenId} autoOpen={!narrow} openInbox={openInbox} onOpenChat={onOpenChat} onOpenUrl={onOpenUrl} />
     {item && <div data-testid="harness-card-slot">
-      <NotificationInboxCard item={item} inbox={inbox} onBack={narrow ? () => setOpenId(null) : undefined} onOpenChat={onOpenChat} onOpenUrl={onOpenUrl} onHandoff={onHandoff} />
+      <NotificationInboxCard item={item} inbox={inbox} onBack={narrow ? () => setOpenId(null) : undefined} onOpenChat={onOpenChat} onOpenUrl={onOpenUrl} onOpenCrewChat={onOpenCrewChat} onHandoff={onHandoff} />
     </div>}
   </div>
 }

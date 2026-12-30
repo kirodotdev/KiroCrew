@@ -18,7 +18,7 @@ import os
 import shutil
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 
@@ -62,6 +62,7 @@ from kiro_crew.apps.manager_tree import (
     InstalledTreeRefused,
     _check_path_safety,
     _copy_app_tree,
+    _keep_mark,
     _lstat_pinned,
     _min_version_refusal_code,
     _move_in_new_entries,
@@ -90,6 +91,7 @@ from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.point_grants import grant_source
 from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.loop_lock import LoopBoundLock
+from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE, mkdirs_owner_only
 from kiro_crew.platform_compat import is_link_or_junction, rmtree_force
 from kiro_crew.sel import sel
 
@@ -337,6 +339,14 @@ def install_app(
                 f"`kirocrew app update {name}`), or uninstall first."
             ),
         )
+
+    # A record that is there but does not read: this install repairs the app, so the
+    # owner's agent edits belong to it too (``keep_agent_edits_over_repair`` below).
+    from kiro_crew.apps.agent_copies import install_id
+    from kiro_crew.apps.manager_lookup import _record_absent
+
+    repairs = not _record_absent(dest / INSTALLED_META_FILENAME)
+    earlier_install = install_id(name) if repairs else ""
 
     # Ticked Bots that an earlier install under this name left behind go before
     # this one exists; if they cannot be removed, nothing is installed.
@@ -670,6 +680,17 @@ def install_app(
             record_written=record_written,
         )
 
+    if repairs:
+        # circular import: bridges imports this family at load
+        from kiro_crew.apps.bridges import keep_agent_edits_over_repair
+
+        try:
+            keep_agent_edits_over_repair(
+                name, earlier_install=earlier_install, source=meta.sourceUrl or meta.source
+            )
+        except Exception:  # noqa: BLE001 - the app is installed either way
+            logger.warning("could not copy the agent files of %r", name, exc_info=True)
+
     def _finish() -> AppResult:
         # Audit successful install for all callers (CLI, registry, dashboard)
         sel().log_api_access(
@@ -715,18 +736,34 @@ def install_app(
 # ---------------------------------------------------------------------------
 
 
+@dataclass
+class UpdateWaits(AppResult):
+    """``update_app``'s answer when it waits for the person's yes to what the update adds;
+    ``asks`` is what they are shown (``update_ask.question``)."""
+
+    asks: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**super().to_dict(), **(self.asks or {})}
+
+
 @dataclass(frozen=True)
 class AdoptionProvenance:
     """The registry coordinate a former built-in record is adopted onto (``manager_adopt``).
 
     ``baseline`` is set once the app's wheel copy is gone: the pin row's frozen copy,
     which the swap compares with and carries in place of the record's ``app.json``
-    copy and approved set (``builtin_adoption_baseline``).
+    copy and approved set (``builtin_adoption_baseline``). ``keep_old`` is set by
+    ``manager_adopt.readopt_record``: it allows a record already on *repository*, which
+    that function has checked, and moves the old app files there instead of deleting them.
+    ``kept`` then receives the path they ended up at.
     """
 
     repository: str
     commit: str
     baseline: GrantBaseline | None = None
+    keep_old: Path | None = None
+    kept: list[str] = field(default_factory=list)
 
 
 @holds_app_record_locks
@@ -778,7 +815,11 @@ def update_app(
             code = _min_version_refusal_code(source) or code
         return AppResult(ok=False, error="; ".join(errors), error_code=code)
 
-    manifest = AppManifest.from_json_file(source / APP_MANIFEST_FILENAME)
+    # Function-local, so this facade owner gains no module name.
+    from kiro_crew.atomic_write import read_bytes_with_retry  # noqa: PLC0415
+
+    manifest_bytes = read_bytes_with_retry(source / APP_MANIFEST_FILENAME)
+    manifest = AppManifest.from_json_bytes(manifest_bytes)
     name = manifest.name
     if expected_name is not None and name != expected_name:
         return AppResult(
@@ -912,7 +953,7 @@ def update_app(
 
     version_asks = asked_by_manifest(grant_widening)
     if _adoption is not None:
-        if not builtin_owned:
+        if not builtin_owned and _adoption.keep_old is None:
             return AppResult(
                 ok=False,
                 name=name,
@@ -998,6 +1039,14 @@ def update_app(
                 error=update_consent.consent_refusal(widened),
                 error_code=update_consent.NEEDS_CONSENT_CODE,
             )
+
+    # An update a person asked for names what works at once and waits for their yes.
+    # This is the check that binds; the earlier ones only ask before the app is stopped.
+    from kiro_crew.apps import update_ask
+
+    asks = update_ask.settled(name, old_manifest, manifest)
+    if asks is not None:
+        return update_ask.waits(name, asks)
 
     # Carry every persisted field forward from ``existing``, overriding only
     # what the update changes. Keeping this metadata inside the file transaction
@@ -1206,7 +1255,17 @@ def update_app(
             # In gateway-protected state before anything moves: recovery after a hard
             # kill restores only the tree with this stem (``manager_adopt``).
             protected_app_state.write_update_stem(name, stem)
+            if _adoption is not None and _adoption.keep_old is not None:
+                # Before anything moves: the leftover sweep then never removes them.
+                _keep_mark(staging.parent, name, stem).touch(mode=OWNER_ONLY_FILE_MODE)
             copy_app_tree_as_installed(source, staging, data_preserved=preserved_data_awaits(name))
+            # Everything above, the owner's yes included, was decided on the bytes read
+            # first. Nothing locks the source folder, so the copied ones are compared.
+            if read_bytes_with_retry(staging / APP_MANIFEST_FILENAME) != manifest_bytes:
+                raise InstalledTreeRefused(
+                    f"{APP_MANIFEST_FILENAME} changed while the app was being copied; "
+                    "nothing was updated. Update it again"
+                )
             new_pin = pins.enter_context(contextlib.closing(_pin(staging)))
             _remove_in(new_pin, INSTALLED_META_FILENAME)
             out_pin = pins.enter_context(contextlib.closing(_new_pinned_dir(moving_out)))
@@ -1280,7 +1339,32 @@ def update_app(
         assert out_pin is not None and new_pin is not None  # bound by the swap above
         with contextlib.suppress(OSError):  # the live record is back; a stale stem is inert
             protected_app_state.write_update_stem(name, None)
-        _remove_tree(out_pin)
+        if _adoption is not None and _adoption.keep_old is not None:
+            try:
+                mkdirs_owner_only(_adoption.keep_old.parent)
+                shutil.move(retired, _adoption.keep_old)
+                _adoption.kept.append(str(_adoption.keep_old))
+            except (OSError, shutil.Error):
+                # A name the leftover sweep does not read. A failed rename leaves them
+                # where they are, under the mark that keeps them.
+                kept = retired.with_name(f".{name}-kept-{_adoption.keep_old.name}")
+                try:
+                    rename_with_retry(retired, kept)
+                except OSError:
+                    kept = retired
+                _adoption.kept.append(str(kept))
+                logger.warning(
+                    "could not move the old files of %s to %s; they are in %s",
+                    name,
+                    _adoption.keep_old,
+                    kept,
+                    exc_info=True,
+                )
+            if _adoption.kept[-1] != str(retired):
+                with contextlib.suppress(OSError):  # a stale mark is swept
+                    _keep_mark(staging.parent, name, stem).unlink(missing_ok=True)
+        else:
+            _remove_tree(out_pin)
         _remove_tree(new_pin)
         protected_app_ui.discard(previous_ui)
 
@@ -1360,13 +1444,34 @@ def update_app(
                 resources=f"name={name!r}",
                 error="update added permissions.api/events entries; approve to grant them",
             )
+            # Deferred: it reaches crew_oauth, which the MCP listing path must not load.
+            from kiro_crew.apps.connection_call_grants import (  # noqa: PLC0415
+                CONNECT_BLOCKED,
+                update_blocked_words,
+                update_step,
+            )
+
+            step = words = None
+            try:
+                step = update_step(name, manifest, grant_widening)
+                if step in CONNECT_BLOCKED:
+                    words = update_blocked_words(name, manifest, grant_widening)
+            except Exception:  # noqa: BLE001 - the update is already installed
+                logger.warning("Could not read which Connections are connected", exc_info=True)
+            asks = words or {
+                "connect": "this version adds tools of a Connection that is not connected; they "
+                "stay off until you connect it in Settings → Connections and approve them on the "
+                "app page",
+            }.get(
+                step or "",
+                "this version requests new permissions, which stay off until you "
+                "approve them on the app page",
+            )
             return AppResult(
                 ok=True,
                 name=name,
                 message=(
-                    f"updated {name} v{old_version} -> v{manifest.version}; "
-                    "this version requests new permissions, which stay off until you "
-                    "approve them on the app page" + startup_notice
+                    f"updated {name} v{old_version} -> v{manifest.version}; {asks}" + startup_notice
                 ),
                 warnings=warnings,
             )

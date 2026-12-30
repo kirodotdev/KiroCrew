@@ -54,6 +54,9 @@ function DraggableTabItem({ tab, active, separator, instantLayout, onSelect, onC
     <Reorder.Item
       value={tab}
       {...itemProps}
+      // The close menu's trigger: a menu press anywhere on it starts a guarded
+      // close, so an open thread popover leaves it to that guard.
+      data-tab-menu-trigger=""
       // The ring is the only feedback a press-and-hold gets before the finger
       // moves; without it an armed drag looks identical to a missed one.
       className={`relative shrink-0 list-none rounded-t-md rounded-b-none ${dragging ? 'ring-1 ring-accent' : ''}`}
@@ -177,6 +180,7 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
               embedded pane offline holds it; other tabs close locally. */}
           <button
             onClick={(e) => { e.stopPropagation(); onClose() }}
+            data-guarded-close=""
             className={`shrink-0 -ml-0.5 flex items-center justify-center w-[18px] h-[18px] rounded-full transition-all bg-transparent border-none cursor-pointer text-muted hover:text-text hover:bg-bg-hover ${active ? 'opacity-70' : 'opacity-0 group-hover:opacity-70 [@media(hover:none)]:opacity-70 group-focus-within:opacity-70'}`}
             title={i18nT('pages.chat.sidePanel.close_tab')}
             aria-label={i18nT('pages.chat.sidePanel.close_tab')}

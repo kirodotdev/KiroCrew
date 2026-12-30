@@ -27,6 +27,7 @@ import { showInvisible } from '../../utils/invisibleText'
 import { spawnHoldReason } from '../../utils/spawnApprovalText'
 import { askWaitIds } from '../../pages/chat/command-center/model'
 import type { InboxItem } from './notificationInboxModel'
+import type { RemoteWait } from './remoteInboxModel'
 
 /** What the server says about one client item. */
 export interface InboxItemExtra {
@@ -44,6 +45,8 @@ export interface InboxItemExtra {
  *  `[OPTIONS:]` reply by slot and the reply's stamp, a note by its ts, and a
  *  chat that waits only in the chat by its slot, which no other item's is. */
 export function serverIdsFor(item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot>): string[] {
+  // Another crew's wait is named by ids of its own gateway.
+  if (item.kind === 'remote') return []
   if (item.kind === 'note') return [`note:${item.note.ts}`]
   if (item.kind === 'approval_row') return [approvalWaitId(item.note)]
   const a = item.attention
@@ -123,7 +126,7 @@ export function dismissIdsFor(item: InboxItem, slotByKey: ReadonlyMap<string, Ch
 }
 
 /** The rows of the notification store *item* stands for, which leave with it. */
-export const dismissedNotes = (item: InboxItem): readonly string[] => item.kind === 'attention' ? item.noteTs : [item.note.ts]
+export const dismissedNotes = (item: InboxItem): readonly string[] => item.kind === 'remote' ? [] : item.kind === 'attention' ? item.noteTs : [item.note.ts]
 
 /** Whether a server id names what its chat waits for now. A note, a coordinator approval
  *  and a work ledger's question can outlive the turn they came from, so the gateway gives
@@ -185,7 +188,26 @@ export interface InboxBriefParts {
   approvalConsequences: boolean
 }
 
+/** The brief of another crew's wait: what its own list says of it. */
+function remoteBriefParts({ what, brief, context: read, approval }: RemoteWait): InboxBriefParts {
+  const context = usableContext(read)
+  // `RemoteInboxAnswer` says what each button leads to, beside them.
+  if (what === 'approval') {
+    const whyYou = hasText(approval?.tool_purpose) ? showInvisible(approval.tool_purpose.trim()) : undefined
+    return { context, whyYou, whyMissing: (!!approval && !whyYou) || undefined, statedReason: true, approvalConsequences: false }
+  }
+  if (what === 'choice') {
+    const whole = usableText(brief?.reply)
+    const reply = whole ? { ...whole, text: stripOptionMarkers(whole.text).trim() } : undefined
+    return { reply: reply?.text ? reply : undefined, context, approvalConsequences: false }
+  }
+  if (what === 'note') return { context, approvalConsequences: false }
+  const background = hasText(brief?.background) ? brief.background.trim() : undefined
+  return { background, context: background ? undefined : context, whyYou: hasText(brief?.why_you) ? brief.why_you.trim() : undefined, approvalConsequences: false }
+}
+
 export function inboxBriefParts(item: InboxItem, extra: InboxItemExtra | undefined): InboxBriefParts {
+  if (item.kind === 'remote') return remoteBriefParts(item.remote)
   const context = extra?.context
   if (item.kind === 'approval_row') {
     // Its buttons are the feed's Approve and Reject, not the once-only pair the

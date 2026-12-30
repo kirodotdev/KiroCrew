@@ -1331,7 +1331,8 @@ def test_the_boot_asks_for_closed_listeners_right_after_arming_the_guards() -> N
         for index, node in enumerate(body)
         if isinstance(node, ast.Try) and "entry_gate.start(" in ast.unparse(node.body)
     )
-    armed = source.index("_arm_listener_guard(state, runner, site)")
+    # A staged start's own guard is armed since its listener's start.
+    armed = source.index("if listener is None:\n    _arm_listener_guard(state, runner, site)")
     assert started < armed
     assert not any(
         isinstance(inner, ast.Await)

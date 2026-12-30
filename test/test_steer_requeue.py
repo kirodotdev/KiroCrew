@@ -643,6 +643,7 @@ class TestSteerRequeueOnTurnDeath:
             _prompt_depth=0,
             _recovering_promise=False,
             _noticed_leak=False,
+            _turn_usage_noted=True,
         )
 
         await _turn_release_handles(turn)
@@ -1529,13 +1530,13 @@ class TestPeerSteerOnCodex:
         self, tmp_path, monkeypatch, _patch_sel
     ):
         """A hard stop drops the turn's pending steers. A peer's steer that already answered
-        steered is owed a notice; one still in its RPC answers unavailable and is queued."""
+        steered is owed a notice; one still in its RPC answers discarded and is queued."""
         import asyncio
 
         from kiro_crew.dashboard import chat_handlers as ch
         from kiro_crew.dashboard.chat_delivery import (
+            STEER_DISCARDED,
             STEER_STEERED,
-            STEER_UNAVAILABLE,
             steer_into_running_turn,
         )
         from kiro_crew.testing.wait import async_wait_until, await_until
@@ -1566,7 +1567,7 @@ class TestPeerSteerOnCodex:
         await ch.stop_slot_turn(state, slot)
         assert slot._stop_state == "killing" and slot._pending_steers == []
         release.set()
-        assert await await_until(held, what="the held steer") == STEER_UNAVAILABLE
+        assert await await_until(held, what="the held steer") == STEER_DISCARDED
 
         notices = [m["content"] for m in sender.messages if m.get("role") == "notice"]
         assert len(notices) == 1
@@ -1954,8 +1955,7 @@ class TestConsumedCronSteerIsNotAPersonSteer:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("cron", [True, False])
     async def test_only_a_persons_consumed_steer_marks_the_turn(self, tmp_path, cron):
-        from types import SimpleNamespace
-
+        from kiro_crew.acp.types import EVENT_STEER_CONSUMED, AcpEvent
         from kiro_crew.dashboard.chat_turn import steer_queue
         from kiro_crew.dashboard.chat_utils_injected_rows import WIRE_AUTOMATION_META_KEY
 
@@ -1973,7 +1973,8 @@ class TestConsumedCronSteerIsNotAPersonSteer:
             slot_._pending_steers.clear()
 
         with patch.object(steer_queue, "_settle_consumed_steers", _settle):
-            await steer_queue._on_steer_consumed(turn, SimpleNamespace(text=text))
+            event = AcpEvent(kind=EVENT_STEER_CONSUMED, text=text)
+            await steer_queue._on_steer_consumed(turn, event)
 
         # A cron's steer must not veto a stall or compaction replay of the user's prompt.
         assert turn._person_steered_turn is (not cron)

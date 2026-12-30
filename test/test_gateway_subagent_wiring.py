@@ -186,6 +186,7 @@ class _Done:
         orch.conv_log = None
         orch.slack = None
         orch.cron_svc = MagicMock(name="cron_svc")
+        orch.cron_svc.get_job.return_value = None
         orch._deliver_cron_response = AsyncMock()
         orch._cron_job_is_silent = MagicMock(return_value=False)
         self.orch = orch
@@ -871,6 +872,21 @@ def _running_child(parent: str = "dashboard:main") -> SubagentInfo:
     info.done = False
     info.stalled = True
     return info
+
+
+@pytest.mark.asyncio
+async def test_a_health_notice_waits_for_the_turn_a_resume_owes_its_parent(
+    done: _Done, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slot = _health_tab(done, monkeypatch)
+    monkeypatch.setattr("kiro_crew.crew_pause.resume_owes", lambda s: s is slot)
+
+    took = await done.manager_kwargs["on_health_notice"](
+        _running_child(), "stuck", reason="stalled"
+    )
+
+    assert took is False
+    slot.queue_append.assert_not_called()
 
 
 @pytest.mark.asyncio

@@ -69,7 +69,7 @@ REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "bedrock": ("boto3>=1.34,<2",),
     "voice-aws": ("boto3>=1.34,<2", "amazon-transcribe>=0.6.3,<1"),
     "voice-codex": ("aiortc>=1.15,<2",),
-    "voice": ("boto3>=1.34,<2", "amazon-transcribe>=0.6.3,<1", "pywhispercpp>=1.5,<2"),
+    "voice": ("boto3>=1.34,<2", "amazon-transcribe>=0.6.3,<1", "pywhispercpp>=1.5.3,<2"),
 }
 
 

@@ -65,9 +65,13 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         bundles[name] = str(path)
     root = tmp_path / "hostroot"
     root.mkdir()
-    _git(tmp_path, "clone", "-q", "--no-checkout", str(public), str(root / "repo"))
+    # The host's clone of the checkouts' upstream, whose fetches reach the local stand-in.
+    repo = Path(job_mod.job_env.clone_dir(str(root), PUBLIC_URL))
+    _git(tmp_path, "clone", "-q", "--no-checkout", str(public), str(repo))
+    _git(repo, "remote", "set-url", "origin", PUBLIC_URL)
+    _git(repo, "config", f"url.{public}.insteadOf", PUBLIC_URL)
     monkeypatch.setattr(job_mod, "ROOT", str(root))
-    return {"heads": heads, "bundles": bundles, "public": str(public), "repo": root / "repo"}
+    return {"heads": heads, "bundles": bundles, "public": str(public), "repo": repo}
 
 
 # ── 1. two jobs fetching at once ──
@@ -92,7 +96,7 @@ def test_two_jobs_fetching_at_once_each_read_the_commit_they_fetched(world, monk
         if world["bundles"]["a"] in argv and not interleaved:
             interleaved.append("b")
             job_mod.fetch(
-                world["public"],
+                PUBLIC_URL,
                 world["heads"]["b"],
                 world["bundles"]["b"],
                 deadline(),
@@ -106,7 +110,7 @@ def test_two_jobs_fetching_at_once_each_read_the_commit_they_fetched(world, monk
 
     monkeypatch.setattr(job_mod, "must", _must)
     job_mod.fetch(
-        world["public"], world["heads"]["a"], world["bundles"]["a"], deadline(), "main", "pod-a"
+        PUBLIC_URL, world["heads"]["a"], world["bundles"]["a"], deadline(), "main", "pod-a"
     )
     assert interleaved == ["b"]
     repo = world["repo"]
@@ -164,15 +168,18 @@ def test_a_base_another_job_is_fetching_is_waited_for_then_found(world, monkeypa
     monkeypatch.setattr(
         job_mod, "time", _time_with_sleep(lambda _s: job_mod.keep(git, str(world["repo"]), head))
     )
-    assert job_mod.claimed_missing(head, "mine", wait=FALLBACK_TIMEOUT_SECS) == ([], [])
+    assert job_mod.claimed_missing(head, PUBLIC_URL, "mine", wait=FALLBACK_TIMEOUT_SECS) == (
+        [],
+        [],
+    )
 
 
 def test_a_base_still_on_its_way_after_the_wait_is_pending_not_gone(world, monkeypatch) -> None:
     head = world["heads"]["a"]
     _other_fetching(head, monkeypatch, alive=True)
-    assert job_mod.claimed_missing(head, "mine", wait=0) == ([], [head])
+    assert job_mod.claimed_missing(head, PUBLIC_URL, "mine", wait=0) == ([], [head])
     _other_fetching(head, monkeypatch, alive=False)
-    assert job_mod.claimed_missing(head, "mine", wait=0) == ([head], [])
+    assert job_mod.claimed_missing(head, PUBLIC_URL, "mine", wait=0) == ([head], [])
 
 
 def _starts(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:

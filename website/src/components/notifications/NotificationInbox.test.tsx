@@ -44,7 +44,7 @@ function Harness(props: { openInbox?: ReactNode; onOpenChat?: () => void; onOpen
   const inbox: NotificationInboxData = {
     items,
     // As the gateway's read answers the owner: every note may be marked done.
-    loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined, extras: new Map(items.filter(i => i.kind === 'note').map(i => [i.id, { ackable: true }])), restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false,
+    loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined, extras: new Map(items.filter(i => i.kind === 'note').map(i => [i.id, { ackable: true }])), crewGaps: [], restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false,
     dismiss: props.dismiss ?? (async () => {}), dismissFailed: props.dismissFailed ?? false,
     settleNote: n => { void dispatch(ackNotification(n.ts)) }, settleFailed: {},
   }
@@ -422,7 +422,7 @@ describe('NotificationInbox: the card follows its item', () => {
     drop = id => setAttention(a => a.filter(x => x.id !== id))
     const inbox: NotificationInboxData = {
       items: buildInboxItems({ attention, notes: [], marks, slots }),
-      loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined, extras: new Map(), restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false, settleNote: () => {}, settleFailed: {},
+      loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined, extras: new Map(), crewGaps: [], restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false, settleNote: () => {}, settleFailed: {},
       ...extra,
     }
     return <InboxWithCard inbox={inbox} onOpenChat={() => {}} />
@@ -462,7 +462,7 @@ describe('NotificationInbox: the card follows its item', () => {
     const store = createTestStore({ dashboard: { slots: [slot('s1'), slot('s2')] } } as never)
     const items = buildInboxItems({ attention: [choice('s1', ['Red', 'Blue']), choice('s2', ['Ship', 'Hold'])], notes: [], marks: { retiredApprovals: {}, dismissFailed: {} }, slots: [] })
     const inbox: NotificationInboxData = { items, loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined,
-      extras: new Map(), restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false, settleNote: () => {}, settleFailed: {} }
+      extras: new Map(), crewGaps: [], restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false, settleNote: () => {}, settleFailed: {} }
     render(<QueryClientProvider client={new QueryClient()}><Provider store={store}><MemoryRouter>
       <InboxWithCard inbox={inbox} onOpenChat={() => {}} /></MemoryRouter></Provider></QueryClientProvider>)
     expect(within(card()).getByRole('button', { name: /Red/ })).toBeInTheDocument()
@@ -539,7 +539,7 @@ describe('NotificationInbox: what a waiting note shows', () => {
     const items = buildInboxItems({ attention: [], notes: [note], marks: { retiredApprovals: {}, dismissFailed: {} }, slots: [slot('s1')] })
     render(<QueryClientProvider client={new QueryClient()}><Provider store={store}><MemoryRouter>
       <InboxWithCard inbox={{ items, loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined,
-        extras: new Map([[items[0].id, { ackable: true }]]), restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false,
+        extras: new Map([[items[0].id, { ackable: true }]]), crewGaps: [], restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false,
         settleNote: n => { settled.push(n.ts) }, settleFailed: {} } as unknown as NotificationInboxData} />
     </MemoryRouter></Provider></QueryClientProvider>)
     const actions = card().querySelector('[data-answer-actions]') as HTMLElement
@@ -584,7 +584,7 @@ describe('NotificationInbox: Mark read on a waiting note', () => {
     const view = (ackable: boolean) => <QueryClientProvider client={new QueryClient()}><Provider store={store}><MemoryRouter>
       <InboxWithCard inbox={{
         items, loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined,
-        extras: new Map([[items[0].id, { context, ...(ackable ? { ackable } : {}) }]]), restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false,
+        extras: new Map([[items[0].id, { context, ...(ackable ? { ackable } : {}) }]]), crewGaps: [], restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false,
         settleNote: () => {}, settleFailed: {},
       }} />
     </MemoryRouter></Provider></QueryClientProvider>
@@ -643,7 +643,7 @@ describe('NotificationInbox: Mark read on a waiting note', () => {
     const items = buildInboxItems({ attention: [], notes: [note], marks: { retiredApprovals: {}, dismissFailed: {} }, slots: [slot('s1')] })
     render(<QueryClientProvider client={new QueryClient()}><Provider store={store}><MemoryRouter>
       <InboxWithCard onOpenChat={() => {}} inbox={{ items, loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined,
-        extras: new Map(), restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: true, settleNote: () => {}, settleFailed: {} }} />
+        extras: new Map(), crewGaps: [], restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: true, settleNote: () => {}, settleFailed: {} }} />
     </MemoryRouter></Provider></QueryClientProvider>)
     const said = within(card()).queryByText(/Couldn't check whether you can take this off the list/)
     expect(said?.closest('[role="alert"], [role="status"]')?.getAttribute('role') ?? null).toBe(role)
@@ -654,7 +654,7 @@ describe('NotificationInbox: Mark read on a waiting note', () => {
     store.dispatch(addNotification(NOTE))
     const items = buildInboxItems({ attention: [], notes: [NOTE], marks: { retiredApprovals: {}, dismissFailed: {} }, slots: [slot('s1')] })
     const base: NotificationInboxData = { items, loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined,
-      extras: new Map(), restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false, settleNote: () => {}, settleFailed: {} }
+      extras: new Map(), crewGaps: [], restoredQuestionNotices: [], dismissRestoredQuestionNotice: () => {}, extrasFailed: false, settleNote: () => {}, settleFailed: {} }
     const view = (inbox: NotificationInboxData) => <QueryClientProvider client={new QueryClient()}><Provider store={store}><MemoryRouter>
       <InboxWithCard inbox={inbox} onOpenChat={() => {}} /></MemoryRouter></Provider></QueryClientProvider>
     // The gateway's read has not answered: unknown is not yes.
@@ -671,7 +671,7 @@ describe('NotificationInbox: Mark read on a waiting note', () => {
     const other = { ...NOTE, ts: '1700000050.5', title: 'Name the release' } as Notification
     const items = buildInboxItems({ attention: [], notes: [other, NOTE], marks: { retiredApprovals: {}, dismissFailed: {} }, slots: [slot('s1')] })
     render(<QueryClientProvider client={new QueryClient()}><Provider store={store}><MemoryRouter>
-      <InboxWithCard narrow={narrow} inbox={{ items, loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined, extras: new Map(), restoredQuestionNotices: [],
+      <InboxWithCard narrow={narrow} inbox={{ items, loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined, extras: new Map(), crewGaps: [], restoredQuestionNotices: [],
         dismissRestoredQuestionNotice: () => {}, extrasFailed: false, settleNote: () => {}, settleFailed: { [NOTE.ts]: true } } as unknown as NotificationInboxData} />
     </MemoryRouter></Provider></QueryClientProvider>)
     if (!screen.queryByTestId('notification-inbox-card')) fireEvent.click(toggles()[0])
@@ -685,7 +685,7 @@ describe('NotificationInbox: Mark read on a waiting note', () => {
     const shown = noteText(note).title
     const items = buildInboxItems({ attention: [], notes: [note], marks: { retiredApprovals: {}, dismissFailed: {} }, slots: [] })
     render(<QueryClientProvider client={new QueryClient()}><Provider store={store}><MemoryRouter>
-      <InboxWithCard inbox={{ items, loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined, extras: new Map(), restoredQuestionNotices: [],
+      <InboxWithCard inbox={{ items, loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined, extras: new Map(), crewGaps: [], restoredQuestionNotices: [],
         dismissRestoredQuestionNotice: () => {}, extrasFailed: false, settleNote: () => {}, settleFailed: { [note.ts]: true } }} />
     </MemoryRouter></Provider></QueryClientProvider>)
     expect(shown).not.toBe(note.title)
@@ -700,7 +700,7 @@ describe('NotificationInbox: a restored-answer notice', () => {
     store.dispatch(addNotification(NOTE))
     const items = buildInboxItems({ attention: [], notes: [NOTE], marks: { retiredApprovals: {}, dismissFailed: {} }, slots: [slot('s1')] })
     const inbox = { items, loading: false, stale: false, onQuestionDraftChange: () => {}, onQuestionSend: () => {}, questionDraft: () => undefined,
-      extras: new Map(), restoredQuestionNotices: notices, dismissRestoredQuestionNotice: dismiss, extrasFailed: false, settleNote: () => {}, settleFailed: {} } as unknown as NotificationInboxData
+      extras: new Map(), crewGaps: [], restoredQuestionNotices: notices, dismissRestoredQuestionNotice: dismiss, extrasFailed: false, settleNote: () => {}, settleFailed: {} } as unknown as NotificationInboxData
     render(<QueryClientProvider client={new QueryClient()}><Provider store={store}><MemoryRouter>
       <InboxWithCard inbox={inbox} onOpenChat={onOpenChat} /></MemoryRouter></Provider></QueryClientProvider>)
   }

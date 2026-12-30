@@ -165,8 +165,9 @@ way, beside the first.
 The Lightsail lane has its own documents: `kirocrew cloud iam-policy --lane
 aws_lightsail` prints its launcher policy, and `--part node-trust` and `--part
 node-policy` print the role `kirocrew-lightsail-node` its hosts' agents register
-under. Create that role once, with that one inline policy and nothing attached; a
-launch refuses a role that differs. On a principal that carries both launcher
+under. Create that role once, at the root path (no `--path`, the default of `aws iam
+create-role`), with that one inline policy and nothing attached; a launch refuses a role
+that differs. On a principal that carries both launcher
 policies, apply the EC2 policy's current text too: an older copy's session
 `Deny` refuses the Lightsail hosts' port forwards.
 

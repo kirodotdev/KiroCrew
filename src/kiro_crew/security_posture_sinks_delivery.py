@@ -104,6 +104,14 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "channel inherits redaction from this one egress.",
     ),
     (
+        "Slack line for a card a channel server turn waits on",
+        "channel_host/card_notice.py",
+        "A label for a tool approval or a host-exec grant card (the tool's name, the "
+        "app's name) posted in the Slack thread the turn came from: redact_credentials "
+        "and the URL scanner before it is cut to one short line. A question's or an "
+        "input request's text and every call's input stay in the dashboard.",
+    ),
+    (
         "Approval prompt of a channel turn",
         "messaging/late_cards.py",
         "The fields a channel's approval card shows: the tool's title, its input, the "
@@ -959,6 +967,12 @@ _DELIVERY_SINKS: tuple[tuple[str, str, str], ...] = (
         "scheduling/chat_wakes.py",
         "The text of a `schedule` call passes the URL and credential redactors before it is "
         "signed and stored, since the inbox may be a service on another machine.",
+    ),
+    (
+        "Nudge loops run on the schedules' engine",
+        "scheduling/loops.py",
+        "The message of a loop job passes the URL and credential redactors before it is "
+        "signed and stored, as a schedule's text does, since its wake goes to the same inbox.",
     ),
     (
         "MCP event subscriptions a chat holds",

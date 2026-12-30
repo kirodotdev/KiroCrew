@@ -14,7 +14,8 @@ route's own row, then by the Bot or other thing the route had asked for beyond i
 (:func:`refused_now`), once it holds its key and before the work; one sent without a
 key is judged there too. Such a
 refusal keeps nothing and lets the key go, so once the owner gives the access back a
-retry with the same key runs.
+retry with the same key runs. A kept result is judged the same way as it leaves, and a
+stream by its credential before each write: a refusal leaves it kept, for a retry once the access is back.
 
 Whose a key is: a verified app credential's keys are its grant's
 (``grant:<grant id>``); every other caller's are that person's
@@ -68,6 +69,7 @@ from aiohttp import web
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
+from kiro_crew.dashboard.chat_utils_awaits import drained_to_thread
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_owner_remote import REMOTE_KEY
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY, JUDGE_AGAIN_KEY, LAST_CHECK_KEY
@@ -112,6 +114,9 @@ _SUFFIX: Final = ".json"
 _HEX64_LEN: Final = 64
 _AUDIT_KEY_CHARS: Final = 12
 _CLAIM_KEY: Final = "crew_api_idempotency_claim"
+
+#: Set on a replayed stream that ended on its caller's refusal, which has its own ``denied`` row.
+CUT_SHORT_KEY: Final = "crew_api_idempotency_cut_short"
 _FIELDS: Final = (
     "fingerprint",
     "created_at",
@@ -185,7 +190,9 @@ class IdempotencyStore:
 
     *directory* is given by a test; the gateway's own is the ``crew-api-idempotency``
     member record directory, found on first use. The disk methods block; the route
-    calls them off the event loop, while it holds :attr:`lock`.
+    calls them off the event loop, while it holds :attr:`lock`, through
+    ``drained_to_thread``: a cancelled request keeps the lock until its thread is done,
+    so no late write or removal lands on the record of the key's next request.
 
     shortcut: one gateway process per data home, as the response records assume;
     gateways that share a data home need a lock across processes.
@@ -442,7 +449,8 @@ async def keep_first(request: web.Request, result_id: str | None = None) -> None
     not known: the key does not run again and answers ``404 idempotency_result_gone``,
     unless the route's *replay* finds the effect by *result_id*.
     Raises when the record cannot be written: the route then does nothing. A request
-    without a key holds no claim, and this does nothing.
+    cancelled during the write has had no effect either: its record is removed and the key
+    is free. A request without a key holds no claim, and this does nothing.
     """
     claim = request.get(_CLAIM_KEY)
     if not isinstance(claim, _Claim):
@@ -450,11 +458,14 @@ async def keep_first(request: web.Request, result_id: str | None = None) -> None
     store: IdempotencyStore = request.app[STORE_KEY]
     record = _record(request, claim, 202, UNFINISHED)
     record["result_id"] = result_id
+    caller, key = _digest(_caller(request)), _digest(request.headers[HEADER])
     async with store.lock:
         claim.kept_first = record
-        await asyncio.to_thread(
-            store.save, _digest(_caller(request)), _digest(request.headers[HEADER]), record
-        )
+        try:
+            await drained_to_thread(store.save, caller, key, record)
+        except asyncio.CancelledError:
+            await _remove(store, caller, key, record)
+            raise
 
 
 def _caller(request: web.Request) -> str:
@@ -523,14 +534,15 @@ def _kept_body(response: web.StreamResponse) -> tuple[str, str] | None:
         return None
 
 
-async def refused_now(request: web.Request) -> web.Response | None:
+async def refused_now(request: web.Request, *, expired_ok: bool = False) -> web.Response | None:
     """The refusal of an app's request whose access the owner took away while it waited
-    here, or ``None``: by its route's own row, then by what the route needs beyond it."""
+    here, or ``None``: by its route's own row, then by what the route needs beyond it.
+    With *expired_ok*, for work already done, the token's own expiry refuses nothing."""
     denied: web.Response | None = None
-    for left in (JUDGE_AGAIN_KEY, LAST_CHECK_KEY):
-        judge = request.get(left)
-        if judge is not None and denied is None:
-            denied = await judge()
+    if (judge := request.get(JUDGE_AGAIN_KEY)) is not None:
+        denied = await (judge(expired_ok=True) if expired_ok else judge())
+    if denied is None and (last := request.get(LAST_CHECK_KEY)) is not None:
+        denied = await last()
     return denied
 
 
@@ -575,8 +587,8 @@ async def run_once(
         running = store.claims.get((caller, key))
         try:
             # A running request may have written its record already (keep_first).
-            kept = None if running else await asyncio.to_thread(store.load, caller, key)
-            wait = 0 if kept else await asyncio.to_thread(store.wait_for_room, caller)
+            kept = None if running else await drained_to_thread(store.load, caller, key)
+            wait = 0 if kept else await drained_to_thread(store.wait_for_room, caller)
         except OSError as exc:
             logger.warning("Crew API idempotency records unreadable: %s", type(exc).__name__)
             return await _refused(
@@ -667,10 +679,15 @@ def leave_unfinished(request: web.Request) -> None:
 
 async def _drop(store: IdempotencyStore, caller: str, key: str, record: dict[str, Any]) -> None:
     async with store.lock:
-        try:
-            await asyncio.to_thread(store.drop, caller, key, record)
-        except OSError as exc:  # the record must never change the answer
-            logger.warning("Crew API idempotency record not removed: %s", type(exc).__name__)
+        await _remove(store, caller, key, record)
+
+
+async def _remove(store: IdempotencyStore, caller: str, key: str, record: dict[str, Any]) -> None:
+    """Remove *record*; the caller holds the store's lock."""
+    try:
+        await drained_to_thread(store.drop, caller, key, record)
+    except OSError as exc:  # the record must never change the answer
+        logger.warning("Crew API idempotency record not removed: %s", type(exc).__name__)
 
 
 def _record(request: web.Request, claim: _Claim, status: int, kind: str) -> dict[str, Any]:
@@ -713,21 +730,22 @@ async def _keep(
         if store.claims.get((caller, key)) is not claim:
             return
         try:
-            await asyncio.to_thread(store.save, caller, key, record)
+            await drained_to_thread(store.save, caller, key, record)
         except Exception as exc:  # the record must never change the answer
             # The work ran: hold its result in memory, so this process never runs
             # the key again. A restart loses it, as it loses a running claim.
             logger.warning(
                 "Crew API idempotency result kept in memory only: %s", type(exc).__name__
             )
-            await asyncio.to_thread(store.keep_unwritten, caller, key, record)
+            await drained_to_thread(store.keep_unwritten, caller, key, record)
         del store.claims[(caller, key)]
 
 
 async def _replayed(
     request: web.Request, kept: dict[str, Any], resources: str, replay: Replay | None
 ) -> web.StreamResponse:
-    """The first result of a key, again, or ``404 idempotency_result_gone``."""
+    """The first result of a key, again, or ``404 idempotency_result_gone``. An app is
+    judged last, once the row is written: a refusal leaves the result kept."""
     where = f"{resources} first_request={kept['request_id']}"
     if kept["kind"] in (TURN, UNFINISHED):
         response = None
@@ -746,9 +764,12 @@ async def _replayed(
                 )
         if response is not None:
             # A credential refused after the read has its own ``denied`` row.
-            if response.status < 400:
-                await _audit(request, where)
-            return response
+            if response.status >= 400 or response.get(CUT_SHORT_KEY):
+                return response
+            await _audit(request, where)
+            # A stream was judged before each of its writes.
+            denied = None if response.prepared else await refused_now(request, expired_ok=True)
+            return response if denied is None else denied
         return await _refused(
             request,
             where,
@@ -764,6 +785,9 @@ async def _replayed(
             "idempotency-result-gone",
         )
     await _audit(request, where)
+    denied = await refused_now(request, expired_ok=True)
+    if denied is not None:
+        return denied
     return web.Response(
         body=str(kept["body"]).encode("utf-8"),
         status=int(kept["status"]),

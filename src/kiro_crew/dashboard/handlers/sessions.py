@@ -27,6 +27,7 @@ if TYPE_CHECKING:
         _MAX_BONUS_NAME_CHARS,
         _REASON_ACCOUNT_UNPROVEN,
         _REASON_API_KEY,
+        _REASON_API_KEY_NO_CREDITS,
         _REASON_PLAN_WITHOUT_LIMIT,
         _REASON_SIGNIN_REQUIRED,
         _WHOAMI_DIFFERENT,
@@ -201,6 +202,7 @@ if TYPE_CHECKING:
         _remove_browser_recordings,
         _remove_session_crew_logs,
         _remove_slot_for_history_key,
+        _retire_deleted_scratch_binding,
     )
     from kiro_crew.dashboard.handlers.sessions_parts.delete_routes import (  # noqa: F401
         _STACKED_PREFIX_DEPTH,
@@ -210,6 +212,7 @@ if TYPE_CHECKING:
         _clear_history_rows,
         _clearable_history_keys,
         _delete_claimed_session,
+        _forget_saved_copies,
         _release_work_binding,
         _user_only_query,
         api_session_delete,
@@ -419,6 +422,7 @@ if TYPE_CHECKING:
     from kiro_crew.platform_compat import _SUBPROCESS_NO_WINDOW  # noqa: F401
     from kiro_crew.platform_compat import kill_and_reap  # noqa: F401
     from kiro_crew.sandbox import cgroup_scope_argv  # noqa: F401
+    from kiro_crew.sandbox_wrap import held_wrap  # noqa: F401
 
 from kiro_crew import _facade_mirror
 from kiro_crew.dashboard.handlers._shared import guard_owner_surface_routes

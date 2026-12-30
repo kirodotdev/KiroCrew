@@ -143,6 +143,9 @@ class ToolCallState:
     silence_server: str = ""
     last_activity_ts: float = 0.0
     activity_parked: float = 0.0
+    # KAS said the call runs (``kas_steer_move.note_call_status``). Its card opens
+    # before the approval, so an open call without this may still wait for one.
+    running: bool = False
 
     @staticmethod
     def identity_of(

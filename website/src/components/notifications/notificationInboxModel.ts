@@ -25,6 +25,7 @@ import { dismissIdsFor } from './inboxBriefModel'
 import { memberSlugOfSlot } from '../../hooks/unreadOnAttention'
 import { mateRootOf } from '../../lib/crewMode'
 import { noteMember, type NoteMember } from './CrewmateNoteFace'
+import type { RemoteInboxItem } from './remoteInboxModel'
 
 type Marks = Parameters<typeof rowPhase>[0]
 
@@ -38,6 +39,8 @@ export type InboxItem =
       noteTs: readonly string[] }
   | { id: string; kind: 'approval_row'; at: number | null; slot?: string; bot?: NoteMember; note: Notification }
   | { id: string; kind: 'note'; at: number | null; slot?: string; bot?: NoteMember; note: Notification }
+  /** One of another crew's own waits, answered over there (`remoteInboxModel.ts`). */
+  | RemoteInboxItem
 
 export interface InboxSources {
   attention: readonly AttentionItem[]
@@ -123,7 +126,7 @@ export function mirrorsChatWait(n: Notification, slot: string): boolean {
  */
 /** Whether Do Not Disturb or a mute silenced *item*'s note: the sheet lists it under
  *  Show muted, and nothing counts it. */
-export const isMutedItem = (item: InboxItem): boolean => item.kind === 'note' && !!item.note.silenced
+export const isMutedItem = (item: InboxItem): boolean => item.kind === 'remote' ? item.remote.silenced : item.kind === 'note' && !!item.note.silenced
 
 /** How many items count as waiting: every item but a muted one (`isMutedItem`). The
  *  bell's badge and the sheet's own count read this one rule. */
@@ -206,5 +209,5 @@ export function buildInboxItems({ attention, notes, marks, slots, dismissed = []
 
 /** The inbox row a note opened from the banner or the approval toast stands for. */
 export function inboxItemForNote(items: readonly InboxItem[], ts: string): InboxItem | undefined {
-  return items.find(item => item.kind === 'attention' ? item.noteTs.includes(ts) : item.note.ts === ts)
+  return items.find(item => item.kind === 'remote' ? false : item.kind === 'attention' ? item.noteTs.includes(ts) : item.note.ts === ts)
 }

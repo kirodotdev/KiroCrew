@@ -29,7 +29,12 @@ from typing import Any, Iterator, Optional
 from kiro_crew import sandbox as _sandbox
 from kiro_crew import sandbox_launch_mark
 from kiro_crew.constants import KIROCREW_RUNTIME_AGENT_ENV
-from kiro_crew.deploy.engine import aws_spawn_command, aws_spawn_env, resolve_aws_bin
+from kiro_crew.deploy.engine import (
+    aws_spawn_command,
+    aws_spawn_env,
+    end_timed_out_aws,
+    resolve_aws_bin,
+)
 from kiro_crew.platform_compat import IS_POSIX, kill_popen_tree
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
@@ -300,9 +305,10 @@ def _build_argv(args: list[str], profile: str, region: str) -> list[str]:
     return cmd
 
 
-# Bound on the drain after a timed-out CLI is killed. On POSIX only the CLI is killed,
-# and a process it started that inherited the piped stdout/stderr keeps their write
-# ends open, so a drain with no bound lasts until that process exits.
+# Bound on the drain after a timed-out CLI is killed. On POSIX a process it started can
+# outlive it (:func:`~kiro_crew.deploy.engine.end_timed_out_aws` ends those it sees),
+# and one that inherited the piped stdout/stderr keeps their write ends open, so a drain
+# with no bound lasts until that process exits.
 _POST_KILL_DRAIN_SECS = 5
 
 
@@ -310,15 +316,16 @@ def _drain_killed_call(proc: "subprocess.Popen[str]") -> str:
     """Collect a killed CLI's stdout, waiting at most :data:`_POST_KILL_DRAIN_SECS`.
 
     Returns "" when the bound expires. On POSIX a process the CLI started still
-    holds the pipes then, and it is not signalled: it runs until it exits. Reaching
-    it would need the CLI in a group of its own, and neither form is safe here. A new
+    holds the pipes then, and it is not signalled here: it runs until it exits. Reaching
+    every one would need the CLI in a group of its own, and neither form is safe here. A new
     session has no controlling terminal, so a prompt on ``/dev/tty`` cannot open it.
     A new group in the terminal's session is a background group, which the terminal
     stops when it reads (``SIGTTIN``), so the prompt would wait out the timeout
     instead. On Windows the caller ends the CLI's whole tree first (``taskkill /T``
     walks it by parent pid, so no group is needed), so a ``credential_process``
     helper ends with the CLI; the bound still returns the call when a process that
-    left the tree before the kill holds a pipe.
+    left the tree before the kill holds a pipe. Under the Linux sandbox launcher the
+    caller ends the tree by pid first (:func:`~kiro_crew.deploy.engine.end_timed_out_aws`).
 
     On POSIX our read ends are closed when the bound expires, so the descriptors do
     not stay open for that process. On Windows ``communicate`` leaves a reader thread
@@ -459,8 +466,10 @@ def _run_aws_once(
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            if IS_POSIX:
-                proc.kill()
+            if IS_POSIX and not cleanup:
+                proc.kill()  # no launcher: this is the CLI itself
+            elif IS_POSIX:
+                end_timed_out_aws(proc)
             else:
                 kill_popen_tree(proc)
             out = _drain_killed_call(proc)

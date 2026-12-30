@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Iterator, NamedTuple
 
 import pytest
+import source_corpus
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -421,12 +422,14 @@ def scan_source(rel: str, source: str) -> list[Site]:
     return sites
 
 
+@source_corpus.untraced()
 def scan(paths: list[str]) -> list[Site]:
     return [
         site for rel in paths for site in scan_source(rel, (ROOT / rel).read_text(encoding="utf-8"))
     ]
 
 
+@pytest.mark.xdist_group(name="tree_scan_test_git_name_guard")
 def test_every_git_name_reader_reads_names_safely() -> None:
     adopted = _adopted_copies()
     sites = scan([path for path in _tracked() if in_scope(path, adopted)])

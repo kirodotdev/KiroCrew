@@ -335,10 +335,9 @@ def bots_of(cfg: Any) -> dict[str, str]:
 def bot_spec(slug: str, session: str) -> BotSpec:
     """The host's entry for Bot *slug*; *session* is the Bot's own chat.
 
-    Events are routed per channel, so *session* receives none: it is the identity the
-    posting gates judge (``capabilities.messaging`` and the ``channels`` member), the
-    surface every channel session of the Bot shares. There is no sender list:
-    membership is the gate.
+    Events are routed per channel, so *session* receives none: it is the identity a
+    Bot must have to use the tools (``bot_messaging_boot.bot_posts_permitted``). There
+    is no sender list: membership is the gate.
     """
     return BotSpec(slug, session, ())
 
@@ -556,6 +555,7 @@ async def settle_channel_seat(state: Any, session_key: str, *, fresh: bool = Fal
     session is put on ``normal``. Otherwise (a session restored after a restart,
     which keeps no trust) the seed is only marked done; a Trust the owner pressed
     on the session since stands and holds messages, as on any channel session.
+    A stricter mode written into the settings file later still lowers it.
     """
     from kiro_crew.channel_host.deliver import _resolve_slot
 
@@ -569,6 +569,10 @@ async def settle_channel_seat(state: Any, session_key: str, *, fresh: bool = Fal
 
         tighten_slot_approval(state, slot, "normal", caller="bot-messaging")
     slot._member_approval_seeded = True
+    if slot._member_approval_from is None:
+        from kiro_crew.dashboard.crewmate_approval import note_file_mode
+
+        await note_file_mode(slot)
 
 
 async def open_bot_chat(state: Any, cfg: Any, crew_bot: str) -> str | None:

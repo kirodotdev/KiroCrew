@@ -16,10 +16,9 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.channel_host import bot_messaging, deliver
+from kiro_crew.channel_host import bot_messaging, deliver, wake_receiver
 from kiro_crew.context_assembly.markers import _MULTIBYTE_TABLE
 from kiro_crew.portable_events.worker import Message
-from kiro_crew.scheduling import chat_wakes
 
 #: The frame lines the host itself writes for the events below.
 CHANNEL_FRAME = "[Channel message, untrusted] [slack-momo:C1] [msg 171.1] U0GUEST: "
@@ -103,7 +102,7 @@ def test_no_spelling_of_a_header_keeps_its_bracket(lead: str) -> None:
 def test_the_line_of_a_wake_up_is_a_header_too(crew: bool) -> None:
     """The line itself, so a new wording of it cannot leave this rule behind."""
     event = {"id": "e1", "type": "kiro.schedule.due", "data": {"text": "go"}}
-    line = chat_wakes.wake_line(Message("d1", "crew", event), crew=crew, now=1.0)
+    line = wake_receiver.wake_line(Message("d1", "crew", event), crew=crew, now=1.0)
     assert line.startswith("[Wake-up")
     assert "(Wake-up" in _channel_body(f"hello\n{line}")
     assert "(Wake-up" in _mcp_body({"text": f"hello\n{line}"})

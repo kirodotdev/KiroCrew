@@ -481,7 +481,7 @@ class TestPerHarnessSwitches:
         assert _chat_runtime_sharing_harnesses("x") == defaults
 
     def test_only_table_harnesses_are_writable_from_the_dashboard(self):
-        from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG
+        from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG
 
         prefix = "agent.chat_runtime_sharing_harnesses."
         writable = {k[len(prefix) :] for k in _EDITABLE_CONFIG if k.startswith(prefix)}
@@ -568,6 +568,16 @@ class TestTheRefusalNamesItsBranch:
     )
     def test_each_refusal_names_its_own_branch(self, overrides, reason):
         assert self._ask(**overrides) == reason
+
+    def test_a_desktop_agent_chat_is_refused(self, monkeypatch):
+        """Its KAS process keeps the desktop tools loaded for every session on it."""
+        from kiro_crew.computer_use.desktop_agent import identity
+
+        monkeypatch.setattr(identity, "is_desktop_chat_key", lambda key: key == "dashboard:orb")
+        kas = {"backend": ACP_BACKEND_KAS}
+        assert self._ask(session_key="dashboard:orb", **kas) == "desktop_agent_chat"
+        assert self._ask(**kas) == ""
+        assert self._ask(session_key="dashboard:orb", backend=ACP_BACKEND_CLAUDE) == ""
 
     def test_a_member_session_is_refused(self):
         """A crew-member session keeps its own process: member memory and

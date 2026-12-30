@@ -142,6 +142,27 @@ def test_zones_bundles_and_blueprints_are_read_from_lightsail() -> None:
     assert lightsail.blueprint_active(profile="", region="", call=_Calls([blueprints]))
 
 
+def test_a_region_without_a_lightsail_endpoint_reads_as_not_offered() -> None:
+    no_endpoint = AWSError(
+        "lightsail:GetRegions failed",
+        stderr='Could not connect to the endpoint URL: "https://lightsail.us-west-1.amazonaws.com/"',
+    )
+    listed = {"regions": [{"name": "us-east-1", "availabilityZones": []}]}
+    asked: list[str] = []
+
+    def call(args, profile, region, **kw):
+        asked.append(region)
+        if region == "us-west-1":
+            raise no_endpoint
+        return listed
+
+    assert lightsail.available_zones("us-west-1", profile="", call=call) == []
+    assert asked == ["us-west-1", lightsail.REGIONS_HOME]
+    listed["regions"].append({"name": "us-west-1", "availabilityZones": []})
+    with pytest.raises(AWSError, match="lightsail:GetRegions failed"):
+        lightsail.available_zones("us-west-1", profile="", call=call)
+
+
 def test_the_ec2_id_comes_from_the_support_code_only() -> None:
     assert lightsail.ec2_instance_id({"supportCode": "123456/i-0a1b2c3d4e5f60718"}) == (
         "i-0a1b2c3d4e5f60718"
@@ -314,9 +335,13 @@ def _shim(folder, name: str, body: str) -> None:
     path.chmod(0o755)
 
 
-@_POSIX_SHELL
-def test_the_run_script_installs_once_and_a_second_send_only_waits(tmp_path) -> None:
-    """The real shell, with root, systemd and the network replaced by local stand-ins."""
+def _install_rig(tmp_path, state: str, *, run_unit: bool = True):
+    """The real shell, with root, systemd and the network replaced by local stand-ins.
+
+    ``systemctl`` reports the install unit as not running; a started unit runs to its end
+    before ``systemd-run`` returns, or (``run_unit=False``) dies right after it wrote
+    ``installing``. Answers ``(send, calls)``.
+    """
     bin_dir, root = tmp_path / "bin", tmp_path / "root"
     bin_dir.mkdir()
     for sub in ("state", "home/ec2-user", "log"):
@@ -328,11 +353,14 @@ def test_the_run_script_installs_once_and_a_second_send_only_waits(tmp_path) -> 
         "sudo",
         'while [ "${1#-}" != "$1" ]; do case "$1" in -u) shift ;; esac; shift; done\n"$@"\n',
     )
+    state_file = root / "state" / "state"
+    unit = '"$@"' if run_unit else f"echo installing > {state_file}"
     _shim(
         bin_dir,
         "systemd-run",
-        f'echo start >> {calls}\nwhile [ "${{1#-}}" != "$1" ]; do shift; done\n"$@"\n',
+        f'echo start >> {calls}\nwhile [ "${{1#-}}" != "$1" ]; do shift; done\n{unit}\n',
     )
+    _shim(bin_dir, "systemctl", "exit 3\n")
     _shim(
         bin_dir,
         "git",
@@ -351,8 +379,9 @@ def test_the_run_script_installs_once_and_a_second_send_only_waits(tmp_path) -> 
             text = text.replace(real, here)
         return text
 
-    (root / "state" / "state").write_text("prepared\n", encoding="utf-8")
-    script = localize(lightsail_install.run_script(lightsail_install.Source(ref="v1.2.3"), 30, 1))
+    state_file.write_text(state + "\n", encoding="utf-8")
+    source = lightsail_install.Source(ref="v1.2.3")
+    script = localize(lightsail_install.run_script(source, 30, 1))
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
 
     def send() -> str:
@@ -366,6 +395,29 @@ def test_the_run_script_installs_once_and_a_second_send_only_waits(tmp_path) -> 
         )
         return lightsail_install.parse_state(done.stdout)
 
+    def started() -> list[str]:
+        return calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+
+    return send, started
+
+
+@_POSIX_SHELL
+def test_the_run_script_installs_once_and_a_second_send_only_waits(tmp_path) -> None:
+    send, started = _install_rig(tmp_path, "prepared")
     assert send() == "done"
     assert send() == "done"
-    assert calls.read_text(encoding="utf-8").splitlines() == ["start"]
+    assert started() == ["start"]
+
+
+@_POSIX_SHELL
+def test_an_install_a_reboot_ended_is_started_again(tmp_path) -> None:
+    send, started = _install_rig(tmp_path, "installing")
+    assert send() == "done"
+    assert started() == ["start"]
+
+
+@_POSIX_SHELL
+def test_a_wait_on_an_install_that_stopped_ends_at_once(tmp_path) -> None:
+    send, started = _install_rig(tmp_path, "prepared", run_unit=False)
+    assert send() == "failed: install stopped"
+    assert started() == ["start"]

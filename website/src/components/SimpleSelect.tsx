@@ -84,8 +84,9 @@ export interface SimpleSelectProps {
    *  label (a short name where the list row spells out more). Pointer path only:
    *  a native select always shows its option text. */
   triggerContent?: React.ReactNode
-  /** `title`: a borderless control that reads as a page title. */
-  variant?: 'title'
+  /** `title`: a borderless control that reads as a page title. `dense`: no vertical
+   *  padding, for a caller whose `className` sets a small height. */
+  variant?: 'title' | 'dense'
   /** Keep every plain-text row of the open list on one line: a label that does
    *  not fit is cut with an ellipsis and shows in full on hover (`title`). The
    *  full text stays in the DOM, so a screen reader still reads all of it. Radix
@@ -140,6 +141,10 @@ export interface SimpleSelectProps {
    *  does not say why is itself the defect, so the reason must reach a screen
    *  reader, not just sighted users. */
   'aria-describedby'?: string
+  /** Runs as the open list closes, before the focus goes back to the trigger; for a
+   *  pick that opens a dialog (`useMenuOpensDialog`). Radix path only: a native list
+   *  never takes the focus from its select. */
+  onCloseAutoFocus?: (event: Event) => void
   /** Full trigger text for controls whose visible label may be ellipsized. */
   title?: string
   /** A find_ui marker (`{...uiLocation(id)}` at the call site), forwarded to
@@ -148,7 +153,7 @@ export interface SimpleSelectProps {
   'data-ui-location'?: string
 }
 
-const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, optionIcons, optionNotes, optionSublines, optionDisabled, wrapSublines, value, onChange, action, clearLabel, triggerFallback, labelsInListOnly, triggerContent, variant, truncateLabels, optionBadges, disabled, busy, style, id, className, contentClassName, 'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy, title, 'data-ui-location': uiLocationId }: SimpleSelectProps, forwardedRef: ForwardedRef<HTMLElement>) {
+const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, optionIcons, optionNotes, optionSublines, optionDisabled, wrapSublines, value, onChange, action, clearLabel, triggerFallback, labelsInListOnly, triggerContent, variant, truncateLabels, optionBadges, disabled, busy, style, id, className, contentClassName, 'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy, title, onCloseAutoFocus, 'data-ui-location': uiLocationId }: SimpleSelectProps, forwardedRef: ForwardedRef<HTMLElement>) {
   const isTouch = useIsTouchDevice()
   // While busy the control refuses picks but stays focusable, so native
   // `disabled` is dropped; the refusal is carried by the `aria-*` attributes and
@@ -265,7 +270,7 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
         </SelectTrigger>
         {/* eslint-disable-next-line shadcn/require-static-classes -- forwards the caller's
             `contentClassName` prop unchanged; the lint reads the classes at each call site. */}
-        <SelectContent className={contentClassName}>
+        <SelectContent className={contentClassName} onCloseAutoFocus={onCloseAutoFocus}>
           {action && (
             <SelectItem value={ACTION_SENTINEL} className="text-accent data-[state=checked]:bg-transparent">
               {action.label}

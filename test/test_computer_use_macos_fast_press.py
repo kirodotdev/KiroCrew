@@ -8,8 +8,10 @@ runs through the fake frameworks on every host.
 
 from __future__ import annotations
 
+import importlib
+from contextlib import contextmanager
 from dataclasses import replace
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import pytest
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
@@ -34,8 +36,16 @@ from test_computer_use_macos_press_timeout import (
     _text_in_wrappers,
 )
 
-from kiro_crew.computer_use import backend, macos_driver, snapshot_macos, structured
+from kiro_crew.computer_use import (
+    backend,
+    effect,
+    macos_driver,
+    macos_skylight,
+    snapshot_macos,
+    structured,
+)
 from kiro_crew.computer_use.types import AppRef, DriverResult
+from kiro_crew.testing.clock import ManualClock
 
 pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles")
 
@@ -188,6 +198,55 @@ def test_text_stops_where_the_app_moves_the_focus(
     result, refusal, sent = _guarded(lambda: DRIVER.type_text(_APP, rec, "hello"))
     assert (result.ok, len(_posts(fakes)), sent) == (False, 2 * taken, bool(taken))
     assert (f"after {taken} of 5" in result.text, refusal) == (True, "")
+
+
+@pytest.mark.parametrize("ends", ["", "stop", "focus"])
+def test_text_for_an_app_behind_another_one_asks_before_each_character_of_each_part(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, ends: str
+) -> None:
+    """It goes out in parts of 200 while the app's window is borrowed, and ends inside one."""
+    rec, handle = _button(fakes, _PRESS_LADDER)
+    focus = _focuses(fakes, monkeypatch, handle)
+    # The app says that the window of the call is still its focused one.
+    fakes.ax.attrs[(_H_ELEMENT, "AXFocusedWindow")] = fakes.new_element()
+    monkeypatch.setattr(macos_driver.macos_ffi, "ax_window_id", lambda _w: _APP.window_id)
+    clock = ManualClock()
+    typing = importlib.import_module("kiro_crew.computer_use.type_text_macos")
+    clock.install(monkeypatch, effect)
+    clock.install(monkeypatch, typing)
+    window: "list[str]" = []
+
+    @contextmanager
+    def key_window(_pid: int, _window_id: int) -> "Iterator[bool]":
+        window.append("borrowed")
+        try:
+            yield True
+        finally:
+            window.append("given back")
+
+    monkeypatch.setattr(macos_skylight, "key_window", key_window)
+    monkeypatch.setattr(typing, "is_native", lambda _element: True)
+    for read in ("_read_own", "_read_window"):
+        monkeypatch.setattr(typing, read, lambda *_a: None)
+    held, gate, gates, last = snapshot_macos.holds_focus, structured.gate, [], 250
+
+    def look(app: AppRef, element: object) -> bool:
+        if ends == "focus" and len(_posts(fakes)) >= 2 * last:
+            focus(fakes.new_element())
+        return held(app, element)
+
+    monkeypatch.setattr(snapshot_macos, "holds_focus", look)
+    monkeypatch.setattr(
+        structured, "gate", lambda **kw: (gates.append(len(_posts(fakes)) // 2), gate(**kw))
+    )
+    leave = structured.Leave(lambda: ends != "stop" or len(_posts(fakes)) < 2 * last)
+    with structured._collecting(None, leave):
+        result = DRIVER.type_text(_APP, rec, "x" * 300)
+    typed = last if ends else 300
+    assert (result.ok, len(_posts(fakes))) == (not ends, 2 * typed)
+    assert (f"after {typed} of 300" in result.text) is bool(ends)
+    assert gates == [0, 0, 200], "before the focus and before each part"
+    assert window == ["borrowed", "given back"]
 
 
 def test_a_stop_while_the_app_answers_about_its_focus_sends_no_more(

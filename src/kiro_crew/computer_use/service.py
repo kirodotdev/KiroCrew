@@ -327,6 +327,11 @@ class ComputerUseService:
         result = self.backend.app_windows(app)
         return result.apps if result.ok else None
 
+    def window_names(self, app: AppRef) -> "dict[int, str]":
+        """What names each window of *app* in ``app``, by window id, as in the list."""
+        windows = self.backend.with_windows((replace(app, named=""),))
+        return {ref.window_id: ref.named for ref in windows if ref.named}
+
     def blocking_window(self, app: AppRef) -> "AppRef | None":
         """The dialog holding *app*'s input from the backend, or ``None`` if none or unknown."""
         result = self.backend.blocking_window(app)
@@ -338,10 +343,9 @@ class ComputerUseService:
         point: "tuple[float, float]",
         *,
         origin: "tuple[float, float, float, float]",
-        text_limit: int,
     ) -> "PointHit | str":
         """The control the backend's live hit test finds at *point*, or its refusal."""
-        return self.backend.point_target(app, point, origin=origin, text_limit=text_limit)
+        return self.backend.point_target(app, point, origin=origin)
 
     def probe_permissions(self) -> PermissionProbe:
         """ADVISORY permission hints. Never a gate — see :class:`PermissionProbe`."""
@@ -366,17 +370,20 @@ class ComputerUseService:
         has exactly one failure shape to render regardless of whether the driver
         returned ``ok=False`` or the platform has no driver at all.
         """
-        return self.list_apps_noted()[0]
+        result = self.backend.list_apps()
+        self._require_ok(result)
+        return result.apps
 
     def list_apps_noted(self) -> tuple[tuple[AppRef, ...], str]:
-        """:meth:`list_apps`, and the note the driver gave with it.
+        """:meth:`list_apps` for the tool: each app followed by its windows where it has
+        several (:meth:`ComputerUseBackend.with_windows`), and the note the driver gave.
 
         The note says the listing could not read every app in full, so an app it
         leaves out may still be open; it is empty otherwise.
         """
         result = self.backend.list_apps()
         self._require_ok(result)
-        return result.apps, result.text
+        return self.backend.with_windows(result.apps), result.text
 
     def resolve_app(self, query: str) -> AppRef:
         """Resolve *query* (display name or bundle id) to one application."""
@@ -474,7 +481,8 @@ class ComputerUseService:
         # Stamp the budget this walk actually used, so the drift-verification
         # re-walk can reproduce the SAME tree rather than the config default. See
         # ``Snapshot.walk_budget`` and :meth:`verify_fingerprint`.
-        snap = replace(snap, walk_budget=req)
+        # With the rows this walk read of a list, or none: *req* can be that of a walk before.
+        snap = render.cleaned(replace(snap, walk_budget=replace(req, rows=snap.rows)))
         turn = active_turn()
         put = partial(self.index.put, snap, session_key=session_key, turn=turn)
         if turn:
@@ -550,6 +558,7 @@ class ComputerUseService:
         fresh = result.snapshot
         if fresh is None:
             raise ComputerUseError(f"the driver returned no state for '{app.label}'")
+        fresh = render.cleaned(fresh)
         before = render.fingerprint(rec)
         try:
             now_rec = self.index.resolve(fresh, rec.index)
@@ -579,8 +588,12 @@ class ComputerUseService:
             if rec is None:
                 raise
             now = exc.fact.now
-            described = None if now is None else render.describe_record(now)
-            raise self._drifted(app, rec, described, session_key=session_key) from None
+            # By its role: it was read alone, with nothing around it that would tell a
+            # credential, and the tree under the refusal shows it.
+            seen = None
+            if now is not None:
+                seen = f"another {render.describe_record(replace(now, title=''))}"
+            raise self._drifted(app, rec, seen, session_key=session_key) from None
 
     def _drifted(
         self, app: AppRef, rec: ElementRec, now: "str | None", *, session_key: str

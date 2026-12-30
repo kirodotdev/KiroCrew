@@ -506,6 +506,11 @@ export default [
               // Translating it would turn a retained credential into a new value.
               String.raw`^\[REDACTED\]$`,
 
+              // What the gateway answers in place of a saved MCP header or env value
+              // (`MCP_REDACTED_HEADER_VALUE`), compared to tell a kept value from a typed
+              // one. Never shown: a translated one would save the mark as the value.
+              String.raw`^\[REDACTED: credential\]$`,
+
               // The open prefix every server redaction mark starts with (`[REDACTED: credential]`
               // and the like), matched with `startsWith`/`includes` to tell a masked text from
               // a plain one, e.g. `REDACTION_MARK` in store/chat/crewApiItems.ts. Never shown:
@@ -1355,6 +1360,9 @@ export default [
               // LexicalComposerInput.tsx), zero baseline entries touched, so the
               // exemption hands back no other file's debt.
               'namespace',
+              // `namedCurve: 'P-256'` -- the Web Crypto name of an elliptic curve,
+              // matched by value. One occurrence in the tree, no baseline entry.
+              'namedCurve',
               // `error` on a VALIDATION RESULT object (`{ ok: false, error }`) — the
               // same class as `errors.push` in `callees` above, and exempt for the same
               // reason. A user-facing failure message belongs in a toast or a rendered

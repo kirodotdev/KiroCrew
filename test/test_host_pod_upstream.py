@@ -12,6 +12,8 @@ failed fetch says whether the host could not reach the upstream or was not allow
 from __future__ import annotations
 
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -22,6 +24,7 @@ from kiro_crew.cloud import host_pod_bundle as hb
 from kiro_crew.cloud import host_pod_job as job_mod
 from kiro_crew.cloud import host_pod_scripts as hps
 from kiro_crew.cloud import host_pod_upstream as hpu
+from kiro_crew.testing.wait import default_timeout
 
 ALLOWED = [
     ec2.PUBLIC_REPO_URL,
@@ -238,3 +241,97 @@ def test_reading_a_checkout_never_fetches_from_a_promisor(tmp_path, monkeypatch)
     monkeypatch.setattr(rl, "popen_limited", _spy)
     hb._git(str(tmp_path), "--version")
     assert seen == ["1"]
+
+
+def test_every_remote_git_reads_as_a_promisor_is_one(repo) -> None:
+    """A valueless or numeric ``promisor``, a ``partialclonefilter`` and ``core.partialclone``.
+
+    Written by hand, as ``git clone --filter`` never writes them, and each read by git as a
+    promisor remote; an empty ``promisor`` is false to git and is not one.
+    """
+    config = repo / ".git" / "config"
+    config.write_text(
+        config.read_text(encoding="utf-8")
+        + '[remote "Bare"]\n\tpromisor\n[remote "empty"]\n\tpromisor =\n'
+        + '[remote "num"]\n\tpromisor = 2\n[remote "filt"]\n\tpartialclonefilter = blob:none\n'
+        + "[core]\n\tpartialclone = older\n",
+        encoding="utf-8",
+    )
+    assert hb.promisor_remotes(str(repo)) == ["Bare", "filt", "num", "older"]
+
+
+def test_a_config_listing_over_its_cap_is_refused_never_read_as_empty(monkeypatch) -> None:
+    monkeypatch.setattr(hb, "_git", lambda *a, **k: (0, b"a" * ((1 << 20) + 1), b""))
+    for read in (hb.promisor_remotes, hb.upstream):
+        with pytest.raises(hb.BundleRefused) as caught:
+            read("/nowhere")
+        assert caught.value.code == "git_failed" and "over the listing cap" in caught.value.detail
+
+
+def test_a_remote_url_is_checked_whole_not_its_first_line(repo) -> None:
+    """The checkout's own fetch uses the whole URL, so the whole URL is what is checked."""
+    _remote(repo, "origin", "https://git.example.test/team/fork.git")
+    _git(repo, "config", "remote.origin.url", "https://git.example.test/team/fork.git\nx")
+    with pytest.raises(hb.BundleRefused) as caught:
+        hb.upstream(str(repo))
+    assert caught.value.code == hpu.UPSTREAM_NOT_ALLOWED
+
+
+def test_a_branch_a_tag_shares_its_name_with_still_finds_the_remote_it_tracks(repo) -> None:
+    _remote(repo, "origin", "https://git.example.test/team/origin.git")
+    _remote(repo, "team", "https://git.example.test/team/fork.git")
+    _git(repo, "config", "branch.feature.remote", "team")
+    _git(repo, "tag", "feature")
+    assert hb.upstream(str(repo)).remote == "team"
+
+
+def test_a_branch_switch_after_the_check_keeps_the_upstream_of_the_branch_checked(
+    repo, monkeypatch
+) -> None:
+    """HEAD moves to another branch, which tracks another remote, right after its commit is read."""
+    commit = _git(repo, "rev-parse", "HEAD")
+    _remote(repo, "mine", "https://git.example.test/team/mine.git")
+    _git(repo, "config", "branch.feature.remote", "mine")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "other")
+    _git(repo, "branch", "other")
+    _git(repo, "reset", "-q", "--soft", commit)
+    _git(repo, "remote", "add", "theirs", "https://git.example.test/team/theirs.git")
+    _git(repo, "update-ref", "refs/remotes/theirs/main", "other")
+    _git(repo, "config", "branch.other.remote", "theirs")
+    real = hb._git
+
+    def _switch_after_the_head_read(checkout: str, *args: str, **kwargs):
+        answer = real(checkout, *args, **kwargs)
+        if args == ("rev-parse", "--verify", "HEAD^{commit}"):
+            _git(repo, "symbolic-ref", "HEAD", "refs/heads/other")
+        return answer
+
+    monkeypatch.setattr(hb, "_git", _switch_after_the_head_read)
+    bundle = hb.build(str(repo), commit)
+    assert (bundle.mode, bundle.upstream_url) == (
+        "github",
+        "https://git.example.test/team/mine.git",
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the host job runs on POSIX")
+def test_the_host_fetches_a_default_branch_named_like_a_refspec_word(tmp_path, monkeypatch) -> None:
+    """``git fetch origin tag`` reads ``tag`` as the word that names a tag, not the branch."""
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _git(seed, "init", "-q", "-b", "tag")
+    _git(seed, "commit", "-q", "--allow-empty", "-m", "first")
+    public = tmp_path / "public.git"
+    _git(tmp_path, "clone", "-q", "--bare", str(seed), str(public))
+    root = tmp_path / "hostroot"
+    root.mkdir()
+    clone = Path(job_mod.job_env.clone_dir(str(root), f"file://{public}"))
+    clone.parent.mkdir(parents=True)
+    _git(tmp_path, "clone", "-q", "--no-checkout", f"file://{public}", str(clone))
+    _git(seed, "commit", "-q", "--allow-empty", "-m", "second")
+    _git(seed, "push", "-q", str(public), "refs/heads/tag")
+    commit = _git(seed, "rev-parse", "HEAD")
+    monkeypatch.setattr(job_mod, "ROOT", str(root))
+    deadline = time.monotonic() + default_timeout()
+    job_mod.fetch(f"file://{public}", commit, "", deadline, "tag", "pod")
+    assert _git(clone, "rev-parse", job_mod.IN_REF + "pod") == commit

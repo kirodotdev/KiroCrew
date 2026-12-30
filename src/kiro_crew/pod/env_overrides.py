@@ -8,8 +8,11 @@ answer from a reply script, so an error state can be reproduced and screenshotte
 inside a pod.
 
 Only the keys in :data:`ALLOWED_KEYS` are accepted. Each one names a test seam,
-never a credential, so nothing secret can travel this way and the scrub in
-``build_pod_env`` still holds for every other variable. The values are recorded
+never a credential, so nothing secret can travel this way. Every other inherited
+variable goes through the scrub in ``build_pod_env``, which drops named channel
+prefixes, the loader's credential roster and non-AWS names ending in ``_TOKEN``,
+``_API_KEY``, ``_SECRET``, ``_PASSWORD`` or ``_PAT`` (bar a short pass-through
+list); a secret whose name matches none of those is not caught. The values are recorded
 in the pod's env file under the same names, beside ``PORT=`` and ``SEED=``, and
 every ``pod up`` rewrites all of them: a key the command does not name is
 cleared, so a double never outlives the ``up`` that asked for it. ``pod restart``

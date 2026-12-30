@@ -29,8 +29,12 @@ FACTS = {"destination": "b@box", "user": "builder"}
 _PRESS: dict[str, Any] = {"answer": True, "asked": []}
 
 
-async def deliver_owner_question(self: Any, request_id: str, text: str, session_key: str) -> Any:
+async def deliver_owner_question(
+    self: Any, request_id: str, text: str, session_key: str, on_posted: Any = None
+) -> Any:
     _PRESS["asked"].append((request_id, text, session_key))
+    if _PRESS["answer"] is not None and on_posted is not None:
+        on_posted()
     return _PRESS["answer"]
 
 
@@ -80,6 +84,7 @@ def flow_ready(monkeypatch) -> list[Any]:
         spec.__class__(**{**spec.__dict__, "resolve": resolve}),
     )
     monkeypatch.setattr(flow, "_declared_kinds", lambda app: frozenset({"host.attach"}))
+    monkeypatch.setattr("kiro_crew.apps.manager.is_app_enabled", lambda app: True)
     monkeypatch.setattr(flow, "_app_label", lambda app: "Fleet")
     monkeypatch.setattr(flow, "CARRIERS", [channel_carrier.CARRIER])
     monkeypatch.setattr(flow, "DECIDERS", [])
@@ -216,7 +221,10 @@ def test_a_channel_with_no_prompt_cannot_ask(flow_ready) -> None:
 def test_a_yes_on_changed_facts_does_nothing(flow_ready) -> None:
     original = _PRESS["answer"]
 
-    async def moved(self: Any, request_id: str, text: str, session_key: str) -> Any:
+    async def moved(
+        self: Any, request_id: str, text: str, session_key: str, on_posted: Any = None
+    ) -> Any:
+        on_posted()
         flow_ready[0]["user"] = "root"
         return original
 
@@ -273,7 +281,10 @@ def test_a_late_yes_on_the_channel_acts_and_tells_the_asking_chat(flow_ready, mo
     async def scenario() -> tuple[dict, Any]:
         gate = asyncio.Event()
 
-        async def slow(self: Any, request_id: str, text: str, session_key: str) -> Any:
+        async def slow(
+            self: Any, request_id: str, text: str, session_key: str, on_posted: Any = None
+        ) -> Any:
+            on_posted()
             await gate.wait()
             return True
 
@@ -318,3 +329,49 @@ def test_a_cutover_line_shows_each_path_whole_so_two_worktrees_never_read_alike(
     assert first != second
     assert stem + "/one" in first and stem + "/two" in second
     assert "…" not in first
+
+
+@pytest.mark.parametrize("posts", [False, True], ids=["post failed", "posted"])
+def test_a_tool_that_does_not_wait_hears_asked_only_once_the_prompt_is_posted(
+    flow_ready, posts
+) -> None:
+    async def scenario() -> tuple[dict, list[str]]:
+        gate = asyncio.Event()
+        events: list[str] = []
+
+        async def ask_slowly(
+            self: Any, request_id: str, text: str, session_key: str, on_posted: Any = None
+        ) -> Any:
+            for _ in range(20):
+                await asyncio.sleep(0)  # the post takes some turns of the loop
+            events.append("post")
+            if not posts:
+                return None
+            on_posted()
+            await gate.wait()
+            return False
+
+        globals()["deliver_owner_question"], saved = ask_slowly, globals()["deliver_owner_question"]
+        try:
+            state = SimpleNamespace()
+            out = await flow.handle(
+                state,
+                app=APP,
+                tool="fleet_attach",
+                kind="host.attach",
+                args={"destination": "b@box"},
+                chat=CHAT,
+                wait_secs=0,
+            )
+            events.append("answered")
+            gate.set()
+            return out, events
+        finally:
+            globals()["deliver_owner_question"] = saved
+
+    out, events = asyncio.run(scenario())
+    assert events == ["post", "answered"]
+    if posts:
+        assert out["state"] == flow.ASKED
+    else:
+        assert (out["state"], out["code"]) == (flow.REFUSED, flow.NO_APPROVAL_SURFACE)

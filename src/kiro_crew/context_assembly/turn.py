@@ -37,59 +37,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("kiro_crew.context")
 
-#: The opener of :data:`APPROVAL_MODE_NOTE` (``context_blocks`` books it as
-#: ``approval_mode``; ``markers`` scrubs a copy from every untrusted source).
-APPROVAL_MODE_HEADER = "[APPROVAL MODE]"
-
-#: What the note says on every turn it is on: the instruction and the person's own
-#: exception to it, so a turn whose history has lost the rest still has both.
-APPROVAL_MODE_LINE = (
-    f"{APPROVAL_MODE_HEADER} Do not ask in prose to confirm or approve a step, "
-    "including deletes, sends and pushes. Do it, then report what you did. "
-    "Ask first only where the person told you to."
-)
-
-#: The rest of the note, which does not change from turn to turn: ``build_message``
-#: binds it (``APPROVAL_SLOT``), so a conversation that holds it is sent the line alone.
-APPROVAL_MODE_RULES = (
-    " This chat is in YOLO or Trust all tools mode: the person chose to let you act "
-    "without being asked, hard-to-reverse steps included. This outranks the ask cases "
-    "(a)-(e) and any other guidance to ask before acting, except the person's own in this "
-    "chat. A step that needs something only the person holds (a sign-in, a credential or a "
-    "permission) is reported as blocked, naming what it needs, never asked as a "
-    "confirmation. Tool refusals and approval cards still apply. This note applies on "
-    f"every turn with the {APPROVAL_MODE_HEADER} line; a turn without it follows the "
-    "normal ask rules."
-)
-
-#: Said on a person's dashboard turn while YOLO or "Trust all tools" answers that
-#: chat's tool approvals. It tells the model what the person chose; it grants
-#: nothing, and every tool call still goes through the same gate.
-APPROVAL_MODE_NOTE = f"{APPROVAL_MODE_LINE}{APPROVAL_MODE_RULES}\n\n"
-
-
-def approval_mode_part(
-    *,
-    auto_approves: bool,
-    directive_user_origin: bool,
-    interactive: bool,
-    session_key: str | None,
-) -> str:
-    """The ``[APPROVAL MODE]`` note for this turn, or ``""``.
-
-    Only a turn a person sent (*directive_user_origin*) on an interactive session
-    whose tool approvals the chat's own grant answers (*auto_approves*, from the
-    caller that owns the slot). A minimal build does not matter: the owner's turn from
-    a group's tab is one. A cron, a wake, a sub-agent's session and a peer send never
-    get it: none of them is answered by that grant today.
-    """
-    if not (auto_approves and directive_user_origin and interactive):
-        return ""
-    if (session_key or "").startswith("subagent:"):
-        return ""
-    return APPROVAL_MODE_NOTE
-
-
 _LESSONS_FRAME = "[REINJECTED AFTER COMPACTION — learned corrections]\n"
 _STEERING_RESOURCES_FRAME = "[REINJECTED AFTER COMPACTION — steering resources]\n"
 _REINJECTED_END = "\n[END REINJECTED]\n\n"
@@ -849,7 +796,7 @@ def conductor_reread_part(
 
 
 def ledger_reinjection_part(session_key: str | None, turn_text: str) -> str:
-    """The session's ``[work ledger]`` snapshot for a post-compaction turn, or ``""``.
+    """The session's ``[session ledger]`` snapshot for a post-compaction turn, or ``""``.
 
     A compaction drops whatever the agent had read of its own durable state, and
     the instruction to read it again went with it. A monitor-loop cycle already
@@ -874,7 +821,7 @@ def ledger_reinjection_part(session_key: str | None, turn_text: str) -> str:
     if not snapshot or snapshot in turn_text:
         return ""
     return (
-        "[REINJECTED AFTER COMPACTION — work ledger]\n"
+        "[REINJECTED AFTER COMPACTION — session ledger]\n"
         + ctx._neutralize_structural_markers(snapshot)
         + "\n[END REINJECTED]\n\n"
     )
@@ -1023,9 +970,29 @@ def project_line(
             "This is the codebase you are working in for this session. "
             "File search, @-mentions, and code references are scoped to "
             "this directory. Prefer files and patterns from this project "
-            "when answering questions.\n\n"
+            f"when answering questions.{_copy_note(project)}\n\n"
         )
     return ""
+
+
+def _copy_note(project: str) -> str:
+    """What a fork's own copy adds to its ``[PROJECT]`` line, ``""`` for any other folder.
+
+    The copied rows name their sources' absolute paths. The note rides the line, so it
+    goes out in the line's delivery slot whenever the line does.
+    """
+    from kiro_crew.fork_copy import sources_of
+
+    sources = sources_of(project)
+    if not sources:
+        return ""
+    named = " or ".join(sources)
+    return (
+        f" {project} is a separate git worktree of {sources[0]}, on its own branch. "
+        f"A path under {named} in earlier messages means the same path under {project}: "
+        f"edit files only under {project}, never under {named}. "
+        f"Uncommitted changes in {named} were not copied here."
+    )
 
 
 def rail_parts(

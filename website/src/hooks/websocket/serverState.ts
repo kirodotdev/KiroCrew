@@ -26,7 +26,9 @@ import { CHANGE_CARDS_QUERY_PREFIX } from '../../api/cards'
 import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { slotChangeUrls } from '../../utils/pullRequestLinks'
 import { dashboardSessionKey, SESSION_CONTROL_STATUS_KEY } from '../useSessionControls'
+import { memberSlugOfSlot } from '../unreadOnAttention'
 import { NOTIFICATION_DND_KEY } from '../useNotificationDnd'
+import { NOTIFICATION_BOT_RULES_KEY } from '../../api/noteFeedback'
 import { DESKTOP_AGENT_CONFIG_QUERY_KEY, DESKTOP_AGENT_STATE_QUERY_KEY, DUPLEX_VOICE_CHOICE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import type { ChatSlot, PullRequestStatusBatch } from '../../types'
 import { emitArtifactDeleted } from './browserEvents'
@@ -175,6 +177,13 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   MCP_SERVERS_TARGET,
 ]
 
+/** What Remote Crew reads of the launches and the crews they made. */
+const CLOUD_LAUNCH_READS: readonly RefreshTarget[] = [
+  { queryKey: ['cloud', 'launches'] },
+  { queryKey: ['cloud', 'launch'] },
+  { queryKey: ['instances'], exact: true },
+]
+
 /** The narrow kinds, each with the only caches its writers change. `crons` and
  *  `cron_history` are pushed on every cron edit and at the start and end of
  *  every run, and re-reading all of `ALL_TARGETS` for them refetched every
@@ -205,6 +214,9 @@ const NARROW_KINDS: Readonly<Record<string, readonly RefreshTarget[]>> = {
   // Pushed when the decision model starts or stops failing. Only the consent answer, which
   // holds the points, is re-read: the provider answer asks each edition model anew.
   decisions_failure: [],
+  // Pushed when an app's host is asked to go or its removal is recorded, which no
+  // poll of a finished launch would see. Its reads are `CLOUD_LAUNCH_READS`.
+  cloud_launches: [],
 }
 
 /** What the Decisions card writes its lines from (`refreshDecisionsReads`). Each read of
@@ -393,6 +405,7 @@ export function invalidateRefreshQueries(
   if (cronsNamed) onCronsStale?.()
   // Settings > Voice and the speed control read the voice config through this.
   if (kinds.includes('voice')) refreshDashboardReads(qc, VOICE_CONFIG_KEY)
+  if (kinds.includes('cloud_launches')) for (const target of CLOUD_LAUNCH_READS) qc.invalidateQueries(target)
 }
 
 /** Re-read one slot's pins, or every slot's when no slot is named, on this
@@ -449,8 +462,10 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['artifact-versions'], predicate: onOpenPage })
   queryClient.invalidateQueries({ queryKey: ['artifact-events'] })
   queryClient.invalidateQueries({ queryKey: ['artifact-comments'] })
-  // A Do Not Disturb change made while the socket was down has no frame replay.
+  // A Do Not Disturb change made while the socket was down has no frame replay,
+  // and neither has a learned rule made or undone meanwhile.
   queryClient.invalidateQueries({ queryKey: NOTIFICATION_DND_KEY })
+  refreshDashboardReads(queryClient, NOTIFICATION_BOT_RULES_KEY)
   // Same one-shot problem for the artifact library: `artifact_update`
   // frames pushed while the socket was down were never delivered, and a
   // list query that ERRORED during the gap (gateway restart 403s /
@@ -495,6 +510,9 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // instead). Exact: the versions and update-job reads under the same prefix
   // ask every connected crew.
   queryClient.invalidateQueries({ queryKey: ['instances'], exact: true })
+  // A `cloud_launches` frame pushed while the socket was down has no replay.
+  queryClient.invalidateQueries({ queryKey: ['cloud', 'launches'] })
+  queryClient.invalidateQueries({ queryKey: ['cloud', 'launch'] })
   // `credential_redaction_changed` is pushed to CONNECTED owner sockets
   // with no replay, so a flip made from another window while this socket
   // was down never reached this document. Re-read the switch and, ONLY if
@@ -683,7 +701,8 @@ export function handleDashboardMoved(queryClient: QueryClient, data: FrameData):
 }
 
 /** A slot's crew log grew (`slot_projection` or `slot_fold`), so the root session
- *  pages over it must re-read. *roots* is the frame's slot and every slot it was
+ *  pages over it, and the Bot page over a Bot's thread, must re-read. *roots* is
+ *  the frame's slot and every slot it was
  *  created under, as for the work board: a worker's report moves its conductor's
  *  items. The gateway sends no `dashboard_instance_changed` for a ledger write --
  *  that frame is only for an adopted or moved page -- so without this an open
@@ -691,10 +710,16 @@ export function handleDashboardMoved(queryClient: QueryClient, data: FrameData):
 export function handleSlotFoldMoved(queryClient: QueryClient, roots: readonly string[]): void {
   const cache = queryClient.getQueryCache()
   for (const root of roots) {
-    const key = [SESSION_DASHBOARD_QUERY_PREFIX, root]
+    if (!root) continue
+    // A Bot's thread (`member-<slug>`, or `member-<slug>.memory-<store>`) also
+    // moves that Bot's page, which is read by slug.
+    const slug = memberSlugOfSlot(root)
+    const keys = [[SESSION_DASHBOARD_QUERY_PREFIX, root], ...(slug ? [[MEMBER_DASHBOARD_QUERY_PREFIX, slug]] : [])]
     // Most slots have no Overview cached: skip them rather than send a no-op
     // invalidate per ancestor on every crew-log write.
-    if (root && cache.findAll({ queryKey: key }).length > 0) refreshDashboardReads(queryClient, key)
+    for (const key of keys) {
+      if (cache.findAll({ queryKey: key }).length > 0) refreshDashboardReads(queryClient, key)
+    }
   }
 }
 

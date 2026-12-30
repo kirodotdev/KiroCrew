@@ -74,6 +74,15 @@ def first_crewmate_was_created() -> bool:
     return isinstance(record, dict) and record.get("created") is True
 
 
+def first_crewmate_pending() -> bool:
+    """Whether the next rebuild may still create the first crewmate.
+
+    False on every install past its first start, where the marker stands. Creating it
+    writes ``config.json`` and opens a private memory store. One ``stat``.
+    """
+    return not _marker(FIRST_CREWMATE_MARKER).exists()
+
+
 def create_first_crewmate_once() -> None:
     """Create the first crewmate once, bound to the ordinary crewmate template.
 

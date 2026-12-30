@@ -32,6 +32,7 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
     _req,
     _stage_window,
     fakes_fixture,
+    keys_fixture,
 )
 from mcp_computer_helpers import fake_backend_fixture  # noqa: F401
 from mcp_computer_helpers import home_fixture  # noqa: F401
@@ -233,6 +234,7 @@ def _active(fakes: _Fakes, active: bool) -> None:
     fakes.ax.attrs[(_H_ELEMENT, "AXFrontmost")] = fakes.new_bool(active)
 
 
+@pytest.mark.usefixtures("keys")
 class TestMacOS:
     """The macOS driver, through the service, with the fake frameworks."""
 
@@ -386,6 +388,7 @@ class TestMacOS:
         assert asked == [4242]
 
 
+@pytest.mark.usefixtures("keys")
 class TestTheCmdShortcutCaveat:
     """macOS hands a Cmd shortcut to the frontmost app, so a background one may be lost.
 
@@ -435,6 +438,7 @@ class TestTheCmdShortcutCaveat:
         assert [args for args in reads if args[1] == "AXFrontmost"] == []
 
 
+@pytest.mark.usefixtures("keys")
 class TestOneFrontmostProbe:
     """A keyboard verb reads the frontmost probe at most once, and only when it needs it.
 
@@ -518,6 +522,9 @@ class TestOneFrontmostProbe:
 class _ActivationSpi:
     """The two SkyLight calls ``_begin_synthetic_focus`` makes, counted."""
 
+    #: As on a macOS without that call, so the app itself goes on being asked.
+    get_front_process = None
+
     def __init__(self) -> None:
         self.posted = 0
 
@@ -529,6 +536,7 @@ class _ActivationSpi:
         return 0
 
 
+@pytest.mark.usefixtures("keys")
 class TestTheActiveAppDecides:
     """The owner of the front normal window is not always the active app.
 

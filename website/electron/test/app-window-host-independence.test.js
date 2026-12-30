@@ -28,6 +28,7 @@ const HOST_FILES = [
   "app-window-placement.js",
   "app-window-preload.js",
   "app-window-prefs.js",
+  "app-window-route.js",
   "app-window-span.js",
   "dashboard-session.js",
   "shell-shortcut-reservations.js",

@@ -544,14 +544,18 @@ BASE_MEMBERS: dict[str, tuple[str, bool, str]] = {
     "deliver_owner_question": (
         "function",
         True,
-        "(self, request_id: 'str', text: 'str', session_key: 'str') -> 'bool | str | None'",
+        (
+            "(self, request_id: 'str', text: 'str', session_key: 'str', on_posted: "
+            "'Callable[[], None] | None' = None) -> 'bool | str | None'"
+        ),
     ),
     "deliver_spawn_approval": (
         "function",
         True,
         (
             "(self, request_id: 'str', description: 'str', parent_session_key: 'str', *, "
-            "header: 'str' = '') -> 'bool | HostSpawnDecision | None'"
+            "header: 'str' = '', on_posted: 'Callable[[], None] | None' = None) -> "
+            "'bool | HostSpawnDecision | None'"
         ),
     ),
     "handle_message": (

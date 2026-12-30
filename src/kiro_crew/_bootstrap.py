@@ -49,13 +49,14 @@ from pathlib import Path
 from typing import Callable, NoReturn, TextIO, TypeVar
 
 # Module scope, not function-local: these are the only package imports this file
-# can safely make at import time. dep_sync, desktop_stdio and stdlib_shadow import
-# the standard library only (each asserted by a test) and `version_line` needs nothing beyond
-# the package itself (`kiro_crew.__init__` imports only the standard library), so
+# can safely make at import time. dep_sync, desktop_stdio, pythonpath_anchor and
+# stdlib_shadow import the standard library only (each asserted by a test) and
+# `version_line` needs nothing beyond the package itself (`kiro_crew.__init__` imports only the standard library), so
 # none can raise the ModuleNotFoundError this file exists to heal.
 from kiro_crew import dep_sync, version_line
 from kiro_crew.desktop_stdio import redirect_desktop_stdio
 from kiro_crew.inherited_signal_ignores import kept_across_exec, release_inherited_ignores
+from kiro_crew.pythonpath_anchor import anchor_pythonpath
 from kiro_crew.stdlib_shadow import refuse_if_stdlib_shadowed
 
 _PIP_TIMEOUT_SECS = 300
@@ -64,7 +65,16 @@ _T = TypeVar("_T")
 
 
 def _import_cli() -> Callable[[], None]:
-    """Import the real CLI entry (separated so tests can stub the failure)."""
+    """Import what runs this command line (separated so tests can stub the failure).
+
+    A plain gateway start comes from its own module, without the other commands.
+    """
+    if sys.argv[1:2] == ["gateway"]:
+        from kiro_crew.gateway_entry import slim_gateway
+
+        gateway = slim_gateway(sys.argv[1:])
+        if gateway is not None:
+            return gateway
     from kiro_crew.cli import main as cli_main
 
     return cli_main
@@ -178,6 +188,21 @@ def _argv_bytes() -> list[bytes]:
     return [os.fsencode(arg) for arg in sys.orig_argv[1:]]
 
 
+def prepare_gateway_imports() -> None:
+    """Make this process's imports the gateway's: from the boot image, with no cyclic GC.
+
+    The gateway's import graph is about 150,000 objects that all survive, and the cyclic
+    collector spends 0.2 s of a start in gen-2 passes over them. The start turns GC back
+    on, after freezing that heap, once the saved chats are back
+    (slack/gateway_runtime/saved_chats_barrier.py). The boot image also drops docstrings,
+    which the gateway never reads (kiro_crew.docstring_drop).
+    """
+    gc.disable()
+    from kiro_crew.boot_image import install
+
+    install()
+
+
 def main() -> None:
     """Import the real CLI, self-healing a stale editable install once."""
     # Before anything below can spawn (the self-heal runs pip): a SIGTERM
@@ -186,14 +211,18 @@ def main() -> None:
     # Before anything reads argv or the environment: under a legacy locale the
     # process restarts itself in UTF-8 mode here.
     reexec_in_utf8_mode()
+    # Before anything changes directory or spawns: a child started elsewhere must
+    # find what a relative PYTHONPATH named here.
+    anchor_pythonpath()
     # Windows desktop: aim stdout/stderr at the shell's launch log before
     # anything below prints or raises (no-op otherwise).
     redirect_desktop_stdio()
     # A stdlib name resolving from the launch directory, PYTHONPATH or a
     # site-packages tree is refused here, before `--version` and before the
-    # CLI import: the shadow is already loaded (`kiro_crew.__init__` imports
-    # asyncio), so nothing later can be trusted to fail in a readable way.
+    # CLI import: nothing that loads it can be trusted to fail in a readable way.
     refuse_if_stdlib_shadowed()
+    if sys.argv[1:2] == ["gateway"]:
+        prepare_gateway_imports()
     # Fast-path for bare `--version`: skip importing `kiro_crew.cli` (~250ms
     # of module-scope imports `--version` never uses) on the console-script
     # path. Mirrored by the `__main__` guard for `python -m`; only the bare
@@ -217,16 +246,6 @@ def main() -> None:
     from kiro_crew.port_env import refuse_unusable_port
 
     run_cli(refuse_unusable_port)
-    if sys.argv[1:2] == ["gateway"]:
-        # The gateway's import graph is ~150k objects, and the cyclic collector
-        # spends ~0.2 s of it in gen-2 passes over objects that all survive.
-        # Boot turns GC back on, after freezing that heap, once its socket is
-        # bound (slack/gateway_runtime/service_boot.py, run()).
-        gc.disable()
-        # The gateway never reads a docstring and keeps every module it loads.
-        from kiro_crew.docstring_drop import install
-
-        install()
     cli_main = _load_healing(_import_cli)
     run_cli(cli_main)
 

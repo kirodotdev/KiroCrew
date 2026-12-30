@@ -22,7 +22,7 @@ const MAIN_SOURCE = readFileSync(path.join(ROOT, "main.js"), "utf8");
 const REGISTRAR_SOURCE = readFileSync(path.join(ROOT, "ipc-registrar.js"), "utf8");
 const GATEWAY_SOURCE = readFileSync(path.join(ROOT, "gateway-supervisor.js"), "utf8");
 
-const BOOT_AWAITS = ["await gateway.start();", "await gateway.connect(mainWindow, "];
+const BOOT_AWAITS = ["await gatewayStart;", "await gateway.connect(mainWindow, "];
 const UPDATE_HANDLERS = [
   'ipcMain.handle("update:get-info"',
   'ipcMain.handle("update:check"',
@@ -76,7 +76,7 @@ test("every update:* IPC handler registers before the awaited gateway boot", () 
 test("ipc-registrar wires the overnight switch in as the auto-download preference", () => {
   assert.match(
     REGISTRAR_SOURCE,
-    /getAutoDownloadPreference:\s*\(\)\s*=>\s*preferenceGate\.allowed\(\)/,
+    /getAutoDownloadPreference:\s*\(version\)\s*=>\s*preferenceGate\.allowed\(\)\s*\|\|\s*installRetry\.waitsForQuit\(store, app\.getVersion\(\), version\),/,
     "ipc-registrar.js no longer hands initAutoUpdate the overnight switch (read through its preference gate). The module defaults it to FALSE, so without this line every desktop install silently drops to notify-only.",
   );
 });
@@ -136,7 +136,7 @@ test("liveness recovery stands down during an update install", () => {
   assert.match(
     REGISTRAR_SOURCE,
     /onInstallDispatched:\s*\(\)\s*=>\s*\{[\s\S]{0,200}?closeAppWindowsForUpdate\(\)/,
-    "ipc-registrar.js no longer closes the Crew Companion overlay at update dispatch -- it floats orphaned over the vanished dashboard during the quit handoff",
+    "ipc-registrar.js no longer closes the app windows at update dispatch -- they float orphaned over the vanished dashboard during the quit handoff",
   );
 });
 
@@ -161,7 +161,7 @@ test("a failed install re-arms gateway recovery", () => {
   assert.match(
     REGISTRAR_SOURCE,
     /onInstallFailed:\s*\(\)\s*=>\s*\{[\s\S]{0,200}?reopenAppWindowsAfterUpdate\(\)/,
-    "ipc-registrar.js no longer reopens the Crew Companion overlay when a failed install leaves the app running",
+    "ipc-registrar.js no longer reopens the app windows when a failed install leaves the app running",
   );
 });
 

@@ -15,7 +15,8 @@ Instance fields written: ``_active_run_id``, ``_cancel_grace_secs``, ``_cancel_t
 
 Instance fields read: ``_active_tool_calls``, ``_agent``, ``_background_launches``,
 ``_batch_window``, ``_last_stop_reason``, ``_permission_gate_events``, ``_process``,
-``_session_id``, ``_session_key``, ``_stdin_stalled``, ``_turn_done``, ``_turn_lock``.
+``_session_id``, ``_session_key``, ``_stdin_stalled``, ``_turn_done``, ``_turn_lock``,
+``prompt_unanswered``.
 """
 
 from __future__ import annotations
@@ -1838,3 +1839,9 @@ def has_unfinished_turn(self: AcpClient) -> bool:
     it still waits for such a turn's ack before the process is killed.
     """
     return not self._turn_done.is_set() and self._is_process_alive()
+
+
+def prompt_owed(self: AcpClient) -> bool:
+    """Whether the live engine has not answered the last prompt, followed here or given up."""
+    owed = self.prompt_unanswered and self._owed_prompt is not None
+    return owed and self._is_process_alive()

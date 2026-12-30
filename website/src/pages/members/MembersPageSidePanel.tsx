@@ -338,7 +338,7 @@ export function useMembersPageSidePanel({
   useEffect(() => { setOpenThreadMid(null) }, [confirmedSlot, threadsOn])
   const threadsQuery = useQuery({
     queryKey: threadsQueryKey(confirmedSlot || ''),
-    queryFn: () => threadsApi.summary(confirmedSlot),
+    queryFn: ({ signal }) => threadsApi.summary(confirmedSlot, signal),
     enabled: threadsOn && !!confirmedSlot,
     staleTime: 30_000,
   })

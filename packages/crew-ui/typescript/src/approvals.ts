@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { CrewApiError, listApprovals, listEvents, unwrap, type Approval, type Crew } from '@aws/kiro-crew';
+import { CrewApiError, getGrant, listApprovals, listEvents, unwrap, type Approval, type Crew } from '@aws/kiro-crew';
 
 import { useCrew } from './CrewProvider.js';
 import { allPages } from './pages.js';
@@ -12,6 +12,34 @@ function readPending(crew: Crew, conversation: string | undefined, signal: Abort
   ));
 }
 
+const isPaused = (error: unknown) => error instanceof CrewApiError && error.code === 'grant_paused';
+
+/**
+ * Waits until the owner has resumed the app's paused grant, or `signal` aborts. The gateway
+ * asks an app not to repeat a call it refused with `grant_paused`; the grant itself is the
+ * one thing a paused app may read, so this reads that. Rejects when the grant cannot be
+ * read and asking again would not help, for example once it is revoked. Resolves to whether
+ * it saw the pause: the gateway also refuses an installed App that is turned off with
+ * `grant_paused`, and that App's grant can still read as active.
+ */
+async function untilResumed(crew: Crew, signal: AbortSignal): Promise<boolean> {
+  const wait = backoff();
+  let seen = false;
+  for (;;) {
+    await sleep(wait.next(), signal);
+    if (signal.aborted) return seen;
+    try {
+      const grant = await bounded(signal, async (signal) => unwrap(await getGrant({ client: crew.client, signal })));
+      if (grant.status !== 'paused') return seen;
+      seen = true;
+    } catch (error) {
+      // An app's own server may pass the refusal on for this read too: still paused.
+      if (isPaused(error)) seen = true;
+      else if (!retryable(error)) throw error;
+    }
+  }
+}
+
 /**
  * Keeps the list current until `signal` aborts: it reads the conversation's newest event
  * number, reads the pending approvals, then follows the conversation's events from that
@@ -20,8 +48,9 @@ function readPending(crew: Crew, conversation: string | undefined, signal: Abort
  * event read. After a failed read or a cursor the gateway can no longer continue from
  * (410), it starts over with a fresh cursor and list. A 429 keeps the cursor and list
  * without reporting an error. Waits between attempts grow, so a gateway that is down is
- * not called in a loop. An idle stream reconnects from its last event number at most once
- * per idle minute, without reading a fresh list.
+ * not called in a loop. While the grant is paused it reports the error, and it starts over
+ * once the owner has resumed the grant. An idle stream reconnects from its last event
+ * number at most once per idle minute, without reading a fresh list.
  */
 async function follow(
   crew: Crew,
@@ -32,6 +61,8 @@ async function follow(
 ): Promise<void> {
   const wait = backoff();
   let since: number | undefined;
+  // The last refusal said paused and the grant did not.
+  let unexplained = false;
   for (;;) {
     try {
       if (since === undefined) {
@@ -41,6 +72,7 @@ async function follow(
           unwrap(await listEvents({ client: crew.client, query: { conversation }, signal })).latest_seq,
         );
         show(await readPending(crew, conversation, signal));
+        unexplained = false;
       }
       const attempt = new AbortController();
       const abort = () => attempt.abort(signal.reason);
@@ -78,9 +110,19 @@ async function follow(
         // so it is tried again after the wait like any answer that can change.
         if (!(error instanceof CrewApiError && error.status === 410)) {
           fail(error);
-          // A refusal (no conversations:read, a revoked grant, a conversation that is gone)
-          // does not change by asking again.
-          if (!retryable(error)) return;
+          // A pause ends when the owner resumes the grant. Any other refusal (no
+          // conversations:read, a revoked grant, a conversation that is gone) does not
+          // change by asking again.
+          if (isPaused(error)) {
+            try {
+              const paused = await untilResumed(crew, signal);
+              // Refused twice with no pause to wait for: asking again would not end.
+              if (!paused && unexplained) return;
+              unexplained = !paused;
+            } catch (refused) {
+              return fail(refused);
+            }
+          } else if (!retryable(error)) return;
         }
       }
     }

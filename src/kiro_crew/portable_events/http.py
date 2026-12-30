@@ -17,6 +17,7 @@ import json
 import logging
 import re
 import socket
+import sqlite3
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -310,6 +311,9 @@ def main() -> None:
         parser.error(f"check the port, the database and the tokens file ({type(exc).__name__})")
     except Fault as exc:
         parser.error(exc.code)
+    except sqlite3.Error as exc:
+        # Another program still holding the database past SQLite's timeout ends here.
+        parser.error(f"the database is locked or unreadable ({type(exc).__name__})")
     with server:
         print(f"http://127.0.0.1:{server.server_port}", flush=True)
         try:

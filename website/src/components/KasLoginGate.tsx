@@ -34,12 +34,13 @@ import { Btn } from './ui'
 import { initialCompanySignIn, sameCompanyPortal } from '../utils/companySignIn'
 import ErrorNotice from './ErrorNotice'
 import KasProfileChoice from './KasProfileChoice'
+import KasSsoRegionField from './KasSsoRegionField'
 import { lazyRetry } from './lazyRetry'
 import { copyToClipboard } from '../utils/clipboard'
 import { safeHref } from '../utils/safeHref'
 import ShownLink from './ShownLink'
 import { ssoStartUrlRefusalText } from './ssoStartUrlRefusal'
-import { openAuthTab, refusalReason, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
+import { openAuthTab, refusalReason, signInErrorText, useKasLoginFlow, type KasLoginExtra, type KasLoginFellBack } from '../hooks/useKasLogin'
 import { providerLabel, type KasLoginProvider } from './kasProviderLabel'
 import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import googleMarkUrl from '../assets/google-mark.svg'
@@ -59,7 +60,10 @@ const FELL_BACK_LINE = {
   loopback_wrong_address: 'components.kasLogin.loopback_fell_back_wrong_address',
   loopback_exchange_failed: 'components.kasLogin.loopback_fell_back_exchange_failed',
   loopback_failed: 'components.kasLogin.loopback_fell_back_failed',
+  account_refused: 'components.kasLogin.account_refused_body',
 } as const
+// Where Kiro sends a person whose account it refused.
+const KIRO_SUPPORT_URL = 'https://support.aws.amazon.com/#/contacts/kiro'
 // The begin error's DOM id, so the SSO field it names can point at it.
 const SSO_ERROR_ID = 'kas-sso-begin-error'
 const SSO_PREFILLED_ID = 'kas-sso-start-url-prefilled'
@@ -69,8 +73,15 @@ const SSO_LOCAL_AGENT_OFF_ID = 'kas-sso-local-agent-off'
 /** A begin refusal the SSO form fixes, said from the catalog in the user's
  *  language, or '' to show the gateway's text: that text is English, and after an
  *  AWS refusal it ends with AWS's raw answer. */
-function ssoRefusalText(code: string, reason: string): string {
+function ssoRefusalText(code: string, reason: string, keyOffered: boolean): string {
+  if (code === 'browser_not_local') {
+    return keyOffered
+      ? i18nT('components.kasLogin.work_account_other_computer_or_key')
+      : i18nT('components.kasLogin.work_account_other_computer')
+  }
   if (code === 'invalid_region') return i18nT('components.kasLogin.sso_region_not_a_name')
+  if (code === 'region_not_served') return i18nT('components.kasLogin.sso_region_not_served')
+  if (code === 'organization_blocked') return i18nT('pages.chat.gatewayNotice.organization_blocked')
   if (code === 'start_url_or_region_rejected') {
     return i18nT('components.kasLogin.sso_refused_in_region')
   }
@@ -106,6 +117,9 @@ const ChromeContext = createContext<Chrome>('gate')
 const OrganisationOnlyContext = createContext(false)
 /** The full-screen chooser's way out without signing in, when its caller offers one. */
 const SkipContext = createContext<(() => void) | undefined>(undefined)
+
+/** True while the host shows "Use a Kiro API key" under the choices (Settings > Kiro account). */
+export const ApiKeyOfferedContext = createContext(false)
 
 /** Per-chrome class choices for the recurring text roles. Gate values are the
  *  strings the full-screen views always rendered; card values scale them down
@@ -212,6 +226,11 @@ function FellBackLine({ fellBack, className }: { fellBack?: KasLoginFellBack | f
     <ErrorNotice
       className={className}
       message={fellBack ? i18nT(FELL_BACK_LINE[fellBack]) : null}
+      footer={
+        fellBack === 'account_refused' ? (
+          <ShownLink url={KIRO_SUPPORT_URL} wrap testId="kas-login-support-link" />
+        ) : undefined
+      }
       noHandoffReason="a sign-in is in progress on this screen and the agent may run as the very sign-in being set up or replaced; the code below is the way on"
       testId="kas-login-fell-back"
     />
@@ -538,8 +557,9 @@ function Chooser({
   // check their connection.
   const eitherBad = beginErrorCode === 'start_url_or_region_rejected'
   const startUrlBad = eitherBad || beginErrorCode === 'invalid_start_url'
-  const regionBad = eitherBad || beginErrorCode === 'invalid_region'
+  const regionBad = eitherBad || beginErrorCode === 'invalid_region' || beginErrorCode === 'region_not_served'
   const chrome = useChrome()
+  const keyOffered = useContext(ApiKeyOfferedContext)
   return (
     <ViewShell
       aside={{
@@ -677,26 +697,12 @@ function Chooser({
             <p className="mt-1 text-[12px] leading-relaxed text-muted">
               {i18nT('components.kasLogin.sso_helper')}
             </p>
-            <label
-              className="mt-3 block text-[12px] font-medium text-text-strong"
-              htmlFor="kas-sso-region"
-            >
-              {i18nT('components.kasLogin.sso_region_label')}
-              <input
-                id="kas-sso-region"
-                type="text"
-                aria-label={i18nT('components.kasLogin.sso_region_label')}
-                aria-invalid={regionBad || undefined}
-                aria-describedby={regionBad ? SSO_ERROR_ID : undefined}
-                value={region}
-                onChange={(e) => setRegion(e.target.value)}
-                placeholder="us-east-1"
-                className="focus-ring mt-1 w-full rounded-lg border border-border bg-bg px-3 py-2 font-mono text-[13px] font-normal text-text-strong placeholder:text-muted aria-invalid:border-danger"
-              />
-            </label>
-            <p className="mt-1 text-[12px] leading-relaxed text-muted">
-              {i18nT('components.kasLogin.org_region_hint')}
-            </p>
+            <KasSsoRegionField
+              startUrl={startUrl}
+              region={region}
+              onRegion={setRegion}
+              errorId={regionBad ? SSO_ERROR_ID : undefined}
+            />
             <div className="mt-3 flex items-center gap-2">
               <Btn type="submit" primary disabled={!startUrlReady || busy}>
                 {i18nT('components.kasLogin.sso_continue')}
@@ -766,13 +772,21 @@ function Chooser({
         title={
           eitherBad
             ? i18nT('components.kasLogin.sso_start_url_or_region_invalid')
-            : regionBad
-              ? i18nT('components.kasLogin.sso_region_invalid')
-              : startUrlBad
-                ? i18nT('components.kasLogin.sso_start_url_invalid')
-                : i18nT('components.kasLogin.could_not_start_sign_in')
+            : beginErrorCode === 'region_not_served'
+              ? i18nT('components.kasLogin.sso_region_not_served_title')
+              : regionBad
+                ? i18nT('components.kasLogin.sso_region_invalid')
+                : startUrlBad
+                  ? i18nT('components.kasLogin.sso_start_url_invalid')
+                  : beginErrorCode === 'proxy_unsupported'
+                    ? i18nT('components.kasLogin.proxy_unsupported_title')
+                    : beginErrorCode === 'browser_not_local'
+                      ? undefined
+                      : beginErrorCode === 'organization_blocked'
+                        ? i18nT('components.kasLogin.sign_in_failed')
+                        : i18nT('components.kasLogin.could_not_start_sign_in')
         }
-        message={ssoRefusalText(beginErrorCode, beginErrorReason) || beginError || null}
+        message={ssoRefusalText(beginErrorCode, beginErrorReason, keyOffered) || beginError || null}
         report={beginErrorReport}
         testId="kas-login-begin-error"
       />
@@ -1108,13 +1122,15 @@ function SignInProblem({
       ? i18nT('components.kasLogin.connection_lost_body')
       : code === 'no_kiro_profile'
         ? i18nT('components.kasLogin.no_kiro_profile_body')
-        : code === 'profile_lookup_throttled'
-          ? i18nT('components.kasLogin.profile_lookup_throttled_body')
-          : lookupTitle
-            ? i18nT('components.kasLogin.profile_lookup_unfinished_body')
-            : code === 'profile_lookup_failed'
-              ? i18nT('components.kasLogin.profile_lookup_failed_body')
-              : ''
+        : code === 'organization_blocked'
+          ? i18nT('pages.chat.gatewayNotice.organization_blocked')
+          : code === 'profile_lookup_throttled'
+            ? i18nT('components.kasLogin.profile_lookup_throttled_body')
+            : lookupTitle
+              ? i18nT('components.kasLogin.profile_lookup_unfinished_body')
+              : code === 'profile_lookup_failed'
+                ? i18nT('components.kasLogin.profile_lookup_failed_body')
+                : ''
   // The poll answered, so no request failed and the journal holds nothing for
   // this sentence. The hand-off gets what the screen shows: the poll's code,
   // the headline, and the status and type Kiro sent.
@@ -1420,7 +1436,7 @@ function KasLoginFlow({
         pollQuery.data?.code === 'token_store_failed' ||
         session.provider === 'external_idp')
     if ((session.kind === 'device' && terminal) || loopbackDeadEnd) {
-      const detail = pollQuery.error?.message || pollQuery.data?.error || ''
+      const detail = (pollQuery.error ? signInErrorText(pollQuery.error) : '') || pollQuery.data?.error || ''
       // "The code expired" names the device flow's code; the organization
       // sign-in has none, so its timeout reads as a failed sign-in.
       const codeExpired = effective === 'expired' && session.provider !== 'external_idp'

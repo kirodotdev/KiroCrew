@@ -63,8 +63,8 @@ def _held(lock: Any) -> Iterator[None]:
 
     holder = threading.Thread(target=hold, daemon=True)
     holder.start()
-    assert locked.wait(10)
     try:
+        assert locked.wait(10)
         yield
     finally:
         release.set()

@@ -214,6 +214,8 @@ class TestRefusals:
         binary.parent.mkdir(parents=True)
         binary.write_text("")
         binary.chmod(0o700)
+        assert "no built dashboard" in detached.boot_refusal("wt", str(checkout))
+        prov.dist_dir(checkout).mkdir(parents=True)
         assert detached.boot_refusal("wt", str(checkout)) == ""
 
     def test_inside_the_sandbox_identity_reads_refuse_rather_than_read_down(
@@ -595,6 +597,7 @@ def fake_pod(cfg: PodConfig, tmp_path: Path) -> Iterator[tuple[str, Path]]:
     binary.chmod(0o755)
     (checkout / detached.DETACHED_BOOT_FILE).parent.mkdir(parents=True)
     (checkout / detached.DETACHED_BOOT_FILE).write_text("")
+    prov.dist_dir(checkout).mkdir(parents=True)
     rt.pin_checkout(cfg, "wt", checkout)
     try:
         yield "wt", state

@@ -214,9 +214,17 @@ def run_script(source: Source, timeout_secs: int, poll_secs: int = 15) -> str:
     It runs as the run user, so every root step goes through ``sudo -n``. The install is
     started only from ``registering`` or ``prepared``: once the host wrote ``installing``,
     ``done`` or ``failed: ...``, the command only waits and reports, so it may be sent again.
+    An ``installing`` whose unit is not running (a reboot or a kill ended it) is started
+    again from the top, and a wait that sees the unit end without a final state stops.
     """
     body = install_body(source)
+    gone = f"! systemctl is-active --quiet {INSTALL_UNIT}"
     return f"""s=$(cat {STATE_FILE} 2>/dev/null || echo missing)
+if [ "$s" = {STATE_INSTALLING} ] && {gone}; then
+  s=$(cat {STATE_FILE} 2>/dev/null || echo missing)
+  [ "$s" = {STATE_INSTALLING} ] && echo {STATE_PREPARED} | sudo -n tee {STATE_FILE} >/dev/null \\
+    && s={STATE_PREPARED}
+fi
 case "$s" in
   registering|{STATE_PREPARED})
     sudo -n tee {STATE_DIR}/install.sh >/dev/null <<'KCBODY'
@@ -230,6 +238,11 @@ deadline=$(( $(date +%s) + {int(timeout_secs)} ))
 while :; do
   s=$(cat {STATE_FILE} 2>/dev/null || echo missing)
   case "$s" in {STATE_DONE}|{STATE_FAILED_PREFIX}*) break ;; esac
+  if [ "$s" = {STATE_INSTALLING} ] && {gone}; then
+    s=$(cat {STATE_FILE} 2>/dev/null || echo missing)
+    case "$s" in {STATE_DONE}|{STATE_FAILED_PREFIX}*) ;; *) s="{STATE_FAILED_PREFIX} install stopped" ;; esac
+    break
+  fi
   [ "$(date +%s)" -ge "$deadline" ] && break
   sleep {int(poll_secs)}
 done

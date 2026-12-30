@@ -607,7 +607,17 @@ async def test_a_typed_answer_channel_shows_one_card_at_a_time(name):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", ("webex", "whatsapp"))
-async def test_trust_given_on_a_typed_card_answers_the_next_with_no_card(name):
+async def test_trust_given_on_a_typed_card_answers_the_next_with_no_card(name, _floor_monkeypatch):
+    answered = late_cards.TurnCards.answered
+
+    async def _all_answered(cards, *args) -> bool:
+        """The turn's wait, ended by the last answer: Trust answers the second call off the
+        loop, and the agent can be told of the first one before that."""
+        told = await answered(cards, *args)
+        await async_wait_until(lambda: not cards._cards)
+        return told
+
+    _floor_monkeypatch.setattr(late_cards.TurnCards, "answered", _all_answered)
     trusted: list[bool] = []
     turn = _Turn(
         name,
@@ -617,6 +627,15 @@ async def test_trust_given_on_a_typed_card_answers_the_next_with_no_card(name):
     )
     run = turn.start()
     await turn.at_its_end()
+    stream, cards = turn.provider.stream, turn.driver.cards
+
+    async def _once_answered(message: str, **kw: Any):
+        # The agent asks again once no card is open: Trust's yes to r3 closes an open r2.
+        await async_wait_until(lambda: not cards._cards)
+        async for event in stream(message, **kw):
+            yield event
+
+    turn.provider.stream = _once_answered  # type: ignore[method-assign]
     trusted.append(True)
     assert turn.channel.press("r1", True)
     await run

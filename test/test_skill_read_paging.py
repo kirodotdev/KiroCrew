@@ -279,6 +279,71 @@ class TestRefusalMessages:
         assert "outside this agent's scope" in out
         assert "capacity" not in out and "could not be read" not in out
 
+    @pytest.mark.parametrize("sent", ["procedure", "/elsewhere/procedure/SKILL.md"])
+    def test_a_leaf_name_or_skill_path_names_the_full_key(self, skills_root: Path, sent: str):
+        _skill(skills_root, "team/procedure", "body\n")
+        out = _read(sent)
+        assert out.startswith("Error:")
+        assert "outside this agent's scope" in out
+        assert out.endswith(" Use the full key: `team/procedure`.")
+
+    def test_a_leaf_two_skills_share_names_both_keys(self, skills_root: Path):
+        _skill(skills_root, "a/procedure", "body\n")
+        _skill(skills_root, "b/procedure", "body\n")
+        out = _read("procedure")
+        assert "Several full keys end in that name: `a/procedure`, `b/procedure`." in out
+
+    def test_a_wrong_full_key_gets_no_hint(self, skills_root: Path):
+        _skill(skills_root, "team/procedure", "body\n")
+        out = _read("other/procedure")
+        assert "full key" not in out.split("a leaf name is not a key.", 1)[1]
+
+    def test_a_signed_leaf_read_names_the_key_its_scope_search_finds(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(
+            mcp_core, "require_strict_session_key", lambda *_a: ("dashboard:signed", None)
+        )
+        monkeypatch.setattr(
+            mcp_core,
+            "_post",
+            lambda *_a, **_kw: {
+                "matches": [],
+                "refusal": {"reason": "outside_scope", "capacity": _CAPACITY},
+            },
+        )
+        searched: list[str] = []
+
+        def get(path, session_key=None):
+            searched.append(path)
+            return {"matches": [{"key": "team/k"}, {"key": "team/kk"}]}
+
+        monkeypatch.setattr(mcp_core, "_get", get)
+        out = _read("k")
+        assert out.endswith(" Use the full key: `team/k`.")
+        assert len(searched) == 1 and "q=k&" in searched[0] and "action=search" in searched[0]
+
+    def test_a_user_only_skill_named_by_the_hint_keeps_its_note(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from kiro_crew.mcp_tools import skills as skills_tool
+
+        monkeypatch.setattr(
+            mcp_core, "require_strict_session_key", lambda *_a: ("dashboard:signed", None)
+        )
+        monkeypatch.setattr(
+            mcp_core,
+            "_post",
+            lambda *_a, **_kw: {"matches": [], "refusal": {"reason": "outside_scope"}},
+        )
+        monkeypatch.setattr(
+            mcp_core,
+            "_get",
+            lambda *_a, **_kw: {"matches": [{"key": "team/k", "user_only": True}]},
+        )
+        out = _read("k")
+        assert out.endswith(f" Use the full key: {skills_tool._USER_ONLY_NOTE}`team/k`.")
+
     def test_a_file_the_fenced_reader_refuses_is_reported_as_unreadable(
         self, skills_root: Path, tmp_path: Path
     ):
@@ -616,6 +681,7 @@ class TestGatewayContract:
 
         from kiro_crew.dashboard.handlers import prompts
         from kiro_crew.mcp_tools import skills as skill_tool
+        from kiro_crew.skills_body_reads import SKILL_READ_CAPACITY, kas_read_capacity
 
         root = tmp_path / "skills"
         text = _skill(root, _KEY, _body_over(40_000)).read_text(encoding="utf-8")
@@ -643,6 +709,8 @@ class TestGatewayContract:
             )
             return json.loads((await prompts.api_skills(request)).body)
 
+        if provider == "kas":
+            monkeypatch.setenv("KIROCREW_TOOL_REPLY_LIMIT", "29999")
         capacity = skill_tool._read_capacity(_KEY, 0)
         first = await post(key=_KEY, capacity=capacity)
         assert bool(first["matches"]) is whole
@@ -650,6 +718,10 @@ class TestGatewayContract:
             assert first["matches"][0]["content"] == text
             return
         assert first["refusal"]["reason"] == "over_capacity"
+        # A line that a caller with no call in flight counts as readable there is.
+        for key in (_KEY, "k" * 200):
+            kept = kas_read_capacity(key, SKILL_READ_CAPACITY)
+            assert kept <= skill_tool._read_capacity(key, 0)
         pages: list[str] = []
         offset: int | None = 0
         while offset is not None:

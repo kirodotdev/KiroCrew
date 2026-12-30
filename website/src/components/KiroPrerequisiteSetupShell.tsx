@@ -103,7 +103,7 @@ export function SetupShell({
             )}
           </div>
           {footer ? (
-            <div data-testid="gate-footer" className={`${PINNED_FOOTER_CLASS} shrink-0 border-t border-border px-6 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-10 sm:pb-4`}>{footer}</div>
+            <div data-testid="gate-footer" className={`${PINNED_FOOTER_CLASS} shrink-0 border-t border-border px-6 pt-4 pb-[max(1rem,var(--safe-area-bottom))] sm:px-10 sm:pb-4`}>{footer}</div>
           ) : null}
         </section>
       </div>

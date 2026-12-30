@@ -222,7 +222,10 @@ async def test_daemon_unregisters_after_post_identity_exit(
     monkeypatch.setattr(wire, "_STUB_PROBES", set())
     writer = _Writer(fail_write=failure == "write", block_drain=failure == "cancel")
     register = {"stub_uuid": "stub-test"}
-    pool_key = SimpleNamespace(stable_hash=lambda: "a" * 64, human_readable=lambda: "test")
+    # ``server_name`` is a required field of the real ``PoolKey``.
+    pool_key = SimpleNamespace(
+        server_name="test", stable_hash=lambda: "a" * 64, human_readable=lambda: "test"
+    )
     conn = identity._StubConn("stub-test", [UNALLOCATABLE_PID], "test", None)
     teardown_calls: list[object] = []
     original_teardown = connection._teardown_connection

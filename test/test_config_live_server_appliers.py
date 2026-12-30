@@ -260,7 +260,11 @@ class TestServerAppliers:
         sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"overnight_update"})))
         assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
         # Session summaries feed the bell's briefs, so a change of theirs reaches it too.
-        assert sub.prefixes == ("dashboard.smart_notification", "session_summary.enabled")
+        assert sub.prefixes == (
+            "dashboard.smart_notification",
+            "dashboard.smart_notification_remote_crews",
+            "session_summary.enabled",
+        )
         changed = frozenset({"session_summary.enabled"})
         sub.callback()(ConfigChange(old=cfg, new=cfg, changed=changed))
         assert state.push_refresh.call_count == 2

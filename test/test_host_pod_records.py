@@ -110,11 +110,17 @@ def test_no_pod_starts_on_a_host_detached_while_its_bundle_was_built(
         (tr.TransportFailed("the host gave no answer"), True),
         (tr.TransportTimedOut("run the command"), True),
         (tr.HostPodError("job_not_started", "the job did not start listening"), True),
+        # The host gave up waiting for systemd-run, which may still start the job.
+        (tr.HostPodError("timed_out", "systemd-run did not finish in 60s"), True),
         # An earlier start or down of the name still runs there.
         (tr.HostPodError("pod_busy"), True),
         (tr.HostPodError("driver_unsupported"), False),
         (tr.HostPodError("invalid_argument"), False),
         (tr.HostPodError("no_linger"), False),
+        # The name's pod there is another host record's, or this start came late.
+        (tr.HostPodError("not_this_apps_pod"), False),
+        (tr.HostPodError("superseded"), False),
+        (tr.HostPodError("host_folder_gone"), False),
     ],
 )
 def test_a_pod_that_may_have_started_keeps_its_name(world, lane, failure, kept) -> None:
@@ -178,11 +184,11 @@ def test_a_clean_asked_after_its_turn_is_refused(world, lane, monkeypatch) -> No
     late: list[Any] = []
     real = hosts._mark_removed
 
-    async def ending(state: Any, ended: Any) -> Any:
+    async def ending(state: Any, ended: Any, *kept: Any) -> Any:
         with pytest.raises(hosts.AppHostRefused) as refused:
             await ha.detach(state, job, clean=True)
         late.append((refused.value.code, refused.value.detail))
-        return await real(state, ended)
+        return await real(state, ended, *kept)
 
     monkeypatch.setattr(hosts, "_mark_removed", ending)
     updated, info = _run(ha.detach(world.state, job))
@@ -257,14 +263,16 @@ def test_no_pod_is_added_while_a_sign_in_runs_again(world) -> None:
 @pytest.mark.parametrize(
     "change",
     [
-        lambda state, jid: hp._reserve(state, jid, "p2", hosts._Row("hosts.pod.up")),
+        lambda state, jid: hp._record(state, jid, "p2", hosts._Row("hosts.pod.up")),
         lambda state, jid: hp._release(state, jid, "p1"),
         lambda state, jid: hp._remember_sent(state, jid, COMMIT),
     ],
-    ids=["reserve", "release", "remember"],
+    ids=["record", "release", "remember"],
 )
 def test_a_pod_change_keeps_what_another_thread_saves_beside_it(world, monkeypatch, change) -> None:
     job = _with_pod(world)
+    # A host whose last preflight passed, so a reservation is admitted.
+    _run(ha.update_facts(world.state, job.id, {"preflight": {"ok": True, "missing": []}}))
     store = world.state.cloud_launch_store
     read = store._read
     workers: list[threading.Thread] = []
@@ -285,3 +293,42 @@ def test_a_pod_change_keeps_what_another_thread_saves_beside_it(world, monkeypat
     _run(change(world.state, job.id))
     workers[0].join(FALLBACK_TIMEOUT_SECS)
     assert store.get(job.id).signin_detected is True
+
+
+def test_no_name_is_on_the_record_while_the_bundle_is_built(world, lane, monkeypatch) -> None:
+    """A gateway that stops during the build leaves no name for a job the host never got;
+    the up still counts against the limit meanwhile."""
+    job = _attach(world)
+    seen: list = []
+
+    def build(*_args: Any, **_kwargs: Any) -> hb.Bundle:
+        seen.append(list(_pods(world, job)))
+        return hb.Bundle("github", b"", "")
+
+    monkeypatch.setattr(hb, "build", build)
+    _run(_up(world, job))
+    assert seen == [[]] and _pods(world, job) == ["p2"]
+
+
+def test_a_name_and_its_release_are_on_disk_before_the_call_answers(world, lane, monkeypatch):
+    job = _attach(world)
+    store = world.state.cloud_launch_store
+    saves: list = []
+    save = store.save
+
+    def kept(saved: Any, *, durable: bool = False) -> None:
+        saves.append((list(saved.app_pods), durable))
+        save(saved, durable=durable)
+
+    monkeypatch.setattr(store, "save", kept)
+    _run(_up(world, job))
+    _run(_sdk(world).pod(job.id, "down", "p2"))
+    assert (["p2"], True) in saves and ([], True) in saves
+
+
+def test_a_down_of_another_records_pod_gives_the_name_back(world, lane) -> None:
+    job = _with_pod(world)
+    lane.answers["down"] = tr.HostPodError("not_this_apps_pod")
+    with pytest.raises(hosts.AppHostRefused) as refused:
+        _run(_sdk(world).pod(job.id, "down", "p1"))
+    assert refused.value.code == hp.NOT_THIS_APPS_POD and _pods(world, job) == []

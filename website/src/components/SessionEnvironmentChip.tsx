@@ -126,7 +126,7 @@ function SlotEnvironmentChip({ slot, disabled, compact }: Props) {
   const key = slotEnvironmentQueryKey(slot)
   const { data, error, refetch } = useQuery({
     queryKey: key,
-    queryFn: () => api.chatSlotEnvironment(slot),
+    queryFn: ({ signal }) => api.chatSlotEnvironment(slot, signal),
     staleTime: 30_000,
     ...SLOT_ENVIRONMENT_RETRY,
     // Poll the start stage only while a turn runs on a remote environment.

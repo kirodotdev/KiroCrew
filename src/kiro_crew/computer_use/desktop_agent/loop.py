@@ -31,7 +31,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Mapping, Protocol
 
-from kiro_crew.computer_use import focus_guard
+from kiro_crew.computer_use import focus_guard, structured
 from kiro_crew.computer_use.desktop_agent import decide, hold, moves, never
 from kiro_crew.computer_use.desktop_agent.moves import AppName, Move
 from kiro_crew.computer_use.structured import (
@@ -122,6 +122,9 @@ class Outcome:
     maybe: str = ""
     #: The move that was left for the person.
     left: str = ""
+    #: What its control is called and what it holds, where it has them.
+    left_label: str = ""
+    left_held: str = ""
     #: The line of the window that answers the request.
     result: str = ""
     decisions: int = 0
@@ -164,7 +167,7 @@ class Env(Protocol):
 class _End(Exception):
     """Ends the run from inside a helper."""
 
-    def __init__(self, kind: str, why: str = "", left: str = "") -> None:
+    def __init__(self, kind: str, why: str = "", left: "Move | None" = None) -> None:
         super().__init__(kind)
         self.kind, self.why, self.left = kind, why, left
 
@@ -193,6 +196,8 @@ class _Run:
     still: "Window | None" = None
     #: The last move, and the window it was made in.
     used: "tuple[Move, Window] | None" = None
+    #: The places of the rows that changed with no move made.
+    restless: "frozenset[int]" = frozenset()
     #: The window shows that the last move did what it should: a fact, so nobody is asked.
     took: bool = False
     #: The switches this run has seen to, by ``Row.what``, and whether each should be on.
@@ -284,19 +289,28 @@ class _Run:
     # ── the app ──
 
     async def call(
-        self, tool: str, args: "dict[str, Any]", move: str = "", title: "int | None" = None
+        self,
+        tool: str,
+        args: "dict[str, Any]",
+        move: str = "",
+        judged: "Window | None" = None,
     ) -> Result:
         """One Computer Use call as a step the person sees. *move*: what it does, when it is
-        not only a read; kept as :attr:`flying` when it was sent and nobody saw it end. *title*:
-        ``Window.title_mark`` of the window it was judged in."""
+        not only a read; kept as :attr:`flying` when it was sent and nobody saw it end. *judged*:
+        the window it was judged in."""
         self.check()
         step = self.env.step_started(tool, {**args, ARG_APP: self.app.name})
         self.dispatched, error = True, ROW_REFUSED
         leave = Leave(self.may_act, self.env.settle)
         try:
             only = (
-                replace(self.only, title_mark=title)
-                if self.only and title is not None
+                replace(
+                    self.only,
+                    title_mark=judged.title_mark,
+                    rows=judged.rows,
+                    restless=self.restless,
+                )
+                if self.only and judged is not None
                 else self.only
             )
             result = await self.env.call(tool, args, only, leave)
@@ -374,10 +388,14 @@ class _Run:
         else:
             tool = TOOL_CLICK
             args[ARG_CLICK_METHOD] = CLICK_METHOD_ACCESSIBILITY
-        result = await self.call(tool, args, decide.said(move), window.title_mark)
+        result = await self.call(tool, args, decide.said(move), window)
         if not result.ok:
             self.rest()
-            return result.window or await self.read()
+            now = result.window or await self.read()
+            # What changed by itself once is not waited for again. Other rows have other places.
+            since = structured.changed(window.rows, now.rows)
+            self.restless = frozenset() if since is None else self.restless | since
+            return now
         after = result.window
         assert after is not None
         if move.kind == moves.TYPE:
@@ -511,14 +529,14 @@ class _Run:
                     continue
                 raise _End(HANDOVER, WHY_STUCK)
             if moves.never_moves(move):
-                raise _End(NEEDS_YOU, WHY_HARD_TO_UNDO, move.words)
+                raise _End(NEEDS_YOU, WHY_HARD_TO_UNDO, move)
             judged = await self.answer(decide.judge, self.request, window, space, move)
             if judged is None:
                 # Nobody judged the move, so it is not made here. The agent goes on, with
                 # its own permission cards.
                 raise _End(HANDOVER, WHY_NO_ANSWER)
             if judged.undoable is not True:
-                raise _End(NEEDS_YOU, WHY_HARD_TO_UNDO, move.words)
+                raise _End(NEEDS_YOU, WHY_HARD_TO_UNDO, move)
             if move.on is None:
                 window = await self.act(move, window)
             elif judged.wanted is None:
@@ -552,7 +570,9 @@ async def run(
             app=current.app.name,
             done=tuple(current.done),
             maybe=current.flying,
-            left=end.left,
+            left=end.left.words if end.left else "",
+            left_label=end.left.label if end.left else "",
+            left_held=end.left.held if end.left else "",
             result=result,
             decisions=current.decisions,
             seconds=round(time.monotonic() - started, 2),

@@ -40,6 +40,11 @@ def _isolated_home(tmp_path: Path, _floor_monkeypatch) -> None:
     _floor_monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
 
 
+#: Hand-set stamps count from this moment in 2023. A volume that stores no date before
+#: 1980 keeps every earlier stamp as that first date, so stamps set in 1970 all tie there.
+_EPOCH = 1_700_000_000
+
+
 def _session(
     base: Path,
     key: str,
@@ -48,7 +53,7 @@ def _session(
     mode: str | None = None,
     title: str | None = None,
 ) -> None:
-    """One transcript holding one user message, modified at *mtime*."""
+    """One transcript holding one user message, modified *mtime* seconds after ``_EPOCH``."""
     meta: dict[str, str] = {"_type": "metadata", "title": key if title is None else title}
     if mode is not None:
         meta["memory_mode"] = mode
@@ -57,7 +62,7 @@ def _session(
         json.dumps(meta) + "\n" + json.dumps({"role": "user", "content": content}) + "\n",
         encoding="utf-8",
     )
-    os.utime(path, (mtime, mtime))
+    os.utime(path, (_EPOCH + mtime, _EPOCH + mtime))
 
 
 def _configure_window(monkeypatch, window: int) -> None:
@@ -197,7 +202,7 @@ class TestTheRanking:
     ) -> None:
         _session(tmp_path, "visible", "notes", 1000, title="release visible")
         for i, mode in enumerate(("incognito", "temporary", "incognito"), start=1):
-            _session(tmp_path, f"private-{i}", "notes", 1000 + i, mode, "release private")
+            _session(tmp_path, f"private-{i}", "notes", 1000 + 2 * i, mode, "release private")
         _configure_window(monkeypatch, 2)
         log = ConversationLog(base_dir=tmp_path)
 
@@ -615,7 +620,7 @@ def _chat_history_store(tmp_path: Path, monkeypatch) -> None:
     for i in range(1, 6):
         key = f"dashboard_chat-{i}"
         log.append(key, "user", "the platypus note" + (" wombat" if i == 2 else ""))
-        os.utime(log._path(key), (1000 * i, 1000 * i))
+        os.utime(log._path(key), (_EPOCH + 1000 * i, _EPOCH + 1000 * i))
     _configure_window(monkeypatch, 2)
 
 

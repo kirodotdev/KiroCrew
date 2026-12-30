@@ -372,11 +372,12 @@ limit waits even while physical memory is free.
 - Stdlib only — no new dependencies. Memory/CPU are read per platform:
   Linux reads `/proc/meminfo`, `/proc/<pid>/stat`, and cgroup limits; macOS
   reads *available* memory in-process via the Mach `host_statistics64` syscall
-  through `ctypes`/`libSystem` (free + active + inactive pages × page size:
-  everything not wired and not compressed, the kernel's own figure that
-  `memory_pressure` reports) — no subprocess, so it is safe on the gateway
-  event loop and passes the spawn-audit guard. The spawn floor reads the same
-  figure; Windows reads available memory via
+  through `ctypes`/`libSystem` (free, file-backed and purgeable pages, and the
+  other active and inactive pages as far as swap can still take them, × page
+  size: while swap can grow, the kernel's own figure that `memory_pressure`
+  reports) — no subprocess, so it is safe on the gateway event loop and passes
+  the spawn-audit guard. The spawn floor and `platform_compat.host_available_mib`
+  read the same figure; Windows reads available memory via
   `GlobalMemoryStatusEx` (through `platform_compat.host_available_mib`) and has
   no cgroup clamp.
 - On a platform with no probe yet, or with no usable memory bound, the memory reader

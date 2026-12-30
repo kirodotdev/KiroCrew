@@ -45,6 +45,15 @@ _REMOVAL_BUSY = {
     "error": "a worktree removal is in progress — retry once it has completed",
 }
 
+#: The way back on a from-source install (``install.sh`` builds ``.venv`` inside the
+#: clone), where the installed build is itself a checkout and ``service install`` would
+#: only write the same definition again.
+_SOURCE_CLONE_WAY_BACK = (
+    "If you installed Kiro Crew from that source clone, the clone is your installed "
+    "build: go back to it with Make live on the clone in Dev Fleet (or with Undo, "
+    "when the checkout Undo names is the clone)."
+)
+
 #: ``(pointer, definition, pinned, definition_is_installers, runs_a_checkout)``, read off
 #: the event loop.
 Snapshot = tuple["str | None", "str | None", bool, bool, bool]
@@ -83,8 +92,67 @@ def _is_executable(program: str) -> bool:
 _AGENT_EXECS_LAUNCHER = frozenset({"ok", "live_program_missing", "agent_restart_contract_outdated"})
 
 
-def _restart_notice(*, desktop_app: bool) -> str:
-    """What the owner finishes by hand when nothing managed can bounce the gateway."""
+def _boots_a_checkout(definition: str | None, installers: bool, *, is_launchd: bool) -> bool:
+    """Whether the service *definition* a cutover staged still boots a checkout.
+
+    On systemd any make-live drop-in does; on launchd a launcher that is not the
+    installer's does (*installers* is :func:`installer_launcher.is_installers`).
+    """
+    if definition is None:
+        return False
+    return not installers if is_launchd else True
+
+
+def leftover_definition() -> bool:
+    """Whether this host's service definition still boots a checkout. Blocking.
+
+    The pointer is not the only state a cutover leaves: a pointer cleared by hand, or a
+    ``service uninstall`` that left the drop-in, keeps a definition Restore still
+    clears. The live-target read reports it as ``restorable``. A definition that exists
+    but cannot be read counts, because Restore then names the error.
+    """
+    svc = service._gateway_backend()
+    launchd = isinstance(svc, backends.LaunchdBackend)
+    if svc is None or not (launchd or getattr(svc, "kind", "") == "systemd"):
+        return False
+    try:
+        definition = svc.snapshot()
+        installers = (
+            launchd and definition is not None and installer_launcher.is_installers(definition)
+        )
+    except (OSError, ValueError):
+        return True
+    if not _boots_a_checkout(definition, installers, is_launchd=launchd):
+        return False
+    if launchd and installer_launcher.installer_bin(definition or "") is not None:
+        # The installer's shape for a binary inside a checkout: a checkout's own
+        # `service install`, as on a source install. Restore can only write a launcher
+        # back from a saved record, so without one there is nothing it would do. A
+        # record that cannot be checked counts, so Restore can name the error.
+        try:
+            installer_launcher.record_path().lstat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+    return True
+
+
+def _restart_notice(*, desktop_app: bool, another_gateway: bool = False) -> str:
+    """What the owner finishes by hand when nothing managed can bounce the gateway.
+
+    With *another_gateway* the service-aware restart command would restart a service
+    that runs another gateway, so the notice names this gateway's own restart instead.
+    """
+    if another_gateway:
+        return (
+            "Restore stops using the worktree. To finish, stop this gateway and start "
+            "the installed build's `kirocrew` (not the worktree's) with the same data home "
+            "and port, from a terminal not inside a worktree folder. "
+            f"Do not run `{_plan._manual_restart_command()}`: it would restart the "
+            "service, which runs another gateway. The dashboard stays on the worktree "
+            "until you do."
+        )
     cmd = _plan._manual_restart_command()
     quit_app = "quit the Kiro Crew desktop app, then " if desktop_app else ""
     return (
@@ -160,6 +228,32 @@ async def _restore_installed(dry_run: bool = False) -> dict:
     )
     can_restart = check.backend is not None
     desktop_app = check.desktop_app
+    # The cutover's not_live_gateway guard: the manual restart would hit a service that
+    # runs another gateway. As in the cutover, a gateway started by hand (a usable
+    # foreground backend) may still go on: its own Make live can pin its pointer that
+    # way, and only it can clear it. It clears the pointer alone, below: the service
+    # definition (drop-in or launcher) is the other gateway's, and the notice must not
+    # name that restart. Without a foreground backend there is nothing of this
+    # gateway's to clear, so refuse.
+    another_gateway = not can_restart and await service._manual_restart_hits_another_gateway(
+        unit_status
+    )
+    if another_gateway and check.foreground is None:
+        return {
+            "ok": False,
+            "code": backends.STATUS_NOT_LIVE_GATEWAY,
+            "error": (
+                "refusing restore-installed: this gateway is not shown to be the live "
+                "service's main process (it is most likely a second gateway with its own "
+                "data home, such as Dev Mode), so the service definition it would clear "
+                "and the restart it would name belong to another gateway. Nothing was "
+                "changed. If the live service has a cutover of its own, restore it from "
+                "that service's dashboard"
+            ),
+        }
+    if another_gateway:
+        # Pointer only: no snapshot, write, reload or rollback of the definition.
+        systemd, launchd, definer = False, None, None
 
     def _snapshot_sync() -> Snapshot:
         pointer = live_target.snapshot()
@@ -216,8 +310,10 @@ async def _restore_installed(dry_run: bool = False) -> dict:
                 "code": "restore_installed_is_a_checkout",
                 "error": (
                     f"refusing restore-installed: the service's own unit runs {program}, "
-                    "which is inside a Kiro Crew checkout, not an installed build. Run "
-                    "`kirocrew service install` from the installed build (not a worktree)"
+                    "which is inside a Kiro Crew checkout, not an installed build. "
+                    f"{_SOURCE_CLONE_WAY_BACK} If a worktree's own `kirocrew service "
+                    "install` wrote the unit, run `kirocrew service install` from the "
+                    "installed build instead"
                 ),
             }
         return None
@@ -240,13 +336,7 @@ async def _restore_installed(dry_run: bool = False) -> dict:
 
     def _nothing_to_restore(snap: Snapshot) -> dict | None:
         _pointer, definition, pinned, installers, _runs = snap
-        if pinned:
-            return None
-        if launchd is not None:
-            # A launcher that is not the installer's still boots a worktree.
-            if definition is not None and not installers:
-                return None
-        elif definition is not None:
+        if pinned or _boots_a_checkout(definition, installers, is_launchd=launchd is not None):
             return None
         if cutover._RESTORE_RESTART_PENDING:
             # An earlier restore cleared it and this process still runs the worktree:
@@ -265,9 +355,14 @@ async def _restore_installed(dry_run: bool = False) -> dict:
             "restored": True,
             "staged_only": True,
             "plan": {"action": "restore_installed", "restart": "manual"},
-            "manual_restart": _plan._manual_restart_command(),
-            "notice": _restart_notice(desktop_app=desktop_app),
+            # No command finishes it when the service-aware one hits another gateway.
+            "manual_restart": None if another_gateway else _plan._manual_restart_command(),
+            "notice": _restart_notice(desktop_app=desktop_app, another_gateway=another_gateway),
         }
+
+    #: Set when a record exists but could not be used on the misread-probe path, so a
+    #: successful restore does not delete it.
+    unusable_record_kept = False
 
     async def _installer_record(snap: Snapshot) -> str | None | dict:
         """The recorded launcher to write back on launchd, or a refusal.
@@ -278,6 +373,7 @@ async def _restore_installed(dry_run: bool = False) -> dict:
         launcher that is missing needs the record: clearing the pointer alone would
         leave launchd with nothing to execute.
         """
+        nonlocal unusable_record_kept
         definition, installers = snap[1], snap[3]
         if launchd is None:
             return None
@@ -286,7 +382,21 @@ async def _restore_installed(dry_run: bool = False) -> dict:
             # one written back, or launchd has nothing to execute; with no agent, or
             # an older agent that runs the binary directly, the pointer is all there is.
             if unit_status not in _AGENT_EXECS_LAUNCHER:
-                return None
+                # Those statuses also come from a failed `launchctl print` or an
+                # unreadable plist, behind which the plist may still exec the
+                # launcher. A record that is there is written back (a launcher the
+                # plist does not use is harmless) rather than deleted with nothing
+                # put in its place; with no usable record, the pointer is all, and a
+                # record that is there but failed its checks is kept for the owner.
+                try:
+                    return await _off(
+                        subprocess_executor(),
+                        installer_launcher.load_record,
+                        launchd.live_program(),
+                    )
+                except (installer_launcher.InvalidRecord, OSError):
+                    unusable_record_kept = True
+                    return None
         elif installers:
             # The launcher stays; only check the program it execs is still there.
             missing = await _off(subprocess_executor(), _installers_program_missing, definition)
@@ -321,9 +431,10 @@ async def _restore_installed(dry_run: bool = False) -> dict:
                 "code": "restore_no_installer_record",
                 "error": (
                     "Restore installed build has no record of the installed build's "
-                    "launchd launcher (it was not captured, or was removed). "
-                    "Run `kirocrew service install` from the installed build (not a "
-                    "worktree) to rewrite the launcher"
+                    "launchd launcher (it was not captured, or was removed; a source "
+                    "install keeps none, because its launcher runs a checkout). "
+                    f"{_SOURCE_CLONE_WAY_BACK} Otherwise run `kirocrew service install` "
+                    "from the installed build (not a worktree) to rewrite the launcher"
                 ),
             }
         return record
@@ -395,7 +506,7 @@ async def _restore_installed(dry_run: bool = False) -> dict:
             return None
 
         async def _forget_record() -> None:
-            if launchd is None:
+            if launchd is None or unusable_record_kept:
                 return
             if not await _off(subprocess_executor(), installer_launcher.forget_record):
                 host_tools.logger.warning(

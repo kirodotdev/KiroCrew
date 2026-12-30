@@ -81,6 +81,10 @@ interface SessionsSidebarChromeProps {
   openActivePopout: (id: string, title?: string) => void
   splitFeatureEnabled: boolean
   currentSlot: ChatSlot | undefined
+  /** The chat the title row is about: the open one, or with none open the one opening. */
+  titleSlot: string | null
+  /** A closed session is opening in the pane, under its own title. */
+  sessionOpening: boolean
   effectiveMode: string | undefined
   title: string
   activeIsSplitAnchor: boolean
@@ -131,9 +135,9 @@ interface SessionsSidebarChromeProps {
  * The sessions chrome around the chat pane: the phone drawer and its scrim, the desktop sidebar toggle and its recents flyout, the sidebar or drawer itself (or the embedded sessions list), the phone top bar, and the tag popover.
  */
 export default function SessionsSidebarChrome({
-  embedMode, mode, activeSlot, transcriptShown, connected, creatingSlot, dispatch, filteredSlots, personSlots, isMobile, keyboardInset, mobileNavRail, surfaceUnreadSlots, titleInTopbar, topbarSlot, topbarTrailSlot, topbarSpinner, vv,
+  embedMode, mode, activeSlot, titleSlot, transcriptShown, connected, creatingSlot, dispatch, filteredSlots, personSlots, isMobile, keyboardInset, mobileNavRail, surfaceUnreadSlots, titleInTopbar, topbarSlot, topbarTrailSlot, topbarSpinner, vv,
   activityOpen, selectFromSidebar, history, historyHasMore, navigateToEmbeddedSlot, openEmbeddedCrewWindow, splitMode, defaultAgent, installedAgents, sidebarAgents, sidebarChoices, setActionError, showActionError,
-  canStageSessionRef, chatPaneEl, stageSessionRef, openSlotInNewTab, ownsSessionTabs, activePoppedOut, focusActivePopout, openActivePopout, splitFeatureEnabled, currentSlot, effectiveMode, title,
+  canStageSessionRef, chatPaneEl, stageSessionRef, openSlotInNewTab, ownsSessionTabs, activePoppedOut, focusActivePopout, openActivePopout, splitFeatureEnabled, currentSlot, sessionOpening, effectiveMode, title,
   activeIsSplitAnchor, editingTitle, enterSplit, setEditingTitleSlot, setSidebarDragging, setSidebarWidth, sidebarAutoHidden, sidebarDragging, splitAnchorForActive, effectiveSidebarWidth, toggleAct,
   winW, closeSidebar, containerH, drawerDragging, drawerMounted, drawerPanelRef, drawerScrim, drawerScrimRef, drawerX, expandFrom, expandSidebar, flyout, flyoutEligible, flyoutSurfaceRef,
   flyoutTriggerRef, openSidebar, revealSourceLink, sidebarOnScreen, sidebarOpen, flyoutSwitch, flyoutNew, mobileNewSessionItem, topbarSessionsToggle, onPromote, promoting, onOpenSearch,
@@ -378,7 +382,7 @@ export default function SessionsSidebarChrome({
         spinner={topbarSpinner}
         embedMode={embedMode}
         topbarSessionsToggle={topbarSessionsToggle}
-        activeSlot={activeSlot}
+        activeSlot={titleSlot}
         splitMode={splitMode}
         splitFeatureEnabled={splitFeatureEnabled}
         title={title}
@@ -386,7 +390,8 @@ export default function SessionsSidebarChrome({
         setEditingTitleSlot={setEditingTitleSlot}
         showActionError={showActionError}
         setActionError={setActionError}
-        currentSlot={currentSlot}
+        currentSlot={sessionOpening ? undefined : currentSlot}
+        sessionOpening={sessionOpening}
         sidebarAutoHidden={sidebarAutoHidden}
         openSidebar={openSidebar}
         effectiveMode={effectiveMode}

@@ -18,6 +18,7 @@ records what was asked. What is pinned:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
@@ -34,6 +35,7 @@ from kiro_crew.cloud import host_pod_job_env as job_env
 from kiro_crew.cloud import host_pod_job_probe as job_probe
 from kiro_crew.cloud import host_pod_job_token as job_token
 from kiro_crew.cloud import host_pod_job_up as job_up
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the host job runs on POSIX")
 
@@ -52,7 +54,9 @@ def _probe_job(tmp_path: Path, run: Any) -> SimpleNamespace:
     env = SimpleNamespace(
         refresh=lambda root: None,
         which=lambda name, root: "/usr/bin/" + name,
+        best_git=lambda root: "/usr/bin/git",
         best_node=lambda root: "",
+        NON_LOGIN=job_env.NON_LOGIN,
         origin=lambda value, root: "login" if value else "",
     )
     return SimpleNamespace(
@@ -180,7 +184,9 @@ def test_a_read_never_stops_another_read_that_still_holds_its_port() -> None:
         SHA_RE=job_mod.SHA_RE,
         answer_unit=lambda name, port: "a",
         prepare=lambda: None,
-        backend=lambda: "detached",
+        answers_lock=lambda *a: contextlib.nullcontext(),
+        GRACE_SECS=1,  # flake-ok: a stub job, no lock is ever waited for
+        runner_of=lambda unit, name: "detached",
         detached_info=lambda unit, name: {"alive": True},
         job_alive=lambda info: True,
         stop_job=lambda *a: stopped.append(a),
@@ -203,6 +209,7 @@ def _failed_serve_job(tmp_path, error: str) -> SimpleNamespace:
         write_json=lambda path, value: None,
         HANDOUT_SECS=1,
         ANSWER_WORK_SECS=1,
+        TOKEN_MINT_SECS=1,
         launch=lambda *a: None,
         read_json=lambda path: next(phases),
     )
@@ -219,6 +226,32 @@ def test_a_port_taken_before_serve_binds_it_is_refused_port_busy(tmp_path) -> No
     with pytest.raises(JobError) as exc:
         job_token.handout(_failed_serve_job(tmp_path, "port_busy"), "pod", "4000", "0" * 64)
     assert exc.value.code == "port_busy" and exc.value.detail == "4000"
+
+
+def test_the_job_run_as_a_script_names_its_python_beside_itself_once(tmp_path) -> None:
+    """The owner's recovery command reads it (``hosts_attach.recover_down``)."""
+    from kiro_crew.cloud import host_pod_scripts as hps
+
+    folder = tmp_path / "job-x"
+    folder.mkdir()
+    for name in hps.JOB_FILES:
+        (folder / name).write_bytes((Path(job_mod.__file__).parent / name).read_bytes())
+    done = subprocess.run(
+        [sys.executable, str(folder / "host_pod_job.py")],
+        capture_output=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+        cwd=str(tmp_path),
+    )
+    assert done.returncode == 2, done.stderr
+    noted = folder / job_probe.PYTHON_FILE
+    assert noted.read_text(encoding="utf-8") == sys.executable
+    noted.write_text("/the/first", encoding="utf-8")
+    job_probe.note_python(str(folder / "host_pod_job.py"))
+    assert noted.read_text(encoding="utf-8") == "/the/first"
+    # A run from a source tree writes nothing beside the source.
+    job_probe.note_python(job_mod.__file__)
+    assert not (Path(job_mod.__file__).parent / job_probe.PYTHON_FILE).exists()
 
 
 # --- host_pod_job_up ------------------------------------------------------------------
@@ -261,6 +294,10 @@ def test_an_installed_kirocrew_says_what_it_lacks(monkeypatch) -> None:
     assert job_up.able(_up_job(_help()), "k", "systemd") == "no systemd runner"
 
 
+def _unasked(argv, **_kw):
+    raise JobError("command_failed", "%s: not here" % argv[0])
+
+
 def _driver_job(monkeypatch, **kw: Any) -> SimpleNamespace:
     monkeypatch.delenv(job_mod.BACKEND_ENV, raising=False)
     base = dict(
@@ -269,6 +306,9 @@ def _driver_job(monkeypatch, **kw: Any) -> SimpleNamespace:
         BACKEND_ENV=job_mod.BACKEND_ENV,
         SYSTEMD_MARK="/nonexistent-systemd-mark",
         installed_kirocrew=lambda: "",
+        installed_kirocrews=lambda: [],
+        run=_unasked,
+        launcher_python=lambda launcher: "/usr/bin/python3",
         CHECKOUT_RUNNERS=job_mod.CHECKOUT_RUNNERS,
         bootstrap_python=lambda: "",
         BOOTSTRAP_PYTHON=job_mod.BOOTSTRAP_PYTHON,
@@ -306,7 +346,8 @@ def test_a_runner_no_checkout_has_reads_none(monkeypatch) -> None:
     )
 
 
-def test_a_forced_detached_runner_on_systemd_is_used(monkeypatch, tmp_path) -> None:
+def test_a_forced_detached_runner_on_systemd_reads_none(monkeypatch, tmp_path) -> None:
+    """A sent checkout's pod CLI reads ``detached`` as unknown and runs a unit there."""
     j = _driver_job(
         monkeypatch,
         pod_runner=lambda: "detached",
@@ -314,7 +355,8 @@ def test_a_forced_detached_runner_on_systemd_is_used(monkeypatch, tmp_path) -> N
         bootstrap_python=lambda: "/usr/bin/python3",
     )
     monkeypatch.setenv(job_mod.BACKEND_ENV, "detached")
-    assert job_up.choose_driver(j)["driver"] == "bootstrap"
+    choice = job_up.choose_driver(j)
+    assert choice["driver"] == "none" and "not detached" in choice["reason"]
 
 
 def test_a_mac_whose_launchctl_cannot_run_names_the_user(monkeypatch) -> None:

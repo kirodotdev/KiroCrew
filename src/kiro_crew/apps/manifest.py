@@ -299,6 +299,7 @@ def cron_permission_error(manifest: AppManifest) -> str:
 #:   ``update``, ``enable``, ``disable``, ``open``, ``dev``, ``migrate-cleanup``,
 #:   ``bot-grants``; ``apps/owner_ceilings_routes.py`` -- ``owner-ceilings``
 #: * ``apps/routes_kiro.py`` -- ``kiro``; ``apps/own_artifacts_routes.py`` -- ``artifacts``
+#: * ``apps/connection_call_routes.py`` -- ``connections``
 #: * ``dashboard/routes/system.py`` -- ``token``
 #: * ``apps/job_routes.py`` -- ``_jobs``
 #: * ``apps/sel_routes.py`` -- ``_sel``
@@ -316,6 +317,7 @@ CORE_APP_ROUTE_SEGMENTS = frozenset(
         "bot-grants",
         "browser-sites",
         "config",
+        "connections",
         "dev",
         "disable",
         "enable",
@@ -1382,7 +1384,9 @@ class AppManifest:
 
         perms_raw = data.get("permissions", {})
         permissions = (
-            Permissions.from_dict(perms_raw) if isinstance(perms_raw, dict) else Permissions()
+            Permissions.from_dict(perms_raw, str(data.get("name", "")))
+            if isinstance(perms_raw, dict)
+            else Permissions()
         )
 
         setup_raw = data.get("setup", {})
@@ -1509,7 +1513,12 @@ class AppManifest:
     @classmethod
     def from_json_file(cls, path: Path) -> AppManifest:
         """Parse from an ``app.json`` file."""
-        data = loads_user_json(read_bytes_with_retry(path).decode("utf-8"))
+        return cls.from_json_bytes(read_bytes_with_retry(path))
+
+    @classmethod
+    def from_json_bytes(cls, content: bytes) -> AppManifest:
+        """Parse the content of an ``app.json`` file."""
+        data = loads_user_json(content.decode("utf-8"))
         if not isinstance(data, dict):
             raise ValueError(f"app.json must be a JSON object, got {type(data).__name__}")
         return cls.from_dict(data)

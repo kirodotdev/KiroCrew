@@ -284,7 +284,10 @@ def _atomic_json_write(path: Path, data: dict) -> None:
         raise SharedAgentHomeRefused(
             f"refusing to write {path.name}: this data home does not own {path.parent}"
         )
-    _atomic_json_write_unguarded(path, data)
+    from kiro_crew import host_import_ledger  # noqa: PLC0415  it imports this package
+
+    with host_import_ledger.admitted(path, data):
+        _atomic_json_write_unguarded(path, data)
 
 
 def _atomic_json_write_unguarded(path: Path, data: dict) -> None:
@@ -303,6 +306,7 @@ def _atomic_json_write_unguarded(path: Path, data: dict) -> None:
     sandboxed spawn pins; a new inode for unchanged bytes made that record, and
     so the pinned file, change on every rebuild.
     """
+    from kiro_crew.atomic_write import on_event_loop  # noqa: PLC0415  not a facade name
     from kiro_crew.unchanged_file import already_holds  # noqa: PLC0415  kept with the call
 
     if already_holds(path, (json.dumps(data, indent=2) + "\n").encode("utf-8")):
@@ -325,6 +329,10 @@ def _atomic_json_write_unguarded(path: Path, data: dict) -> None:
             platform_compat.fchmod_safe(f.fileno(), mode)
             json.dump(data, f, indent=2)
             f.write("\n")
+            if not on_event_loop():
+                # An empty spec after a power cut stops every chat of that agent.
+                f.flush()
+                os.fsync(f.fileno())
         replace_with_retry(tmp_name, path)
     except BaseException:
         try:

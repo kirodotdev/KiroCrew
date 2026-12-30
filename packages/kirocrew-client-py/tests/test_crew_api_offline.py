@@ -402,6 +402,22 @@ def test_an_inbound_webhook_is_created_and_rotated_and_the_secrets_are_read() ->
     assert json.loads(seen[0].content) == sent
 
 
+def test_a_chat_cancel_names_the_turn_and_reads_the_200() -> None:
+    seen: list[httpx.Request] = []
+    turn = "resp_" + "0" * 32
+    answer = {"object": "chat.cancel", "chat": "chat_" + "0" * 32, "response_id": turn, "status": "cancelling"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=answer)
+
+    crew = _crew(handler, token="tok-1")
+    assert api.cancel_chat_turn(crew, "chat_1", {"response_id": turn}).status == "cancelling"
+    [request] = seen
+    assert (request.method, request.url.path) == ("POST", "/v1/crew/chats/chat_1/cancel")
+    assert json.loads(request.content) == {"response_id": turn}
+
+
 def test_a_file_upload_goes_out_as_multipart_with_its_name() -> None:
     seen: list[httpx.Request] = []
     stored = {
@@ -572,6 +588,23 @@ def test_an_enum_in_a_request_stays_strict() -> None:
         models.OwnerApprovalDecision.model_validate({"decision": "allow_always"})
 
 
+def test_a_bots_servers_decode_whatever_an_app_registered() -> None:
+    """No launch line, empty arguments, and a place or state a later server names."""
+    row = {"object": "crew.bot_mcp_server", "revision": "r1", "status": {"state": "not_checked"}}
+    kept = {"set": True, "stored_in": "app_registration"}
+    data = [
+        {**row, "name": "notes:args", "command": "/n", "args": [], "env": {}},
+        {**row, "name": "notes:text", "command": "/n", "args": ["80"], "env": {"PORT": kept}},
+        {**row, "name": "notes:none"},
+        {**row, "name": "later", "url": "https://a.example.com/", "headers": {"A": {"set": True, "stored_in": "somewhere_new"}}},
+    ]
+    listed = models.OwnerBotMcpServerList.model_validate({"object": "list", "revision": "r1", "data": data})
+    assert [server.args for server in listed.data] == [[], ["80"], None, None]
+    assert listed.data[1].env and listed.data[1].env["PORT"].stored_in == "app_registration"
+    assert listed.data[2].command is None and listed.data[2].env is None
+    assert listed.data[3].headers and listed.data[3].headers["A"].stored_in == "somewhere_new"
+
+
 def _acrew(handler: Any, **kw: Any) -> AsyncCrew:
     return AsyncCrew("http://crew.test", http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)), **kw)
 
@@ -662,6 +695,21 @@ def test_the_app_kit_modules_are_still_attributes_of_the_package() -> None:
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert done.returncode == 0, done.stderr[-600:]
     assert done.stdout.split() == ["KiroCrewClient", "KiroCrewError", "WsClient"]
+
+
+def test_a_bot_health_with_values_added_later_is_read() -> None:
+    health = {
+        "object": "bot.health",
+        "bot": "scout",
+        "status": "later_status",
+        "engine": "later_engine",
+        "queued": 0,
+        "stall_after_seconds": 600,
+        "turn": {"started_at": 1, "last_activity_at": 2, "waiting_for": "later_wait", "stalled": False},
+    }
+    read = models.OwnerBotHealth.model_validate(health)
+    assert read.status == "later_status"
+    assert read.model_dump(mode="json") == health
 
 
 def test_an_unknown_name_is_an_attribute_error() -> None:
@@ -1225,3 +1273,16 @@ def test_a_schedule_update_offers_only_what_the_gateway_takes() -> None:
     assert models.CreateScheduleRequest.model_validate(
         {"name": "n", "model": "m", "message": "x", "schedule": {"at": 1_900_000_000}}
     ).schedule
+
+
+@pytest.mark.parametrize("crew_field", [None, models.CreateResponseCrew(max_credits=None)])
+def test_a_turn_cap_of_none_is_not_sent(crew_field: models.CreateResponseCrew | None) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(401, json={})
+
+    with pytest.raises(CrewApiError):
+        api.create_response(_crew(handler), models.CreateResponseRequest(model="kiro", input="hi", crew=crew_field))
+    assert sent == [{"model": "kiro", "input": "hi"}]

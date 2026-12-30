@@ -10,6 +10,7 @@ import {
 import { type QueryClient, useQuery } from '@tanstack/react-query'
 
 import { api } from '../../api/client'
+import { usePanelFileIntake } from '../../app-sdk/chatPanelAttachContext'
 import { useChatFileDrop } from '../../components/ChatDropOverlay'
 import { makeRelative } from '../../components/FilePickerMenu'
 import { PREVIEW_SNIP_EVENT } from '../../components/WebPreviewPanel'
@@ -935,6 +936,13 @@ export function useChatPageResourcesController({
     // not a local pre-check hint), so no local-refusal hint was set.
     return false
   }, [activeSlotRef, localUploadRefusal, setUploadError, setUploadHint, setUploading, setResizedInfo, reportAttachmentFailure])
+
+  // An app's `ChatPanel` hands files in through its `attachRef`: for the session on screen
+  // at that moment, which in a panel with the sessions rail is the one the person chose. A
+  // locked composer takes none, as for a snip.
+  usePanelFileIntake(useCallback((files: File[]) => {
+    if (activeSlotRef.current && !composerLockedRef.current) void uploadFiles(files, activeSlotRef.current)
+  }, [activeSlotRef, composerLockedRef, uploadFiles]))
 
   /** The overlay's crop: `uploadFiles` takes its own hold synchronously (before
    *  its first await) and only then is the snip's released, so Send is never

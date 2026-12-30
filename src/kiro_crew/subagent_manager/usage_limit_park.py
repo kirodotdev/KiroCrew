@@ -81,7 +81,7 @@ async def resend_after_usage_limit(
     from kiro_crew.llm_helpers import _discard_failed_prompt
     from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
     from kiro_crew.taskq.dependency import KIND_QUOTA_EXHAUSTED, classify_exception
-    from kiro_crew.usage_limit_pause import note_hold, resolve_reset
+    from kiro_crew.usage_limit_pause import note_hold, reset_from_usage, resolve_reset
 
     manager = run._manager
     coordinator = await manager.dependency_coordinator_async()
@@ -99,7 +99,7 @@ async def resend_after_usage_limit(
     if signal is None or signal.kind != KIND_QUOTA_EXHAUSTED or signal.terminal:
         raise exc
     if signal.retry_at is not None:
-        note_hold(signal.retry_at)
+        note_hold(signal.retry_at, from_usage=reset_from_usage(exc))
     info._usage_limit_wait = True
     try:
         with _execution_budget_paused(info):

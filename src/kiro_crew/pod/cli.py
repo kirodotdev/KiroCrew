@@ -1391,8 +1391,9 @@ def _limits_of(cfg: PodConfig, name: str) -> pod_limits.PodLimits:
 def _restart(cfg: PodConfig, args: argparse.Namespace) -> None:
     """Restart a pod in place: stop it, keep its home, start it from its env file.
 
-    ``--memory`` / ``--cpu`` are recorded first, so the restart is how a new
-    ceiling reaches a running pod. Needs a pod that has been ``up`` before (its
+    ``--memory`` / ``--cpu`` are recorded once every refusal has passed and the pod
+    is stopped (``restart_pod``), so the restart is how a new ceiling reaches a
+    running pod and a refused restart records nothing. Needs a pod that has been ``up`` before (its
     env file pins the checkout); ``down`` deletes that file, so a pod that was
     torn down is brought back with ``up`` instead. No token is minted: the home,
     and with it the pod's secret and any open dashboard session, is kept, and
@@ -1409,15 +1410,13 @@ def _restart(cfg: PodConfig, args: argparse.Namespace) -> None:
                 f"pod {name!r} has no env file pinning its checkout, so there is "
                 f"nothing to restart. Start it with `kirocrew pod up {name}`."
             )
-        if limit_updates:
-            rt.write_env_file(cfg, name, limit_updates)
         port = rt.derive_port(cfg, name)
         if port == cfg.live_port:
             _audit("pod.restart", "denied", f"name={name}", error="port is the live plane")
             _die(f"refusing: pod port is the live plane :{cfg.live_port}")
         superseded = rt.published_credential(cfg, name, port)
         refusal_mark = _refusal_stamp(cfg, name)
-        cp = rt.restart_pod(cfg, name)
+        cp = rt.restart_pod(cfg, name, limit_updates)
         if cp.returncode != 0:
             _audit("pod.restart", "failure", f"name={name} port={port}", error="restart failed")
             _die(f"restarting pod {name} failed: {(cp.stderr or cp.stdout or '').strip()}")
@@ -1548,7 +1547,19 @@ def _url(cfg: PodConfig, args: argparse.Namespace) -> None:
         document = read_json.url(name, rt.derive_port(cfg, name))
         if getattr(args, "expect_checkout", None) is not None:
             # Read under the same lock: whether the pod the pin was judged for is up.
-            document = {**document, "status": "up" if read_json.running(cfg, name) else "down"}
+            up = read_json.running(cfg, name)
+            if up:
+                # A host job opens a browser forward to this port, and the forward reaches
+                # whichever loopback family answers there: the pod must hold both, as a
+                # local pod's link requires (``pod.link.browser_origin``).
+                from kiro_crew.pod.link import browser_origin
+
+                try:
+                    browser_origin(cfg, name, document["port"])
+                except rt.PodError as exc:
+                    _audit("pod.url", "failure", f"name={name}", error="link not held")
+                    _die(str(exc))
+            document = {**document, "status": "up" if up else "down"}
     print(json.dumps(document) if getattr(args, "json", False) else document["base_url"])
 
 
@@ -1642,7 +1653,8 @@ def _api_call(cfg: PodConfig, args: argparse.Namespace) -> None:
     error = ""
     try:
         name = rt.validate_name(name)
-        normalized = rt.api_path(args.path)
+        path = sys.stdin.readline().strip() if getattr(args, "path_stdin", False) else args.path
+        normalized = rt.api_path(path)
         status, raw = rt.pod_api(
             cfg,
             name,
@@ -1660,7 +1672,10 @@ def _api_call(cfg: PodConfig, args: argparse.Namespace) -> None:
     except Exception as exc:
         body = f"pod api failed ({type(exc).__name__})"
         error = type(exc).__name__
-    resources = f"name={name} method={method} path={normalized} status={status}"
+    # The row names the path without its query, as the gateway's rows do: a search's
+    # words are the pod's own text.
+    recorded = normalized.split("?", 1)[0]
+    resources = f"name={name} method={method} path={recorded} status={status}"
     if method not in rt.API_READ_METHODS:
         resources += " write=1"
     _audit("pod.api", "allowed" if ok else "failure", resources, error=error)

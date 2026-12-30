@@ -53,7 +53,7 @@ class TestAWSErrorSplit:
     def test_a_denied_deploy_has_a_plain_summary_and_the_whole_raw_text(self):
         exc = _deploy_error(_DENIAL)
         assert exc.summary == (
-            "cloudformation deploy failed: grant `cloudformation:CreateChangeSet` "
+            "creating the stack failed: grant `cloudformation:CreateChangeSet` "
             "(see `kirocrew cloud iam-policy`) and retry"
         )
         assert _ACCT not in exc.summary

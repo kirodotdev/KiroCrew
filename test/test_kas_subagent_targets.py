@@ -282,6 +282,17 @@ def test_a_refused_target_deny_is_recorded_in_the_security_event_log(monkeypatch
     assert event["source"] == "kas_agent_projection"
     assert event["resources"] == "sub-agent tool denied guarded for agent delegator"
 
+    # Six helpers with the long gate-only reason: the names and the parent stay in
+    # ``resources``, which the log clips at 500 characters; each reason is in metadata.
+    events.clear()
+    helpers = [f"helper-{n}" for n in range(6)]
+    reasons = dict.fromkeys(helpers, targets_mod._GATE_ONLY)
+    targets_mod.deny_refused_targets([{"id": "delegator"}], "delegator", helpers, reasons)
+    [event] = [e for e in events if e["operation"] == "kas_subagent_target_denied"]
+    assert event["resources"] == (f"sub-agent tool denied {', '.join(helpers)} for agent delegator")
+    assert len(event["resources"]) <= 500
+    assert event["metadata"] == {"reasons": reasons}
+
 
 @pytest.mark.asyncio
 async def test_a_name_with_no_spec_adds_no_deny(agents_dir):

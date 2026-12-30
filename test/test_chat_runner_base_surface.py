@@ -382,7 +382,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_clear_local_turn_marker",
             "async function",
-            "(state: 'DashboardState', slot: '_ChatSlot', generation: 'int') -> 'None'",
+            "(state: 'DashboardState', slot: '_ChatSlot', generation: 'int',"
+            " turn: \"'_ChatTurn | None'\" = None) -> 'None'",
         ),
         ("_gateway_shutdown_requested", "function", "(state: 'DashboardState') -> 'bool'"),
         ("_local_turn_generation_for", "function", "(slot: '_ChatSlot') -> 'int'"),
@@ -498,7 +499,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_reject_hook_blocked",
             "async function",
-            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None, refusal_causes: 'dict[tuple[str, str], str] | None' = None) -> 'None'",
+            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None, refusal_causes: 'dict[tuple[str, str], str] | None' = None, turn: 'Any' = None) -> 'None'",
         ),
         (
             "_reject_invalid_tool",
@@ -618,7 +619,8 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_route_history_source",
             "function",
-            "(state: 'DashboardState', session_key: 'str') -> \"'Callable[[], list[dict]]'\"",
+            "(state: 'DashboardState', session_key: 'str', skip_newest: 'int' = 0)"
+            " -> \"'Callable[[], list[dict]]'\"",
         ),
         ("_JEV_ROUTE_AUTO_MODELS", "value", "tuple"),
         ("_jev_route_armed", "function", "(slot: 'Any') -> 'bool'"),
@@ -951,6 +953,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "(slot: '_ChatSlot', turn_exit: '_TurnExit') -> 'None'",
         ),
     ),
+    "turn_end_row": (("_mark_turn_end", "function", "(slot: '_ChatSlot') -> 'None'"),),
     "queue_drain": (
         (
             "_arm_queued_delivery_settlement",
@@ -981,7 +984,6 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
             "async function",
             "(state: 'DashboardState', parent_session_key: 'str') -> 'None'",
         ),
-        ("_mark_turn_end", "function", "(slot: '_ChatSlot') -> 'None'"),
         ("_RECOVERY_TURN_META_KEY", "value", "str"),
         (
             "_is_own_recovery",

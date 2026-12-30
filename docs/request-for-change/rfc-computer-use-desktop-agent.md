@@ -194,6 +194,8 @@ The shortcut works differently depending on state:
 | Listening | Sends what was heard. |
 | A run or Plan turn is live | Stops it. |
 
+**As built:** while only sub-agents of the run work, the chat's own turn being over, the first press opens the panel with its field and Stop, and the next one stops. People do ask for something else then, and nothing on screen said where. While the chat's own turn acts, one press stops, as recorded.
+
 ### 3. Panel
 
 The panel loads a compact single-chat route from the dashboard SPA, next to the existing `/popout/chat/:slug?` route. It holds:
@@ -255,6 +257,8 @@ The check is lock-free, never raises, and answers "desktop" whenever it cannot t
 1. The ask route places a pending-context entry on the desktop slot through `append_pending_context`. The entry is headed `[Desktop agent request]` and holds:
    - the name of the target app: the app in front at the newest summon while the person stayed in the panel and no turn ran since, else the app in front as the request is asked;
    - its front window title;
+   - as built, also the text selected there and the document or page open there, each only when the panel showed it as a chip and the person left it in;
+   - as built, the order of routes to take: a connector, files or a command, the browser, then the app;
    - what is shared ("on-screen text only" or "screenshots on").
 2. The panel sends the person's words through the chat send route that the composer already uses.
 3. The agent acts with the 11 tools exactly as today. The built-in `computer-use` skill gains a short section for desktop requests.
@@ -276,7 +280,7 @@ The check is lock-free, never raises, and answers "desktop" whenever it cannot t
 
 #### 8.1 Where it starts
 
-Realtime starts only from the person's own send: `POST /api/computer-use/desktop-agent/ask` with mode `realtime`, or `auto` when Auto picks Realtime. No agent turn, MCP tool, cron job or sub-agent can start a run.
+Realtime starts only from the person's own send: `POST /api/computer-use/desktop-agent/ask` with mode `realtime`, or `auto` when Auto picks Realtime. No agent turn, MCP tool, cron job or sub-agent can start a run. **As built:** a routine that the person asked for in the panel starts one when it is due, an agent run and never a Realtime one.
 
 Realtime is offered only when all of the following hold:
 
@@ -422,11 +426,13 @@ Pointer-moving verbs get one more rule. Any input from the person less than 1 s 
 **How stops reach the agent**
 
 - **Plan mode.** Stop calls the existing slot stop route and sets the latch, so a tool call already queued by the agent is refused in band.
+- **As built:** a run lasts as long as its work, not as long as its turn. Sub-agents the turn started keep the desktop until they have reported, an ask meanwhile joins the run, and the one Stop ends the turn, the sub-agents and their cards. A run whose sub-agents cannot be read ends and says so. The run starts with the turn of the person's words, and the ask only prepares it. [`computer-use.md`, "The run and its helpers"](../system-specs/modules/computer-use.md#the-desktop-agent-macos) owns the behaviour.
 - **Realtime.** The loop checks the latch between steps.
 
 **Takeover detection**
 
 - While a desktop run or Plan turn is live, a gateway thread polls `CGEventSourceSecondsSinceLastEventType` every 50 to 100 ms. It reads the HID system state once per event type, for key down, the three mouse-button downs and scroll wheel; mouse moves are ignored for pausing. It never reads the any-event value: measured on a real Mac on 2026-12-15, an AXPress left every per-type idle time unchanged, and a key posted to the app's pid moved the any-event idle time but not the key-down one. The function is newly bound through ctypes in `macos_ffi_bind.py` and needs no Input Monitoring.
+- **As built:** every app the run has driven is watched, not only the target of the last call, and input in any of them pauses the whole run, sub-agents included. One target was enough while a run was one worker.
 - The time of the person's last input is compared with the run's start and with the last Resume. Input newer than both, while the target app is frontmost (`apps_macos.is_frontmost`; a `None` answer counts as frontmost), sets a sticky pause.
 - The person's own Enter, Stop or Resume click happens before the route call it triggers, so it never pauses the run it starts or resumes.
 - A probe read that fails counts as "the person is active".
@@ -640,7 +646,7 @@ Exit criteria:
   - the budgets;
   - Stop.
 - **Plan mode is the operator's normal agent.** If the agent has shell access, it could capture the screen with a system tool. The switch governs the observations that Kiro Crew's `computer_*` tools return, not the agent's shell.
-- **Scheduled work escapes the desktop rules.** Work that the desktop agent schedules, such as a cron job, runs as its own session under the operator's normal settings, not under the desktop rules.
+- **Scheduled work escapes the desktop rules.** Work that the desktop agent schedules, such as a cron job, runs as its own session under the operator's normal settings, not under the desktop rules. **As built:** except a routine that works in apps, which runs under the desktop rules as a run in a new panel chat. Only the person's own request in the panel makes one, and no card is shown for it, as the repository owner decided on 2026-12-26. [`computer-use.md`, "Routines"](../system-specs/modules/computer-use.md#the-desktop-agent-macos) owns the behaviour.
 - **Content protection.** It hides the panel from the person's own screen shares and recordings.
 - **Unrelated unresolved callers.** An `unresolved:` caller from another chat during a live desktop run gets the stricter desktop treatment.
 - **Synthetic input and the idle probe.** The per-type idle times ignored the driver's own AXPress and pid-posted key in the 2026-12-15 measurement. A macOS release that changes that would make runs pause on their own moves; the proof re-measures it, and takeover detection would then move to Phase 4.

@@ -224,7 +224,7 @@ class TestLifecycle:
         from kiro_crew.pod import runtime_lifecycle as lc
 
         c = self._cfg(tmp_path, monkeypatch)
-        rt.write_env_file(c, "demo", {"CHECKOUT": str(tmp_path / "wt")})
+        rt.write_env_file(c, "demo", {"CHECKOUT": str(_ready_worktree(tmp_path, "wt"))})
         home = c.home_dir("demo")
         home.mkdir(parents=True)
         (home / "kept.txt").write_text("state")
@@ -316,10 +316,14 @@ class TestCli:
     def test_restart_records_new_ceilings_and_keeps_the_home(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, host_16g_8cpu: None
     ) -> None:
+        from kiro_crew.pod import runtime_lifecycle as lc
+
         c = self._prep(tmp_path, monkeypatch, active=True)
         rt.write_env_file(c, "demo", {"CHECKOUT": str(tmp_path / "wts" / "demo")})
         restarted: list[str] = []
-        monkeypatch.setattr(rt, "restart_pod", lambda cfg, n: restarted.append(n) or _cp())
+        monkeypatch.setattr(lc.detached, "selected", lambda: False)
+        monkeypatch.setattr(lc, "halt_pod", lambda cfg, n: _cp())
+        monkeypatch.setattr(lc, "start_pod", lambda cfg, n: restarted.append(n) or _cp())
         monkeypatch.setattr(
             rt, "stop_pod", lambda cfg, n: pytest.fail("restart must not reclaim the home")
         )
@@ -341,7 +345,7 @@ class TestCli:
         c = self._prep(tmp_path, monkeypatch, active=True)
         (tmp_path / "other").mkdir()
         rt.write_env_file(c, "demo", {"CHECKOUT": str(tmp_path / "wts" / "demo")})
-        monkeypatch.setattr(rt, "restart_pod", lambda cfg, n: pytest.fail("must not restart"))
+        monkeypatch.setattr(rt, "restart_pod", lambda *a: pytest.fail("must not restart"))
         with pytest.raises(SystemExit):
             pod_cli._restart(
                 c,
@@ -362,7 +366,7 @@ class TestCli:
         c = self._prep(tmp_path, monkeypatch, active=True)
         monkeypatch.setenv("HOME", str(tmp_path))
         rt.write_env_file(c, "demo", {"CHECKOUT": "~/wts/demo"})
-        monkeypatch.setattr(rt, "restart_pod", lambda cfg, n: _cp())
+        monkeypatch.setattr(rt, "restart_pod", lambda *a: _cp())
         pod_cli._restart(
             c,
             argparse.Namespace(name="demo", json=True, wait_secs=None, memory=None, cpu=None),
@@ -376,7 +380,7 @@ class TestCli:
         readiness wait must cover the same ownership proof `up`'s does."""
         c = self._prep(tmp_path, monkeypatch, active=True)
         rt.write_env_file(c, "demo", {"CHECKOUT": str(tmp_path / "wts" / "demo")})
-        monkeypatch.setattr(rt, "restart_pod", lambda cfg, n: _cp())
+        monkeypatch.setattr(rt, "restart_pod", lambda *a: _cp())
         proofs: list[object] = []
         monkeypatch.setattr(
             pod_cli,
@@ -393,7 +397,7 @@ class TestCli:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
     ) -> None:
         c = self._prep(tmp_path, monkeypatch, active=False)
-        monkeypatch.setattr(rt, "restart_pod", lambda cfg, n: pytest.fail("nothing to restart"))
+        monkeypatch.setattr(rt, "restart_pod", lambda *a: pytest.fail("nothing to restart"))
         with pytest.raises(SystemExit):
             pod_cli._restart(
                 c,
@@ -446,7 +450,7 @@ class TestRestartHealthFailure:
         c = PodConfig.load()
         rt.write_env_file(c, "demo", {"CHECKOUT": str(tmp_path / "wt")})
         steps: list[str] = []
-        monkeypatch.setattr(rt, "restart_pod", lambda cfg, n: steps.append("restart") or _cp())
+        monkeypatch.setattr(rt, "restart_pod", lambda *a: steps.append("restart") or _cp())
         monkeypatch.setattr(rt, "halt_pod", lambda cfg, n: steps.append("halt") or _cp())
         monkeypatch.setattr(rt, "stop_pod", lambda cfg, n: pytest.fail("must not reclaim"))
         with pytest.raises(SystemExit):

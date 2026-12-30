@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -265,19 +266,34 @@ def test_load_voice_reply_config_reads_the_files_not_the_config_object(tmp_path,
     assert _vc.auto_speak is True
 
 
-def test_dashboard_entrypoints_restore_voice_settings():
-    """Wiring pin: BOTH dashboard app builders must load persisted voice
-    settings at boot. On a dashboard-only gateway (no Slack tokens) nothing
-    else does — without this call every restart silently resets TTS to
-    disabled while the dashboard's settings PUT keeps reporting success."""
+@pytest.mark.asyncio
+async def test_dashboard_entrypoints_restore_voice_settings(tmp_path, monkeypatch):
+    """BOTH dashboard app builders must load persisted voice settings at boot,
+    through the one step that reads the start's record files. On a dashboard-only
+    gateway (no Slack tokens) nothing else does: without it every restart silently
+    resets TTS to disabled while the dashboard's settings PUT keeps reporting
+    success."""
     import inspect
 
+    from kiro_crew.atomic_write import on_event_loop
     from kiro_crew.dashboard import server as server_mod
+
+    _cfg_file(tmp_path, monkeypatch, {"enabled": True, "auto_speak": True})
+    loaded_on_loop: list[bool] = []
+
+    def _load() -> None:
+        loaded_on_loop.append(on_event_loop())
+        load_voice_reply_config()
+
+    monkeypatch.setattr(handler_mod, "load_voice_reply_config", _load)
+    await server_mod._load_dashboard_records(MagicMock())
+    assert _vc.auto_speak is True
+    assert loaded_on_loop == [False], "the voice read must not block the event loop"
 
     for func, name in (
         (server_mod.start_dashboard, "start_dashboard"),
         (server_mod.start_api_server, "start_api_server"),
     ):
-        assert "await asyncio.to_thread(load_voice_reply_config)" in inspect.getsource(
+        assert "await _load_dashboard_records(state)" in inspect.getsource(
             func
-        ), f"{name} must restore persisted voice settings without blocking the event loop"
+        ), f"{name} must restore persisted voice settings"

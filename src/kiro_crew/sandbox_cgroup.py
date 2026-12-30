@@ -63,11 +63,14 @@ _CGROUP_DEFAULT_CPU_WEIGHT = 50
 # MemoryHigh for each agent scope, as a percent of that scope's own MemoryMax.
 # A scope at memory.high=max is never reclaimed on its own: page cache it fills
 # grows until the SHARED slice MemoryHigh, where the kernel throttles every
-# runtime together. 90 lets an anon-heavy single tree (a JVM build) on a small
-# host reach its hard MemoryMax at nearly the same point as with no soft
-# ceiling, while every scope reclaims its own cache first. Override
-# via resource_limits.scope_memory_high_pct; 0 emits no MemoryHigh at all.
-_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT = 90
+# runtime together. The gap up to MemoryMax must stay about 1%: above memory.high
+# the kernel puts the allocating task to sleep for a time that grows with the
+# SQUARE of the overage, up to 2 s per allocation batch, and skips sleeps under
+# 10 ms, which is where a 1% overage stays. With swap off and no cache left to
+# reclaim, a wider gap never reaches MemoryMax, so the command hangs for minutes
+# instead of being ended. Override via resource_limits.scope_memory_high_pct;
+# 0 emits no MemoryHigh at all.
+_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT = 99
 
 # The memory.max default is HOST-PROPORTIONAL, not a flat cap: the agent
 # subprocess tree may occupy up to this fraction of physical RAM before the
@@ -235,6 +238,10 @@ def _cgroup_unavailable_effect() -> str:
     app backends -- get no Job of their own, so the warning must not say "each agent
     tree is capped". ``RLIMIT_NOFILE`` is named only where
     the ``resource`` module exists to install it -- not on Windows.
+
+    On Linux the line also says where the tree stays: with no scope wrapper nothing
+    moves it, so it keeps the cgroup of the process that spawned it, and logind and
+    polkit read a process's login session from its cgroup.
     """
     try:
         import resource  # noqa: F401 -- presence is the question: POSIX only
@@ -253,6 +260,12 @@ def _cgroup_unavailable_effect() -> str:
         effect = "agent subprocess fork-bomb / memory-DoS ceilings are NOT enforced on this host."
     if rlimit_live:
         effect += " RLIMIT_NOFILE still applies."
+    if platform_compat.IS_LINUX:
+        effect += (
+            " Agent subprocesses also stay in the cgroup of the process that spawned them, "
+            "normally the gateway's: when that is a login session's scope, logind and "
+            "polkit count them as part of that session."
+        )
     return effect
 
 
@@ -488,7 +501,9 @@ def _log_cgroup_scope_transition(result: tuple[bool, str]) -> None:
         "SECURITY: cgroup v2 scope enforcement became unavailable while the gateway "
         "was running (%s). New agent subprocesses start WITHOUT the fork-bomb / "
         "memory-DoS ceilings (RLIMIT_NOFILE still applies) instead of failing with "
-        "'Failed to connect to bus'. See "
+        "'Failed to connect to bus'. Agent subprocesses also stay in the cgroup of the "
+        "process that spawned them, normally the gateway's: when that is a login "
+        "session's scope, logind and polkit count them as part of that session. See "
         "https://github.com/kirodotdev/KiroCrew/blob/main/"
         "docs/architecture/resource-protection.md",
         reason,

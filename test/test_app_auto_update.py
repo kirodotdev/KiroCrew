@@ -78,7 +78,7 @@ class TestConfig:
         assert _parse_app_settings({"a": {"auto_update": "sometimes"}})["a"].auto_update == ""
 
     def test_the_settings_are_patchable_with_closed_values(self):
-        from kiro_crew.dashboard.handlers.core_config_schema import _editable_config_spec
+        from kiro_crew.dashboard.core_config_schema import _editable_config_spec
 
         assert _editable_config_spec("app_updates.mode")["values"] == ["off", "on"]
         assert _editable_config_spec("apps.my-app.auto_update")["values"] == ["", "always", "never"]
@@ -177,6 +177,10 @@ class TestWidenedPermissions:
         assert widened_permissions({}, {"chatLaunch": launch}) == ["chatLaunch"]
         assert widened_permissions({"chatLaunch": launch}, {"chatLaunch": wider}) == ["chatLaunch"]
         assert widened_permissions({"chatLaunch": wider}, {"chatLaunch": launch}) == []
+        own = {**launch, "ownKey": True}
+        assert widened_permissions({"chatLaunch": launch}, {"chatLaunch": own}) == ["chatLaunch"]
+        assert widened_permissions({"chatLaunch": own}, {"chatLaunch": launch}) == []
+        assert widened_permissions({"chatLaunch": own}, {"chatLaunch": own}) == []
 
     def test_an_unrankable_memory_value_counts_as_widened(self):
         assert widened_permissions({"memory": ""}, {"memory": "global"}) == ["memory"]
@@ -1600,7 +1604,7 @@ class TestEveryPermissionIsCompared:
             set(update_consent._LIST_FIELDS)
             | set(update_consent._BOOL_FIELDS)
             | set(update_consent._NOT_PERMISSIONS)
-            | {"memory", "chatLaunch", "browserRecipes"}
+            | {"memory", "chatLaunch", "browserRecipes", "connectionCalls"}
         )
         assert compared == {f.name for f in dataclasses.fields(Permissions)}
 

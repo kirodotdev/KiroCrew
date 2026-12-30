@@ -47,16 +47,41 @@ def instance_name(tag: str) -> str:
     return tag
 
 
-def available_zones(region: str, *, profile: str, call: Optional[Call] = None) -> list[str]:
-    """The zones of *region* Lightsail answers ``available`` for, in its order; ``[]`` when
-    Lightsail does not offer the Region."""
+#: A Region Lightsail is offered in, asked for the Region list when the job's own Region
+#: has no Lightsail endpoint to answer.
+REGIONS_HOME = "us-east-1"
+
+
+def _regions(region: str, profile: str, call: Optional[Call]) -> list:
     data = _call(call)(
         ["lightsail", "get-regions", "--include-availability-zones"],
         profile,
         region,
         action="lightsail:GetRegions",
     )
-    for row in (data.get("regions") or []) if isinstance(data, dict) else []:
+    return list(data.get("regions") or []) if isinstance(data, dict) else []
+
+
+def available_zones(region: str, *, profile: str, call: Optional[Call] = None) -> list[str]:
+    """The zones of *region* Lightsail answers ``available`` for, in its order; ``[]`` when
+    Lightsail does not offer the Region.
+
+    A Region without Lightsail has no endpoint, so its own call fails. The list is then read
+    from :data:`REGIONS_HOME`: ``[]`` when it does not name *region*, else the first error.
+    """
+    try:
+        rows = _regions(region, profile, call)
+    except AWSError:
+        if region == REGIONS_HOME:
+            raise
+        try:
+            listed = _regions(REGIONS_HOME, profile, call)
+        except AWSError:
+            listed = None
+        if listed is None or any(isinstance(r, dict) and r.get("name") == region for r in listed):
+            raise
+        return []
+    for row in rows:
         if isinstance(row, dict) and row.get("name") == region:
             zones = row.get("availabilityZones") or []
             return [
@@ -238,6 +263,7 @@ def port_infos(instance: dict[str, Any]) -> list[dict[str, Any]]:
 
 __all__ = [
     "BLUEPRINT_ID",
+    "REGIONS_HOME",
     "RUN_AS",
     "available_zones",
     "blueprint_active",
