@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from browser_upload_helpers import run_upload, stage
 from test_browser_harness_ops import FakeBrowser
 
 from kiro_crew.browser_harness import helper_worker, ops, upload
@@ -52,7 +53,7 @@ def _calls(fake: FakeBrowser, helper: str) -> list[dict[str, Any]]:
 
 
 def _upload(fake: FakeBrowser, args: dict[str, Any]) -> dict[str, Any]:
-    return asyncio.run(ops.run_op("upload", {"ref": "e4", **args}, _ctx(fake)))
+    return asyncio.run(run_upload(_ctx(fake), {"ref": "e4", **args}))
 
 
 def test_the_gateway_and_the_worker_cap_the_same_count() -> None:
@@ -150,7 +151,7 @@ def test_each_file_is_staged_in_a_folder_of_its_own(fake: FakeBrowser, tmp_path:
     for path, text in ((first, "first"), (second, "second")):
         path.parent.mkdir()
         path.write_text(text)
-    made = upload.stage(upload.expand([str(first), str(second)])[0], fake.tmp / "uploads")
+    made = stage(_ctx(fake), [str(first), str(second)])
     staged = [(copy, size) for _source, copy, size in made.files]
     assert [p.parent for p, _ in staged][0] != [p.parent for p, _ in staged][1]
     assert sorted(p.read_text() for p, _ in staged) == ["first", "second"]

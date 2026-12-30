@@ -693,7 +693,8 @@ The message to send. Amendment, 2026-12-23, proposed.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `text` | string | yes | The message, as typed in the dashboard. Not only white space. |
+| `text` | string | yes | The message, as typed in the dashboard. Not empty and not only white space, unless files is given. |
+| `files` | array of string | no | The ids of files the machine owner uploaded with POST /v1/files, to attach to the message. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529. |
 
 ## ChatReopened
 
@@ -2036,7 +2037,10 @@ One gateway-wide setting.
 | `value` | string or integer or null | yes | The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override. |
 | `saved` | any | yes | What config.json stores, in the version the gateway accepted; null when it stores nothing for this setting. A change made to the file by hand that waits for the owner's review is not in use, and no field shows it. A number that JSON has no form for, such as NaN, is given as text. |
 | `source` | `default`, `config`, `local_override` | yes | Which file sets it. config is config.json. local_override is config.local.json, which wins over config.json, also when it replaces the whole section the setting is in. default means that neither does. |
+| `writable` | boolean | no | False when a change is refused whatever its value, because config.local.json decides the setting, this build fixes it, or config.json cannot take a change now (an edit waits for review, a value is nested too deeply, or its section is not an object). For the harness, also when no allowed one can start on this machine. |
+| `takes_effect` | `now`, `new_sessions`, `restart` | no | When a change reaches the running gateway. new_sessions is for new chats; an open chat that has no pick of its own can move to it later. |
 | `restart_pending` | boolean | yes | True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart. |
+| `choices` | array of string | no | On agent.acp_backend only, the harnesses this machine's policy allows. |
 
 ## OwnerSettings
 
@@ -2044,7 +2048,17 @@ The gateway-wide settings the Owner API serves.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `version` | string | no | Send it with a change. It moves when config.json or config.local.json holds another value for a setting on the list, and only then. |
 | `settings` | object | yes | One entry per setting on the list, by its key, such as agent.model. |
+
+## OwnerSettingsUpdate
+
+A change to one or more gateway-wide settings.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `version` | string | yes | The version of the last read. |
+| `settings` | object | yes | The new value of each setting to change, by its key. |
 
 ## Quota
 

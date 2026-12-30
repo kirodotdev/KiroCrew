@@ -506,6 +506,7 @@ describe('CommandBarOverlay contributed commands', () => {
         type: 'switchSlot',
         key: 'slot-new',
         keepTargetOnMissing: true,
+        leaveSplit: true,
       }),
     )
     // The rejection is survivable: the seed still happens, on the slot just created.
@@ -881,6 +882,7 @@ describe('CommandBarOverlay contributed commands', () => {
         type: 'switchSlot',
         key: 'slot-new',
         keepTargetOnMissing: true,
+        leaveSplit: true,
       }),
     )
     // `autoSend=1` and NOT `newSession=1`: the session already exists.

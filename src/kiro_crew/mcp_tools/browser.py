@@ -42,29 +42,28 @@ import base64
 import json
 import logging
 import os
+import secrets
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from typing import Any
 
-from kiro_crew import mcp_core
+from kiro_crew import mcp_core, mcp_sent_file
 from kiro_crew.browser_harness import budgets
 from kiro_crew.browser_harness import quick_ask as qa
-from kiro_crew.browser_harness import url_gate
+from kiro_crew.browser_harness import upload_copy, url_gate
 from kiro_crew.browser_harness.governance import DENIED_CODE, DENIED_TEXT
 from kiro_crew.browser_harness.op_classes import CARD_OPS, HARNESS_HELPER_OPS
+from kiro_crew.browser_harness.op_classes import args_are_scalar as _args_are_scalar
 from kiro_crew.browser_harness.op_classes import reads_only as _reads_only
 from kiro_crew.browser_harness.ops import SLOW_OPS, fit_outline
 from kiro_crew.chat_attachments import _encode_destination
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.install_liveness import is_pooled_backend
 from kiro_crew.loopback_http import nothing_sent
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
-from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
-    BROWSER_OPS,
-    _ask_roles,
-    schemas,
-)
+from kiro_crew.mcp_tools.catalog.browser import BROWSER_OPS, _ask_roles, schemas  # noqa: F401
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.validation import (
     ASK_WAIT_SLICE_SECS,
@@ -228,33 +227,6 @@ def _gated_url(op: str, op_args: dict[str, Any]) -> Any:
         url = op_args.get("url", "about:blank")
         return None if url == "about:blank" else url
     return None
-
-
-#: The one object-valued argument ``cdp`` and ``http_get`` each take, shape-checked
-#: by the gateway (``browser_harness.raw_ops``).
-_OBJECT_ARGS = {"cdp": "params", "http_get": "headers"}
-
-
-def _args_are_scalar(op: str, op_args: dict[str, Any]) -> bool:
-    """Reject non-scalar op arguments (e.g. an object-valued ``type.text``).
-
-    Every browser op takes string/number/bool values (a url, a ref, text, a
-    key) or a list of those; the nested objects are ``type``'s ``steps`` and the
-    one :data:`_OBJECT_ARGS` names for the op. Any other object would reach the page and render as ``[object Object]``,
-    so refuse it here rather than inserting garbage into the page.
-    """
-    for name, value in op_args.items():
-        if name == "steps" or name == _OBJECT_ARGS.get(op):
-            # Shape-checked by the gateway (``type_steps``, ``raw_ops``).
-            continue
-        if value is None or isinstance(value, (str, int, float, bool)):
-            continue
-        if isinstance(value, list) and all(
-            item is None or isinstance(item, (str, int, float, bool)) for item in value
-        ):
-            continue
-        return False
-    return True
 
 
 def _post_command(
@@ -762,7 +734,59 @@ class _HandbackWait(DeferredTool):
         return None
 
 
+class _Uploading(DeferredTool):
+    """A parked ``upload``: the wait it is in, and the files' copy, dropped as it ends."""
+
+    def __init__(self, wait: DeferredTool, token: str) -> None:
+        self.wait, self.token = wait, token
+        self.due_at, self.progress_phase = wait.due_at, wait.progress_phase  # type: ignore[method-assign]
+
+    def step(self) -> str | None:
+        text = None
+        try:
+            text = self.wait.step()
+        except BaseException:
+            upload_copy.drop(self.token)
+            raise
+        if text is not None:
+            upload_copy.drop(self.token)
+        return text
+
+    def cancel(self) -> None:
+        upload_copy.drop(self.token)
+        self.wait.cancel()
+
+    def abandon(self) -> str | None:
+        upload_copy.drop(self.token)
+        return self.wait.abandon()
+
+
 def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
+    if args.get("op") != "upload":
+        return _browser(args)
+    # The chat's stub made the copy when it does not start this server itself.
+    pooled = is_pooled_backend()
+    token = mcp_sent_file.call_token() if pooled else secrets.token_hex(16)
+    parked = False
+    try:
+        answer = _browser(args, token, pack=not pooled)
+        parked = isinstance(answer, DeferredTool)
+        return _Uploading(answer, token) if isinstance(answer, DeferredTool) else answer
+    finally:
+        if not parked:
+            upload_copy.drop(token)
+
+
+def _pack(token: str, op_args: dict[str, Any]) -> None:
+    from kiro_crew.browser_harness import upload
+
+    try:
+        upload.pack(token, op_args)
+    except Exception as exc:  # noqa: BLE001 - the gateway finds no copy, and says so
+        logger.warning("an upload was not copied (%s)", type(exc).__name__)
+
+
+def _browser(args: dict[str, Any], copy: str = "", *, pack: bool = False) -> "str | DeferredTool":
     # Governance gate (capabilities.browse). A policy that denies web browsing
     # stops it here, outright: there is no other browser to fall back to.
     session_key = mcp_core._resolve_session_key()
@@ -806,6 +830,13 @@ def browser(name: str, args: dict[str, Any]) -> "str | DeferredTool":
 
     timeout_s = SLOW_COMMAND_TIMEOUT_SECS if op in SLOW_OPS else FAST_COMMAND_TIMEOUT_SECS
     logger.debug("browser/tool: op=%s session=%s -> POST %s", op, body_key, COMMAND_PATH)
+    if op == "upload":
+        if pack:
+            _pack(copy, op_args)
+        elif mcp_sent_file.copy_timed_out():
+            said = f"the files could not be copied for the upload. {mcp_sent_file.TOO_SLOW_HINT}"
+            return _error_text("not_copied", said)
+        op_args = {**op_args, upload_copy.COPY_ARG: copy}
     status, payload = _post_command(body_key, op, op_args, session_header, timeout_s)
     asked = _ask_wait(op, status, payload, body_key, session_header)
     if asked is not None:

@@ -1334,6 +1334,10 @@ components:
                 the fields the engine gave them (McpCallItemCrew, McpApprovalRequestItemCrew, the `crew` of an
                 OwnerApproval) and the chat stream''s Response its `crew.stop_reason`. False to an app credential:
                 only the machine owner''s routes give them.'
+            chat_message_files:
+              type: boolean
+              description: 'Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: whether POST /v1/crew/chats/{chat_id}/messages takes
+                files. False to an app credential: only the machine owner sends to a chat.'
             chat_create:
               type: boolean
               description: Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared
@@ -1367,6 +1371,10 @@ components:
               type: boolean
               description: 'Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684, and by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8197126058: whether /v1/crew/owner/bots/{slug}/mcp-servers is
                 served. False to an app credential: only the machine owner may call it.'
+            gateway_settings_change:
+              type: boolean
+              description: 'Accepted amendment, 2026-12-29: whether PATCH /v1/crew/owner/settings is served.
+                False to an app credential: only the machine owner can call it.'
         agents:
           type: object
           additionalProperties:
@@ -2249,8 +2257,17 @@ components:
       properties:
         text:
           type: string
-          minLength: 1
-          description: The message, as typed in the dashboard. Not only white space.
+          description: The message, as typed in the dashboard. Not empty and not only white space, unless files is
+            given.
+        files:
+          type: array
+          minItems: 1
+          maxItems: 20
+          uniqueItems: true
+          items:
+            type: string
+          description: The ids of files the machine owner uploaded with POST /v1/files, to attach to the message.
+            Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529.
     ChatMessage:
       type: object
       additionalProperties: false

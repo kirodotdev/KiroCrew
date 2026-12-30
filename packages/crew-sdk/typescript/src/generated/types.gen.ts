@@ -378,6 +378,10 @@ export type Capabilities = {
          * Amendment, 2026-12-23, proposed: whether PATCH /v1/crew/chats/{chat_id} can be used. False to an app credential: only the machine owner changes a chat.
          */
         chat_edit?: boolean;
+        /**
+         * Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: whether POST /v1/crew/chats/{chat_id}/messages takes files. False to an app credential: only the machine owner sends to a chat.
+         */
+        chat_message_files?: boolean;
         client_tools?: boolean;
         /**
          * Whether POST /v1/files can be used (phase 2).
@@ -388,6 +392,10 @@ export type Capabilities = {
          * Proposed amendment, 2026-12-23: whether GET /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it.
          */
         gateway_settings?: boolean;
+        /**
+         * Accepted amendment, 2026-12-29: whether PATCH /v1/crew/owner/settings is served. False to an app credential: only the machine owner can call it.
+         */
+        gateway_settings_change?: boolean;
         /**
          * Amendment, 2026-12-25, proposed: whether the /v1/crew/inbound-webhooks operations can be used. False to an app credential: only the machine owner manages them.
          */
@@ -543,7 +551,11 @@ export type ChatMessage = {
  */
 export type ChatMessageRequest = {
     /**
-     * The message, as typed in the dashboard. Not only white space.
+     * The ids of files the machine owner uploaded with POST /v1/files, to attach to the message. Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529.
+     */
+    files?: Array<string>;
+    /**
+     * The message, as typed in the dashboard. Not empty and not only white space, unless files is given.
      */
     text: string;
 };
@@ -2725,6 +2737,10 @@ export type OwnerQuestionState = 'pending' | 'answered' | 'declined' | 'expired'
  */
 export type OwnerSetting = {
     /**
+     * On agent.acp_backend only, the harnesses this machine's policy allows.
+     */
+    choices?: Array<string>;
+    /**
      * True when the running gateway still uses the value it started with, until it is restarted. For agent.max_subagents it is false, since the limit on sub-agents moves at once; the MCP gateway's own spawn ceiling, which is raised to this figure, follows at the next restart.
      */
     restart_pending: boolean;
@@ -2737,9 +2753,17 @@ export type OwnerSetting = {
      */
     source: 'default' | 'config' | 'local_override';
     /**
+     * When a change reaches the running gateway. new_sessions is for new chats; an open chat that has no pick of its own can move to it later.
+     */
+    takes_effect?: 'now' | 'new_sessions' | 'restart';
+    /**
      * The value the gateway loads. It differs from what a file holds when the gateway cannot use that, such as a harness this machine's policy denies; the harness that new sessions use is then given. It does not say that this harness is installed or signed in. Null on agent.acp_backend alone, when the policy denies every harness and no session can start. For agent.log_level it is the configured level, which the -v flag of the gateway can override.
      */
     value: string | number | null;
+    /**
+     * False when a change is refused whatever its value, because config.local.json decides the setting, this build fixes it, or config.json cannot take a change now (an edit waits for review, a value is nested too deeply, or its section is not an object). For the harness, also when no allowed one can start on this machine.
+     */
+    writable?: boolean;
 };
 
 /**
@@ -2752,6 +2776,26 @@ export type OwnerSettings = {
     settings: {
         [key: string]: OwnerSetting;
     };
+    /**
+     * Send it with a change. It moves when config.json or config.local.json holds another value for a setting on the list, and only then.
+     */
+    version?: string;
+};
+
+/**
+ * A change to one or more gateway-wide settings.
+ */
+export type OwnerSettingsUpdate = {
+    /**
+     * The new value of each setting to change, by its key.
+     */
+    settings: {
+        [key: string]: string | number;
+    };
+    /**
+     * The version of the last read.
+     */
+    version: string;
 };
 
 /**
@@ -9552,12 +9596,67 @@ export type GetOwnerSettingsError = GetOwnerSettingsErrors[keyof GetOwnerSetting
 
 export type GetOwnerSettingsResponses = {
     /**
-     * Every setting on the list
+     * Every setting on the list, and the version a change must send
      */
     200: OwnerSettings;
 };
 
 export type GetOwnerSettingsResponse = GetOwnerSettingsResponses[keyof GetOwnerSettingsResponses];
+
+export type UpdateOwnerSettingsData = {
+    body: OwnerSettingsUpdate;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: never;
+    url: '/v1/crew/owner/settings';
+};
+
+export type UpdateOwnerSettingsErrors = {
+    /**
+     * invalid_request: the body or a value is not valid; setting_not_available: a setting that is not on the list. param names the field or the setting. Nothing was saved
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * owner_only: the caller is not the host owner; locked_by_policy: this machine's policy does not allow the value, or this build fixes the setting; lts_gate_closed: an LTS build is locked until its owner signs in to Kiro. Nothing was saved
+     */
+    403: Error;
+    /**
+     * settings_changed: a setting on the list changed since the version sent; config_overlay_owned: config.local.json decides this setting and would override the saved value; acp_backend_sandbox_refused: the harness cannot start in this machine's sandbox; file_pending_review: the save waits on an edit of the settings file the owner has not reviewed. Nothing was saved
+     */
+    409: Error;
+    /**
+     * config_unreadable: config.json could not be read as settings, before the save or, when the message says the settings were saved, after it; config_write_failed: the save failed and nothing was saved; internal_error: the gateway could not answer; read the settings again to see what is saved
+     */
+    500: Error;
+    /**
+     * audit_unavailable: the change could not be recorded, so nothing was saved; setup_marker_write_failed: the settings were saved, but the record that first setup is complete was not; prune_in_progress: the Bot roster is being tidied, retry later; instance_unavailable: the crew is offline
+     */
+    503: Error;
+};
+
+export type UpdateOwnerSettingsError = UpdateOwnerSettingsErrors[keyof UpdateOwnerSettingsErrors];
+
+export type UpdateOwnerSettingsResponses = {
+    /**
+     * Every setting on the list after the change, and the new version
+     */
+    200: OwnerSettings;
+};
+
+export type UpdateOwnerSettingsResponse = UpdateOwnerSettingsResponses[keyof UpdateOwnerSettingsResponses];
 
 export type ListSchedulesData = {
     body?: never;

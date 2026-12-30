@@ -2178,6 +2178,8 @@
       "rendering": "Wird gerendert…",
       "retry": "Wiederholen",
       "show_artifact": "Artefakt anzeigen",
+      "widget_action_chat_closed": "Diese Schaltfläche füllt das Nachrichtenfeld im Agenten-Chat aus. Öffne den Agenten-Chat oben auf dieser Seite und klicke dann erneut auf die Schaltfläche.",
+      "widget_action_no_composer": "Diese Schaltfläche kann das Nachrichtenfeld hier nicht ausfüllen. Schreib dem Agenten stattdessen in einem Chat.",
       "too_large": "Dieses Artefakt ist zu groß, um hier angezeigt zu werden. Lade es herunter, um es anzusehen."
     },
     "artifactChatPanel": {
@@ -4534,6 +4536,7 @@
       }
     },
     "onboardingChapterShell": {
+      "end_not_saved": "Deine Auswahl ist gespeichert, aber die Einrichtung konnte nicht als abgeschlossen markiert werden. Lade die Seite neu, um es erneut zu versuchen.",
       "kiro_crew": "{{productName}}",
       "skip_all": "Alle überspringen",
       "skip_all_setup_and_onboarding": "Gesamte Einrichtung und Einführung überspringen",
@@ -10631,6 +10634,10 @@
         "harness_api_retry_status": "HTTP {{status}}",
         "harness_write_limit": "Unter Windows ist {{harness}} zum Schreiben im Projektordner dieses Chats eingerichtet. Ein geschützter Ordner, etwa dein Benutzerordner, wird auch durch deine Genehmigung nicht beschreibbar. Soll eine Datei woanders liegen, verschiebe sie selbst dorthin oder wähle einen anderen Projektordner.",
         "first_event_wait": "Das Modell hat {{seconds}} s lang nach dem Senden der Nachricht nichts zurückgeschickt.",
+        "engine_wait_user_limit": "Du hast das Ratenlimit von Kiro erreicht. Neuer Versuch in {{seconds}} s.",
+        "engine_wait_model_load": "{{model}} ist ausgelastet. Es wird erneut versucht.",
+        "engine_wait_model_load_unnamed": "Das ausgewählte Modell ist ausgelastet. Es wird erneut versucht.",
+        "engine_wait_gateway": "Das Gateway deiner Organisation begrenzt Anfragen. Es wird erneut versucht.",
         "crew_name_undispatchable": "Der Crew-Name dieses Threads kann nicht verwendet werden. Benenne den Bot um oder erstelle ihn neu.",
         "code_channel_worktree_not_ready": "Der Worktree dieses Code-Kanals ist noch nicht bereit. Sende die Nachricht gleich noch einmal.",
         "remote_crew_read_only": "Dieser Chat lief auf einer entfernten Crew und ist jetzt schreibgeschützt. Öffne die eigene Sitzung der Crew, um weiterzumachen.",
@@ -10661,6 +10668,7 @@
         "terminal_output_not_queued_full": "Füge die Ausgabe des Befehls in deine Nachricht ein, wenn der Agent sie braucht.",
         "terminal_output_not_queued_secret": "Füge die Ausgabe selbst ein, wenn der Agent sie braucht. Sie sah wie ein Passwort oder Schlüssel aus.",
         "program_wake_failed": "Dieser Bot ist an der Anfrage deines Programms (ref: {{ref}}) gescheitert und versucht es nicht erneut. Prüfe, was er bereits getan hat, und lass dein Programm die Anfrage dann erneut senden.",
+        "decision_card_save_failed": "Deine Antwort auf „{{title}}“ hat diesen Bot nicht erreicht, und dieser Chat konnte nicht gespeichert werden. Prüfe unter Einstellungen > Entwickler > System, ob noch Speicherplatz frei ist, und antworte noch einmal, sobald die Karte zurück ist.",
         "background_job_memory_stopped": "Der Arbeitsspeicher ist fast voll, daher stoppt {{productName}} die Hintergrundaufgabe „{{description}}“ in diesem Chat. Sie gehörte zu den Hintergrundaufgaben, die den meisten Speicher belegten ({{mb}} MB).",
         "queue_removal_unsaved": "Eine wartende Nachricht wurde entfernt, aber das ist noch nicht gespeichert. Wenn sie nach einem Neustart ausgeführt wird, stoppe sie.",
         "webhook_message_waiting": "Eine Webhook-Nachricht wartet, weil die Webhook-Einstellungen nicht gelesen werden können. Sie wird ausgeführt, sobald das wieder geht."
@@ -13739,6 +13747,7 @@
       "discard_anyway_note": "Wird noch gespeichert. Verwerfen bricht die Anfrage jetzt nicht ab, und der Zeitplan wird möglicherweise trotzdem erstellt.",
       "discard_new_schedule": "Neuen Zeitplan verwerfen?",
       "discard_new_schedule_body": "Der eingegebene Zeitplan wurde nicht gespeichert und geht verloren.",
+      "discard_schedule_changes_body": "Deine Änderungen an diesem Zeitplan wurden nicht gespeichert und gehen verloren.",
       "discard_schedule_confirm": "Zeitplan verwerfen",
       "display_name": "Anzeigename",
       "done": "Fertig",

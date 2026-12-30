@@ -1128,6 +1128,24 @@ one (`test/test_mcp_probe_stale_error.py`).
   value (`""`, `[]`, `null`) declares no headers and probes like an entry without
   any. A stdio server's `env` follows the same rule (`_ENV_NOT_A_MAP_ERROR`).
   Pinned by `test/test_mcp_discovery_probe_headers_shape.py`.
+- `kirocrew doctor`'s MCP Tools probe reads a managed server's `env` before that
+  rule (`cli_doctor_parts.mcp_sections._probe_env`): a list whose every item is a
+  pair (`"KEY=VALUE"` with a variable-name key, or `["KEY", "VALUE"]`, two strings
+  with a key holding no `=` or NUL) is probed as those keys and values, with a
+  warn line giving only their count, because a spec rewrite drops a list `env` and
+  a name read out of a list item can be a credential; any other non-object value
+  reaches the probe as written and gets its row, so the report never stops there.
+  Doctor never prints an env value, escapes surrogates and terminal controls in a
+  probe error, and probes a `disabled` entry as disabled, so it starts nothing; a
+  non-boolean `disabled` (read as a mute) gets a failing row naming its type and a
+  `disabled` issue, and the rebuild's withheld mute (`is_withheld_mute`) gets a
+  failing row naming the gateway routing fix, no key, and a `probe` issue. A
+  server the running gateway serves (probe status `routed`) gets an info row and
+  no issue when its `env` is an object; with a list `env` it gets a failing row
+  and an `env` issue, because the gateway rewriter reads only an object `env`, so
+  the server never gets its `secret://` value; with the gateway stopped, a list
+  `env` holding a `secret://` value gets that same row instead of the refusal that
+  names keys. Pinned by `test/test_doctor_mcp_env_not_a_map.py`.
 - On Windows a placeholder name matches its variable in any letter case, as the
   platform's environment does: `${SystemRoot}`, `${env:Path}` and `${SYSTEMROOT}`
   all resolve. Every lookup against `_placeholder_source_env()` goes through
@@ -1999,7 +2017,10 @@ the process that ran it, the path and SHA-256 of every file it merged, taken
 before the merge reads them (`mcp_sources.sources_fingerprint`: the Kiro global
 `mcp.json`, each provider global, the `~/.kiro/crew/mcp.json` store).
 `ensure_agent_materialized` reruns the rebuild before a default-agent session
-when one of those files no longer matches. The digest
+when one of those files no longer matches. A file the merge got no answer from
+because it could not be read at that moment (another program held it) is kept as
+no file's digest, so the next session start rebuilds; a file with no answer to
+give (malformed, say) keeps its own. The digest
 (`agent_spec_format.mcp_file_digest`) leaves out the value of a per-launch env
 nonce (`agent_spec_format.volatile_env_keys()`): a launcher that re-stamps one
 into such a file on every launch has not edited it, so no session start and no
@@ -3047,12 +3068,19 @@ note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it
   same descriptor it reads (`PinnedDirectory._read_bytes`).
 - The server removes the copy after reading or refusing it. The daemon's cleanup of
   `mcp_spill/` removes the rest after 24 hours.
-- The stub waits up to 20 seconds for the child, and forwards the call either way. It
+- The stub waits up to 20 seconds for the child (a browser op's own budget,
+  `budgets.OP_TIMEOUT_S`), and forwards the call either way. A child that took longer is
+  stopped, and the call says so (`kirocrew.sent-file-slow`), so the tool can too. It
   notes the request first, so a bridge that ends meanwhile still answers it.
-- A file the chat could not open is refused with the advice to save it in the working
-  folder. With no usable copy (`NotCopiedError`) the tool says the file was not copied.
+- A file the chat could not open is refused with the advice to ask the user to put it in
+  the working folder. With no usable copy (`NotCopiedError`) the tool says the file was not copied.
 - A server the chat runs for itself is not shared, and `read_chat_file` opens the path
   directly.
+- A browser `upload` ends in the gateway, not in the server, so its copy is a kind of its
+  own (`browser_harness/upload_copy.py`): one sealed file with every file the call names,
+  under the same token. The `browser` tool passes the token on and removes the copy when
+  the call ends. See [browser](../system-specs/modules/browser.md), "Who reads an
+  `upload`'s files".
 - This covers a chat whose engine starts its `kirocrew-core` stub.
 
 **Wire.** The `registered` reply carries the daemon's `code_fingerprint`.
@@ -4224,7 +4252,7 @@ Managed servers, registered by `agent._MANAGED_MCP_SERVERS` and installed into
 | `kirocrew-debug` | `kirocrew mcp-debug` (`mcp_debug.py`) | `debug_gateway`, `debug_refusals`, `debug_threads`, `debug_processes`, `debug_snapshots` |
 | `kirocrew-panel` | `kirocrew mcp-panel` (`mcp_panel.py`; its tool list in `mcp_panel_tool_list.py`) | `panel_publish`, `panel_templates`, `dashboard_fields`, `dashboard_types`, `dashboard_write`, `dashboard_save`, `dashboard_templates`, `dashboard_preview`, `dashboard_apply`, `dashboard_rollback`, `dashboard_snapshot` |
 | `kirocrew-guide` | `kirocrew mcp-guide` (`mcp_guide.py`) | `guide_list_actions`, `guide_start`, `guide_status`, `guide_cancel`, `list_change_kinds`, `find_setting`, `get_member_capabilities`, `diagnose_settings`, `propose_change`, `get_change_status`, `search_docs`, `find_ui` |
-| `kirocrew-mate` | `kirocrew mcp-mate` (`mcp_mate.py`) | `update_self`, `set_model`, `set_approval_mode`, `find_capabilities`, `request_capabilities`, `goal_read`, `set_goal`, `set_key_results`, `set_check_ins`, `offer_dashboard_page`, `key_result_progress`, `save_goal_report`, `save_notes`, `memory_list`, `propose_memory_changes` |
+| `kirocrew-mate` | `kirocrew mcp-mate` (`mcp_mate.py`) | `update_self`, `set_model`, `set_approval_mode`, `find_capabilities`, `request_capabilities`, `goal_read`, `set_goal`, `set_key_results`, `set_check_ins`, `offer_dashboard_page`, `key_result_progress`, `save_goal_report`, `save_notes`, `memory_list`, `propose_memory_changes`; `decision_card`, `decision_card_withdraw` and `decision_card_list` (`mcp_mate_decision_cards.py`) only while the `decision_cards` Feature Preview is on |
 | `kirocrew-secrets` | `kirocrew mcp-secrets` (`mcp_secrets.py`) | `call_api_with_secret` |
 
 `kirocrew-guide` is a platform capability: it is always emitted (not `opt_in`),

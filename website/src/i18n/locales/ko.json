@@ -2074,6 +2074,8 @@
       "rendering": "렌더링 중…",
       "retry": "다시 시도",
       "show_artifact": "아티팩트 표시",
+      "widget_action_chat_closed": "이 버튼은 에이전트 채팅의 메시지 입력란을 채웁니다. 이 페이지 상단에서 에이전트 채팅을 연 다음 버튼을 다시 누르세요.",
+      "widget_action_no_composer": "이 버튼은 여기에서 메시지 입력란을 채울 수 없습니다. 대신 채팅에서 에이전트에게 메시지를 보내세요.",
       "too_large": "이 아티팩트는 너무 커서 여기에 표시할 수 없습니다. 다운로드하여 확인하세요."
     },
     "kiroAccountModal": {
@@ -4452,6 +4454,7 @@
       }
     },
     "onboardingChapterShell": {
+      "end_not_saved": "설정에서 선택한 내용은 저장되었지만, 설정을 완료로 표시하지 못했습니다. 페이지를 새로고침해 다시 시도하세요.",
       "kiro_crew": "{{productName}}",
       "skip_all": "모두 건너뛰기",
       "skip_all_setup_and_onboarding": "모든 설정과 온보딩 건너뛰기",
@@ -10390,6 +10393,10 @@
         "harness_api_retry_status": "HTTP {{status}}",
         "harness_write_limit": "Windows에서 {{harness}}은(는) 이 채팅의 프로젝트 폴더에 쓰도록 설정되어 있습니다. 승인하더라도 사용자 폴더 같은 보호된 폴더에는 쓸 수 없습니다. 파일을 다른 곳에 두려면 직접 옮기거나 다른 프로젝트 폴더를 선택하세요.",
         "first_event_wait": "메시지를 보낸 뒤 {{seconds}}초 동안 모델이 아무것도 보내지 않았습니다.",
+        "engine_wait_user_limit": "Kiro의 속도 제한에 도달했습니다. {{seconds}}초 후에 다시 시도합니다.",
+        "engine_wait_model_load": "{{model}}에 요청이 몰리고 있습니다. 다시 시도하는 중입니다.",
+        "engine_wait_model_load_unnamed": "선택한 모델에 요청이 몰리고 있습니다. 다시 시도하는 중입니다.",
+        "engine_wait_gateway": "조직의 게이트웨이가 요청을 제한하고 있습니다. 다시 시도하는 중입니다.",
         "crew_name_undispatchable": "이 스레드의 크루 이름은 사용할 수 없습니다. Bot의 이름을 바꾸거나 다시 만드세요.",
         "code_channel_worktree_not_ready": "이 코드 채널의 worktree가 아직 준비되지 않았습니다. 잠시 후 메시지를 다시 보내세요.",
         "remote_crew_read_only": "이 채팅은 원격 크루에서 실행되어 이제 읽기 전용입니다. 계속하려면 크루의 자체 세션을 여세요.",
@@ -10420,6 +10427,7 @@
         "terminal_output_not_queued_full": "에이전트에게 필요하면 명령 출력을 메시지에 붙여 넣으세요.",
         "terminal_output_not_queued_secret": "에이전트에게 필요하면 출력을 직접 붙여 넣으세요. 비밀번호나 키처럼 보였습니다.",
         "program_wake_failed": "이 봇이 프로그램의 요청(ref: {{ref}})을 처리하지 못했으며 다시 시도하지 않습니다. 이미 수행한 작업을 확인한 다음 프로그램에서 요청을 다시 보내세요.",
+        "decision_card_save_failed": "‘{{title}}’에 대한 답이 이 봇에게 전달되지 않았고 이 채팅을 저장하지 못했습니다. 설정 > 개발자 > 시스템에서 디스크에 여유 공간이 있는지 확인하고, 카드가 돌아오면 다시 답해 주세요.",
         "background_job_memory_stopped": "메모리가 매우 부족해 {{productName}}이(가) 이 채팅의 백그라운드 작업 ‘{{description}}’을(를) 중지하고 있습니다. 이 작업은 메모리를 가장 많이 사용한 백그라운드 작업 중 하나였습니다({{mb}} MB).",
         "queue_removal_unsaved": "대기 중인 메시지를 제거했지만 이 제거는 아직 저장되지 않았습니다. 재시작 후 실행되면 중지하세요.",
         "webhook_message_waiting": "Webhook 설정을 읽을 수 없어 Webhook 메시지가 대기 중입니다. 설정을 다시 읽을 수 있으면 실행됩니다."
@@ -13402,6 +13410,7 @@
       "discard_anyway_note": "아직 저장 중입니다. 지금 취소해도 요청은 취소되지 않으며 스케줄이 계속 만들어질 수 있습니다.",
       "discard_new_schedule": "새 일정을 삭제하시겠습니까?",
       "discard_new_schedule_body": "입력한 일정이 저장되지 않았으며 사라집니다.",
+      "discard_schedule_changes_body": "이 일정의 변경 사항이 저장되지 않았으며 사라집니다.",
       "discard_schedule_confirm": "일정 삭제",
       "display_name": "표시 이름",
       "done": "완료",

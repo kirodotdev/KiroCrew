@@ -2218,6 +2218,8 @@
       "rendering": "Renderizando…",
       "retry": "Reintentar",
       "show_artifact": "Mostrar artefacto",
+      "widget_action_chat_closed": "Este botón rellena el cuadro de mensaje del Chat del agente. Abre el Chat del agente en la parte superior de esta página y vuelve a pulsar el botón.",
+      "widget_action_no_composer": "Este botón no puede rellenar el cuadro de mensaje aquí. En su lugar, escribe al agente en un chat.",
       "too_large": "Este artefacto es demasiado grande para mostrarse aquí. Descárgalo para verlo."
     },
     "artifactChatPanel": {
@@ -4616,6 +4618,7 @@
       }
     },
     "onboardingChapterShell": {
+      "end_not_saved": "Lo que elegiste en la configuración está guardado, pero no se pudo marcar la configuración como terminada. Recarga la página para volver a intentarlo.",
       "kiro_crew": "{{productName}}",
       "skip_all": "Omitir todo",
       "skip_all_setup_and_onboarding": "Omitir toda la configuración y la introducción",
@@ -10872,6 +10875,10 @@
         "harness_api_retry_status": "HTTP {{status}}",
         "harness_write_limit": "En Windows, {{harness}} está configurado para escribir en la carpeta del proyecto de este chat. Aunque lo apruebes, no podrá escribir en una carpeta protegida, como tu carpeta de usuario. Para poner un archivo en otro lugar, muévelo tú mismo o elige otra carpeta del proyecto.",
         "first_event_wait": "El modelo no devolvió nada durante {{seconds}} s después de enviar el mensaje.",
+        "engine_wait_user_limit": "Alcanzaste el límite de solicitudes de Kiro. Se reintentará en {{seconds}} s.",
+        "engine_wait_model_load": "{{model}} está ocupado. Reintentando.",
+        "engine_wait_model_load_unnamed": "El modelo seleccionado está ocupado. Reintentando.",
+        "engine_wait_gateway": "El gateway de tu organización está limitando las solicitudes. Reintentando.",
         "crew_name_undispatchable": "No se puede usar el nombre de crew de este hilo. Cambia el nombre del Bot o vuelve a crearlo.",
         "code_channel_worktree_not_ready": "El worktree de este canal de código aún no está listo. Vuelve a enviar el mensaje en un momento.",
         "remote_crew_read_only": "Este chat se ejecutó en una crew remota y ahora es de solo lectura. Abre la sesión propia de la crew para continuar.",
@@ -10902,6 +10909,7 @@
         "terminal_output_not_queued_full": "Pega la salida del comando en tu mensaje si el agente la necesita.",
         "terminal_output_not_queued_secret": "Pega tú mismo la salida si el agente la necesita. Parecía una contraseña o una clave.",
         "program_wake_failed": "Este bot no pudo completar la solicitud de tu programa (ref: {{ref}}) y no volverá a intentarlo. Revisa lo que ya hizo y haz que tu programa la envíe de nuevo.",
+        "decision_card_save_failed": "Tu respuesta a «{{title}}» no llegó a este bot y no se pudo guardar este chat. Comprueba si queda espacio libre en el disco en Configuración > Desarrollador > Sistema y responde de nuevo cuando vuelva la tarjeta.",
         "background_job_memory_stopped": "La memoria está en un nivel crítico, así que {{productName}} está deteniendo la tarea en segundo plano \"{{description}}\" de este chat. Era una de las tareas en segundo plano que más memoria usaban ({{mb}} MB).",
         "queue_removal_unsaved": "Se quitó un mensaje en cola, pero esto aún no se ha guardado. Si se ejecuta tras un reinicio, detenlo.",
         "webhook_message_waiting": "Un mensaje de webhook está en espera porque no se puede leer la configuración de webhooks. Se ejecutará cuando se pueda leer de nuevo."
@@ -14076,6 +14084,7 @@
       "discard_anyway_note": "Todavía se está guardando. Descartar ahora no puede cancelar la solicitud, y la programación aún podría crearse.",
       "discard_new_schedule": "¿Descartar la nueva programación?",
       "discard_new_schedule_body": "La programación que escribiste no se ha guardado y se perderá.",
+      "discard_schedule_changes_body": "Los cambios que hiciste en esta programación no se han guardado y se perderán.",
       "discard_schedule_confirm": "Descartar programación",
       "display_name": "Nombre visible",
       "done": "Listo",

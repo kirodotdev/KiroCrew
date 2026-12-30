@@ -54,6 +54,8 @@ _READ_ONLY_BASH_PREFIXES: tuple[str, ...] = (
     "vm_stat",
     "uptime",
     "free",
+    # Only lets time pass: no option writes a file or runs a program.
+    "sleep",
     "readlink",
     "realpath",
     "basename",

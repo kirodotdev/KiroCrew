@@ -38,6 +38,7 @@ from kiro_crew.dashboard.chat_utils import (
     history_corpus_unreadable,
     slot_history_key,
 )
+from kiro_crew.dashboard.chat_utils_injected_rows import DECISION_CARD_FACE_META_KEY
 from kiro_crew.dashboard.handlers._shared import cron_slot_creator, is_cron_creator
 from kiro_crew.dashboard.handlers.memory import _store_unavailable_response
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
@@ -1724,6 +1725,23 @@ async def fork_slot(
             for row, before, after in zip(pictured, texts, owned):
                 if row.get("content") == before:  # only a row the copy started from
                     row["content"] = after
+        # The pictures of an answered decision card are files of the parent too.
+        faces = [
+            face
+            for row in new_slot.messages
+            if isinstance(meta := row.get("meta"), dict)
+            and isinstance(face := meta.get(DECISION_CARD_FACE_META_KEY), dict)
+        ]
+        if faces and state.conversation_log is not None:
+            from kiro_crew.dashboard.decision_card_images import carry_to_fork
+
+            await drained_to_thread(
+                carry_to_fork,
+                state.conversation_log,
+                slot_history_key(new_slot),
+                slot_history_key(slot),
+                faces,
+            )
         # Every row is a copy of a parent row, so the parent's stored display
         # verdicts already judge them. Without this the birth save rescans the
         # whole copied window whenever the process cache has gone cold (a

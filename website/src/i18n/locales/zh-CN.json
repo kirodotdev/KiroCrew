@@ -2138,6 +2138,8 @@
       "rendering": "渲染中…",
       "retry": "重试",
       "show_artifact": "显示产物",
+      "widget_action_chat_closed": "此按钮用于填写智能体对话的消息输入框。请在本页面顶部打开智能体对话，然后再次点击此按钮。",
+      "widget_action_no_composer": "此按钮无法在这里填写消息输入框。请改为在对话中给智能体发消息。",
       "too_large": "此产物太大，无法在此显示。请下载后查看。"
     },
     "artifactChatPanel": {
@@ -4452,6 +4454,7 @@
       }
     },
     "onboardingChapterShell": {
+      "end_not_saved": "你的安装设置选择已保存，但无法将安装设置标为已完成。请重新加载页面后重试。",
       "kiro_crew": "{{productName}}",
       "skip_all": "全部跳过",
       "skip_all_setup_and_onboarding": "跳过所有设置与引导",
@@ -10390,6 +10393,10 @@
         "harness_api_retry_status": "HTTP {{status}}",
         "harness_write_limit": "在 Windows 上，{{harness}} 已设置为写入此聊天的项目文件夹。即使你批准，也无法写入受保护的文件夹，例如你的用户文件夹。要把文件放到其他位置，请自己移动，或选择其他项目文件夹。",
         "first_event_wait": "消息发出后 {{seconds}} 秒内，模型没有返回任何内容。",
+        "engine_wait_user_limit": "你已达到 Kiro 的速率限制。{{seconds}} 秒后重试。",
+        "engine_wait_model_load": "{{model}} 正忙，正在重试。",
+        "engine_wait_model_load_unnamed": "所选模型正忙，正在重试。",
+        "engine_wait_gateway": "你所在组织的网关正在限制请求，正在重试。",
         "crew_name_undispatchable": "无法使用此话题的团队名称。请重命名或重新创建该 Bot。",
         "code_channel_worktree_not_ready": "此代码频道的 worktree 尚未就绪。稍后重新发送消息。",
         "remote_crew_read_only": "此聊天在远程团队上运行，现在为只读。要继续，请打开该团队自己的会话。",
@@ -10420,6 +10427,7 @@
         "terminal_output_not_queued_full": "如果智能体需要，请把命令输出粘贴到你的消息里。",
         "terminal_output_not_queued_secret": "如果智能体需要，请自己粘贴输出。它看起来像密码或密钥。",
         "program_wake_failed": "此 Bot 未能完成你的程序发来的请求（ref: {{ref}}），且不会重试。请先检查它已经做了什么，再让你的程序重新发送。",
+        "decision_card_save_failed": "你对“{{title}}”的回答没有送到此 Bot，这个聊天也没能保存。请到“设置 > 开发者 > 系统”看看磁盘还有没有空间，等卡片回来后再回答一次。",
         "background_job_memory_stopped": "内存严重不足，{{productName}} 正在停止这个对话中的后台任务\"{{description}}\"。这个任务是占用内存最多的后台任务之一（{{mb}} MB）。",
         "queue_removal_unsaved": "一条排队消息已移除，但此移除尚未保存。如果它在重启后运行，请停止它。",
         "webhook_message_waiting": "Webhook 设置无法读取，一条 webhook 消息正在等待。设置恢复可读后会运行。"
@@ -13402,6 +13410,7 @@
       "discard_anyway_note": "仍在保存。现在丢弃无法取消请求，计划仍可能被创建。",
       "discard_new_schedule": "放弃新建的计划？",
       "discard_new_schedule_body": "输入的计划尚未保存，将会丢失。",
+      "discard_schedule_changes_body": "对此计划的更改尚未保存，将会丢失。",
       "discard_schedule_confirm": "放弃计划",
       "display_name": "显示名称",
       "done": "完成",
