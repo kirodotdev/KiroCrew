@@ -387,7 +387,7 @@ function KasChatDockInner({ slotKey, stopOnly }: { slotKey: string; stopOnly: bo
         read
         // Hand-off on: the composer beneath persists its draft per chat.
         askAgent
-        actions={<button type="button" onClick={() => void state.refetch()}>{i18nT('pages.overview.workflowLibrary.retry')}</button>}
+        actions={<Btn type="button" onClick={() => void state.refetch()}>{i18nT('pages.overview.workflowLibrary.retry')}</Btn>}
         testId="kas-dock-read-error"
       />
     )

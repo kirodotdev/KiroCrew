@@ -142,6 +142,11 @@ function findByType(node: ReactNode, type: unknown): ReactElement<Record<string,
 }
 
 describe('editing a message while a Kiro Workflows run it started goes on', () => {
+  afterEach(() => {
+    vi.mocked(api.workflowEngine).mockReset()
+    vi.mocked(api.kasState).mockReset()
+  })
+
   const asked = msg('user', 'run it', '2026-10-16T09:59:00Z', { mid: 'm-ask' })
   const guardOf = (result: ReturnType<typeof render>['result']) =>
     findByType(result.current.renderTurnItem({ kind: 'single', msg: asked, idx: 0 }, 0), UserMessage)?.props.editBlockedReason
