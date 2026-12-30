@@ -612,11 +612,22 @@ def _holds_anything(dest: str, path: str) -> bool:
     no-follow): a worker that points a submodule's folder or a parent of it at a
     masked path would otherwise have the gateway list the target, and leak
     through the keep/remove outcome whether it holds anything.
+
+    Outside Windows each component is ``os.fsdecode`` of git's own bytes, so
+    under a file system codec other than UTF-8 a non-ASCII folder is not looked
+    up under another name and read as missing. A codec that maps two byte
+    sequences to one character (Big5, CP932) can give back other bytes; such a
+    folder counts as holding something.
     """
     try:
         parts = list(PurePosixPath(path).parts)
+        if os.name != "nt":
+            raw = [_path_bytes(part) for part in parts]
+            parts = [os.fsdecode(part) for part in raw]
+            if [os.fsencode(part) for part in parts] != raw:
+                return True
         with open_pinned_descendant_dir(dest, parts, what="submodule folder") as fd:
-            with os.scandir(os.path.join(dest, path) if fd is None else fd) as entries:
+            with os.scandir(os.path.join(dest, *parts) if fd is None else fd) as entries:
                 return next(entries, None) is not None
     except PinnedPathRefusal as refused:
         if _absent(refused.__cause__):

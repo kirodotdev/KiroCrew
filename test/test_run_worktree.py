@@ -9,10 +9,12 @@ root; ``remove_run_worktree`` removes it only while it is clean, and
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import shutil
 import subprocess
+import sys
 
 import pytest
 from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
@@ -30,6 +32,7 @@ from kiro_crew import crewmate_worktree as cw
 from kiro_crew.platform.defaults import DefaultAgentRuntime
 from kiro_crew.platform_compat import is_link_or_junction
 from kiro_crew.testing.links import make_dir_link
+from kiro_crew.testing.wait import default_timeout
 
 RUN_A = "0123456789abcdef"
 RUN_B = "fedcba9876543210"
@@ -482,6 +485,65 @@ def test_a_reparse_folder_that_keeps_its_own_contents_is_still_listed(
         assert report.kept_because == "it holds files in a submodule folder (vendor/sub)"
     else:
         assert report.removed and report.kept_because == ""
+
+
+_HOLDS_UNDER_ASCII = """
+import json, os, sys
+from kiro_crew.crewmate_worktree_disposable import _holds_anything
+dest_hex, path = json.loads(sys.argv[1])
+dest = os.fsdecode(bytes.fromhex(dest_hex))
+print(json.dumps([sys.getfilesystemencoding(), _holds_anything(dest, path)]))
+"""
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or sys.platform == "darwin",
+    reason="Windows and macOS file names are never encoded by the locale's codec",
+)
+def test_a_non_ascii_submodule_folder_is_found_under_another_file_name_codec(projects, tmp_path):
+    """Git gives a gitlink path as UTF-8 bytes. A gateway whose file system codec is
+    not UTF-8 must still open the folder those bytes name, not the text re-encoded."""
+    from kiro_crew import crewmate_worktree_disposable as disposable
+
+    root, repo = projects
+    _add_submodules(repo, tmp_path, "vendor/caf\u00e9")
+    made = cw.make_run_worktree(repo, RUN_A, [root])
+    listed = _git(made.path, "-c", "core.quotePath=false", "ls-tree", "-r", "-z", "HEAD")
+    (path,) = disposable._gitlinks(listed, 2)
+    with open(os.path.join(made.path, path, "notes.txt"), "w", encoding="utf-8") as fh:
+        fh.write("unsaved work\n")
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "utf8=0",
+            "-c",
+            _HOLDS_UNDER_ASCII,
+            json.dumps([os.fsencode(made.path).hex(), path]),
+        ],
+        env={**os.environ, "LC_ALL": "C", "LANG": "C", "PYTHONUTF8": "0"},
+        capture_output=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+    )
+    assert child.returncode == 0, child.stderr
+    assert json.loads(child.stdout) == ["ascii", True]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names are never encoded by a codec")
+def test_a_submodule_name_the_codec_gives_back_as_other_bytes_holds_something(
+    tmp_path, monkeypatch
+):
+    """Big5 and CP932 map two byte sequences to one character, so a decoded name can
+    encode to bytes git never wrote; the walk would open the wrong folder."""
+    from kiro_crew import crewmate_worktree_disposable as disposable
+
+    (tmp_path / "vendor" / "sub").mkdir(parents=True)
+    assert not disposable._holds_anything(str(tmp_path), "vendor/sub")
+    real_fsdecode = os.fsdecode
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "fsdecode", lambda name: real_fsdecode(name).replace("sub", "other"))
+        assert disposable._holds_anything(str(tmp_path), "vendor/sub")
 
 
 def test_a_control_character_in_a_submodule_path_is_escaped_in_the_reason(projects, caplog):
