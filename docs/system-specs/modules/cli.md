@@ -4101,9 +4101,12 @@ pins the contract.
     merely records. It carries four conjuncts, each measured once: that
     acquirer is alive; it holds the configured dashboard port (one listener
     enumeration, `platform_compat.find_port_listeners`, filtered to the
-    owner's own sockets); it holds it AT the address the probe reaches — the
-    address this gateway is configured to bind (`KIROCREW_BIND` when it parses
-    as an IP address; an absent override or the IPv4 wildcard `0.0.0.0` is
+    owner's own sockets; on a host without `lsof`, where that is always empty,
+    and with `127.0.0.1` as the probed address,
+    `platform_compat.process_owns_loopback_listener` with `ipv4_only` answers
+    this and the next conjunct from `/proc`, counting no `::` socket); it
+    holds it AT the address the probe reaches — the address this gateway is
+    configured to bind (`KIROCREW_BIND` when it parses as an IP address; an absent override or the IPv4 wildcard `0.0.0.0` is
     probed at `127.0.0.1`, the IPv6 wildcard `::` at `::1` because the
     dashboard binds it `IPV6_V6ONLY` and a v4 connect never reaches it) — with
     the owner's wildcard binds covering that address by family only
@@ -4132,12 +4135,18 @@ pins the contract.
     LTS start with no sign-in, which refuses both `kirocrew token` and
     `kirocrew stop`, it names neither: it points at the sign-in link the
     running process printed in its terminal or log, and keeps another
-    `KIROCREW_HOME`. The deleted-or-replaced lock file refusal keeps its own
-    wording. Every other refusal exits 1, which the
-    unit's `Restart=always` relaunches, because a later attempt can find it
-    cleared or because the evidence for standing down is missing: a lock file
-    replaced faster than it can be locked, a `gateway.lock` that is not a
-    regular file (a symbolic link, including one a dotfile manager placed, a
+    `KIROCREW_HOME`. An acquirer that does not hold this start's port but
+    recorded another one in `<home>/run/gateway-<port>.pid` (a second start
+    with another `KIROCREW_PORT`, `--port auto` or `--slack-only`) is named
+    with `on port <port>` in place of the URL. No command and no sign-in link
+    is named for it, signed out or not: the record does not say whether a
+    dashboard is served there (`--headless`, `--slack-only`) or whether a
+    service would start that gateway again. The refusal still exits 1. The
+    deleted-or-replaced lock file refusal keeps its own wording.
+    Every other refusal exits 1, which the unit's `Restart=always` relaunches,
+    because a later attempt can find it cleared or because the evidence for
+    standing down is missing: a lock file replaced faster than it can be
+    locked, a `gateway.lock` that is not a regular file (a symbolic link, including one a dotfile manager placed, a
     junction, a directory, a FIFO or a socket; the lock never opens through a
     link, so the refusal says to remove it, and `stop`/`restart` read the same
     entry as indeterminate rather than as nothing running; a regular file with
