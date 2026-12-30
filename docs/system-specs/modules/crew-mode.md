@@ -2199,14 +2199,26 @@ name that points at no work ("Alex") gets no guess, only the question. The first
 Bot never runs this kickoff: its welcome kind is Mate's, whatever it has been
 renamed to, so its hello asks what to call it and guesses nothing. The user chose a name
 and a look, not a template, so the kickoff also keeps its template, role and
-agent type out of that message. When the record carries a `description`, or
-failing that the Bot's goal record already holds goals (what a
-`crewmate.create` card writes), the kickoff appends it as a first draft of the
+agent type out of that message. When the Bot's goal record already holds
+goals (what a `crewmate.create` card writes), or failing that the record
+carries a `description`, the kickoff appends it as a first draft of the
 goal, which the Bot restates first and asks the user to confirm or change;
 guesses from the name follow that draft and never replace it. An
 unreadable goal record only means the kickoff asks for the goal. Once the user
 states or confirms the goal, the Bot proposes it with `set_goal` (a
-`crewmate.goal` card) rather than offering a schedule: follow-up on a goal is
+`crewmate.goal` card) rather than offering a schedule. A draft read from the
+goal record (what a `crewmate.create` card writes) is already saved, so the
+kickoff drops `welcome.goal_tools` and `welcome.goal_no_tools` for it and
+appends `welcome.goal_recorded_tools` (or `_no_tools`): the Bot answers a
+confirmation, in whatever words, by saying the goal is saved, with no card,
+since that card would be refused `no_change`. Only a request to change it, in
+meaning or in wording, goes to `set_goal`, with the changed goal's `goal_id` so
+it replaces the goal rather than adding a second one, and a goal added beside it
+goes without one. Without the tools the Bot sends a change to the Goals tab,
+which edits the saved goal, and answers a new goal with the KAS pointer, since
+the tab's New goal button only writes to this chat.
+Each recorded goal passes `member_goals.scrub_text` before it joins the
+welcome, as every goal string that leaves the record does. Follow-up on a goal is
 the check-ins, which the goal-setup nudge (`dashboard/goal_setup.py`) leads to
 with `set_check_ins` after the goal is saved. The member identity sentence
 (`context_assembly/member.py`) carries the same principle on every DM turn: a
