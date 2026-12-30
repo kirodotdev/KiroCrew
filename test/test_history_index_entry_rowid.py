@@ -62,7 +62,7 @@ def _has_index(db: Path) -> bool:
     try:
         return bool(
             conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (INDEX_NAME,)
+                "SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?", (INDEX_NAME,)
             ).fetchone()
         )
     finally:
