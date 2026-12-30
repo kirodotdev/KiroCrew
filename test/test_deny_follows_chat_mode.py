@@ -555,7 +555,6 @@ class TestAChannelRunsEndReachingTheChat:
         router = SimpleNamespace(
             observe_from_channel=lambda _message: True,
             observe_senders=lambda _message: (),
-            observe_from_loop=lambda _message: False,
             note_chat_session=lambda *_args, **_kw: None,
             schedule_reattach=lambda *_args: None,
         )

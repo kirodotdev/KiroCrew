@@ -942,6 +942,17 @@ def _run_paused_refusal(request: web.Request, workflow_id: str) -> web.Response 
     return _paused_refusal(slot) if slot is not None else None
 
 
+async def _noted_to_start(request: web.Request, workflow_id: str) -> Any:
+    """:func:`_noted` for a control that starts work, refused while the run's chat is paused.
+
+    Read again after the note, whose save the owner's Pause all can come in during.
+    """
+    refusal = _run_paused_refusal(request, workflow_id)
+    if refusal is None:
+        refusal = await _noted(request, workflow_id)
+    return _run_paused_refusal(request, workflow_id) if refusal is None else refusal
+
+
 def _owed_teardown_stops_launch(state: Any, slot: Any, key: str) -> bool:
     """Whether a teardown *slot* owes would stop the session a run starts on now.
 
@@ -1417,11 +1428,9 @@ async def api_kas_run_control(request: web.Request) -> web.Response:
     body = await _body(request) or {}
     reason = body.get("reason") if isinstance(body.get("reason"), str) else None
     workflow_id = request.match_info["workflow_id"]
-    paused = _run_paused_refusal(request, workflow_id) if action == "resume" else None
-    if paused is not None:
-        return paused
     router = get_router()
-    not_noted = await _noted(request, workflow_id)
+    noted = _noted_to_start if action == "resume" else _noted
+    not_noted = await noted(request, workflow_id)
     if not_noted is not None:
         if action == "resume" or not_noted.status != 503:
             return not_noted
@@ -1455,10 +1464,7 @@ async def api_kas_step_reply(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import StepNotStarted, get_router
 
     workflow_id = request.match_info["workflow_id"]
-    paused = _run_paused_refusal(request, workflow_id)
-    if paused is not None:
-        return paused
-    not_noted = await _noted(request, workflow_id)
+    not_noted = await _noted_to_start(request, workflow_id)
     if not_noted is not None:
         return not_noted
     try:
@@ -1612,11 +1618,8 @@ async def api_kas_run_retry(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import get_router
 
     workflow_id = request.match_info["workflow_id"]
-    paused = _run_paused_refusal(request, workflow_id)
-    if paused is not None:
-        return paused
     router = get_router()
-    not_noted = await _noted(request, workflow_id)
+    not_noted = await _noted_to_start(request, workflow_id)
     if not_noted is not None:
         return not_noted
     try:
@@ -1641,11 +1644,8 @@ async def api_kas_run_restart(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import get_router
 
     workflow_id = request.match_info["workflow_id"]
-    paused = _run_paused_refusal(request, workflow_id)
-    if paused is not None:
-        return paused
     router = get_router()
-    not_noted = await _noted(request, workflow_id)
+    not_noted = await _noted_to_start(request, workflow_id)
     if not_noted is not None:
         return not_noted
     try:
@@ -1682,11 +1682,8 @@ async def api_kas_step_grant(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import get_router
 
     workflow_id = request.match_info["workflow_id"]
-    paused = _run_paused_refusal(request, workflow_id)
-    if paused is not None:
-        return paused
     router = get_router()
-    not_noted = await _noted(request, workflow_id)
+    not_noted = await _noted_to_start(request, workflow_id)
     if not_noted is not None:
         return not_noted
     try:
@@ -1720,11 +1717,8 @@ async def api_kas_step_complete(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import get_router
 
     workflow_id = request.match_info["workflow_id"]
-    paused = _run_paused_refusal(request, workflow_id)
-    if paused is not None:
-        return paused
     router = get_router()
-    not_noted = await _noted(request, workflow_id)
+    not_noted = await _noted_to_start(request, workflow_id)
     if not_noted is not None:
         return not_noted
     try:

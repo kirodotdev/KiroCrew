@@ -13,7 +13,7 @@ operator's deny rule is not a question for whoever is watching the run.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Collection, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.answering_mode import Answer
@@ -324,8 +324,7 @@ async def step_gate(
     fire_hooks: bool = True,
     answer: Answer | None = None,
     waived: frozenset[str] = frozenset(),
-    ask_cloud: bool = False,
-    run_services: Collection[str] | None = None,
+    cloud_allowed: Callable[[], frozenset[str]] | None = None,
 ) -> StepGate:
     """The tool gate a chat turn runs before any approval path, over a step's event.
 
@@ -350,11 +349,10 @@ async def step_gate(
     A *chat* of None (no reader, or one that raised) refuses. A re-judgement
     passes ``fire_hooks=False``: the hooks fired once for the request, as the chat
     path fires them once and re-judges an overridden call on the gate alone, and
-    the unattended audit row was written once with them. With *ask_cloud* (the chat is
-    on Trust, ``router_gate._asks_cloud``) a cloud command that cannot be undone holds
-    the call for a person too, as on the chat's own turn, except one of a service the
-    owner allowed in the chat's session, or in *run_services* in its place (a run a
-    monitor's or loop's wake started), which counts only while *answer* carries a mode.
+    the unattended audit row was written once with them. With *cloud_allowed* (the
+    chat is on Trust, ``router_gate._asks_cloud``) a cloud command that cannot be undone
+    holds the call for a person too, except one of a service it answers: those the owner
+    allowed in the chat's session.
     Fails closed: a gate that cannot be built and a hook fire that raises both
     refuse.
     """
@@ -400,14 +398,8 @@ async def step_gate(
             event, session_key=session_key, agent=agent, surface="workflow"
         )
     services: tuple[str, ...] = ()
-    if ask_cloud:
-        from kiro_crew.dashboard import session_approvals
-
-        chat = answer.chat if answer is not None and answer.mode else None
-        allowed = session_approvals.cloud_services(chat)
-        if run_services is not None:
-            allowed = frozenset(run_services if answer is not None and answer.mode else ())
-        services = await soft_confirm.held_services(event, allowed)
+    if cloud_allowed is not None:
+        services = await soft_confirm.held_services(event, cloud_allowed())
     phrases = await person_ask.held_phrases(copy.copy(event))
     if answer is not None and answer.mode:
         kept = {*person_ask.held_past_trust(phrases), person_ask.PLAN_HELD_PHRASE}

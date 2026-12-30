@@ -317,8 +317,9 @@ class KasWorkflowRouter:
         #: Runs whose step tree was read with ``inspect`` (or is being read).
         self._inspecting: set[str] = set()
         self._inspected: set[str] = set()
-        #: Observe turns issued and not yet taken, by token.
-        self._observes: dict[str, _r_gate.Observe] = {}
+        #: Observe turns issued and not yet taken:
+        #: ``{token: (slot_key, createdAt, parentSessionId, runOrigin, senders, runFromCard)}``.
+        self._observes: dict[str, tuple[str, float, str, RunOrigin, tuple[str, ...], bool]] = {}
         #: Runs whose end already scheduled an observe turn (insertion-ordered).
         self._observed_runs: dict[str, None] = {}
         self._turn_starter: TurnStarter | None = None
@@ -877,8 +878,9 @@ class KasWorkflowRouter:
             grant_key=grant_key,
             raw_params=None if is_plan else policy.screen_snapshot(params),
             gate_event=_r_gate._retained_event(gate_event),
+            session_limits=_r_gate._session_limits(self, owner[0], gate.limits),
+            session_services=_r_gate._session_services(self, owner[0], gate.services),
             claim=claim,
-            **_r_gate._covered(self, owner[0], gate),
         )
         self._pending[approval.key] = approval
         self._decided_under[approval.key] = judged[0] if judged is not None else None
@@ -1448,7 +1450,6 @@ class KasWorkflowRouter:
         origin: RunOrigin = RunOrigin.CHANNEL,
         senders: tuple[str, ...] = (),
         from_card: bool = False,
-        from_loop: bool = False,
     ) -> str:
         """A single-use observe message for *slot_key*'s next turn.
 
@@ -1457,16 +1458,20 @@ class KasWorkflowRouter:
         *origin* is the kept origin of the run the turn reads
         (:func:`router_gate._run_origin`), which the turn inherits
         (:meth:`observe_from_channel`), *senders* the teammates its origin holds on
-        (:meth:`observe_senders`), *from_card* whether a Dashboard card's turn started
-        it (:meth:`observe_from_card`), and *from_loop* whether a monitor's or loop's wake
-        did (:meth:`observe_from_loop`).
+        (:meth:`observe_senders`), and *from_card* whether a Dashboard card's turn
+        started it (:meth:`observe_from_card`).
         """
         self._expire_observes()
         while len(self._observes) >= MAX_PENDING_OBSERVES:
             self._observes.pop(next(iter(self._observes)))
         token = secrets.token_hex(16)
-        self._observes[token] = _r_gate.Observe(
-            slot_key, self._clock(), parent_session_id, origin, senders, from_card, from_loop
+        self._observes[token] = (
+            slot_key,
+            self._clock(),
+            parent_session_id,
+            origin,
+            senders,
+            from_card,
         )
         # The row the chat shows for this turn. Characters the chat would expand
         # (``$skill``, ``@prompt``) or that end the code span are dropped.
@@ -1483,7 +1488,6 @@ class KasWorkflowRouter:
     observe_from_channel = _r_gate.observe_from_channel
     observe_senders = _r_gate.observe_senders
     observe_from_card = _r_gate.observe_from_card
-    observe_from_loop = _r_gate.observe_from_loop
     _expire_observes = _r_gate._expire_observes
     take_observe = _r_gate.take_observe
 
@@ -1584,7 +1588,6 @@ class KasWorkflowRouter:
             origin=_r_gate._run_origin(self, workflow_id),
             senders=_r_gate._run_senders(self, workflow_id),
             from_card=workflow_id in self._card_runs,
-            from_loop=_r_gate._run_services(self, workflow_id) is not None,
         )
         token = self.observe_token(message)
         try:

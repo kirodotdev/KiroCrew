@@ -26,6 +26,7 @@ from test_kas_workflows_parity_routes import _app_with
 from test_kas_workflows_step_gate import PERM, _sent, _shell
 
 from kiro_crew import crew_pause
+from kiro_crew.dashboard import deny_override
 from kiro_crew.kas_workflows import wire
 from kiro_crew.testing.wait import async_wait_until
 
@@ -93,6 +94,38 @@ async def test_under_pause_all_a_control_that_starts_work_is_refused_and_sends_n
         409,
         {"error": "This crew is paused. Resume it from the Board.", "code": "crew_paused"},
     )
+    assert (rt.calls, rt.notifications) == before
+
+
+@pytest.mark.parametrize("control", sorted(_CONTROLS))
+async def test_pause_all_pressed_while_a_teammate_is_noted_still_holds_the_control(
+    kas, monkeypatch, control  # noqa: F811 -- the routes' fixture
+):
+    """The note of a teammate saves the chat; the owner can press Pause all during that save."""
+    # Given: a run in the state the control acts on, in a chat nothing holds yet
+    state, plan, path, body, setup = _CONTROLS[control]
+    name_chat_session(kas.router, "chat-1", "acp-parent")
+    held: list[str] = []
+    monkeypatch.setattr(crew_pause, "holds_slot", lambda slot: slot.key in held)
+
+    async def _saves(*_args) -> None:
+        held.append("chat-1")
+
+    monkeypatch.setattr(deny_override, "note_or_refusal", _saves)
+    rt = driven(kas.router, state(), plan)
+    if setup is not None:
+        setup(kas.router, rt)
+    await async_wait_until(lambda: not kas.router._tasks)
+    before = (list(rt.calls), list(rt.notifications))
+
+    # When: a teammate presses the control, and Pause all lands during the save
+    app = _app_with({"chat-1": SimpleNamespace(key="chat-1", project="/tmp")})
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(_BASE + path, json=body)
+        answer = await resp.json()
+
+    # Then: the control answers as in a paused chat, and nothing reached Kiro Agent
+    assert held and (resp.status, answer["code"]) == (409, "crew_paused")
     assert (rt.calls, rt.notifications) == before
 
 

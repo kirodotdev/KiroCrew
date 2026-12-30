@@ -9,9 +9,7 @@ that ends while the chat's own turn runs gets no observe turn: Kiro Agent folds
 its end into that turn, which is held to the same. Nothing else about such a turn
 changes, and a run a dashboard turn started is unchanged. The end of a run a
 Dashboard card's turn started, which Kiro Crew stops, is read by a card's turn, and
-a person's Continue after that turn is a card's turn too. A run a monitor's or loop's
-wake started, and one started by the turn that reads its end, keeps its own record of
-allowed cloud services in place of the chat's (``HeldOrigin.run_services``).
+a person's Continue after that turn is a card's turn too.
 
 Driven through a real ``_run_chat`` on the chat's slot task, with a scripted
 provider (``chat_runner_coverage_helpers``) and the dashboard's own readers.
@@ -37,20 +35,17 @@ from chat_runner_coverage_helpers import (
 from kas_workflow_helpers import FakeRuntime, listed_run, make_router, name_chat_session
 from test_kas_workflows_card_turn_run import _run_workflow_begun, _run_workflow_called
 from test_kas_workflows_step_gate import PERM, _sent, _shell
-from test_soft_confirm import _off
 
 from kiro_crew import session_directive
 from kiro_crew.acp.types import EVENT_TOOL_CALL, EVENT_TOOL_RESULT
-from kiro_crew.dashboard import archived_prefix, card_send, chat_runner, session_approvals
-from kiro_crew.dashboard.chat_turn.kas_step_mode import _kas_turn_channel_reader
+from kiro_crew.dashboard import archived_prefix, card_send, chat_runner
 from kiro_crew.dashboard.server import _apply_startup_yolo
 from kiro_crew.kas_workflows import policy
 from kiro_crew.kas_workflows import router as router_mod
 from kiro_crew.kas_workflows import wire
-from kiro_crew.kas_workflows.router_base import ChatModeReader, RunOrigin
+from kiro_crew.kas_workflows.router_base import RunOrigin
 from kiro_crew.providers.base import LLMEvent
 from kiro_crew.safety_override import reset_singleton
-from kiro_crew.security import soft_confirm
 from kiro_crew.testing.wait import async_wait_until
 
 PARENT = "acp-parent"
@@ -581,110 +576,3 @@ async def test_a_run_started_after_a_cards_run_ended_in_the_turn_is_the_cards(
     sink.on_step_request(1, "s0", PERM, _shell())
     await async_wait_until(lambda: router.approvals() or rt.responses)
     assert (_sent(rt) or ["held"])[0] == expected
-
-
-def _starts_a_run(sink, workflow_id: str):
-    """A turn whose model starts run *workflow_id*."""
-
-    async def events():
-        sink.on_notification(
-            wire.NOTIFY_RUN_START, {"workflowId": workflow_id, "parentSessionId": PARENT}
-        )
-        yield _complete()
-
-    return events
-
-
-@pytest.fixture
-def trust_chat(chat, monkeypatch):
-    """The same chat on Trust with the grant ended, and ``gcloud compute`` allowed in its
-    session; its steps meet the real gate, and a run takes the origin of its turn."""
-    state, client, slot, router, started = chat
-    reset_singleton()
-    slot._trust = True
-    slot._session_approvals = {session_approvals.cloud_kind("gcloud compute")}
-    monkeypatch.setattr(router, "_gate", policy.step_gate)
-    monkeypatch.setattr(soft_confirm, "off_state", lambda *_a, **_kw: _off())
-    router.note_chat_session(
-        slot.key,
-        None,
-        mode=ChatModeReader(lambda _from_channel: ("trust", "trust"), slot),
-        identity=lambda: ("", "", f"dashboard:{slot.key}"),
-        turn_channel=_kas_turn_channel_reader(slot),
-        unattended=lambda: False,
-    )
-    return state, client, slot, router, started
-
-
-async def _asks_for_a_cloud_command(router, rt, workflow_id: str) -> bool:
-    """A step of *workflow_id* deletes a VM: whether a person is asked first."""
-    sink = router.sink_for(rt)
-    session = f"s-{workflow_id}"
-    sink.on_notification(
-        wire.NOTIFY_NODE_START,
-        {"workflowId": workflow_id, "nodeId": "a", "type": "step", "sessionId": session},
-    )
-    params = _shell("gcloud compute instances delete vm-1")
-    params["sessionId"] = session
-    before = len(router.approvals()) + len(rt.responses)
-    answered = len(rt.responses)
-    sink.on_step_request(before + 1, session, PERM, params)
-    await async_wait_until(lambda: len(router.approvals()) + len(rt.responses) > before)
-    return len(rt.responses) == answered
-
-
-async def _a_turn_starts_run_w_old(state, slot, client, sink, **opened_by) -> None:
-    """A turn of the chat, with *opened_by*'s ``_run_chat`` keywords, starts run ``w-old``."""
-    client.stream = MagicMock(side_effect=lambda *_a, **_kw: _starts_a_run(sink, "w-old")())
-    client.stream_command = client.stream
-    slot._empty_response_retries = 2
-    with _quiet_sel():
-        slot.task = asyncio.ensure_future(chat_runner._run_chat(state, slot, "check", **opened_by))
-        await asyncio.wait_for(asyncio.shield(slot.task), timeout=60)
-    await _settle(slot)
-
-
-@pytest.mark.parametrize("opened_by", ["wake", "retried-wake", "person"])
-@pytest.mark.asyncio
-async def test_a_run_of_a_wakes_turn_and_one_of_its_end_turn_ask_despite_the_chats_yes(
-    trust_chat, opened_by
-):
-    # Given: a turn of the chat, opened by a loop's wake, a retry of one or a person, whose
-    # model starts run w-old
-    state, client, slot, router, started = trust_chat
-    rt = FakeRuntime()
-    sink = router.sink_for(rt)
-    wake = {
-        "wake": {"_directive_self_wake": True},
-        "retried-wake": {"_recovered_wake": ("loop-1", 1)},
-        "person": {},
-    }[opened_by]
-    await _a_turn_starts_run_w_old(state, slot, client, sink, **wake)
-    asked = [await _asks_for_a_cloud_command(router, rt, "w-old")]
-
-    # When: the run ends, and the model of the turn that reads its end starts run w-new
-    _end_run(router, rt)
-    await async_wait_until(lambda: started)
-    [(_key, message)] = started
-    await _observe_turn(state, slot, client, message, _starts_a_run(sink, "w-new"))
-    asked.append(await _asks_for_a_cloud_command(router, rt, "w-new"))
-
-    # Then: a step of each asks when a wake opened the first turn, and neither when a person did
-    assert asked == [opened_by != "person"] * 2
-
-
-@pytest.mark.asyncio
-async def test_a_monitors_run_that_ends_in_a_persons_turn_leaves_that_turn_the_persons(
-    trust_chat,
-):
-    # Given: a run a monitor's wake started
-    state, client, slot, router, _started = trust_chat
-    rt = FakeRuntime()
-    sink = router.sink_for(rt)
-    await _a_turn_starts_run_w_old(state, slot, client, sink, _directive_self_wake=True)
-
-    # When: it ends during a person's turn, whose model then starts run w-new
-    await _turn_the_run_ends_in(state, slot, client, router, rt, _starts_a_run(sink, "w-new"))
-
-    # Then: w-new is the person's, so it goes by what the chat allowed
-    assert await _asks_for_a_cloud_command(router, rt, "w-new") is False

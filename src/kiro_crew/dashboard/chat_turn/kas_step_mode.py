@@ -102,9 +102,6 @@ def _kas_turn_channel_reader(slot: Any) -> Callable[[], RunOrigin | HeldOrigin]:
     chat's mode, and when no turn runs: a run first seen then cannot be put on a dashboard
     turn. Else the chat's own. Either answer on a turn that runs a teammate's words is held
     on those teammates (``router_base.HeldOrigin``), so a revoke reaches the run's next step.
-    A turn a monitor's or loop's wake opened (``_ChatTurn._loop_opened``) gives the run its own
-    record of allowed cloud services (``HeldOrigin.run_services``): Crew does not record who
-    set the monitor, so its run does not use what the owner allowed in the chat.
     """
     from kiro_crew.kas_workflows.router_base import HeldOrigin, RunOrigin
     from kiro_crew.shared_crew.turn_sender import of_turn, rights_hold
@@ -121,13 +118,9 @@ def _kas_turn_channel_reader(slot: Any) -> Callable[[], RunOrigin | HeldOrigin]:
         own = slot_is_apps(slot) or turn_follows_chat_mode(slot)
         origin = RunOrigin.CHAT if own and not from_channel else RunOrigin.CHANNEL
         senders = of_turn(slot)
-        opened_by_loop = (
-            getattr(getattr(slot, "_running_turn", None), "_loop_opened", False) is True
-        )
-        if not senders and not opened_by_loop:
+        if not senders:
             return origin
-        run_services: set[str] | None = set() if opened_by_loop else None
-        return HeldOrigin(origin, senders, lambda: rights_hold(senders), run_services)
+        return HeldOrigin(origin, senders, lambda: rights_hold(senders))
 
     return read
 

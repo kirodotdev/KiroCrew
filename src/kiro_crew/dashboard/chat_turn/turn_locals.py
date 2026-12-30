@@ -118,10 +118,6 @@ class _ChatTurn:
     # wake's, the one a recovery or requeued wake entry carried
     # (``_recovered_wake``), or a steered wake's this turn took (``steer_queue``).
     _wake_cycle: "tuple[str, int] | None"
-    # Whether a monitor's or loop's wake opened this turn: a delivered wake, a retry of
-    # one, or the turn that reads the end of a workflow run one started. Text steered in
-    # leaves it. A workflow run the turn starts keeps it (``kas_step_mode``).
-    _loop_opened: "bool"
     _skill_trigger_text: "str | None"
     _directive_channel_origin: "bool"
     _directive_source_channels: "tuple[str, ...]"
@@ -668,7 +664,6 @@ class _ChatTurn:
         self._wake_cycle = (
             (_directive_loop_id, _directive_loop_gen) if _directive_self_wake else _recovered_wake
         )
-        self._loop_opened = _directive_self_wake or _recovered_wake is not None
         self._skill_trigger_text = _skill_trigger_text
         self._directive_channel_origin = _directive_channel_origin
         self._directive_source_channels = tuple(_directive_source_channels)

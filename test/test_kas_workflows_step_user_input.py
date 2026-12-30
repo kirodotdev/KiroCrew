@@ -353,15 +353,20 @@ async def test_a_user_input_question_with_an_answer_redaction_changes_is_refused
 
 
 @pytest.mark.asyncio
-async def test_a_bridge_question_with_an_option_name_redaction_changes_is_refused_unasked():
+@pytest.mark.parametrize(
+    "option",
+    [{"name": f"MySQL with {_SECRET}"}, {"name": "", "optionId": _SECRET}],
+    ids=["name", "id-shown-for-no-name"],
+)
+async def test_a_bridge_question_with_an_option_label_redaction_changes_is_refused_unasked(option):
     from kas_workflow_helpers import question_request
 
-    # Given: a step's question on the permission bridge, one option named with a credential
+    # Given: a step's question on the permission bridge, one option shown as a credential
     audits: list[dict] = []
     router = make_router(audit=lambda **kw: audits.append(kw))
     notes = _bell(router)
     params = question_request()
-    params["options"][1]["name"] = f"MySQL with {_SECRET}"
+    params["options"][1].update(option)
 
     # When: the step asks it
     rt = await _asked(router, _BRIDGE, params)

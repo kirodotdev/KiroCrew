@@ -359,8 +359,8 @@ def offers_a_tainted_answer(params: Mapping[str, Any], method: str) -> bool:
     The person would then pick a text other than the one sent back as theirs, so the
     chat's own question path declines such a question unasked (``security.refuses``:
     a credential the redaction masks, or a flagged URL). Read on each option's title
-    and sub-option titles on ``_kiro/userInput``, and each option's name on the
-    permission bridge, within the caps the builders read. The question's text and the
+    and sub-option titles on ``_kiro/userInput``, and each option's label on the
+    permission bridge (:func:`_bridge_label`), within the caps the builders read. The question's text and the
     descriptions are not read: they are shown redacted.
     """
     from kiro_crew.agent_sdk.kas_workflows_driver import user_input_method
@@ -369,7 +369,7 @@ def offers_a_tainted_answer(params: Mapping[str, Any], method: str) -> bool:
     user_input = method == user_input_method()
     for raw in wire.as_list(params.get("options"))[:_MAX_OPTIONS]:
         item = wire.as_mapping(raw) or {}
-        texts = [item.get("title" if user_input else "name")]
+        texts = [item.get("title") if user_input else _bridge_label(item)]
         if user_input:
             subs = wire.as_list(item.get("subOptions"))[:_MAX_SUB_OPTIONS]
             texts += [(wire.as_mapping(sub) or {}).get("title") for sub in subs]
@@ -419,7 +419,7 @@ def question_from_request(
         if option_id is None or option_id in seen:
             continue
         seen.add(option_id)
-        label = _shown(wire.as_str(item.get("name")) or option_id, _MAX_LABEL_CHARS) or ""
+        label = _shown(_bridge_label(item), _MAX_LABEL_CHARS) or ""
         if not label or label in labels:
             continue
         labels.add(label)
@@ -441,6 +441,15 @@ def question_from_request(
         path=path,
         slot=slot,
     )
+
+
+def _bridge_label(item: Mapping[str, Any]) -> str | None:
+    """What a permission bridge option is shown as: its name, or its id when it has none.
+
+    Read by the screen (:func:`offers_a_tainted_answer`) and by the card, so the text
+    screened is the text shown.
+    """
+    return wire.as_str(item.get("name")) or wire.as_str(item.get("optionId"))
 
 
 def _kept_id(value: Any) -> str | None:

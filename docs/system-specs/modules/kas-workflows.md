@@ -409,9 +409,7 @@ Every run has a visible parent, the chat it belongs to:
   woke or was started afresh for this turn. The observe turn inherits the origin
   the router kept for its run (step 8 of "A step's request"): the token carries it
   (`prepare_observe`'s `origin`, `observe_from_channel`, read before the token
-  is spent). It carries too whether a monitor's or loop's wake started the run
-  (`observe_from_loop`), and a run this turn's model starts is then that wake's as well.
-  For a run that is not the chat's own, one with no kept origin included,
+  is spent), and for a run that is not the chat's own, one with no kept origin included,
   the turn carries the slot's `_turn_run_from_channel` mark, so neither its own
   calls nor the steps of a run its model starts take the `gateway --approval yolo`
   grant. The end of a run no mode answers for (`RunOrigin.OUTSIDE`) also counts as that
@@ -536,18 +534,11 @@ no-answer reply (`router_gate._run_refusal`).
    write one record of those yeses (`dashboard.session_approvals`, in memory, so after a
    gateway restart the first such command asks again), and the step's card names the services
    in `grant.sessionLimits` as it names the limits. A yes also answers the parallel steps
-   that wait on nothing but what it covers (`recheck_pending`'s `covered`). For a channel's
-   run, or one whose start no record names, no yes lasts, so each such command asks, as on
-   a channel's own turn. A run that a monitor's or loop's wake started is the chat's own in
-   every other way, but these commands ask again in it: Crew does not record who set a
-   monitor, so its steps read the services allowed for that run
-   (`router_base.HeldOrigin.run_services`, `router_gate._run_services`) in place of the
-   chat session's. A yes on such a step's card covers that service for that run only and
-   adds nothing to the session's record; the card names it in `grant.runLimits`, with the
-   scope `run` in place of `once`, and a held limit there still goes by the session. The
-   wake's own turn asks as any turn of the chat does. YOLO asks nothing here, and neither
-   does an app's chat no person has opened (`slot.unattended`), whose own turn does not ask
-   (`router_gate._asks_cloud`).
+   that wait on nothing but what it covers (`recheck_pending`'s `covered`). This holds for
+   every run the chat's Trust answers an ordinary call of, whoever started it: the chat's
+   turn, a monitor's or loop's wake, a listed channel sender, or no one a record names (a
+   run read again after a gateway restart). YOLO asks nothing here, and neither does an app's chat no person
+   has opened (`slot.unattended`), whose own turn does not ask (`router_gate._asks_cloud`).
    In every other mode the step's own request is the question, so an "Always" (step 7)
    answers the next one. The audit row is written at admission in every case.
    Held too is a call no rule may approve
@@ -590,11 +581,6 @@ no-answer reply (`router_gate._run_refusal`).
    `turn_start` the job store took as a job's wake (`kas_background_jobs.observe_frame`) to
    Kiro Agent's `turn_end` (`BackgroundTaskStore.in_wake_turn`), so a run it starts before
    the chat's turn marks the wake, or after a Stop ended that turn, is `OUTSIDE` too.
-   A run started on a turn that a monitor's or loop's wake opened (`_ChatTurn._loop_opened`:
-   the delivered wake, a retry of it, or the observe turn of a run such a wake started) is
-   kept with a record of its own for step 6's cloud commands (`HeldOrigin.run_services`), and
-   its origin is what it would be without it. A wake steered into a turn someone else opened,
-   or a monitor run's end folded into one, leaves that turn's runs as they were.
    The record is in memory; past `MAX_ROUTED_RUNS` records, only those of runs the mirror no
    longer holds are dropped, oldest first, so a live run keeps its own. A chat's own run was judged
    then, so the turn that runs when a step asks changes nothing
