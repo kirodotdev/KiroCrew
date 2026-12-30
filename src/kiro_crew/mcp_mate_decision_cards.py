@@ -41,6 +41,7 @@ KINDS = ("choose", "go", "value", "confirm")
 CHART_TYPES = ("checks", "changes")
 READING_MAX = 100
 EVIDENCE_MAX = 300
+CARD_MAX = 680
 #: Real pictures (``decision_card_images``).
 IMAGES_MAX = 4
 CAPTION_MAX_CHARS = 24
@@ -175,8 +176,12 @@ def definitions() -> list[dict[str, Any]]:
                         "type": "string",
                         "maxLength": BODY_MAX_BYTES,
                         "description": "Your drawing between the title and the answers: HTML "
-                        "with a <style> and inline SVG, a still picture 350px wide on a phone, "
-                        f"420px on a computer, and at most {EVIDENCE_MAX}px tall on both: a "
+                        "with a <style> and inline SVG, a still picture as wide as the card. "
+                        "Never fix its width: give an <svg> a viewBox and width 100%, so it "
+                        "scales (without a viewBox a narrow card cuts it off), and no text "
+                        "smaller than 1/28 of the viewBox's width. It is at most "
+                        f"{EVIDENCE_MAX}px high, and the whole card with its title and answers "
+                        f"{CARD_MAX}px, in the narrowest card and in the widest: a "
                         "taller one is refused. Your colours are "
                         "var(--surface), var(--ink), var(--muted) and var(--accent).",
                     },
@@ -313,11 +318,13 @@ def _look_first(d: dict[str, Any], args: dict[str, Any]) -> str:
     draft = d["draft"]
     drawing = draft.get("drawing") or {}
     phone, computer, words = (int(drawing.get(k) or 0) for k in ("phone", "computer", "words"))
+    tall = max(int(drawing.get(k) or 0) for k in ("phone_card", "computer_card"))
     return (
         f'Not open yet: the person has not been asked "{title}". This is your card as they '
-        f"will see it on a phone: {draft.get('path')}\n"
+        f"will see it on a narrow phone: {draft.get('path')}\n"
         f"({draft.get('width')}x{draft.get('height')} png. Your drawing is "
-        f"{phone}px tall on a phone and {computer}px on a computer"
+        f"{phone}px high there and {computer}px in the widest card, the whole card "
+        f"{tall} of the {CARD_MAX}px it may be"
         f", and counts {words} words of the {READING_MAX} it may hold.)\n"
         "Open the file with your file-read tool now and look at it as someone who has not read "
         "this chat. Make it better until you are pleased with it, then call decision_card "

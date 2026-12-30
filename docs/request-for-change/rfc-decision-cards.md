@@ -20,6 +20,8 @@ superseded-by: []
   [#51244](https://github.com/kirodotdev/KiroCrew/issues/51244). Accepted 2026-12-29 by
   maintainers buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8192371857))
   and bolichen97 ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8202412093)).
+- Amended 2026-12-30: the height of a whole card, and a drawing that is drawn a little smaller. Accepted 2026-12-30 by
+  maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63047#issuecomment-8239790740)).
 - Code facts are measured with both PRs applied, on top of `8e6e0e5300` (main, 2026-12-28).
 
 ## Summary
@@ -136,8 +138,8 @@ asks, the title, the answers, the reply box and the tray's own buttons, and a Bo
 
 A card whose fields are valid is still refused when it would be hard to read
 (`src/kiro_crew/dashboard/decision_card_checks.py`). The refusal tells every one of these faults at once, with what to
-do instead, except the height of a drawing, which is told once the rest is right. The Bot then opens the card again. A
-card already stored is never checked again.
+do instead, except the height of a drawing and of the whole card, which are told once the rest is right. The
+Bot then opens the card again. A card already stored is never checked again.
 
 - It shows no evidence: no `images`, no `chart`, no `big`, no `pre`, big number, SVG, picture, table or `<style>` in the
   page, and the answers do not all have an `effect`, all a `hint` or all a `picture`.
@@ -148,6 +150,8 @@ card already stored is never checked again.
   the card, before anything is saved, and a few pixels are allowed for the fonts of the person's browser. When no
   picture can be taken the card opens, and what does not fit scrolls. The height of a plain page is an estimate from
   its lines, so it is refused only over 340 px, and the refusal says that it is an estimate.
+- A drawn card stands taller than 680 px as a whole (`CARD_MAX`), its title and answers with its drawing, on a
+  phone or on a computer. The same few pixels are allowed.
 - Its page is a picture with no words, and no `aria-label`, `alt` or SVG `title` says what it shows.
 - Its plain page has two blocks in a row (paragraphs, list items, or lines parted by a `br`) that open with a bold label
   and a colon.
@@ -304,7 +308,10 @@ card, as stored; for a card opened again since under the same id it answers 404.
 draws a plain page with `CardPageText` and a drawn page in a locked frame, `CardFrame` (Security and privacy).
 `GET /api/decision-cards/{card_id}/picture/{name}` returns one picture file that this stored card names, and no other file. The
 evidence is on the card as it opens. A long one scrolls inside the card, and the title, the answers and Send stay in
-view; in a window too short for that, the evidence and the answers scroll together.
+view; in a window too short for that, the evidence and the answers scroll together. Where a card may
+stand more than 397 px high, which a window of up to 640 px does not allow, a drawn page that holds an SVG with a
+`viewBox` and is too high for its card by at most a tenth of its height is drawn that much smaller instead, so it shows
+whole; never smaller than on a screen 360 px wide.
 
 An answered card stays in its chat. A long page is not carried in the chat's own reads:
 `GET /api/chat/slots/{slot}/answered-card/{card_id}/page` returns it when it is shown, and
