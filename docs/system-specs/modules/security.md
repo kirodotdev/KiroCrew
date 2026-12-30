@@ -5516,7 +5516,8 @@ service still asks, for that one. In Normal a yes covers the one call. Decisions
   before and write one `tool_invocation` SEL row with
   outcome `soft_confirm_unattended` and the row id (`soft_confirm.audit_unattended`).
   A KAS workflow step writes that row too and follows the chat that started its run:
-  under Trust it asks once per CLI and service for the chat's session, under YOLO and
+  under Trust it asks once per CLI and service for the chat's session (for the run alone
+  when a monitor's or loop's wake started it), under YOLO and
   in an app's chat no person has opened it does not ask
   ([kas-workflows](kas-workflows.md), "A step's request").
   A relayed dashboard card (a sub-agent's, through `request_approval`) carries

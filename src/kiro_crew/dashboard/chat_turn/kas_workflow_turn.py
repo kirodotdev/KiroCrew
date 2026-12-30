@@ -154,6 +154,9 @@ async def _turn_kas_workflows(
         # The turn that reads a run's end inherits the run's origin; read before
         # the token is spent.
         _run_origin = get_kas_workflow_router().observe_from_channel(message)
+        # A run this turn's model starts after a monitor's run is a monitor's too.
+        if get_kas_workflow_router().observe_from_loop(message):
+            turn._loop_opened = True
         # The teammates whose turn started the run: this turn runs their work, so each
         # call asks again whether they are still admitted (``contributors_admitted``).
         from kiro_crew.shared_crew.turn_sender import reached

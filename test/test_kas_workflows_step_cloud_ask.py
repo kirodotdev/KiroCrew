@@ -4,6 +4,9 @@ Under the chat's Trust it asks once per CLI and service (``gcloud compute``) for
 chat's session, as the chat's own turn does (``security.soft_confirm``), and both read
 the same record of what the owner allowed (``dashboard.session_approvals``). That
 record is in memory, so after a gateway restart the first such command asks again.
+A run a monitor's or loop's wake started asks again too, once per service for that run:
+Crew does not record who set a monitor, so the chat's yes does not count for it and its
+own adds nothing to the chat's.
 YOLO, and an app's chat no person has opened, ask nothing. In every other mode the step
 waits on its own permission request, as any call of it does.
 """
@@ -21,8 +24,9 @@ from test_soft_confirm import _off
 
 from kiro_crew import mate_held_rules
 from kiro_crew.dashboard import session_approvals
+from kiro_crew.dashboard.chat_turn.kas_step_mode import _kas_turn_channel_reader
 from kiro_crew.kas_workflows import router_gate, wire
-from kiro_crew.kas_workflows.router_base import ChatModeReader, RunOrigin
+from kiro_crew.kas_workflows.router_base import ChatModeReader, HeldOrigin, RunOrigin
 from kiro_crew.security import soft_confirm
 from kiro_crew.testing.wait import async_wait_until
 
@@ -44,7 +48,7 @@ class _Run:
         self,
         mode: str,
         *,
-        origin: RunOrigin | None = RunOrigin.CHAT,
+        origin: RunOrigin | HeldOrigin | None = RunOrigin.CHAT,
         unattended: bool = False,
         chat: Any = None,
     ) -> None:
@@ -152,27 +156,135 @@ async def test_another_session_and_a_restarted_gateway_ask_again():
     assert _sent(other.rt) == [] and len(other.cards) == 1
 
 
-@pytest.mark.asyncio
-async def test_a_run_a_monitors_wake_started_asks_as_the_wakes_own_turn_does():
-    """A loop's or monitor's wake is the crew's own turn, which follows the chat's Trust: it
-    asks once per service, and takes what the owner allowed in the session before."""
-    from kiro_crew.dashboard.chat_turn.kas_step_mode import _kas_turn_channel_reader
-
-    # Given: a chat whose running turn is a monitor's wake (``turn_opens_in_chat_mode``)
+def _origin_of_a_run(*, loop_opened: bool) -> RunOrigin | HeldOrigin:
+    """What the chat's reader answers for a run started on its running turn, which a
+    monitor's wake opened (*loop_opened*) or a person did."""
     slot = SimpleNamespace(
-        key="chat-1", _app="", turn_running=True, running=True, _turn_mode_opener=True
+        key="chat-1",
+        _app="",
+        turn_running=True,
+        running=True,
+        _turn_mode_opener=True,
+        _running_turn=SimpleNamespace(_loop_opened=loop_opened),
     )
-    origin = _kas_turn_channel_reader(slot)()
-    assert origin is RunOrigin.CHAT
+    return _kas_turn_channel_reader(slot)()
 
-    # When: a run that turn started runs a cloud command, before and after the owner's yes
-    run = _Run("trust", origin=origin)
+
+def _allowed(*services: str) -> SimpleNamespace:
+    """A chat whose owner allowed *services* for its session."""
+    return SimpleNamespace(_session_approvals={*map(session_approvals.cloud_kind, services)})
+
+
+@pytest.mark.asyncio
+async def test_a_run_a_monitors_wake_started_asks_again_and_its_yes_stays_in_the_run():
+    # Given: the owner allowed ``gcloud compute`` in the chat, and a monitor's wake started a run
+    chat = _allowed("gcloud compute")
+    run = _Run("trust", origin=_origin_of_a_run(loop_opened=True), chat=chat)
+
+    # When: its step runs a command of that service
     await run.asks(_VM)
-    assert _sent(run.rt) == [] and len(run.cards) == 1
-    await run.answers()
-    await run.asks(_DISK)
 
-    # Then: it asked once
+    # Then: it asks, and each allow says it covers the service for this run, not the session
+    [card] = run.cards
+    assert _sent(run.rt) == []
+    for option in card["options"]:
+        grant = option["grant"]
+        allows = option["kind"].startswith("allow")
+        assert "sessionLimits" not in grant and grant["scope"] != "session"
+        assert grant.get("runLimits") == (
+            ["gcloud compute commands that cannot be undone"] if allows else None
+        )
+    [once] = [o["grant"] for o in card["options"] if o["kind"] == "allow_once"]
+    assert once["scope"] == "run"
+
+    # When: the person allows it, and the run's other step runs another of that service
+    await run.answers()
+    await run.asks(_DISK, "s1")
+
+    # Then: that one runs, one of another service asks, and the chat's record is unchanged
+    assert _sent(run.rt) == ["yes", "yes"] and run.cards == []
+    await run.asks(_DB)
+    await run.answers()
+    assert session_approvals.cloud_services(chat) == {"gcloud compute"}
+
+    # And: the monitor's next run asks again
+    later = _Run("trust", origin=_origin_of_a_run(loop_opened=True), chat=chat)
+    await later.asks(_VM)
+    assert _sent(later.rt) == [] and len(later.cards) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_run_a_persons_turn_started_keeps_the_chats_yes():
+    # Given: the owner allowed ``gcloud compute``, and a person's turn started the run
+    origin = _origin_of_a_run(loop_opened=False)
+    assert origin is RunOrigin.CHAT
+    run = _Run("trust", origin=origin, chat=_allowed("gcloud compute"))
+
+    # When / Then: its step's command of that service runs with nobody asked
+    await run.asks(_VM)
+    assert _sent(run.rt) == ["yes"] and run.cards == []
+
+
+@pytest.mark.parametrize("mode, command", [("trust", "npm test"), ("yolo", _VM)])
+@pytest.mark.asyncio
+async def test_a_monitors_run_follows_the_chats_mode_in_everything_else(mode, command):
+    # Given: a run a monitor's wake started, in a chat on Trust or YOLO
+    run = _Run(mode, origin=_origin_of_a_run(loop_opened=True))
+
+    # When / Then: Trust answers its ordinary command, and YOLO its cloud command
+    await run.asks(command)
+    assert _sent(run.rt) == ["yes"] and run.cards == []
+
+
+@pytest.mark.asyncio
+async def test_a_press_that_may_not_last_covers_one_command_of_a_monitors_run_too():
+    # Given: a monitor's run with a cloud command waiting
+    run = _Run("trust", origin=_origin_of_a_run(loop_opened=True))
+    await run.asks(_VM)
+
+    # When: it is allowed by a press that gives no standing answer
+    await run.answers(standing=False)
+
+    # Then: the next command of that service asks again
+    await run.asks(_DISK)
+    assert _sent(run.rt) == ["yes"] and len(run.cards) == 1
+
+
+@pytest.mark.asyncio
+async def test_one_yes_answers_the_parallel_steps_of_a_monitors_run():
+    # Given: two steps of a monitor's run that wait on one service, one on another as well
+    run = _Run("trust", origin=_origin_of_a_run(loop_opened=True))
+    await run.asks(_VM, "s0")
+    await run.asks(_DISK, "s1")
+    await run.asks(f"{_VM} && {_DB}", "s1")
+    assert len(run.cards) == 3
+
+    # When: the person allows the first
+    await run.answers()
+
+    # Then: the second goes ahead too, and the third keeps waiting on the other service
+    await async_wait_until(lambda: len(run.rt.responses) == 2)
+    assert _sent(run.rt) == ["yes", "yes"]
+    assert [card["command"] for card in run.cards] == [f"{_VM} && {_DB}"]
+
+
+@pytest.mark.asyncio
+async def test_a_held_limit_of_a_monitors_run_still_goes_by_the_session(monkeypatch):
+    # Given: a moved Bot's held limit that covers the command of a monitor's run
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: ["ask before any shell"])
+    run = _Run("trust", origin=_origin_of_a_run(loop_opened=True))
+    await run.asks(_VM)
+    grant = run.cards[0]["options"][0]["grant"]
+    assert grant["scope"] == "session"
+    assert grant["sessionLimits"] == ["ask before any shell"]
+    assert grant["runLimits"] == ["gcloud compute commands that cannot be undone"]
+
+    # When: the person allows it
+    await run.answers()
+
+    # Then: the chat keeps the limit alone, and the run does not ask about either again
+    assert run.chat._session_approvals == {"limit:ask before any shell"}
+    await run.asks(_DISK)
     assert _sent(run.rt) == ["yes", "yes"] and run.cards == []
 
 

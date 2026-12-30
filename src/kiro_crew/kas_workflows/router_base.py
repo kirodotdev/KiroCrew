@@ -260,6 +260,9 @@ class PendingApproval:
     #: The cloud services (``aws ec2``) it covers there too, each for every command of it
     #: that cannot be undone (``security.soft_confirm``).
     session_services: tuple[str, ...] = ()
+    #: The same for a run a monitor's or loop's wake started: an allow covers them for that
+    #: run only (:attr:`HeldOrigin.run_services`).
+    run_services: tuple[str, ...] = ()
     #: Its ``router_answers.AnswerClaim``: the only authority for answering it.
     claim: Any = field(default=None, compare=False, repr=False)
 
@@ -271,6 +274,8 @@ class PendingApproval:
         :func:`_option_grant`. An allow that also covers held Bot limits or cloud
         services for the chat's session (:attr:`session_limits`,
         :attr:`session_services`) is not ``once``: it names each in ``sessionLimits``.
+        Nor is one that covers cloud services for its run alone (:attr:`run_services`):
+        it names each in ``runLimits``, under the scope ``run`` when nothing is wider.
         """
         if self.is_plan:
             return None
@@ -279,16 +284,21 @@ class PendingApproval:
             grant: dict[str, Any] = {"scope": "once", "match": None}
         else:
             grant = _option_grant(kind, (self.grant_key or "").startswith("cmd:"))
-        covers = self.session_limits or self.session_services
-        if covers and kind in ("allow_once", "allow_always"):
+        if kind not in ("allow_once", "allow_always"):
+            return grant
+        if self.session_limits or self.session_services:
             from kiro_crew.dashboard.session_approvals import limit_text
 
             if grant["scope"] == "once":
                 grant["scope"] = "session"
             grant["sessionLimits"] = [
-                *(f"{name} commands that cannot be undone" for name in self.session_services),
+                *map(_cloud_scope, self.session_services),
                 *(limit_text(limit) for limit in self.session_limits),
             ]
+        if self.run_services:
+            if grant["scope"] == "once":
+                grant["scope"] = "run"
+            grant["runLimits"] = [*map(_cloud_scope, self.run_services)]
         return grant
 
     def to_payload(self) -> dict[str, Any]:
@@ -452,11 +462,16 @@ class HeldOrigin:
     still admitted, at every read of the run's origin (``router_gate._run_origin``), and
     the run is another's from the first read it does not. The turn that reads the run's
     end runs their words too (``KasWorkflowRouter.observe_senders``).
+
+    Or a run a monitor's or loop's wake started: *run_services* are the cloud services
+    (``aws ec2``) a person allowed for this run, which its steps read in place of the ones
+    allowed in the chat's session. None for every other run.
     """
 
     origin: RunOrigin
     senders: tuple[str, ...]
     holds: Callable[[], bool]
+    run_services: set[str] | None = field(default=None, compare=False)
 
 
 #: ``() -> RunOrigin | HeldOrigin``: whose work the owning chat's running turn does NOW;
@@ -494,6 +509,11 @@ MAX_GRANTS_PER_STEP = 64
 
 
 MAX_GRANT_SESSIONS = 512
+
+
+def _cloud_scope(service: str) -> str:
+    """How a card names what an allow covers of the cloud *service* (``aws ec2``)."""
+    return f"{service} commands that cannot be undone"
 
 
 def _option_grant(kind: str | None, has_command: bool) -> dict[str, Any]:

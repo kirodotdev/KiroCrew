@@ -13,7 +13,7 @@ operator's deny rule is not a question for whoever is watching the run.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Collection, Mapping
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.answering_mode import Answer
@@ -325,6 +325,7 @@ async def step_gate(
     answer: Answer | None = None,
     waived: frozenset[str] = frozenset(),
     ask_cloud: bool = False,
+    run_services: Collection[str] | None = None,
 ) -> StepGate:
     """The tool gate a chat turn runs before any approval path, over a step's event.
 
@@ -352,7 +353,8 @@ async def step_gate(
     the unattended audit row was written once with them. With *ask_cloud* (the chat is
     on Trust, ``router_gate._asks_cloud``) a cloud command that cannot be undone holds
     the call for a person too, as on the chat's own turn, except one of a service the
-    owner allowed in the chat's session, which counts only while *answer* carries a mode.
+    owner allowed in the chat's session, or in *run_services* in its place (a run a
+    monitor's or loop's wake started), which counts only while *answer* carries a mode.
     Fails closed: a gate that cannot be built and a hook fire that raises both
     refuse.
     """
@@ -402,7 +404,10 @@ async def step_gate(
         from kiro_crew.dashboard import session_approvals
 
         chat = answer.chat if answer is not None and answer.mode else None
-        services = await soft_confirm.held_services(event, session_approvals.cloud_services(chat))
+        allowed = session_approvals.cloud_services(chat)
+        if run_services is not None:
+            allowed = frozenset(run_services if answer is not None and answer.mode else ())
+        services = await soft_confirm.held_services(event, allowed)
     phrases = await person_ask.held_phrases(copy.copy(event))
     if answer is not None and answer.mode:
         kept = {*person_ask.held_past_trust(phrases), person_ask.PLAN_HELD_PHRASE}
