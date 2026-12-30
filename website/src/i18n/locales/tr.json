@@ -23971,7 +23971,7 @@
       "live_voice_missing": "Kullanılamıyor",
       "live_voice_on": "{{provider}} açık",
       "live_voice_returns": "{{provider}} geri gelirse yeniden açılır.",
-      "live_voice_tip": "Bir hizmet açıkken, yanıtları ses ayarlarınızdaki sesin yerine o seslendirir. “{{speak}}” kapalıyken yalnızca dinler ve yanıtları siz okursunuz.",
+      "live_voice_tip": "Bir hizmet açıkken yanıtları o seslendirir. Örneğin tutar, saat, dosya yolu veya parantez içeren bir cümleyi ses ayarlarınızdaki ses okur. “{{speak}}” kapalıyken yalnızca dinler.",
       "live_voice_turn_off": "{{provider}} hizmetini kapat",
       "live_voice_unread": "Canlı konuşma yüklenemedi",
       "live_voice_use": "{{provider}} kullan",

@@ -23436,7 +23436,7 @@
       "live_voice_missing": "利用できません",
       "live_voice_on": "{{provider}} はオンです",
       "live_voice_returns": "{{provider}} が再び利用できるようになると、オンに戻ります。",
-      "live_voice_tip": "サービスがオンのときは、音声設定の声の代わりにそのサービスが返信を読み上げます。「{{speak}}」がオフのときは聞き取りだけを行い、返信は文字で読みます。",
+      "live_voice_tip": "サービスがオンのときは、そのサービスが返信を読み上げます。金額、時刻、パス、かっこなどを含む文は、音声設定の声が読み上げます。「{{speak}}」がオフのときは聞き取りだけを行います。",
       "live_voice_turn_off": "{{provider}} をオフにする",
       "live_voice_unread": "ライブ会話を読み込めませんでした",
       "live_voice_use": "{{provider}} を使う",

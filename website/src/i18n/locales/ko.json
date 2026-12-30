@@ -23436,7 +23436,7 @@
       "live_voice_missing": "사용할 수 없음",
       "live_voice_on": "{{provider}} 켜짐",
       "live_voice_returns": "{{provider}}을(를) 다시 사용할 수 있게 되면 다시 켜집니다.",
-      "live_voice_tip": "서비스가 켜져 있으면 음성 설정의 목소리 대신 그 서비스가 답변을 말합니다. '{{speak}}'이(가) 꺼져 있으면 듣기만 하고, 답변은 글로 읽습니다.",
+      "live_voice_tip": "서비스가 켜져 있으면 그 서비스가 답변을 말합니다. 금액, 시각, 경로, 괄호 등이 들어 있는 문장은 음성 설정의 목소리가 읽습니다. '{{speak}}'이(가) 꺼져 있으면 듣기만 합니다.",
       "live_voice_turn_off": "{{provider}} 끄기",
       "live_voice_unread": "실시간 대화를 불러오지 못했습니다",
       "live_voice_use": "{{provider}} 사용",

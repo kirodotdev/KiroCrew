@@ -53,6 +53,8 @@ MAX_SESSION_SECS = 300.0
 #: after 2.2 s, and a provider listens on for a while after it.
 DRAIN_SECS = 5.0
 
+#: The typographic ones alone: plain quotes can be the answer, as code.
+CLOSING_QUOTES = "\u201d\u2019\u300d\u300f"
 MAX_SAY_CHARS = 2000
 MAX_QUEUED = 64
 MAX_ID_CHARS = 64
@@ -120,7 +122,8 @@ class Speaker:
     async def say(self, say_id: str, text: str) -> None:
         # What is really read: the page plays it, and gives it to text-to-speech, as this.
         await self._send({"type": "sentence", "id": say_id, "text": text})
-        if not text.strip():  # markup alone: nothing to read
+        # Markup alone, or the quote that closes a sentence split at its full stop: nothing to read.
+        if not text.strip().strip(CLOSING_QUOTES):
             await self._said(say_id, SAID_DONE)
             return
         # One no reading can pass is never asked for: nobody waits for what would not play.

@@ -24506,7 +24506,7 @@
       "live_voice_missing": "Non disponibile",
       "live_voice_on": "{{provider}} è attivo",
       "live_voice_returns": "Si riattiva se {{provider}} torna disponibile.",
-      "live_voice_tip": "Quando un servizio è attivo, dice le risposte al posto della voce scelta nelle tue impostazioni vocali. Con “{{speak}}” disattivato ascolta soltanto e tu leggi le risposte.",
+      "live_voice_tip": "Quando un servizio è attivo, dice le risposte. Una frase che contiene, per esempio, un importo, un orario, un percorso o delle parentesi la legge la voce scelta nelle tue impostazioni vocali. Con “{{speak}}” disattivato ascolta soltanto.",
       "live_voice_turn_off": "Disattiva {{provider}}",
       "live_voice_unread": "Impossibile caricare la conversazione dal vivo",
       "live_voice_use": "Usa {{provider}}",

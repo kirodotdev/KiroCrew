@@ -1088,6 +1088,13 @@ async def test_markup_is_not_read(gateway: _Gw, provider: _Acme) -> None:
     assert await _said(ws, "a") == ([B64], "done")
     await _say(ws, "b", "[OPTIONS: Yes | No]")
     assert await _said(ws, "b") == ([], "done")
+    # The page splits at the full stop, so the quote that closes it comes alone.
+    await _say(ws, "c", "”")
+    assert await _said(ws, "c") == ([], "done")
+    # A sign, or plain quotes, can be the whole answer.
+    for answer in ("%", '"""'):
+        await _say(ws, "d", answer)
+        assert await _said(ws, "d") == ([], "fallback")
     assert provider.sessions[0].said == [("a", "It is done.")]
     await ws.close()
 

@@ -1029,7 +1029,7 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   name to turn it on; a check mark and "is on" beside its name say that it is. It hears you
   from the moment you start a voice conversation with Ask Kiro Crew until you press **Stop
   listening** or listening ends in another way above, also during replies, and other people
-  near the microphone too. It speaks the replies, in place of the voice in Settings > Voice.
+  near the microphone too. It speaks the replies.
   The sentence under that is the service's own: where the sound goes and what it keeps,
   with **Learn more** to its page when it has one.
   With **Speak replies** off, it only listens, and you read the replies. The service reads plain

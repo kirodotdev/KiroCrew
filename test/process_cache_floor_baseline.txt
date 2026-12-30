@@ -223,7 +223,6 @@ dashboard/chat_utils_display.py::_display_preview_by_object
 dashboard/chat_utils_display.py::_display_preview_by_object_context
 dashboard/chat_utils_display.py::_display_preview_cache
 dashboard/chat_utils_display.py::_display_redaction_cache
-dashboard/chat_voice.py::_system_voices_cache
 dashboard/chat_voice.py::_voices_cache
 dashboard/chat_voice.py::_voices_cache_key
 dashboard/crash_dump_store.py::_active_dump_file
