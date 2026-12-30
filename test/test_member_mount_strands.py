@@ -92,16 +92,19 @@ MEMBER_FACING_SETS = {
 _REAL_SOCKET_BOUND = agent_ipc.agent_socket_bound
 
 
-def _host(monkeypatch, platform: str, *, socket: bool, gateway_pid: int | None = None) -> None:
+#: The gateway's pid on a host that names none: above 1, whatever pid pytest runs as.
+GATEWAY_PID = 4242
+
+
+def _host(monkeypatch, platform: str, *, socket: bool, gateway_pid: int = GATEWAY_PID) -> None:
     """Name the host a test runs on: its platform flags, whether its gateway serves
     an agent socket (with a capability store of the test's own), and the pid its
-    gateway runs as when the test names one."""
+    gateway runs as, which is never pytest's own."""
     for flag in ("windows", "macos", "linux"):
         monkeypatch.setattr(platform_compat, f"IS_{flag.upper()}", flag == platform)
     monkeypatch.setattr(agent_ipc, "STORE", agent_ipc.CapabilityStore())
     monkeypatch.setattr(agent_ipc, "agent_socket_bound", lambda: socket)
-    if gateway_pid is not None:
-        monkeypatch.setattr(os, "getpid", lambda: gateway_pid)
+    monkeypatch.setattr(os, "getpid", lambda: gateway_pid)
 
 
 @pytest.fixture(autouse=True)
@@ -222,15 +225,15 @@ def _launch_to_the_cut(client, tmp_path) -> None:
 
 
 #: The hosts whose gateway serves no agent socket a Strands launch could use: their
-#: platform, whether a socket is bound, and the gateway's pid where the host names it.
+#: platform, whether a socket is bound, and the gateway's pid.
 #: "windows-with-a-socket" cannot exist (Windows binds none); it holds the Windows
 #: launch file's own reason. A gateway that is pid 1 binds a socket, and the server's
 #: pickup client drops every pickup that names it.
 NO_SOCKET_HOSTS = {
-    "windows": ("windows", False, None),
-    "linux-bind-failed": ("linux", False, None),
-    "macos-bind-failed": ("macos", False, None),
-    "windows-with-a-socket": ("windows", True, None),
+    "windows": ("windows", False, GATEWAY_PID),
+    "linux-bind-failed": ("linux", False, GATEWAY_PID),
+    "macos-bind-failed": ("macos", False, GATEWAY_PID),
+    "windows-with-a-socket": ("windows", True, GATEWAY_PID),
     "linux-gateway-is-pid-1": ("linux", True, 1),
     "macos-gateway-is-pid-1": ("macos", True, 1),
 }
@@ -403,7 +406,7 @@ class TestTheCredential:
         """Bound to this session's token and root pid; a process outside is refused."""
         # A parent table of the test's own, so the answer does not rest on which
         # process started pytest: every process is a child of init, outside the session.
-        outsider = 4242
+        outsider = GATEWAY_PID + 1
         monkeypatch.setattr(agent_ipc, "STORE", agent_ipc.CapabilityStore(ppid_fn=lambda pid: 1))
         client = _client(tmp_path, MEMBER_KEY)
         pickup = _env(client._resolve_session_mcp_servers()[-1])[PICKUP_ENV]
