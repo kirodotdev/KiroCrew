@@ -20,7 +20,6 @@ from mcp_http_front_helpers import hold, name_no_rule, release, rpc_answer, scri
 
 import kiro_crew
 from kiro_crew import code_fingerprint as cf
-from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import http_listener, http_session, spill, transport
 from kiro_crew.testing.wait import async_wait_until, finished
@@ -120,11 +119,7 @@ async def test_each_chat_sends_the_file_it_names(
     for name, folder in chats.items():
         folder.mkdir()
         (folder / "report.txt").write_text(f"the report of {name}")
-    env = {
-        "PYTHONPATH": str(Path(kiro_crew.__file__).parents[1]),
-        "KIROCREW_HOME": str(home),
-        RUNTIME_FABRIC_ENV: os.environ[RUNTIME_FABRIC_ENV],
-    }
+    env = {**os.environ, "PYTHONPATH": str(Path(kiro_crew.__file__).parents[1])}
 
     def resolver(_key: object) -> tuple[str, list[str], dict[str, str], str]:
         return sys.executable, [str(server)], env, str(tmp_path)
