@@ -1334,8 +1334,9 @@ chats of one death are one wave:
 - The wave opens at most one engine for each `CHATS_PER_ENGINE` (16) of its chats, four for
   a full engine. A chat takes the engine with a free start place that runs the fewest turns,
   past `BUSY_TURNS` too; with none free and the wave's engines open, it waits for a place.
-  An engine whose heap has no room for it ("An engine's JavaScript heap") is passed over and
-  not counted as one of the wave's.
+  An engine whose heap has no room for it ("An engine's JavaScript heap"), or whose slow MCP
+  servers still connecting would keep it waiting past 10 s (`StartLoad.holds_up_a_wave`,
+  looked at every 2 s), is passed over and not counted as one of the wave's.
 - A chat leaves the wave when it is placed; one whose start failed is still in it. After `WAVE_SECS` (120 s) a chat still in it is
   placed as any other start. A chat an unconfirmed close sends back to its engine goes there
   first.

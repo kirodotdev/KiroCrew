@@ -12,11 +12,13 @@ import asyncio
 import json
 
 import pytest
-from runtime_fabric_fakes import runtime_spawner
+from runtime_fabric_fakes import LiveRuntime, runtime_spawner
 
 import kiro_crew.runtime_ownership as ro
 import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import engine_start_load_fabric as load
+from kiro_crew import runtime_death
+from kiro_crew import runtime_recovery_fabric as recovery
 from kiro_crew.acp.declared_server_count_fabric import count_declared_servers
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.testing.wait import async_wait_until, finished
@@ -159,6 +161,43 @@ def test_the_queue_is_timed_from_when_it_began(table):
 
     assert asyncio.run(run(1)) is True
     assert asyncio.run(run(12)) is False
+
+
+@pytest.mark.parametrize(
+    ("came_up", "opens"),
+    [
+        (0, True),  # 3 s and more each, four at a time: some 13 s for the 17 ahead
+        (4, False),  # quicker: 12 s for the 13 ahead would be 9 s
+    ],
+)
+def test_a_chat_back_from_a_dead_engine_waits_for_slow_servers_only_so_long(
+    table, monkeypatch, came_up, opens
+):
+    """Its wave has its one engine, so it waits there, but not behind slow servers for good."""
+    monkeypatch.setattr(recovery, "_now", lambda: table[0])
+    monkeypatch.setattr(recovery, "WAIT_RECHECK_SECS", 0.0)
+    spawn = runtime_spawner()
+    dead = LiveRuntime(0)
+    chats = ("0", "1")
+    runtime_death.announce(dead, reason="exit", expected=False, leases=2, acp_sessions=2)
+    for chat in chats:
+        recovery.note_lost_turn(dead, f"dashboard:chat-{chat}-1", chat)
+
+    async def run():
+        first = await _start("0", 20, spawn)
+        report = _report(*(f"s{n}" for n in range(20)))
+        ro.table().mark_started(first.lease, report)
+        table[0] += 3.0
+        report.settle(*(f"s{n}" for n in range(came_up)))
+        second = asyncio.ensure_future(_start("1", 20, spawn))
+        await async_wait_until(lambda: second.done() or ro.table()._place_waiters)
+        waited = not second.done()
+        if waited:
+            report.settle(*(f"s{n}" for n in range(20)))
+        return waited, first, await finished(second, "the second chat placed")
+
+    waited, first, second = asyncio.run(run())
+    assert (waited, second.runtime is first.runtime) == (not opens, not opens)
 
 
 @pytest.mark.parametrize("up", [False, True])

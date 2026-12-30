@@ -45,6 +45,10 @@ _SLOTS: Final = 4
 #: on an engine of its own.
 _QUEUE_SECS: Final = 5.0
 
+#: The same for a chat coming back from a dead engine. Its wave fills few engines, so it
+#: waits longer than any other start before one more is opened for it.
+_WAVE_QUEUE_SECS: Final = 10.0
+
 #: The servers of the start being placed (:func:`arriving`); 0 when nobody counted them.
 _ARRIVING: ContextVar[int] = ContextVar("engine_start_servers", default=0)
 
@@ -173,3 +177,7 @@ class StartLoad:
         if not fits(self.connecting(now)):
             return False
         return not arriving_servers() or self.queue_secs(now) <= _QUEUE_SECS
+
+    def holds_up_a_wave(self, now: float) -> bool:
+        """Whether slow servers keep the queue here longer than :data:`_WAVE_QUEUE_SECS`."""
+        return self.queue_secs(now) > _WAVE_QUEUE_SECS

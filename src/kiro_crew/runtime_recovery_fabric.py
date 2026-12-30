@@ -46,6 +46,10 @@ CHATS_PER_ENGINE = 16
 #: in well under a minute; past this a chat is placed as any other start.
 WAVE_SECS = 120.0
 
+#: How long a chat of a wave waits for a place before it looks again. How fast the servers
+#: ahead of it come up shows only as they do, and no place event says so.
+WAIT_RECHECK_SECS = 2.0
+
 #: Shared deaths in a row, each with a turn of the chat's in flight, after which it starts
 #: on an engine of its own.
 ALONE_AFTER = 2
@@ -232,22 +236,25 @@ def place(
         for f in wave.foundings
         if f.key == key
         and f.person == person
-        and (f in launching or _serves(table, f.entry, session_key, cap))
+        and (f in launching or _serves(table, f.entry, session_key, cap, now))
     )
     if opened < math.ceil(len(wave.members) / CHATS_PER_ENGINE):
         return None
     return WAIT
 
 
-def _serves(table: "FabricRuntimeOwnership", entry: object, session_key: str, cap: int) -> bool:
-    """Whether *entry* is an engine the wave can still fill: one at *cap*, or whose heap has
-    no room for *session_key*'s session, is not, so the wave opens another instead of
-    waiting for it."""
+def _serves(
+    table: "FabricRuntimeOwnership", entry: object, session_key: str, cap: int, now: float
+) -> bool:
+    """Whether *entry* is an engine the wave can still fill: one at *cap*, whose heap has no
+    room for *session_key*'s session or whose slow MCP servers would keep it waiting
+    (``StartLoad.holds_up_a_wave``) is not, so the wave opens another instead of waiting."""
     return any(
         e is entry
         and e.admits(session_key, cap=cap)
         and table.heap.admits(e, session_key)
         and table._alive(e)
+        and not e.load.holds_up_a_wave(now)
         for e in table._entries
     )
 

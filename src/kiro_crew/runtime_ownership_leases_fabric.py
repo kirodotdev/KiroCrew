@@ -420,7 +420,8 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
             await self._await_reap(session_key)
             back = runtime_recovery_fabric.place(self, key, session_key, cap, person)
             if back is runtime_recovery_fabric.WAIT:
-                await self._park(PLACE_RECHECK_SECS, clock, parked, session_key)
+                recheck = runtime_recovery_fabric.WAIT_RECHECK_SECS
+                await self._park(recheck, clock, parked, session_key)
                 continue
             entry = back or self._pick(key, cap=cap, session_key=session_key, person=person)
             if entry is not None:
