@@ -14064,6 +14064,7 @@
       "discard_anyway_note": "Ainda salvando. Descartar agora não cancela a solicitação, e o agendamento ainda pode ser criado.",
       "discard_new_schedule": "Descartar o novo agendamento?",
       "discard_new_schedule_body": "O agendamento digitado não foi salvo e será perdido.",
+      "discard_schedule_changes_body": "As alterações neste agendamento não foram salvas e serão perdidas.",
       "discard_schedule_confirm": "Descartar agendamento",
       "display_name": "Nome de exibição",
       "done": "Concluído",

@@ -13390,6 +13390,7 @@
       "discard_anyway_note": "まだ保存中です。今破棄してもリクエストは取り消せず、スケジュールが作成される可能性があります。",
       "discard_new_schedule": "新しいスケジュールを破棄しますか？",
       "discard_new_schedule_body": "入力したスケジュールは保存されておらず、失われます。",
+      "discard_schedule_changes_body": "このスケジュールへの変更は保存されておらず、失われます。",
       "discard_schedule_confirm": "スケジュールを破棄",
       "display_name": "表示名",
       "done": "完了",

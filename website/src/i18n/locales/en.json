@@ -5836,6 +5836,7 @@
       "discard_anyway_note": "Still saving. Discarding now cannot cancel the request, and the schedule may still be created.",
       "discard_new_schedule": "Discard the new schedule?",
       "discard_new_schedule_body": "The schedule you typed has not been saved and will be lost.",
+      "discard_schedule_changes_body": "Your changes to this schedule have not been saved and will be lost.",
       "discard_schedule_confirm": "Discard schedule",
       "display_name": "Display name",
       "done": "Done",

@@ -3174,6 +3174,8 @@ when the server refused it (a 4xx) and "may or may not have been saved" when
 nothing confirmed the outcome. While the dialog holds typed work the page refuses
 an in-app leave or browser Back, and Escape, a press outside the dialog, its X and
 Cancel ask first (`DiscardJobDraftDialog.tsx`), except while a save is in flight.
+Typed work is a field the person moved, so a job changed elsewhere under an
+untouched form does not count.
 
 Templates surface in two places on the Schedule page (`/schedule`, `SchedulePage.tsx`):
 - **Empty state** (no jobs): a bottom-pinned "Start from a pre-made schedule" row of the `featured` presets only (`SCHEDULE_PRESETS.filter(p => p.featured)`), plus a **Browse all templates** link that opens the gallery.

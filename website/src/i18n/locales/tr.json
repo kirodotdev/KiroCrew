@@ -14544,6 +14544,7 @@
       "discard_locked_while_saving": "Zamanlama hâlâ kaydediliyor — bitmesini bekleyin.",
       "discard_new_schedule": "Yeni zamanlama atılsın mı?",
       "discard_new_schedule_body": "Yazdığınız zamanlama kaydedilmedi ve kaybolacak.",
+      "discard_schedule_changes_body": "Bu zamanlamada yaptığınız değişiklikler kaydedilmedi ve kaybolacak.",
       "discard_schedule_confirm": "Zamanlamayı at",
       "discard_unsaved_body": "“{{name}}” için hiç kaydedilmemiş düzenlemeler var. Şimdi kapatırsanız bunlar atılır. Başka hiçbir üye etkilenmez.",
       "discard_unsaved_changes": "Kaydedilmemiş değişiklikler atılıp düzenleyici kapatılsın mı?",

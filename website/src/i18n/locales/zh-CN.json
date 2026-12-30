@@ -13390,6 +13390,7 @@
       "discard_anyway_note": "仍在保存。现在丢弃无法取消请求，计划仍可能被创建。",
       "discard_new_schedule": "放弃新建的计划？",
       "discard_new_schedule_body": "输入的计划尚未保存，将会丢失。",
+      "discard_schedule_changes_body": "对此计划的更改尚未保存，将会丢失。",
       "discard_schedule_confirm": "放弃计划",
       "display_name": "显示名称",
       "done": "完成",

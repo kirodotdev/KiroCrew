@@ -13727,6 +13727,7 @@
       "discard_anyway_note": "Wird noch gespeichert. Verwerfen bricht die Anfrage jetzt nicht ab, und der Zeitplan wird möglicherweise trotzdem erstellt.",
       "discard_new_schedule": "Neuen Zeitplan verwerfen?",
       "discard_new_schedule_body": "Der eingegebene Zeitplan wurde nicht gespeichert und geht verloren.",
+      "discard_schedule_changes_body": "Deine Änderungen an diesem Zeitplan wurden nicht gespeichert und gehen verloren.",
       "discard_schedule_confirm": "Zeitplan verwerfen",
       "display_name": "Anzeigename",
       "done": "Fertig",

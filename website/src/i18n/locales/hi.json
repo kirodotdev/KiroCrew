@@ -13727,6 +13727,7 @@
       "discard_anyway_note": "अभी सहेजा जा रहा है। अभी हटाने से अनुरोध रद्द नहीं होगा, और शेड्यूल फिर भी बन सकता है।",
       "discard_new_schedule": "नया शेड्यूल हटाओ?",
       "discard_new_schedule_body": "टाइप किया गया शेड्यूल सहेजा नहीं गया है और खो जाएगा।",
+      "discard_schedule_changes_body": "इस शेड्यूल में किए गए बदलाव सहेजे नहीं गए हैं और खो जाएँगे।",
       "discard_schedule_confirm": "शेड्यूल हटाओ",
       "display_name": "प्रदर्शित नाम",
       "done": "हो गया",

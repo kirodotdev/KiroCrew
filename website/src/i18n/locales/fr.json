@@ -14064,6 +14064,7 @@
       "discard_anyway_note": "Enregistrement en cours. Abandonner maintenant ne peut pas annuler la demande, et la planification peut quand même être créée.",
       "discard_new_schedule": "Abandonner la nouvelle planification ?",
       "discard_new_schedule_body": "La planification saisie n'a pas été enregistrée et sera perdue.",
+      "discard_schedule_changes_body": "Les modifications apportées à cette planification n’ont pas été enregistrées et seront perdues.",
       "discard_schedule_confirm": "Abandonner la planification",
       "display_name": "Nom affiché",
       "done": "Terminé",
