@@ -42,7 +42,7 @@ from kiro_crew.mate_worker import MATE_CONDUCTOR_EXCLUDED_TOOLS
 from kiro_crew.mcp_gateway.rewriter import rewrite_agents
 
 _KEY = "dashboard:spawn-instead"
-#: gcampoll's helpers: their own command list, which only a session of their own holds.
+#: The reported helpers: their own command list, which only a session of their own holds.
 _OWN_LIST = {"denyByDefault": True, "allowedCommands": ["ls.*"], "deniedCommands": ["rm .*"]}
 
 
@@ -85,13 +85,13 @@ def _entry(extras, name: str = "delegator") -> dict:
 
 @pytest.mark.asyncio
 async def test_a_helper_left_out_for_its_own_list_is_named_with_spawn_sub_agents(agents_dir):
-    _caller(agents_dir, "luna-lenses", "luna-java")
-    _write(agents_dir, "luna-lenses", toolsSettings={"execute_bash": _OWN_LIST})
-    _write(agents_dir, "luna-java", toolsSettings={"execute_bash": _OWN_LIST})
+    _caller(agents_dir, "helper-two", "helper-one")
+    _write(agents_dir, "helper-two", toolsSettings={"execute_bash": _OWN_LIST})
+    _write(agents_dir, "helper-one", toolsSettings={"execute_bash": _OWN_LIST})
     extras = await _extras()
     line = spawn_instead_line(_KEY, "delegator")
     assert line == (
-        "The sub-agent tool cannot start luna-java or luna-lenses in this chat. To hand "
+        "The sub-agent tool cannot start helper-one or helper-two in this chat. To hand "
         "work to one of them, call `spawn_sub_agents` with its name as `agent_or_mode`: "
         "it runs as a session of its own, under its own limits."
     )
@@ -295,19 +295,19 @@ async def _start(folder: Path, tmp_path: Path, *, gateway: bool = True):
 
 @pytest.mark.parametrize("gateway", [True, False], ids=["gateway-on", "gateway-off"])
 @pytest.mark.asyncio
-async def test_each_start_of_gcampolls_chat_gets_the_line(overlay_agents, tmp_path, gateway):
+async def test_each_start_of_the_reported_chat_gets_the_line(overlay_agents, tmp_path, gateway):
     """On the shared gateway (the default) kirocrew-core rides the session-level array
     and the entry does not declare it; with the gateway off the entry declares it. The
     line holds on the new chat and on each later start of it (a reload, a resume)."""
-    _caller(overlay_agents, "luna-lenses", "luna-java")
-    _write(overlay_agents, "luna-lenses", toolsSettings={"execute_bash": _OWN_LIST})
-    _write(overlay_agents, "luna-java", toolsSettings={"execute_bash": _OWN_LIST})
+    _caller(overlay_agents, "helper-two", "helper-one")
+    _write(overlay_agents, "helper-two", toolsSettings={"execute_bash": _OWN_LIST})
+    _write(overlay_agents, "helper-one", toolsSettings={"execute_bash": _OWN_LIST})
     for _start_kind in ("new", "reload", "resume"):
         array, extras = await _start(overlay_agents, tmp_path, gateway=gateway)
         declared = set(_entry(extras).get("mcpServers") or {})
         assert ("kirocrew-core" in array, "kirocrew-core" in declared) == (gateway, not gateway)
         assert spawn_instead_line(_KEY, "delegator").startswith(
-            "The sub-agent tool cannot start luna-java or luna-lenses in this chat."
+            "The sub-agent tool cannot start helper-one or helper-two in this chat."
         ), _start_kind
 
 
