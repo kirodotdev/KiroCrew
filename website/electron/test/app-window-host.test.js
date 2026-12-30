@@ -557,6 +557,17 @@ test("NEGATIVE: navigation away from the window's own document is refused", asyn
   assert.strictEqual(attempt(`${BACKEND}/popout/desktop/other/spy`), true);
   assert.strictEqual(attempt("https://evil.example/popout/desktop/pets/pet"), true);
   assert.strictEqual(attempt(`${BACKEND}/popout/desktop/pets/pet?x=1`), false);
+  const redirect = (url, isMainFrame) => {
+    let prevented = false;
+    wc.events["will-redirect"]({ url, isMainFrame, preventDefault: () => { prevented = true; } }, url);
+    return prevented;
+  };
+  assert.strictEqual(redirect("https://evil.example/popout/desktop/pets/pet", true), true);
+  assert.strictEqual(redirect(`${BACKEND}/`, undefined), true);
+  assert.strictEqual(redirect(`${BACKEND}/popout/desktop/pets/pet?x=1`, true), false);
+  // A framed page's own server redirect is the frame's, as in the dashboard window.
+  assert.strictEqual(redirect("https://frames.example.com/view/", false), false);
+  assert.strictEqual(redirect(`${BACKEND}/elsewhere`, false), false);
   let webview = false;
   wc.events["will-attach-webview"]({ preventDefault: () => { webview = true; } });
   assert.strictEqual(webview, true);
@@ -1008,12 +1019,12 @@ test("gatewayChoice: a crew's window whose sign-in failed signs in again on the 
   assert.deepStrictEqual(win.loaded, [page]);
   const redirect = (url, isMainFrame = true) => {
     let held = false;
-    win.webContents.events["will-redirect"]({ preventDefault: () => { held = true; } }, url, false, isMainFrame);
+    win.webContents.events["will-redirect"]({ url, isMainFrame, preventDefault: () => { held = true; } }, url, false, isMainFrame);
     return held;
   };
 
-  // A page inside the window that is sent elsewhere is held back and changes nothing else.
-  assert.strictEqual(redirect("http://localhost:7778/inner", false), true);
+  // A framed page's own redirect is the frame's: it goes through and changes nothing else.
+  assert.strictEqual(redirect("http://localhost:7778/inner", false), false);
   await host.reconcileOnce();
   assert.deepStrictEqual(win.loaded, [page]);
 

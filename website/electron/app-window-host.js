@@ -56,6 +56,7 @@
  */
 
 const { createAppWindowErrorLatch } = require("./app-window-error-latch");
+const { mainFrameRedirect } = require("./external-scheme");
 const { createIdleTicks } = require("./idle-ticks");
 const { linkTokenIsStale } = require("./link-token-age");
 const { openLocalImage, revealLocalFile } = require("./app-local-files");
@@ -743,12 +744,12 @@ function createAppWindowHost(deps) {
       if (!isOwnDocument(rec, url)) event.preventDefault();
     };
     wc.on("will-navigate", holdDocument);
-    wc.on("will-redirect", (event, url, _isInPlace, isMainFrame) => {
+    wc.on("will-redirect", mainFrameRedirect((event, url) => {
       if (isOwnDocument(rec, url)) return;
       event.preventDefault();
       // A signed-out page on a crew's address is sent to `localhost`. The next tick signs in again.
-      if (!rec.ready) latch.handleHeldRedirect(win, isMainFrame);
-    });
+      if (!rec.ready) latch.handleHeldRedirect(win, event.isMainFrame);
+    }));
     wc.on("will-attach-webview", (event) => event.preventDefault());
     wc.on("did-fail-load", (_e, code, _desc, _url, isMainFrame) => {
       latch.handleLoadFailure(win, code, isMainFrame);

@@ -28,6 +28,7 @@
 // Electron, the preload path and the token mint are injected, so this file
 // loads in plain Node.
 
+const { mainFrameRedirect } = require("../../external-scheme");
 const { dashboardUrlFor, loadDashboardWithToken } = require("../../token-retry");
 const { validFrame, GUIDE_SIZE } = require("./placement");
 
@@ -170,7 +171,7 @@ function createGuideWindow({
       if (originOf(url) !== dashboardOrigin) event.preventDefault();
     };
     wc.on("will-navigate", holdOrigin);
-    wc.on("will-redirect", holdOrigin);
+    wc.on("will-redirect", mainFrameRedirect(holdOrigin));
     wc.on("will-attach-webview", (event) => event.preventDefault());
     wc.on("render-process-gone", (_event, details) => {
       log(`permission guide: renderer gone (${details && details.reason})`);

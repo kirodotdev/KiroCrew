@@ -12108,7 +12108,7 @@ the mic status and the mic ask) and every other window still go through the gate
 every call. This is sound because nothing the gate checks can change inside one
 document without the number changing. The document's origin changes only by a
 navigation, which starts a new number, and the panel window refuses a navigation or
-redirect to another origin (`will-navigate`, `will-redirect`). The window and its
+main-frame redirect to another origin (`will-navigate`, `will-redirect`). The window and its
 gateway are the same for the window's life. And the calls that skip the probe come
 from the document the gate already admitted. The residual: a change of who holds the
 gateway's port after a document's first call is not seen by that document's state,

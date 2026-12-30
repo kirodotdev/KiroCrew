@@ -691,6 +691,16 @@ test("the guide loads its own route, signed in, and its top frame stays on the d
   assert.equal(navigate(`${BACKEND_URL}/desktop-agent/guide?grant=accessibility`), false);
   assert.equal(navigate("https://example.com/"), true);
   assert.equal(navigate("file:///etc/hosts"), true);
+  const redirect = (url, isMainFrame) => {
+    let prevented = false;
+    win.webContents.emit("will-redirect", { url, isMainFrame, preventDefault: () => { prevented = true; } }, url);
+    return prevented;
+  };
+  assert.equal(redirect(`${BACKEND_URL}/desktop-agent/guide?grant=accessibility`, true), false);
+  assert.equal(redirect("https://example.com/", true), true);
+  assert.equal(redirect("https://example.com/", undefined), true);
+  // A framed page's own server redirect is the frame's, as in the dashboard window.
+  assert.equal(redirect("https://example.com/", false), false);
 });
 
 test("the guide's page sees a local gateway only when the window facade says so", () => {

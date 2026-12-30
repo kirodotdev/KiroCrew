@@ -71,7 +71,7 @@
 // loads in plain Node.
 
 const { createTokenRetryHandler, dashboardUrlFor, loadDashboardWithToken } = require("../../token-retry");
-const { EXTERNAL_URLS } = require("../../external-scheme");
+const { EXTERNAL_URLS, mainFrameRedirect } = require("../../external-scheme");
 const { orbSize, placeOrigin, rememberInset, PANEL_ORB_MOST, PANEL_ORB_SIZE } = require("./panel-placement");
 
 /** The widest the panel gets, main's cap: the largest orb and the widest pill, 8 and 352 pt,
@@ -419,7 +419,7 @@ function createPanelWindow({
       if (originOf(url) !== dashboardOrigin) event.preventDefault();
     };
     wc.on("will-navigate", holdOrigin);
-    wc.on("will-redirect", holdOrigin);
+    wc.on("will-redirect", mainFrameRedirect(holdOrigin));
     wc.on("will-attach-webview", (event) => event.preventDefault());
     wc.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
       if (isMainFrame !== true || isInPlace) return;

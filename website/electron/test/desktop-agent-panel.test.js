@@ -287,9 +287,10 @@ test("the panel stays on the dashboard's origin and opens web links and the two 
   });
   panel.show();
   const wc = made[0].webContents;
-  const navigate = (name, url) => {
+  // `will-redirect` gets Electron's details object, carrying the url and the frame.
+  const navigate = (name, url, isMainFrame = true) => {
     let prevented = false;
-    wc.emit(name, { preventDefault: () => { prevented = true; } }, url);
+    wc.emit(name, { url, isMainFrame, preventDefault: () => { prevented = true; } }, url);
     return prevented;
   };
   for (const name of ["will-navigate", "will-redirect"]) {
@@ -299,6 +300,8 @@ test("the panel stays on the dashboard's origin and opens web links and the two 
     assert.equal(navigate(name, "file:///etc/hosts"), true, name);
     assert.equal(navigate(name, "not a url"), true, name);
   }
+  // A framed page's own server redirect is the frame's, as in the dashboard window.
+  assert.equal(navigate("will-redirect", "https://example.com/", false), false);
   assert.equal(navigate("will-attach-webview", `${BACKEND_URL}/chat`), true);
   const offPane = "x-apple.systempreferences:com.apple.preference.sharing?Services_RemoteLogin";
   for (const url of [

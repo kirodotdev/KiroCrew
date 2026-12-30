@@ -13406,7 +13406,8 @@ chat panel there offers no pop-out (`isHostedDesktopWindow`).
 
 **The window.** Each window is created by the host with `contextIsolation`, `sandbox`,
 no Node, no webview, `app-window-preload.js` as its preload, window.open denied, and
-navigation and redirects pinned to its own document: the host's
+navigation and main-frame redirects pinned to its own document (a framed page's own
+server redirect is left alone, as in the dashboard window): the host's
 `/popout/desktop/<app>/<id>` route on the gateway origin, loaded with no credential in its
 address: when the host holds a link token, it signs the window's session in first, as the
 dashboard window's load does (`loadDashboardWithToken`). `main.tsx` renders that path
