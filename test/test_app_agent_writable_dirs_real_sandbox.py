@@ -161,7 +161,14 @@ def _run(home: Path, session: str, sock: Path) -> tuple[str, dict, str]:
     asyncio.run(app_agent_env(SimpleNamespace(_scratch_dir=None), env, masks))
     try:
         proc = subprocess.run(
-            argv, cwd=home, env=env, capture_output=True, text=True, timeout=300, check=False
+            argv,
+            cwd=home,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=300,
+            check=False,
         )
     finally:
         if cleanup:

@@ -161,7 +161,14 @@ def _run(home: Path, session: str, configured: str) -> tuple[str, dict]:
     env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
     try:
         proc = subprocess.run(
-            argv, cwd=home, env=env, capture_output=True, text=True, timeout=120, check=False
+            argv,
+            cwd=home,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=120,
+            check=False,
         )
     finally:
         if cleanup:
@@ -199,7 +206,9 @@ def test_the_standard_tier_hides_glab_sign_in(home) -> None:
     )
     env = {k: v for k, v in os.environ.items() if k != "KIROCREW_SANDBOX_ACTIVE"}
     try:
-        proc = subprocess.run(argv, cwd=home, env=env, capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            argv, cwd=home, env=env, capture_output=True, text=True, encoding="utf-8", check=False
+        )
     finally:
         if cleanup:
             Path(cleanup).unlink(missing_ok=True)
