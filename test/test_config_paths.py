@@ -737,7 +737,9 @@ class TestCrewLogRootConfined:
             "process_owner_sid_and_integrity",
             lambda _pid: None if rid is None else ("S-1-5-21-1", rid),
         )
-        monkeypatch.setattr(platform_compat, "process_is_sandboxed", lambda _pid: False)
+        monkeypatch.setattr(
+            platform_compat, "process_can_read_under_sandbox", lambda _pid, _path: None
+        )
 
         with caplog.at_level(logging.DEBUG, logger=paths.__name__):
             paths.ensure_data_home()
@@ -787,16 +789,22 @@ class TestCrewLogRootConfined:
             assert "Cannot restrict" in caplog.text
 
     @pytest.mark.parametrize(
-        ("sandboxed", "left_alone"), [(True, True), (False, False), (None, False)]
+        ("readable", "left_alone"), [(False, True), (True, False), (None, False)]
     )
-    def test_ensure_data_home_leaves_a_seatbelt_hidden_crew_log_alone_only_when_sandboxed(
+    def test_ensure_data_home_leaves_crew_log_alone_only_when_seatbelt_denies_it(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
-        sandboxed: bool | None,
+        readable: bool | None,
         left_alone: bool,
     ) -> None:
+        """Only an explicit Seatbelt denial of the root skips the warning.
+
+        A sandbox that permits the read (the root refused by ordinary
+        permissions, e.g. left root-owned by a privileged run) and an unknown
+        answer both keep the repair and its warning.
+        """
         from kiro_crew import data_home_owner, platform_compat
 
         home = tmp_path / "home"
@@ -809,18 +817,18 @@ class TestCrewLogRootConfined:
         monkeypatch.setattr(platform_compat, "restrict_dir_to_owner", restricted.append)
         monkeypatch.setattr(data_home_owner, "repair_trust_root_acls", lambda _home: None)
         monkeypatch.setattr(platform_compat, "process_owner_sid_and_integrity", lambda _pid: None)
-        asked: list[int] = []
+        asked: list[tuple[int, Path]] = []
 
-        def process_is_sandboxed(pid: int) -> bool | None:
-            asked.append(pid)
-            return sandboxed
+        def can_read(pid: int, path: Path) -> bool | None:
+            asked.append((pid, path))
+            return readable
 
-        monkeypatch.setattr(platform_compat, "process_is_sandboxed", process_is_sandboxed)
+        monkeypatch.setattr(platform_compat, "process_can_read_under_sandbox", can_read)
 
         with caplog.at_level(logging.DEBUG, logger=paths.__name__):
             paths.ensure_data_home()
 
-        assert asked == [os.getpid()]
+        assert asked == [(os.getpid(), home.resolve() / "crew-log")]
         assert restricted == [home]
         if left_alone:
             assert "Leaving" in caplog.text
