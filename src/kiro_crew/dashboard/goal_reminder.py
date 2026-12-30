@@ -45,7 +45,8 @@ refuses it only on a user-facing or channel turn). The turn's text is shown in
 the chat like any reply, so the prompt asks for ``nothing_to_do`` with no text
 before it whenever nothing can move forward. Long work goes to a worker
 session when the crewmate's member backend mounts the ``session_*`` tools
-(:func:`member_has_session_tools`); otherwise it is done in small steps across
+(:func:`member_has_session_tools`) and the wake hands off to its own worker
+(:func:`member_worker_handoff`); otherwise it is done in small steps across
 wakes. Either way the next wake is the patrol. A heartbeat that fires while the gateway is stopping
 starts no turn (:func:`gateway_stopping`), and so does one that fires while a
 monitor loop drives the thread (:func:`_monitor_loop_drives`). While a
@@ -642,7 +643,7 @@ _HEARTBEAT_WORKERS_V2 = (
 )
 #: The same hand-off for a crewmate whose chat mounts the work ledger
 #: (``member_mate_tools.member_has_ledger_tools``): every task it hands off is an item.
-_HEARTBEAT_WORKERS_LEDGER = (
+_HEARTBEAT_BOARD_READ = (
     "First read your whole open work ledger (work_ledger_read with state=open and "
     "compact=true, then each id in omitted_items by item_id). For every stale item "
     "and every blocked, question or done report you have not answered (a row that "
@@ -651,6 +652,8 @@ _HEARTBEAT_WORKERS_LEDGER = (
     "stale item also your own past turns about it (search_chat_history) when you "
     "have that tool, skipped when it would need an approval nobody is there to "
     "give. Then rule on it or close it in this wake. "
+)
+_HEARTBEAT_WORKERS_LEDGER = _HEARTBEAT_BOARD_READ + (
     "Long or heavy work belongs to your worker, not this thread: track it as an "
     "item in your work ledger, open the worker with session_create, bind it to "
     "the item, then give it a self-contained brief with session_send, so this "
@@ -720,8 +723,15 @@ def needs_you_for(slot_key: str) -> str:
     return ledger_attention.block_for_thread(slot_key, titles=True)
 
 
-def _heartbeat_handoff(ledger: bool = False) -> str:
-    """The hand-off line for a thread with the ``session_*`` tools."""
+def _heartbeat_handoff(ledger: bool = False, worker_handoff: bool = True) -> str:
+    """The hand-off line for a thread with the ``session_*`` tools.
+
+    A thread that gets no hand-off to its Bot's own worker (*worker_handoff* False,
+    :func:`member_worker_handoff`) keeps long work in small steps; the board read
+    of a thread with the work ledger stays.
+    """
+    if not worker_handoff:
+        return (_HEARTBEAT_BOARD_READ if ledger else "") + _HEARTBEAT_SMALL_STEPS
     return _HEARTBEAT_WORKERS_LEDGER if ledger else _HEARTBEAT_WORKERS_V2
 
 
@@ -747,6 +757,7 @@ def heartbeat_prompt(
     stale: str = "",
     upgrade: str = "",
     needs_you: str = "",
+    worker_handoff: bool = True,
 ) -> str:
     """The hidden turn of one heartbeat wake, built from the current goal record.
 
@@ -754,7 +765,9 @@ def heartbeat_prompt(
     3.2-3.5): find what it can move forward, do it, record it where the user
     looks, and write in the chat only when the user would lose something by not
     knowing now. *has_session_tools* picks how long work is handed off
-    (:func:`member_has_session_tools`). *milestones_waiting* (a milestones card
+    (:func:`member_has_session_tools`), and *worker_handoff*
+    (:func:`member_worker_handoff`) keeps a thread with the tools on small steps
+    when it answers False. *milestones_waiting* (a milestones card
     of the crewmate's still waits on the user, :func:`milestones_card_waiting`)
     drops new milestones from the next steps and says why. *ledger*
     (:func:`kiro_crew.member_mate_tools.member_has_ledger_tools`) tracks a
@@ -787,7 +800,11 @@ def heartbeat_prompt(
         "cannot be undone or that reaches outside (a push, a merge, a release, a "
         "message to someone else) waits for the user, recorded on your Dashboard "
         "tab. "
-        + (_heartbeat_handoff(ledger) if has_session_tools else _HEARTBEAT_SMALL_STEPS)
+        + (
+            _heartbeat_handoff(ledger, worker_handoff)
+            if has_session_tools
+            else _HEARTBEAT_SMALL_STEPS
+        )
         + _HEARTBEAT_PATROL
         + "Record what you did where the user looks: a tracked item's progress "
         "in your work ledger, the fields your Dashboard tab asks you to fill with "
@@ -841,6 +858,40 @@ def member_has_session_tools(member: str) -> bool:
     except Exception:
         logger.debug("session tools check failed for %r", member, exc_info=True)
         return False
+
+
+def member_worker_handoff(member: str) -> bool:
+    """Whether a heartbeat hands *member*'s long work to its own worker.
+
+    Every backend hands off but one kind: a backend whose Bot chat mounts session
+    control on this host from outside ``ACP_BACKENDS_MEMBER_DISPATCH``, which is a
+    backend ``agent_sdk.backends.member_dispatch_backends`` holds and the set does
+    not. That one hands off only when the Bot's own worker can start there: the
+    answer ``session_create`` gives that worker before it allocates one, the worker
+    kit's refusal (``mate_worker.worker_kit_backend_refusal``) for the backend the
+    worker runs on by the config of now (``mate_worker.crewmate_worker_backend``).
+    It only chooses the heartbeat's hand-off for a thread that holds the session
+    tools, so an answer that cannot be read keeps the hand-off. Blocking IO.
+    """
+    try:
+        from kiro_crew.agent_sdk.backends import (
+            ACP_BACKENDS_MEMBER_DISPATCH,
+            member_dispatch_backends,
+        )
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.mate_worker import crewmate_worker_backend, worker_kit_backend_refusal
+
+        cfg = KiroCrewConfig.load()
+        backend = crewmate_worker_backend(cfg, member)
+        # shortcut: every other backend keeps the hand-off, a refused worker or not (a
+        # set member outside the worker kit, a thread whose mount record outlived a
+        # change of its Bot's backend); ask them when that wording changes for them.
+        if backend not in member_dispatch_backends() - ACP_BACKENDS_MEMBER_DISPATCH:
+            return True
+        return worker_kit_backend_refusal(backend, cfg, member) is None
+    except Exception:
+        logger.debug("worker hand-off check failed for %r", member, exc_info=True)
+        return True
 
 
 #: The run-log line of a check-in whose idle thread holds queued messages that
@@ -1106,6 +1157,9 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
             if mounted is not None
             else await asyncio.to_thread(member_has_session_tools, member)
         )
+        # Asked only for a thread that holds the tools: the mount stays, whatever
+        # the answer.
+        worker_handoff = not has_tools or await asyncio.to_thread(member_worker_handoff, member)
         from kiro_crew.member_mate_tools import member_has_ledger_tools
 
         ledger = await asyncio.to_thread(member_has_ledger_tools, member)
@@ -1132,6 +1186,7 @@ async def fire(state: Any, job: Any, *, deadline: float | None = None, stops: An
             stale=stale,
             upgrade=upgrade,
             needs_you=needs_you,
+            worker_handoff=worker_handoff,
         )
     else:
         prompt = reminder_prompt(
