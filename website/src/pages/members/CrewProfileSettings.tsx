@@ -173,7 +173,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   })
   const hasChannel = channelsOn && (channels?.connections.length ?? 0) > 0
   // Each chat app's own note: Slack's also covers other Bots and *.
-  const connectedTo = (type: string) => hasChannel && !!channels?.connections.some((c) => c.channel_type === type)
+  const connectedTo = (type: string) => hasChannel && !!channels?.connections.some((c) => c.channel_type === type && !c.held)
   // The crewmate's own harness can be another harness's member route: its model is
   // `harness_model`, not the configured backend's `model`.
   const resolved = served?.harness_model === undefined ? served : { ...served, model: served.harness_model }
@@ -500,7 +500,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
       })),
       caption: joinSentences([
         connectedTo('slack') && t('pages.membersPage.profile_permissions_channels_hint', { name, trust: modeLabel('trust') }),
-        connectedTo('wecom') && t('pages.membersPage.profile_permissions_wecom_hint', { name, trust: modeLabel('trust') }),
+        channels?.proves_live === true && connectedTo('wecom') && t('pages.membersPage.profile_permissions_wecom_hint', { name, trust: modeLabel('trust') }),
       ]) || undefined,
     },
     {

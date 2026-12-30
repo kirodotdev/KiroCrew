@@ -83,9 +83,14 @@ class ProofChannel:
             transport.close()
 
 
+def proves_live() -> bool:
+    """Whether this host can ask a channel server to prove a message live."""
+    return sys.platform in SYSTEMS
+
+
 def open_channel() -> ProofChannel | None:
     """A new channel, or None on a system the proof was not written for."""
-    if sys.platform not in SYSTEMS:
+    if not proves_live():
         return None
     if sys.platform == "win32":
         from asyncio import windows_utils

@@ -192,11 +192,16 @@ How it behaves:
   anyone on the list runs ordinary tools without asking you, so list only people you
   would let use the Bot as you do. On **Normal** it asks on the dashboard, except for
   what you already set to always allow. On Trust, a question only you may answer still
-  asks, and a command one of your deny rules blocks is refused. A message that was
-  waiting when the connection restarted asks too, and so does every WeCom message if
-  you started Kiro Crew with `--approval yolo`.
+  asks, and a command one of your deny rules blocks is refused. A short reconnect
+  keeps a waiting message live, so it still follows Trust. If the server or Kiro Crew
+  restarts and reads the message back from its file, it asks instead. When Kiro
+  Workflows can run, that message waits without starting a turn until the chat is off
+  Trust and YOLO. Every WeCom message also asks if you started Kiro Crew with
+  `--approval yolo`.
 - **Replies.** The Bot's text reply to the person who wrote needs no approval in any
-  mode. A file, or a message to someone else, follows the approval setting.
+  mode. On harnesses such as pi, which do not report their connected tools to the
+  approval check, text replies follow the approval setting too. A file, or a message to
+  someone else, follows the approval setting.
 - **On macOS and Windows** the approval setting works the same. The check that a message
   really came from WeCom is weaker there than on Linux: a program on that computer that
   tampers with the connection's memory could fake a message from someone on the list. On

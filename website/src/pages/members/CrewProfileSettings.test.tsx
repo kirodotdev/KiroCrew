@@ -374,11 +374,46 @@ describe('CrewProfileSettings permission', () => {
     onTestFinished(() => { setPreviewFlag(PREVIEW_WECOM_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
     const [slack] = connected.connections
     const wecom = { ...slack, server: 'wecom-oncall', channel_type: 'wecom', allow_senders: ['zhangsan'] }
-    mockApi.botChannels.mockResolvedValue({ ...connected, connections: slackToo ? [slack, wecom] : [wecom] })
+    mockApi.botChannels.mockResolvedValue({ ...connected, proves_live: true, connections: slackToo ? [slack, wecom] : [wecom] })
     setup(member())
     const p = open('approval_mode')
     await waitFor(() => expect(p).toHaveTextContent(note))
     if (!slackToo) expect(p).not.toHaveTextContent('Slack')
+  })
+
+  it.each([
+    { proves_live: false, held: '' },
+    { proves_live: undefined, held: '' },
+    { proves_live: true, held: 'preview_off' },
+  ])('hides an inapplicable WeCom note but keeps Slack: %o', async ({ proves_live, held }) => {
+    setPreviewFlag(PREVIEW_WECOM_V2, true)
+    setPreviewFlag(PREVIEW_MCP_EVENTS, true)
+    onTestFinished(() => { setPreviewFlag(PREVIEW_WECOM_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
+    const [slack] = connected.connections
+    mockApi.botChannels.mockResolvedValue({
+      ...connected,
+      ...(proves_live === undefined ? {} : { proves_live }),
+      connections: [slack, { ...slack, channel_type: 'wecom', server: 'wecom-oncall', held }],
+    })
+    setup(member())
+    const p = open('approval_mode')
+    await waitFor(() => expect(p).toHaveTextContent(SLACK_HINT))
+    expect(p).not.toHaveTextContent(WECOM_HINT)
+  })
+
+  it('skips a held Slack connection on the permission page', async () => {
+    setPreviewFlag(PREVIEW_WECOM_V2, true)
+    setPreviewFlag(PREVIEW_MCP_EVENTS, true)
+    onTestFinished(() => { setPreviewFlag(PREVIEW_WECOM_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
+    const [slack] = connected.connections
+    mockApi.botChannels.mockResolvedValue({
+      ...connected, proves_live: true,
+      connections: [{ ...slack, held: 'preview_off' }, { ...slack, channel_type: 'wecom', server: 'wecom-oncall' }],
+    })
+    setup(member())
+    const p = open('approval_mode')
+    await waitFor(() => expect(p).toHaveTextContent(WECOM_HINT))
+    expect(p).not.toHaveTextContent(SLACK_HINT)
   })
 
   it.each([
