@@ -194,3 +194,26 @@ def test_status_of_an_edition_whose_tunnel_is_the_relay_is_unchanged(
     config_file.write_text(json.dumps({"tunnel": {"relay_enabled": True}}), encoding="utf-8")
     assert _status(monkeypatch, capsys, False) == "Remote Control: on\n"
     assert "edition_tunnel" not in json.loads(_status(monkeypatch, capsys, True))
+
+
+def test_an_edition_keeping_the_core_choice_with_the_relay_off_is_not_an_edition_tunnel(
+    monkeypatch,
+):
+    """The public choice while the relay is off at boot: a restart after `on` builds it."""
+    from kiro_crew.platform import bootstrap
+    from kiro_crew.remote_control import setting
+
+    monkeypatch.setattr("kiro_crew.edition_locks.relay_selected", lambda cfg: False)
+    tunnel = bootstrap._public_tunnel_provider(MagicMock())
+    context = SimpleNamespace(profile=_EDITION, tunnel=tunnel)
+    monkeypatch.setattr("kiro_crew.platform.context.current_context", lambda: context)
+    assert setting.edition_tunnel() is False
+
+
+def test_an_editions_own_no_op_tunnel_is_an_edition_tunnel(monkeypatch):
+    from kiro_crew.platform.defaults import DefaultTunnelProvider
+    from kiro_crew.remote_control import setting
+
+    context = SimpleNamespace(profile=_EDITION, tunnel=DefaultTunnelProvider())
+    monkeypatch.setattr("kiro_crew.platform.context.current_context", lambda: context)
+    assert setting.edition_tunnel() is True

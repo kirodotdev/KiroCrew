@@ -113,35 +113,13 @@ export function RemoteControlCard() {
   const shown = data?.requested || data?.running
   // Read-only here: a teammate, or the owner on a page the relay delivered.
   const relayed = Boolean(data?.relayed)
-  const canTurnOff = !notOwner && !relayed
-  // An edition with its own tunnel never runs the relay. Its own notice, when it
-  // registered one, is the card's body; without one the card reads as locked.
+  // An edition with its own tunnel never runs the relay, so the setting does nothing
+  // there: no restart and no Turn off. Its own notice, when it registered one, is
+  // the card's body; without one, or when the notice throws, the card reads as locked.
   const editionTunnel = Boolean(data?.edition_tunnel)
   const editionNotice = editionTunnel ? getRemoteControlNotice() : null
   const managed = Boolean(data?.locked) || editionTunnel
-  if (data && editionNotice) {
-    const Notice = editionNotice.component
-    return (
-      <SettingsSection title={i18nT('pages.settings.remoteControlCard.title')}>
-        <SettingsCard>
-          <div className="space-y-3" data-testid="remote-control-card" data-setting-id="instances.remote-control">
-            {readError}
-            {/* A throwing notice leaves the card as with no notice: the locked line. */}
-            <ErrorBoundary
-              scope={`remote-control-notice:${editionNotice.id}`}
-              fallback={
-                <p className="m-0 text-[13px]" role="status">
-                  {i18nT('pages.settings.remoteControlCard.locked')}
-                </p>
-              }
-            >
-              <Notice />
-            </ErrorBoundary>
-          </div>
-        </SettingsCard>
-      </SettingsSection>
-    )
-  }
+  const canTurnOff = !notOwner && !relayed && !editionTunnel
   if (!data || (!shown && !turnedOff)) {
     if (!readError) return null
     return (
@@ -150,6 +128,11 @@ export function RemoteControlCard() {
       </SettingsSection>
     )
   }
+  const lockedLine = (
+    <p className="m-0 text-[13px]" role="status">
+      {i18nT('pages.settings.remoteControlCard.locked')}
+    </p>
+  )
   // Only a restart connects it: offered where Turn off is, to the owner on this machine.
   // Never where the build manages it: no restart starts the relay there.
   const restartHere = canTurnOff && !managed && Boolean(data.restart_needed) && !data.connecting
@@ -159,10 +142,11 @@ export function RemoteControlCard() {
         <div className="space-y-3" data-testid="remote-control-card" data-setting-id="instances.remote-control">
           {readError}
           {/* This build ignores the setting, so a restart would never connect. */}
-          {shown && managed && (
-            <p className="m-0 text-[13px]" role="status">
-              {i18nT('pages.settings.remoteControlCard.locked')}
-            </p>
+          {shown && managed && !editionNotice && lockedLine}
+          {shown && editionNotice && (
+            <ErrorBoundary scope={`remote-control-notice:${editionNotice.id}`} fallback={lockedLine}>
+              <editionNotice.component />
+            </ErrorBoundary>
           )}
           {shown && !managed && data.running && (
             <p className="m-0 text-[13px]">

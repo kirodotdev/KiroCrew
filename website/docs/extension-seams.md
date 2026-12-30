@@ -604,11 +604,13 @@ build registers none and the notice is unchanged.
 claims the body of the Remote Control card in Settings > Remote Crew on an edition
 with its own tunnel. The card is about the Kiro relay, which such an edition never
 runs; `GET /api/remote-control` says so with `edition_tunnel: true`, and then
-`restart_needed` stays false. With a notice registered, the card draws it in place
-of the relay lines. The component receives no props: it reads what it needs
-itself, so the route returns no more than the flag. It sits inside its own
-`ErrorBoundary`, whose fallback is the locked line. With no notice, the card reads
-as on a locked build ("managed by this build", no restart). One owner: a second
+`restart_needed` stays false. The setting does nothing there, so the card offers
+no restart and no Turn off, and it shows only while the setting is on or a relay
+runs, as everywhere. With a notice registered, the card draws it in place of the
+relay lines. The component receives no props: it reads what it needs itself, so
+the route returns no more than the flag. It sits inside its own `ErrorBoundary`,
+whose fallback is the locked line. With no notice, the card reads as on a locked
+build ("managed by this build"). One owner: a second
 registration is a collision. The stock build registers none and never sets the
 flag, so the card is unchanged.
 

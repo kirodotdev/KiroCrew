@@ -83,7 +83,8 @@ describe('RemoteControlCard', () => {
     )
     expect(screen.queryByText(/Restart/)).toBeNull()
     expect(screen.queryByText(/on but not connected/)).toBeNull()
-    expect(screen.getByRole('button', { name: 'Turn off' })).toBeInTheDocument()
+    // The setting does nothing on such an edition, so the card offers no Turn off.
+    expect(screen.queryByRole('button', { name: 'Turn off' })).toBeNull()
     expect(screen.queryByTestId('remote-control-off-effect')).toBeNull()
   })
 
@@ -98,7 +99,7 @@ describe('RemoteControlCard', () => {
     expect(within(card).queryByRole('button', { name: 'Turn off' })).toBeNull()
   })
 
-  it('shows the locked line when the notice throws', async () => {
+  it('reads as with no notice when the notice throws', async () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})
     registerRemoteControlNotice({
       id: 'test:boom',
@@ -109,7 +110,17 @@ describe('RemoteControlCard', () => {
     get.mockResolvedValue(state({ requested: true, edition_tunnel: true }))
     renderWithProviders(<RemoteControlCard />)
     expect(await screen.findByRole('status')).toHaveTextContent('managed by this build')
+    expect(screen.queryByRole('button', { name: 'Turn off' })).toBeNull()
     err.mockRestore()
+  })
+
+  it('hides the card with its notice once Remote Control is off', async () => {
+    registerRemoteControlNotice({ id: 'test:notice', component: () => <p>edition notice</p> })
+    get.mockResolvedValue(state({ requested: false, running: false, edition_tunnel: true }))
+    renderWithProviders(<RemoteControlCard />)
+    await waitFor(() => expect(get).toHaveBeenCalled())
+    expect(screen.queryByTestId('remote-control-card')).toBeNull()
+    expect(screen.queryByText('edition notice')).toBeNull()
   })
 
   it('keeps the relay lines without the flag, a notice registered or not', async () => {
