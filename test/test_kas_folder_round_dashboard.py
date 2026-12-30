@@ -86,6 +86,9 @@ async def _decide(
     hook_store: MagicMock | None = None,
     answer: str = "",
     cards: list[str] | None = None,
+    before: tuple[Any, ...] = (),
+    after: tuple[Any, ...] = (),
+    frames: list[tuple[str, dict]] | None = None,
 ) -> tuple[MagicMock, Any, MagicMock, list[dict]]:
     """One dashboard turn whose only request is *listing*, judged by the real gate."""
     context_builder = MagicMock()
@@ -99,7 +102,8 @@ async def _decide(
 
     def _stream(*args: Any, **kwargs: Any) -> Any:
         calls["n"] += 1
-        return _async_iter([listing, _complete_event()] if calls["n"] == 1 else [_complete_event()])
+        first = [*before, listing, *after, _complete_event()]
+        return _async_iter(first if calls["n"] == 1 else [_complete_event()])
 
     client.stream = MagicMock(side_effect=_stream)
     slot = _make_slot()
@@ -130,6 +134,8 @@ async def _decide(
     finally:
         if answerer is not None:
             await _drain(answerer)
+        if frames is not None:
+            frames.extend((c.args[0], c.args[1]) for c in state.broadcast_ws.call_args_list)
     return client, slot, audit, counted
 
 
@@ -185,3 +191,36 @@ async def test_a_blocking_hook_refuses_the_listing(tmp_path, project):
     client, _, _, _ = await _decide(tmp_path, listing, hook_store=_blocking_hook_store())
     client.approve_tool.assert_not_called()
     client.reject_tool.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_the_command_output_stays_on_the_command_row(project, tmp_path):
+    """The listing is drawn under no call id, so the command's output stays on its own row."""
+    from kiro_crew.acp.types import EVENT_TOOL_CALL, EVENT_TOOL_RESULT, AcpEvent
+
+    listing = await _listing(project)
+    call = AcpEvent(
+        kind=EVENT_TOOL_CALL,
+        tool_call_id=listing.tool_call_id,
+        title=_COMMAND,
+        tool_kind="execute",
+        is_shell=True,
+        tool_input=f'{{"command": "{_COMMAND}"}}',
+    )
+    result = AcpEvent(
+        kind=EVENT_TOOL_RESULT,
+        tool_call_id=listing.tool_call_id,
+        tool_output="command-output",
+        tool_status="completed",
+        tool_final=True,
+    )
+    frames: list[tuple[str, dict]] = []
+    _client, slot, _audit, _counted = await _decide(
+        tmp_path, listing, before=(call,), after=(result,), frames=frames
+    )
+    rows = [m.get("meta", {}) for m in slot.messages if m.get("role") == "tool"]
+    of_call = [meta for meta in rows if meta.get("tool_call_id")]
+    assert of_call and all(_COMMAND in str(meta.get("input", "")) for meta in of_call)
+    assert any(meta.get("output") == "command-output" for meta in of_call)
+    listed = [d for kind, d in frames if kind == "tool_call" and d.get("tool") == "List Directory"]
+    assert listed and all(d["tool_call_id"] == "" for d in listed)

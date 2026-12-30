@@ -198,7 +198,7 @@ def _note_tool_dispatch(
     """
     # A folder round is a question about a call already in flight, not a new call
     # (``AcpEvent.folder_round``): the call stays the judged one.
-    if getattr(event, "folder_round", False):
+    if getattr(event, "folder_round", False) is True:
         return
     server, tool_name = ToolCallState.identity_of(event, backend=backend, servers=servers)
     call_id = getattr(event, "tool_call_id", "") or ""

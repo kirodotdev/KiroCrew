@@ -53,7 +53,7 @@ def keep_post_tool_input(
     if not call_id:
         return
     # A folder round's input is the folder, not its call's (``AcpEvent.folder_round``).
-    if permission_request and getattr(event, "folder_round", False):
+    if permission_request and getattr(event, "folder_round", False) is True:
         return
     # deferred: kiro_crew.hooks loads the ACP layer, which imports this module.
     from kiro_crew.hooks import hook_tool_input

@@ -221,7 +221,7 @@ def _tool_meta(event: "LLMEvent") -> dict[str, str] | None:
         # the input under that name, so a live row and a replayed one preview alike.
         **_read_path_fields(event),
     }
-    if getattr(event, "folder_round", False):
+    if getattr(event, "folder_round", False) is True:
         # KAS's folder round of a shell call (``kas_folder_round``) gets a row of its
         # own under no call id, so a result or patch keyed on the id stays the command's.
         del meta["tool_call_id"]

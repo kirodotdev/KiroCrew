@@ -103,7 +103,7 @@ class CardCalls:
 
         A folder round (``AcpEvent.folder_round``) leaves its call's row as it is.
         """
-        if getattr(event, "folder_round", False):
+        if getattr(event, "folder_round", False) is True:
             return
         self._titles.note_call(event)
         self._results.note_call(event)

@@ -1273,8 +1273,7 @@ class AcpEvent:
     #: ``administration`` (``permission_requests.kas_managed_ask``). Engine-written,
     #: like ``harness_tool_id``; False on every other harness.
     kas_managed_ask: bool = False
-    #: KAS's folder round of a shell call, read as a listing (``kas_folder_round``): its
-    #: input is the folder, so per-call state keeps the call's own, and no path grant binds.
+    #: KAS's folder round of a shell call, read as a listing (``kas_folder_round``).
     folder_round: bool = False
     #: The kiro-cli read built-in (``fs_read``, ``web_fetch``, ...) a claude
     #: permission request is for, mapped from the ``_meta.claudeCode.toolName``

@@ -112,3 +112,18 @@ async def test_the_dashboard_draws_the_listing_under_no_call_id(project):
     _broadcast_auto_tool(state, slot, shown)
     _broadcast_auto_tool(state, slot, command)
     assert sent[0]["tool_call_id"] == "" and sent[1]["tool_call_id"]
+
+
+@pytest.mark.asyncio
+async def test_post_tool_hooks_still_meet_the_command(project):
+    """The call's PostToolUse identity stays the command's after its folder round."""
+    from kiro_crew.acp_backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.capabilities import capabilities_for
+    from kiro_crew.agent_sdk.spec_hooks import post_tool_identity
+
+    command, listing = await _command_and_listing(project)
+    client = SimpleNamespace(capabilities=capabilities_for(ACP_BACKEND_KAS), cwd=str(project))
+    first = post_tool_identity(client, command, is_shell=False)
+    assert first is not None and first.requested
+    after = post_tool_identity(client, AcpProvider._to_llm_event(listing), is_shell=False, earlier=first)
+    assert after == first
