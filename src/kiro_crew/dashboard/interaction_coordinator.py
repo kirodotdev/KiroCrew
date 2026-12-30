@@ -364,6 +364,8 @@ class ApprovalCoordinator:
                 # the broadcast on the healthy path.
                 if future.cancelled() or not future.done():
                     ApprovalCoordinator._retire_unresolved(state, approval_id, slot)
+                if future.done() and not future.cancelled():
+                    future.exception()  # read, so a failed wait is never reported as unread
                 _remember_settled_target(state, approval_id, record)
                 state._pending_approvals.pop(approval_id, None)
                 state._approval_futures.pop(approval_id, None)

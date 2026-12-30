@@ -131,7 +131,7 @@ async def _on_permission_prompt(
 ) -> Literal[_Flow.BREAK, _Flow.CONTINUE] | None:
     """Put a permission request to the user: the approval card, the wait and what the answer does."""
     # Imported here: this body runs on the chat runner module's globals.
-    from kiro_crew.dashboard.chat_turn.card_reading import (
+    from kiro_crew.dashboard.approval_card_reading import (
         ASKS_AGAIN,
         ask_again,
         open_reading,

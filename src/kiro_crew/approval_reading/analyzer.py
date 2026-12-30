@@ -108,6 +108,8 @@ _PYTHON = re.compile(r"^python(\d(\.\d+)?)?$")
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 #: Writing to one of these overwrites nothing.
 _SINKS = frozenset({"/dev/null", "/dev/stderr", "/dev/stdout"})
+#: A name that stands alone, not inside a longer word.
+_WHOLE = r"(?<![\w.-]){}(?![\w.-])"
 _SPLIT = frozenset({";", "&&", "||", "\n", "&", ""})
 _FIND_ACTIONS = frozenset({"-delete", "-exec", "-execdir", "-ok", "-okdir"})
 _FIND_OUTPUTS = frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"})
@@ -388,9 +390,7 @@ class _Shell(_Destroys):
                     # The body is not run here; the calls below are read instead.
                     if defined.name not in step.defines:
                         step.defines.append(defined.name)
-                        written = re.findall(
-                            rf"(?<![\w.-]){re.escape(defined.name)}(?![\w.-])", self.source
-                        )
+                        written = re.findall(_WHOLE.format(re.escape(defined.name)), self.source)
                         kind = (defined.hides or "same") if len(written) > 1 else "unused"
                         step.say(f"s.function_{kind}", _PROGRAM)
                     continue
