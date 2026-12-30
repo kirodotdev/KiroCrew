@@ -119,12 +119,16 @@ export function ApprovalCardMotion({ reduced, requestKey, children }: { reduced:
     }
     show(visible.current)
     let fade: ReturnType<typeof animate> | undefined
+    // A fade that is due reports its end after the next request took the card too.
+    let over = false
     const stop = () => {
+      over = true
       cancelAnimationFrame(start)
       clearTimeout(limit)
       fade?.stop()
     }
     const end = () => {
+      if (over) return
       stop()
       show(target)
       if (!isPresent) leaveRef.current?.()

@@ -8,7 +8,7 @@ import { COMMAND_WRAP } from '../components/chat-input/CuedScrollBox'
 import { renderWithProviders, renderHookWithProviders, createTestStore } from './helpers'
 import ChatInput from '../components/ChatInput'
 import { useToolApproval } from '../components/chat-input/approval'
-import { APPROVAL_FADE_LIMIT_MS } from '../components/chat-input/ToolApprovalCard'
+import { APPROVAL_FADE_LIMIT_MS, APPROVAL_SETTLE } from '../components/chat-input/ToolApprovalCard'
 import { api } from '../api/client'
 import { resolveApprovalRow, sseChatMessage } from '../store/chatSlice'
 import { SlotProvider } from '../providers/SlotContext'
@@ -1220,6 +1220,27 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(next.inert).toBe(true)
     await waitFor(() => expect(screen.getByTestId('approval-card-motion')).not.toHaveAttribute('data-settling'), CARD_FADE_SETTLED)
     expect(screen.getByTestId('approval-card-motion').inert).toBe(false)
+  })
+
+  it('a request that takes the card just as the last fade-in is due waits for its own', async () => {
+    // The fade reads this clock, so its end is due exactly when the test says so, and
+    // the request changes before a frame reports it.
+    let now = performance.now()
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => now)
+    onTestFinished(() => clock.mockRestore())
+    const state = stateWithApproval()
+    state.chat!.messages.push({ role: 'permission', content: 'Running: ls /var', meta: { approval_id: 'ap-456', request_id: 'req-456', mid: 'mid-456', tool_input: '{"command":"ls /var"}', is_shell: '1', full_command: 'ls /var', base_command: 'ls', trust_command_grantable: '1', trust_base_grantable: '1', trust_grantable: '1', tool_call_id: 'tc-2' } })
+    const store = createTestStore(state)
+    renderWithProviders(<ChatInput {...defaultProps} />, { store })
+    const card = screen.getByTestId('approval-card-motion')
+    await waitFor(() => { now += 10; expect(Number(card.style.opacity)).toBeGreaterThan(0) })
+    expect(card.inert).toBe(true)
+    now += APPROVAL_SETTLE.duration * 1000
+    await act(async () => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' })) })
+    expect(screen.getByTestId('approval-command')).toHaveTextContent('ls /var')
+    expect([card.style.opacity, card.inert]).toEqual(['0', true])
+    await waitFor(() => { now += 100; expect(card.inert).toBe(false) })
+    expect(card.style.opacity).toBe('1')
   })
 
   it('the Trust menu re-cues its edge when a row grows at the menu\'s cap', () => {
