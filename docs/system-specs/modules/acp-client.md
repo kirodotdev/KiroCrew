@@ -1872,7 +1872,8 @@ tools whose result is a new session key, `session_create`, `session_fork` and
 letter, in either case and read lowercase, an `it_`, `chat-` or `art_` id, a 10-20 digit id, a PR number after `#`
 (not in a file write's arguments, where `#333` is a colour: there such a number
 is never cited and is learned when its batch ends, as the model's text is),
-`pull/`, `runs/`, `"pr":` or `gh pr <verb>`; times are not tokens; read with
+`pull/`, `pulls/`, `issues/`, `runs/`, `"pr":` or `gh pr <verb>` (options
+before the number skipped, with a valued option's value); times are not tokens; read with
 plain string checks, not regular expressions: the text is split on characters
 that cannot be part of a token and each piece is tested with `startswith`,
 `isdigit` and a fixed hex set, and a `"pr"` field is also read with `json.loads`
@@ -2823,7 +2824,10 @@ the request carried and of the Crew-side state only a sent load applies (the
 projection with its Crew-only keys, among them the settings stamp's
 `filesDigest` of the mcp.json entries KAS reads on load, the agent spec, the
 confidential clients' secret digests, the vault identity, the member mount;
-`acp/mcp_projection_fingerprint.py`); a handle that has one is not evicted
+`acp/mcp_projection_fingerprint.py`). Both take the session array in the form
+before any loopback web entries: a load digests before it sends them, so a
+`session/new` retried with them digests its stdio array, not the one it sent.
+A handle that has a digest is not evicted
 first. Its load runs with a `before_send` hook, awaited once the
 request is composed and before the park, the loopback record or the request: an
 equal digest raises `McpProjectionUnchanged`, nothing is closed or sent and the
@@ -5116,13 +5120,18 @@ with background jobs on read such a turn. Design record:
   `_meta.kiro.settings.universalBackgroundTool` on or off
   (`acp/kas_background_jobs.jobs_settings`). It is on only for a kind of chat in
   `JOB_CHAT_KINDS` (`agent_sdk/background_tasks.chat_kind`, `chat_gets_jobs`): a person's own plain dashboard
-  chat, a dispatched worker (`kirocrew-worker`) or a conductor, each on an owner-minted
-  `dashboard` key, or a model cron run or `spawn_run` sub-agent that admitted itself
+  chat, a dispatched worker (`kirocrew-worker`), a Bot's worker where Trust answers
+  (`kirocrew-mate-worker`) or a conductor, each on an owner-minted `dashboard` key, or a
+  model cron run or `spawn_run` sub-agent that admitted itself
   to read its own jobs (`run_reads_jobs`), or a Bot's own `member-<slug>` thread on its
   conductor agent, whose spec starts no sub-agent, task or workflow (`is_bot_thread`; the
   job list also reads the session start's own record). Any other Bot chat (an app's turn
-  for a Bot, a Bot's worker, a Bot on another agent), a messaging channel's session,
-  a chat that runs one API turn (`CHAT_ONE_TURN`: `POST /v1/responses`, `POST /v1/chat/completions`;
+  for a Bot, a Bot on another agent), a Bot's worker unless the Bot and the worker's own
+  chat are both in Trust, and any Bot's worker while the Shared Crew preview is on (its wake
+  would take no Trust, and a card it raises is declined unasked: `_bot_worker_without_trust`;
+  a worker's chat that leaves Trust, whoever changes it, is reloaded without jobs:
+  `dashboard/bot_worker_jobs`), a messaging channel's
+  session, a chat that runs one API turn (`CHAT_ONE_TURN`: `POST /v1/responses`, `POST /v1/chat/completions`;
   its command runs in the turn, so the answer carries its result), any other cron run or
   sub-agent and any other key shape are named kinds that stay off, and so
   does any session bound to another crew's item (a `hub:` mailbox copy, whatever its
@@ -5146,8 +5155,18 @@ with background jobs on read such a turn. Design record:
   over a minute with `start_in_background: true`, although the shell tool's own text
   keeps that flag for servers, and never with `&` or `nohup`, whose end nothing
   reports, unless the task itself asks for a detached daemon; to start independent
-  ones at once and go on with work that does not need their results; and that each
-  result arrives by itself, between two tool calls or as a new turn. An outside system a command can check is watched by one such job that
+  ones that take more than a few seconds in one step, each as its own job, because from
+  KAS 0.66.179 the calls of one step run one after the other, each waiting for the end of
+  the one before it (up to 0.66.157 they started together), and never joined in one
+  command, since a joined command matches no remembered grant and fails the read-only
+  check, so it would ask for an approval that each command alone does not need; to go on
+  with work that does not need their results; and that each result arrives by itself,
+  between two tool calls or as a new turn. A chat also reads that a turn ending with the request still open leaves
+  something to wake it with each result it still needs (`sections._CHAT_WAKES`: a job's
+  end, a sub-agent's result, a watch); a run does
+  not, since nothing resumes a sub-agent for its child's result and no run hosts a
+  watch. An outside
+  system a command can check is watched by one such job that
   loops the check, prints a line each round (KAS starts a check-in turn for a job
   silent for minutes) and is bounded; `wait` is kept for a state no command can
   check. On native Windows the loop is put in words (`sections.windows_cron_section`).
@@ -5374,8 +5393,11 @@ with background jobs on read such a turn. Design record:
   description (the 20 newest, then how many more), as data, so it is complete also when
   the load fails and a fresh session takes over. It starts:
   - after a crash (`RuntimeDeath.expected` False), at once. An engine Kiro Crew stopped
-    itself (an idle expiry, a reset, a memory recycle) starts none, and a chat whose KAS
-    workflow run the engine drove gets the workflow reconnect's turn instead;
+    itself (an idle expiry, a reset, a memory recycle) starts none, apart from the reload
+    in the next item, and a chat whose KAS workflow run the engine drove gets the workflow reconnect's turn instead;
+  - after the reload of a Bot's chat or of its worker that a changed setting asked for
+    (`crewmate_worker_reload.reload_if_idle`), at once: that reload does not wait for a job
+    that runs, and stops it (`wake_after_reload`); it waits for the turn that reads an ended one;
   - after a planned restart, or a stop that an update followed, at the next start, once
     the open tabs are back (`startup_tabs_rebuilt`, and for each chat to wake
     `owed_tabs.until_settled`, which reads one that gave no answer once more; both bounded
@@ -5542,7 +5564,11 @@ with background jobs on read such a turn. Design record:
   no such note. A job Kiro Crew is already stopping is left out, so a stop of Kiro Crew's own
   is never called a person's. The jobs the engine refused to stop, or did not
   answer for, and that still run get the second note above, one for all of them: the reply
-  to the person waits for it.
+  to the person waits for it. Jobs whose stop the engine accepted without confirming
+  their end (`confirmed: false`), and that still run, get one note of their own instead: the
+  stop is not confirmed yet and they may still run (`tell_model_still_runs`, `accepted`). KAS says so only after waiting up
+  to 31 seconds for the end, so each of these Stops waits 60 seconds for its answer. An
+  answer that says nothing of a job counts as no answer for it.
 - **What the model is told past the hourly limit of job turns.** Past the limit
   (`dashboard/background_tasks.wake_allowed`; a Slack thread's in `slack/wake_turns.py`) the
   turn KAS began for a job is cancelled at its first event, and KAS records each client

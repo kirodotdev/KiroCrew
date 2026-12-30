@@ -718,6 +718,7 @@ async def create_session(
         started=getattr(self, "_start_time", None),
         channel_id=channel_id,
     )
+    stdio_servers = wire_servers  # The form a load digests, before any web entries.
     if crew_web_port:
         # The start the engine's sandbox rule refused, sent again: the engine
         # starts no process for a web entry, it connects to the same site.
@@ -1102,7 +1103,7 @@ async def create_session(
             # Only a host that re-injects compares it; every other host computes none.
             mcp_fingerprint=(
                 projection_fingerprint(
-                    params,
+                    {**params, "mcpServers": stdio_servers},
                     stub_token,
                     projection=kas_agents,
                     spec=ref_spec,
@@ -1556,8 +1557,7 @@ async def _finish_create_session(
     # to the caller, so terminate the session we just created above —
     # session/new already succeeded so the session exists in kiro-cli; a
     # plain local unregister would leak it in the shared process. terminate_
-    # session also unregisters the queue. Mirrors the same cleanup in
-    # load_session().
+    # session also unregisters the queue. Mirrors the same cleanup in load_session().
     #
     # Guard (A): only activate the mode when the backend advertised it in the
     # session/new `modes` list, or advertised no modes at all (older kiro-cli

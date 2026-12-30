@@ -31,6 +31,7 @@ from typing import Any, Optional
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_gateway import STUB_DROP_TOOL_ANNOTATIONS_ENV
 from kiro_crew.mcp_reply_limit import REPLY_LIMIT_ENV, with_reply_limit
+from kiro_crew.mcp_sent_file import copy_for_call
 
 #: The stub's one logger, shared by every owner module and by the
 #: :mod:`kiro_crew.mcp_gateway.stub` facade, which imports it from here. The stub runs
@@ -225,6 +226,10 @@ class StubSession:
         #: What this session's engine takes of one tool answer, told to a shared server
         #: with each call (:mod:`kiro_crew.mcp_reply_limit`). Empty for no limit.
         self.reply_limit: str = os.environ.get(REPLY_LIMIT_ENV, "")
+        #: This session's server, and the key the live connection seals the copy of a
+        #: sent file with (:mod:`kiro_crew.mcp_sent_file`). Empty for no copy.
+        self.server: str = ""
+        self.sent_key: str = ""
         #: Ids of the ``tools/list`` requests forwarded and not yet answered;
         #: filled only while :attr:`granted_tools` is set or
         #: :attr:`drop_tool_annotations` is on.
@@ -628,6 +633,8 @@ async def run_bridge(
                             _outstanding_ids.discard(_cparams["requestId"])
                 except (ValueError, TypeError):
                     pass
+                # Last: a bridge that ends while the copy is made still owes the answer.
+                line = await copy_for_call(session.server, session.sent_key, limited or msg) or line
             try:
                 # Serialize with _recaller_loop's _write_frame writes on the
                 # same socket: the write itself is whole-frame atomic, but a
