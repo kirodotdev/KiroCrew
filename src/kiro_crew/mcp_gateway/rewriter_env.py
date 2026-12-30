@@ -189,7 +189,7 @@ def _placeholder_value(view: Mapping[str, str], name: str) -> str | None:
     return hit
 
 
-def _placeholder_source_env() -> dict[str, str]:
+def _placeholder_source_env(session_env: Mapping[str, str] | None = None) -> dict[str, str]:
     """The environment view a placeholder may dereference.
 
     The rewrite pass runs in the gateway parent process, whose ``os.environ``
@@ -210,11 +210,18 @@ def _placeholder_source_env() -> dict[str, str]:
     a variable set only there resolves here exactly as kiro-cli resolves it for a
     server it starts itself. It goes under the same filters: a secret- or
     credential-named key there is still a miss.
+
+    *session_env*, one session's own extra environment, is laid over both, as the
+    launch tail lays it over that session's child, and goes under the same filters.
+    Only a session's own array passes it (``acp.session_mcp_env_refs``); a pooled
+    backend's sidecar is shared, so the rewrite pass never does.
     """
+    fold = str.upper if _ENV_NAMES_CASE_INSENSITIVE else str
+    own = {fold(k): v for k, v in (session_env or {}).items() if isinstance(v, str)}
     return scrub_agent_denied_env(
         {
             k: v
-            for k, v in {**os.environ, **_configured_agent_env()}.items()
+            for k, v in {**os.environ, **_configured_agent_env(), **own}.items()
             if not (is_secret_env_key(k) or is_credential_env_key(k))
         }
     )
@@ -317,11 +324,13 @@ def _expand_env_map(
     notes: _RewritePassNotes | None = None,
     server: str | None = None,
     logged: set[tuple[str | None, str]] | None = None,
+    session_env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Expand placeholders in string values only; non-str values pass through
     (both readers ``str()``-coerce them identically, keeping the PoolKey hash
-    coherent). The source view is built once for the whole map."""
-    source = _placeholder_source_env()
+    coherent). The source view is built once for the whole map, with
+    *session_env* as :func:`_placeholder_source_env` takes it."""
+    source = _placeholder_source_env(session_env)
     return {
         k: (
             _expand_env_placeholders(v, notes=notes, source=source, server=server, logged=logged)

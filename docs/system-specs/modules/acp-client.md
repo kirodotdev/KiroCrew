@@ -6630,7 +6630,11 @@ literal, and non-managed servers receive no gateway port.
 An `env` value that is exactly `${NAME}` survives projection on every projected server
 when the edition lists `NAME` through
 `McpToolingProvider.kas_relayed_env_references()`; the public default lists none.
-KAS resolves the reference from its own environment at spawn, so the wire carries
+It also survives when `NAME` is in the session's own extra environment, the one
+the engine was started with, and passes the reference filters (no secret,
+credential or scrubbed name): `AcpRuntime._kas_custom_agents` projects inside
+`session_mcp_env_refs.session_env`, and `session_env_reference_names()` joins the
+relayed set. KAS resolves the reference from its own environment at spawn, so the wire carries
 the name and never the value, and the server gets the engine's value under the
 entry's key. Any other reference is withheld, because the KAS environment also
 holds credentials such as the CLI's `KIRO_API_KEY`. A withheld value goes into the
