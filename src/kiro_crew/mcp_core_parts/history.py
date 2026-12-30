@@ -152,12 +152,50 @@ def _snippet_contents(messages: list[dict]) -> Iterator[str]:
     Only that content is surfaced (mirroring get_chat_session), so the snippet is
     the human-facing context, not a tool/system trace blob.
     """
+    for content, _row in _snippet_rows(messages):
+        yield content
+
+
+def _snippet_rows(messages: list[dict]) -> Iterator[tuple[str, dict]]:
+    """Each recall row of *messages* with its non-empty content, in order."""
     for m in messages:
         if str(m.get("role", "")).lower() not in _HISTORY_SNIPPET_ROLES or is_steered_wake(m):
             continue
         content = m.get("content")
         if isinstance(content, str) and content:
-            yield content
+            yield content, m
+
+
+def _scrub_snippet(text: str) -> str:
+    """*text* with every fence, prompt-boundary and ``[from: ...]`` look-alike neutralized.
+
+    A snippet can be another person's words (a co-member in a shared Crew), so it
+    must not be able to frame itself as the host's text or as a message from
+    someone else.
+    """
+    # Imported here: the MCP listing loads this module, and its import budget is capped.
+    from kiro_crew.context_assembly.markers import neutralize_sender_tag, neutralize_untrusted_text
+
+    return neutralize_sender_tag(neutralize_untrusted_text(text))
+
+
+def _snippet_author(row: dict) -> str:
+    """``Written by NAME (login): `` for a row a person other than the owner wrote, else ``""``.
+
+    The prompt names such a writer (``attribution.sender_line``); a search snippet
+    of the same row says who wrote it the same way.
+    """
+    from kiro_crew.shared_crew.attribution import _label, is_person, message_author, person_label
+    from kiro_crew.shared_crew.owner import owner_principal_ids
+
+    if str(row.get("role", "")).lower() != "user":
+        return ""
+    author = message_author(row.get("meta"))
+    if not is_person(author) or author.id in owner_principal_ids():
+        return ""
+    name = person_label(author) or "unknown"
+    login = _label(author.display.login)
+    return f"Written by {name} ({login}): " if login and login != name else f"Written by {name}: "
 
 
 def _extract_history_snippet(messages: list[dict], needle: str) -> str:
@@ -183,9 +221,12 @@ def _extract_history_snippet(messages: list[dict], needle: str) -> str:
     tiers = snippet_needle_tiers(needle)
     if not tiers:
         return ""
-    found = tiered_first_hit(_snippet_contents(messages), tiers)
+    pairs = list(_snippet_rows(messages))
+    places: list[int] = []
+    found = tiered_first_hit([content for content, _row in pairs], tiers, places)
     if found is None:
         return ""
+    row = pairs[places[-1]][1] if places else {}
     # Imported here: a module-level name of this owner is served by the facade.
     from kiro_crew.search_shown_text import installed_text
 
@@ -201,7 +242,7 @@ def _extract_history_snippet(messages: list[dict], needle: str) -> str:
     # split a credential/URL token and defeat the contiguous-match
     # redactors, so a query that is a substring of a secret in stored
     # content could leak it.
-    seg = _redact_history_output(seg)
+    seg = _scrub_snippet(_redact_history_output(seg))
     # Find the span with the SAME full casefold that picked the hit. A
     # case-insensitive regex maps one char at a time and misses multi-char
     # folds (ß→ss), which would leave the snippet without <<<...>>>.
@@ -212,13 +253,14 @@ def _extract_history_snippet(messages: list[dict], needle: str) -> str:
         seg = seg[:s] + "<<<" + seg[s:e] + ">>>" + seg[e:]
     body = lead + seg
     result = body + ("…" if end < len(content) else "")
+    author = _snippet_author(row)
     if len(result) <= _SNIPPET_MAX_LEN:
-        return result
+        return author + result
     # The length cap cuts text, so one character stays free for the "…" that says
     # the message goes on. A long query can make the cut land between the markers;
     # re-close so no "<<<" dangles. Judge by where the markers went, not by
     # searching the text, which may hold its own "<<<" or ">>>".
     room = _SNIPPET_MAX_LEN - 1
     if span and len(lead) + s + 3 <= room < len(lead) + e + 6:
-        return body[: _SNIPPET_MAX_LEN - 3] + ">>>"
-    return body[:room] + "…"
+        return author + body[: _SNIPPET_MAX_LEN - 3] + ">>>"
+    return author + body[:room] + "…"
