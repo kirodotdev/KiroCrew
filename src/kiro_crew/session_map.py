@@ -1268,7 +1268,7 @@ class SessionMap:
         sessions_dir = _kiro_sessions_dir()
         stale: list[str] = []
         repaired = False
-        unchecked: list[Exception] = []
+        unchecked, first_error = 0, ""
         for key, entry in self._data.items():
             # Only kiro-cli's transcripts are stat-able here; other backends
             # own their own storage. An absent label means kiro-cli.
@@ -1279,7 +1279,8 @@ class SessionMap:
             try:
                 gone = bool(sid) and not path_present(sessions_dir / f"{sid}.json")
             except (OSError, ValueError) as exc:
-                unchecked.append(exc)
+                unchecked += 1
+                first_error = first_error or str(exc)
                 continue
             if gone:
                 if survives:
@@ -1292,8 +1293,8 @@ class SessionMap:
         if unchecked:
             logger.warning(
                 "Kept %d session map entries whose session file could not be checked: %s",
-                len(unchecked),
-                unchecked[0],
+                unchecked,
+                first_error,
             )
         if stale:
             for k in stale:
@@ -1623,6 +1624,7 @@ class SessionMap:
     _write = _store._write
     _write_payload = _store._write_payload
     writes_refused = _store.writes_refused
+    bindings_unknown = _store.bindings_unknown
 
     # A session's channel links: ``kiro_crew.session_map_links``.
     _rebuild_thread_index = _links._rebuild_thread_index

@@ -717,18 +717,25 @@ class TestHandleInteractionAuthReChecks:
         assert not h._trusted_sessions
 
     @pytest.mark.asyncio
-    async def test_late_trust_refused_when_the_map_file_cannot_be_read(self, monkeypatch, owner):
-        """A failed read loads as an empty map, which must not read as "not linked"."""
+    @pytest.mark.parametrize("fault", ["unread", "truncated", "no usable row"])
+    async def test_late_trust_refused_when_the_map_file_cannot_be_used(
+        self, monkeypatch, owner, fault
+    ):
+        """A failed load leaves an empty map, which must not read as "not linked"."""
         from kiro_crew.config.paths import config_dir
 
         path = config_dir() / "session_map.json"
-        path.write_text(
-            json.dumps({"dash:slot-1": {"sid": "s1", "slack_thread_ts": "t1"}}), encoding="utf-8"
-        )
+        saved = json.dumps({"dash:slot-1": {"sid": "s1", "slack_thread_ts": "t1"}})
+        text = {
+            "unread": saved,
+            "truncated": saved[:-2],
+            "no usable row": '{"dash:slot-1": {"slack_thread_ts": "t1"}}',
+        }[fault]
+        path.write_text(text, encoding="utf-8")
         real = Path.read_bytes
 
         def refused(self):
-            if self.name == path.name:
+            if self.name == path.name and fault == "unread":
                 raise OSError(5, "Input/output error", str(self))
             return real(self)
 
@@ -760,7 +767,7 @@ class TestHandleInteractionAuthReChecks:
         import kiro_crew.session as session_mod
 
         class _Map:
-            def writes_refused(self):
+            def bindings_unknown(self):
                 return False
 
             def get_session_for_thread(self, thread_ts):

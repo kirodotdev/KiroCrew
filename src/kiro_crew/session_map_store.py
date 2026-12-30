@@ -175,6 +175,15 @@ def _load(self: SessionMap) -> None:
         self._data = {}
         return
     self._data, migrated = _canonical_entries(raw)
+    if raw and not self._data:
+        logger.warning(
+            "%s holds %d rows and none is usable; "
+            "starting empty and keeping it aside on the first write",
+            self._path,
+            len(raw),
+        )
+        self._set_aside_owed = True
+        return
     self._rebuild_thread_index()
     if migrated:
         # Inline, not deferred: this is a one-time legacy-format repair
@@ -251,11 +260,14 @@ def _canonical_entries(raw: dict) -> tuple[dict[str, dict], bool]:
 
 
 def _read_map_file(path: pathlib.Path) -> dict[str, dict]:
-    """The map file's bindings as :func:`_load` would take them; raises if it is not an object."""
+    """The map file's bindings as :func:`_load` would take them; raises if it would keep it aside."""
     raw = loads_user_json(read_bytes_with_retry(path).decode("utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"{path} holds a JSON {type(raw).__name__}, not an object")
-    return _canonical_entries(raw)[0]
+    entries = _canonical_entries(raw)[0]
+    if raw and not entries:
+        raise ValueError(f"{path} holds {len(raw)} rows and none is usable")
+    return entries
 
 
 async def _reread_after_failed_load(self: SessionMap) -> None:
@@ -504,6 +516,15 @@ async def aclose(self: SessionMap) -> None:
 def writes_refused(self: SessionMap) -> bool:
     """Whether :func:`_load` could not read the file and no re-read has adopted it since."""
     return self._load_failed
+
+
+def bindings_unknown(self: SessionMap) -> bool:
+    """Whether the file was there but could not be read, or held something and no usable row.
+
+    A reader that acts on a MISSING row asks this. A damaged file still takes writes, so
+    :func:`writes_refused` is False for it.
+    """
+    return self._load_failed or self._set_aside_owed
 
 
 @_guarded

@@ -263,8 +263,8 @@ def _corrupt_copies(map_dir: pathlib.Path) -> list[pathlib.Path]:
 
 @pytest.mark.parametrize(
     "content",
-    [b"{not json", b"[]", b"\xff\xfe not utf-8"],
-    ids=["not-json", "a-list", "not-utf8"],
+    [b"{not json", b"[]", b"\xff\xfe not utf-8", b'{"dashboard:alice": {"agent": "x"}}'],
+    ids=["not-json", "a-list", "not-utf8", "no-usable-row"],
 )
 def test_an_unparseable_file_is_kept_aside_before_the_first_write(map_dir, content) -> None:
     """Writes proceed from an empty map, and the old bytes survive in a ``.corrupt-`` copy."""
@@ -286,6 +286,15 @@ def test_an_unparseable_file_is_kept_aside_before_the_first_write(map_dir, conte
     sm.set_agent_override("dashboard:dave", "reviewer")
     sm.flush()
     assert len(_corrupt_copies(map_dir)) == 1
+
+
+@pytest.mark.parametrize("content", [None, b"{}"], ids=["absent", "empty-object"])
+def test_a_map_with_no_rows_to_lose_is_a_known_empty_map(map_dir, content) -> None:
+    if content is None:
+        (map_dir / "session_map.json").unlink(missing_ok=True)
+    else:
+        (map_dir / "session_map.json").write_bytes(content)
+    assert not SessionMap().bindings_unknown()
 
 
 def test_a_read_only_instance_never_moves_an_unparseable_file(map_dir) -> None:
@@ -412,6 +421,14 @@ def test_the_re_read_after_a_failed_load_rides_out_a_sharing_violation(
 
     assert calls["n"] == 3
     assert entries["dashboard:alice"]["sid"] == "sid-ALICE"
+
+
+def test_the_re_read_does_not_adopt_a_file_with_no_usable_row(map_dir) -> None:
+    """Adopting it would let the next write replace the file without keeping it aside."""
+    path = map_dir / "session_map.json"
+    path.write_bytes(b'{"dashboard:alice": {"agent": "x"}}')
+    with pytest.raises(ValueError, match="none is usable"):
+        session_map_store._read_map_file(path)
 
 
 @pytest.mark.asyncio

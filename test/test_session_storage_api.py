@@ -1199,22 +1199,28 @@ class TestTheReclaimRefreshIsCheapToCallPerSession:
 
 
 class TestAnUnreadMapReclaimsNothing:
-    """A map that could not be read names no session, which is not "none is mapped"."""
+    """A map that could not be used names no session, which is not "none is mapped"."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("fault", ["unread", "truncated", "not a map", "no usable row"])
     @pytest.mark.parametrize("route", ["cleanup", "trash"])
-    async def test_a_mapped_session_stays_when_the_map_cannot_be_read(
-        self, stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, route: str
+    async def test_a_mapped_session_stays_when_the_map_cannot_be_used(
+        self, stores: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, route: str, fault: str
     ) -> None:
         crew_home, kiro_home = stores
         _retired(kiro_home, "aaaa1111")
-        (crew_home / "session_map.json").write_text(
-            json.dumps({"dashboard:chat-1": {"sid": "aaaa1111"}}), encoding="utf-8"
-        )
+        saved = json.dumps({"dashboard:chat-1": {"sid": "aaaa1111"}})
+        text = {
+            "unread": saved,
+            "truncated": saved[:-2],
+            "not a map": f"[{saved}]",
+            "no usable row": '{"dashboard:chat-1": {"slack_thread_ts": "1.2"}}',
+        }[fault]
+        (crew_home / "session_map.json").write_text(text, encoding="utf-8")
         real = Path.read_bytes
 
         def refused(self: Path) -> bytes:
-            if self.name == "session_map.json":
+            if self.name == "session_map.json" and fault == "unread":
                 raise OSError(5, "Input/output error", str(self))
             return real(self)
 
