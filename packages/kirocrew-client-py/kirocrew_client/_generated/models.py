@@ -342,7 +342,7 @@ class ChatMessage(BaseModel):
     """
     id: Annotated[str, Field(pattern="^msg_[0-9a-f]{32}$")]
     """
-    The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream.
+    The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. It is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items.
     """
     object: Literal["chat.message"]
     response_id: str | None
