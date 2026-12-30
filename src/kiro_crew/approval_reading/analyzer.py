@@ -18,18 +18,14 @@ from kiro_crew.security.shell_commands import SUBST, HereDoc, ShellCommand, Shel
 
 from .also import RUNS_PROGRAM, also, wget_as_curl
 from .calm import (
-    binds_words,
     calm_commands,
+    look_of,
     place_of,
-    proven,
-    rewired,
-    runs_directly,
     safe_variable,
 )
 from .chips import chips, has_row, merged, option
 from .destroys import _Destroys
 from .functions import PassThrough, pass_throughs
-from .looks import looks_only
 from .paths import first_move, home_kept, literal_path, operands
 from .python_code import Effect, read_python
 from .sentences import MARK, Context, _split, describe
@@ -46,7 +42,6 @@ from .steps import (
     _WRITE,
     Script,
     _action_first,
-    _as_written_word,
     _installed,
     _msg,
     _names,
@@ -96,7 +91,6 @@ _LOOKS = frozenset(
      "s.help_only"}
 )  # fmt: skip
 #: Programs with a line that says they only look, proven word by word.
-_SAYS_ONLY = frozenset({"kill", "pkill", "killall", "gh", "aws", "git"})
 #: Builtins that set a variable, for the shell or for what it starts.
 _SETTERS = frozenset({"export", "declare", "typeset", "local", "readonly"})
 #: Programs whose own work is project code this reading never opens.
@@ -974,21 +968,12 @@ class _Shell(_Destroys):
             reading.moved = True
             reading.cd_end = command.words[-1].end
             step.say("s.folder", 15, path=said_name(target))
-        elif (
-            not doubted
-            and self.command_calm
-            # A word the shell rewrites, a variable or ``xargs`` may undo the dry run.
-            and not reading.odd
-            and not rewired(self.source[: command.words[0].start])
-            and all(map(_as_written_word, args))
-            and "xargs" not in [w.raw for w in command.words]
-            and (look := looks_only(base, values))
-        ):
+        elif not doubted and (look := self._proven(command)).startswith("s."):
             step.say(look, _READ)
         elif base == "python" or base in _SHELLS:
             self._interpreter(command, base, values, word_of, step)
         elif base == "aws":
-            self._cloud(values, step, word_of, self._proven(command))
+            self._cloud(values, step, word_of, bool(self._proven(command)))
         elif base in ("rm", "unlink", "shred", "rmdir", "truncate"):
             self._remove(command, base, values, args, step)
         elif base == "docker" and self._docker_prune(values, step):
@@ -1124,7 +1109,7 @@ class _Shell(_Destroys):
                 for op, target in command.redirects
             ),
             fed=bool(command.heredocs),
-            calm=self._proven(command),
+            calm=bool(self._proven(command)),
             piped=command.separator in ("|", "|&"),
             made=frozenset(reading.made),
             loops=dict(reading.loops),
@@ -1140,32 +1125,12 @@ class _Shell(_Destroys):
         if ident == "mkdir":
             reading.made.update(v.rstrip("/") for v in values if not v.startswith("-"))
 
-    def _proven(self, command: ShellCommand) -> bool:
-        """Whether a line that says *command* only looks may be said."""
+    def _proven(self, command: ShellCommand) -> str:
+        """The calm sentence *command* may be given, or ""."""
         reading = self.reading
         if not self.command_calm or reading.odd or reading.path_changed:
-            return False
-        if rewired(self.source[: command.words[0].start]):
-            return False
-        argv = list(command.argv)
-        at = next(
-            (i for i, w in enumerate(argv) if posixpath.basename(_shown(w)) in _SAYS_ONLY), None
-        )
-        if at is None:
-            return True
-        if not runs_directly([w.raw for w in argv[:at]]):
-            return False
-        base, words = posixpath.basename(_shown(argv[at])), argv[at + 1 :]
-        values = [_value(w) for w in words]
-        # ``{owner}`` is gh's own placeholder; a brace the shell expands has a comma or "..".
-        if base in ("gh", "aws") and not all(
-            _as_written_word(w) or ("{" in w.raw and not re.search(r"[*?\[$`,]|\.\.", w.raw))
-            for w in words
-        ):
-            return False
-        known = [v if v is not None else w.raw for v, w in zip(values, words)]
-        assigned = reading.configured or binds_words(self.source)
-        return proven(base, known, assigned, [w.raw for w in words])
+            return ""
+        return look_of(command)
 
     def _remote(self, values: list[str], step: _Step) -> None:
         index = 0

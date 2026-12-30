@@ -196,7 +196,9 @@ def gh_changes(values: Sequence[str]) -> bool:
     fields = _given(values, "f", "--raw-field") + _given(values, "F", "--field")
     fields += _given(values, "", "--input")
     if "graphql" in values:
-        return any("mutation" in v for v in fields)
+        # A query in a file is not shown, so it may be a mutation.
+        unread = _given(values, "", "--input") or any(v.startswith("query=@") for v in fields)
+        return bool(unread) or any("mutation" in v for v in fields)
     return bool(fields)
 
 

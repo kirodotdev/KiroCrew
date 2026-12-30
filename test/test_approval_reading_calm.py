@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from kiro_crew.approval_reading import analyzer
+from kiro_crew.approval_reading import analyzer, exact
 
 CALM = {"s.try_copy", "s.try_delete", "s.try_add", "s.try_push", "s.try_commit", "s.try_cloud",
         "s.help_only", "d.check_id", "d.check_named", "d.cloud_read", "d.github_read",
@@ -64,10 +64,58 @@ def _keys(command: str) -> list[str]:
         "rm --help /(e:'touch x':)",
         "git clean -n /(e:'touch x':)",
         "kill -0 1(e:'touch x':)",
+        # A part with no row, in the same line.
+        "diff <(git clean -n) a.txt; kill -0 1",
+        'export x="-s 9"; kill -0 $x 4242',
+        'readarray -t x <<<"-s"; kill -0 $x 9 4242',
+        'git config core.sshCommand "sh /tmp/x --list"; git push --dry-run',
+        # A cloud operation is named whole: a "get" can write.
+        "aws cognito-identity get-id --identity-pool-id us-east-1:abc",
+        "aws cognito-idp get-user-attribute-verification-code --attribute-name email",
+        "aws location get-map-tile --map-name m --z 0 --x 0 --y 0 out.bin",
+        # The shell may hand ``uniq`` two names, and the second is written.
+        "git clean -n | uniq {a,b}",
+        "git clean -n | uniq -c *.txt",
     ],
 )
 def test_one_doubt_takes_the_calm_line_away(command: str) -> None:
     assert not CALM & set(_keys(command))
+
+
+#: One command for every sentence that has a row.
+ROWS = {
+    "s.try_copy": "rsync -an a/ b/",
+    "s.try_delete": "git clean -n",
+    "s.try_add": "git add -n .",
+    "s.try_push": "git push --dry-run",
+    "s.try_commit": "git commit --dry-run",
+    "s.try_cloud": "aws s3 rm s3://b/x --dryrun",
+    "s.help_only": "rm --help",
+    "d.check_id": "kill -0 4242",
+    "d.check_named": "kill -0 $PID",
+    "d.cloud_read": "aws ec2 describe-instances",
+    "d.github_read": "gh pr view 1",
+    "d.git_apply_check": "git apply --check x.patch",
+}
+
+
+def test_every_calm_sentence_has_its_exact_row() -> None:
+    assert CALM == exact.SENTENCES == set(ROWS)
+    assert {key: key in _keys(command) for key, command in ROWS.items()} == dict.fromkeys(ROWS, True)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["gh api graphql -F query=@q.graphql", "gh api graphql --input body.json"],
+)
+def test_a_query_that_is_not_shown_is_no_neutral_call(command: str) -> None:
+    assert "d.github_edit" in _keys(command)
+
+
+@pytest.mark.parametrize("program", ["cp", "mv"])
+def test_a_suffix_is_no_file(program: str) -> None:
+    title = analyzer.analyze(f"{program} --suffix .bak a.txt b.txt")["steps"][0]["title"]
+    assert title["a"] == {"path": "a.txt", "to": "b.txt"}
 
 
 @pytest.mark.parametrize(
@@ -80,7 +128,6 @@ def test_one_doubt_takes_the_calm_line_away(command: str) -> None:
         ("for i in 1 2 3; do kill -0 $PID; done", "d.check_named"),
         ("git config --get user.name; git clean -n", "s.try_delete"),
         ("timeout 30 gh pr view 1 -R o/r", "d.github_read"),
-        ("diff <(git clean -n) a.txt; kill -0 1", "d.check_id"),
         ("AWS_PROFILE=dev aws s3 rm s3://b/x --dryrun", "s.try_cloud"),
         ("kill -0 $PID 2>/dev/null", "d.check_named"),
         ("gh api repos/{owner}/{repo}/pulls --jq '.[].number' | wc -l", "d.github_read"),

@@ -4660,6 +4660,12 @@ literal assignment at the start of a command with no subshell, pipe or writing b
 otherwise the card shows the name as written. Only a first `cd` moves the folder a
 script is read from.
 
+A calm line ("only reads", "looks up", "Nothing changes") comes only from an exact
+row in `exact.py`: program, subcommand (cloud: service and operation) and every option
+it may carry, with no prefix, name pattern or list of bad spellings. `calm.py` also asks
+every other command of the line to be listed, a plain reader of its pipe or one of a few
+words that change nothing; otherwise no command of the line gets one.
+
 `gateway.py` reads a script only when its path is literal, it is not a network share,
 it is not protected (checked before opening and again on the opened file), it is a
 regular file with one link opened without following a link, and it is under 256 KB;

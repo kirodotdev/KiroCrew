@@ -312,7 +312,7 @@ def _renamed(verb: str, sources: list[str], to: str, context: Context) -> list[S
 
 def _pairs(verb: str) -> Callable[[list[str], Context], list[Say]]:
     def say(values: list[str], context: Context) -> list[Say]:
-        flags, rest = _split(values, ("-t", "--target-directory", "-S"))
+        flags, rest = _split(values, ("-t", "--target-directory", "-S", "--suffix"))
         into = flags.get("-t") or flags.get("--target-directory")
         if into:
             sources, to = list(rest), into
