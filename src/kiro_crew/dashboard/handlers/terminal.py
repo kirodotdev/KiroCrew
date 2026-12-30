@@ -29,7 +29,6 @@ import subprocess
 import sys as _sys
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -102,8 +101,8 @@ from kiro_crew.dashboard.handlers.terminal_transport import (
     _write_terminal_input,
 )
 from kiro_crew.dashboard.origin import check_origin, mark_audit_claimed
-from kiro_crew.executors import subprocess_executor  # noqa: F401 -- facade name
-from kiro_crew.executors import discovery_executor
+from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
+from kiro_crew.executors import discovery_executor, subprocess_executor
 from kiro_crew.notifications.bus import NotificationBus
 from kiro_crew.sandbox import RLIMIT_PROFILE_NONE, spawn_shim_argv
 from kiro_crew.security import (  # noqa: F401 - is_sensitive_path: tests patch it here
@@ -973,10 +972,11 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
         reader_ended = False
         # The shell's own thread, never the default executor: an idle shell parks
         # this read for as long as it lives, so enough open tabs would hold every
-        # default worker and stop each to_thread caller in the gateway.
-        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mc-pty-reader")
+        # default worker and stop each to_thread caller in the gateway. Another thread
+        # builds its pool: that starts threads, and the loop waits for no such start.
+        loop, new_pool = asyncio.get_running_loop(), EnqueueOnlyThreadPoolExecutor
+        pool = await loop.run_in_executor(subprocess_executor(), new_pool, 1, "mc-pty-reader")
         try:
-            loop = asyncio.get_running_loop()
             if sess.winpty is not None:
                 reader = lambda: sess.winpty.read(4096)  # noqa: E731
             else:

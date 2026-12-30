@@ -121,12 +121,21 @@ def _learn(args: argparse.Namespace) -> None:
     # length and text POST /api/lessons persists.
     cleaned_add: dict[str, str] = {}
     if action == "add":
+        from kiro_crew.cli_chat_stdin import StdinMessageError, resolve_stdin_arg
         from kiro_crew.validation import (
             LEARN_ADD_SCHEMA,
             ValidationError,
             validate_tool_args,
         )
 
+        # ``-`` reads the rule from stdin, as ``chat -m -`` does.
+        try:
+            args.rule = resolve_stdin_arg(
+                args.rule, form="learn add -", example="cat rule.txt | kirocrew learn add -"
+            )
+        except StdinMessageError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
         _to_check = {"rule": args.rule, "category": args.category}
         _negative = getattr(args, "negative", None)
         if _negative is not None:

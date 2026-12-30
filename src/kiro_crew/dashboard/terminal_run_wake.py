@@ -206,7 +206,7 @@ def _idle(state: Any, slot: Any) -> bool:
         _free(slot)
         and idle_slot_admits_drain(state, slot)
         and not slot._queue
-        and not crew_pause.holds_slot(slot)
+        and not crew_pause.holds_automatic(slot)
         and not has_open_decision(state, slot)
         and not has_pending_approval(state, slot)
         and not subagents_hold_user_messages(state, effective_session_key(slot))

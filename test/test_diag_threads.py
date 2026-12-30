@@ -8,6 +8,7 @@ agents' work, so "p95 was under 5 ms" would be a test of the machine's mood.
 
 from __future__ import annotations
 
+import importlib.util
 import inspect
 import sys
 import threading
@@ -18,7 +19,7 @@ import pytest
 
 from kiro_crew import perf_sampler
 from kiro_crew.diag import threads as dt
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -322,6 +323,45 @@ def test_status_without_the_counters_is_empty() -> None:
 
 
 # ── layer 2: the ledger ──────────────────────────────────────────────────────
+
+
+def test_a_thread_inside_the_security_package_names_its_caller(
+    probe, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A real module file in a folder the ledger takes for the security package.
+    monkeypatch.setattr(dt, "_SECURITY_DIR", str(tmp_path))
+    (tmp_path / "fake_mask.py").write_text(
+        "def mask(entered, release):\n" "    entered.release()\n" "    release.acquire()\n",
+        encoding="utf-8",
+    )
+    spec = importlib.util.spec_from_file_location("fake_mask", tmp_path / "fake_mask.py")
+    assert spec is not None and spec.loader is not None
+    fake_mask = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fake_mask)
+    # Both are plain locks: their acquire and release run in C, so from the moment the
+    # thread releases ``entered`` until ``release`` is let go, ``mask`` is its innermost
+    # Python frame.
+    entered, release = threading.Lock(), threading.Lock()
+    entered.acquire()
+    release.acquire()
+
+    def asks_for_masking() -> None:
+        fake_mask.mask(entered, release)
+
+    worker = threading.Thread(target=asks_for_masking, name="diag-test-masker", daemon=True)
+    worker.start()
+    try:
+        assert entered.acquire(timeout=FALLBACK_TIMEOUT_SECS)
+        ledger = dt.ledger_now()
+        entry = next(t for t in ledger["threads"] if t["name"] == "diag-test-masker")
+        assert entry["top_frame"].endswith(":mask")
+        assert entry["caller_frame"].endswith(":asks_for_masking")
+        assert "/home/" not in entry["caller_frame"]
+        main = next(t for t in ledger["threads"] if t["name"] == "MainThread")
+        assert main["caller_frame"] is None
+    finally:
+        release.release()
+        worker.join(FALLBACK_TIMEOUT_SECS)
 
 
 def test_the_ledger_lists_every_live_thread_with_its_top_frame(probe) -> None:

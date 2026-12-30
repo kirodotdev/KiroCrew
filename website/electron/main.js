@@ -24,6 +24,7 @@ const launchLog = createLaunchLog({
 
 const { findConfiguredDashboardPort } = require("./data-home");
 const { onQuitForUpdate } = require("./close-action");
+const { createUnsavedEdits, createUnsavedQuit } = require("./unsaved-edits");
 const { defaultedPort } = require("./gateway-auth-hint");
 const {
   appBundlePath,
@@ -72,7 +73,8 @@ const { armCrashCollector, collectCrashReports } = require("./crash-collector");
 const { initGpuPolicy } = require("./disable-gpu");
 const { applyAuthServerAllowlist } = require("./auth-allowlist");
 const { initGpuCrashFallback } = require("./gpu-crash-fallback");
-const { isRelaunching, watchRelaunch } = require("./relaunch-intent");
+const { isRelaunching, comesBack, watchRelaunch, relaunchAsChild } = require("./relaunch-intent");
+const { opensBehind, takeOpenedBehind } = require("./opened-behind");
 const { createQuitHold } = require("./quit-hold");
 const { cancelPendingTrayHide } = require("./hide-to-tray");
 const { exitImmersiveModes } = require("./blocking-prompt");
@@ -268,8 +270,9 @@ function resolvePort() {
 }
 
 // How long the main window may wait for the gateway to be looked for and spawned.
-// With nothing on the port that takes about 40 ms, and the window about 70 ms more.
-const SPAWN_BEFORE_WINDOW_MS = 80;
+// That takes 64 to 80 ms on an M2 Mac, and more on a slower computer. One that is not
+// spawned by then has to wait until the window is built, and the first chat comes 0.3 s later.
+const SPAWN_BEFORE_WINDOW_MS = 250;
 
 const PORT = resolvePort();
 const BACKEND_URL = "http://localhost:" + PORT;
@@ -351,9 +354,13 @@ let isQuitting = false;
 // reads `osSessionEnding` too: a session end's quit runs no update command.
 let quittingForUpdate = false;
 let osSessionEnding = false;
+// First, so that the relaunch noted below is this one.
+if (process.platform === "linux" && resolveLinuxInstall().kind === "package") relaunchAsChild(app);
 // A relaunch (GPU fallback, update Restart now, the dashboard relaunch, a managed
 // apply) is a restart, not a user stop: every `app.relaunch()` is noted.
 watchRelaunch(app);
+// This start is the return after a plain quit that had an update: nothing of it comes in front.
+const openedBehind = takeOpenedBehind({ app });
 let desktopMetricsRecorder = null;
 let windows = null;
 // The desktop agent's shortcut, panel and tray items (runtime/desktop-agent/).
@@ -465,6 +472,17 @@ const requestQuit = () => {
   isQuitting = true;
   app.quit();
 };
+
+// A Quit a person starts asks first when a window holds an unsaved edit
+// (#59548, unsaved-edits.js). It takes the quit it would run otherwise, so
+// with nothing unsaved each road quits exactly as before.
+const unsavedEdits = createUnsavedEdits({ ipcMain, webContents: electron.webContents });
+const quitAsking = createUnsavedQuit({
+  dialog,
+  countUnsaved: () => unsavedEdits.count(),
+  isQuitting: () => isQuitting,
+  log: (msg) => glog(msg),
+});
 
 // An update install closes every window BEFORE it emits before-quit, so the
 // flag has to be set here as well or the main window hides to tray instead of
@@ -603,6 +621,8 @@ if (!app.requestSingleInstanceLock()) {
     // owner notes it and builds that window shown (an Ask launch included).
     installSplash.raise();
     if (quitHold.reopen(argv)) return;
+    // The Windows installer opens the app after an update, and the person has already done so.
+    if (opensBehind(argv)) return;
     if (deepLinks && deepLinks.handleArgv(argv)) return;
     windows?.noteShowRequest();
     windows?.showMainWindow({ focus: true });
@@ -676,6 +696,8 @@ const gateway = createGatewaySupervisor({
   onConnectedComputersState: (state) => {
     windows?.menu.setSharingMenu(menuVisibility(state));
   },
+  // A successor handoff exits with app.exit, which skips `before-quit`.
+  keepRelaunchWindows: () => windows?.connectionWindows.keepForSuccessor() ?? null,
 });
 // No borrowed session cookie goes to a `localhost` port the gateway reports as shared.
 setSharedPortCheck((url) => gateway.loopbackNameUncovered(url));
@@ -684,7 +706,7 @@ setSharedPortCheck((url) => gateway.loopbackNameUncovered(url));
 // has its stop. The tray icon goes when that wait starts: nothing behind it works then.
 const quitHold = createQuitHold({
   app,
-  isRelaunching,
+  comesBack,
   osEnding: () => osSessionEnding,
   onHold: () => windows?.getTray()?.destroy(),
   log: glog,
@@ -763,6 +785,7 @@ windows = createWindowLifecycle({
   fetchRemoteToken: (...args) => gateway.fetchRemoteToken(...args),
   isQuitting: () => isQuitting,
   requestQuit,
+  quitAsking,
   stopsGatewayOnQuit: () => gateway.stopsGatewayOnQuit(),
   connectWindow: (...args) => gateway.connect(...args),
   syncTunnel: () => gateway.syncTunnel(),
@@ -823,8 +846,12 @@ const ipcRegistrar = createIpcRegistrar({
 async function retryInstallAtStart(probeGateway) {
   if (process.platform !== "darwin" || !app.isPackaged) return "none";
   try {
-    // Most starts have no record: probe nothing and read no policy for them.
-    if (!store.get(installRetry.RECORD_KEY, null)) return "none";
+    // Most starts have no install to repeat: probe nothing and read no policy for them.
+    if (!installRetry.missed(store, app.getVersion())) return "none";
+    if (openedBehind) {
+      installRetry.leaveForNextQuit(store, { info: glog });
+      return "deferred";
+    }
     // The renderer has reported no policy verdict yet, so the policy file is
     // read here; a file that cannot be read counts as governed.
     let governance = "unknown";
@@ -1168,8 +1195,8 @@ app.whenReady().then(async () => {
     hasAskApp: askApp.present,
     log: glog,
   });
-  // A macOS update that did not land (the app was opened while ShipIt swapped
-  // the bundle) is installed again here, behind the install window, before the
+  // A macOS update that did not land (the app was opened before the bundle was
+  // swapped) is installed again here, behind the install window, before the
   // gateway or the main window start. See runtime/update/install-retry.js.
   if (await retryInstallAtStart(startupGatewayProbe) === "relaunching") return;
 
@@ -1196,7 +1223,7 @@ app.whenReady().then(async () => {
   // click or a relaunch during the waits above already asked for the window,
   // so the window owner builds it shown then (noteShowRequest).
   const askLaunch = deepLinks?.askLaunch() === true;
-  const mainWindow = windows.createMainWindow({ show: !askLaunch });
+  const mainWindow = windows.createMainWindow({ show: !askLaunch, behind: openedBehind });
   // The splash loads while the gateway starts, so the window is not blank
   // meanwhile. Neither waits for the other; the connect below does. When this
   // app starts the gateway, the page itself starts beside it, under the splash.
@@ -1287,7 +1314,7 @@ app.whenReady().then(async () => {
   // marks a first or upgraded launch, whose gateway can answer before a page can
   // sign in, so that one load also waits until a page can show the saved chats.
   await gateway.connect(mainWindow, BACKEND_URL, {
-    hidden: askLaunch,
+    hidden: askLaunch || openedBehind,
     splash,
     early,
     beforeNavigate: async () => {
@@ -1346,6 +1373,7 @@ app.whenReady().then(async () => {
     fetchGatewayAuth: resolveGatewayAuth,
     glog,
     getMainWindow: () => windows.getMainWindow(),
+    openedBehind,
     // Seeded from Mochi's own store before the host below reads them.
     hostStores: { gatewayStore: store, prefsStore: appWindowPrefsStore },
   });

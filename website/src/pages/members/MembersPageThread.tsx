@@ -520,6 +520,7 @@ export function useMembersPageThreadView({
   // different condition.
   const pillResting = !!active && !isRunning(active) && pillStreamState === 'idle'
   const pillLastActive = (activeView ?? active)?.last_active_ts
+  const pillPaused = activeView?.paused === true
   // The pill names no app: it reads only the live slot's state, never app labels.
   const pillWakeKey = pillAct === pillWakeAct && pillWake ? pillWake.key : ''
   const pillActivity = useMemo(() => {
@@ -530,11 +531,14 @@ export function useMembersPageThreadView({
         ? pillWake?.pending_approval ? t(CREW_GROUP_LABEL_KEY.approval) : t(PILL_ACTIVITY_KEY.working)
         : pillAct.text !== undefined
           ? pillAct.text
-          : pillAct.kind === 'idle' && pillResting && pillLastActive
-            ? <PillIdleLine since={pillLastActive} />
-            : t(PILL_ACTIVITY_KEY[pillAct.kind as Exclude<PillActivityKind, 'tool' | 'thinking'>])
+          : pillAct.kind === 'idle' && pillPaused
+            // It answers nothing until Resume; the roster row's own word.
+            ? t('pages.membersPage.bot_paused')
+            : pillAct.kind === 'idle' && pillResting && pillLastActive
+              ? <PillIdleLine since={pillLastActive} />
+              : t(PILL_ACTIVITY_KEY[pillAct.kind as Exclude<PillActivityKind, 'tool' | 'thinking'>])
     return { kind: pillAct.kind, label }
-  }, [pillAct, t, pillResting, pillLastActive, pillWakeKey, pillWake?.pending_approval])
+  }, [pillAct, t, pillResting, pillPaused, pillLastActive, pillWakeKey, pillWake?.pending_approval])
   // Reactive document visibility AND focus, so the read effect below re-runs
   // when the user returns to a hidden tab or focuses the window — a plain
   // document.hidden read would leave the effect settled and the reveal

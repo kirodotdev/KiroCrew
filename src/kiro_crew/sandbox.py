@@ -139,6 +139,7 @@ _CARVED_OWNERS: tuple[str, ...] = (
     "kiro_crew.sandbox_tiers",
     "kiro_crew.sandbox_precreate",
     "kiro_crew.sandbox_seals",
+    "kiro_crew.sandbox_use_checks",
     "kiro_crew.sandbox_aliases",
     "kiro_crew.sandbox_staging",
     "kiro_crew.sandbox_workspace",
@@ -297,6 +298,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _LAUNCHER_INTERPRETER_FLAGS,
         _build_launcher_script,
         _build_seatbelt_profile,
+        _carveout_candidates,
         _carveout_probes,
         _launcher_script_of,
         _live_plan_host,
@@ -428,6 +430,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     )
     from kiro_crew.sandbox_precreate import (  # noqa: F401
         _CEILING_TEMP_PREFIX,
+        _CREW_MASKED_PLACEHOLDER_LEAVES,
         _CREW_NOFOLLOW_READONLY_DIR_LEAVES,
         _CREW_NOFOLLOW_READONLY_FILE_LEAVES,
         _CREW_PRECREATE_HIDDEN_DIR_LEAVES,
@@ -437,6 +440,9 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _EMPTY_CEILING_DOCUMENT,
         _LIVE_TARGET_PRECREATE_CONTENT,
         _MD_NOTEBOOK_PRECREATE_CONTENT,
+        _ceiling_document,
+        _created_documents,
+        _make_nested_ceiling_parent,
         _move_into_place,
     )
     from kiro_crew.sandbox_probe import (  # noqa: F401
@@ -460,12 +466,15 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _SANDBOX_BACKEND_PROBE_TIMEOUT_SECS,
         _TRANSIENT_PROBE_ERRNOS,
         _WARM_JOIN_TIMEOUT_SECS,
+        _WSL_DISTRO_NAME_RE,
+        _WSL_NAME_HINT,
         REMEDY_APPARMOR_USERNS,
         REMEDY_MAX_USER_NAMESPACES,
         REMEDY_MOUNT_DENIED,
         REMEDY_NO_USER_NS,
         REMEDY_USERNS_CAP_ZERO,
         REMEDY_USERNS_DENIED,
+        REMEDY_WSL_NO_USER_NS,
         _close_fd_ranges,
         _close_probe_fds,
         _fd_sweep_ranges,
@@ -500,6 +509,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         is_docker_container,
         is_wsl,
         sandbox_exec_failure_reason,
+        wsl_distro_name,
     )
     from kiro_crew.sandbox_rlimit import (  # noqa: F401
         _BUILD_NOFILE_CEILING,
@@ -589,7 +599,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _broken_hook_link_seals,
         _configured_kiro_hooks_dirs,
         _default_kiro_hooks_dirs,
-        _delete_file_command,
         _is_link_or_junction,
         _linked_kiro_hook_files,
         _materialize_configured_kiro_hooks_dir,
@@ -619,9 +628,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _warn_unsealed_ceiling,
         _warn_unsealed_ceiling_parent_missing,
         require_real_model_path,
-        require_unaliased_cloud_config,
-        require_unaliased_launch_state,
-        require_unaliased_model_file,
     )
     from kiro_crew.sandbox_seatbelt import _SEATBELT_PROFILE  # noqa: F401
     from kiro_crew.sandbox_session_services import (  # noqa: F401
@@ -858,6 +864,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _bundled_cli_invocation,
         _classify_unavailable,
         _config_not_read,
+        _config_unread_cause,
         _first_party_no_backend_passthrough,
         _forward_for_effective_tier,
         _forward_ssh_auth_sock,
@@ -880,6 +887,12 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         refused_by_config_save,
         ssh_auth_sock_consent_notice,
         unsandboxed_exec_permitted_by,
+    )
+    from kiro_crew.sandbox_use_checks import (  # noqa: F401
+        _delete_file_command,
+        require_unaliased_cloud_config,
+        require_unaliased_launch_state,
+        require_unaliased_model_file,
     )
     from kiro_crew.sandbox_workspace import (  # noqa: F401
         _MAX_LINK_HOPS,

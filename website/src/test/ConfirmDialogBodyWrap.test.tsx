@@ -21,6 +21,15 @@ function ConfirmOwner({ body }: { body: ReactNode }) {
 }
 
 describe('confirmation body wrapping', () => {
+  it('wraps the title, over four lines at most', async () => {
+    const user = userEvent.setup()
+    render(<ConfirmOwner body={null} />)
+    await user.click(screen.getByRole('button', { name: 'Ask' }))
+    const title = within(await screen.findByRole('dialog')).getByText('Delete skill')
+    expect(title).toHaveClass('line-clamp-4', 'break-words')
+    expect(title).not.toHaveClass('truncate')
+  })
+
   it('wraps an unbroken name in the string body paragraph', async () => {
     const user = userEvent.setup()
     render(<ConfirmOwner body={longBody} />)

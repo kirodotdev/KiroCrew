@@ -88,8 +88,8 @@ _PROVIDER_LABELS = {
 #: sign-in card says the same thing. Any other code is printed as is.
 _FAILURE_TEXT = {
     "no_kiro_profile": (
-        "This account has no Kiro profile, so it can't run chats. "
-        "Sign in with an account that has a Kiro subscription."
+        "Ask your administrator to give this sign-in a Kiro profile. Without one, it "
+        "can't run chats."
     ),
     "profile_lookup_failed": "The Kiro profile lookup failed. Run the command again.",
 }
@@ -263,6 +263,14 @@ def _whoami(args: argparse.Namespace) -> int:
         print(f"  start URL: {doc['startUrl']}")
     if token.profile_arn:
         print(f"  profile:   {token.profile_arn}")
+    from kiro_crew.agent_sdk.engine_sign_in import API_KEY, engine_sign_in
+
+    # agent.kas_api_key_first puts the key ahead of this sign-in: say what new chats use.
+    if engine_sign_in().kind == API_KEY:
+        print(
+            "  New Kiro Agent chats on this host sign in with KIRO_API_KEY "
+            "(agent.kas_api_key_first); the stored sign-in is kept."
+        )
     return 0
 
 
@@ -280,7 +288,7 @@ def _logout(_args: argparse.Namespace) -> int:
     # has to be refused.
     identity = token.identity if token is not None else KNOWN_IDENTITIES[0]
     try:
-        asyncio.run(KasLoginService(store).logout(identity))
+        asyncio.run(_sign_out(KasLoginService(store), identity))
     except TokenStoreError as exc:
         print(f"❌ sign-out did not complete: {exc}", file=sys.stderr)
         return 1
@@ -298,6 +306,14 @@ def _logout(_args: argparse.Namespace) -> int:
             "restart Kiro Crew."
         )
     return 0
+
+
+async def _sign_out(service: Any, identity: str) -> None:
+    """Sign out, then let the revoke call it started end before the command does."""
+    try:
+        await service.logout(identity)
+    finally:
+        await service.close()
 
 
 def _login(args: argparse.Namespace) -> int:
@@ -383,7 +399,10 @@ def _unreachable(lead: str, exc: BaseException) -> str:
     """
     # Local for the reason _run_device_login gives: `--help` must not pay for it.
     from kiro_crew.asset_downloader import network_failure_cause
-    from kiro_crew.http_proxy import pac_only_notice
+    from kiro_crew.http_proxy import ProxyUnavailable, pac_only_notice
+
+    if isinstance(exc, ProxyUnavailable):
+        return f"❌ {lead}: {exc}.\n   Nothing was stored. Then run the command again."
 
     host = getattr(exc, "host", "")
     if host:
@@ -408,8 +427,16 @@ async def _run_device_login(
     # ``cryptography`` wheel behind the vault) must not be the price of `--help`.
     import aiohttp
 
-    from kiro_crew.auth.login.builder_id import BuilderIdAuthError, StartUrlRejectedError
+    from kiro_crew.auth.login.builder_id import (
+        BuilderIdAuthError,
+        OrganizationBlockedError,
+        StartUrlRejectedError,
+    )
     from kiro_crew.auth.login.device import DeviceAuthError
+    from kiro_crew.auth.organization_block import (
+        ORGANIZATION_BLOCKED_CODE,
+        ORGANIZATION_BLOCKED_TEXT,
+    )
     from kiro_crew.auth.service import (
         InvalidRegionError,
         InvalidStartUrlError,
@@ -435,6 +462,9 @@ async def _run_device_login(
         except (InvalidRegionError, InvalidStartUrlError, StartUrlRejectedError) as exc:
             print(f"❌ {exc}", file=sys.stderr)
             return 2
+        except OrganizationBlockedError as exc:
+            print(f"❌ {exc}", file=sys.stderr)
+            return 1
         except (BuilderIdAuthError, DeviceAuthError) as exc:
             print(f"❌ the sign-in service refused to start a sign-in: {exc}", file=sys.stderr)
             return 1
@@ -507,6 +537,8 @@ async def _run_device_login(
             elif code == "profile_lookup_failed":
                 line = _refusal_line(result.get("refusal"))
             plain = _FAILURE_TEXT.get(code)
+            if code == ORGANIZATION_BLOCKED_CODE:
+                plain = ORGANIZATION_BLOCKED_TEXT
             if line:
                 print(line, file=sys.stderr)
             elif plain:

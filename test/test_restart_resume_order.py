@@ -196,7 +196,7 @@ def test_the_resume_run_dispatches_candidates_in_the_given_order(monkeypatch):
         lambda state, **kw: [("a", object()), ("b", object()), ("c", object())],
     )
 
-    async def run(state, candidates, claims, outcome, *, user_origin):
+    async def run(state, candidates, claims, outcome, *, user_origin, wake=False):
         started.append([name for name, _slot in candidates])
 
     monkeypatch.setattr(chat_resume_all, "_run_in_background", run)

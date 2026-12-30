@@ -290,12 +290,14 @@ def _put_back_row(slot: Any, consumed: list[dict]) -> dict | None:
 
 def withdraw_put_backs(state: Any, slot: Any, cut_rows: set[int]) -> None:
     """Cancel each put-back whose row an edit cut, as its card's Cancel would."""
+    from kiro_crew.dashboard import decision_cards_busy
     from kiro_crew.dashboard import session_control as sc
 
     for item in [q for q in slot._queue if id(q.get("_responsive_row")) in cut_rows]:
         if item.get(PUT_BACK_KEY) and slot.queue_remove_by_id(item["id"]) is not None:
             kw = {"entry_meta": item.get("meta"), "target_slot": slot, "text": item["content"]}
             sc.notify_send_origin_discarded(state, cause=sc.SEND_DISCARD_QUEUE_CANCEL, **kw)
+            decision_cards_busy.reopen_discarded(state, [item.get("meta")])
             state.broadcast_ws("queue_cancel", {"slot": slot.key, "queue_id": item["id"]})
 
 
@@ -647,6 +649,9 @@ def note_person_steer(request: web.Request, slot: Any, *, person: bool = True) -
         from kiro_crew.autonudge import release_approval_hold_for
 
         release_approval_hold_for(slot.key, why="a person steered into the turn", arm=False)
+        from kiro_crew.dashboard.mcp_watch_turns import approval_answered
+
+        approval_answered(slot.key)
 
 
 def _owner_sent(request: web.Request) -> bool:

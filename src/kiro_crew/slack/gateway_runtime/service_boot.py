@@ -1129,6 +1129,12 @@ async def run(self: GatewayOrchestrator) -> None:
     _late_imports_task.add_done_callback(self._background_tasks.discard)
 
     self._session_environments_ready = True
+    # One gate for Kiro's per-user request limit, shared by every Kiro prompt this
+    # process sends. Past KIROCREW_READY (no-new-work-on-gateway-boot-path): it
+    # builds one object, and a prompt sent before it exists is not held.
+    from kiro_crew.agent_sdk import request_limit
+
+    request_limit.install()
 
     # Protect the running tree before any update work can prune it, but
     # keep filesystem work off both the readiness path and the event loop.

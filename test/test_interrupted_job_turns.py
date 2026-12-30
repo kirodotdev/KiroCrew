@@ -444,6 +444,60 @@ def test_the_text_is_redacted_and_bounded():
     assert ijt._named([("bad\nid", "x"), (None, "y"), ("ok", None)]) == [("ok", "")]
 
 
+# ── after a Bot's reload ──
+
+
+@pytest.mark.parametrize("then", ["nothing", "a message", "a turn"])
+@pytest.mark.asyncio
+async def test_a_reload_that_stopped_a_job_starts_one_turn_in_a_bots_worker(turns, then):
+    slot = _chat(agent="kirocrew-mate-worker")
+    state = _State(slot)
+    _run_job(state, slot, object(), job="toolu_a", description="deploy")
+    jobs = ijt.running_jobs(state, slot.key)
+    assert jobs == [("toolu_a", "deploy")]
+    bt.STORE.forget(f"sid-{slot.key}")  # the jobs go with the session
+    if then == "a message":
+        slot._queue.append({"message": "go on"})
+    ijt.wake_after_reload(state, slot, jobs)
+    if then == "a turn":
+        slot._turns_started += 1
+    await _settle(state)
+    if then != "nothing":
+        assert turns == []  # that turn reads KAS's own notice of the job
+        return
+    [(key, text)] = turns
+    assert key == slot.key and '- "deploy" (job toolu_a)' in text
+    ijt.wake_after_reload(state, slot, [])
+    await _settle(state)
+    assert len(turns) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_notice_queued_for_the_next_turn_holds_back_no_wake(turns, monkeypatch):
+    """New app tools reload a Bot's chat and queue it a notice, which starts no turn: only
+    the wake ends its wait for the job the reload stopped."""
+    from kiro_crew import bot_chat_app_tools
+    from kiro_crew.dashboard import crewmate_worker_reload
+
+    slot = _chat()
+    state = _State(slot)
+    _run_job(state, slot, object(), job="toolu_a", description="deploy")
+
+    async def reload(state, slot, *, notice, on_reloaded):
+        jobs = ijt.running_jobs(state, slot.key)
+        on_reloaded()
+        ijt.wake_after_reload(state, slot, jobs)
+        return crewmate_worker_reload.RELOADED
+
+    monkeypatch.setattr(crewmate_worker_reload, "reload_if_idle", reload)
+    monkeypatch.setattr(bot_chat_app_tools, "_live_slot", lambda _state, _slug: slot)
+    await bot_chat_app_tools.reload_bot_chats(state, ["scout"])
+    await _settle(state)
+    assert [item["kind"] for item in slot._queue] == ["automation_notice"]
+    [(key, text)] = turns
+    assert key == slot.key and '- "deploy" (job toolu_a)' in text
+
+
 # ── across a restart ──
 
 
@@ -1339,3 +1393,88 @@ async def test_every_stop_records_the_jobs_before_it_saves_the_chats(
         "chat-1": {"jobs": [["toolu_a", "npm test"], ["toolu_b", "tests"]], "more": 0, "cut": False}
     }
     assert record["restart"] is restart
+
+
+@pytest.mark.parametrize("record", ["dropped", "kept", "none"])
+@pytest.mark.asyncio
+async def test_the_wakes_step_of_the_restore_ends_once_no_record_is_left(
+    turns, stopped, monkeypatch, record
+):
+    """A record still on the disk would wake its chats again: that restore has not ended."""
+    from kiro_crew.dashboard import crash_marks
+
+    steps: list[str] = []
+    monkeypatch.setattr(crash_marks, "restore_step_ended", steps.append)
+    if record != "none":
+        await ijt.record_stop(stopped[0], restart=True)
+    if record == "kept":
+        monkeypatch.setattr(ijt, "_drop", lambda _record_id: False)
+    await _start(_State(_chat()), turns)
+    assert steps == ([] if record == "kept" else ["wakes"])
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_the_wakes_step_stays_open_when_the_record_cannot_be_read(monkeypatch, readable):
+    """A record not read may still hold its turns: its step is not marked ended."""
+    from kiro_crew.dashboard import crash_marks
+
+    def _read():  # type: ignore[no-untyped-def]
+        if not readable:
+            raise PermissionError("unreadable")
+        return {}, "", True
+
+    ended: list[str] = []
+    monkeypatch.setattr(ijt, "_read_wakes", _read)
+    monkeypatch.setattr(crash_marks, "restore_step_ended", ended.append)
+    owed, record_id = ijt.take_wake()
+    ijt.wake_after_start(SimpleNamespace(), owed, record_id)
+    assert owed == {} and ended == (["wakes"] if readable else [])
+
+
+def test_a_wake_record_on_the_disk_that_cannot_be_read_keeps_the_wakes_step_open(monkeypatch):
+    """A record still there but unread (a Windows lock) may hold turns: the step stays open."""
+    from kiro_crew.dashboard import crash_marks
+
+    ended: list[str] = []
+    record = kept_grants.kept_dir() / kept_grants.INTERRUPTED_WAKES_RECORD
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(kept_grants, "read_record", lambda name, kind: None)
+    monkeypatch.setattr(crash_marks, "restore_step_ended", ended.append)
+    owed, record_id = ijt.take_wake()
+    ijt.wake_after_start(SimpleNamespace(), owed, record_id)
+    assert owed == {} and ended == [] and record.exists()
+
+
+def test_a_wake_record_whose_lookup_is_denied_keeps_the_wakes_step_open(monkeypatch):
+    """A denied lookup (``exists()`` reads it as missing on 3.14) is not proof the record is gone."""
+    import os
+
+    from kiro_crew.dashboard import crash_marks
+
+    ended: list[str] = []
+    record = kept_grants.kept_dir() / kept_grants.INTERRUPTED_WAKES_RECORD
+    real_lstat = os.lstat
+
+    def denied(path, *a, **kw):
+        if os.fspath(path) == os.fspath(record):
+            raise PermissionError(13, "denied", os.fspath(path))
+        return real_lstat(path, *a, **kw)
+
+    monkeypatch.setattr(kept_grants, "read_record", lambda name, kind: None)
+    monkeypatch.setattr(crash_marks.os, "lstat", denied)
+    monkeypatch.setattr(crash_marks, "restore_step_ended", ended.append)
+    owed, record_id = ijt.take_wake()
+    ijt.wake_after_start(SimpleNamespace(), owed, record_id)
+    assert owed == {} and ended == []
+
+
+def test_no_wake_record_ends_the_wakes_step(monkeypatch):
+    """With no record at all the step ends: only a lookup that finds nothing says so."""
+    from kiro_crew.dashboard import crash_marks
+
+    ended: list[str] = []
+    monkeypatch.setattr(crash_marks, "restore_step_ended", ended.append)
+    owed, record_id = ijt.take_wake()
+    ijt.wake_after_start(SimpleNamespace(), owed, record_id)
+    assert owed == {} and ended == ["wakes"]

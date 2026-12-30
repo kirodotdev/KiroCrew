@@ -77,6 +77,8 @@ function createRunStopper({
 }) {
   /** The session of the preview read, which a stop uses too, or "" while signed out. */
   let session = "";
+  /** The last `State` read said that a routine is due soon. */
+  let routineDue = false;
 
   /** The `State` a signed-in request answered, or null for any failure. Never rejects. */
   async function call(method, path, { keepSession = false } = {}) {
@@ -152,6 +154,7 @@ function createRunStopper({
    */
   async function previewOn() {
     const state = await readState();
+    routineDue = state?.routine_due === true;
     return state === null ? null : typeof state === "object" && state.preview === true;
   }
 
@@ -187,6 +190,7 @@ function createRunStopper({
     mayOpen,
     stop,
     previewOn,
+    routineDue: () => routineDue,
     /** Forget the preview read's session: this app does not run that gateway now. */
     signOut() {
       session = "";

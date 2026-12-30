@@ -70,26 +70,25 @@ runs the tests RELATED to the diff on both surfaces with a bounded worker count
 and never escalates to a full suite -- meta, mixed and large diffs all get a
 related set; an unreadable diff exits 2 and runs nothing. The full suite is CI's
 job; `--full` exists for a human who asks. `--dry-run` prints the plan,
-`--base REF` selects a base. Before publication, MUST load
+`--base REF` selects a base. Never run a bare `npx vitest run` or `npm run test`: each is
+a full suite.
+
+When the change is ready, run every CI check the diff can fail and this machine can run.
+The related tests are among them, so `local-gate.py` is not needed on that tree. Do not run
+it here when you go on to `kirocrew-prepare-pr`: that skill rebases first and then runs it.
+Otherwise fetch, rebase and run:
+
+```bash
+python3 src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/pre_push_gate.py --working-tree
+```
+
+Before publication, MUST load
 [kirocrew-prepare-pr](../kirocrew-prepare-pr/SKILL.md) and run its complete resolved `gates[]`
 floor from the base-ref profile. That skill alone owns PR preparation, local
 reviewers, history, dispositions and push-to-green steps.
 
-Minimum manual checks, not a replacement for that floor:
-
-```bash
-python3 scripts/local-gate.py
-isort --check-only src/kiro_crew test conftest.py xdist_budget.py
-flake8 src/kiro_crew test conftest.py xdist_budget.py
-mypy src/kiro_crew/
-cd website
-npx tsc -p tsconfig.app.json
-npx vitest run
-cd ..
-```
-
 - Rebuild and stage frontend dist BEFORE backend tests that read static assets.
-- A bare `python -m pytest` (the full suite, for a human who wants it) uses
+- A bare `python -m pytest` is the full suite: never run it unless a human asks. It uses
   `setup.cfg`'s `-n auto --dist loadgroup` and `--max-worker-restart=2`. Keep
   grouping for `xdist_group` serialization. The root conftest budgets workers by
   free memory and concurrent runs; explicit `-n <N>` only shares slots. Check host
@@ -122,8 +121,7 @@ cd ..
   may be a true positive. Check Windows timing/process causes as well as Linux.
 - Match mypy's version to the dev-group pin in `pyproject.toml`; install the same
   `.[voice,voice-codex]` plus `--group dev` dependencies as CI. A venv with `faiss-cpu`
-  makes imports typed where CI sees `Any`, so it is not a CI mirror. On macOS
-  run `mypy --platform linux src/kiro_crew`.
+  makes imports typed where CI sees `Any`, so it is not a CI mirror.
 
 A reusable mypy-only environment can be provisioned from the repo root:
 

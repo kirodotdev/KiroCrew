@@ -1,9 +1,9 @@
 """Local-first JSONL metric exporter (OSS-clean).
 
-An OpenTelemetry ``MetricExporter`` that appends one JSON line per export cycle
-to ``<dir>/metrics-YYYY-MM-DD-<pid>.jsonl``. This is KiroCrew's default metrics
-sink: data stays on the local disk (default ``~/.kiro/crew/metrics``) and never
-leaves the host. Remote / OTLP egress is a separate, opt-in exporter (deferred).
+An OpenTelemetry ``MetricExporter`` that appends one JSON line per export cycle,
+each as its own gzip member, to ``<dir>/metrics-YYYY-MM-DD-<pid>.jsonl.gz``.
+This is Kiro Crew's default metrics sink: data stays on the local disk (default
+``~/.kiro/crew/metrics``) and never leaves the host. Remote / OTLP egress is a separate, opt-in exporter (deferred).
 
 Per-process shards: the filename includes the PID so each shard has a single
 writer. Multiple telemetry-enabled processes (the gateway + spawned agents /
@@ -35,6 +35,7 @@ OSS-CLEAN: depends only on ``opentelemetry`` + the stdlib.
 
 from __future__ import annotations
 
+import gzip
 import json
 import logging
 import os
@@ -69,20 +70,21 @@ _PRUNE_INTERVAL_SECS = 300.0
 _BYTES_PER_MB = 1024 * 1024
 
 
-def shard_name_re(prefix: str) -> re.Pattern[str]:
-    """Canonical live shard: ``<prefix>-YYYY-MM-DD-PID.jsonl``.
+def shard_name_re(prefix: str, *, gz: bool = False) -> re.Pattern[str]:
+    """Canonical live shard: ``<prefix>-YYYY-MM-DD-PID.jsonl``, or ``.jsonl.gz`` with *gz*.
 
     Rotated shards append a positive time_ns field. Retention must never treat a
     merely prefix-matching user file as exporter-owned when telemetry.local_dir
-    points at a shared dir.
+    points at a shared dir. With *gz* both extensions match, so retention still
+    covers the plain shards an older build wrote.
     """
     return re.compile(
         re.escape(prefix) + r"-(?P<day>\d{4}-\d{2}-\d{2})-(?P<pid>[1-9]\d*)"
-        r"(?:-(?P<rotation>[1-9]\d*))?\.jsonl"
+        r"(?:-(?P<rotation>[1-9]\d*))?\.jsonl" + (r"(?:\.gz)?" if gz else "")
     )
 
 
-_SHARD_NAME_RE = shard_name_re("metrics")
+_SHARD_NAME_RE = shard_name_re("metrics", gz=True)
 
 
 def _stamp_process_identity(line: str) -> str:
@@ -152,6 +154,10 @@ class JsonlShardStore:
     #: File-name prefix of this store's shards, and the word its logs use.
     SHARD_PREFIX = "metrics"
     _SHARD_RE = _SHARD_NAME_RE
+    #: Shard file extension. ``.jsonl.gz`` writes each line as its own gzip
+    #: member: appends stay lock-free, and a reader keeps every complete member
+    #: ahead of a short last one (``gzip_records.gzip_member_records``).
+    SHARD_EXT = ".jsonl"
 
     def __init__(
         self,
@@ -182,7 +188,7 @@ class JsonlShardStore:
     def _target_file(self) -> Path:
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         # PID in the name => single-writer shard (no cross-process interleave).
-        return self._dir / f"{self.SHARD_PREFIX}-{day}-{os.getpid()}.jsonl"
+        return self._dir / f"{self.SHARD_PREFIX}-{day}-{os.getpid()}{self.SHARD_EXT}"
 
     @classmethod
     def _is_exporter_shard(cls, path: Path) -> bool:
@@ -199,7 +205,7 @@ class JsonlShardStore:
     def _rotate_target_if_needed(self, target: Path, incoming_bytes: int) -> None:
         """Close *target* before the next append would exceed the size budget.
 
-        The renamed shard remains covered by ``metrics-*.jsonl`` retention,
+        The renamed shard remains covered by ``<prefix>-*`` retention,
         while the canonical daily/PID path becomes the fresh live writer. A
         single serialized record may itself exceed the configured cap; keeping
         that current record is the minimum lossless overrun and is bounded by
@@ -217,7 +223,8 @@ class JsonlShardStore:
             return
         if current_size <= 0 or current_size + incoming_bytes <= max_total_bytes:
             return
-        rotated = target.with_name(f"{target.stem}-{time.time_ns()}{target.suffix}")
+        ext = self.SHARD_EXT
+        rotated = target.with_name(f"{target.name.removesuffix(ext)}-{time.time_ns()}{ext}")
         try:
             target.replace(rotated)
             self._restrict_file(rotated)
@@ -282,6 +289,8 @@ class JsonlShardStore:
     def append_line(self, line: str) -> None:
         """Append one JSON *line* to this process's shard; raises on IO failure."""
         encoded = (line + "\n").encode("utf-8")
+        if self.SHARD_EXT.endswith(".gz"):
+            encoded = gzip.compress(encoded, compresslevel=6, mtime=0)
         self._dir.mkdir(parents=True, exist_ok=True)
         # ~/.kiro/crew convention: telemetry stays private (dir 0o700, file
         # 0o600). mkdir/open modes are masked by umask, and on Windows the
@@ -369,7 +378,7 @@ class JsonlShardStore:
         if not self._dir.exists():
             return []
         shards: list[_Shard] = []
-        for path in self._dir.glob(f"{self.SHARD_PREFIX}-*.jsonl"):
+        for path in self._dir.glob(f"{self.SHARD_PREFIX}-*.jsonl*"):
             if not self._is_exporter_shard(path):
                 continue
             try:
@@ -425,7 +434,15 @@ class JsonlShardStore:
 
 
 class JsonlMetricExporter(JsonlShardStore, MetricExporter):
-    """Append aggregated metrics as newline-delimited JSON under *directory*."""
+    """Append aggregated metrics as gzip-compressed JSON lines under *directory*.
+
+    Compressed because one busy gateway wrote about 98.5 MB of plain lines a
+    day, which kept about one day under the size cap; one gzip member per line
+    is about a tenth of that. Retention and the dashboard reader still cover the
+    plain ``.jsonl`` shards an older build wrote.
+    """
+
+    SHARD_EXT = ".jsonl.gz"
 
     def __init__(
         self,

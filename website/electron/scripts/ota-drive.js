@@ -101,40 +101,57 @@ function evaluate(wsUrl, expression) {
   });
 }
 
-// Installs a recorder in the page so update states can be polled. Idempotent:
-// re-running must not stack listeners or lose already-seen states.
-const RECORDER = `
-(() => {
+// The app restarts its gateway once when its page is not the built dashboard, and this test has
+// none: some 15 s after the page came, the shell takes its place and then the page is loaded anew.
+const ELSEWHERE = "not the dashboard";
+
+/**
+ * Run `expression` in the dashboard, and wait for the dashboard first when it is away. After
+ * an error it runs again, unless `once`: a quit takes the page away before it can answer.
+ */
+async function inDashboard(ws, expression, deadline, { once = false, run = evaluate, pause = sleep, now = Date.now } = {}) {
+  while (now() < deadline) {
+    const guarded = `${LOCAL_DASHBOARD}.test(location.href) && window.updateAPI ? (${expression}) : ${JSON.stringify(ELSEWHERE)}`;
+    const r = await run(ws, guarded).catch((e) => {
+      if (once) throw e;
+      return null; // a page that is being replaced
+    });
+    if (r && r.value !== ELSEWHERE) return r;
+    await pause(1000);
+  }
+  throw new Error("the dashboard did not come back before the timeout");
+}
+
+// Every update state that this page has seen. A page that was loaded anew has no record, so it
+// gets a new one and asks: the app answers a check with where the update is by now.
+const LOOK = `(() => {
   if (!window.__ota) {
     window.__ota = { states: [] };
     window.updateAPI.onState((s) => window.__ota.states.push(s));
+    window.updateAPI.check().catch(() => {});
   }
-  return window.__ota.states.length;
+  return JSON.stringify(window.__ota.states);
 })()`;
 
-const POLL = `JSON.stringify(window.__ota ? window.__ota.states : [])`;
-
-async function waitForState(wsUrl, wanted, deadline) {
+async function waitForState(ws, wanted, deadline, { pause = sleep, now = Date.now, ...how } = {}) {
   let last = "";
-  while (Date.now() < deadline) {
-    const r = await evaluate(wsUrl, POLL);
-    const states = JSON.parse(r.value || "[]");
+  while (now() < deadline) {
+    const r = await inDashboard(ws, LOOK, deadline, { pause, now, ...how });
+    const states = JSON.parse(r.value);
     const names = states.map((s) => s.state).join(",");
     if (names !== last) { log(`states: ${names || "(none)"}`); last = names; }
-    const wants = Array.isArray(wanted) ? wanted : [wanted];
-    const hit = states.find((s) => wants.includes(s.state));
+    const hit = states.find((s) => wanted.includes(s.state));
     if (hit) return hit;
     const err = states.find((s) => s.state === "error");
     if (err) throw new Error(`updater reported error: ${err.message}`);
-    await sleep(2000);
+    await pause(2000);
   }
-  throw new Error(`state "${[].concat(wanted).join('" or "')}" not reached before the timeout`);
+  throw new Error(`state "${wanted.join('" or "')}" not reached before the timeout`);
 }
 
-(async () => {
+async function drive() {
   const deadline = Date.now() + TIMEOUT_MS;
   const ws = await findUpdateTarget(deadline);
-  await evaluate(ws, RECORDER);
 
   // Wait for the update IPC to actually ANSWER before driving anything.
   //
@@ -154,7 +171,7 @@ async function waitForState(wsUrl, wanted, deadline) {
   const infoExpr = "window.updateAPI.getInfo().then(i => JSON.stringify(i))";
   let info = null;
   for (let attempt = 1; Date.now() < deadline; attempt++) {
-    const r = await evaluate(ws, infoExpr).catch((e) => ({ __err: e.message }));
+    const r = await inDashboard(ws, infoExpr, deadline, { once: true }).catch((e) => ({ __err: e.message }));
     if (r && !r.__err && typeof r.value === "string" && r.value !== "{}") { info = r.value; break; }
     const why = r && r.__err ? r.__err : `unusable result ${JSON.stringify(r && r.value)}`;
     if (attempt === 1 || attempt % 5 === 0) log(`update IPC not answering yet (${why})`);
@@ -169,7 +186,6 @@ async function waitForState(wsUrl, wanted, deadline) {
   log("app info:", info);
 
   log("triggering a check (the launch-delay check may already have run)");
-  await evaluate(ws, "window.updateAPI.check()");
   // The dashboard renders after the gateway boots, and with auto-download on
   // the launch check may have staged the build by then: the state it reports
   // on a check is then "downloaded", never "found".
@@ -181,9 +197,9 @@ async function waitForState(wsUrl, wanted, deadline) {
 
   if (found.state === "found") {
     log("granting consent -> updateAPI.download()");
-    await evaluate(ws, "window.updateAPI.download()");
+    await inDashboard(ws, "window.updateAPI.download()", deadline);
   }
-  const downloaded = await waitForState(ws, "downloaded", deadline);
+  const downloaded = await waitForState(ws, ["downloaded"], deadline);
   log(`DOWNLOAD ok -> staged ${downloaded.version}`);
 
   // install() only ARMS: an update is applied on the app's own quit, never while
@@ -191,10 +207,10 @@ async function waitForState(wsUrl, wanted, deadline) {
   // (updateAPI.relaunch(): a plain quit whose quit-time install swaps the bundle
   // and brings the app back). That keeps the real quit-time install under test.
   log("arming the install -> updateAPI.install() (nothing quits yet)");
-  await evaluate(ws, "window.updateAPI.install()");
+  await inDashboard(ws, "window.updateAPI.install()", deadline);
 
   log("quitting the way Restart now does -> updateAPI.relaunch() (the quit installs, then the app returns)");
-  const relaunched = await evaluate(ws, "window.updateAPI.relaunch()").catch((e) => {
+  const relaunched = await inDashboard(ws, "window.updateAPI.relaunch()", deadline, { once: true }).catch((e) => {
     // The app quits mid-call, so a dropped socket here is expected/normal.
     log(`quit dispatched (socket closed as the app quit: ${e.message})`);
     return null;
@@ -206,8 +222,13 @@ async function waitForState(wsUrl, wanted, deadline) {
     throw new Error(`updateAPI.relaunch() was refused: ${answer.error || "no reason given"}`);
   }
   log("OK: discovery -> consent -> download -> armed -> quit dispatched");
-  process.exit(0);
-})().catch((e) => {
-  console.error("[ota-drive] FAIL:", e.message);
-  process.exit(1);
-});
+}
+
+if (require.main === module) {
+  drive().then(() => process.exit(0), (e) => {
+    console.error("[ota-drive] FAIL:", e.message);
+    process.exit(1);
+  });
+}
+
+module.exports = { inDashboard, waitForState };

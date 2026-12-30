@@ -453,6 +453,12 @@ class AcpRuntime:
         # callback served, never the token: lets a fail-closed start renew the
         # very token the engine is holding (kas_host_auth.sign_in_refused).
         self._kas_served_token_digest: str | None = None
+        # Whether the last credential callback failed because the sign-in could not be
+        # renewed now, not because it ended. The engine words both as signed out, so
+        # its error for the turn is read with this (``kas_machine.raise_turn_error``).
+        self._kas_sign_in_not_renewed = False
+        # Whether the organization's own rule was why.
+        self._kas_organization_blocked = False
         # The one MCP sign-in in flight on this process, as (session_id,
         # server_name). The engine's consent-URL request names neither, so at
         # most one sign-in runs at a time and its URL goes to the session that
@@ -740,6 +746,15 @@ class AcpRuntime:
         # The one deferred scan a spawn schedules when its own saw no
         # descendant (_snapshot_descendants). Cancelled by the kill.
         self._descendant_rescan_task: asyncio.Task[None] | None = None
+        # The shell commands the engine runs in sessions of their own, as
+        # ``pid -> start id``, and the one scan that records them at a tool
+        # frame (``tool_commands``). An observed death ends the ones still running.
+        self._tool_commands: dict[int, str] = {}
+        self._tool_command_scan: asyncio.Task[None] | None = None
+        # Set by a tool frame while a scan runs: it reads the tree again at once.
+        self._tool_command_wake: asyncio.Event | None = None
+        # The one pass that ends them, shared by every death observer and the kill.
+        self._tool_command_end: asyncio.Task[list[int]] | None = None
         # The background descendant passes still running
         # (_record_tree_in_background). Every kill waits for them.
         self._start_tree_scans: set[asyncio.Task[None]] = set()

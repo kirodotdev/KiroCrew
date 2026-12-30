@@ -483,6 +483,8 @@ _CANONICAL_DESKTOP_X64_EXPR = (
 )
 _EXPECTED_RESOLVER_CONSUMER_JOBS = {
     ("ci.yml", "lint-gate"): _CANONICAL_CONSUMER_EXPR,
+    # Large: a budget of test CPU time, so the wall time is that over its cores.
+    ("ci.yml", "held-head-tests"): _CANONICAL_CONSUMER_EXPR_LARGE,
     # Default Linux, not large: black is the only backend gate that needs the
     # large fleet for its process pool, and it runs in backend-lint.
     ("ci.yml", "backend-ratchets"): _CANONICAL_CONSUMER_EXPR,

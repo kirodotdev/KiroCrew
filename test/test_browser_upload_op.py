@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from browser_upload_helpers import run_upload, stage
 from test_browser_harness_ops import FakeBrowser
 
 from conftest import requires_symlinks
@@ -72,7 +73,7 @@ def test_upload_gives_the_browser_a_staged_copy_with_the_same_name(
     fake: FakeBrowser, audits: list[tuple[str, Any, str]], tmp_path: Path
 ) -> None:
     source = _file(tmp_path)
-    out = run(ops.run_op("upload", {"ref": "e4", "path": str(source)}, _ctx(fake)))
+    out = run(run_upload(_ctx(fake), {"ref": "e4", "path": str(source)}))
     assert out == {"ok": True, "ref": "e4", "file": "report.csv", "size": 8}
     (call,) = _set_files_calls(fake)
     assert call["expression"] == ops.WALKER_SOURCE + '.fileInput("e4", true)'
@@ -92,7 +93,7 @@ def test_the_target_is_judged_before_any_file_is_read(
     source = _file(tmp_path)
     for code in ("not_file_input", "disabled", "not_visible", "ref_stale"):
         fake.page["fileInput"] = {"ok": False, "code": code}
-        out = run(ops.run_op("upload", {"ref": "e4", "path": str(source)}, _ctx(fake)))
+        out = run(run_upload(_ctx(fake), {"ref": "e4", "path": str(source)}))
         assert out["ok"] is False and out["code"] == code
     assert _set_files_calls(fake) == []
     assert not (fake.tmp / "uploads").exists()
@@ -101,7 +102,7 @@ def test_the_target_is_judged_before_any_file_is_read(
 
 @pytest.mark.parametrize("ref", [None, "x1", "f1e2"])
 def test_a_bad_or_cross_origin_frame_ref_is_refused(fake: FakeBrowser, ref: Any) -> None:
-    out = run(ops.run_op("upload", {"ref": ref, "path": "/tmp/x"}, _ctx(fake)))
+    out = run(run_upload(_ctx(fake), {"ref": ref, "path": "/tmp/x"}))
     assert out["code"] == "bad_ref"
     assert "fileInput" not in fake.page_methods()
 
@@ -115,7 +116,7 @@ def _refusal_codes(
     fake: FakeBrowser, audits: list[tuple[str, Any, str]], cases: dict[str, str]
 ) -> None:
     for path, code in cases.items():
-        out = run(ops.run_op("upload", {"ref": "e4", "path": path}, _ctx(fake)))
+        out = run(run_upload(_ctx(fake), {"ref": "e4", "path": path}))
         assert out["ok"] is False and out["code"] == code, path
     assert _set_files_calls(fake) == []
     assert [row[2] for row in audits] == list(cases.values())
@@ -166,7 +167,7 @@ def test_a_file_over_the_cap_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(upload, "UPLOAD_MAX_BYTES", 4)
-    out = run(ops.run_op("upload", {"ref": "e4", "path": str(_file(tmp_path))}, _ctx(fake)))
+    out = run(run_upload(_ctx(fake), {"ref": "e4", "path": str(_file(tmp_path))}))
     assert out["code"] == "file_too_large"
     assert _set_files_calls(fake) == []
 
@@ -193,7 +194,7 @@ def test_a_sensitive_path_is_refused_as_given_and_as_resolved(
     (tmp_path / "alias").symlink_to(secret_dir, target_is_directory=True)
     _secret_is_sensitive(monkeypatch)
     for path in (secret_dir / "key.pem", tmp_path / "alias" / "key.pem"):
-        out = run(ops.run_op("upload", {"ref": "e4", "path": str(path)}, _ctx(fake)))
+        out = run(run_upload(_ctx(fake), {"ref": "e4", "path": str(path)}))
         assert out["code"] == "path_refused", path
     assert _set_files_calls(fake) == []
     assert [row[2] for row in audits] == ["path_refused", "path_refused"]
@@ -235,7 +236,7 @@ def test_a_folder_swapped_for_a_link_between_check_and_open_is_refused(
                 parked.rename(work)
 
     monkeypatch.setattr(platform_compat, "open_file_no_reparse", racing_open)
-    out = run(ops.run_op("upload", {"ref": "e4", "path": str(work / "x.env")}, _ctx(fake)))
+    out = run(run_upload(_ctx(fake), {"ref": "e4", "path": str(work / "x.env")}))
     assert swapped, "the race never ran"
     assert out["code"] == "path_refused"
     assert _set_files_calls(fake) == []
@@ -247,15 +248,17 @@ def test_a_node_gone_at_set_time_is_stale_and_its_copy_removed(
     fake: FakeBrowser, audits: list[tuple[str, Any, str]], tmp_path: Path
 ) -> None:
     fake.helpers["set_files"] = {"ok": False}
-    out = run(ops.run_op("upload", {"ref": "e4", "path": str(_file(tmp_path))}, _ctx(fake)))
+    out = run(run_upload(_ctx(fake), {"ref": "e4", "path": str(_file(tmp_path))}))
     assert out["code"] == "ref_stale"
     assert list((fake.tmp / "uploads").iterdir()) == []
     assert audits[-1][2] == "ref_stale"
 
 
-def test_staging_keeps_only_recent_copies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_staging_keeps_only_recent_copies(
+    fake: FakeBrowser, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(upload, "UPLOAD_KEEP", 3)
-    upload_dir = tmp_path / "uploads"
+    upload_dir = fake.tmp / "uploads"
     source = _file(tmp_path)
     # A moment in 2001: a volume such as FAT stores no date before 1980.
     now = 1_000_000_000.0
@@ -264,7 +267,7 @@ def test_staging_keeps_only_recent_copies(tmp_path: Path, monkeypatch: pytest.Mo
     os.utime(old, (now - upload.UPLOAD_KEEP_S - 1, now - upload.UPLOAD_KEEP_S - 1))
     made = []
     for i in range(4):
-        made_one = upload.stage(upload.expand([str(source)])[0], upload_dir, now=now + i)
+        made_one = stage(_ctx(fake), [str(source)], now=now + i)
         ((_source, staged, _size),) = made_one.files
         # Two seconds apart, so the order also holds on a volume that stores two-second stamps.
         os.utime(staged.parent.parent, (now + 2 * i, now + 2 * i))
@@ -345,6 +348,6 @@ def test_a_path_the_shared_screen_refuses_is_never_probed(
     with monkeypatch.context() as mp:
         mp.setattr(hooks, "validate_file_path", lambda _p: None)
         mp.setattr(os, "lstat", lstat)
-        out = run(ops.run_op("upload", {"ref": "e4", "path": target}, _ctx(fake)))
+        out = run(run_upload(_ctx(fake), {"ref": "e4", "path": target}))
     assert out["code"] == "path_refused" and probed == []
     assert _set_files_calls(fake) == []

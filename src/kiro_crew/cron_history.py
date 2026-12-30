@@ -461,7 +461,8 @@ class CronRunRecord:
     started_at: float = 0.0
     finished_at: float = 0.0
     duration_ms: int = 0
-    status: str = "success"  # "success" | "failure" | "timeout" | "cancelled" | "held"
+    # "success" | "failure" | "timeout" | "cancelled" | "held" | "skipped" | "stopped"
+    status: str = "success"
     summary: str = ""
     trace: str = ""
     error: str = ""
@@ -668,7 +669,9 @@ class CronHistoryStore:
     def _job_path(self, job_id: str) -> Path:
         path = (self._dir / f"{job_id}.jsonl").resolve()
         if path.parent != self._dir.resolve():
-            raise ValueError(f"Path traversal blocked: {job_id!r}")
+            from kiro_crew.invalid_name import InvalidNameError
+
+            raise InvalidNameError(f"Path traversal blocked: {job_id!r}")
         return path
 
     def _lock_path(self) -> Path:
@@ -703,8 +706,9 @@ class CronHistoryStore:
         record.summary = truncate_summary(record.summary, self._summary_cap)
         # The trace cap is in bytes, so the trace is measured and cut as UTF-8: a
         # character count keeps three times the cap of Chinese, Japanese or Korean.
+        # A 0 cap means no limit, as it does on the record caps (``_trim_file``).
         encoded = record.trace.encode("utf-8", "surrogatepass")
-        if len(encoded) > self._trace_cap:
+        if self._trace_cap > 0 and len(encoded) > self._trace_cap:
             head = encoded[: self._trace_cap]
             # Whole characters only: while the first byte left out continues a
             # character (0b10xxxxxx), that character is left out whole.

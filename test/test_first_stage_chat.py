@@ -244,6 +244,23 @@ async def test_each_chat_is_built_once_and_stays_the_same(tmp_path, monkeypatch,
 
 
 @pytest.mark.asyncio
+async def test_a_page_asked_for_at_the_start_reads_no_whole_transcript(
+    tmp_path, monkeypatch, home
+) -> None:
+    await asyncio.to_thread(_fill, home, B)
+    whole: list[str] = []
+    monkeypatch.setattr(
+        ConversationLog, "read_messages_chained_full", lambda _log, key: whole.append(key)
+    )
+    async with opened(tmp_path, monkeypatch) as at:
+        await finished(at.stage.open_chats(), "the first chats")
+        answer = await at.ask(_chat(B, "?limit=5"), cookie=at.cookie())
+        assert not at.stage.runner._whole_answers
+    assert answer.status == 200
+    assert len(body_of(answer)["messages"]) == 5 and whole == []
+
+
+@pytest.mark.asyncio
 async def test_a_filed_chat_no_registry_lists_is_read_too(tmp_path, monkeypatch, home) -> None:
     write_chat(home, FILED, folder_id="f1")
     async with opened(tmp_path, monkeypatch) as at:

@@ -25,8 +25,11 @@ servers.
 A server you add in MCP Servers runs all its tools without asking, so they say
 **Always allow** from the start. Choose **Ask** for a tool you want to be asked about.
 The server's other tools stay as they are, also after you switch it off and on again.
-**Ask** is greyed out where something else allows the tools, such as for Kiro Crew's own
-server or an app's.
+**Ask** is greyed out where something else allows the tool: Kiro Crew's own server, an
+app's, a pattern in `hooks.auto_approve_tools`, or the file of another default agent you
+chose. The line above the tools names the file; change it there to be asked. A rule in
+your own `permissions.yaml` is not read here, so a tool it allows can say **Ask** and
+still run.
 
 Always allow covers one tool by its exact name. When it is greyed out, the
 reason is shown above the tool list (on the card, under the choice). For

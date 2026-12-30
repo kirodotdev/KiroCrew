@@ -25,11 +25,12 @@ from jsonschema import Draft202012Validator
 from member_memory_helpers import forget_declared_stores, write_member_home
 from test_crew_api_grant_turn import _identity
 from test_crew_api_responses import _hermetic_home  # noqa: F401 -- autouse fixture
+from test_crewmate_mode_follow import EVERY_CASE, READERS, change_by, runs_on, timed_grant_left
 
 from kiro_crew import crew_pause
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config.live import ConfigChange
-from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache
+from kiro_crew.config.loader import KiroCrewConfig, _invalidate_config_cache, config_path
 from kiro_crew.dashboard import app_bot_wake, chat_runner, create_rate_limit
 from kiro_crew.dashboard import crew_api_instance_events as instance_events
 from kiro_crew.dashboard import crew_api_owner_bot_wake as owner_wake
@@ -768,6 +769,118 @@ def _break_a_settings_file(monkeypatch: Any, name: str) -> Any:
 
     save('{"agents": {')
     return lambda: save(before)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda agents: agents[BOT].update(approval_mode=""),
+        lambda agents: agents.pop(BOT),
+        lambda agents: agents[BOT].update(member_id="made-again"),
+    ],
+    ids=["approval-mode-cleared", "deleted", "made-again-under-the-name"],
+)
+async def test_a_ref_ends_as_the_change_is_read_and_a_mode_set_back_does_not_run_it(
+    world, change
+) -> None:
+    await world.wake("first")
+    await world.started()
+    await world.wake("b")
+    await world.held_back()
+    before = json.loads(config_path().read_text(encoding="utf-8"))["agents"]
+    had = KiroCrewConfig.load()
+    _edit_config(change)
+    cleared = KiroCrewConfig.load()
+    owner_wake.recheck(world.state, had, cleared)
+    assert world.waiting == [], "the turn that runs does not hold the end back"
+    await async_wait_until(lambda: _ends() == [("b", "cancelled")])
+    assert world.slot.running, "the turn that runs is left alone"
+    _edit_config(lambda agents: agents.update(before))
+    owner_wake.recheck(world.state, cleared, KiroCrewConfig.load())
+    world.end()
+    await world.over()
+    assert len(world.turns) == 1
+    # A wake sent after the mode is back runs.
+    assert (await world.wake("c"))[1]["status"] == "started"
+
+
+@pytest.mark.asyncio
+async def test_a_changed_mode_keeps_a_waiting_ref(world) -> None:
+    await world.open()
+    world.busy()
+    await world.wake()
+    await world.held_back()
+    had = KiroCrewConfig.load()
+    _edit_config(lambda agents: agents[BOT].update(approval_mode="trust"))
+    owner_wake.recheck(world.state, had, KiroCrewConfig.load())
+    assert world.waiting == ["a"]
+
+
+@READERS
+@EVERY_CASE
+@pytest.mark.asyncio
+async def test_a_waiting_ref_runs_on_what_the_chat_runs_on_as_it_starts(
+    world, reader, case
+) -> None:
+    from kiro_crew.dashboard import crewmate_approval
+
+    before, _saved, grant, written, expected = case
+
+    def _write(mode: str) -> None:
+        _edit_config(lambda agents: agents[BOT].update(approval_mode=mode))
+
+    async def _turn_starts() -> None:
+        config = await asyncio.to_thread(KiroCrewConfig.load)
+        await crewmate_approval.settle_for_turn(world.state, world.slot, config, None)
+
+    _write(before)
+    await world.wake("first")
+    await world.started()
+    await _turn_starts()
+    await world.wake("b")
+    await world.held_back()
+    had = KiroCrewConfig.load()
+    await change_by(case, world.state, world.slot, BOT, _write)
+    if reader == "watcher":
+        now = KiroCrewConfig.load()
+        owner_wake.recheck(world.state, had, now)
+        path = f"agents.{BOT}.approval_mode"
+        change = ConfigChange(old=had, new=now, changed=frozenset({path}))
+        await crewmate_approval.follow_changed_profiles(world.state, change)
+    world.end()
+    await world.started(2)
+    assert "#b." in world.turns[1]["prompt"]
+    await _turn_starts()
+    assert runs_on(world.slot) == expected
+    assert await timed_grant_left() is (grant == "live" and not written)
+
+
+@pytest.mark.asyncio
+async def test_a_ref_accepted_since_the_watchers_read_is_kept(world) -> None:
+    """The Bot had no mode as the watcher read an edit; one was set, and a wake accepted, then."""
+    await world.open()
+    world.busy()
+    _edit_config(lambda agents: agents[BOT].update(approval_mode=""))
+    unset = KiroCrewConfig.load()
+    _edit_config(lambda agents: agents[BOT].update(approval_mode="trust"))
+    await world.wake()
+    await world.held_back()
+    owner_wake.recheck(world.state, unset, unset)
+    assert world.waiting == ["a"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["config.json", "config.local.json"])
+async def test_an_unreadable_file_ends_no_waiting_ref(world, monkeypatch, name) -> None:
+    await world.open()
+    world.busy()
+    await world.wake()
+    await world.held_back()
+    had = KiroCrewConfig.load()
+    _break_a_settings_file(monkeypatch, name)
+    owner_wake.recheck(world.state, had, KiroCrewConfig.load())
+    assert world.waiting == ["a"]
 
 
 @pytest.mark.asyncio
@@ -1564,16 +1677,18 @@ async def test_the_settings_watcher_looks_at_the_waiting_refs(monkeypatch) -> No
     from kiro_crew.dashboard.server import _register_config_watch
 
     looked: list[Any] = []
-    monkeypatch.setattr(owner_wake, "recheck", looked.append)
+    monkeypatch.setattr(owner_wake, "recheck", lambda *args: looked.append(args))
     state = SimpleNamespace(
         workflow_service=None, channel_manager=None, set_dynamic_cards_enabled=lambda *_a: None
     )
     app = web.Application()
     _register_config_watch(app, state, None)
-    sub = next(s for s in app["config_watch_subscriptions"] if s.name == "owner_bot_wakes")
-    cfg = KiroCrewConfig()
-    sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"agents"})))
-    assert looked == [state]
+    # First: a wake accepted while another applier waits is not judged by the older read.
+    sub = app["config_watch_subscriptions"][0]
+    assert sub.name == "owner_bot_wakes"
+    old, new = KiroCrewConfig(), KiroCrewConfig()
+    sub.callback()(ConfigChange(old=old, new=new, changed=frozenset({"agents"})))
+    assert looked == [(state, old, new)]
 
 
 # ── sent twice, and a restart ──

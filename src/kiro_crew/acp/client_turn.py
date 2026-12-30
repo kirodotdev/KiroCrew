@@ -41,6 +41,7 @@ from typing import TYPE_CHECKING, AsyncGenerator, AsyncIterator, Callable
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import (
+    antigravity_mcp_failure,
     batch_guard,
     claude_queued_steer,
     client_mimocode_session,
@@ -89,6 +90,7 @@ from kiro_crew.acp.prompt_blocks import (
     build_prompt_blocks,
     command_drops_pictures,
 )
+from kiro_crew.acp.request_limit_admission import gated_send, gated_stream
 from kiro_crew.acp.session_handle_native_children import (
     NATIVE_CHILD_ROSTER_CAP,
     closed_child_sid,
@@ -143,6 +145,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST,
     ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR,
     ACP_BACKENDS_INLINE_COMPACTION,
+    ACP_BACKENDS_MCP_FAILURE_ENDS_TURN,
     ACP_BACKENDS_RELOAD_DISPOSED_SESSION,
     prompt_command_issue,
 )
@@ -659,6 +662,8 @@ async def _prompt_loop(
             if self._settle_steering_answer(msg):
                 continue
 
+            if self.backend in ACP_BACKENDS_MCP_FAILURE_ENDS_TURN:  # a server that did not load
+                await antigravity_mcp_failure.raise_if_turn_ends_on_it(self, msg, req_id, remaining)
             action = self._process_message(msg, req_id)
             if self.backend == ACP_BACKEND_MIMOCODE:
                 # A grant ``approve_tool`` refused under an ``mcp`` control installed
@@ -776,6 +781,7 @@ async def _consult_liveness_model_wait(self: AcpClient) -> tuple[str, str]:
 # ── Public API ──
 
 
+@gated_send
 async def send_message(self: AcpClient, message: str, timeout: float | None = None) -> str:
     """Send a prompt and return the full response text."""
     timeout = await _effective_prompt_timeout_async(timeout)
@@ -945,6 +951,7 @@ async def send_message_stream(
 _ANSWER_KINDS = frozenset({EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK, EVENT_TOOL_CALL, EVENT_COMPLETE})
 
 
+@gated_stream
 async def stream_events(
     self: AcpClient,
     message: str,
@@ -1425,6 +1432,8 @@ async def _dispatch_events(
                         self.last_prompt_stats.text_chunks += 1
                         self._stale_eligible = not self._active_tool_calls.possibly_open
                         self._prompt_or_tool_seen = True
+                    else:
+                        self.last_prompt_stats.thinking_chunks += 1
                     yield AcpEvent(
                         kind=kind,
                         text=chunk,

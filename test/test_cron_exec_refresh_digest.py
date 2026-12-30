@@ -222,7 +222,7 @@ async def test_a_refresh_that_ended_on_a_recording_refusal_is_not_counted(
                 await cb(job)
     assert job.enabled is True and job.consecutive_failures == 0
     # A skipped run: its own row says why, and the previous outcome stands.
-    assert job.run_skipped is True
+    assert job.run_skipped is True and job.run_row == "success"  # it ran
     assert job.last_result.startswith("Skipped:") and code in job.last_result
 
 

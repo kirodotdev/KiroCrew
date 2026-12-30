@@ -128,6 +128,8 @@ export interface ChatInputProps {
    *  message fired now would leave without the file, which would then land in
    *  the emptied composer as a stray attachment. */
   holdSend?: boolean
+  /** What `holdSend` waits for, in words, when it is not an attachment. */
+  holdSendReason?: string
   /** The slot this composer's uploads run in: each one in flight shows as a
    *  chip above the composer with its own status and cancel. */
   uploadSlot?: string | null
@@ -491,6 +493,8 @@ export interface ChatInputProps {
   onAutomationChange?: (automation: AutomationRecord | null) => void
   automationCreationReady?: boolean
   automationSnapshotFailed?: boolean
+  /** No loop is known and the per-slot read has not proven there is none. */
+  automationAbsenceUnproven?: boolean
   /** Session routing mode; crew/member cannot host direct monitor turns. */
   sessionMode?: string
   /** Send-key mode. Omitted means the user's stored Settings -> Chat ->

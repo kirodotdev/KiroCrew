@@ -196,8 +196,7 @@ def _tool_catalog(wake_hint: str = "") -> list[dict[str, Any]]:
                         '"min hour dom month dow" where dow: 0=Sun,1=Mon..6=Sat '
                         '(e.g. "0 9 * * 1-5" for weekdays at 9AM, '
                         '"30 15 * * 2,4" for Tue/Thu at 3:30PM), evaluated in '
-                        "the job's timezone (default: the global config "
-                        "timezone, then 'local')",
+                        "the job's timezone",
                     },
                     "at": {
                         "type": "number",
@@ -206,18 +205,17 @@ def _tool_catalog(wake_hint: str = "") -> list[dict[str, Any]]:
                     "delay": {
                         "type": "number",
                         "description": "Seconds from now for one-shot job (e.g. 120 for 2 minutes). "
-                        "Converted to 'at' internally. Prefer this over 'at'.",
+                        "Prefer this over 'at'.",
                     },
                     "at_time": {
                         "type": "string",
-                        "description": "Human time string for one-shot job, parsed server-side. "
-                        "Examples: '5pm', '17:00', 'tomorrow 9:30am', 'in 2 hours', "
-                        "'in 3 days', '2026-03-28 14:00'. A clock time, and a relative "
-                        "day or week count, is read in 'timezone' when given, "
-                        "else the global config timezone, then 'local'. An ISO 8601 "
-                        "time with its own zone ('2026-03-28T14:00:00Z', "
-                        "'2026-03-28T14:00+02:00') names an instant and ignores 'timezone'. "
-                        "Prefer this over 'at' for absolute times.",
+                        "description": "Human time string for a one-shot job, parsed server-side: '5pm', "
+                        "'17:00', 'tomorrow 9:30am', 'in 2 hours', 'in 3 days', "
+                        "'2026-03-28 14:00'. A clock time, and a relative day or week "
+                        "count, is read in the job's timezone. An ISO 8601 time with its "
+                        "own zone ('2026-03-28T14:00:00Z', '2026-03-28T14:00+02:00') names "
+                        "an instant and ignores it. Prefer this over 'at' for absolute "
+                        "times.",
                     },
                     "channel": {
                         "type": "string",
@@ -232,11 +230,11 @@ def _tool_catalog(wake_hint: str = "") -> list[dict[str, Any]]:
                     },
                     "thread_ts": {
                         "type": "string",
-                        "description": "Slack thread timestamp to reply in. "
-                        "Use with channel to post results as a thread reply instead of a new message. "
-                        "When omitted and the cron is scheduled from inside a Slack thread in the "
-                        "same channel it posts to, it DEFAULTS to the caller's own thread. "
-                        "Pass an empty string to opt out and deliver at the channel top level.",
+                        "description": "Slack thread timestamp: with channel, results are posted "
+                        "as a reply in that thread. When omitted and the cron is "
+                        "scheduled from inside a Slack thread in the same channel "
+                        "it posts to, it DEFAULTS to the caller's own thread. An "
+                        "empty string opts out: the channel top level.",
                     },
                     "agent": {
                         "type": "string",
@@ -266,10 +264,10 @@ def _tool_catalog(wake_hint: str = "") -> list[dict[str, Any]]:
                     },
                     "model": {
                         "type": "string",
-                        "description": "Model override for this job (canonical key or provider id, "
-                        "e.g. 'sonnet', 'opus'). Empty or omitted inherits from the agent config "
-                        "or global default. Applies when the job's session is created; a running "
-                        "persistent session keeps its current model until it is reset.",
+                        "description": "Model override for this job (canonical key or provider id, e.g. "
+                        "'sonnet', 'opus'). Omitted: the agent config's, or the global "
+                        "default. Applies when the job's session is created; a running "
+                        "persistent session keeps its model until it is reset.",
                     },
                     "skip_dates": {
                         "type": "array",
@@ -279,11 +277,10 @@ def _tool_catalog(wake_hint: str = "") -> list[dict[str, Any]]:
                     },
                     "timezone": {
                         "type": "string",
-                        "description": "IANA timezone for cron expression evaluation, an at_time "
-                        "clock time, and skip_dates (e.g. 'America/New_York'), or 'local' to follow "
-                        "the time zone of the computer Kiro Crew runs on, wherever it travels. Cron "
-                        "hour/minute fields and an at_time such as '9am' are interpreted in this "
-                        "timezone. Falls back to the global config timezone, then to 'local'.",
+                        "description": "IANA timezone in which cron_expr, an at_time clock time and "
+                        "skip_dates are read (e.g. 'America/New_York'), or 'local' to "
+                        "follow the computer Kiro Crew runs on, wherever it travels. "
+                        "Falls back to the global config timezone, then to 'local'.",
                     },
                     "folder": {
                         "type": "string",
@@ -299,31 +296,30 @@ def _tool_catalog(wake_hint: str = "") -> list[dict[str, Any]]:
                     },
                     "persistent_session": {
                         "type": "boolean",
-                        "description": "Whether this cron reuses one agent session across "
-                        "runs (True, default) or opens a fresh session per run (False). "
-                        "Either way the session is the job's own, not the chat that "
-                        "scheduled it. "
-                        "Set False for polling/scanner jobs with no conversational state — "
-                        "avoids unbounded context growth. Set True (or omit) for "
-                        "jobs that should remember their own prior runs.",
+                        "description": "Whether runs reuse one agent session (True, default) or each "
+                        "opens a fresh one (False). Either way the session is the job's "
+                        "own, not the chat that scheduled it. Set False for "
+                        "polling/scanner jobs with no conversational state, to avoid "
+                        "unbounded context growth; True for jobs that should remember "
+                        "their own prior runs.",
                     },
                     "new_chat_per_run": {
                         "type": "boolean",
-                        "description": "When true, every run opens its own dashboard chat "
-                        "tab on its own fresh session, so the user can review that run and "
-                        "reply to it alone (default false). Implies persistent_session false "
-                        "when that is omitted. Agent crons only; hide_in_chat still wins. "
-                        "Use it only for infrequent jobs: every run keeps a tab, so the "
-                        "schedule must leave at least 24 hours between runs or it is refused.",
+                        "description": "When true, every run opens its own dashboard chat tab on a fresh "
+                        "session, so the user can review that run and reply to it alone "
+                        "(default false). Implies persistent_session false when that is "
+                        "omitted. Agent crons only; hide_in_chat still wins. For "
+                        "infrequent jobs: every run keeps a tab, so runs less than 24 "
+                        "hours apart are refused.",
                     },
                     "on_tab_close": {
                         "type": "string",
                         "enum": ["resume", "fresh"],
                         "description": "What the job's chat tab shows when a run reopens it "
-                        "after the user closed it: 'resume' (default) brings its history back; "
-                        "'fresh' reopens the tab empty and lists the messages it hid in History "
-                        "as a chat of their own. The agent's memory of earlier runs is unchanged. "
-                        "Applies to the job's own tab (a persistent job).",
+                        "after the user closed it: 'resume' (default) its history; 'fresh' "
+                        "an empty tab, with the messages it hid listed in History as a "
+                        "chat of their own. The agent's memory of earlier runs is "
+                        "unchanged. For the job's own tab (a persistent job).",
                     },
                     "minimal_context": {
                         "type": "boolean",
@@ -334,12 +330,16 @@ def _tool_catalog(wake_hint: str = "") -> list[dict[str, Any]]:
                     },
                     "hide_in_chat": {
                         "type": "boolean",
-                        "description": "When true, this cron's runs do NOT appear as a chat "
-                        "session in the dashboard active-session list (default false). Set true "
-                        "for fire-and-forget jobs (digests, cleanups, polling) so they stay out "
-                        "of the Chats sidebar — the result still goes to Slack/dashboard "
-                        "notification and the History tab. Only applies to agent crons "
-                        "(LLM jobs with a message); script/command crons never create a slot.",
+                        "description": "When true, this cron's runs do not appear in the dashboard's "
+                        "Chats sidebar (default false). For fire-and-forget jobs (digests, "
+                        "cleanups, polling): the result still goes to Slack/dashboard "
+                        "notification and the History tab. Agent crons only; "
+                        "script/command crons have no chat.",
+                    },
+                    "works_in_apps": {
+                        "type": "boolean",
+                        "description": "Only from the Ask Kiro Crew panel: the job works in the user's "
+                        "apps. Set nothing else but name, message and the time.",
                     },
                     "strict_schedule": {
                         "type": "boolean",
@@ -349,28 +349,26 @@ def _tool_catalog(wake_hint: str = "") -> list[dict[str, Any]]:
                     },
                     "script": {
                         "type": "string",
-                        "description": "Python callable path for code-based cron execution "
-                        "(bypasses LLM entirely). Format: "
-                        "'~/.kiro/crew/crons/file.py:function'. Scripts must be under "
-                        "~/.kiro/crew/crons/. Function receives a "
-                        "ScriptContext and can raise Skip() to retry or Done() to "
+                        "description": "Python callable run with no LLM: "
+                        "'~/.kiro/crew/crons/file.py:function', under "
+                        "~/.kiro/crew/crons/. The function receives a "
+                        "ScriptContext, with 'message' as ctx.message (used for "
+                        "arguments). It can raise Skip() to retry or Done() to "
                         "remove the job. Use ctx.notify() to deliver messages, and "
                         "ctx.open_session() / ctx.send_to_session() / "
                         "ctx.set_session_mode() to open, seed and set the approval "
                         "mode (trust or trust_reads) of a dashboard session (never "
                         "shell out to 'kirocrew token'; the sandboxed child is "
-                        "refused). ctx.send_to_session() and ctx.set_session_mode() "
-                        "reach only sessions this cron created: a session another "
-                        "creator made, the chat that armed the job included, is "
-                        "refused with not_creator, and ctx.set_session_mode() "
-                        "refuses a closed session as unknown slot. "
-                        "ctx.send_to_session() on a name no session uses yet "
-                        "opens a new session for this cron. A Bot's cron is refused "
-                        "these three calls with member_scope_denied; "
-                        'ctx.notify(text, session="origin") instead starts or queues '
-                        "a turn in the chat that owns the job if that chat is reachable. "
-                        "When set, 'message' is passed to the script as ctx.message "
-                        "(used for arguments) rather than being sent to an LLM.",
+                        "refused). ctx.send_to_session() and "
+                        "ctx.set_session_mode() reach only sessions this cron "
+                        "created: a session another creator made, the chat that "
+                        "armed the job included, is refused with not_creator, and "
+                        "ctx.set_session_mode() refuses a closed session as "
+                        "unknown slot. ctx.send_to_session() on a name no session "
+                        "uses yet opens a new one. A Bot's cron is refused these "
+                        "three calls with member_scope_denied; ctx.notify(text, "
+                        'session="origin") instead starts or queues a turn in the '
+                        "chat that owns the job if that chat is reachable.",
                     },
                     "command": {
                         "type": "string",
@@ -387,11 +385,9 @@ def _tool_catalog(wake_hint: str = "") -> list[dict[str, Any]]:
                     },
                     "timeout_secs": {
                         "type": "integer",
-                        "description": "Per-wake execution budget in seconds "
-                        "(1..86400; the asyncio deadline for one run of this "
-                        "job, default 1800). Distinct from 'timeout', which "
-                        "bounds only script/command subprocesses. Raise it for "
-                        "agents whose single wake legitimately outgrows 30 min.",
+                        "description": "Seconds one run of this job may take (1..86400, default 1800). "
+                        "Distinct from 'timeout', which bounds only script/command "
+                        "subprocesses. Raise it for an agent whose run needs more.",
                     },
                     "auto_pause_after_failures": {
                         "type": "integer",

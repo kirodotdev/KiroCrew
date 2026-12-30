@@ -120,13 +120,14 @@ def _global_mcp_specs() -> dict[str, Any]:
     ambient servers off switch off none.
     """
     from kiro_crew.config.paths import kiro_home
+    from kiro_crew.mcp_file_save import HalfSaved, read_settled
 
     path = kiro_home() / "settings" / "mcp.json"
     try:
-        raw = read_bytes_with_retry(path)
+        raw = read_settled(path, lambda: read_bytes_with_retry(path))
     except FileNotFoundError:
         return {}
-    except OSError as exc:
+    except (OSError, HalfSaved) as exc:
         raise AmbientMcpUnreadable(f"{path.name} cannot be read ({type(exc).__name__})") from exc
     try:
         text = strip_utf8_bom(raw.decode("utf-8"))
