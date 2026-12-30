@@ -1,6 +1,6 @@
 """An instance's own memory as a sync pass reads it.
 
-A pass reads every saved item of every store the instance sends: the rows of the
+A pass reads a bounded inventory from each store the instance sends: the rows of the
 store's index through Crew's own memory provider
 (:data:`kiro_crew.memory_provider.builtin.BUILTIN`), the adapter the owner's item
 routes, moves and exports use, and the store's Markdown layer (its two documents and
@@ -31,6 +31,9 @@ from kiro_crew.memory_provider.contract import (
     ProviderScope,
     ProviderUnavailable,
 )
+
+#: Provider pages read from each store before giving the other stores a turn.
+_PAGES_PER_STORE = 8
 
 # Where the index keeps the tombstone of a row Crew itself removed.
 _TOMBSTONES = kinds.handlers(
@@ -98,7 +101,7 @@ class LocalMemory(Protocol):
     """What a pass needs of the instance's memory."""
 
     async def items(self) -> list[LocalItem]:
-        """Every saved item of a sent kind, of every store."""
+        """The inventory slice of each included store."""
         ...
 
     async def confirmed_deletions(self, missing: set[str]) -> set[str]:
@@ -110,6 +113,7 @@ class StoreLocal:
     """One store (``""`` for the global store) through Crew's own provider."""
 
     def __init__(self, store: str, label: str, member_id: str | None = None) -> None:
+        self.next_cursor: str | None = None
         self.store = store
         self.label = label
         self._scope = ProviderScope(
@@ -136,8 +140,8 @@ class StoreLocal:
             raise ProviderUnavailable("Crew's memory index is not ready")
         return vectors
 
-    def _semantic_rows(self) -> dict[str, _SemanticRow]:
-        """Every live lesson and fact row, each read whole by one statement.
+    def _semantic_rows(self, keys: tuple[str, ...]) -> dict[str, _SemanticRow]:
+        """The listed live lesson and fact rows, each read whole by one statement.
 
         A row gives its item, the value JSON the record carries and the recall policy
         that belongs to it, so the three cannot come from different moments of the row.
@@ -155,8 +159,9 @@ class StoreLocal:
         native = ",".join("s." + k for k in _NATIVE_COLUMNS)
         rows = vectors._fetch_all_locked(
             f"SELECT {native},{policy}{extra} FROM {table} s LEFT JOIN memory_record_meta m "
-            f"ON m.record_id='key:' || s.key WHERE s.is_deleted=0{condition}",
-            (),
+            f"ON m.record_id='key:' || s.key WHERE s.is_deleted=0{condition} "
+            f"AND s.key IN ({','.join('?' for _ in keys)})",
+            keys,
         )
         found = {}
         for row in rows:
@@ -191,15 +196,34 @@ class StoreLocal:
                 deleted.add(item_id)
         return deleted
 
-    async def items(self) -> list[LocalItem]:
-        from kiro_crew.memory_cloud_sync.restore_episode import local_episodes
+    async def items(self, cursor: str | None = None) -> list[LocalItem]:
         from kiro_crew.memory_provider.builtin import BUILTIN
-        from kiro_crew.memory_provider.migration import iter_items
+        from kiro_crew.memory_provider.migration import iter_pages
 
-        rows = await asyncio.to_thread(self._semantic_rows)
-        episodes = await asyncio.to_thread(lambda: local_episodes(self._vectors()))
         found: list[LocalItem] = []
-        async for item in iter_items(BUILTIN, self._scope):
+        pages = 0
+        async for items, self.next_cursor in iter_pages(BUILTIN, self._scope, cursor=cursor):
+            found.extend(await asyncio.to_thread(self._index_items, items))
+            pages += 1
+            if pages == _PAGES_PER_STORE:
+                break
+        found.extend(await asyncio.to_thread(self._markdown))
+        return found
+
+    def _index_items(self, items: list[MemoryItem]) -> list[LocalItem]:
+        from kiro_crew.memory_cloud_sync.restore_episode import local_episodes
+
+        keys = [
+            (kind, kind.key(item.id))
+            for item in items
+            if (kind := kinds.classify(item.kind, item.id))
+        ]
+        semantic = tuple(key for kind, key in keys if kind.carry == kinds.CARRY_VALUE)
+        episodic = tuple(key for kind, key in keys if kind.carry == kinds.CARRY_EPISODE)
+        rows = self._semantic_rows(semantic) if semantic else {}
+        episodes = local_episodes(self._vectors(), episodic) if episodic else {}
+        found: list[LocalItem] = []
+        for item in items:
             kind = kinds.classify(item.kind, item.id)
             if kind is None or not kind.sent or kind in kinds.MARKDOWN:
                 # Not a kind a pass sends; or Markdown, which is read once below.
@@ -219,7 +243,6 @@ class StoreLocal:
                 value = row.value
                 item = replace(read, meta={**read.meta, **row.details})
             found.append(LocalItem(self.label, item, value))
-        found.extend(await asyncio.to_thread(self._markdown))
         return found
 
     def _markdown(self) -> list[LocalItem]:
@@ -256,8 +279,15 @@ def _index_access() -> Iterator[None]:
 class InstanceLocal:
     """Every store the instance sends, as one memory."""
 
-    def __init__(self, stores: list[StoreLocal]) -> None:
+    def __init__(self, stores: list[StoreLocal], cursors: dict[str, str] | None = None) -> None:
+        self._cursors = cursors or {}
         self._stores = {store.label: store for store in stores}
+
+    @property
+    def next_cursors(self) -> dict[str, str]:
+        return {
+            label: store.next_cursor for label, store in self._stores.items() if store.next_cursor
+        }
 
     @property
     def labels(self) -> list[str]:
@@ -267,7 +297,7 @@ class InstanceLocal:
         found: list[LocalItem] = []
         with _index_access():
             for label in sorted(self._stores, key=lambda name: (name != GLOBAL_STORE, name)):
-                found.extend(await self._stores[label].items())
+                found.extend(await self._stores[label].items(self._cursors.get(label)))
         return found
 
     async def confirmed_deletions(self, missing: set[str]) -> set[str]:

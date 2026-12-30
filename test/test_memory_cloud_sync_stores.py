@@ -103,6 +103,28 @@ def test_every_store_of_the_home_is_in_the_instances_namespace_under_its_own_lab
     assert sorted(home.bff.records) == sorted(["CREW-INSTANCES", home.namespace])
 
 
+def test_large_inventory_resumes_without_blocking_other_stores(home, monkeypatch) -> None:
+    from dataclasses import replace
+
+    from kiro_crew.memory_provider import builtin, migration
+
+    monkeypatch.setattr(migration, "MAX_ITEMS", 2)
+    monkeypatch.setattr(builtin, "CAPABILITIES", replace(builtin.CAPABILITIES, max_page=1))
+    for number in range(12):
+        _put("default", NewItem(kind="fact", text=f"fact {number}", title=f"user.f{number}"))
+    _put("member-alice", NewItem(kind="fact", text="alice fact", title="user.alice"))
+
+    home.run()
+    first = _by_store(home)
+    assert first["member:alice"] == ["alice fact"]
+    assert 0 < len(first["global"]) < 12
+    for _ in range(12):
+        assert home.run()["pushed_removed"] == 0
+        if len(_by_store(home)["global"]) == 12:
+            break
+    assert _by_store(home)["global"] == sorted(f"fact {number}" for number in range(12))
+
+
 def test_unreadable_member_store_never_deletes_a_previously_uploaded_item(
     home, monkeypatch
 ) -> None:

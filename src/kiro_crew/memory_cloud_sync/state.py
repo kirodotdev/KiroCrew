@@ -94,6 +94,8 @@ class SyncState:
 
     listing_check: ListingCheck | None = None
 
+    inventory_cursors: dict[str, str] = field(default_factory=dict)
+
     def __post_init__(self) -> None:
         self._by_local = {
             row.local_id: row.record_id
@@ -150,6 +152,7 @@ class SyncState:
     def reset(self, sign_in: str) -> None:
         """Forget everything: the state now belongs to the sign-in *sign_in*."""
         self.sign_in = sign_in
+        self.inventory_cursors.clear()
         self.cursor = None
         self.listing_check = None
         self.rows = {}
@@ -165,6 +168,8 @@ class SyncState:
             "cursor": self.cursor,
             "rows": [asdict(row) for row in self.rows.values()],
         }
+        if self.inventory_cursors:
+            body["inventory_cursors"] = self.inventory_cursors
         if self.listing_check is not None:
             body["listing_check"] = asdict(self.listing_check)
         from kiro_crew import platform_compat
@@ -250,6 +255,9 @@ def load(path: Path) -> SyncState:
         ):
             raise ValueError("the sync state holds an invalid listing check")
         check = ListingCheck(target, remaining)
+    inventory = raw.get("inventory_cursors", {})
+    if not isinstance(inventory, dict) or not all(isinstance(c, str) for c in inventory.values()):
+        raise ValueError("the sync state holds invalid inventory cursors")
     cursor = raw.get("cursor")
     sign_in = raw.get("sign_in")
     return SyncState(
@@ -258,4 +266,5 @@ def load(path: Path) -> SyncState:
         cursor=cursor if isinstance(cursor, str) and cursor else None,
         rows=rows,
         listing_check=check,
+        inventory_cursors=inventory,
     )

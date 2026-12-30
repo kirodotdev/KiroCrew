@@ -206,7 +206,7 @@ def test_turning_sync_off_between_two_uploads_of_a_round_sends_nothing_after_it(
     local = FakeInstance()
     local.save(NewItem(kind="fact", text="Eastern time", title="user.timezone"))
     local.save(NewItem(kind="fact", text="Tabs", title="user.indent"))
-    monkeypatch.setattr(service, "InstanceLocal", lambda stores: local)
+    monkeypatch.setattr(service, "InstanceLocal", lambda stores, cursors: local)
     monkeypatch.setattr(engine, "WRITE_PAUSE_SECS", 0.0)
     reach_service = kiro_calls.call_kiro_as_crew
     uploads: list[str] = []
@@ -888,7 +888,7 @@ def _registered_with_one_item_to_send(home, monkeypatch, *, enrolls: bool) -> Si
     sign_in = signed_login(monkeypatch, bff)
     local = FakeInstance()
     monkeypatch.setattr(service, "targets", lambda: [])
-    monkeypatch.setattr(service, "InstanceLocal", lambda stores: local)
+    monkeypatch.setattr(service, "InstanceLocal", lambda stores, cursors: local)
     monkeypatch.setattr(engine, "WRITE_PAUSE_SECS", 0.0)
     first = asyncio.run(service.run_round())
     assert first["stopped"] == "" and "error" not in first, first
@@ -955,7 +955,7 @@ def test_a_refused_item_write_in_the_round_that_registers_writes_no_second_regis
     local = FakeInstance()
     local.save(NewItem(kind="fact", text="Eastern time", title="user.timezone"))
     monkeypatch.setattr(service, "targets", lambda: [])
-    monkeypatch.setattr(service, "InstanceLocal", lambda stores: local)
+    monkeypatch.setattr(service, "InstanceLocal", lambda stores, cursors: local)
     monkeypatch.setattr(engine, "WRITE_PAUSE_SECS", 0.0)
 
     status = asyncio.run(service.run_round())
@@ -1264,6 +1264,7 @@ def test_the_status_file_holds_counts_never_memory(rounds) -> None:
     )
 
     assert set(status) <= {
+        "stores_with_more_inventory",
         "started_at",
         "finished_at",
         "next_round_at",

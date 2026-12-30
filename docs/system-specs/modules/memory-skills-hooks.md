@@ -8766,12 +8766,17 @@ was and sends none again. `test_memory_cloud_sync_stores.py` and
 
 **A pass only reads the stores** (`local.py`). A pass reads the index rows through
 `BuiltinMemoryProvider` (`StoreLocal`, one per store; `InstanceLocal` over them), each
-store's lesson and fact values in one query, and the Markdown layer (the two documents and
+store's native values and metadata for the current page, and the Markdown layer (the two documents and
 the history days) through the store's own guarded reader. That reader answers the newest
 366 history days and 8 MiB of a store, so a day older than that when sync is first turned
 on is not sent; a day sent while it was inside the window stays in the account after it
 leaves it. The module has no write: a pass never adds, changes, clears or deletes local
 memory.
+
+A round takes up to eight provider pages from each store. When its writes are drained, it
+checkpoints the next cursor for each unfinished store. A later round resumes there; the
+status counts these stores as `stores_with_more_inventory`. Absence from a page never
+deletes a record without a tombstone in its own store.
 
 **When a round runs** (`service.gateway_visit`, called from the gateway's memory repair
 loop after Dreaming). A round runs every 300 s, 900 s after `throttled` or

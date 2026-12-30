@@ -201,7 +201,9 @@ async def _sync(
         state.sign_in = sign_in
         await asyncio.to_thread(state.save)
 
-    local, memory = InstanceLocal(stores), CloudMemory(namespace, session.call)
+    local, memory = InstanceLocal(stores, state.inventory_cursors), CloudMemory(
+        namespace, session.call
+    )
     try:
         result = await sync_instance(local, memory, state)
     except CloudError as exc:
@@ -212,6 +214,10 @@ async def _sync(
         await _put_instance_record(instance, registry, status, expected_revision=update_revision)
         update_revision = None
         result = await sync_instance(local, memory, state)
+    status["stores_with_more_inventory"] = len(local.next_cursors)
+    if not result.pending and local.next_cursors != state.inventory_cursors:
+        state.inventory_cursors = local.next_cursors
+        await asyncio.to_thread(state.save)
     written = status.get("instance_record_at")
     stale = not isinstance(written, (int, float)) or time.time() - written >= INSTANCE_RECORD_SECS
     if update_revision is not None and (

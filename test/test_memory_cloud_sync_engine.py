@@ -214,13 +214,11 @@ def test_an_unreadable_index_aborts_before_consuming_a_cloud_removal(
     bff.user_deletes(NAMESPACE, FACT.text)
     bff.calls.clear()
 
-    def locked(*_args):
+    def locked(*_args, **_kwargs):
         raise sqlite3.OperationalError("database is locked")
 
     vectors = (
-        SimpleNamespace(algorithm_version="v2", _fetch_all_locked=locked)
-        if failure == "locked"
-        else None
+        SimpleNamespace(algorithm_version="v2", get_lessons=locked) if failure == "locked" else None
     )
     monkeypatch.setattr(
         ContextBuilder, "get_memory_for", lambda **_: SimpleNamespace(vector_store=vectors)

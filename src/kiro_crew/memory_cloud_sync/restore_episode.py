@@ -161,7 +161,7 @@ def episode_from_record(
     )
 
 
-def local_episodes(vectors: Any) -> dict[str, Any]:
+def local_episodes(vectors: Any, ids: tuple[str, ...]) -> dict[str, Any]:
     """Project each row from a single read, preserving distinct conversation and facet ids."""
     from dataclasses import replace
 
@@ -178,14 +178,17 @@ def local_episodes(vectors: Any) -> dict[str, Any]:
     policy_fields = memory_record_metadata._FIELDS
     # All selected fields come from the local schema, never from a snapshot.
     projection = ",".join(policy_fields)
+    placeholders = ",".join("?" for _ in ids)
     policies = {
         r["record_id"]: {key: r[key] for key in policy_fields}
         for r in vectors._fetch_all_locked(
-            f"SELECT record_id,{projection} FROM memory_record_meta WHERE kind='episode'", ()
+            f"SELECT record_id,{projection} FROM memory_record_meta WHERE kind='episode' "
+            f"AND record_id IN ({placeholders})",
+            ids,
         )
     }
     found = {}
-    for record in vectors._fetch_all_locked(sql, ()):
+    for record in vectors._fetch_all_locked(f"{sql} AND id IN ({placeholders})", ids):
         row = dict(record)
         item = _episode_item(row)
         native = {key: row[key] for key in NATIVE_EPISODE_FIELDS if key in row}

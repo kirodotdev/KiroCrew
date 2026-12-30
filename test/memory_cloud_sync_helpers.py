@@ -259,6 +259,7 @@ class FakeInstance:
     """One instance's memory. ``name`` seeds the ids it mints for episodes."""
 
     def __init__(self, name: str = "a") -> None:
+        self.next_cursors: dict[str, str] = {}
         self.name = name
         self.held: dict[str, LocalItem] = {}
         self.tombstones: set[str] = set()
