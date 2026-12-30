@@ -54,20 +54,24 @@ def _parent(state: Any, name: str = "parent", **kwargs: Any) -> Any:
     return slot
 
 
-async def _post(state: Any, path: str, headers: dict | None = None) -> tuple[int, dict]:
+async def _post(
+    state: Any, path: str, headers: dict | None = None, body: dict | None = None
+) -> tuple[int, dict]:
     app = web.Application()
     app["state"] = state
     app.router.add_post("/api/chat/slots/{slot}/fork", chat_fork.api_chat_slot_fork)
     app.router.add_post("/api/chat/slots/{slot}/promote", chat_fork.api_chat_slot_promote)
     async with TestClient(TestServer(as_owner(app))) as client:
-        resp = await client.post(path, json={}, headers=headers or {})
+        resp = await client.post(path, json=body or {}, headers=headers or {})
         return resp.status, await resp.json()
 
 
-async def _fork(state: Any, name: str = "parent", headers: dict | None = None) -> Any:
-    status, body = await _post(state, f"/api/chat/slots/{name}/fork", headers)
-    assert status == 200, body
-    return state._slots[body["key"]]
+async def _fork(
+    state: Any, name: str = "parent", headers: dict | None = None, body: dict | None = None
+) -> Any:
+    status, payload = await _post(state, f"/api/chat/slots/{name}/fork", headers, body)
+    assert status == 200, payload
+    return state._slots[payload["key"]]
 
 
 def _mode(slot: Any) -> str:
@@ -172,9 +176,30 @@ async def test_the_governance_ceiling_holds_the_fork_down(state, _floor_monkeypa
     _floor_monkeypatch.setattr(approval_mode_policy, "clamp_session_mode", lambda m: "normal")
     _parent(state)
 
-    child = await _fork(state)
+    status, payload = await _post(state, "/api/chat/slots/parent/fork")
 
-    assert _mode(child) == "normal"
+    assert status == 200, payload
+    assert _mode(state._slots[payload["key"]]) == "normal"
+    # The reply says so, as New chat's does, for the dashboard's one notice.
+    assert payload["default_mode_refused"] == "policy"
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_moves_during_the_seed_is_refused(state, _floor_monkeypatch) -> None:
+    """The seed suspends; a source whose workspace moved meanwhile is not copied."""
+    parent = _parent(state)
+    before = set(state._slots)
+
+    async def moving_seed(*_a: Any, **_k: Any) -> str:
+        parent.workspace = "elsewhere"
+        return ""
+
+    _floor_monkeypatch.setattr(chat_default_mode, "seed_new_chat", moving_seed)
+
+    status, _payload = await _post(state, "/api/chat/slots/parent/fork")
+
+    assert status != 200
+    assert set(state._slots) == before  # the child was withdrawn
 
 
 @pytest.mark.asyncio
@@ -219,7 +244,20 @@ async def test_a_fork_of_a_surface_mode_chat_is_not_seeded(state) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_relayed_request_gets_no_trust(state) -> None:
+async def test_a_surface_mode_chat_forked_as_a_plain_chat_takes_the_default(state) -> None:
+    _parent(state, mode="side")
+
+    child = await _fork(state, body={"mode": ""})
+
+    assert child.mode == ""
+    assert _mode(child) == "trust"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("default", ["trust", "trust_reads"])
+async def test_a_relayed_request_gets_no_standing_grant(state, cfg, default) -> None:
+    """A pane may give no standing grant: Trust reads stays out too."""
+    cfg.dashboard.default_approval_mode = default
     _parent(state)
 
     child = await _fork(state, headers={PANE_RELAY_MARKER: "1"})

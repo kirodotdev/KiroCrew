@@ -680,19 +680,25 @@ async def api_chat_slot_fork(
     cron_creator = source_creator if is_cron_creator(source_creator, state, cron_creator) else ""
     to_template = await conductor_root_fork_template(source.slot, source.execution)
     seed: "Callable[[_ChatSlot], Awaitable[None]] | None" = None
+    refused: list[str] = []
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
     if not (
         request_app
         or cron_creator
         or request.get(_sandboxed.OWN_SESSION_KEY)
+        # A pane may give no standing grant, Trust reads included (instance_pane_marker).
+        or relayed_by_pane(request)
         or source.execution is None
         # The skips New chat makes for the child this fork is: an app agent's chat
         # (unless a conductor fork drops it) or one on a surface mode.
         or (slot.app_agent_owner and not to_template)
-        or slot.mode not in ("", "member")
+        or (mode_override is None and slot.mode not in ("", "member"))
     ):
         # A person's fork is a new chat they open: it starts on their Default Approval
         # Mode, as New chat does, never on the source chat's own pick. A bot's chat
         # keeps its Profile's mode (``seed_new_chat`` skips a crewmate's execution).
+        from kiro_crew.approval_mode_policy import ensure_resolved, verdict_pending
         from kiro_crew.dashboard.chat_default_mode import seed_new_chat
 
         child_execution = (
@@ -700,9 +706,13 @@ async def api_chat_slot_fork(
             if to_template
             else source.execution
         )
+        if verdict_pending():
+            # Waited out here, not inside the fork's held sidebar push.
+            await asyncio.to_thread(ensure_resolved)
 
         async def _seed(child: "_ChatSlot") -> None:
-            await seed_new_chat(state, request, child, cfg, child_execution)
+            if await seed_new_chat(state, request, child, cfg, child_execution):
+                refused.append("policy")
 
         seed = _seed
 
@@ -767,6 +777,8 @@ async def api_chat_slot_fork(
             # The mode the child was born with (the parent's or a stricter one), so
             # the tab can render the incognito/temporary badge before the slots refresh.
             "memory_mode": result.slot.memory_mode,
+            # As New chat answers: the policy kept the fork below the default mode.
+            **({"default_mode_refused": "policy"} if refused else {}),
         }
     )
 
@@ -1634,6 +1646,13 @@ async def fork_slot(
                 error="fork finalisation failed",
             )
             raise
+        if seed is not None and not _source_identity_unchanged():
+            # The seed suspended: a source that moved meanwhile is refused, as after the bind.
+            await _withdraw_fork_child(state, new_slot, announced=False)
+            return _store_unavailable_response(
+                inherited_store,
+                UnknownMemoryStore("The fork source changed before its history was copied"),
+            )
 
     try:
         for m in copied:
