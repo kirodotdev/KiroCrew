@@ -120,6 +120,17 @@ def test_a_per_user_throttle_parks_on_one_scope_until_the_gate_opens(gate, monke
     assert signal.retry_at == pytest.approx(gate.cool_until_wall())
 
 
+def test_a_retry_after_in_the_frame_sets_the_cool_down_and_the_parked_wake(gate, monkeypatch):
+    from kiro_crew.taskq.adapters import acp_provider
+
+    monkeypatch.setattr(rlg, "gate_enabled", lambda: True)
+    frame = {**_LIVE_FRAME, "message": f"{_LIVE_FRAME['message']} retry-after: 300"}
+    err = _raised(frame)
+    assert gate.cool_remaining() == 300.0
+    signal = acp_provider.classify(err, "provider:acp")
+    assert signal is not None and signal.retry_at == pytest.approx(gate.cool_until_wall())
+
+
 def test_another_backend_s_per_user_throttle_keeps_its_own_scope(gate, monkeypatch):
     from kiro_crew.taskq.adapters import acp_provider
 
@@ -250,7 +261,42 @@ async def test_a_stopped_wait_sends_nothing_and_ends_cancelled(gate, monkeypatch
     events = await await_until(task, what="the wait ends")
     assert handle.turns == 0
     assert [e.stop_reason for e in events] == [STOP_REASON_CANCELLED]
+    # Crew's own word, not the engine's: no model served this prompt.
+    assert [e.synthetic_completion for e in events] == [True]
     assert gate.in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_approve_for_me_is_settled_after_the_wait(gate, monkeypatch):
+    """A grant changed while the prompt waits counts for that prompt."""
+    from kiro_crew.acp import session_handle_turn
+
+    async def no_hold(*_a, **_k):
+        return None
+
+    settled: list[Any] = []
+
+    async def settle(handle):
+        settled.append(handle)
+        raise RuntimeError("settle failed")
+
+    monkeypatch.setattr(session_handle_turn, "hold_untold_first_turn", no_hold)
+    monkeypatch.setattr(session_handle_turn.kas_approve_for_me, "settle", settle)
+    gate.note_throttle()
+    handle = _Handle([])
+
+    async def run() -> list[Any]:
+        return [e async for e in session_handle_turn.prompt(handle, "hi")]
+
+    task = asyncio.create_task(run())
+    await async_wait_until(lambda: gate.is_waiting(handle) or task.done())
+    assert settled == []
+    gate.test_clock.t = gate.cool_until + 0.1
+    gate.poke()
+    with pytest.raises(RuntimeError, match="settle failed"):
+        await await_until(task, what="the prompt ends")
+    assert settled == [handle] and handle.turns == 0
+    assert gate.in_flight == 0, "the ticket goes back when the prompt fails before its turn"
 
 
 @pytest.mark.asyncio
@@ -285,6 +331,7 @@ async def test_a_stopped_wait_on_the_direct_client_sends_nothing(gate, monkeypat
     assert gate.abort(client) is True
     ended = await await_until(events, what="the stream's wait ends")
     assert [e.stop_reason for e in ended] == [STOP_REASON_CANCELLED]
+    assert [e.synthetic_completion for e in ended] == [True]
     assert opened == [] and gate.in_flight == 0
 
 
@@ -632,6 +679,9 @@ def test_status_lines_name_the_state():
         {"enabled": False, "throttles_total": 4, "last_throttle_age_secs": 7}
     )
     assert counted[2:] == ["  Throttles: 4 since start; the last 7 s ago"]
+    # A total without an age still shows.
+    ageless = request_limit_summary_lines({"enabled": False, "throttles_total": 4})
+    assert ageless[2:] == ["  Throttles: 4 since start"]
 
 
 @pytest.mark.parametrize("answers", [True, False])

@@ -1103,10 +1103,12 @@ def adaptive_summary_lines(state: dict | None = None) -> list[str]:
 
 def _throttle_lines(state: dict) -> list[str]:
     """How many throttles the gate has seen, which it counts with its switch off too."""
-    age = state.get("last_throttle_age_secs")
-    if age is None:
+    total = state.get("throttles_total", 0)
+    if not total:
         return []
-    return [f"  Throttles: {state.get('throttles_total', 0)} since start; the last {age} s ago"]
+    age = state.get("last_throttle_age_secs")
+    last = "" if age is None else f"; the last {age} s ago"
+    return [f"  Throttles: {total} since start{last}"]
 
 
 def request_limit_summary_lines(state: dict | None) -> list[str]:

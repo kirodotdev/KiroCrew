@@ -80,6 +80,9 @@ FLOOR = 2
 COOL_BASE_SECS = 30.0
 #: The longest cool-down drawn.
 COOL_MAX_SECS = 120.0
+#: The longest wait taken from a throttle that states one. A longer figure is read as
+#: this, so one odd frame cannot hold every prompt in the gateway for days.
+STATED_WAIT_MAX_SECS = 3600.0
 #: The cool-down schedule: the shared retry schedule with the two values above. The
 #: throttled windows in a row are its attempt count. The gate never escalates, so
 #: ``max_attempts`` is not read.
@@ -172,17 +175,25 @@ def _current_expiry() -> tuple[Callable[[], float], Callable[[], None]] | None:
     return bound.expiry if bound is not None else None
 
 
-def _wait_deadline(
-    expiry: tuple[Callable[[], float], Callable[[], None]] | None, since: float
-) -> float | None:
-    """The gate-clock time a wait that starts at *since* ends unsent, or None."""
+def _wait_left(expiry: tuple[Callable[[], float], Callable[[], None]] | None) -> float | None:
+    """The seconds a prompt bound to *expiry* can still wait, or None for no limit."""
     if expiry is None:
         return None
     try:
-        return since + max(0.0, float(expiry[0]()))
+        return max(0.0, float(expiry[0]()))
     except Exception:
         logger.debug("request limit wait budget failed", exc_info=True)
         return None
+
+
+def _expire(expiry: tuple[Callable[[], float], Callable[[], None]] | None) -> None:
+    """Tell the caller of :func:`bind` that its prompt is not sent."""
+    if expiry is None:
+        return
+    try:
+        expiry[1]()
+    except Exception:
+        logger.debug("request limit wait expiry failed", exc_info=True)
 
 
 def current_priority() -> int:
@@ -229,9 +240,10 @@ def bind(
     For a caller whose prompts run across a long body that one ``with`` cannot wrap.
     *watch* is a ``(queued, done)`` pair as :func:`set_task_wait_watch` takes.
     *expiry* is a ``(left, expired)`` pair. ``left()`` is read once when a prompt
-    starts to wait and gives the seconds that the wait can last. When they pass
-    before the gate lets the prompt go, ``expired()`` is called and the wait ends
-    as an aborted :class:`Ticket`, so nothing is sent. Only the calling task reads
+    reaches the gate and gives the seconds that a wait can last. When none are left
+    then, or they pass before the gate lets the prompt go, ``expired()`` is called and
+    the admission ends as an aborted :class:`Ticket`, so nothing is sent. A gate that
+    is off reads no expiry. Only the calling task reads
     these values. A task it starts gets the values it would get without them, so a
     background call never shows this caller's row.
     """
@@ -351,7 +363,10 @@ class RequestLimitGate:
         self.limit: int | None = None
         self.cool_until = 0.0
         self.streak = 0
+        #: The last throttle the gate paced. The rules below read it.
         self.last_throttle_at: float | None = None
+        #: The last throttle at all, one counted with the switch off included.
+        self._last_seen_at: float | None = None
         self._last_grow_at = 0.0
         self._last_admit_at = float("-inf")
         self._waiters: list[_Waiter] = []
@@ -359,8 +374,12 @@ class RequestLimitGate:
 
     # -- reports -------------------------------------------------------------
 
-    def note_throttle(self) -> None:
-        """Kiro throttled one request for the per-user limit."""
+    def note_throttle(self, stated_wait_secs: float | None = None) -> None:
+        """Kiro throttled one request for the per-user limit.
+
+        *stated_wait_secs* is how long the frame says to wait, None when it says
+        nothing. The cool-down never ends before it.
+        """
         if not self._enabled():
             # Switched off, the gate only counts the throttle. It learns no cap and
             # opens no cool-down. A gate turned on again keeps only what it learned
@@ -368,6 +387,7 @@ class RequestLimitGate:
             # the soft cap after it has held a prompt for 180 s.
             with self._lock:
                 self.throttles_total += 1
+                self._last_seen_at = self._clock()
                 in_flight = self.in_flight
             logger.debug(
                 "Kiro per-user request limit: throttled with %d prompt(s) in flight; "
@@ -378,9 +398,13 @@ class RequestLimitGate:
         with self._lock:
             now = self._clock()
             self.throttles_total += 1
+            self._last_seen_at = now
+            stated_end = now + min(max(stated_wait_secs or 0.0, 0.0), STATED_WAIT_MAX_SECS)
             if now < self.cool_until:
-                # Same window: an in-flight prompt's throttle. The end does not move.
+                # Same window: an in-flight prompt's throttle. It cuts nothing again, and
+                # only a stated wait that ends later moves the end.
                 self.last_throttle_at = now
+                self.cool_until = self._last_grow_at = max(self.cool_until, stated_end)
                 self._wake_all()
                 return
             clean_since = max(self.cool_until, self.last_throttle_at or 0.0)
@@ -388,7 +412,8 @@ class RequestLimitGate:
             self.streak = self.streak + 1 if in_streak else 1
             basis = self.in_flight if self.limit is None else min(self.limit, self.in_flight)
             self.limit = max(FLOOR, basis // 2)
-            self.cool_until = now + _COOL_SCHEDULE.backoff_secs(self.streak, rng=self._rng)
+            drawn_end = now + _COOL_SCHEDULE.backoff_secs(self.streak, rng=self._rng)
+            self.cool_until = max(drawn_end, stated_end)
             self.last_throttle_at = now
             self._last_grow_at = self.cool_until
             limit, cool_secs, streak, in_flight = (
@@ -422,6 +447,12 @@ class RequestLimitGate:
         level = current_priority() if priority is None else int(priority)
         loop = asyncio.get_running_loop()
         enabled = self._enabled()
+        expiry = _current_expiry()
+        left = _wait_left(expiry) if enabled else None
+        if left is not None and left <= 0.0:
+            # The budget ran out before the prompt got here: it is not sent.
+            _expire(expiry)
+            return Ticket(self, aborted=True)
         with self._lock:
             now = self._clock()
             self._maintain(now)
@@ -436,8 +467,7 @@ class RequestLimitGate:
             waiter = _Waiter(level, self._seq, owner, loop, asyncio.Event(), now)
             self._waiters.append(waiter)
         listener = _current_listener()
-        expiry = _current_expiry()
-        deadline = _wait_deadline(expiry, waiter.since)
+        deadline = None if left is None else waiter.since + left
         told = False
         admitted = False
         _call_watch(0)
@@ -449,7 +479,10 @@ class RequestLimitGate:
                     self._maintain(now)
                     if waiter.aborted:
                         return Ticket(self, aborted=True)
-                    if not enabled or self._may_go(waiter, now):
+                    # A turn that wakes late can find the cool-down over and its wait
+                    # over too. The wait decides then.
+                    late = deadline is not None and now > deadline
+                    if not enabled or (not late and self._may_go(waiter, now)):
                         self._waiters.remove(waiter)
                         self._admit_locked(now, level)
                         # The next in line reads the state now, not at its recheck.
@@ -477,11 +510,7 @@ class RequestLimitGate:
                 except asyncio.TimeoutError:
                     pass
             # The wait ran past the budget that bind() set: the prompt is not sent.
-            try:
-                if expiry is not None:
-                    expiry[1]()
-            except Exception:
-                logger.debug("request limit wait expiry failed", exc_info=True)
+            _expire(expiry)
             return Ticket(self, aborted=True)
         finally:
             if not admitted:
@@ -623,7 +652,7 @@ class RequestLimitGate:
                 "waiting": waiting,
                 "throttles_total": self.throttles_total,
                 "last_throttle_age_secs": (
-                    None if self.last_throttle_at is None else round(now - self.last_throttle_at)
+                    None if self._last_seen_at is None else round(now - self._last_seen_at)
                 ),
             }
 
@@ -688,13 +717,13 @@ async def admitted(owner: object, backend: str) -> AsyncIterator[Ticket]:
         ticket.release()
 
 
-def note_throttle() -> None:
+def note_throttle(stated_wait_secs: float | None = None) -> None:
     """Report one per-user throttle; never raises into the error path."""
     current = _gate
     if current is None:
         return
     try:
-        current.note_throttle()
+        current.note_throttle(stated_wait_secs)
     except Exception:
         logger.warning("request limit gate: throttle report failed", exc_info=True)
 

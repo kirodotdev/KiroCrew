@@ -82,6 +82,40 @@ async def test_throttle_halves_what_is_in_flight_and_opens_one_cool_down():
 
 
 @pytest.mark.asyncio
+async def test_a_stated_wait_that_ends_later_wins():
+    clock = _Clock()
+    gate = _gate(clock)
+    held = await _hold(gate, 10)
+    gate.note_throttle(300.0)
+    assert gate.cool_until == clock.t + 300.0 and gate.limit == 5
+    # In the same window a stated wait only moves the end later, and cuts nothing again.
+    clock.t += 10
+    gate.note_throttle(20.0)
+    assert gate.cool_until == clock.t + 290.0
+    gate.note_throttle(400.0)
+    assert gate.cool_until == clock.t + 400.0
+    assert gate.limit == 5 and gate.streak == 1
+    for t in held:
+        t.release()
+
+
+@pytest.mark.parametrize("stated", [None, 0.0, 1.0])
+def test_a_stated_wait_shorter_than_the_drawn_one_changes_nothing(stated):
+    clock = _Clock()
+    gate, plain = _gate(clock), _gate(clock)
+    gate.note_throttle(stated)
+    plain.note_throttle()
+    assert gate.cool_until == plain.cool_until
+
+
+def test_a_stated_wait_holds_the_gateway_for_an_hour_at_most():
+    clock = _Clock()
+    gate = _gate(clock)
+    gate.note_throttle(999_999_999.0)
+    assert gate.cool_until == clock.t + rlg.STATED_WAIT_MAX_SECS == clock.t + 3600.0
+
+
+@pytest.mark.asyncio
 async def test_cap_never_goes_below_the_floor():
     gate = _gate(_Clock())
     (await gate.admit(object(), KAS)).release()
@@ -362,6 +396,39 @@ async def test_an_admission_at_the_expiry_goes_first():
     clock.t += 60.0
     gate.poke()
     ticket = await _admitted(task)
+    assert ticket.counted and not ticket.aborted and expired == []
+    ticket.release()
+
+
+@pytest.mark.asyncio
+async def test_a_wake_past_the_expiry_ends_unsent_with_the_cool_down_over():
+    clock = _Clock()
+    gate = _gate(clock)
+    gate.note_throttle()
+    gate.cool_until = clock.t + 90.0
+    expired: list[bool] = []
+    task = _bound(gate, object(), 60.0, expired)
+    await _settle()
+    clock.t += 91.0
+    gate.poke()
+    ticket = await _admitted(task)
+    assert ticket.aborted and expired == [True] and gate.in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_with_no_wait_left_is_not_sent_by_an_open_gate():
+    gate = _gate(_Clock())
+    expired: list[bool] = []
+    ticket = await _admitted(_bound(gate, object(), 0.0, expired))
+    assert ticket.aborted and not ticket.counted and expired == [True]
+    assert gate.in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_a_gate_that_is_off_reads_no_expiry():
+    gate = _gate(_Clock(), enabled=False)
+    expired: list[bool] = []
+    ticket = await _admitted(_bound(gate, object(), 0.0, expired))
     assert ticket.counted and not ticket.aborted and expired == []
     ticket.release()
 
@@ -687,6 +754,10 @@ async def test_switched_off_the_gate_records_a_throttle_without_announcing_a_coo
     assert any("the gate is off" in r.getMessage() for r in caplog.records)
     # Nothing was learned, so a gate turned on during the burst starts clean.
     assert gate.limit is None and gate.cool_remaining() == 0.0 and gate.streak == 0
+    assert gate.last_throttle_at is None
+    # The status line still says when it was.
+    clock.t += 12
+    assert gate.snapshot()["last_throttle_age_secs"] == 12
     switch["on"] = True
     assert gate.snapshot()["state"] == "open"
     for t in held:

@@ -6338,15 +6338,17 @@ The rules below apply while it is on.
   harness still reads as the per-user limit (`AcpError.user_rate_limit`), as on
   main, but is not reported and is not paced (`request_limit_gate.paces` and the
   taskq `provider:kiro-user` scope need the gated mark), so it cools no Kiro session
-  and its chat keeps its own ladder. With the switch off, the gate records the
+  and its chat keeps its own ladder. A `retry-after` in the frame's text goes to the gate
+  with it. With the switch off, the gate records the
   throttle for the status snapshot and logs it at debug level, with no cool-down
   warning.
 - **Cool-down.** A throttle outside an open cool-down opens one for the process: 30 s,
   doubled for each throttled window in a row up to 120 s, with equal jitter. The
   shared retry schedule draws it (`recovery/policy.py` `LayerPolicy`, base 30 s and
-  cap 120 s, the streak as the attempt). A
-  throttle inside an open cool-down came from a prompt already in flight and changes
-  nothing.
+  cap 120 s, the streak as the attempt). A stated `retry-after` that ends later wins, up
+  to one hour (`STATED_WAIT_MAX_SECS`). A
+  throttle inside an open cool-down came from a prompt already in flight: it cuts the cap
+  no further, and only a stated `retry-after` that ends later moves the end.
 - **Cap.** The same throttle caps prompts in flight at half the smaller of the cap and
   the prompts in flight, never below 2. The cap grows by 1 per 60 s without a throttle
   while it holds work back, and is dropped after 900 s without a throttle and with no
@@ -6371,7 +6373,12 @@ The rules below apply while it is on.
   per 5 s.
 - **Stop.** `AcpSessionProvider.cancel` and `AcpProvider.cancel` end a prompt's wait
   first (`abort_waiting`) and answer `acked`; the stream then ends on a `cancelled`
-  completion with nothing sent.
+  completion with nothing sent (`request_limit_admission.unsent_completion`). It is
+  marked `synthetic_completion`, so no model is recorded as having served the prompt and
+  no monitor reads it as a turn that ran.
+- **Approve-for-me.** `AcpSessionHandle.prompt` settles it
+  (`kas_approve_for_me.settle`) after the wait and just before the send, so a trust or
+  YOLO grant, or a policy deny, made during the wait counts for the prompt that waited.
 - **Chat.** A chat turn held 3 s shows the ladder's pending `transient_throttle_retrying`
   row once (`chat_turn/request_limit_notice.py`). A per-user re-send keeps that row from
   the ladder's first retry (`_keeps_pending_row`, `_pending_notice_tail`), so a held
@@ -6388,7 +6395,9 @@ The rules below apply while it is on.
   gate paced sets `_transient_ladder_paced`, and `_bind_request_limit` binds the rest of
   the wait as the re-send's expiry (`request_limit_gate.bind(expiry=)`). When a cool-down
   that another throttle extends, or the cap, holds the re-send past it, the gate ends the
-  wait with nothing sent and the turn settles as after a Stop in the hold. A 5xx or
+  wait with nothing sent and the turn settles as after a Stop in the hold. A re-send that
+  reaches the gate with none of the wait left is not sent either, whether or not the gate
+  would hold it. A 5xx or
   connection ladder binds no expiry, so its re-send waits at the gate as before. The
   throttle row does not count toward the poisoned-conversation streak
   (`_on_acp_error_card`), because the limit is the account's, not the conversation's.
@@ -6419,7 +6428,9 @@ The rules below apply while it is on.
   that fails on a limit (`outcome=failed`, from `pace_user_rate_limit`), by cause and by
   the prompts in flight then, with the gate on or off. A prompt that fails because the
   model is short of capacity is counted here and still not paced by the gate, because
-  the limit is that model's and not the user's.
+  the limit is that model's and not the user's. So is one that the organization's gateway
+  limited (`count_gateway_limit`): its frame is raised before `pace_user_rate_limit` reads
+  any text, and `data.retryErrorType` `THROTTLING` marks it.
 - **Status.** `resource_status` renders `request_limit_summary_lines(snapshot())`
   (`resource_status.py`) in the gateway, where the gate's module is loaded; a tool server
   never loads it and renders the same snapshot from `GET /api/spawn/adaptive`
@@ -6427,7 +6438,7 @@ The rules below apply while it is on.
   adaptive block (`_gateway_adaptive_payload`, cached per call), so a gateway that
   never answers costs one 5 s timeout. The block and the throttle log call the cap a
   soft cap, because typed turns and long-held prompts go over it. With the switch off the
-  block still says how many throttles the gate has seen.
+  block still says how many throttles the gate has seen and how long ago the last one was.
 - `agent.request_limit_gate = false`, the default, admits every prompt at once, and the
   ladder, the sub-agent scope and its `retry_at`, and the chat rows are as they were
   without the gate. A throttle while it is off is only counted, so a gate turned on
@@ -6500,7 +6511,9 @@ line-separator characters turned into spaces and cut to 500 characters, or the t
 itself when the message is empty. `raw_detail` keeps the redacted frame, `requestId`
 included, for the log line. The error is `user_worded`, not transient, and carries no sign-in, throttle,
 server-error, connection, model, usage-limit or structural tag, so no retry ladder
-resends the turn and model fallback does not start. `AcpError.kas_gateway_error`
+resends the turn and model fallback does not start. One that the gateway limited
+(`data.retryErrorType` is `THROTTLING`) is counted first, under "Kiro request limit gate"
+(Measurement). `AcpError.kas_gateway_error`
 names the type. The text fallbacks in `llm_helpers_parts/backend_errors.py`
 (`is_prompt_busy`, `is_context_overflow_error`, `acp_error_is_session_not_found`,
 `acp_error_needs_sign_in`), the knowledge worker's sign-in checks

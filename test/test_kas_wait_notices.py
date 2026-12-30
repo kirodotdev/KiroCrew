@@ -20,6 +20,7 @@ from test_dashboard_chat import TestRunChatTransientRetry as _Suite
 from kiro_crew.acp import kas_wait_notices as kwn
 from kiro_crew.acp import request_limit_gate as rlg
 from kiro_crew.acp.session_handle import AcpSessionHandle
+from kiro_crew.acp.transport_errors import AcpError, _raise_acp_error
 from kiro_crew.acp.types import EVENT_HARNESS_NOTICE, JsonRpcMessage, TurnUsage
 from kiro_crew.acp.user_rate_limit_errors import pace_user_rate_limit
 from kiro_crew.dashboard import chat_runner
@@ -183,6 +184,28 @@ async def test_a_shared_engine_counts_one_frame_once_and_hands_it_to_each_sessio
 def test_a_prompt_that_fails_on_a_limit_is_counted(throttle, text, backend, expected, counted):
     pace_user_rate_limit(throttle, text, backend)
     assert [(p["cause"], p["outcome"]) for p in counted] == [(c, "failed") for c in expected]
+
+
+@pytest.mark.parametrize(
+    ("retry", "backend", "expected"),
+    [
+        ("THROTTLING", "kas", [("gateway", "failed")]),
+        ("CLIENT_ERROR", "kas", []),
+        ("TRANSIENT", "kas", []),
+        ("THROTTLING", "claude", []),
+    ],
+)
+def test_a_prompt_the_organizations_gateway_limited_is_counted(retry, backend, expected, counted):
+    """It is raised before any text rule reads it, and it stays terminal."""
+    frame = {
+        "code": -32000,
+        "message": "Your organization\u2019s gateway returned an error (HTTP 429): slow down",
+        "data": {"errorType": "GatewayError", "retryErrorType": retry},
+    }
+    with pytest.raises(AcpError) as raised:
+        _raise_acp_error(frame, None, backend=backend)
+    assert [(p["cause"], p["outcome"]) for p in counted] == expected
+    assert raised.value.throttle is False and raised.value.transient is False
 
 
 @pytest.mark.asyncio

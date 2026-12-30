@@ -87,6 +87,7 @@ from kiro_crew.acp.prompt_blocks import (
     command_drops_pictures,
     summarize_prompt_structure,
 )
+from kiro_crew.acp.request_limit_admission import unsent_completion
 from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID, KasJobsFrameQueue
 from kiro_crew.acp.session_handle_lifecycle import _CANCEL_GRACE_SECS
 from kiro_crew.acp.session_handle_mcp import hold_untold_first_turn
@@ -398,35 +399,36 @@ async def prompt(
     # The servers this session's start left to its first turn: a prompt that
     # does not carry them waits briefly here, before any turn state is touched.
     await hold_untold_first_turn(self, message)
-    if getattr(self._runtime, "acp_backend", "") in ACP_BACKENDS_APPROVE_FOR_ME:
-        # A trust or YOLO grant, or a policy deny, made since the last turn takes
-        # approve-for-me off before this prompt runs under it.
-        await kas_approve_for_me.settle(self)
     # Kiro's per-user request limit: wait for the process's gate. A Stop that
     # lands while the prompt waits ends the turn here, with nothing sent.
     ticket = await request_limit_gate.admit(self, getattr(self._runtime, "acp_backend", ""))
     if ticket.aborted:
-        yield AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)
+        yield unsent_completion()
         return
-    turn = self._run_turn(_build, timeout, sign_in_ask=sign_in_ask, prompt_gate=prompt_gate)
     try:
-        async for event in turn:
-            if event.kind in PROMPT_ANSWER_EVENTS:
-                # Forgotten once answered: a retry whose own prompt never went
-                # out (a control-plane timeout) must not rewind this turn.
-                self._kas_prompt_row = None
-            if staged is not None and event.kind == EVENT_COMPLETE and self._last_stop_reason:
-                # Only the backend's own answer to this prompt sets the stop
-                # reason; a synthesized terminal (timeout, unacked cancel,
-                # stall) leaves it empty, and a prompt the conversation may
-                # not hold inlines its pictures again on the next try.
-                staged.commit()
-            yield event
-    finally:
+        if getattr(self._runtime, "acp_backend", "") in ACP_BACKENDS_APPROVE_FOR_ME:
+            # A trust or YOLO grant, or a policy deny, made since the last turn takes
+            # approve-for-me off before this prompt runs under it. After the wait
+            # above, so that a change made during it counts too.
+            await kas_approve_for_me.settle(self)
+        turn = self._run_turn(_build, timeout, sign_in_ask=sign_in_ask, prompt_gate=prompt_gate)
         try:
-            await turn.aclose()
+            async for event in turn:
+                if event.kind in PROMPT_ANSWER_EVENTS:
+                    # Forgotten once answered: a retry whose own prompt never went
+                    # out (a control-plane timeout) must not rewind this turn.
+                    self._kas_prompt_row = None
+                if staged is not None and event.kind == EVENT_COMPLETE and self._last_stop_reason:
+                    # Only the backend's own answer to this prompt sets the stop
+                    # reason; a synthesized terminal (timeout, unacked cancel,
+                    # stall) leaves it empty, and a prompt the conversation may
+                    # not hold inlines its pictures again on the next try.
+                    staged.commit()
+                yield event
         finally:
-            ticket.release()
+            await turn.aclose()
+    finally:
+        ticket.release()
 
 
 def command_is_native(self: AcpSessionHandle, command: str) -> bool:

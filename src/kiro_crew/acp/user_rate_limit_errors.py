@@ -25,9 +25,11 @@ Split out of ``transport_errors.py`` to keep that module under the file-line cap
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from time import monotonic
 
 from kiro_crew.metrics.events import (
+    KIRO_LIMIT_CAUSE_GATEWAY,
     KIRO_LIMIT_CAUSE_MODEL_LOAD,
     KIRO_LIMIT_CAUSE_USER_LIMIT,
     KIRO_LIMIT_OUTCOME_FAILED,
@@ -44,6 +46,9 @@ _RE_MODEL_LOAD = re.compile(
     r"\bINSUFFICIENT_MODEL_CAPACITY\b|\bModelThrottleError\b"
     r"|\bis experiencing high (?:traffic|load)\b"
 )
+
+#: A wait the frame states, in seconds: the form ``taskq.adapters.http`` parks work on.
+_RE_STATED_WAIT = re.compile(r"\bretry-?after[:\s=]+(\d{1,9})\b", re.IGNORECASE)
 
 #: What the user is told: which limit, that a model switch will not help, and to wait.
 USER_RATE_LIMIT_TEXT = (
@@ -84,7 +89,8 @@ def pace_user_rate_limit(throttle: bool, text: str, backend: str = "") -> bool:
     gated *backend* (``request_limit_gate.GATED_BACKENDS``) sent goes to the
     process's request limit gate, which slows every Kiro session in the process at
     once instead of letting each session retry into the same limit: another
-    harness's 429 says nothing about Kiro's limit. The minute the background
+    harness's 429 says nothing about Kiro's limit. A wait the frame states goes with
+    it, so the gate does not open before that. The minute the background
     one-liners pause is separate: ``_raise_acp_error`` starts it with
     :func:`note_user_rate_limit`, on Kiro CLI and KAS only.
 
@@ -102,5 +108,23 @@ def pace_user_rate_limit(throttle: bool, text: str, backend: str = "") -> bool:
                 KIRO_LIMIT_OUTCOME_FAILED,
             )
             if hit:
-                note_throttle()
+                stated = _RE_STATED_WAIT.search(text)
+                note_throttle(float(stated.group(1)) if stated else None)
     return hit
+
+
+def count_gateway_limit(error: object, backend: str = "") -> None:
+    """Count a prompt that ended because the organization's own gateway limited it.
+
+    *error* is a KAS gateway frame (``kas_gateway_errors``), which is raised before
+    :func:`pace_user_rate_limit` reads any text. KAS marks the limited ones with
+    ``data.retryErrorType``. It is only counted: the limit is not Kiro's, so the gate
+    does not pace it, and the error stays terminal.
+    """
+    data = error.get("data") if isinstance(error, Mapping) else None
+    if not isinstance(data, Mapping) or data.get("retryErrorType") != "THROTTLING":
+        return
+    from kiro_crew.acp.request_limit_gate import GATED_BACKENDS, count_limited
+
+    if (backend or "") in GATED_BACKENDS:
+        count_limited(KIRO_LIMIT_CAUSE_GATEWAY, KIRO_LIMIT_OUTCOME_FAILED)

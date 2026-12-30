@@ -90,7 +90,7 @@ KIRO_LIMITED_REQUESTS = "kirocrew.acp.kiro_limited_requests"
 KIRO_LIMIT_CAUSE_USER_LIMIT = "user_limit"
 #: The model is short of capacity.
 KIRO_LIMIT_CAUSE_MODEL_LOAD = "model_load"
-#: The organization's own gateway in front of Kiro. Only a wait names it.
+#: The organization's own gateway in front of Kiro.
 KIRO_LIMIT_CAUSE_GATEWAY = "gateway"
 
 KIRO_LIMIT_OUTCOME_RETRYING = "retrying"

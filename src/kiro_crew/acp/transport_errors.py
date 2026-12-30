@@ -1428,6 +1428,7 @@ def _raise_acp_error(
     """
     gateway_error = kas_gateway_error(error)
     if gateway_error is not None:
+        _url.count_gateway_limit(error, backend)
         raise gateway_error
     formatted, worded = _format_acp_error_worded(error, available_models, backend=backend)
     kiro_limit = _is_kiro_limit(error, backend)
@@ -1492,7 +1493,7 @@ def _raise_acp_error(
         ACP_BACKEND_KIRO,
         ACP_BACKEND_KAS,
     )
-    if err.user_rate_limit and backend in (ACP_BACKEND_KIRO, ACP_BACKEND_KAS):
+    if err.user_rate_limit_gated:
         note_user_rate_limit()  # pauses the dashboard's background one-liners
     # The claude adapter's overflow rides in ``message`` (anchored, _RE_ADAPTER_INPUT_TOO_LONG)
     # and the size cap in either field (_RE_REQUEST_SIZE_EXCEEDED); other tags are data-scoped.
