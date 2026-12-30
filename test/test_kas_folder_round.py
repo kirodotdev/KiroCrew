@@ -161,7 +161,8 @@ def _is_listing_of(event: AcpEvent, folder: Path) -> bool:
     return (
         event.title == "List Directory"
         and not event.is_shell
-        and not event.shell_classified
+        and event.shell_classified
+        and event.folder_round
         and event.raw_tool_params == {"path": os.path.normcase(os.path.realpath(folder))}
     )
 

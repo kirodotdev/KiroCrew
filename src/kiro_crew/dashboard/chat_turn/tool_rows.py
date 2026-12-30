@@ -201,7 +201,7 @@ def _tool_meta(event: "LLMEvent") -> dict[str, str] | None:
     redact `event.tool_call_id` before matching against the stored value."""
     if not event.tool_call_id:
         return None
-    return {
+    meta = {
         "tool_call_id": _redact_tool_field(event.tool_call_id),
         "purpose": _redact_tool_field(event.tool_purpose, limit=_MAX_TOOL_PURPOSE),
         "input": _redact_tool_field(event.tool_input),
@@ -221,6 +221,11 @@ def _tool_meta(event: "LLMEvent") -> dict[str, str] | None:
         # the input under that name, so a live row and a replayed one preview alike.
         **_read_path_fields(event),
     }
+    if getattr(event, "folder_round", False):
+        # KAS's folder round of a shell call (``kas_folder_round``) gets a row of its
+        # own under no call id, so a result or patch keyed on the id stays the command's.
+        del meta["tool_call_id"]
+    return meta
 
 
 def _read_path_fields(event: "LLMEvent") -> dict[str, str]:

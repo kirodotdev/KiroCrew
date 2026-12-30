@@ -1662,9 +1662,14 @@ with a yes in this turn; `workspaceRoot` is the session's folder; and the folder
 the engine names and the call's own `cwd`, each resolved the engine's way, are
 the same folder inside it (a `cwd` with `~`, `$` or `%` is not resolved). The
 listing keeps every field the engine wrote (options, the consent rule, so
-`kas_managed_ask`, provenance) and drops `is_shell` and `shell_classified`: no
-`tool_call` frame describes it, so it is not eligible for a path grant. It is
-also the event the security floor in `approve_tool` judges. Every consumer then
+`kas_managed_ask`, provenance), drops `is_shell` and keeps its classification
+settled (the engine names `list_directory`, and the folder is the call's cached
+`cwd`), so it reads as any KAS listing. It carries `folder_round`: what a
+consumer keeps per call (the PostToolUse input, a sub-agent's in-flight tool and
+card row, the dashboard's id-keyed tool row) keeps the command's, and no path
+grant binds to it (`AcpEvent.path_scope_trusted` is false), so its card saves
+none and no saved one answers it. It is also the
+event the security floor in `approve_tool` judges. Every consumer then
 decides it as any listing, with its own gate, held rules, organisation ask and
 hooks: a read in the project runs unasked; an organisation's ask reaches a person
 where the surface has one and is refused where it has none. The record of yeses

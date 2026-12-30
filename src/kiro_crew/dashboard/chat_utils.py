@@ -449,7 +449,8 @@ def _broadcast_auto_tool(state: DashboardState, slot: _ChatSlot, event: "LLMEven
     kind = redact(event.tool_kind)
     from kiro_crew.security import redact
 
-    tcid = redact(event.tool_call_id or "")
+    # A folder round's row carries no call id, as in ``_tool_meta``.
+    tcid = "" if getattr(event, "folder_round", False) else redact(event.tool_call_id or "")
     state.broadcast_ws(
         "tool_call",
         {

@@ -50,9 +50,10 @@ def _asks_for_a_folder_round(event: AcpEvent | None) -> bool:
     """Whether *event* is a shell call's own request that KAS follows with a folder round.
 
     KAS asks about the folder only for a call that states ``cwd``. A request that is
-    itself a folder round is not one. A sub-agent's request (``sub_session_id``) is
-    left as it is: its listing would be judged under the child-fidelity rules, which
-    read a request with no cached classification as low fidelity.
+    itself a folder round is not one.
+
+    shortcut: a KAS sub-session's request (``sub_session_id``) is left as it is and
+    keeps its second card; extend this once a child's folder round is tested end to end.
     """
     return bool(
         event is not None
@@ -148,17 +149,19 @@ def folder_round_target(event: AcpEvent, params: object, session_folder: str) ->
 def listing_event(event: AcpEvent, folder: str) -> AcpEvent:
     """The event of a plain KAS listing of *folder*, built from the folder round's own.
 
-    ``shell_classified`` is cleared because it vouches for a classification read
-    from a ``tool_call`` frame, and no frame describes this listing: its path is the
-    command's ``cwd`` matched with the engine's consent block. Left set, with
-    ``is_shell`` cleared, the request would be eligible for a path grant
-    (``AcpEvent.path_grant_eligible``); cleared, it is judged as a read whose
-    arguments no frame vouches for.
+    It reads as any KAS listing does: not a shell call, its classification settled
+    (the engine itself names ``list_directory``, and the folder is the call's cached
+    ``cwd``), so every surface's read rules apply and none takes it for an
+    unclassified request. ``folder_round`` tells the consumers that keep a call's
+    input or in-flight state that this request does not restate its call, and keeps
+    it out of path grants (``AcpEvent.path_scope_trusted``): no card for it saves a
+    grant on the folder, and no saved grant answers it.
     """
     return dataclasses.replace(
         event,
         is_shell=False,
-        shell_classified=False,
+        shell_classified=True,
+        folder_round=True,
         raw_tool_params={"path": folder},
         tool_input=json.dumps({"path": folder}, indent=2),
     )
