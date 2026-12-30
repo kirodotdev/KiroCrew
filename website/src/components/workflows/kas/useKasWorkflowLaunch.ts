@@ -5,11 +5,12 @@
  *
  * The gateway decides what a chat offers: a live Kiro Agent session's own option, or,
  * for a chat with no session yet, the value its first session will be set to (the
- * person's last pick, else `when-asked`). A chat that offers none reads `null`. The
+ * person's last pick, else `when-asked`). A chat whose saved session is not loaded reads
+ * `''`, unknown until it is, unless it has a pick of its own. A chat that offers none reads `null`. The
  * gateway also keeps the person's pick as the value new chats start on; nothing here
  * stores it.
  */
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type Query } from '@tanstack/react-query'
 
 import { api } from '../../../api/client'
 import type { SlotWorkflowLaunch } from '../../../api/client/chatSlotSettings'
@@ -30,7 +31,7 @@ function selectionCapabilitiesKey(slot: string | null) {
 export interface KasWorkflowLaunch {
   /** The chat's option, or `null` while the chat offers none. */
   setting: SlotWorkflowLaunch | null
-  /** The value to show: a pick on its way, else the chat's value. */
+  /** The value to show: a pick on its way, else the chat's value (`''` while unknown). */
   shownValue: string | null
   /** Set the chat's value. The agent's read-back then replaces the chat's value. */
   choose: (value: string) => void
@@ -70,11 +71,15 @@ export function useKasWorkflowLaunch(slot: string | null): KasWorkflowLaunch {
       })
       // The saved pick is what new chats start on, which every other chat with no
       // session yet shows. A chat no view reads is only marked stale.
+      // A first read on its way would answer the earlier value and is not started again
+      // by the invalidation, so it is cancelled first.
       if (answer.not_saved !== true) {
-        void queryClient.invalidateQueries({
+        const others = {
           queryKey: SELECTION_CAPABILITIES_PREFIX,
-          predicate: query => query.queryKey[1] !== pick.slot,
-        })
+          predicate: (query: Query) => query.queryKey[1] !== pick.slot,
+        }
+        await queryClient.cancelQueries(others)
+        void queryClient.invalidateQueries(others)
       }
     },
   })

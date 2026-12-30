@@ -91,6 +91,17 @@ def _state(*slot_keys: str) -> MagicMock:
     return state
 
 
+def _saved_sessions(*session_keys: str) -> SimpleNamespace:
+    """A session map in which only *session_keys* have a saved session to bring back."""
+    return SimpleNamespace(
+        may_resume=lambda key: key in session_keys, get_native_fork=lambda key: None
+    )
+
+
+#: The session manager of a chat that never had a session.
+_NO_SAVED_SESSIONS = SimpleNamespace(_session_map=_saved_sessions(), _fold_key=lambda key: key)
+
+
 def _app(provider: object, **providers: object) -> web.Application:
     """The two routes over a chat ``test`` on *provider* and one per name in *providers*."""
     live = {"dashboard:test": provider, **{f"dashboard:{k}": p for k, p in providers.items()}}
@@ -100,6 +111,7 @@ def _app(provider: object, **providers: object) -> web.Application:
     state.sessions.try_acquire = AsyncMock(return_value=True)
     state.sessions.release = MagicMock()
     state.sessions._fold_key = MagicMock(side_effect=lambda key: key)
+    state.sessions._session_map = _saved_sessions()
     app = web.Application()
     app["state"] = state
     app.router.add_get(
@@ -120,7 +132,9 @@ async def _remember(value: str) -> None:
 
 async def _cold(session_key: str = "dashboard:chat-new", own_pick: str = "") -> dict | None:
     """What a chat with no session yet offers."""
-    return await launch_setting.capability(None, session_key, ACP_BACKEND_KAS, own_pick=own_pick)
+    return await launch_setting.capability(
+        None, session_key, ACP_BACKEND_KAS, own_pick=own_pick, sessions=_NO_SAVED_SESSIONS
+    )
 
 
 @pytest.fixture
@@ -494,7 +508,7 @@ async def test_no_number_of_other_chats_picks_drops_a_chats_own(owner, cold_kas_
 
 
 @pytest.mark.asyncio
-async def test_a_new_chats_pick_that_could_not_be_saved_leaves_its_earlier_one(
+async def test_a_new_chat_keeps_a_pick_that_could_not_be_saved_for_new_chats(
     owner, cold_kas_chat, monkeypatch
 ):
     # Given: a chat with an earlier pick, and a data home that takes no write
@@ -508,12 +522,65 @@ async def test_a_new_chats_pick_that_could_not_be_saved_leaves_its_earlier_one(
         resp = await client.post(
             "/api/chat/slots/test/workflow-launch", json={"value": "large-tasks"}
         )
-        assert resp.status == 500
-        assert (await resp.json())["code"] == "workflow_launch_not_saved"
+        body = await resp.json()
 
-    # Then: nothing took it
-    assert _own_pick(app) == "when-asked"
+    # Then: the chat keeps it, as a chat with a live session does, and says what was not saved
+    assert resp.status == 200
+    assert body["not_saved"] is True and body["workflow_launch"]["value"] == "large-tasks"
+    assert _own_pick(app) == "large-tasks"
     assert launch_setting.load_remembered() is None
+
+
+@pytest.mark.asyncio
+async def test_a_pick_reaches_the_session_a_background_start_registers_meanwhile(
+    owner, live_reads, monkeypatch, workflows_on
+):
+    # Given: a chat with no session, whose background start registers one while the pick reads
+    app = _app(None)
+    started = _provider(ACP_BACKEND_KAS, [_option("when-asked")])
+
+    async def _backend(slot: object) -> str:
+        app["state"].sessions.get_provider = MagicMock(return_value=started)
+        return ACP_BACKEND_KAS
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers._configured_backend_for_slot", _backend)
+    async with TestClient(TestServer(app)) as client:
+        # When: the person picks a value
+        resp = await client.post(
+            "/api/chat/slots/test/workflow-launch", json={"value": "large-tasks"}
+        )
+        assert resp.status == 200
+
+    # Then: the running session was set to it
+    started._client.set_config_option.assert_awaited_once_with("workflowLaunch", "large-tasks")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("remembered", "own_pick", "shown"),
+    [
+        ("delegate-all", "", ""),  # its session keeps its own value, which only a load tells
+        ("delegate-all", "large-tasks", "large-tasks"),
+        (None, "", "when-asked"),  # nobody ever picked, so no session was set to another value
+    ],
+)
+async def test_a_chat_whose_saved_session_is_not_loaded_never_shows_the_new_chat_value(
+    owner, cold_kas_chat, remembered, own_pick, shown
+):
+    # Given: a chat from before a restart, and the value new chats start on
+    if remembered:
+        await _remember(remembered)
+    app = _app(None)
+    app["state"].sessions._session_map = _saved_sessions("dashboard:test")
+    app["state"]._slots["test"].workflow_launch = own_pick
+
+    # When: its choice is read before its session is loaded
+    async with TestClient(TestServer(app)) as client:
+        caps = await (await client.get("/api/chat/slots/test/selection-capabilities")).json()
+
+    # Then: it shows its own pick, or that the value is not known, over the known values
+    assert caps["workflow_launch"]["value"] == shown
+    assert [entry["value"] for entry in caps["workflow_launch"]["options"]] == list(_NAMES)
 
 
 @pytest.mark.asyncio
@@ -607,7 +674,10 @@ async def test_a_new_chat_that_will_not_get_the_option_exposes_none(
     monkeypatch, session_key, backend, enabled
 ):
     monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: enabled)
-    assert await launch_setting.capability(None, session_key, backend, own_pick="") is None
+    read = await launch_setting.capability(
+        None, session_key, backend, own_pick="", sessions=_NO_SAVED_SESSIONS
+    )
+    assert read is None
 
 
 @pytest.mark.asyncio

@@ -140,6 +140,26 @@ describe('useKasWorkflowLaunch', () => {
     expect(qc.getQueryState(['slot-selection-capabilities', 'chat-3'])?.isInvalidated).toBe(!notSaved)
   })
 
+  it('a saved pick starts another chat\'s first read again when it was still on its way', async () => {
+    // Given: another chat whose first read, of the earlier value, has not answered
+    let early: (body: Awaited<ReturnType<typeof api.chatSlotSelectionCapabilities>>) => void = () => {}
+    readCapabilities.mockImplementation(slot =>
+      slot === 'chat-2' ? new Promise(resolve => { early = resolve }) : Promise.resolve(capabilities('when-asked')))
+    const { result } = renderHook(() => useKasWorkflowLaunch('chat-1'), { wrapper })
+    const other = renderHook(() => useKasWorkflowLaunch('chat-2'), { wrapper })
+    await waitFor(() => expect(result.current.setting?.value).toBe('when-asked'))
+
+    // When: a pick is saved here, and only then does that read answer
+    readCapabilities.mockResolvedValue(capabilities('delegate-all'))
+    writeLaunch.mockResolvedValue({ ok: true, workflow_launch: { value: 'delegate-all', options: OPTIONS } })
+    act(() => { result.current.choose('delegate-all') })
+    await waitFor(() => expect(result.current.setting?.value).toBe('delegate-all'))
+    await act(async () => early(capabilities('when-asked')))
+
+    // Then: the other chat shows the value its next prompt runs on
+    await waitFor(() => expect(other.result.current.setting?.value).toBe('delegate-all'))
+  })
+
   it('keeps a pick with the chat it was made in when the surface moves to another chat', async () => {
     // Given: two chats on different values, and a pick for the first still on its way
     readCapabilities.mockImplementation(async slot => capabilities(slot === 'chat-1' ? 'when-asked' : 'large-tasks'))
