@@ -128,7 +128,9 @@ async def _install_agent_specs(self: GatewayOrchestrator, rebuilt: asyncio.Futur
         # ``except Exception`` would itself absorb a PlatformCompositionError
         # raised here — which is why boot, not this call site, is where that
         # invariant is enforced.)
-        safe_context_call(
+        # In a thread: its MCP cleanup waits for the lock the MCP page's saves hold.
+        await asyncio.to_thread(
+            safe_context_call,
             lambda: current_context().agent_runtime.run_first_run_setup(),
             fallback=None,
             log_message="agent_runtime.run_first_run_setup failed",

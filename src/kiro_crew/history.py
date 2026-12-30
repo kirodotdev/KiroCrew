@@ -803,6 +803,18 @@ class ConversationLog:
         """
         return self._listing_index.list_sessions()
 
+    def list_sessions_current(self) -> list[dict]:
+        """:meth:`list_sessions_indexed`, as current as :meth:`list_sessions`.
+
+        For a long-lived reader in another process than the writers, such as an
+        agent's MCP server. The index is reconciled first: one stat per
+        transcript and a read of only those whose stamp moved, so another
+        process's append shows at once, as it does in the scan, while an unchanged
+        transcript costs no read and no row rebuild. A first call builds the index.
+        """
+        self._listing_index.reconcile_now()
+        return self._listing_index.list_sessions()
+
     def warm_listing_index(self, should_stop: Callable[[], bool] | None = None) -> bool:
         """Build the :meth:`list_sessions_indexed` index now; True when it is built.
 

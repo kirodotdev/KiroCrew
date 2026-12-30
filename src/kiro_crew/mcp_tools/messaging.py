@@ -25,7 +25,9 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import mcp_core
-from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes
+from kiro_crew.hooks import FileTooLargeError
+from kiro_crew.install_liveness import is_pooled_backend
+from kiro_crew.mcp_sent_file import NOT_OPENED_HINT, NotCopiedError, read_chat_file
 from kiro_crew.mcp_tools.catalog.messaging import (  # noqa: F401
     _CHANNEL_SESSIONS,
     _SESSION_TARGETS,
@@ -684,14 +686,14 @@ def file_send(name: str, args: dict[str, Any]) -> str:
     # legs still receive the full ``desc`` above.
     echo_desc = desc if len(desc) <= 120 else desc[:117] + "..."
     try:
-        raw = safe_read_file_bytes(str(src))
-    except FileTooLargeError as e:
+        raw = read_chat_file(str(src))
+    except (FileTooLargeError, NotCopiedError) as e:
         mcp_core.sel().log_tool_invocation(
             session_key="mcp_core",
             source="mcp",
             tool_name="file_send",
             outcome="denied",
-            error=f"file_too_large: {e}",
+            error=f"{'file_too_large' if isinstance(e, FileTooLargeError) else 'not_copied'}: {e}",
         )
         return f"Error: {e}"
     if raw is None:
@@ -702,7 +704,8 @@ def file_send(name: str, args: dict[str, Any]) -> str:
             outcome="denied",
             error=f"path_not_allowed: {src}",
         )
-        return f"Error: file not found or access denied: {src}"
+        hint = f". {NOT_OPENED_HINT}" if is_pooled_backend() else ""
+        return f"Error: file not found or access denied: {src}{hint}"
     clean_name = src.name
     if refuses(clean_name, redact):
         mcp_core.sel().log_tool_invocation(

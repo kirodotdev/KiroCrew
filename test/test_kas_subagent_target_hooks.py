@@ -138,7 +138,6 @@ async def test_every_hook_of_the_target_meets_an_entry_of_its_own_in_order(
 
 #: Why a target is left out, as the projection logs it.
 _NOT_FIRED = "its preToolUse hooks aren't in delegator's file"
-_OTHER_EVENT = "its hooks run only in a chat of its own"
 
 
 @pytest.mark.asyncio
@@ -192,17 +191,18 @@ _OTHER_EVENT = "its hooks run only in a chat of its own"
             _NOT_FIRED,
             id="another-order",
         ),
+        # A hook on another event keeps no target out, and lets none in either.
         pytest.param(
-            {"preToolUse": [_RELAY], "postToolUse": [{"command": "post"}]},
-            {"preToolUse": [_RELAY], "postToolUse": [{"command": "post"}]},
-            _OTHER_EVENT,
-            id="a-post-tool-use-hook-beside-it",
+            None,
+            {"preToolUse": [_RELAY], "agentSpawn": [{"command": "hi"}]},
+            _NOT_FIRED,
+            id="uncovered-beside-an-agent-spawn-hook",
         ),
         pytest.param(
             _HOOK,
-            {"preToolUse": [_RELAY], "stop": [{"command": "bye"}]},
-            _OTHER_EVENT,
-            id="a-stop-hook-beside-it",
+            {"preToolUse": [_RELAY, {"command": "extra"}], "stop": [{"command": "bye"}]},
+            _NOT_FIRED,
+            id="partly-covered-beside-a-stop-hook",
         ),
     ],
 )
@@ -218,7 +218,196 @@ async def test_any_other_target_with_a_hook_stays_out_and_is_denied(
     assert _ids(extras) == ["delegator"]
     assert "reviewer" in _denied(extras)
     assert "reviewer" in extras.withheld_credentials_notice
-    assert f"'reviewer' of 'delegator' is not registered: {why}" in caplog.text
+    assert extras.notice_names_refusal is True  # kept in view, never folded
+    line = f"'reviewer' of 'delegator' is not registered: {why}"
+    records = [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.acp.kas_subagent_targets" and line in r.getMessage()
+    ]
+    assert records
+    # gateway.log keeps warnings and up.
+    assert all(r.levelno == logging.WARNING for r in records)
+
+
+def _bundled_audit_hook() -> dict:
+    from kiro_crew.shell_audit_record import _bundled_audit_entries
+
+    [(key, index, entry)] = _bundled_audit_entries()
+    assert (key, index) == ("postToolUse", 0)
+    return entry
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("target", "line"),
+    [
+        pytest.param(
+            {"agentSpawn": [{"command": "hi"}, {"command": "hello"}]},
+            "ℹ reviewer starts here without its agentSpawn hooks. "
+            "To run those hooks, open a chat with reviewer.",
+            id="agent-spawn-only",
+        ),
+        pytest.param(
+            {**_HOOK, "agentSpawn": [{"command": "hi"}], "stop": [{"command": "bye"}]},
+            "ℹ reviewer starts here without its agentSpawn and stop hooks. "
+            "To run those hooks, open a chat with reviewer.",
+            id="covered-pre-tool-use-beside-agent-spawn-and-stop",
+        ),
+        pytest.param(
+            {**_HOOK, "postToolUse": "bundled"},
+            "",
+            id="a-crew-built-file-with-the-bundled-audit-hook",
+        ),
+    ],
+)
+async def test_a_hook_that_cannot_refuse_a_call_keeps_no_target_out(agents_dir, target, line):
+    """Only a ``preToolUse`` hook can refuse a call, so a hook on another event
+    costs the target nothing but that hook, and the session-start line says so."""
+    if target.get("postToolUse") == "bundled":
+        target = {**target, "postToolUse": [_bundled_audit_hook()]}
+    _write(agents_dir, _delegator("reviewer", hooks=_HOOK))
+    _write(agents_dir, _agent("reviewer", hooks=target))
+
+    extras = await _extras()
+
+    assert _ids(extras) == ["delegator", "reviewer"]
+    assert "reviewer" not in _denied(extras)
+    assert extras.withheld_credentials_notice == line
+    assert extras.notice_names_refusal is False  # an untagged row folds
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused_by", ["hooks list", "events list"])
+async def test_no_chat_is_offered_for_hooks_the_policy_would_not_run(
+    agents_dir, monkeypatch, refused_by
+):
+    """The line never sends a person to a chat whose hook runner refuses the hook."""
+    import kiro_crew.acp.kas_target_hooks as kth
+    import kiro_crew.hook_event_governance as heg
+
+    pre = hooks_mod.HOOK_EVENT_PRE_TOOL_USE
+    if refused_by == "hooks list":
+        real = kth._policy_permitted
+        monkeypatch.setattr(
+            kth, "_policy_permitted", lambda hook, key: hook.event == pre and real(hook, key)
+        )
+    else:  # the surface's own events list, asked when no task profile decides the hook
+        real_event = heg._event_refusal
+        monkeypatch.setattr(
+            heg,
+            "_event_refusal",
+            lambda key, event, *a, **k: event != pre or real_event(key, event, *a, **k),
+        )
+    _write(agents_dir, _delegator("reviewer"))
+    _write(agents_dir, _agent("reviewer", hooks={"agentSpawn": [{"command": "hi"}]}))
+
+    extras = await _extras()
+
+    assert _ids(extras) == ["delegator", "reviewer"]
+    assert extras.withheld_credentials_notice == (
+        "ℹ reviewer starts here without its agentSpawn hooks."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_cannot_be_used_gets_one_warning_with_its_cause(
+    agents_dir, caplog, monkeypatch
+):
+    from kiro_crew.acp import kas_agents
+    from kiro_crew.acp.harness import kas as kas_harness
+
+    def resolve(_dir, name, *_a, **_k):
+        if name == "reviewer":
+            raise kas_agents.KasAgentTranslationError("an absolute prompt path")
+        return real(_dir, name, *_a, **_k)
+
+    real = kas_harness.resolve_projected_spec
+    monkeypatch.setattr(kas_harness, "resolve_projected_spec", resolve)
+    caplog.set_level(logging.INFO, logger="kiro_crew.acp.kas_subagent_targets")
+    _write(agents_dir, _delegator("reviewer"))
+    _write(agents_dir, _agent("reviewer"))
+
+    extras = await _extras()
+
+    assert "reviewer" in _denied(extras)
+    warned = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.acp.kas_subagent_targets" and r.levelno >= logging.WARNING
+    ]
+    assert [m for m in warned if m.startswith("sub-agent 'reviewer' ")] == [
+        "sub-agent 'reviewer' of 'delegator' is not registered: "
+        "its agent file could not be used (an absolute prompt path)"
+    ]
+
+
+#: Each way a helper is left out, on each mount, with the level main logs it at:
+#: no line here may be quieter than main's.
+_LEFT_OUT_LEVELS = [
+    # (way, the default agent's mount, main's level)
+    ("its-hooks", False, logging.INFO),
+    ("its-hooks", True, logging.INFO),
+    ("an-unusable-file", False, logging.WARNING),
+    ("an-unusable-file", True, logging.WARNING),
+    ("an-unexpected-error", False, logging.WARNING),
+    ("an-unexpected-error", True, logging.WARNING),
+]
+
+
+@pytest.mark.parametrize(
+    "way, every_agent, main_level",
+    _LEFT_OUT_LEVELS,
+    ids=[f"{w}-{'default' if e else 'custom'}" for w, e, _ in _LEFT_OUT_LEVELS],
+)
+def test_a_left_out_helper_is_logged_no_quieter_than_on_main(
+    agents_dir, caplog, monkeypatch, way, every_agent, main_level
+):
+    from kiro_crew.acp import kas_agents
+    from kiro_crew.acp import kas_subagent_targets as kst
+    from kiro_crew.acp.harness import kas as kas_harness
+
+    real = kas_harness.resolve_projected_spec
+    errors = {
+        "an-unusable-file": kas_agents.KasAgentTranslationError("an absolute prompt path"),
+        "an-unexpected-error": RuntimeError("boom"),
+    }
+
+    def resolve(_dir, name, *_a, **_k):
+        if name == "reviewer" and way in errors:
+            raise errors[way]
+        return real(_dir, name, *_a, **_k)
+
+    monkeypatch.setattr(kas_harness, "resolve_projected_spec", resolve)
+    caplog.set_level(logging.INFO, logger="kiro_crew.acp.kas_subagent_targets")
+    parent = _delegator("reviewer")
+    _write(agents_dir, parent)
+    _write(agents_dir, _agent("reviewer", **({"hooks": _HOOK} if way == "its-hooks" else {})))
+
+    kst.project_subagent_targets(
+        "delegator",
+        parent,
+        [{"id": "delegator"}],
+        None,
+        stub_server_names=frozenset(),
+        session_key="s",
+        withheld_out={},
+        engine_features=frozenset(),
+        refused_out=set(),
+        every_agent=every_agent,
+    )
+
+    lines = [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.acp.kas_subagent_targets"
+        and r.getMessage().startswith("sub-agent 'reviewer' of 'delegator' is not registered")
+    ]
+    assert len(lines) == 1, [r.getMessage() for r in lines]
+    # A refusal the person listed warns; on the default mount a normal skip stays at
+    # main's INFO; a file that could not be used warns on both, as on main.
+    loud = main_level == logging.WARNING or not every_agent
+    assert lines[0].levelno == (logging.WARNING if loud else logging.INFO)
 
 
 @pytest.mark.asyncio
@@ -237,27 +426,35 @@ async def test_a_session_agent_without_the_sub_agent_tool_is_denied_a_hooked_age
 
     assert _ids(extras) == ["delegator"]
     assert "reviewer" in _denied(extras)
+    # No line names the refusal, so nothing pins the row in view.
+    assert extras.notice_names_refusal is False
 
 
 @pytest.mark.asyncio
-async def test_the_targets_left_out_for_their_hooks_share_one_line_per_reason(agents_dir):
-    other = {"preToolUse": [_RELAY], "stop": [{"command": "x"}]}
-    _write(agents_dir, _delegator("auditor", "reviewer", "tester", "helper"))
+async def test_the_targets_left_out_for_their_hooks_share_one_line(agents_dir):
+    spawn = {"agentSpawn": [{"command": "x"}]}
+    _write(agents_dir, _delegator("auditor", "greeter", "reviewer", "tester", "helper"))
     for name in ("reviewer", "tester"):
         _write(agents_dir, _agent(name, hooks=_HOOK))
-    _write(agents_dir, _agent("auditor", hooks=other))
+    for name in ("auditor", "greeter"):
+        _write(agents_dir, _agent(name, hooks=spawn))
     _write(agents_dir, _agent("helper"))
 
     extras = await _extras()
 
-    assert _ids(extras) == ["delegator", "helper"]
+    assert _ids(extras) == ["delegator", "auditor", "greeter", "helper"]
     notice = extras.withheld_credentials_notice
     lines = notice.split("\n\n")
-    # The two left out for the same reason share a line; the third has its own.
-    assert [[n for n in ("reviewer", "tester", "auditor") if n in line] for line in lines] == [
+    # The two left out share a line; the two that start without a hook share another.
+    names = ("reviewer", "tester", "auditor", "greeter")
+    assert [[n for n in names if n in line] for line in lines] == [
         ["reviewer", "tester"],
-        ["auditor"],
+        ["auditor", "greeter"],
     ]
+    assert lines[1] == (
+        "ℹ auditor and greeter start here without their agentSpawn hooks. "
+        "To run those hooks, open a chat with each."
+    )
     assert "helper" not in notice
 
 
@@ -403,7 +600,7 @@ async def test_a_targets_carried_name_permits_nothing_outside_a_bots_worker(
     for allowed, permitted in ((borrowed, False), ("reviewer/PreToolUse/1", True)):
         _hook_policy(monkeypatch, {"hooks": {"mode": "allow", "allow": ["delegator/*", allowed]}})
         for where in (agents_dir, folder):
-            (record,), _others = declared_hooks("reviewer", target, folder=where, session_key="")
+            (record,), *_others = declared_hooks("reviewer", target, folder=where, session_key="")
             assert record["policy_permitted"] is permitted, (allowed, where)
 
     _hook_policy(monkeypatch, {"hooks": {"mode": "allow", "allow": ["delegator/*", borrowed]}})

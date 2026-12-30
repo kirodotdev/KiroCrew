@@ -138,10 +138,10 @@ async def test_begin_loopback_refused_when_transport_is_device(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_begin_loopback_rejects_non_social_provider(tmp_path, loopback_shape):
+async def test_begin_loopback_rejects_an_unknown_provider(tmp_path, loopback_shape):
     service, _ = _service(tmp_path)
     with pytest.raises(ValueError):
-        await service.begin_loopback("builder_id")
+        await service.begin_loopback("passkey")
 
 
 @pytest.mark.asyncio
@@ -487,7 +487,7 @@ async def test_every_page_the_tab_lands_on_is_titled_and_names_the_dashboard(
         await service.cancel(begin["login_id"])
     assert says in page
     assert "<title>Kiro Crew sign-in</title>" in page
-    assert "the Kiro Crew dashboard" in page
+    assert "Kiro Crew" in page.split("<p>")[1]
 
 
 @pytest.mark.asyncio

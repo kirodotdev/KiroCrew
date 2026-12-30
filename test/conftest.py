@@ -644,6 +644,7 @@ from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for p
     _reset_required_harness_session_picks,
 )
 from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_boot_exit_proof,
     _forget_running_build,
     _reset_restart_pending_holds,
 )
@@ -761,6 +762,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _clean_slack_thread_state,
     _enterprise_bypass,
     _no_board_host_name_lookup,
+    _reset_board_short_home_memo,
     _reset_channel_handler_locks,
     _reset_channel_handler_threads,
     _reset_code_channel_audience,

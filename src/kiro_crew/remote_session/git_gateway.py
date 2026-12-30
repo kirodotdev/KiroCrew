@@ -866,10 +866,21 @@ _SIGN_IN_HINT = {
 }
 
 
+#: What ``gh`` is asked, as its active account, the one ``_from_gh`` lends: ``gh auth
+#: status`` fails too when another stored account has expired. GitHub shows this page also
+#: with a used-up quota, and also without a sign-in (``gh`` asks without a token when it
+#: can't read one), but then with a GraphQL limit of 0.
+_GH_SIGNED_IN = (
+    "api",
+    "rate_limit",
+    "--jq",
+    'if .resources.graphql.limit > 0 then . else error("not signed in") end',
+)
+
 #: Status-only commands per CLI source: exit 0 means signed in. Their output is
 #: discarded unread, so a readiness check never handles a credential.
 _STATUS_ARGV: dict[str, Callable[[str, str], list[str]]] = {
-    "gh": lambda binary, host: [binary, "auth", "status", "--hostname", host],
+    "gh": lambda binary, host: [binary, *_GH_SIGNED_IN, "--hostname", host],
     "glab": lambda binary, host: [binary, "auth", "status", "--hostname", host],
     "az": lambda binary, host: [binary, "account", "show", "--output", "none"],
 }
