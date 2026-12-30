@@ -673,7 +673,7 @@ class KasHarness(MembershipHarness):
 
         marks_pointers = loopback.harness_marks_pointers(self)
 
-        def _build() -> Any:
+        def _build_in_scope() -> Any:
             # A session confined beyond the standard tier keeps every remote server's
             # own bridge: the gateway's shared session is fenced less than it is.
             from kiro_crew.acp import kas_env_launch
@@ -684,9 +684,9 @@ class KasHarness(MembershipHarness):
             mode = sandbox_tier or self.spawn_sandbox_mode
             allowed = mode is not None and not runtime_confined(ACP_BACKEND_KAS, mode)
             with kas_env_launch.share_scope(allowed):
-                return _build_projection()
+                return _build()
 
-        def _build_projection() -> tuple[
+        def _build() -> tuple[
             list[dict[str, Any]],
             Any,
             dict[str, Any],
@@ -1276,7 +1276,7 @@ class KasHarness(MembershipHarness):
                 # The session's agent and each of its sub-agent targets read the same
                 # app manifests, skill files and agent specs: one start reads each once.
                 build_reuse.in_one_build,
-                _build,
+                _build_in_scope,
             )
             return SessionExtras(
                 custom_agents=built,
