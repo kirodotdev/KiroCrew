@@ -104,13 +104,13 @@ from kiro_crew.acp.kas_target_hooks import (
     unfired_under,
 )
 from kiro_crew.acp.kas_tool_limits import with_switched_off_tools
-from kiro_crew.agent_sdk.mcp_refs import entry_grants, entry_reaches
 from kiro_crew.agent_files import (
     OWNED_KIRO_AGENT_NAMES,
     is_mate_service_agent,
     is_owned_agent_name,
     kas_wire_agent_id,
 )
+from kiro_crew.agent_sdk.mcp_refs import entry_grants, entry_reaches
 from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
 from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, COPIED_KEY, MOUNT_ONLY_KEY
 from kiro_crew.platform.tool_names import KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME

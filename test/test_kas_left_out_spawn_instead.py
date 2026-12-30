@@ -1,5 +1,5 @@
 """A listed sub-agent KAS's tool is denied: the calling agent is told to start it with
-``spawn_sub_agents``, which runs it as a session of its own (#62208).
+``spawn_sub_agents``, which runs it as a session of its own.
 
 The line rides in the operating contract (``agent_spec._render_contract``), only where
 the chat's finished entry keeps ``spawn_sub_agents``, only for names an agent file

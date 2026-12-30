@@ -1426,10 +1426,10 @@ def _live_background_jobs(provider_type: str | None, key: str) -> str:
 def _live_spawn_instead(provider_type: str | None, agent: str | None, key: str) -> str:
     """The ``spawn_sub_agents`` line a KAS start noted for *key*, on KAS only: a chat
     that moved to another backend keeps its key but not KAS's denies."""
-    from kiro_crew.acp.provider_labels import PROVIDER_LABEL_KAS
     from kiro_crew.agent_sdk.kas_engine_subagents import spawn_instead_line
+    from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
 
-    if provider_type != PROVIDER_LABEL_KAS:
+    if not is_kas_provider_label(provider_type):
         return ""
     return spawn_instead_line(key, _named_agent(agent))
 
