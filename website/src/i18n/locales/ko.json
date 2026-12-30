@@ -16963,6 +16963,7 @@
         "perm_not_applicable": "필요 없음",
         "holder_hint": "macOS는 이 권한을 {{productName}}을(를) 시작한 앱에 부여합니다.",
         "holder_hint_unknown": "macOS는 이 권한을 터미널이나 데스크톱 앱처럼 {{productName}}을(를) 시작한 앱에 부여합니다.",
+        "open_directly": "또는 {{productName}}을(를) 종료하고 Dock이나 Applications 폴더에서 열어 자체 권한을 사용하세요. 진행 중인 답변은 중지됩니다.",
         "ask_accessibility": "macOS에 손쉬운 사용 요청",
         "ask_screen_recording": "macOS에 화면 기록 요청",
         "grant_asked": "지금 macOS가 묻고 있습니다.",

@@ -622,7 +622,7 @@ def schedule_eager_spawn(
     return task
 
 
-def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str]:
+def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str, int]:
     """The slot bindings an eager handshake bakes into the session it registers.
 
     ONE definition, because two exist to be compared: ``_eager_spawn`` snapshots
@@ -637,6 +637,12 @@ def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str]:
     admission rewrites it as ``""`` (``MemoryStoreRef.legacy_name``). Both name
     the same store, so a send landing during the handshake of a switched chat
     must not read as a binding change and discard the session it is about to use.
+
+    Approve for me is compared by a count of its picks that found no session to restart:
+    the engine reads its switch once, at its start, so a start under way when one landed
+    may hold the switch as it was before the pick. A count, not on or off, so a pick made
+    and taken back during one start is seen too. Trust, Reads and YOLO are not here: Crew
+    reads them at each call, so a start needs no restart for them.
     """
     from kiro_crew.memory_stores import named_store_or_empty
 
@@ -648,6 +654,7 @@ def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str]:
         named_store_or_empty(slot.memory_store),
         # The namespace the name is read in: a kind change is a binding change.
         slot.agent_kind,
+        slot._approve_for_me_missed_restarts,
     )
 
 
@@ -682,7 +689,7 @@ class _SlotSessionStart(NamedTuple):
     the session runs on.
     """
 
-    bound: tuple[str, str, str, str, str, str]
+    bound: tuple[str, str, str, str, str, str, int]
     kiro_agent: str | None
     crew_alias: str
     agent_model: str
@@ -713,7 +720,7 @@ class _SlotBindings(NamedTuple):
     and ``agent_model`` its agent, canonical crew identity and default model.
     """
 
-    bound: tuple[str, str, str, str, str, str]
+    bound: tuple[str, str, str, str, str, str, int]
     cfg: Any
     bindings: ResolvedBindings
     kiro_agent: str | None
@@ -1283,7 +1290,10 @@ async def _remove_if_slot_closed(
 
 
 async def _remove_if_bindings_changed(
-    slot: "_ChatSlot", sessions: Any, session_key: str, bound: tuple[str, str, str, str, str, str]
+    slot: "_ChatSlot",
+    sessions: Any,
+    session_key: str,
+    bound: tuple[str, str, str, str, str, str, int],
 ) -> bool:
     """Whether *slot*'s bindings changed while a claim made outside a turn registered its session.
 
@@ -1311,7 +1321,7 @@ async def _keep_claimed_session(
     session_key: str,
     claim: _SlotClaim,
     claimed: tuple[Any, bool, bool],
-    bound: tuple[str, str, str, str, str, str],
+    bound: tuple[str, str, str, str, str, str, int],
 ) -> bool:
     """Give back a claim of *slot*'s session made outside a turn; whether the session stays.
 

@@ -19070,6 +19070,7 @@
         "perm_not_applicable": "Gerekmiyor",
         "holder_hint": "macOS bu izni {{productName}} uygulamasını başlatan uygulamaya verir.",
         "holder_hint_unknown": "macOS bu izni {{productName}} uygulamasını başlatan uygulamaya, örneğin Terminal'e veya masaüstü uygulamasına verir.",
+        "open_directly": "Ya da {{productName}} uygulamasından çıkın ve kendi iznini kullanması için Dock'tan veya Uygulamalar klasöründen açın. Devam eden yanıt durur.",
         "ask_accessibility": "macOS'ten Erişilebilirlik izni iste",
         "ask_screen_recording": "macOS'ten Ekran Kaydı izni iste",
         "grant_asked": "macOS şu anda soruyor.",

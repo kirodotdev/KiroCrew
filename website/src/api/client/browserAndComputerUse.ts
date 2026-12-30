@@ -32,10 +32,13 @@ function clipForAddressee(text: string): string {
 /** The app macOS holds responsible for the grants: a kind and a display name.
  * `kind` is one of `unknown`, `self`, `this_app`, `program`, `terminal` and
  * `other_app`; `self` names no holder (macOS answers it for a background service
- * and after the starting app quit alike), and its `name` is the app to reopen. */
+ * and after the starting app quit alike), and its `name` is the app to reopen.
+ * `app_started_gateway` is sent, as true, only on an `other_app` answer where the
+ * desktop app started this gateway: quitting that app ends the gateway too. */
 export interface ComputerUseResponsibleApp {
   kind: string
   name: string
+  app_started_gateway?: boolean
 }
 
 /** ADVISORY macOS permission rows. Never a gate — macOS attributes a TCC grant
@@ -281,8 +284,9 @@ export interface ComputerUseSetupDoc {
   /** One plain sentence saying what the user should do next, or empty. */
   user_action: string
   /** What is wrong now (failure states only); null otherwise. Failure reasons
-   *  never travel in `limitations`, which holds standing platform limits. */
-  problem?: { code: string; message: string; recoverable: boolean } | null
+   *  never travel in `limitations`, which holds standing platform limits.
+   *  `no_window` is sent, as true, when the desktop check found no window to read. */
+  problem?: { code: string; message: string; recoverable: boolean; no_window?: boolean } | null
   /** Present only on a Linux gateway where the private desktop applies. */
   private_desktop?: ComputerUsePrivateDesktop
 }

@@ -17407,6 +17407,7 @@
         "perm_not_applicable": "ज़रूरी नहीं",
         "holder_hint": "macOS यह अनुमति उस ऐप को देता है जिसने {{productName}} शुरू किया।",
         "holder_hint_unknown": "macOS यह अनुमति उस ऐप को देता है जिसने {{productName}} शुरू किया, जैसे टर्मिनल या डेस्कटॉप ऐप।",
+        "open_directly": "या {{productName}} बंद करो और उसे Dock या Applications फ़ोल्डर से खोलो, ताकि उसकी अपनी अनुमति इस्तेमाल हो। चल रहा जवाब रुक जाएगा।",
         "ask_accessibility": "macOS से सुगम्यता की अनुमति माँगो",
         "ask_screen_recording": "macOS से स्क्रीन रिकॉर्डिंग की अनुमति माँगो",
         "grant_asked": "macOS अभी पूछ रहा है।",

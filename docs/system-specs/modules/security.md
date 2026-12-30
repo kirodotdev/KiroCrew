@@ -6603,7 +6603,10 @@ Every child Crew spawns carries `KIRO_TRUST_CLASSIFIER_MODE=off`; only an opted-
 session's own `extra_env` carries `enforce` (`session_env`), which also keys it onto
 a process of its own (`apply_runtime_env`). The option is written `on` or `off` at
 session open and before each turn (`settle`). A mode change never resets a session a
-turn holds or that waits on a person; the restart waits for idle.
+turn holds or that waits on a person; the restart waits for idle. A change made while the
+chat's background start is still on its way finds no session to reset: that start is
+thrown away when it finishes (`eager_spawn._slot_binding` counts such changes), and the
+next message starts an engine with the switch as picked.
 
 **KAS spec built-in grant** (`spec-builtin-grant`, the fifth grant row of
 `GATE_TIERS`, after `operator-grants`) — a built-in the KAS session's agent spec

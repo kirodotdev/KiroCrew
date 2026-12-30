@@ -1026,6 +1026,12 @@ def _connectable_slugs() -> list[str]:
 #: (``dashboard.change_cards_readers.comparable_state``).
 HEARTBEAT_HOURS_KEY = "heartbeat_hours"
 
+#: Where a ``crewmate.check_ins`` snapshot maps each switch it reads as off
+#: because its job is paused, not gone, to that job's id: the card's Undo
+#: pauses that job again (``hold`` on the schedules route) rather than
+#: removing it.
+PAUSED_CHECK_INS_KEY = "paused_check_ins"
+
 #: The fields a ``crewmate.check_ins`` card may set.
 CHECK_IN_FIELDS = (
     "daily",

@@ -534,6 +534,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_eager_spawn_failures": ("value", "0"),
     "_eager_spawn_reported_resume": ("value", "False"),
     "_eager_spawn_retry_at": ("value", "0.0"),
+    "_approve_for_me_missed_restarts": ("value", "0"),
     "_eager_spawn_task": ("value", "None"),
     "_engine_promoted_model": ("value", "''"),
     "_embed_question_polled_at": ("value", "None"),

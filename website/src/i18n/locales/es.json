@@ -17851,6 +17851,7 @@
         "perm_not_applicable": "No necesario",
         "holder_hint": "macOS da este permiso a la app que inició {{productName}}.",
         "holder_hint_unknown": "macOS da este permiso a la app que inició {{productName}}, como Terminal o la app de escritorio.",
+        "open_directly": "O cierra {{productName}} y ábrelo desde el Dock o la carpeta Aplicaciones para que use su propio permiso. Una respuesta en curso se detiene.",
         "ask_accessibility": "Pedir Accesibilidad a macOS",
         "ask_screen_recording": "Pedir Grabación de pantalla a macOS",
         "grant_asked": "macOS lo está pidiendo ahora.",
