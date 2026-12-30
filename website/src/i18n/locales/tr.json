@@ -17656,7 +17656,7 @@
       "cancel_run": "Çalıştırmayı iptal et",
       "cancel_running_execution": "Süren çalıştırmayı iptal et",
       "cancel_waiting_run": "Bu çalıştırmayı başlamadan önce iptal et",
-      "changes_only_how_the_calendar_grid_is_displayed": "Yalnızca takvim ızgarasının nasıl görüntülendiğini değiştirir — görevlerin gerçekte ne zaman tetiklendiğini değiştirmez.",
+      "changes_only_how_the_calendar_grid_is_displayed": "Takvimin saatleri gösterdiği saat dilimini ayarlar. Hiçbir görevin ne zaman çalıştığını değiştirmez.",
       "clear": "Temizle",
       "click_again_to_confirm": "Onaylamak için tekrar tıklayın",
       "close_wont_cancel_create": "Kapatmak bunu iptal etmez — zamanlama yine de oluşturulabilir.",

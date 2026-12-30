@@ -15536,7 +15536,7 @@
       "cancel": "취소",
       "cancel_run": "실행 취소",
       "cancel_running_execution": "실행 중인 작업 취소",
-      "changes_only_how_the_calendar_grid_is_displayed": "캘린더 그리드의 표시 방식만 바꿉니다 — 실제 작업 실행 시각은 바뀌지 않습니다.",
+      "changes_only_how_the_calendar_grid_is_displayed": "캘린더에 시각을 표시할 시간대를 설정합니다. 작업 실행 시각은 바뀌지 않습니다.",
       "clear": "지우기",
       "click_again_to_confirm": "다시 클릭하여 확인",
       "collapse": "접기",

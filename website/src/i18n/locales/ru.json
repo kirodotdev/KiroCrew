@@ -16759,7 +16759,7 @@
       "cancel": "Отмена",
       "cancel_run": "Отменить запуск",
       "cancel_running_execution": "Отменить текущее выполнение",
-      "changes_only_how_the_calendar_grid_is_displayed": "Меняет только отображение сетки календаря — не влияет на то, когда реально запускаются задачи.",
+      "changes_only_how_the_calendar_grid_is_displayed": "Задаёт часовой пояс, в котором календарь показывает время. Не влияет на то, когда запускаются задачи.",
       "clear": "Очистить",
       "click_again_to_confirm": "Нажми ещё раз для подтверждения",
       "collapse": "Свернуть",

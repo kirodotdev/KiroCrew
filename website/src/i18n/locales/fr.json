@@ -16353,7 +16353,7 @@
       "cancel": "Annuler",
       "cancel_run": "Annuler l'exécution",
       "cancel_running_execution": "Annuler l'exécution en cours",
-      "changes_only_how_the_calendar_grid_is_displayed": "Modifie uniquement l’affichage de la grille du calendrier — ne change pas le moment où une tâche se déclenche réellement.",
+      "changes_only_how_the_calendar_grid_is_displayed": "Définit le fuseau horaire dans lequel le calendrier affiche les heures. Ne change pas le moment où une tâche s’exécute.",
       "clear": "Effacer",
       "click_again_to_confirm": "Clique à nouveau pour confirmer",
       "collapse": "Réduire",

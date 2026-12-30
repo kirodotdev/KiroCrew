@@ -15541,7 +15541,7 @@
       "cancel": "キャンセル",
       "cancel_run": "実行をキャンセル",
       "cancel_running_execution": "実行中の実行をキャンセル",
-      "changes_only_how_the_calendar_grid_is_displayed": "カレンダーグリッドの表示方法のみを変更します。実際のジョブの実行時間には影響しません。",
+      "changes_only_how_the_calendar_grid_is_displayed": "カレンダーで時刻を表示するタイムゾーンを設定します。ジョブの実行時刻は変わりません。",
       "clear": "クリア",
       "click_again_to_confirm": "もう一度クリックして確認",
       "collapse": "折りたたむ",
