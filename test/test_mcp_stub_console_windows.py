@@ -18,6 +18,7 @@ import test_mcp_stub_connect_across_restart as connect
 
 from kiro_crew import platform_compat, platform_compat_winproc
 from kiro_crew.mcp_gateway import stub
+from kiro_crew.testing.wait import async_wait_until
 
 pytestmark = pytest.mark.xdist_group("mcp_gateway")
 
@@ -137,7 +138,15 @@ async def test_a_real_relay_answers_without_a_console_host(
         for method, req_id in (("initialize", 1), ("tools/list", 2)):
             await engine.send(method, req_id)
             assert (await engine.answer())["id"] == req_id
-        assert _console_hosts(engine.proc.pid) == (0 if switch == "1" else 1)
+        if switch == "1":
+            # Windows ends the host after its last process has left, not in the same step.
+            await async_wait_until(
+                lambda: _console_hosts(engine.proc.pid) == 0,
+                describe=lambda: "the relay still has its console host",
+                off_loop=True,
+            )
+        else:
+            assert _console_hosts(engine.proc.pid) == 1
         # The end of its input still ends it.
         engine.proc.stdin.close()
         assert await connect.finished(engine.proc.wait(), "the relay's exit") == 0
