@@ -12,7 +12,9 @@ keep the text too.
 Each case has two texts. The ROW text, whose step is the row's "Ask the agent"
 button, goes only to the MCP panel (:meth:`StartReasons.shape`). The HINT, the
 technical step, is the failure's reason everywhere else (log, notices, ``/mcp``) and
-the button prompt's ``detail``. Both name only the command as written, capped.
+the button prompt's ``detail``. Both name only the command as written, capped, and only
+when the launcher named it: a command field that may hold a token is never named, so its
+case keeps the engine's text.
 """
 
 from __future__ import annotations

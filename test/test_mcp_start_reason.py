@@ -77,13 +77,15 @@ def _script(folder: Path, name: str, body: str, mode: int = 0o700) -> Path:
     return path
 
 
-def _entry(command: str, path: str = "") -> dict:
-    """The entry the KAS projection sends for one agent-file server whose env stayed local."""
-    env = {"TOKEN": SECRET, "PATH": path or os.devnull}
+def _entry(command: str, path: str = "", own_path: bool = False) -> dict:
+    """The entry the KAS projection sends for one agent-file server whose env stayed local.
+
+    *path* is the PATH the launcher starts with, and the server's own with *own_path*."""
+    env = {"TOKEN": SECRET, **({"PATH": path} if own_path else {})}
     spec = _spec(mcpServers={"tiny": {"command": command, "args": ["--flag", SECRET], "env": env}})
     entry = to_client_custom_agent("uno", spec, "p", session_key=SESSION)["mcpServers"]["tiny"]
     assert kas_env_shim.SHIM_MODULE in entry["args"], "the case needs the launcher path"
-    return entry
+    return {**entry, "env": {**entry["env"], "PATH": path or os.devnull}}
 
 
 def _drop_launch_files(home: Path) -> None:
@@ -182,6 +184,45 @@ class TestLauncher:
         _, answers = _launch(_entry(MISSING, str(bin_dir)), INITIALIZE)
         assert answers and SECRET not in json.dumps(answers) and "--flag" not in json.dumps(answers)
 
+    @pytest.mark.parametrize(
+        "pasted",
+        [
+            f"TOKEN={SECRET} tiny-mcp",
+            f"https://user:{SECRET}@example.invalid/mcp",
+            f"--token={SECRET}",
+            f"-t{SECRET}",
+            f"/opt/{SECRET} dir/tiny-mcp",
+            f"{SECRET}@host",
+        ],
+    )
+    def test_a_command_field_with_a_token_is_never_named(self, home, bin_dir, caplog, pasted):
+        entry = _entry(pasted, str(bin_dir))
+        done = subprocess.run(
+            [entry["command"], *entry["args"]],
+            input=(json.dumps(INITIALIZE) + "\n").encode(),
+            capture_output=True,
+            env={**os.environ, "PYTHONPATH": SRC, **entry["env"]},
+            timeout=default_timeout(),
+        )
+        assert done.returncode == 127 and b"could not be started" in done.stderr
+        assert b"kirocrew-start" in done.stdout
+        assert SECRET.encode() not in done.stdout + done.stderr
+        report = _report(entry)
+        with caplog.at_level(logging.DEBUG):
+            for text in _host_texts(entry):
+                report.record_frame(_status("tiny", text), owned=True)
+        assert SECRET not in json.dumps(report.payload()) + report.problem_summary()
+        assert SECRET not in caplog.text
+
+    def test_a_plain_command_is_still_named(self):
+        for plain in (MISSING, "/Users/a/.local/bin/tiny-mcp", "C:\\Tools\\tiny-mcp.exe"):
+            assert kas_env_shim._nameable(plain), plain
+
+    def test_a_server_that_sets_its_own_path_keeps_the_engines_text(self, home, bin_dir):
+        texts = _host_texts(_entry(MISSING, str(bin_dir), own_path=True))
+        assert [start_failure(t) for t in texts] == [None, None]
+        assert f'command "{MISSING}" could not be started' in texts[0]
+
     def test_a_windows_launch_that_finds_nothing_names_not_on_path(self, monkeypatch, tmp_path):
         said = []
         monkeypatch.setattr(kas_env_shim.os, "name", "nt")
@@ -199,6 +240,18 @@ class TestLauncher:
                 'MCP server command "server-bin" could not be started: not found on its PATH',
             )
         ]
+
+    def test_a_windows_launch_never_names_a_command_with_a_token(self, monkeypatch, capsys):
+        said = []
+        monkeypatch.setattr(kas_env_shim.os, "name", "nt")
+        pasted = f"C:\\tools\\{SECRET}\\x.exe --key={SECRET}"
+        monkeypatch.setattr(
+            kas_env_shim, "windows_child_resolution", lambda *_a: (None, kas_env_shim.VIA_GIVEN)
+        )
+        monkeypatch.setattr(kas_env_shim, "_answer_initialize", lambda *a: said.append(a))
+        with pytest.raises(SystemExit):
+            kas_env_shim._spawn_child([pasted], {"PATH": ""})
+        assert said and SECRET not in repr(said) + capsys.readouterr().err
 
     @pytest.mark.skipif(os.name == "nt", reason="the execute bit is POSIX")
     @pytest.mark.parametrize(
@@ -344,11 +397,14 @@ class TestReport:
         assert first["failures"] == {"tiny": NOT_ON_PATH.row.format(command=MISSING)}
         assert len(_logged(caplog)) == 2, "once per failure, and again after another error"
 
-    def test_two_starts_with_different_causes_each_show_their_own(self, home, bin_dir, tmp_path):
+    def test_two_starts_with_different_causes_each_show_their_own(
+        self, home, bin_dir, tmp_path, monkeypatch
+    ):
         entry = _entry(MISSING, str(bin_dir))
         report = _report(entry)
         report.record_frame(_status("tiny", _host_texts(entry)[0]), owned=True)
-        missing = str(tmp_path / "gone" / "tiny-mcp")
+        monkeypatch.chdir(tmp_path)  # a short relative path: no temp root is ever cut
+        missing = os.path.join("gone", "tiny-mcp")
         report.record_frame(_status("tiny", _host_texts(_entry(missing))[0]), owned=True)
         assert report.payload()["failures"] == {"tiny": NO_SUCH_FILE.row.format(command=missing)}
 

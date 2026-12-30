@@ -329,14 +329,24 @@ def _stdio_launch(
     return [command, *args], {**environ, **env}
 
 
-def _start_case(command: str, exc: OSError, env: Mapping[str, str]) -> str:
+def _nameable(command: str) -> bool:
+    """Whether *command* is one plain program name or path, fit to name outside this
+    process: a pasted line may hold a token (``KEY=v x``, ``https://u:t@h``, ``--token``)."""
+    marks = ("=", "@", "://")
+    return not command.startswith("-") and not any(c.isspace() or c in marks for c in command)
+
+
+def _start_case(command: str, exc: OSError, env: Mapping[str, str], own_path: bool = False) -> str:
     """The cause of *exc* this launcher is sure of, or ``""``. A missing script
-    interpreter is ENOENT too, so a found command is never "not found"."""
+    interpreter is ENOENT too, so a found command is never "not found". A server that
+    sets its own PATH is not "not on PATH": Crew's PATH setting would not reach it."""
     if exc.errno == errno.ENOENT:
         if os.path.dirname(command):
             # A link to nothing, or a Windows name PATHEXT completes, is there.
             there = os.path.lexists(command) or shutil.which(command, path="")
             return "" if there else NO_SUCH_FILE
+        if own_path:
+            return ""
         dirs = os.pathsep.join(os.get_exec_path(dict(env)))
         return "" if shutil.which(command, path=dirs) else NOT_ON_PATH
     if exc.errno == errno.EACCES and os.name != "nt" and os.path.dirname(command):
@@ -349,16 +359,23 @@ def _start_case(command: str, exc: OSError, env: Mapping[str, str]) -> str:
     return ""
 
 
-def _unstartable(command: str, exc: OSError, env: Mapping[str, str]) -> NoReturn:
-    """End the launch with the one line both platforms print when the command won't start."""
-    reason = exc.strerror or exc
+def _unstartable(
+    command: str, exc: OSError, env: Mapping[str, str], own_path: bool = False
+) -> NoReturn:
+    """End the launch with the one line both platforms print when the command won't start.
+
+    Only a :func:`_nameable` command is named, here and in the answer."""
+    reason, named = exc.strerror or exc, _nameable(command)
+    shown = f" {command!r}" if named else ""
     print(
-        f"kirocrew: MCP server command {command!r} could not be started: {reason}",
+        f"kirocrew: MCP server command{shown} could not be started: {reason}",
         file=sys.stderr,
         flush=True,
     )
-    sentence = f"MCP server command {json.dumps(command)} could not be started: {reason}"
-    _answer_initialize(_start_case(command, exc, env), sentence)
+    sentence = f"MCP server command{f' {json.dumps(command)}' if named else ''}"
+    _answer_initialize(
+        _start_case(command, exc, env, own_path), f"{sentence} could not be started: {reason}"
+    )
     raise SystemExit(127) from None
 
 
@@ -536,7 +553,7 @@ def _child_exit_status(rc: object) -> int:
     return rc if -0x80000000 <= rc <= 0x7FFFFFFF else 1
 
 
-def _spawn_child(argv: list[str], env: dict[str, str]) -> NoReturn:
+def _spawn_child(argv: list[str], env: dict[str, str], own_path: bool = False) -> NoReturn:
     """Windows has no in-place exec: run the server as a child on this process's stdio.
 
     The engine waits on this process's pid and talks over its pipes, so the
@@ -547,14 +564,18 @@ def _spawn_child(argv: list[str], env: dict[str, str]) -> NoReturn:
     """
     resolved, via = windows_child_resolution(argv[0], env)
     # The file that runs, on the stderr the refusal below uses: a wrong copy that
-    # starts would otherwise leave no sign of which one it was.
+    # starts would otherwise leave no sign of which one it was. Only a nameable one.
+    named = _nameable(argv[0])
+    record = resolution_record(*((argv[0], resolved) if named else ("(not shown)", None)), via)
     print(
-        f"kirocrew: MCP server {resolution_record(argv[0], resolved, via)}",
+        f"kirocrew: MCP server {record}",
         file=sys.stderr,
         flush=True,
     )
     if resolved is None:
-        _unstartable(argv[0], FileNotFoundError(errno.ENOENT, "not found on its PATH"), env)
+        _unstartable(
+            argv[0], FileNotFoundError(errno.ENOENT, "not found on its PATH"), env, own_path
+        )
     windows_bind_children_to_self()
     # Imported here: only this Windows hand-off needs it. A ``wsl.exe -- <server>``
     # starts with ``-e``, so its args reach Linux as given, as the gateway starts it.
@@ -565,7 +586,7 @@ def _spawn_child(argv: list[str], env: dict[str, str]) -> NoReturn:
             wsl_exec_argv([resolved, *argv[1:]]), env=env, stdin=0, stdout=1, stderr=2
         )
     except OSError as exc:
-        _unstartable(argv[0], exc, env)
+        _unstartable(argv[0], exc, env, own_path)
     try:
         rc = proc.wait()
     except BaseException:
@@ -605,8 +626,9 @@ def main(argv: list[str] | None = None) -> NoReturn:
         windows_bind_children_to_self()
         raise SystemExit(run_bridge(url, headers, server=server, headers_helper=helper))
     launch, env = _stdio_launch(server, doc, environ)
+    own_path = any((key.upper() if os.name == "nt" else key) == "PATH" for key in doc["env"])
     if os.name == "nt":
-        _spawn_child(launch, env)
+        _spawn_child(launch, env, own_path)
     inherited_signal_ignores.default_interpreter_ignores()
     try:
         # The recorded command is the operator's own server from their agent file,
@@ -614,7 +636,7 @@ def main(argv: list[str] | None = None) -> NoReturn:
         # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
         os.execvpe(launch[0], launch, env)
     except OSError as exc:
-        _unstartable(launch[0], exc, env)
+        _unstartable(launch[0], exc, env, own_path)
     raise SystemExit(1)
 
 

@@ -260,7 +260,7 @@ def test_main_on_windows_runs_the_server_as_a_child(home, monkeypatch):
     _write(home, json.dumps(_doc()).encode())
     seen: list[list[str]] = []
 
-    def _spawn(argv, env):
+    def _spawn(argv, env, own_path=False):
         seen.append(argv)
         raise SystemExit(0)
 
