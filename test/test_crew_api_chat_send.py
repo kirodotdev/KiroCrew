@@ -18,11 +18,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from chat_test_helpers import _make_state
 from jsonschema import Draft202012Validator
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.config import KiroCrewConfig
@@ -1494,7 +1494,7 @@ async def test_the_gateways_own_barriers_answer_in_the_contract_shape(
         assert ok.status == 202, await ok.text()
         assert _texts(slot) == ["hello"]
     spec = Path(__file__).parents[1] / "docs/request-for-change/assets/crew-api/crew-public.yaml"
-    post = yaml.safe_load(spec.read_text(encoding="utf-8"))["paths"][MESSAGES_PATH]["post"]
+    post = load_yaml_file(spec)["paths"][MESSAGES_PATH]["post"]
     named = post["responses"][str(status)]["content"]["application/json"]["examples"]
     assert code in named
 
@@ -1606,7 +1606,7 @@ def test_the_route_is_one_row_in_every_table() -> None:
     assert key not in crew_api_auth.APP_SERVED_ROUTES
     assert crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES[MESSAGES_PATH] == send.OPERATION
     assert route_access.ROUTES[key].action == send.OPERATION
-    public = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
+    public = load_yaml_file(_SPEC / "crew-public.yaml")
     op = public["paths"][MESSAGES_PATH]["post"]
     assert op["x-crew-available-to"] in ("owner", ["owner"])
 
@@ -1622,7 +1622,7 @@ def test_an_id_passes_the_send_ids_own_check() -> None:
 @pytest.mark.asyncio
 async def test_the_answer_fits_the_contract(crew) -> None:
     _slot, chat = crew.chat()
-    components = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))
+    components = load_yaml_file(_SPEC / "components.yaml")
     schema = {"$ref": "#/components/schemas/ChatMessage", "components": components["components"]}
     Draft202012Validator(schema).validate(await crew.post(chat))
 

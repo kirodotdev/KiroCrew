@@ -41,7 +41,7 @@ from typing import NamedTuple
 
 import pytest
 import test_fast_gate_barrier as barrier
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -95,7 +95,7 @@ class Site(NamedTuple):
 # per test or per call site costs more than every assertion here together.
 @pytest.fixture(scope="module")
 def action() -> dict:
-    return yaml.safe_load((ACTION_DIR / "action.yml").read_text(encoding="utf-8"))
+    return load_yaml_file(ACTION_DIR / "action.yml")
 
 
 @pytest.fixture(scope="module")
@@ -111,10 +111,7 @@ def table() -> list[Row]:
 
 @pytest.fixture(scope="module")
 def workflows() -> dict[str, dict]:
-    return {
-        path.name: yaml.safe_load(path.read_text(encoding="utf-8"))
-        for path in sorted(WORKFLOWS.glob("*.y*ml"))
-    }
+    return {path.name: load_yaml_file(path) for path in sorted(WORKFLOWS.glob("*.y*ml"))}
 
 
 def _callable(workflow: dict) -> bool:

@@ -12,7 +12,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from ai_review_workflows_helpers import (
     FORK_REVIEW_LANES,
     _bash,
@@ -27,6 +26,7 @@ from ai_review_workflows_helpers import (
     _workflow,
     _write_stub,
 )
+from yaml_helpers import load_yaml_text
 
 FORK_STAGE2_WORKFLOW_RUN_LANES = FORK_REVIEW_LANES + ("fork-internal-content-scan.yml",)
 EXACT_IDENTITY_REVIEW_LANES = (
@@ -362,7 +362,7 @@ class TestForkStage2ExactHeadIdentity:
         # The resolver exits 0 on an obsolete head, so a later step that does
         # not check the output would run against an empty PR number -- and a
         # check-run POST would publish a verdict for nothing.
-        workflow = yaml.safe_load(_workflow(lane))
+        workflow = load_yaml_text(_workflow(lane))
         steps = next(
             job["steps"]
             for job in workflow["jobs"].values()
@@ -904,7 +904,7 @@ class TestForkReviewersAreStageTwoOfFastGate:
     """
 
     def _triggers(self, name: str) -> dict:
-        spec = yaml.safe_load(_workflow(name))
+        spec = load_yaml_text(_workflow(name))
         # `on` is a YAML 1.1 boolean, so PyYAML keys the trigger block on True.
         on = spec.get("on", spec.get(True))
         assert isinstance(on, dict), name
@@ -1003,7 +1003,7 @@ class TestProtectedCheckNameHasOnePublisherPerPrType:
         A publisher is the job whose `name:` carries the fork guard. Staged lanes
         (the scope lane has four jobs) may have more jobs, but never two publishers.
         """
-        spec = yaml.safe_load(_workflow(workflow))
+        spec = load_yaml_text(_workflow(workflow))
         publishers = sorted(
             job_id for job_id, job in spec["jobs"].items() if self.GUARD in str(job.get("name", ""))
         )

@@ -43,6 +43,7 @@ import pytest
 import source_corpus
 import yaml
 from source_corpus import repo_root
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import hook_runtime
 from kiro_crew import hooks as hooks_mod
@@ -1048,16 +1049,12 @@ def test_the_ci_lanes_keyed_on_the_gate_also_select_the_owners() -> None:
             return rel.startswith(pattern)
         return rel == pattern
 
-    denial = yaml.safe_load(
-        (_ROOT / ".github/workflows/denial-differential.yml").read_text(encoding="utf-8")
-    )
+    denial = load_yaml_file(_ROOT / ".github/workflows/denial-differential.yml")
     paths = denial[True]["pull_request"]["paths"]
     assert "src/kiro_crew/hooks.py" in paths
     assert any(_matches(p, owner_rel) for p in paths), paths
 
-    macos = yaml.safe_load(
-        (_ROOT / ".github/workflows/macos-on-demand.yml").read_text(encoding="utf-8")
-    )
+    macos = load_yaml_file(_ROOT / ".github/workflows/macos-on-demand.yml")
     steps = macos["jobs"]["decide"]["steps"]
     darwin = yaml.safe_load(
         next(step["with"]["filters"] for step in steps if step.get("id") == "filter")
@@ -1071,7 +1068,7 @@ def test_the_ci_lanes_keyed_on_the_gate_also_select_the_owners() -> None:
     assert "src/kiro_crew/hooks.py" in surface
     assert any(_matches(p, owner_rel) for p in surface), surface
 
-    autosde = yaml.safe_load((_ROOT / "AUTOSDE.yaml").read_text(encoding="utf-8"))
+    autosde = load_yaml_file(_ROOT / "AUTOSDE.yaml")
     rules = [
         rule
         for rule in autosde["custom-rules"]

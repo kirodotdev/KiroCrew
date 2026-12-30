@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -57,7 +58,7 @@ def _triggers(doc: dict) -> set[str]:
 
 
 def _load(path: Path) -> dict:
-    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc = load_yaml_file(path)
     return doc if isinstance(doc, dict) else {}
 
 

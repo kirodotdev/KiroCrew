@@ -30,6 +30,7 @@ from typing import Any
 import pytest
 import yaml
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -56,7 +57,7 @@ needs_bash = pytest.mark.skipif(
 
 @pytest.fixture(scope="module")
 def ci() -> dict:
-    return yaml.safe_load(_CI.read_text(encoding="utf-8"))
+    return load_yaml_file(_CI)
 
 
 @pytest.fixture(scope="module")

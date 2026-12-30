@@ -29,6 +29,7 @@ from typing import Any
 import pytest
 import yaml
 from ci_test_selection_ledger_fake import SKIP
+from yaml_helpers import load_yaml_file
 
 from scripts import ci_test_selection_ledger as ledger
 from scripts import ci_test_selection_ledger_causes as causes
@@ -560,7 +561,7 @@ def test_the_first_day_listed_is_two_days_back_or_the_one_a_person_gave(tmp_path
 
 
 def _document() -> dict[str, Any]:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return load_yaml_file(WORKFLOW)
 
 
 def _triggers() -> dict[str, Any]:
@@ -654,7 +655,7 @@ def test_the_ticks_are_bounded_passes_in_the_quiet_hours() -> None:
     assert night.RESERVE >= POOL // 2 and night.MAX_CALLS < POOL // 20
     assert night.RESERVE + night.MAX_CALLS < POOL
     # No tick starts while the red-cause census reads the same pool.
-    census = yaml.safe_load((WORKFLOWS / "ci-red-census.yml").read_text(encoding="utf-8"))
+    census = load_yaml_file(WORKFLOWS / "ci-red-census.yml")
     for entry in (census.get("on") or census[True])["schedule"]:
         minute, hour = (int(part) for part in entry["cron"].split()[:2])
         busy = range(hour * 60 + minute - 5, hour * 60 + minute + 30)
@@ -706,7 +707,7 @@ def test_every_action_is_pinned_as_elsewhere_and_the_checkout_keeps_no_credentia
     for path in sorted(WORKFLOWS.glob("*.yml")):
         if path == WORKFLOW:
             continue
-        for job in (yaml.safe_load(path.read_text(encoding="utf-8")).get("jobs") or {}).values():
+        for job in (load_yaml_file(path).get("jobs") or {}).values():
             for one in job.get("steps") or []:
                 name, _, ref = str(one.get("uses", "")).partition("@")
                 pinned.setdefault(name, set()).add(ref)

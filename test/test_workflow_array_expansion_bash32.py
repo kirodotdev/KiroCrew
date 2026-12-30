@@ -37,7 +37,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
@@ -91,7 +91,7 @@ def unsafe_sites(script: str) -> list[tuple[str, str]]:
 
 def _run_blocks(path: Path):
     """Every ``run:`` script in a workflow, with a label to name it by."""
-    spec = yaml.safe_load(path.read_text(encoding="utf-8"))
+    spec = load_yaml_file(path)
     stack = [spec]
     while stack:
         node = stack.pop()

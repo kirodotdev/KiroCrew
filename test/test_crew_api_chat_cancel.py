@@ -14,7 +14,6 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-import yaml
 from aiohttp.test_utils import TestClient, TestServer
 from jsonschema import Draft202012Validator
 from session_helpers import (  # noqa: F401 -- the fixture is requested by name
@@ -23,6 +22,7 @@ from session_helpers import (  # noqa: F401 -- the fixture is requested by name
 )
 from test_crew_api_chat_send import _SPEC, _app, _Crew
 from test_crew_api_chat_send_busy import _events
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.types import EVENT_COMPLETE
@@ -1048,7 +1048,7 @@ def test_the_route_is_one_row_in_every_table() -> None:
     assert key not in crew_api_auth.APP_SERVED_ROUTES
     assert crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES[CANCEL_PATH] == cancel.OPERATION
     assert route_access.ROUTES[key].action == cancel.OPERATION
-    public = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
+    public = load_yaml_file(_SPEC / "crew-public.yaml")
     op = public["paths"][CANCEL_PATH]["post"]
     assert op["x-crew-available-to"] in ("owner", ["owner"])
 
@@ -1057,7 +1057,7 @@ def test_the_route_is_one_row_in_every_table() -> None:
 async def test_the_answer_fits_the_contract(crew) -> None:
     slot, chat = crew.chat()
     record = await crew.running(slot)
-    components = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))
+    components = load_yaml_file(_SPEC / "components.yaml")
     schema = {"$ref": "#/components/schemas/ChatCancel", "components": components["components"]}
     answer = await _post(crew, chat, {"response_id": record.response_id}, 200)
     Draft202012Validator(schema).validate(answer)

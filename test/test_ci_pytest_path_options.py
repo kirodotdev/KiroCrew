@@ -23,8 +23,8 @@ import shlex
 from pathlib import Path
 
 import pytest
-import yaml
 from _pytest.config import get_config
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 # What every location outside the checkout reads as once a script is filled in.
@@ -121,7 +121,7 @@ def workflow_command_lines() -> list[tuple[str, list[str]]]:
     paths = sorted((ROOT / ".github/workflows").glob("*.yml"))
     paths += sorted((ROOT / ".github/actions").glob("*/action.yml"))
     for path in paths:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data = load_yaml_file(path) or {}
         jobs = {
             name: job for name, job in (data.get("jobs") or {}).items() if isinstance(job, dict)
         }

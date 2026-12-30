@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -434,7 +435,7 @@ def test_editing_a_probe_bundle_file_breaks_its_recorded_digest(tmp_path: Path) 
 
 
 def _workflow_paths() -> list[str]:
-    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOW)
     # PyYAML resolves a bare `on` key to the boolean True under YAML 1.1, so the
     # trigger block is not reachable under the string "on".
     triggers = doc[True] if True in doc else doc["on"]

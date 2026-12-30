@@ -29,7 +29,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "pr-readiness.yml"
 
@@ -197,7 +197,7 @@ exit 0
 
 
 def _step(name: str) -> str:
-    spec = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    spec = load_yaml_file(WORKFLOW)
     steps = spec["jobs"]["readiness"]["steps"]
     matches = [s["run"] for s in steps if s.get("name") == name and "run" in s]
     assert len(matches) == 1, f"expected exactly one {name!r} step, got {len(matches)}"
@@ -206,7 +206,7 @@ def _step(name: str) -> str:
 
 def _helper_script() -> str:
     """The retry-helper install step every other step sources at runtime."""
-    spec = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    spec = load_yaml_file(WORKFLOW)
     steps = spec["jobs"]["readiness"]["steps"]
     matches = [
         s["run"] for s in steps if "run" in s and 'cat > "$RUNNER_TEMP/gh-retry.sh"' in s["run"]
@@ -552,7 +552,7 @@ def _recheck_runner(
     sensitive_status: str = "completed",
     sensitive_conclusion: str = "success",
 ) -> Runner:
-    spec = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    spec = load_yaml_file(WORKFLOW)
     job_env = spec["jobs"]["readiness"]["env"]
     runner.env.update(
         {
@@ -1192,7 +1192,7 @@ def test_an_in_progress_run_never_reaches_evaluation_or_publish() -> None:
     carry `steps.hold.outputs.held != 'true'`, so an `in_progress` run costs the
     resolve, the hold, and nothing else.
     """
-    spec = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    spec = load_yaml_file(WORKFLOW)
     steps = spec["jobs"]["readiness"]["steps"]
     by_name = {s.get("name"): s for s in steps}
     hold = by_name[HOLD_STEP]

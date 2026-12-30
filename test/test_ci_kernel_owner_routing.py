@@ -16,6 +16,7 @@ import yaml
 from coverage import CoverageData
 from test_ci_ipv6_routing import _combine_body, _env, _run, _shell, _step
 from test_gateway_lock_diagnosis import _STRICT_ENV
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 JOB = "backend-test-kernel-lock-owner"
@@ -32,7 +33,7 @@ JUNIT_IDENTITIES = [
 
 @pytest.fixture(scope="module")
 def jobs():
-    return yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    return load_yaml_file(ROOT / ".github/workflows/ci.yml")["jobs"]
 
 
 @pytest.fixture(scope="module")
@@ -277,7 +278,7 @@ def test_the_lane_job_parses_as_bash():
 
     shell = _find_posix_test_shell() if os.name == "nt" else shutil.which("bash")
     assert shell, "Native Git Bash on Windows or Bash on POSIX is required"
-    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    jobs = load_yaml_file(ROOT / ".github/workflows/ci.yml")["jobs"]
     for step in jobs[JOB]["steps"]:
         if "run" not in step:
             continue

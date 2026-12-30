@@ -13,6 +13,7 @@ import pathlib
 
 import pytest
 import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 NIGHTLY = ROOT / ".github" / "workflows" / "nightly.yml"
@@ -55,7 +56,7 @@ PENDING_VALIDATION: dict[str, str] = {}
 
 
 def _matrix_runners() -> list[str]:
-    doc = yaml.safe_load(NIGHTLY.read_text(encoding="utf-8"))
+    doc = load_yaml_file(NIGHTLY)
     return list(doc["jobs"]["pod-scenarios"]["strategy"]["matrix"]["os"])
 
 
@@ -104,7 +105,7 @@ def test_every_pending_entry_gives_a_reason_that_could_be_acted_on() -> None:
 
 
 def _job_run_text(workflow: pathlib.Path, job: str) -> str:
-    doc = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    doc = load_yaml_file(workflow)
     steps = doc["jobs"][job]["steps"]
     return "\n".join(str(step.get("run", "")) for step in steps)
 
@@ -181,7 +182,7 @@ def test_a_pod_path_change_runs_the_suite_without_the_label() -> None:
     The label is a rule a person can forget; the `changes` job's
     `pod_scenarios` filter turns the same opt-in on from the diff.
     """
-    doc = yaml.safe_load(CI.read_text(encoding="utf-8"))
+    doc = load_yaml_file(CI)
     changes = doc["jobs"]["changes"]
     assert changes["outputs"]["pod_scenarios"] == "${{ steps.filter.outputs.pod_scenarios }}"
     filt = next(s for s in changes["steps"] if s.get("id") == "filter")
@@ -216,7 +217,7 @@ def test_the_gated_full_suite_is_required_and_count_pinned() -> None:
 
 
 def _pod_boot_job() -> dict:
-    doc = yaml.safe_load(CI.read_text(encoding="utf-8"))
+    doc = load_yaml_file(CI)
     return doc["jobs"]["pod-boot-windows"]
 
 

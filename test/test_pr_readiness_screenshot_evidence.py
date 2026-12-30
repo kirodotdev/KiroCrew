@@ -21,11 +21,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from test_pr_readiness_evaluate import pytestmark  # noqa: F401 - same POSIX bash + jq skip
 from test_pr_readiness_evaluate import Runner, _evaluate_script, _lane_log, _runs_json
 from test_pr_readiness_publish import Runner as StepRunner
 from test_pr_readiness_publish import _helper_script, _recheck_runner, _step
+from yaml_helpers import load_yaml_file
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 REPORT_STEP = "Report Screenshot Evidence to PR Readiness"
@@ -36,7 +36,7 @@ JOBS_READ = f"actions/runs/{POLICY_RUN_ID}/attempts/{POLICY_ATTEMPT}/jobs"
 
 
 def _policy_steps() -> list[dict]:
-    doc = yaml.safe_load((WORKFLOWS / "pr-policy.yml").read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / "pr-policy.yml")
     return doc["jobs"]["pr-policy"]["steps"]
 
 
@@ -68,7 +68,7 @@ class TestTheReportStep:
         assert "${{" not in report["run"], "outcomes reach the script via env only"
 
     def test_the_job_name_and_step_name_are_the_ones_readiness_reads(self):
-        doc = yaml.safe_load((WORKFLOWS / "pr-policy.yml").read_text(encoding="utf-8"))
+        doc = load_yaml_file(WORKFLOWS / "pr-policy.yml")
         assert doc["name"] == POLICY_JOB_NAME
         assert doc["jobs"]["pr-policy"]["name"] == POLICY_JOB_NAME
         helper = _helper_script()

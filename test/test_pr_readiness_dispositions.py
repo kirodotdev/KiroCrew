@@ -27,7 +27,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "pr-readiness.yml"
@@ -97,7 +97,7 @@ sys.exit(status.main([{gate!r}] + sys.argv[1:]))
 
 
 def _steps() -> list[dict]:
-    spec = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    spec = load_yaml_file(WORKFLOW)
     return spec["jobs"]["readiness"]["steps"]
 
 

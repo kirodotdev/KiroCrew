@@ -31,10 +31,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import yaml
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
+from yaml_helpers import load_yaml_file
 
 #: The machine owner: a session this gateway signed, sent as a Bearer.
 OWNER = "owner"
@@ -143,7 +143,7 @@ class Reply:
 
 @functools.cache
 def _document(file: str) -> dict[str, Any]:
-    return yaml.safe_load((SPEC_DIR / file).read_text(encoding="utf-8"))
+    return load_yaml_file(SPEC_DIR / file)
 
 
 def _resolved(node: Any, file: str) -> tuple[Any, str]:

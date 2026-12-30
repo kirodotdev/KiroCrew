@@ -30,7 +30,6 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 
 import pytest
-import yaml
 from flake_pattern_elapsed_floor import K26_CASES, K26_TRIGGERS, k26_tickless_elapsed_floor
 from flake_pattern_js_detectors import JS_DETECTORS
 from flake_pattern_k8 import K8_CASES, k8_duration_bound
@@ -51,6 +50,7 @@ from test_ratchet_scope import (
     _fixture_git_env,
     assert_fixture_ignores_ambient_git,
 )
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
 
@@ -1736,7 +1736,7 @@ def test_a_ci_checkout_needs_depth_two_to_compare(git_repo, monkeypatch, depth) 
 
 def test_the_backend_tests_checkout_keeps_the_merge_parent() -> None:
     # Without the merge parent the ratchet compares nothing on CI and gates nothing.
-    workflow = yaml.safe_load((repo_root() / ".github/workflows/ci.yml").read_text("utf-8"))
+    workflow = load_yaml_file(repo_root() / ".github/workflows/ci.yml")
     steps = workflow["jobs"]["backend-test"]["steps"]
     checkout = next(step for step in steps if "actions/checkout" in str(step.get("uses", "")))
     assert (checkout.get("with") or {}).get("fetch-depth") == 2

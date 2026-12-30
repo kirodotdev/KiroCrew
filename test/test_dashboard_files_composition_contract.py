@@ -36,6 +36,7 @@ from typing import Any
 import pytest
 from aiohttp import web
 from source_corpus import repo_files_named, repo_root
+from yaml_helpers import load_yaml_file
 
 import kiro_crew.dashboard.handlers as handlers_pkg
 import kiro_crew.dashboard.handlers.files as files
@@ -1547,13 +1548,12 @@ def _rules_missing_owners(rules: list[dict]) -> tuple[set[str], dict[str, list[s
 
 
 def _autosde_rules() -> list[dict]:
-    import yaml
 
     root = repo_root()
     return [
         rule
         for name in ("AUTOSDE.yaml", "website/AUTOSDE.yaml")
-        for rule in yaml.safe_load((root / name).read_text(encoding="utf-8"))["custom-rules"]
+        for rule in load_yaml_file(root / name)["custom-rules"]
     ]
 
 
@@ -1590,11 +1590,8 @@ def _darwin_filter(workflow: dict) -> list[str]:
 def test_the_native_macos_lane_selects_the_owners() -> None:
     """The descriptor and containment code the facade's darwin path entry exists to
     cover now lives in the owners, so a change to an owner alone selects the lane."""
-    import yaml
 
-    workflow = yaml.safe_load(
-        (repo_root() / ".github/workflows/macos-on-demand.yml").read_text(encoding="utf-8")
-    )
+    workflow = load_yaml_file(repo_root() / ".github/workflows/macos-on-demand.yml")
     darwin = _darwin_filter(workflow)
     assert "src/kiro_crew/dashboard/handlers/files.py" in darwin
 

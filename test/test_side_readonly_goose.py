@@ -17,7 +17,7 @@ import os
 from pathlib import Path
 
 import pytest
-import yaml  # type: ignore[import-untyped]
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.acp import _dispatch
 from kiro_crew.acp.harness import goose as goose_mod
@@ -299,7 +299,7 @@ def test_the_side_home_leaves_out_permission_yaml_and_extensions(tmp_path):
     assert (config / "custom_providers").is_symlink()
     copied = config / "config.yaml"
     assert not copied.is_symlink()
-    assert yaml.safe_load(copied.read_text(encoding="utf-8")) == {
+    assert load_yaml_file(copied) == {
         "GOOSE_PROVIDER": "openai",
         "GOOSE_MODEL": "stub",
         "extensions": {"summon": {"enabled": False}, "extensionmanager": {"enabled": False}},

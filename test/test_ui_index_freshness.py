@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -51,7 +51,7 @@ PROBLEM = "gen-ui-index: 2 problem(s); the index was not written:\n  a\n  b\n"
 
 def _workflow(name: str) -> dict:
     # PyYAML reads the bare `on:` key as the boolean True.
-    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+    return load_yaml_file(WORKFLOWS / name)
 
 
 class TestClassify:

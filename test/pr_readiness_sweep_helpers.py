@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pr-readiness-sweep.yml"
@@ -336,7 +336,7 @@ SWEEP_STEP = "Re-fire readiness for stale pull requests"
 
 
 def _script() -> str:
-    spec = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    spec = load_yaml_file(WORKFLOW)
     steps = spec["jobs"]["sweep"]["steps"]
     runs = [s["run"] for s in steps if s.get("name") == SWEEP_STEP]
     assert len(runs) == 1, f"expected exactly one {SWEEP_STEP!r} step, got {len(runs)}"

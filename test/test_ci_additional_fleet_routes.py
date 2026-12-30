@@ -8,6 +8,7 @@ import json
 import pytest
 import test_ci_fleet_routing_expression_parity as parity
 import yaml
+from yaml_helpers import load_yaml_file
 
 _REPO = "kirodotdev/KiroCrew"
 _FORK = "contributor/KiroCrew"
@@ -335,9 +336,7 @@ def test_readiness_route_truth_table(event, repo, pr_head, run_head, actor, acto
 
 def test_readiness_never_checks_out_pr_code():
     """The fleet route rests on this: every checkout is the default branch."""
-    workflow = yaml.safe_load(
-        (parity._WORKFLOWS_DIR / "pr-readiness.yml").read_text(encoding="utf-8")
-    )
+    workflow = load_yaml_file(parity._WORKFLOWS_DIR / "pr-readiness.yml")
     (job,) = workflow["jobs"].values()
     checkouts = [s for s in job["steps"] if "actions/checkout" in s.get("uses", "")]
     assert checkouts, "the disposition evaluator checkout must exist"
@@ -441,7 +440,7 @@ def test_parity_detector_rejects_corrupted_routes(tmp_path, monkeypatch, shape):
 )
 def test_additional_routes_have_no_container_or_cloud_credential_steps(filename, job_id):
     path = parity._WORKFLOWS_DIR / filename
-    workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(path)
     job = workflow["jobs"][job_id]
     assert job["runs-on"] == parity._expected_inline_expression(filename, job_id)
     assert "container" not in job
@@ -475,10 +474,10 @@ def test_the_ratchet_audit_route_reaches_the_group_on_its_non_fleet_path():
 
 @pytest.mark.parametrize("filename", ["build-wheel.yml", "dependency-vulnerability.yml"])
 def test_reusable_routes_keep_schedule_callers_off_the_fleet(filename):
-    workflow = yaml.safe_load((parity._WORKFLOWS_DIR / filename).read_text(encoding="utf-8"))
+    workflow = load_yaml_file(parity._WORKFLOWS_DIR / filename)
     assert "workflow_call" in workflow.get("on", workflow.get(True))
     for caller in ("nightly.yml", "release.yml"):
-        parent = yaml.safe_load((parity._WORKFLOWS_DIR / caller).read_text(encoding="utf-8"))
+        parent = load_yaml_file(parity._WORKFLOWS_DIR / caller)
         assert any(
             job.get("uses") == f"./.github/workflows/{filename}" for job in parent["jobs"].values()
         ), f"{caller} must exercise the reusable route"
@@ -498,7 +497,7 @@ _CONSUMER_OUTPUT = {
 @pytest.fixture(scope="module")
 def ci_workflow() -> dict:
     """``ci.yml`` parsed once for the cases below, which only read it."""
-    return yaml.safe_load((parity._WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
+    return load_yaml_file(parity._WORKFLOWS_DIR / "ci.yml")
 
 
 @pytest.mark.parametrize(

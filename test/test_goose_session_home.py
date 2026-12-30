@@ -25,10 +25,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml  # type: ignore[import-untyped]
 from acp_session_mcp_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_session_mcp_helpers import agents_dir_fixture  # noqa: F401
 from acp_session_mcp_helpers import isolated_seed_provenance  # noqa: F401
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import permission_floor
 from kiro_crew.acp.client import AcpClient
@@ -85,7 +85,7 @@ def test_the_session_home_drops_pre_approvals_and_delegate(tmp_path: Path) -> No
     config = root / "config"
     assert not (config / "permission.yaml").exists()
     assert (config / "secrets.yaml").is_symlink()
-    data = yaml.safe_load((config / "config.yaml").read_text(encoding="utf-8"))
+    data = load_yaml_file(config / "config.yaml")
     assert data == {
         "GOOSE_PROVIDER": "openai",
         "extensions": {"summon": {"enabled": False}, "extensionmanager": {"enabled": False}},

@@ -15,7 +15,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _WORKFLOWS_DIR = _REPO_ROOT / ".github" / "workflows"
@@ -565,7 +565,7 @@ def test_merge_group_trigger_parity() -> None:
     """
     triggered: set[str] = set()
     for path in _all_workflow_files():
-        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        workflow = load_yaml_file(path)
         triggers = workflow.get(True, workflow.get("on"))
         if isinstance(triggers, dict) and "merge_group" in triggers:
             triggered.add(path.name)
@@ -583,9 +583,7 @@ def test_merge_queue_readiness_polls_every_merge_group_workflow() -> None:
     window. The env is the one place the list lives in code, so it is pinned
     to the trigger set here rather than restated.
     """
-    workflow = yaml.safe_load(
-        (_WORKFLOWS_DIR / "merge-queue-readiness.yml").read_text(encoding="utf-8")
-    )
+    workflow = load_yaml_file(_WORKFLOWS_DIR / "merge-queue-readiness.yml")
     (job,) = workflow["jobs"].values()
     assert job["name"] == "PR Readiness", "the job name is the ruleset's required check"
     (step,) = job["steps"]
@@ -593,12 +591,7 @@ def test_merge_queue_readiness_polls_every_merge_group_workflow() -> None:
     triggered = {
         path.name
         for path in _all_workflow_files()
-        if "merge_group"
-        in (
-            (lambda w: w.get(True, w.get("on")) or {})(
-                yaml.safe_load(path.read_text(encoding="utf-8"))
-            )
-        )
+        if "merge_group" in ((lambda w: w.get(True, w.get("on")) or {})(load_yaml_file(path)))
     }
     assert polled == triggered - {"merge-queue-readiness.yml"}
 
@@ -607,7 +600,7 @@ def test_every_copy_of_the_routing_expression_matches_the_canonical_one() -> Non
     drifted: list[str] = []
     found_any = False
     for path in _all_workflow_files():
-        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        workflow = load_yaml_file(path)
         for job_id, spec in workflow["jobs"].items():
             value = spec.get("runs-on")
             # Parse the value, not a line regex: folded YAML and label arrays
@@ -627,7 +620,7 @@ def test_every_job_using_the_routing_expression_is_accounted_for() -> None:
     routed: set[tuple[str, str]] = set()
     exception_runs_on: dict[tuple[str, str], object] = {}
     for path in _all_workflow_files():
-        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        workflow = load_yaml_file(path)
         for job_id, spec in workflow["jobs"].items():
             key = (path.name, job_id)
             runs_on = spec.get("runs-on")
@@ -659,7 +652,7 @@ def test_every_job_using_the_routing_expression_is_accounted_for() -> None:
 
 def test_every_ci_yml_resolver_consumer_reads_the_resolver_not_a_literal() -> None:
     """Pin the complete Linux/Windows consumer set, tiers and empty-output fallback."""
-    workflow = yaml.safe_load((_WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
+    workflow = load_yaml_file(_WORKFLOWS_DIR / "ci.yml")
     observed_consumers = {
         ("ci.yml", job_id): spec["runs-on"]
         for job_id, spec in workflow["jobs"].items()
@@ -679,7 +672,7 @@ def test_all_fast_gates_skip_only_the_queued_push() -> None:
     the push run skips whole and holds no fleet job an orphan could sit on. Pinned
     by equality so an extra term cannot dodge a gate on a PR or a merge group.
     """
-    workflow = yaml.safe_load((_WORKFLOWS_DIR / "fast-gate.yml").read_text(encoding="utf-8"))
+    workflow = load_yaml_file(_WORKFLOWS_DIR / "fast-gate.yml")
     assert workflow["jobs"]
     for job_id, spec in workflow["jobs"].items():
         assert "needs" not in spec, job_id
@@ -688,7 +681,7 @@ def test_all_fast_gates_skip_only_the_queued_push() -> None:
 
 
 def test_ci_resolvers_share_actor_policy_and_emit_large_labels() -> None:
-    workflow = yaml.safe_load((_WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
+    workflow = load_yaml_file(_WORKFLOWS_DIR / "ci.yml")
     changes = workflow["jobs"]["changes"]
     expected_eligibility = _CANONICAL_MERGE_GROUP_ROUTING_EXPR.split(" && format(", 1)[0] + " }}"
     steps = {step.get("id"): step for step in changes["steps"]}
@@ -729,7 +722,7 @@ def test_build_desktop_routes_only_the_x64_leg_through_the_shared_policy() -> No
     to hosted ubuntu-22.04 -- the same image family whose glibc the AppImage
     links against.
     """
-    workflow = yaml.safe_load((_WORKFLOWS_DIR / "build.yml").read_text(encoding="utf-8"))
+    workflow = load_yaml_file(_WORKFLOWS_DIR / "build.yml")
     resolver = workflow["jobs"]["desktop-matrix"]
     expected_eligibility = _CANONICAL_MERGE_GROUP_ROUTING_EXPR.split(" && format(", 1)[0] + " }}"
     step = {s.get("id"): s for s in resolver["steps"]}["runner"]
@@ -748,7 +741,7 @@ def test_build_desktop_routes_only_the_x64_leg_through_the_shared_policy() -> No
     assert desktop["runs-on"] == _CANONICAL_DESKTOP_X64_EXPR
 
     # The release matrix (nightly/release) builds the shipped bytes on hosted.
-    release = yaml.safe_load((_WORKFLOWS_DIR / "build-desktop.yml").read_text(encoding="utf-8"))
+    release = load_yaml_file(_WORKFLOWS_DIR / "build-desktop.yml")
     assert release["jobs"]["build-desktop"]["runs-on"] == "${{ matrix.os }}"
 
 
@@ -759,7 +752,7 @@ def test_new_test_stability_routes_each_leg_to_its_own_group() -> None:
     hosted instead of queueing until the 24-hour cancel. The trailing `|| matrix.os`
     makes a dropped arm quiet.
     """
-    workflow = yaml.safe_load((_WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
+    workflow = load_yaml_file(_WORKFLOWS_DIR / "ci.yml")
     job = workflow["jobs"]["new-test-stability"]
     assert job["runs-on"] == _CANONICAL_NEW_TEST_STABILITY_EXPR
     # `matrix.os` itself must stay the hosted image names: the rendered
@@ -782,16 +775,14 @@ def test_merge_queue_readiness_budget_covers_ci_critical_path() -> None:
     `timeout-minutes` must in turn exceed the budget, so the step's error -- not
     the job cap -- is what names the lane still pending.
     """
-    readiness = yaml.safe_load(
-        (_WORKFLOWS_DIR / "merge-queue-readiness.yml").read_text(encoding="utf-8")
-    )
+    readiness = load_yaml_file(_WORKFLOWS_DIR / "merge-queue-readiness.yml")
     (job,) = readiness["jobs"].values()
     (step,) = job["steps"]
     match = re.search(r"^\s*TOTAL_BUDGET=(\d+)\s*$", step["run"], re.MULTILINE)
     assert match, "TOTAL_BUDGET must be a literal integer assignment in the poll"
     budget_minutes = int(match.group(1)) / 60
 
-    ci = yaml.safe_load((_WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))
+    ci = load_yaml_file(_WORKFLOWS_DIR / "ci.yml")
     jobs = ci["jobs"]
 
     def rounds(spec: dict) -> int:
@@ -855,9 +846,7 @@ def test_new_test_stability_sets_each_legs_own_limit() -> None:
     on a slow Ubuntu runner takes 22-24 (about 15 of them collecting), so
     neither leg may fall back to the shared 60-minute default.
     """
-    job = yaml.safe_load((_WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))["jobs"][
-        "new-test-stability"
-    ]
+    job = load_yaml_file(_WORKFLOWS_DIR / "ci.yml")["jobs"]["new-test-stability"]
     assert job["timeout-minutes"] == "${{ matrix.timeout_minutes || 60 }}"
     caps = {leg["os"]: leg.get("timeout_minutes") for leg in job["strategy"]["matrix"]["include"]}
     assert caps == {"ubuntu-latest": 90, "windows-latest": 150}
@@ -870,9 +859,7 @@ def test_new_test_stability_collects_its_files_without_the_sibling_walk() -> Non
     most of a pass collecting; the plugin skips that walk and keeps argv's node
     ids and order.
     """
-    job = yaml.safe_load((_WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8"))["jobs"][
-        "new-test-stability"
-    ]
+    job = load_yaml_file(_WORKFLOWS_DIR / "ci.yml")["jobs"]["new-test-stability"]
     run = next(s["run"] for s in job["steps"] if s.get("name", "").startswith("Run test files"))
     (call,) = [line.strip() for line in run.splitlines() if line.strip().startswith("pytest ")]
     assert call.startswith("pytest -p scripts.explicit_file_targets -q -n auto ")
@@ -881,9 +868,7 @@ def test_new_test_stability_collects_its_files_without_the_sibling_walk() -> Non
 
 
 def _readiness_job() -> dict:
-    workflow = yaml.safe_load(
-        (_WORKFLOWS_DIR / "merge-queue-readiness.yml").read_text(encoding="utf-8")
-    )
+    workflow = load_yaml_file(_WORKFLOWS_DIR / "merge-queue-readiness.yml")
     (job,) = workflow["jobs"].values()
     return job
 

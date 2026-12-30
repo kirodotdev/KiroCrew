@@ -30,8 +30,8 @@ import textwrap
 from pathlib import Path
 
 import pytest
-import yaml
 from test_fast_gate_barrier import _LINT_GATE, _evaluate_guard, _simulate_pull_request
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -470,7 +470,7 @@ class TestTheHoldSpendsFewReadsAndNoWrite:
 
 @pytest.fixture(scope="module")
 def ci() -> dict:
-    return yaml.safe_load((_WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+    return load_yaml_file(_WORKFLOWS / "ci.yml")
 
 
 _MIXED = {"only_backend": "false", "only_frontend": "false"}
@@ -648,7 +648,7 @@ class TestTheScriptMatchesWhatTheLanesPublish:
             ("claude-review.yml", "claude-review", _OPUS),
             ("codex-review.yml", "codex-review", _GPT),
         ):
-            spec = yaml.safe_load((_WORKFLOWS / workflow).read_text(encoding="utf-8"))
+            spec = load_yaml_file(_WORKFLOWS / workflow)
             assert f"&& '{lane}' ||" in spec["jobs"][job]["name"], workflow
 
     def test_the_block_phrase_is_what_each_gate_step_prints_for_the_head(self) -> None:

@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from scripts import ci_test_map as ctm
@@ -817,7 +817,7 @@ def test_shadow_summary_states_both_invariants() -> None:
 
 
 def _workflow() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return load_yaml_file(WORKFLOW)
 
 
 def test_workflow_is_shadow_only_and_cannot_be_cancelled_by_main() -> None:

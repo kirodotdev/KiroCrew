@@ -17,7 +17,7 @@ import importlib.util
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check_black_formatting.py"
@@ -31,7 +31,7 @@ SPEC.loader.exec_module(gate)
 
 
 def _lint_steps() -> list[dict]:
-    workflow = yaml.safe_load(CI.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(CI)
     for job in workflow["jobs"].values():
         steps = job.get("steps") or []
         if any("isort --check-only" in str(step.get("run", "")) for step in steps):
@@ -174,7 +174,7 @@ def test_the_lint_job_fetches_enough_history_to_scope_the_diff() -> None:
     accepted shape is never worse than full history -- it just stops paying for
     it on the runs that do not need it.
     """
-    workflow = yaml.safe_load(CI.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(CI)
     job = workflow["jobs"]["backend-lint"]
     checkout = next(step for step in job["steps"] if "checkout" in str(step.get("uses", "")))
     depth = (checkout.get("with") or {}).get("fetch-depth")

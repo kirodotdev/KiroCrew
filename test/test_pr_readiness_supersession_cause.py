@@ -15,10 +15,10 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from skill_script_helpers import load_skill_script
 from test_pr_readiness_evaluate import pytestmark  # noqa: F401 - same POSIX bash + jq skip
 from test_pr_readiness_evaluate import WORKFLOW, Runner
+from yaml_helpers import load_yaml_file
 
 STATUS = (
     Path(__file__).resolve().parents[1]
@@ -63,7 +63,7 @@ def test_the_gates_cause_reaches_the_verdict_step(
     assert (payload["ok"], payload.get("cause")) == (False, "no-lanes"), answer
 
     # The supersessions step's real shell, given that answer, passes the cause on.
-    spec = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    spec = load_yaml_file(WORKFLOW)
     steps = {s.get("id"): s for s in spec["jobs"]["readiness"]["steps"]}
     gate = tmp_path / "gate.py"
     gate.write_text("print({!r})\n".format(answer), encoding="utf-8")

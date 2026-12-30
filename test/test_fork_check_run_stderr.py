@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import pathlib
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOWS = pathlib.Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
@@ -41,7 +41,7 @@ FINALIZING_LANES = (
 def _commands(path: pathlib.Path) -> list[str]:
     """Every logical shell line of every `run:` body, backslash continuations joined."""
     # YAML 1.1 parses a bare `on:` key as the boolean True, so never index "on".
-    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc = load_yaml_file(path)
     commands: list[str] = []
     for job in (doc.get("jobs") or {}).values():
         for step in job.get("steps") or []:

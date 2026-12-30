@@ -6,11 +6,11 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from test_ci_fleet_routing_expression_parity import (
     _CANONICAL_CONSUMER_EXPR,
     _CANONICAL_CONSUMER_EXPR_LARGE,
 )
+from yaml_helpers import load_yaml_file
 
 from conftest import _find_posix_test_shell
 
@@ -28,16 +28,12 @@ _GROUP_LINUX_ELSE_HOSTED = (
 
 @pytest.fixture(scope="module")
 def jobs():
-    return yaml.safe_load((_REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))[
-        "jobs"
-    ]
+    return load_yaml_file(_REPO_ROOT / ".github/workflows/ci.yml")["jobs"]
 
 
 @pytest.fixture(scope="module")
 def action():
-    return yaml.safe_load(
-        (_REPO_ROOT / ".github/actions/run-as-runner/action.yml").read_text(encoding="utf-8")
-    )["runs"]["steps"]
+    return load_yaml_file(_REPO_ROOT / ".github/actions/run-as-runner/action.yml")["runs"]["steps"]
 
 
 @pytest.mark.parametrize("name", ["backend-test", "e2e-boot-matrix"])
@@ -87,9 +83,9 @@ def test_fast_gate_static_ratchets_run_behind_the_boundary():
     # fleet as backend-test, and its poll tests start sanitized subprocesses
     # that need what the boundary provisions. Same order as backend-test: every
     # setup action, then the boundary, then pytest through ci-shell.
-    steps = yaml.safe_load(
-        (_REPO_ROOT / ".github/workflows/fast-gate.yml").read_text(encoding="utf-8")
-    )["jobs"]["static-ratchets"]["steps"]
+    steps = load_yaml_file(_REPO_ROOT / ".github/workflows/fast-gate.yml")["jobs"][
+        "static-ratchets"
+    ]["steps"]
     provision = next(i for i, step in enumerate(steps) if step.get("uses") == _ACTION_REF)
     setups = [
         i
@@ -233,9 +229,7 @@ def test_action_shell_parses_without_running_host_mutations(action, tmp_path):
     ],
 )
 def test_unproved_namespace_gui_and_task_scheduler_jobs_stay_hosted(workflow, name):
-    job = yaml.safe_load((_REPO_ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))[
-        "jobs"
-    ][name]
+    job = load_yaml_file(_REPO_ROOT / ".github/workflows" / workflow)["jobs"][name]
     # Rendered, never indexed: a `runs-on` that names a group is a mapping, and
     # `in` on a mapping tests its KEYS -- so an unrendered check passes for every
     # possible group name and stops being a check at all.

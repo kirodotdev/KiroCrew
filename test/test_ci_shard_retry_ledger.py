@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from scripts import ci_shard_retry as RETRY
 from scripts import ci_shard_retry_ledger as retries
@@ -966,7 +966,7 @@ def test_a_failure_in_the_retry_reads_never_costs_the_ledger_its_pass(
 
 @pytest.mark.parametrize("prefix", retries.ARTIFACTS)
 def test_the_groups_and_the_window_are_the_backend_shards_upload(prefix: str) -> None:
-    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    jobs = load_yaml_file(ROOT / ".github/workflows/ci.yml")["jobs"]
     uploads = [
         (job, step_["with"])
         for job in jobs.values()

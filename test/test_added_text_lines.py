@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -181,7 +181,7 @@ def test_a_binary_file_stays_out_when_tr_reads_the_locale_charset(
 
 
 def test_the_woke_step_scans_the_script_output() -> None:
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(WORKFLOW)
     (step,) = [
         step
         for job in workflow["jobs"].values()

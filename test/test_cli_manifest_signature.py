@@ -16,10 +16,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
 from installer_test_helpers import run_bounded
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import platform_compat
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
@@ -1019,7 +1019,7 @@ def test_kms_signer_requires_matching_non_exportable_key_and_verifies_output(
 
 
 def _workflow_steps() -> list[dict]:
-    workflow = yaml.safe_load(CLI_WORKFLOW.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(CLI_WORKFLOW)
     return workflow["jobs"]["publish-cli"]["steps"]
 
 
@@ -1433,7 +1433,7 @@ def test_installer_publish_refuses_an_unconfigured_trust_root() -> None:
     any credentialed or upload step.
     """
     installer_workflow = ROOT / ".github" / "workflows" / "publish-installer.yml"
-    workflow = yaml.safe_load(installer_workflow.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(installer_workflow)
     steps = workflow["jobs"]["publish-installer"]["steps"]
     names = [step.get("name") for step in steps]
 
@@ -1716,7 +1716,7 @@ def test_the_live_feed_gate_invokes_the_verifier_these_fixtures_pin() -> None:
     channel and artifact base, using cli.sh's embedded key, not a copy that could drift.
     """
     installer_workflow = ROOT / ".github" / "workflows" / "publish-installer.yml"
-    workflow = yaml.safe_load(installer_workflow.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(installer_workflow)
     steps = workflow["jobs"]["publish-installer"]["steps"]
     gate = next(
         step for step in steps if step.get("name", "").startswith("Verify every live channel feed")

@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "take_away_check.py"
@@ -247,7 +247,7 @@ class TestCli:
 
 class TestWiring:
     def _steps(self) -> list[dict]:
-        wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        wf = load_yaml_file(WORKFLOW)
         return wf["jobs"]["pr-hygiene"]["steps"]
 
     def test_pr_hygiene_runs_the_script_with_the_body_in_env(self) -> None:

@@ -24,8 +24,8 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 from installer_test_helpers import run_bounded
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -43,7 +43,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def _step(workflow: str, job: str, name: str) -> dict:
-    doc = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / workflow)
     steps = {s.get("name"): s for s in doc["jobs"][job]["steps"]}
     assert name in steps, f"{workflow}: step {name!r} is missing"
     return steps[name]
@@ -259,7 +259,7 @@ def test_insider_already_ahead_keeps_its_image_alias(tmp_path: Path) -> None:
 
 
 def test_insider_alias_moves_after_every_stable_alias_write() -> None:
-    doc = yaml.safe_load((WORKFLOWS / "publish-docker.yml").read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / "publish-docker.yml")
     names = [s.get("name") for s in doc["jobs"]["publish-docker"]["steps"]]
     mirror = names.index("Mirror stable alias to insider")
     for earlier in (

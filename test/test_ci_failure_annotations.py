@@ -16,7 +16,7 @@ import re
 from types import SimpleNamespace
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 _ROOT_CONFTEST = _REPO_ROOT / "conftest.py"
@@ -320,7 +320,7 @@ class TestTheMatcherThatLiedIsOffWhereverPytestRuns:
         """``<workflow>:<job>`` -> its steps, for every job that runs pytest."""
         found: dict[str, list[dict]] = {}
         for path in sorted(_WORKFLOWS.glob("*.yml")):
-            document = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            document = load_yaml_file(path) or {}
             for name, job in (document.get("jobs") or {}).items():
                 steps = job.get("steps") or []
                 if any(cls._runs_pytest(step) for step in steps):
@@ -375,7 +375,7 @@ class TestTheMatcherThatLiedIsOffWhereverPytestRuns:
         """
         offenders = []
         for path in sorted(_WORKFLOWS.glob("*.yml")):
-            document = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            document = load_yaml_file(path) or {}
             for name, job in (document.get("jobs") or {}).items():
                 for step in job.get("steps") or []:
                     if "add-problem-matchers" in (step.get("with") or {}):
@@ -414,7 +414,7 @@ class TestDurationRefreshRequiresACompleteSession:
 
     @staticmethod
     def _measure_script() -> str:
-        document = yaml.safe_load((_WORKFLOWS / "test-durations.yml").read_text(encoding="utf-8"))
+        document = load_yaml_file(_WORKFLOWS / "test-durations.yml")
         steps = document["jobs"]["refresh"]["steps"]
         return next(step["run"] for step in steps if step.get("name") == "Measure test durations")
 

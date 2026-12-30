@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Iterator
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE = ROOT / ".github" / "PULL_REQUEST_TEMPLATE.md"
@@ -73,7 +73,7 @@ _RUNNER_PROVIDED = frozenset(
 
 def _shell_steps(workflow: Path) -> Iterator[tuple[str, str, set[str], str]]:
     """Yield (job, step name, names defined for it, the shell body) per run step."""
-    doc = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    doc = load_yaml_file(workflow)
     workflow_env = set((doc.get("env") or {}).keys())
     for job_id, job in (doc.get("jobs") or {}).items():
         job_env = workflow_env | set((job.get("env") or {}).keys())
@@ -251,7 +251,7 @@ class TestDeferralCheckIssueReadFailure:
         jq = shutil.which("jq")
         if jq is None:
             pytest.skip("the step shells out to jq; skip where jq is absent")
-        wf = yaml.safe_load(DEFERRAL_CHECK.read_text(encoding="utf-8"))
+        wf = load_yaml_file(DEFERRAL_CHECK)
         steps = wf["jobs"]["validate-deferral"]["steps"]
         step = next(
             (

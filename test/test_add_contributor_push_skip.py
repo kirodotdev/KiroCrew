@@ -32,8 +32,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -81,7 +81,7 @@ def _proc_log(result: "subprocess.CompletedProcess[str]") -> str:
 
 
 def _step_script() -> str:
-    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")) or {}
+    doc = load_yaml_file(WORKFLOW) or {}
     for job in (doc.get("jobs") or {}).values():
         for step in job.get("steps") or []:
             if step.get("name") == STEP_NAME and step.get("run"):

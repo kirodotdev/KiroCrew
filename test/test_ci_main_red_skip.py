@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "kirodotdev/KiroCrew"
@@ -851,7 +851,7 @@ def test_the_plugin_deselects_nothing_on_a_bad_value(
 
 
 def _ci() -> dict[str, Any]:
-    return yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    return load_yaml_file(ROOT / ".github" / "workflows" / "ci.yml")
 
 
 def test_the_changes_job_reads_the_issue_once_and_fails_open() -> None:

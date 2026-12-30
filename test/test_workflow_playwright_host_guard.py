@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -43,7 +43,7 @@ def _unguarded(workflows: Path = WORKFLOWS) -> list[tuple[str, str, str]]:
     """(workflow file, job id, step name) of each install without the guard."""
     found: list[tuple[str, str, str]] = []
     for path in sorted([*workflows.glob("*.yml"), *workflows.glob("*.yaml")]):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        doc = load_yaml_file(path)
         if not isinstance(doc, dict):
             continue
         workflow_env = doc.get("env") or {}

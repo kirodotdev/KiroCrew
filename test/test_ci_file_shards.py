@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from scripts import ci_file_shard_pins
 from scripts.ci import coverage_core
@@ -304,7 +304,7 @@ class TestFileShards(unittest.TestCase):
         self.assertEqual(result.returncode, 4, result.stdout + result.stderr)
 
     def test_committed_pin_file_matches_the_workflow_shard_count(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
         for job, name in (
             ("backend-test", "ci_file_shard_pins.txt"),
             ("backend-test-windows", "ci_file_shard_pins_windows.txt"),
@@ -791,7 +791,7 @@ class TestFileShards(unittest.TestCase):
         files = result.stdout.splitlines()
         self.assertTrue(files)
         self.assertEqual(len(files), len(set(files)))
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
         count = workflow["jobs"]["backend-test"]["env"]["SHARD_COUNT"]
         buckets = {shard: [] for shard in range(1, count + 1)}
         # The list reaches pytest as --file-shard-targets, placed by measured time.
@@ -1073,7 +1073,7 @@ class TestFileShards(unittest.TestCase):
         from coverage import CoverageData
 
         # Read CI's selectors so reverting the workflow fails on missing exec lines.
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
         command = next(
             step["run"]
             for step in workflow["jobs"]["backend-test"]["steps"]
@@ -1183,7 +1183,7 @@ class TestFileShards(unittest.TestCase):
             )
 
     def test_workflow_only_changes_linux_and_windows_non_leaf_partitioning(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
         for name in ("backend-test", "backend-test-windows"):
             job = workflow["jobs"][name]
             count = job["env"]["SHARD_COUNT"]
@@ -1257,7 +1257,7 @@ class TestFileShards(unittest.TestCase):
         **env,
     ):
         """Execute backend-test-windows' "Select test scope" step; return (reduced, leaf)."""
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
         step = next(
             s for s in workflow["jobs"]["backend-test-windows"]["steps"] if s.get("id") == "scope"
         )
@@ -1370,7 +1370,7 @@ class TestFileShards(unittest.TestCase):
         )
 
     def test_full_run_and_push_leave_the_windows_scope_inputs_false(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
         changes = workflow["jobs"]["changes"]
         self.assertEqual(changes["outputs"]["windows_paths"], "${{ steps.filter.outputs.windows }}")
         steps = {s.get("id"): s for s in changes["steps"]}

@@ -16,6 +16,7 @@ from ai_review_workflows_helpers import (
     _step_script,
     _workflow,
 )
+from yaml_helpers import load_yaml_text
 
 # The two Security Scope Review lanes publish only text a base-owned redactor has
 # rewritten. That is one property with two halves, and each half fails silently on
@@ -37,7 +38,7 @@ def _scrub_calls(workflow_name: str) -> list[str]:
 
 
 def _scope_steps(workflow_name: str) -> list[tuple[str, dict]]:
-    doc = yaml.safe_load(_workflow(workflow_name))
+    doc = load_yaml_text(_workflow(workflow_name))
     pairs: list[tuple[str, dict]] = []
     for job_name, job in (doc.get("jobs") or {}).items():
         for step in job.get("steps") or []:
@@ -126,7 +127,7 @@ class TestTheScopeLanesScrubThroughOneRedactor:
         artifact is downloaded by exactly one job, which holds no `id-token` and scrubs.
         A `publish` reading it would post the text the scrub exists to rewrite.
         """
-        doc = yaml.safe_load(_workflow(workflow))
+        doc = load_yaml_text(_workflow(workflow))
         jobs = doc.get("jobs") or {}
         raw = {
             str((step.get("with") or {}).get("name", ""))
@@ -203,7 +204,7 @@ class TestTheScopeLanesScrubThroughOneRedactor:
         model's reach. Its job holds the Bedrock credential and so runs no program
         this repository ships; the captured text is scrubbed in a job holding nothing.
         """
-        for job_name, job in (yaml.safe_load(_workflow(workflow)).get("jobs") or {}).items():
+        for job_name, job in (load_yaml_text(_workflow(workflow)).get("jobs") or {}).items():
             steps = job.get("steps") or []
             if not any("claude-code-action" in str(s.get("uses", "")) for s in steps):
                 continue
@@ -244,7 +245,7 @@ _PRIVILEGED_SCOPES = ("id-token", "contents", "pull-requests", "checks", "issues
 
 def _privileged_jobs(workflow_name: str) -> list[tuple[str, dict, list[str]]]:
     """Every job holding a credential or a write scope, with what it holds."""
-    doc = yaml.safe_load(_workflow(workflow_name))
+    doc = load_yaml_text(_workflow(workflow_name))
     out: list[tuple[str, dict, list[str]]] = []
     for job_id, job in (doc.get("jobs") or {}).items():
         perms = job.get("permissions") or {}
@@ -267,7 +268,7 @@ def _workspace_is_trusted(workflow_name: str, job: dict) -> bool:
     workflow's own default: the pull request's MERGE ref on a `pull_request` event
     (so, untrusted), and the repository default branch on any other trigger.
     """
-    doc = yaml.safe_load(_workflow(workflow_name))
+    doc = load_yaml_text(_workflow(workflow_name))
     triggers = doc.get("on") or doc.get(True) or {}
     on_pull_request = "pull_request" in set(triggers)
     for step in job.get("steps") or []:
@@ -351,7 +352,7 @@ class TestAPrivilegedScopeJobRunsNoProgramFromTheReviewedTree:
         `jq`, `gh`, `git` and `awk` are allowed: a pull request cannot rewrite them.
         No allowlist: any allowed program is one a pull request might supply.
         """
-        for job_id, job in (yaml.safe_load(_workflow(workflow)).get("jobs") or {}).items():
+        for job_id, job in (load_yaml_text(_workflow(workflow)).get("jobs") or {}).items():
             if (job.get("permissions") or {}).get("id-token") != "write":
                 continue
             for index, step in enumerate(job.get("steps") or []):
@@ -390,7 +391,7 @@ class TestAPrivilegedScopeJobRunsNoProgramFromTheReviewedTree:
                 "validate",
             ),
         ):
-            doc = yaml.safe_load(_workflow(workflow))
+            doc = load_yaml_text(_workflow(workflow))
             names = [str(s.get("name", "")) for s in doc["jobs"][job]["steps"]]
             assert step in names, f"{workflow}: {step} is not in {job}"
 
@@ -400,7 +401,7 @@ class TestAPrivilegedScopeJobRunsNoProgramFromTheReviewedTree:
         `contents: read` is the whole grant: even `pull-requests: read` would hand a
         comment feed to a program the pull request supplied.
         """
-        doc = yaml.safe_load(_workflow("security-scope-review.yml"))
+        doc = load_yaml_text(_workflow("security-scope-review.yml"))
         assert doc["jobs"]["validate"]["permissions"] == {"contents": "read"}
         # It is the only job in the lane that reads the harness out of the working
         # tree, and it says so where the bootstrap happens.
@@ -425,7 +426,7 @@ class TestAPrivilegedScopeJobRunsNoProgramFromTheReviewedTree:
         assert "cp candidates.json scrub-probe-candidates.json" in script
         assert 'if [ "$probe" = "10" ]; then' in script
         assert "candidates_ok=false" in script
-        doc = yaml.safe_load(workflow)
+        doc = load_yaml_text(workflow)
         probes = [
             job_id
             for job_id, job in doc["jobs"].items()
@@ -458,7 +459,7 @@ class TestAPrivilegedScopeJobRunsNoProgramFromTheReviewedTree:
         skips itself while reporting success -- the same failure shape as a scope
         diff with no head object to read.
         """
-        doc = yaml.safe_load(_workflow(workflow))
+        doc = load_yaml_text(_workflow(workflow))
         jobs = doc["jobs"]
         for job_id, job in jobs.items():
             needs = job.get("needs") or []
@@ -486,7 +487,7 @@ def _claude_args(workflow_name: str) -> list[tuple[str, str, list[str]]]:
     Read off the parsed ``claude_args`` block, so a YAML comment never appears;
     ``#`` lines inside the block are dropped too.
     """
-    doc = yaml.safe_load(_workflow(workflow_name))
+    doc = load_yaml_text(_workflow(workflow_name))
     calls: list[tuple[str, str, list[str]]] = []
     for job_id, job in (doc.get("jobs") or {}).items():
         for step in job.get("steps") or []:
@@ -564,7 +565,7 @@ class TestTheScopeLanesKeepTheCredentialOutOfTheModelsReach:
     REFERENCE_LANE = "fork-opus-review.yml"
 
     def _steps(self, workflow: str) -> list[dict]:
-        doc = yaml.safe_load(_workflow(workflow))
+        doc = load_yaml_text(_workflow(workflow))
         return [step for job in (doc["jobs"] or {}).values() for step in (job.get("steps") or [])]
 
     def _model_steps(self) -> list[tuple[str, dict]]:
@@ -695,7 +696,7 @@ def _credentialed_jobs(workflow_name: str) -> list[tuple[str, dict]]:
     likes, so "the credential is only live after this step" is not a property
     anything can check.
     """
-    doc = yaml.safe_load(_workflow(workflow_name))
+    doc = load_yaml_text(_workflow(workflow_name))
     out: list[tuple[str, dict]] = []
     for job_id, job in (doc.get("jobs") or {}).items():
         perms = job.get("permissions") or {}

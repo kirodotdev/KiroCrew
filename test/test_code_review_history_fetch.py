@@ -21,6 +21,7 @@ import pytest
 import yaml
 from git_maintenance_helpers import git_global_config_text, git_maintenance_off_entries
 from test_ai_review_workflows_code_review_greps import _pcre_grep_path
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -43,7 +44,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def _workflow(job: str) -> dict:
-    return yaml.safe_load((WORKFLOWS / JOBS[job]).read_text(encoding="utf-8"))
+    return load_yaml_file(WORKFLOWS / JOBS[job])
 
 
 def _steps(job: str) -> list[dict]:
@@ -57,7 +58,7 @@ def _checkout(job: str) -> dict:
 
 @pytest.mark.parametrize("name", sorted(set(JOBS.values())))
 def test_every_job_is_covered(name: str) -> None:
-    jobs = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))["jobs"]
+    jobs = load_yaml_file(WORKFLOWS / name)["jobs"]
     assert set(jobs) == {job for job, file in JOBS.items() if file == name}, sorted(jobs)
 
 

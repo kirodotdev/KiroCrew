@@ -33,7 +33,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -69,7 +69,7 @@ def _windows_xdist_invocations() -> list[tuple[str, str]]:
     """
     found: list[tuple[str, str]] = []
     for path in SCANNED:
-        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        workflow = load_yaml_file(path)
         for job_name, job in (workflow.get("jobs") or {}).items():
             runner = str(job.get("runs-on", "")).lower()
             if "windows" not in runner and "macos" not in runner:

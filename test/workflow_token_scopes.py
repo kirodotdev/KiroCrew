@@ -20,7 +20,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -413,7 +413,7 @@ def scan_step(wf_name: str, job_name: str, step: dict, workflow: dict, job: dict
 
 def load_workflow(path: Path) -> dict:
     # PyYAML reads the bare key `on` as the boolean True; the scan never needs it.
-    return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return load_yaml_file(path) or {}
 
 
 def job_needs(wf_name: str, workflow: dict, job_name: str) -> StepScan:

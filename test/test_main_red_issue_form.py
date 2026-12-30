@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 FORM = ROOT / ".github" / "ISSUE_TEMPLATE" / "ci_failure.yml"
@@ -31,7 +31,7 @@ FAILURES = {"test/a.py::t[x - y]": "assert 2 == 1", "test/b.py::u": ""}
 
 
 def _form() -> dict[str, Any]:
-    return yaml.safe_load(FORM.read_text(encoding="utf-8"))
+    return load_yaml_file(FORM)
 
 
 def _fields() -> list[dict[str, Any]]:
@@ -175,7 +175,7 @@ def test_the_runner_answer_counts_only_jobs_that_named_a_failing_test(
 
 
 def test_the_workflow_files_the_issue_with_the_forms_labels() -> None:
-    document = yaml.safe_load(WATCHER.read_text(encoding="utf-8"))
+    document = load_yaml_file(WATCHER)
     (job,) = document["jobs"].values()
     (step,) = [s for s in job["steps"] if "run" in s]
     run = step["run"]

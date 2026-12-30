@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "rerun_stranded_fork_lanes.py"
@@ -25,7 +25,7 @@ def _fast_gate_fork_lanes() -> list[str]:
     (not the script), so these checks also run on a tree without the script."""
     lanes = []
     for path in sorted(WORKFLOWS.glob("fork-*.yml")):
-        spec = yaml.safe_load(path.read_text(encoding="utf-8"))
+        spec = load_yaml_file(path)
         on = spec.get(True, spec.get("on"))  # YAML reads a bare `on` key as True
         if "Fast Gate" in (on.get("workflow_run") or {}).get("workflows", []):
             lanes.append(path.name)
@@ -246,7 +246,7 @@ def test_the_lane_table_matches_pr_readiness_fork_specs(mod) -> None:
 def test_every_fork_lane_names_its_fast_gate_run_in_its_run_name(workflow) -> None:
     """The run name is how the script finds a lane run that ran no step, so
     every fork lane must end it with the tag the script matches."""
-    spec = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))
+    spec = load_yaml_file(WORKFLOWS / workflow)
     assert spec.get("run-name") == (
         f"{spec['name']} [fast-gate ${{{{ github.event.workflow_run.id }}}}"
         f"-${{{{ github.event.workflow_run.run_attempt }}}}]"

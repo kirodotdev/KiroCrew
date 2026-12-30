@@ -20,11 +20,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from jsonschema import Draft202012Validator
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_handlers, crew_api_auth
@@ -870,7 +870,7 @@ def _contract(resp: Any, answer: dict[str, Any], status: int, code: str) -> None
     assert answer["error"]["code"] == code, answer
     assert answer["error"]["request_id"] == resp.headers["X-Request-Id"]
     assert resp.headers["Crew-API-Version"]
-    parts = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
+    parts = load_yaml_file(_SPEC / "components.yaml")["components"]
     Draft202012Validator({"$ref": "#/components/schemas/Error", "components": parts}).validate(
         answer
     )
@@ -946,7 +946,7 @@ def test_the_route_is_one_row_in_every_table() -> None:
     assert route_access.ROUTES[key].action == create.OPERATION
     assert route_access.ROUTES[key].tier == route_access.PREVIEW
     assert "chat_create" in crew_api_instance.SERVED_FEATURES
-    public = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
+    public = load_yaml_file(_SPEC / "crew-public.yaml")
     op = public["paths"][names.PATH]["post"]
     assert op["operationId"] == names.CREATE_OPERATION_ID
     assert op["x-crew-available-to"] in ("owner", ["owner"])
@@ -971,8 +971,8 @@ ERRORS = {
 
 def _spec_errors() -> dict[str, set[str]]:
     """The codes the spec's examples give for each error status of the route."""
-    parts = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-    public = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
+    parts = load_yaml_file(_SPEC / "components.yaml")["components"]
+    public = load_yaml_file(_SPEC / "crew-public.yaml")
     found = {}
     for status, answer in public["paths"][names.PATH]["post"]["responses"].items():
         if "$ref" in answer:
@@ -1024,6 +1024,6 @@ async def test_a_key_sent_to_another_route_is_422(crew, monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_the_answer_fits_the_contract(crew) -> None:
-    parts = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
+    parts = load_yaml_file(_SPEC / "components.yaml")["components"]
     row = {"$ref": f"#/components/schemas/{names.SCHEMA}", "components": parts}
     Draft202012Validator(row).validate(await crew.post())

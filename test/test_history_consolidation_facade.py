@@ -17,6 +17,7 @@ import typing
 from pathlib import Path
 
 import pytest
+from yaml_helpers import load_yaml_file
 
 import kiro_crew
 from kiro_crew import history_consolidation as facade
@@ -902,12 +903,11 @@ def _rules_missing_owners(rules: list[dict]) -> tuple[set[str], dict[str, list[s
 def test_every_review_rule_on_the_facade_also_covers_its_owners() -> None:
     """A rule that reviews the facade reviews the code bound into it: an owner outside
     its patterns would take moved code out of that rule's sight."""
-    import yaml
 
     rules = [
         rule
         for name in ("AUTOSDE.yaml", "website/AUTOSDE.yaml")
-        for rule in yaml.safe_load((_ROOT / name).read_text(encoding="utf-8"))["custom-rules"]
+        for rule in load_yaml_file(_ROOT / name)["custom-rules"]
     ]
     matched, missing = _rules_missing_owners(rules)
     assert "memory-store-seam" in matched

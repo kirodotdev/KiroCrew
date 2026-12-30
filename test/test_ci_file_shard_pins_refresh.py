@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from scripts import ci_file_shard_pins_refresh as refresh
 from scripts.ci_file_shard_pins import DEFAULT_OUT, pin_lines
@@ -290,7 +290,7 @@ def test_too_few_qualifying_runs_change_nothing(tmp_path):
 )
 def test_the_steps_the_selection_reads_are_the_ones_ci_runs(platform, job_id):
     """The full-suite test is a step name in ci.yml; a rename there must fail here."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
     job = workflow["jobs"][job_id]
     assert job["env"]["SHARD_COUNT"] == refresh.pinned_shards(DEFAULT_OUT[platform])
     run_step, full_suite_step = refresh.STEPS[platform]
@@ -308,9 +308,7 @@ def test_the_steps_the_selection_reads_are_the_ones_ci_runs(platform, job_id):
 
 
 def test_the_refresh_runs_weekly_outside_the_busy_hours():
-    workflow = yaml.safe_load(
-        (ROOT / ".github/workflows/shard-pin-refresh.yml").read_text(encoding="utf-8")
-    )
+    workflow = load_yaml_file(ROOT / ".github/workflows/shard-pin-refresh.yml")
     # PyYAML reads the `on:` key as True.
     (schedule,) = workflow[True]["schedule"]
     minute, hour, day, month, weekday = schedule["cron"].split()
@@ -345,9 +343,7 @@ def test_the_refresh_runs_weekly_outside_the_busy_hours():
 def test_the_pull_request_body_carries_every_section_pr_hygiene_requires():
     check = (ROOT / ".github/scripts/pr-description-check.sh").read_text(encoding="utf-8")
     required = check.split("REQUIRED_SECTIONS='", 1)[1].split("'", 1)[0].splitlines()
-    workflow = yaml.safe_load(
-        (ROOT / ".github/workflows/shard-pin-refresh.yml").read_text(encoding="utf-8")
-    )
+    workflow = load_yaml_file(ROOT / ".github/workflows/shard-pin-refresh.yml")
     (run,) = (
         step["run"]
         for step in workflow["jobs"]["refresh"]["steps"]

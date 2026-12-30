@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import yaml
+from yaml_helpers import load_yaml_file
 
 TIERS: tuple[str, ...] = ("smoke", "nightly")
 _SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
@@ -340,7 +341,7 @@ def parse_scenario(doc: Any, path: Path) -> Scenario:
 
 def load_scenario(path: Path) -> Scenario:
     try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        doc = load_yaml_file(path)
     except yaml.YAMLError as exc:
         raise ScenarioError(f"{path}: invalid YAML: {exc}") from exc
     return parse_scenario(doc, path)

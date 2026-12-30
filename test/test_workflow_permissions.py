@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -281,9 +281,7 @@ class TestReusableWorkflowPermissions:
         # Assert on the resolved matrix, not on the text: the word "windows"
         # legitimately appears in prose, and a substring check would either
         # fire on a comment or be silently defeated by one.
-        workflow = yaml.safe_load(
-            (WORKFLOWS / "build-desktop.yml").read_text(encoding="utf-8")
-        )
+        workflow = load_yaml_file(WORKFLOWS / "build-desktop.yml")
         runners = {
             entry["os"]
             for entry in workflow["jobs"]["build-desktop"]["strategy"]["matrix"]["include"]
@@ -349,9 +347,7 @@ class TestReusableWorkflowPermissions:
         credential it uses. The reusable workflow declares that secret
         explicitly and both callers pass only it; this pins the arrangement so a
         later edit cannot quietly widen it back to the full set."""
-        windows = yaml.safe_load(
-            (WORKFLOWS / "publish-windows.yml").read_text(encoding="utf-8")
-        )
+        windows = load_yaml_file(WORKFLOWS / "publish-windows.yml")
         # PyYAML resolves the bare key `on` to the boolean True (YAML 1.1), so
         # the trigger block is not reachable under the string "on".
         triggers = windows[True] if True in windows else windows["on"]
@@ -362,16 +358,16 @@ class TestReusableWorkflowPermissions:
         assert declared["AWS_SIGNING_ROLE_ARN"]["required"] is False
 
         for name in ("nightly.yml", "release.yml"):
-            workflow = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+            workflow = load_yaml_file(WORKFLOWS / name)
             job = next(
                 j
                 for j in workflow["jobs"].values()
                 if str(j.get("uses", "")).endswith("publish-windows.yml")
             )
             secrets = job.get("secrets")
-            assert secrets != "inherit", (
-                f"{name} inherits every repository secret into the Windows publish lane"
-            )
+            assert (
+                secrets != "inherit"
+            ), f"{name} inherits every repository secret into the Windows publish lane"
             assert set(secrets) == {"AWS_SIGNING_ROLE_ARN"}, (
                 f"{name} passes {sorted(secrets)} to the Windows publish lane, "
                 "which consumes AWS_SIGNING_ROLE_ARN alone"

@@ -41,6 +41,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -78,7 +79,7 @@ _CDN_BASE = "https://download.crew.kiro.dev"
 
 
 def _jobs(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
+    return load_yaml_file(path)["jobs"]
 
 
 def _steps(path: Path, job: str) -> list[dict]:
@@ -243,7 +244,7 @@ def test_linux_arch_resolution_matches_electron_updater_channel_file_rule() -> N
     run = _step(_steps(LINUX_WORKFLOW, "publish-linux"), "Resolve arch-dependent names")["run"]
     # The stem is the job's PUBLISHED_STEM: `KiroCrew` on every oss channel,  # brand-ok
     # `KiroCrew-LTS` on lts (release-lts.yml).  # brand-ok
-    env = yaml.safe_load(LINUX_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["publish-linux"]["env"]
+    env = load_yaml_file(LINUX_WORKFLOW)["jobs"]["publish-linux"]["env"]
     assert (
         env["PUBLISHED_STEM"]
         == "${{ inputs.channel == 'lts' && 'KiroCrew-LTS' || 'KiroCrew' }}"  # brand-ok
@@ -295,8 +296,8 @@ def test_pr_desktop_matrix_gates_macos_but_never_linux() -> None:
     tree. The release lane (``build-desktop.yml``) still ships every platform
     unconditionally, so nothing macOS ever reaches users unbuilt.
     """
-    pr = yaml.safe_load((WORKFLOWS / "build.yml").read_text(encoding="utf-8"))
-    release = yaml.safe_load((WORKFLOWS / "build-desktop.yml").read_text(encoding="utf-8"))
+    pr = load_yaml_file(WORKFLOWS / "build.yml")
+    release = load_yaml_file(WORKFLOWS / "build-desktop.yml")
 
     # The release lane still ships every platform, macOS included.
     release_os = {
@@ -379,7 +380,7 @@ def test_pr_desktop_matrix_gates_macos_but_never_linux() -> None:
 
 def test_desktop_matrix_does_not_request_pull_request_api_permission() -> None:
     """Local diffing removes the job's pull-request REST permission."""
-    workflow = yaml.safe_load((WORKFLOWS / "build.yml").read_text(encoding="utf-8"))
+    workflow = load_yaml_file(WORKFLOWS / "build.yml")
     permissions = workflow["jobs"]["desktop-matrix"]["permissions"]
 
     assert permissions == {"contents": "read"}
@@ -807,7 +808,7 @@ def test_nightly_mac_legs_sign_ungated_and_publish_behind_the_gates() -> None:
     assert all(
         "stage" not in job.get("with", {}) for job in _mac_callers(RELEASE_WORKFLOW).values()
     )
-    triggers = yaml.safe_load(MAC_WORKFLOW.read_text(encoding="utf-8"))[True]["workflow_call"]
+    triggers = load_yaml_file(MAC_WORKFLOW)[True]["workflow_call"]
     assert triggers["outputs"]["notarized"]["value"] == "${{ jobs.notarize.result == 'success' }}"
 
 
@@ -825,7 +826,7 @@ def test_single_arch_build_soft_fails_on_nightly_only() -> None:
     assert coe is not True, "an unconditional soft-fail would apply to release.yml too"
     assert f"inputs.{knob} == true" in str(coe), coe
     # PyYAML 1.1 reads the bare `on:` key as boolean True.
-    triggers = yaml.safe_load(BUILD_DESKTOP_WORKFLOW.read_text(encoding="utf-8"))[True]
+    triggers = load_yaml_file(BUILD_DESKTOP_WORKFLOW)[True]
     for trigger in ("workflow_call", "workflow_dispatch"):
         declared = triggers[trigger]["inputs"]
         assert knob in declared and declared[knob]["default"] is False, (trigger, knob)
@@ -950,7 +951,7 @@ def _installer_code() -> str:
 
 def test_publisher_documents_the_expected_channel_set() -> None:
     """Anchor _PUBLISHED_CHANNELS to the workflow instead of duplicating it."""
-    doc = yaml.safe_load(CLI_WORKFLOW.read_text(encoding="utf-8"))
+    doc = load_yaml_file(CLI_WORKFLOW)
     # PyYAML resolves the bare `on:` key to the boolean True (YAML 1.1).
     described = doc[True]["workflow_call"]["inputs"]["channel"]["description"]
     declared = tuple(part.strip() for part in described.split(":", 1)[1].split("|"))

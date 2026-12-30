@@ -28,9 +28,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from main_red_jq_stand_in import JQ_MODES, install_jq
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -211,7 +211,7 @@ def test_a_long_list_is_cut() -> None:
 
 
 def _load(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    return load_yaml_file(path)
 
 
 def _job() -> dict:

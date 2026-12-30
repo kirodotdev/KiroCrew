@@ -38,6 +38,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from yaml_helpers import load_yaml_file
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "main-ratchet-audit.yml"
@@ -124,7 +125,7 @@ _needs_posix_shell = pytest.mark.skipif(
 
 def _report_script() -> str:
     """The reporter step's own shell, read out of the workflow."""
-    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(_WORKFLOW)
     steps = workflow["jobs"]["report"]["steps"]
     runs = [step["run"] for step in steps if "run" in step]
     assert len(runs) == 1, f"expected one run block in the report job, got {len(runs)}"
@@ -346,7 +347,7 @@ class TestNoPipeCanCloseEarly:
     """
 
     def test_no_unguarded_pipe_into_an_early_exit_reader(self) -> None:
-        workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+        workflow = load_yaml_file(_WORKFLOW)
         offenders = []
         for job_name, job in workflow["jobs"].items():
             for step in job.get("steps", []):
@@ -466,7 +467,7 @@ class TestGateParityWithCi:
         # count: fast-gate.yml is where the cheap gates live, and ci.yml blocks
         # on it through `await-fast-gate`, so a gate added to either is a gate CI
         # enforces.
-        audit = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+        audit = load_yaml_file(_WORKFLOW)
 
         in_ci: set[str] = set()
         for name in ("ci.yml", "fast-gate.yml"):
@@ -505,8 +506,8 @@ class TestGateParityWithCi:
         # The set this lane claims outright, kept separate from the accounting
         # above: an omission recorded in either set must never quietly cover a
         # backend ratchet, which is the set the workflow says it mirrors.
-        ci = yaml.safe_load((_REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))
-        audit = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+        ci = load_yaml_file(_REPO_ROOT / ".github" / "workflows" / "ci.yml")
+        audit = load_yaml_file(_WORKFLOW)
 
         expected: set[str] = set()
         for name in self._MIRRORED_CI_JOBS:
@@ -554,8 +555,8 @@ class TestFrontendCeilingParityWithCi:
         return found
 
     def test_the_audit_mirrors_ci_bundle_size_gates(self) -> None:
-        ci = yaml.safe_load((_REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text("utf-8"))
-        audit = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+        ci = load_yaml_file(_REPO_ROOT / ".github" / "workflows" / "ci.yml")
+        audit = load_yaml_file(_WORKFLOW)
 
         expected = self._mjs_gate_scripts(ci["jobs"]["bundle-size"])
         # A scan that matches nothing would pass the subset assertion by
@@ -579,7 +580,7 @@ class TestFrontendCeilingParityWithCi:
         # writes. Mirroring the gate steps without that build gives a lane that
         # cannot measure anything, and a gate with no input is the false green
         # this workflow exists to close.
-        audit = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+        audit = load_yaml_file(_WORKFLOW)
         runs = " ".join(s.get("run") or "" for s in audit["jobs"]["bundle-ceiling"]["steps"])
 
         assert "--mode analyze" in runs, (
@@ -592,7 +593,7 @@ class TestFrontendCeilingParityWithCi:
         # report on a lane it depends on and can read. The behavioural half --
         # that a bundle-only drift actually reaches the issue under its own name
         # -- runs the step itself, below.
-        audit = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+        audit = load_yaml_file(_WORKFLOW)
         report = audit["jobs"]["report"]
 
         assert "bundle-ceiling" in report["needs"], (
@@ -693,7 +694,7 @@ class TestEveryGateReports:
         # skip the rest and the run would name only the gate that happens to be
         # listed first -- a partial verdict that looks like a full one, for as
         # long as that one drift stayed unfixed.
-        audit = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+        audit = load_yaml_file(_WORKFLOW)
 
         for job_name in self._JOBS_WITH_GATES:
             gate_steps = self._gate_steps(audit["jobs"][job_name])

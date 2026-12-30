@@ -40,7 +40,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from main_red_jq_stand_in import JQ_MODES, install_jq
 from main_red_rate_limit_harness import (
     RATE_LIMIT_ACTION,
@@ -49,6 +48,7 @@ from main_red_rate_limit_harness import (
     install_wrapper,
 )
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -485,7 +485,7 @@ def test_the_body_carries_the_set_the_first_sha_the_streak_and_the_fix_line() ->
 
 
 def _load(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    return load_yaml_file(path)
 
 
 def _job() -> dict:

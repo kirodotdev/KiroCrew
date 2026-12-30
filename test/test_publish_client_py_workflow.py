@@ -12,13 +12,13 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "publish-client-py.yml"
 
 
 def _load() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return load_yaml_file(WORKFLOW)
 
 
 def test_starts_only_on_a_client_tag_or_by_hand() -> None:

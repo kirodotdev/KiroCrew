@@ -20,7 +20,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-import yaml
 from ai_review_workflows_helpers import (
     _bash,
     _child_env,
@@ -31,6 +30,7 @@ from ai_review_workflows_helpers import (
     _stub_path,
     _workflow,
 )
+from yaml_helpers import load_yaml_text
 
 from kiro_crew.testing.wait import default_timeout
 
@@ -176,7 +176,7 @@ def test_every_lane_carries_the_same_helpers() -> None:
 
 @pytest.mark.parametrize("lane", LANES)
 def test_the_wait_cap_ends_before_the_step_or_job_timeout(lane: str) -> None:
-    doc = yaml.safe_load(_workflow(lane))
+    doc = load_yaml_text(_workflow(lane))
     for job in doc["jobs"].values():
         for step in job.get("steps", []):
             if step.get("name") != STEP:

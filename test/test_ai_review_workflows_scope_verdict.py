@@ -33,6 +33,7 @@ from ai_review_workflows_helpers import (
 )
 from git_maintenance_helpers import git_maintenance_off_entries
 from named_cases_helpers import named_cases
+from yaml_helpers import load_yaml_text
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -139,7 +140,7 @@ class TestTheScopeSurfaceIsResolvedOnce:
             "anthropics/claude-code-action",
         }
         for lane in self.OUT_OF_SCOPE_GATED_LANES:
-            doc = yaml.safe_load(_workflow(lane))
+            doc = load_yaml_text(_workflow(lane))
             steps = doc["jobs"]["generate"]["steps"]
             seen = 0
             for step in steps:
@@ -165,7 +166,7 @@ class TestTheScopeSurfaceIsResolvedOnce:
         pull request reads as touching nothing. The contract step is gated on this
         step's output, so ahead of it the gate reads an unset value.
         """
-        doc = yaml.safe_load(_workflow("fork-security-scope-review.yml"))
+        doc = load_yaml_text(_workflow("fork-security-scope-review.yml"))
         names = [
             str(step.get("name") or step.get("uses")) for step in doc["jobs"]["generate"]["steps"]
         ]
@@ -412,7 +413,7 @@ class TestTheScopeLanesKeepTheirCopiedBlocksEqual:
     }
 
     def _model_call_arguments(self, workflow: str) -> list[str]:
-        doc = yaml.safe_load(_workflow(workflow))
+        doc = load_yaml_text(_workflow(workflow))
         calls = [
             str(step["with"]["claude_args"])
             for step in doc["jobs"]["generate"]["steps"]
@@ -578,7 +579,7 @@ class TestTheTwoSecurityGatesScopeOneSurface:
         return inside
 
     def _differential_paths(self) -> list[str]:
-        doc = yaml.safe_load(_workflow("denial-differential.yml"))
+        doc = load_yaml_text(_workflow("denial-differential.yml"))
         triggers = doc.get("on") or doc.get(True) or {}
         paths = ((triggers.get("pull_request") or {}).get("paths")) or []
         assert len(paths) > 5, f"extracted only {len(paths)} path(s)"
@@ -682,7 +683,7 @@ class TestAnUnmeasuredScopeNeverPassesTheRequiredStatus:
         The pin is on the spelling: `!= "true"` on a variable fed from
         `needs.<job>.outputs.in_scope` reads a tri-state as a boolean.
         """
-        for job_id, job in (yaml.safe_load(_workflow(workflow)).get("jobs") or {}).items():
+        for job_id, job in (load_yaml_text(_workflow(workflow)).get("jobs") or {}).items():
             for index, step in enumerate(job.get("steps") or []):
                 bound = [
                     name
@@ -860,7 +861,7 @@ class TestScopeConclusionLadderLivesInOnePlace:
         # this repository: a credential-shape refusal in `validate` names its cause
         # as a job output, and the post step hands it to `conclude --refusal`. With
         # no code the table can only answer the generic "no leg reported" sentence.
-        workflow = yaml.safe_load(_workflow(self.SAME_REPO))
+        workflow = load_yaml_text(_workflow(self.SAME_REPO))
         outputs = workflow["jobs"]["validate"]["outputs"]
         assert outputs["refusal"] == (
             "${{ steps.probe.outputs.refusal || steps.validate.outputs.refusal }}"
@@ -1379,7 +1380,7 @@ class TestPerHeadMonotonicFloor:
         assert "python scripts/scope_candidates.py" not in run
 
     def test_the_same_repo_publish_job_reads_checks_not_writes(self) -> None:
-        perms = yaml.safe_load(_workflow("security-scope-review.yml"))["jobs"]["publish"][
+        perms = load_yaml_text(_workflow("security-scope-review.yml"))["jobs"]["publish"][
             "permissions"
         ]
         assert perms.get("checks") == "read", perms
@@ -1497,7 +1498,7 @@ class TestTheForkScopeCommentGetsTheFinalScrub:
     KEY_ID = "AKIAIOSFODNN7EXAMPLE"
 
     def test_the_scrub_sits_between_assembly_and_the_post(self) -> None:
-        publish = yaml.safe_load(_workflow(self.FORK))["jobs"]["publish"]["steps"]
+        publish = load_yaml_text(_workflow(self.FORK))["jobs"]["publish"]["steps"]
         names = [s.get("name") for s in publish]
         assemble = names.index("Assemble the comment body")
         scrub = names.index(self.STEP)

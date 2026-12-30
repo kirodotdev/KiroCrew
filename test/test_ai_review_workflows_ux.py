@@ -11,7 +11,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from ai_review_workflows_helpers import (
     ATTACHMENT_SOURCE_LINE,
     EVIDENCE_STEP,
@@ -31,6 +30,7 @@ from ai_review_workflows_helpers import (
     _step_script,
     _workflow,
 )
+from yaml_helpers import load_yaml_text
 
 
 class TestUxLensZeroIsIdenticalInBothLanes:
@@ -203,7 +203,7 @@ class TestUxReviewReadsTheScreenshotsBlindFirstPipeline:
     """
 
     def _steps(self, lane: str = "ux-review.yml") -> list[dict]:
-        doc = yaml.safe_load(_workflow(lane))
+        doc = load_yaml_text(_workflow(lane))
         return list(doc["jobs"].values())[0]["steps"]
 
     def _index(self, steps: list[dict], name: str) -> int:
@@ -397,7 +397,7 @@ class TestUxReviewReadsTheScreenshotsBlindFirstDescriptionEvidence(UxEvidenceGat
     """
 
     def _steps(self, lane: str = "ux-review.yml") -> list[dict]:
-        doc = yaml.safe_load(_workflow(lane))
+        doc = load_yaml_text(_workflow(lane))
         return list(doc["jobs"].values())[0]["steps"]
 
     def test_each_case_gets_its_own_job_temp_not_the_shard_s(
@@ -753,7 +753,7 @@ class TestUxReviewReadsTheScreenshotsBlindFirstDescriptionEvidence(UxEvidenceGat
                 else _flat(
                     next(
                         s
-                        for s in yaml.safe_load(_workflow(lane))["jobs"][lane[: -len(".yml")]][
+                        for s in load_yaml_text(_workflow(lane))["jobs"][lane[: -len(".yml")]][
                             "steps"
                         ]
                         if (s.get("with") or {}).get("prompt")

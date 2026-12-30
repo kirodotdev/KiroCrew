@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -80,7 +80,7 @@ def test_a_title_type_is_left_to_the_pr_title_step() -> None:
 
 
 def test_the_script_and_the_pr_title_step_accept_the_same_types() -> None:
-    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pr-hygiene"]["steps"]
+    steps = load_yaml_file(WORKFLOW)["jobs"]["pr-hygiene"]["steps"]
     run = next(s for s in steps if s.get("name") == "Validate PR title (conventional commits)")[
         "run"
     ]
@@ -157,7 +157,7 @@ def test_a_title_that_breaks_the_rule_fails(repo: Path, run) -> None:
 
 
 def test_the_pr_hygiene_step_reads_the_base_copy_over_the_new_commits() -> None:
-    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pr-hygiene"]["steps"]
+    steps = load_yaml_file(WORKFLOW)["jobs"]["pr-hygiene"]["steps"]
     step = next(s for s in steps if s.get("name") == "Check commit subjects against AGENTS.md")
     assert step["if"] == "github.event.pull_request.user.login != 'dependabot[bot]'"
     assert step["env"]["MERGE_BASE"] == "${{ steps.diffbase.outputs.sha }}"

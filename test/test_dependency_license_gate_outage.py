@@ -16,7 +16,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -25,7 +25,7 @@ _ACTION = "actions/dependency-review-action@"
 
 
 def _steps() -> list[dict]:
-    doc = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    doc = load_yaml_file(_WORKFLOW)
     (job,) = doc["jobs"].values()
     return job["steps"]
 

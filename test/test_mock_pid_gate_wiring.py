@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parent.parent
 RULE = ROOT / "semgrep" / "mock-pid-allocatable.yaml"
@@ -42,7 +42,7 @@ PID_FLOOR = 2**32
 
 
 def _rule_body() -> dict:
-    rules = yaml.safe_load(RULE.read_text(encoding="utf-8"))["rules"]
+    rules = load_yaml_file(RULE)["rules"]
     matching = [r for r in rules if r.get("id") == RULE_ID]
     assert len(matching) == 1, f"expected exactly one {RULE_ID}, found {len(matching)}"
     return matching[0]
@@ -112,7 +112,7 @@ def _sast_run_steps() -> list[str]:
     the rule-test step, nor from the two other jobs that resolve a diff base of
     their own, so every assertion below is scoped to this job's own steps.
     """
-    jobs = yaml.safe_load(CODE_REVIEW.read_text(encoding="utf-8"))["jobs"]
+    jobs = load_yaml_file(CODE_REVIEW)["jobs"]
     steps = jobs["sast"]["steps"]
     return [step["run"] for step in steps if "run" in step]
 
@@ -136,7 +136,7 @@ class TestTheScanStaysDiffScoped:
 
     def test_the_diff_base_is_the_merge_base(self) -> None:
         """A base-branch tip would read sibling commits as this branch's own work."""
-        steps = yaml.safe_load(CODE_REVIEW.read_text(encoding="utf-8"))["jobs"]["sast"]["steps"]
+        steps = load_yaml_file(CODE_REVIEW)["jobs"]["sast"]["steps"]
         resolvers = [step for step in steps if step.get("id") == "diffbase"]
         assert len(resolvers) == 1, f"expected one diff-base step, found {len(resolvers)}"
         assert resolvers[0]["run"].strip() == f"bash {HISTORY_SCRIPT.relative_to(ROOT).as_posix()}"

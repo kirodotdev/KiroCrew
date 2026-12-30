@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -690,7 +690,7 @@ class TestCli:
 
 class TestWiring:
     def _step(self) -> dict:
-        wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        wf = load_yaml_file(WORKFLOW)
         steps = wf["jobs"]["pr-hygiene"]["steps"]
         names = [s.get("name", "") for s in steps]
         (index,) = [

@@ -12,7 +12,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 NIGHTLY = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "nightly.yml"
 
@@ -21,7 +21,7 @@ _EVENT_EQUALS = re.compile(r"^\$\{\{\s*github\.event_name\s*==\s*'([a-z_]+)'\s*\
 
 
 def _workflow() -> dict[Any, Any]:
-    doc = yaml.safe_load(NIGHTLY.read_text(encoding="utf-8"))
+    doc = load_yaml_file(NIGHTLY)
     assert isinstance(doc, dict)
     return doc
 

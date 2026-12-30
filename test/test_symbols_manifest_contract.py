@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import platform_compat
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -71,7 +71,7 @@ MANIFEST_PATH = "website/electron/dist/symbols-manifest.json"
 
 
 def _steps(workflow: Path, job: str) -> list[dict]:
-    doc = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    doc = load_yaml_file(workflow)
     return list(doc["jobs"][job]["steps"])
 
 
@@ -175,7 +175,7 @@ def test_the_release_gate_cannot_red_a_stable_release() -> None:
     v0.3.0 incident release.yml's own comment records. Pinned because both failures
     only appear on a real tag, which no PR run exercises.
     """
-    doc = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    doc = load_yaml_file(RELEASE_WORKFLOW)
     jobs = doc["jobs"]
     assert (
         jobs["build-desktop"]["if"].strip()
@@ -226,7 +226,7 @@ def test_the_manifest_reaches_the_durable_release_channel() -> None:
     artifact holds a file with the same basename, so a plain copy would leave one
     arbitrary winner and drop the rest without saying so.
     """
-    doc = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    doc = load_yaml_file(RELEASE_WORKFLOW)
     steps = list(doc["jobs"]["github-release"]["steps"])
     assemble = _index_of(steps, lambda s: "Assemble release assets" in str(s.get("name", "")))
     assert assemble != -1, "release.yml lost its release-asset assembly step"

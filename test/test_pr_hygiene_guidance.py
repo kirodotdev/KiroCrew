@@ -11,14 +11,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "pr-hygiene.yml"
 
 
 def _hygiene_job() -> dict[str, Any]:
-    document = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    document = load_yaml_file(WORKFLOW)
     return document["jobs"]["pr-hygiene"]
 
 

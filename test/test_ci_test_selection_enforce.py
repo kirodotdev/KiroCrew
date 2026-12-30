@@ -24,8 +24,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from test_ci_additional_fleet_routes import _evaluate
+from yaml_helpers import load_yaml_file
 
 from scripts import ci_file_shards
 from scripts import ci_test_selection_enforce as enforce
@@ -264,7 +264,7 @@ def test_every_listed_name_reaches_the_shard_as_it_is(
 
 
 def _jobs() -> dict[str, Any]:
-    return yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    return load_yaml_file(ROOT / ".github/workflows/ci.yml")["jobs"]
 
 
 def _step(job: dict[str, Any], name: str) -> dict[str, Any]:

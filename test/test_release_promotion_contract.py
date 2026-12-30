@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -59,7 +60,7 @@ PROMOTE_EXPRESSION = "${{ needs.version.outputs.promote_mode == 'true' }}"
 
 
 def _workflow(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    return load_yaml_file(path)
 
 
 def _inputs(path: Path) -> dict:

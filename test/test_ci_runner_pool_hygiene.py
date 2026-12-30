@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 DRAFT_GUARD = "github.event.pull_request.draft != true"
@@ -33,7 +33,7 @@ DRAFT_SKIPPED = (
 
 
 def _load(name: str) -> dict:
-    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+    return load_yaml_file(WORKFLOWS / name)
 
 
 def _on(document: dict) -> dict:
@@ -68,7 +68,7 @@ def test_draft_skipped_workflow_skips_every_job_on_drafts(name: str) -> None:
 def test_every_draft_gated_workflow_reruns_on_ready_for_review() -> None:
     gated = []
     for path in sorted(WORKFLOWS.glob("*.yml")):
-        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        document = load_yaml_file(path)
         if not _draft_gated(document):
             continue
         gated.append(path.name)

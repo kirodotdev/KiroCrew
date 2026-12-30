@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 _SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "check_merge_queue_ruleset.py"
 _spec = importlib.util.spec_from_file_location("check_merge_queue_ruleset", _SCRIPT)
@@ -152,12 +152,12 @@ _WATCH = _SCRIPT.parent.parent / ".github" / "workflows" / "scheduled-failure-wa
 
 
 def test_the_workflow_runs_on_a_schedule_and_never_on_a_push_or_pr() -> None:
-    triggers = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))[True]
+    triggers = load_yaml_file(_WORKFLOW)[True]
     assert set(triggers) == {"schedule", "workflow_dispatch"}
 
 
 def test_the_workflow_runs_the_script_with_the_queue_variable() -> None:
-    job = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["check"]
+    job = load_yaml_file(_WORKFLOW)["jobs"]["check"]
     assert job["if"] == "${{ github.repository == 'kirodotdev/KiroCrew' }}"
     step = job["steps"][-1]
     assert step["env"]["MERGE_QUEUE_ENABLED"] == "${{ vars.MERGE_QUEUE_ENABLED }}"
@@ -166,6 +166,6 @@ def test_the_workflow_runs_the_script_with_the_queue_variable() -> None:
 
 
 def test_a_red_scheduled_run_reaches_the_failure_watch() -> None:
-    name = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["name"]
-    watched = yaml.safe_load(_WATCH.read_text(encoding="utf-8"))[True]["workflow_run"]["workflows"]
+    name = load_yaml_file(_WORKFLOW)["name"]
+    watched = load_yaml_file(_WATCH)[True]["workflow_run"]["workflows"]
     assert name in watched

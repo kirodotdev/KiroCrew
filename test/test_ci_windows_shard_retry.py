@@ -16,8 +16,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from ai_review_workflows_helpers import _bash
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -46,7 +46,7 @@ def _retry_module():
 
 @pytest.fixture(scope="module")
 def jobs() -> dict:
-    return yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    return load_yaml_file(_WORKFLOW)["jobs"]
 
 
 @pytest.fixture(scope="module", params=sorted(_JOBS))

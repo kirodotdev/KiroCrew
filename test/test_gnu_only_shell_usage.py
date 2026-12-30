@@ -36,7 +36,7 @@ from pathlib import Path
 
 import pytest
 import source_corpus
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = source_corpus.repo_root()
 SELF = Path(__file__).resolve()
@@ -118,7 +118,7 @@ def _workflow_steps() -> dict[str, list[tuple[str, set[str]]]]:
     """workflow file name -> [(step name, rules its `run:` matches)], GNU steps only."""
     out: dict[str, list[tuple[str, set[str]]]] = {}
     for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        doc = load_yaml_file(path) or {}
         for job in (doc.get("jobs") or {}).values():
             for step in (job or {}).get("steps") or []:
                 name, run = step.get("name"), step.get("run")

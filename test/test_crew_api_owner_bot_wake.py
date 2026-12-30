@@ -17,7 +17,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
@@ -26,6 +25,7 @@ from member_memory_helpers import forget_declared_stores, write_member_home
 from test_crew_api_grant_turn import _identity
 from test_crew_api_responses import _hermetic_home  # noqa: F401 -- autouse fixture
 from test_crewmate_mode_follow import EVERY_CASE, READERS, change_by, runs_on, timed_grant_left
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import crew_pause
 from kiro_crew.config import loosening_provenance
@@ -239,7 +239,7 @@ async def world(tmp_path, monkeypatch):
 
 
 def _valid(name: str, body: Any) -> None:
-    owner = yaml.safe_load((_SPEC / "crew-owner.yaml").read_text(encoding="utf-8"))
+    owner = load_yaml_file(_SPEC / "crew-owner.yaml")
     Draft202012Validator(owner["components"]["schemas"][name]).validate(body)
 
 

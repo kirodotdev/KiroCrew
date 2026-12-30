@@ -13,7 +13,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from ai_review_workflows_helpers import (
     FORK_REVIEW_LANES,
     REDACTOR_PATH,
@@ -26,11 +25,12 @@ from ai_review_workflows_helpers import (
     _workflow,
 )
 from installer_test_helpers import run_bounded
+from yaml_helpers import load_yaml_file, load_yaml_text
 
 
 def _lane_jobs(lane: str) -> dict:
     """The `jobs:` mapping of one workflow file under `.github/workflows`."""
-    return yaml.safe_load((WORKFLOWS / lane).read_text(encoding="utf-8"))["jobs"]
+    return load_yaml_file(WORKFLOWS / lane)["jobs"]
 
 
 def _blocking_endpoints(job: dict) -> "list[str] | None":
@@ -463,11 +463,10 @@ class TestForkModelStepsDenyReadingTheEnvironment:
     ACTION = "anthropics/claude-code-action"
 
     def _model_steps(self) -> list[tuple[str, dict]]:
-        import yaml
 
         found: list[tuple[str, dict]] = []
         for workflow in self.WORKFLOWS:
-            doc = yaml.safe_load(_workflow(workflow))
+            doc = load_yaml_text(_workflow(workflow))
             steps = [
                 step
                 for job in (doc.get("jobs") or {}).values()
@@ -535,9 +534,8 @@ class TestModelStepsRunAfterTheCredentialFilesAreScrubbed:
     SANDBOX_VERIFY = "Verify the review sandbox fails closed (no sudo, no credential read)"
 
     def _jobs(self, workflow: str) -> list[list[dict]]:
-        import yaml
 
-        doc = yaml.safe_load(_workflow(workflow))
+        doc = load_yaml_text(_workflow(workflow))
         return [job.get("steps") or [] for job in (doc.get("jobs") or {}).values()]
 
     @staticmethod
@@ -704,7 +702,7 @@ class TestReviewSandboxFailsClosed:
         return _step_script(_workflow("fork-gpt-review.yml"), self.STEP)
 
     def test_the_step_exists_and_runs_before_both_codex_passes(self) -> None:
-        doc = yaml.safe_load(_workflow("fork-gpt-review.yml"))
+        doc = load_yaml_text(_workflow("fork-gpt-review.yml"))
         for job in (doc.get("jobs") or {}).values():
             steps = job.get("steps") or []
             names = [s.get("name") for s in steps]

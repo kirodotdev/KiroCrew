@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing.wait import default_timeout
@@ -219,7 +219,7 @@ class Run:
 
 @pytest.fixture(scope="module")
 def workflow() -> dict:
-    return yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    return load_yaml_file(ROOT / ".github/workflows/ci.yml")
 
 
 @pytest.fixture

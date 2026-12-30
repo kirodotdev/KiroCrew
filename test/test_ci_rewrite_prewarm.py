@@ -9,8 +9,8 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 from conftest_floor_configure import _redirect_bytecode_cache, _shared_cache_root
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import default_timeout
 from scripts import ci_rewrite_prewarm
@@ -461,7 +461,7 @@ def test_the_summary_names_the_processes_that_ran_not_the_ones_asked_for(
 
 
 def test_workflow_prewarms_only_the_full_suite_right_before_the_tests():
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
     for name, pins in (
         ("backend-test", "scripts/ci_file_shard_pins.txt"),
         ("backend-test-windows", "scripts/ci_file_shard_pins_windows.txt"),

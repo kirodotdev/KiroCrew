@@ -20,7 +20,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -83,7 +83,7 @@ ARTIFACT_NAME = f"KiroCrew-notarized-{CHANNEL}-{VERSION}"
 
 
 def _assembly_script() -> str:
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(WORKFLOW)
     steps = workflow["jobs"]["github-release"]["steps"]
     step = next((item for item in steps if item.get("name") == STEP_NAME), None)
     assert step is not None, f"release workflow step {STEP_NAME!r} not found"

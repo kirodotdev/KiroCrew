@@ -28,6 +28,7 @@ from ai_review_workflows_helpers import (
     _write_stub,
 )
 from git_maintenance_helpers import git_maintenance_off_entries
+from yaml_helpers import load_yaml_text
 
 #: The two FORK advisory lanes whose verdict capture runs under ``set -uo pipefail``,
 #: with the header each one reads. The same-repo ``design-review.yml`` and
@@ -374,7 +375,7 @@ class TestForkLaneConsumesTheOverrideRecord:
     def test_no_credential_or_model_step_runs_under_an_accepted_record(
         self, workflow: str, target: str
     ) -> None:
-        doc = yaml.safe_load(_workflow(workflow))
+        doc = load_yaml_text(_workflow(workflow))
         seen = 0
         for job in doc["jobs"].values():
             steps = job["steps"]
@@ -403,8 +404,8 @@ class TestForkLaneConsumesTheOverrideRecord:
         # window in which neither sees the other.
         names = [
             s.get("name")
-            for s in yaml.safe_load(_workflow(workflow))["jobs"][
-                next(iter(yaml.safe_load(_workflow(workflow))["jobs"]))
+            for s in load_yaml_text(_workflow(workflow))["jobs"][
+                next(iter(load_yaml_text(_workflow(workflow))["jobs"]))
             ]["steps"]
         ]
         assert names.index("Open check-run (in progress)") < names.index("Resolve human override")
@@ -736,7 +737,7 @@ class TestForkRequiredLanePassesOnlyAPublishedVerdict:
     def test_the_finalize_step_reads_the_post_steps_record(
         self, workflow: str, name: str, out: str, stamp: str
     ) -> None:
-        doc = yaml.safe_load(_workflow(workflow))
+        doc = load_yaml_text(_workflow(workflow))
         steps = [s for job in doc["jobs"].values() for s in job.get("steps", [])]
         post = [s for s in steps if s.get("id") == "post"]
         assert len(post) == 1 and "guarded_comment_upsert" in post[0]["run"]
@@ -1180,7 +1181,7 @@ class TestForkScopeLaneHonoursTheOverride:
         assert f"[SCOPE-REVIEWED] {self.HEAD}" in text
 
     def test_validate_and_adjudicate_are_skipped_under_an_override(self) -> None:
-        doc = yaml.safe_load(_workflow("fork-security-scope-review.yml"))
+        doc = load_yaml_text(_workflow("fork-security-scope-review.yml"))
         assert "needs.generate.outputs.override != 'true'" in doc["jobs"]["validate"]["if"]
         # adjudicate runs only on validate's own answer, so skipping validate
         # skips it.
@@ -1289,7 +1290,7 @@ class TestForkScopeGenerateStepsFailFast:
     )
 
     def test_each_pre_scope_step_has_a_short_timeout_and_no_soft_failure(self) -> None:
-        doc = yaml.safe_load(_workflow("fork-security-scope-review.yml"))
+        doc = load_yaml_text(_workflow("fork-security-scope-review.yml"))
         job = doc["jobs"]["generate"]
         steps = {s.get("name"): s for s in job["steps"]}
         for name in self._STEPS:
@@ -1314,7 +1315,7 @@ class TestForkScopeGitFetchesAbortAStalledTransfer:
     )
 
     def _env(self, name: str) -> dict[str, str]:
-        doc = yaml.safe_load(_workflow("fork-security-scope-review.yml"))
+        doc = load_yaml_text(_workflow("fork-security-scope-review.yml"))
         steps = {s.get("name"): s for s in doc["jobs"]["generate"]["steps"]}
         return {k: str(v) for k, v in (steps[name].get("env") or {}).items()}
 
@@ -1425,7 +1426,7 @@ class TestForkGptRefusalTerminalState(
 
     @staticmethod
     def _pass_step(name: str) -> dict:
-        doc = yaml.safe_load(_workflow("fork-gpt-review.yml"))
+        doc = load_yaml_text(_workflow("fork-gpt-review.yml"))
         for step in [s for job in doc["jobs"].values() for s in job.get("steps", [])]:
             if step.get("name") == name:
                 return step
@@ -1482,7 +1483,7 @@ class TestForkGptRefusalTerminalState(
         # but classified as crashed on the other would get contradictory
         # guidance depending on which lane the maintainer is reading.
         fork_sig = self._pass_step("GPT 6.2 review (discovery pass)")["env"]["REFUSAL_SIGNATURE"]
-        same_repo_doc = yaml.safe_load(_workflow("codex-review.yml"))
+        same_repo_doc = load_yaml_text(_workflow("codex-review.yml"))
         same_repo_steps = next(iter(same_repo_doc["jobs"].values()))["steps"]
         same_repo_step = next(
             s for s in same_repo_steps if s.get("name") == "GPT 6.2 review (discovery pass)"

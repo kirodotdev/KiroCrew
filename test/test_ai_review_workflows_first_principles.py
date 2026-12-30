@@ -11,7 +11,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from ai_review_workflows_helpers import (
     CAPTURE_SCRIPT,
     CAPTURE_SOURCE_LINE,
@@ -26,6 +25,7 @@ from ai_review_workflows_helpers import (
     _stub_path,
     _workflow,
 )
+from yaml_helpers import load_yaml_file
 
 
 class TestFirstPrinciplesProblemsFirstContract:
@@ -353,7 +353,7 @@ class TestFirstPrinciplesShellSyntax:
     """
 
     def _run_blocks(self, name: str) -> list[tuple[str, str]]:
-        workflow = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+        workflow = load_yaml_file(WORKFLOWS / name)
         job = next(iter(workflow["jobs"].values()))
         return [
             (step.get("name", f"step {n}"), step["run"])

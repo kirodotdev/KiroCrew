@@ -30,7 +30,7 @@ from pathlib import Path
 
 import coverage
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from conftest import _find_posix_test_shell
 from scripts.ci import coverage_chunked_report as chunked
@@ -558,7 +558,7 @@ def test_the_script_imports_nothing_the_combine_job_does_not_install() -> None:
             roots.add(node.module.split(".")[0])
     third_party = roots - set(sys.stdlib_module_names)
     assert "xml" not in roots, "chunk reports are parsed through defusedxml"
-    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    jobs = load_yaml_file(ROOT / ".github/workflows/ci.yml")["jobs"]
     installs = " ".join(
         str(step.get("run", ""))
         for step in jobs["coverage-combine"]["steps"]
@@ -614,7 +614,7 @@ def test_the_real_commands_never_ignore_errors(tree: Path) -> None:
 
 
 def _combine_step() -> str:
-    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    jobs = load_yaml_file(ROOT / ".github/workflows/ci.yml")["jobs"]
     steps = jobs["coverage-combine"]["steps"]
     (step,) = [s for s in steps if "coverage combine" in str(s.get("run", ""))]
     return str(step["run"])

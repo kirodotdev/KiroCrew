@@ -16,7 +16,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "packaging" / "signing" / "notarize-image.sh"
@@ -138,7 +138,7 @@ def test_a_file_that_is_not_a_zip_fails_and_the_log_still_says_what_it_is(
 
 
 def test_the_workflow_falls_back_to_the_image_only_when_the_zip_is_refused() -> None:
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(WORKFLOW)
     steps = {s.get("name"): s for s in workflow["jobs"]["notarize"]["steps"]}
     run = steps["Notarize with Apple notary service"]["run"]
     # The zip goes first, unchanged; the image only on notarytool's exit 64.

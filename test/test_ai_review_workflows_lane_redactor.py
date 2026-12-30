@@ -12,8 +12,8 @@ VALUES. The marker spellings themselves are pinned in ``test_scope_redact.py``.
 from __future__ import annotations
 
 import pytest
-import yaml
 from ai_review_workflows_helpers import SCRUB_CALL, WORKFLOWS, _workflow
+from yaml_helpers import load_yaml_text
 
 REVIEWER_LANES = (
     "claude-review.yml",
@@ -37,7 +37,7 @@ CREDENTIAL_ENV = ("AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_
 
 
 def _steps(name: str) -> list[dict]:
-    (job,) = yaml.safe_load(_workflow(name))["jobs"].values()
+    (job,) = load_yaml_text(_workflow(name))["jobs"].values()
     return job["steps"]
 
 

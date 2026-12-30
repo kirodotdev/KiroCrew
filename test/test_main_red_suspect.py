@@ -35,7 +35,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from main_red_suspect_fake import (
     BASE,
     CLOSED_AT,
@@ -63,6 +62,7 @@ from main_red_suspect_fake import (
     skip,
     watch,
 )
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -867,7 +867,7 @@ def test_an_event_value_of_an_odd_shape_makes_no_api_call(change: dict[str, str]
 
 
 def _load(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    return load_yaml_file(path)
 
 
 def _job() -> dict:

@@ -18,10 +18,10 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 from ai_review_workflows_helpers import _bash, _child_env
 from named_cases_helpers import named_cases
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / ".github" / "scripts" / "proof_line_check.py"
@@ -275,7 +275,7 @@ def test_enforce_mode_turns_a_finding_into_exit_one(monkeypatch, capsys) -> None
 
 
 def _steps() -> list[dict]:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["pr-hygiene"]["steps"]
+    return load_yaml_file(WORKFLOW)["jobs"]["pr-hygiene"]["steps"]
 
 
 def _step_index(fragment: str) -> int:

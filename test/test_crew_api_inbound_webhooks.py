@@ -15,11 +15,11 @@ from unittest.mock import MagicMock
 
 import pytest
 import pytest_asyncio
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_state
 from jsonschema import Draft202012Validator
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import webhooks
 from kiro_crew.dashboard import crew_api_auth, crew_api_conversations
@@ -42,7 +42,7 @@ _SPEC = ROOT / "docs/request-for-change/assets/crew-api/components.yaml"
 
 @pytest.fixture(scope="module")
 def spec() -> dict[str, Any]:
-    return yaml.safe_load(_SPEC.read_text(encoding="utf-8"))
+    return load_yaml_file(_SPEC)
 
 
 class _Crew:

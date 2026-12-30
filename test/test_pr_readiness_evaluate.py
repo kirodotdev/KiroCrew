@@ -33,7 +33,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "pr-readiness.yml"
 
@@ -200,7 +200,7 @@ def _readiness_job() -> dict:
     """The parsed `readiness` job, read once per process: every Runner reads
     it four times and nothing writes the workflow file mid-run. Callers only
     read the result, so the shared dict is never mutated."""
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["readiness"]
+    return load_yaml_file(WORKFLOW)["jobs"]["readiness"]
 
 
 def _steps() -> list[dict]:
@@ -790,7 +790,7 @@ class TestAnEditWaitsForTheLanesItRestarts:
         assert listed, "edited_lanes list not found in the evaluate step"
         triggered = set()
         for name in _lane_files():
-            spec = yaml.safe_load((WORKFLOW.parent / name).read_text(encoding="utf-8"))
+            spec = load_yaml_file(WORKFLOW.parent / name)
             on = spec.get("on", spec.get(True)) or {}
             trigger = on.get("pull_request") or on.get("pull_request_target") or {}
             types = trigger.get("types") or []

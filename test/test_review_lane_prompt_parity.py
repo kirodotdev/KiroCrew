@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -22,7 +22,7 @@ def _flat(text: str) -> str:
 
 
 def _steps(workflow: str) -> list[dict]:
-    doc = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / workflow)
     return [step for job in doc["jobs"].values() for step in job.get("steps", [])]
 
 

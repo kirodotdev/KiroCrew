@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "pr_size.py"
@@ -480,7 +480,7 @@ def test_cli_check_in_shadow_never_fails_without_a_token() -> None:
 
 
 def _workflow(name: str) -> dict[str, Any]:
-    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+    return load_yaml_file(WORKFLOWS / name)
 
 
 def _steps(name: str) -> list[dict[str, Any]]:

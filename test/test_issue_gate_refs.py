@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 from named_cases_helpers import named_cases
 from skill_script_helpers import load_skill_script, no_bytecode
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "issue_gate_refs.py"
@@ -181,11 +182,8 @@ class TestMalformed:
 
 
 def _gate_step() -> dict:
-    import yaml
 
-    workflow = yaml.safe_load(
-        (ROOT / ".github" / "workflows" / "issue-gate.yml").read_text(encoding="utf-8")
-    )
+    workflow = load_yaml_file(ROOT / ".github" / "workflows" / "issue-gate.yml")
     (job,) = workflow["jobs"].values()
     return next(step for step in job["steps"] if "run" in step)
 
@@ -383,11 +381,8 @@ class TestGateStepDecisions:
 
 
 def _retrigger_job() -> tuple[dict, dict]:
-    import yaml
 
-    workflow = yaml.safe_load(
-        (ROOT / ".github" / "workflows" / "issue-gate-retrigger.yml").read_text(encoding="utf-8")
-    )
+    workflow = load_yaml_file(ROOT / ".github" / "workflows" / "issue-gate-retrigger.yml")
     (job,) = workflow["jobs"].values()
     # PyYAML reads the bare key `on` as boolean True.
     return workflow.get("on") or workflow[True], job

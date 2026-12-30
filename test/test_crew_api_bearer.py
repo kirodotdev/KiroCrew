@@ -18,6 +18,7 @@ from token_auth_helpers import (  # noqa: F401 -- the autouse fixture registers 
     _session_token,
     clear_nonces,
 )
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_auth, tailnet
 from kiro_crew.dashboard.crew_api_errors import CREDENTIAL_HINT
@@ -450,8 +451,6 @@ async def test_app_scope_finds_a_templated_public_owner_route_by_its_pattern(
 async def test_owner_openapi_routes_refuse_out_of_scope_apps(monkeypatch) -> None:
     from pathlib import Path
 
-    import yaml
-
     import kiro_crew.dashboard.token_auth as ta
 
     monkeypatch.setattr(ta, "_app_api_allowlist", lambda name: ())
@@ -459,7 +458,7 @@ async def test_owner_openapi_routes_refuse_out_of_scope_apps(monkeypatch) -> Non
         Path(__file__).resolve().parents[1]
         / "docs/request-for-change/assets/crew-api/crew-owner.yaml"
     )
-    paths = yaml.safe_load(spec.read_text(encoding="utf-8"))["paths"]
+    paths = load_yaml_file(spec)["paths"]
     token = generate_token("local-app", app="file-explorer")
     checked = []
     for path, operations in paths.items():

@@ -13,8 +13,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -535,7 +535,7 @@ def test_emphasized_empty_value_still_fails(mod):
 class TestWorkflow:
     @pytest.fixture(scope="class")
     def wf(self):
-        return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        return load_yaml_file(WORKFLOW)
 
     def test_runs_the_default_branch_workflow(self, wf):
         # Any `pull_request` or `pull_request_review` run reads this file from
@@ -570,7 +570,7 @@ class TestWorkflow:
 class TestCommentWorkflow:
     @pytest.fixture(scope="class")
     def wf(self):
-        return yaml.safe_load(COMMENT_WORKFLOW.read_text(encoding="utf-8"))
+        return load_yaml_file(COMMENT_WORKFLOW)
 
     def test_reruns_on_a_comment_or_when_called_for_a_review(self, wf):
         on = wf.get("on") or wf[True]
@@ -625,7 +625,7 @@ class TestCommentWorkflow:
 class TestApprovalWorkflow:
     @pytest.fixture(scope="class")
     def wf(self):
-        return yaml.safe_load(APPROVAL_WORKFLOW.read_text(encoding="utf-8"))
+        return load_yaml_file(APPROVAL_WORKFLOW)
 
     def test_a_review_calls_the_rerun(self, wf):
         on = wf.get("on") or wf[True]

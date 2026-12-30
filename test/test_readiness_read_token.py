@@ -25,8 +25,8 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 from pr_readiness_sweep_helpers import SWEEP_STEP
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -96,7 +96,7 @@ def _supply_jq(stubs: Path) -> None:
 
 
 def _steps(workflow: Path) -> list[dict]:
-    document = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+    document = load_yaml_file(workflow)
     (job,) = document["jobs"].values()
     return job["steps"]
 

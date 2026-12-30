@@ -15,22 +15,15 @@ import os
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 import kiro_crew.eval.bench.safepath as sp
 from kiro_crew.eval.bench.safepath import UnsafePathError
 
-WORKFLOW = (
-    Path(__file__).resolve().parents[1]
-    / ".github"
-    / "workflows"
-    / "memory-benchmark.yml"
-)
+WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "memory-benchmark.yml"
 
 
-def _swap_after_first_check(
-    monkeypatch: pytest.MonkeyPatch, link: Path, new_target: Path
-) -> None:
+def _swap_after_first_check(monkeypatch: pytest.MonkeyPatch, link: Path, new_target: Path) -> None:
     """Let the FIRST guard call pass, swapping *link* while it runs.
 
     Models the time-of-check: the destination was acceptable when it was judged, and
@@ -71,9 +64,7 @@ def _out_link_or_skip(tmp_path: Path) -> tuple[Path, Path]:
     return out, benign
 
 
-@pytest.mark.skipif(
-    not sp._supports_pinned_walk(), reason="the pinned walk is what re-validates"
-)
+@pytest.mark.skipif(not sp._supports_pinned_walk(), reason="the pinned walk is what re-validates")
 def test_an_ancestor_swapped_after_the_check_cannot_reach_the_trust_root(
     tmp_path: Path, trust_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -87,18 +78,14 @@ def test_an_ancestor_swapped_after_the_check_cannot_reach_the_trust_root(
     _swap_after_first_check(monkeypatch, out, trust_root)
 
     with pytest.raises(UnsafePathError, match="protected location"):
-        sp.write_text_atomic_nofollow(
-            out / "security_policy.json", "{}", what="JSON report"
-        )
+        sp.write_text_atomic_nofollow(out / "security_policy.json", "{}", what="JSON report")
 
-    assert not (trust_root / "security_policy.json").exists(), (
-        "the write landed on the governance policy file"
-    )
+    assert not (
+        trust_root / "security_policy.json"
+    ).exists(), "the write landed on the governance policy file"
 
 
-@pytest.mark.skipif(
-    not sp._supports_pinned_walk(), reason="the pinned walk is what re-validates"
-)
+@pytest.mark.skipif(not sp._supports_pinned_walk(), reason="the pinned walk is what re-validates")
 def test_the_creating_writer_re_validates_the_swapped_parent_too(
     tmp_path: Path, trust_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -112,9 +99,7 @@ def test_the_creating_writer_re_validates_the_swapped_parent_too(
     assert not (trust_root / "security_policy.json").exists()
 
 
-@pytest.mark.skipif(
-    not sp._supports_pinned_walk(), reason="the pinned walk is what re-validates"
-)
+@pytest.mark.skipif(not sp._supports_pinned_walk(), reason="the pinned walk is what re-validates")
 def test_an_unswapped_parent_still_writes(tmp_path: Path, trust_root: Path) -> None:
     """The re-validation must not refuse the ordinary symlinked --out-dir.
 
@@ -129,7 +114,7 @@ def test_an_unswapped_parent_still_writes(tmp_path: Path, trust_root: Path) -> N
 
 
 def _accept_step_script() -> str:
-    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOW)
     for job in doc["jobs"].values():
         for step in job.get("steps", []):
             if "accept the new baseline" in str(step.get("name", "")):
@@ -140,9 +125,7 @@ def _accept_step_script() -> str:
 def _effective_lines(script: str) -> list[str]:
     """Comment lines are excluded: three sweeps have matched their own documentation."""
     return [
-        ln.strip()
-        for ln in script.splitlines()
-        if ln.strip() and not ln.strip().startswith("#")
+        ln.strip() for ln in script.splitlines() if ln.strip() and not ln.strip().startswith("#")
     ]
 
 
@@ -182,7 +165,5 @@ def test_the_baseline_diff_is_taken_after_the_branch_switch() -> None:
 def test_the_environment_agrees_the_pinned_walk_is_available() -> None:
     """Guards the skips above: silently skipping every case would prove nothing."""
     assert sp._supports_pinned_walk() is (
-        hasattr(os, "O_DIRECTORY")
-        and hasattr(os, "O_NOFOLLOW")
-        and os.open in os.supports_dir_fd
+        hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW") and os.open in os.supports_dir_fd
     )

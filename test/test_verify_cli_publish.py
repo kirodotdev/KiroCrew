@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 CLI = WORKFLOWS / "publish-cli.yml"
@@ -22,7 +22,7 @@ WRAPPER = WORKFLOWS / "verify-cli-publish.yml"
 
 
 def _load(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    return load_yaml_file(path)
 
 
 def _eval(expr: str, ctx: dict[str, object]) -> bool:

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from scripts import ci_test_map_drift as drift
@@ -132,7 +132,7 @@ def test_last_compares_with_the_published_bundle_or_says_why_not(
 
 
 def test_the_nightly_step_follows_the_upload_and_cannot_fail_the_run() -> None:
-    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["map"]
+    job = load_yaml_file(WORKFLOW)["jobs"]["map"]
     steps = job["steps"]
     upload = next(
         i for i, s in enumerate(steps) if "actions/upload-artifact@" in str(s.get("uses", ""))

@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parent.parent
 FAST_GATE = ROOT / ".github" / "workflows" / "fast-gate.yml"
@@ -105,7 +105,7 @@ def fast_gate_source_gate_scripts() -> set[str]:
     throwaway tree rather than judging this one, so a script invoked only that
     way enforces nothing and is not a gate of its own.
     """
-    workflow = yaml.safe_load(FAST_GATE.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(FAST_GATE)
     enforced: set[str] = set()
     for step in workflow["jobs"]["source-gates"]["steps"]:
         for line in str(step.get("run", "")).splitlines():

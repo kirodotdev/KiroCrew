@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -30,7 +30,7 @@ needs_bash = pytest.mark.skipif(
 
 
 def _step(job: str, name: str) -> dict:
-    steps = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"][job]["steps"]
+    steps = load_yaml_file(CI)["jobs"][job]["steps"]
     return next(step for step in steps if step.get("name") == name)
 
 

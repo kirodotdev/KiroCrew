@@ -17,8 +17,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import yaml
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 _ROOT = Path(__file__).resolve().parents[1]
 _STUB = load_skill_script(
@@ -402,7 +402,7 @@ def test_a_smoke_run_that_leaves_no_record_starts_the_harness_once(
 
 
 def test_the_workflow_writes_issues_from_the_report_job_alone():
-    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(_WORKFLOW)
     assert workflow["permissions"] == {"contents": "read"}
     jobs = workflow["jobs"]
     assert "permissions" not in jobs["smoke"]

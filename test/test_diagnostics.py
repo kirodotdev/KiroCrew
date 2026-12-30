@@ -24,7 +24,7 @@ from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from conftest import make_dir_link, requires_symlinks
 from kiro_crew import agent_scratch, beacon, diagnostics, release_channel
@@ -1633,7 +1633,7 @@ _TEMPLATE = Path(__file__).resolve().parents[1] / ".github" / "ISSUE_TEMPLATE" /
 
 
 def _template_dropdown_options(field_id: str) -> list[str]:
-    spec = yaml.safe_load(_TEMPLATE.read_text(encoding="utf-8"))
+    spec = load_yaml_file(_TEMPLATE)
     for block in spec["body"]:
         if block.get("id") == field_id:
             return list(block["attributes"]["options"])

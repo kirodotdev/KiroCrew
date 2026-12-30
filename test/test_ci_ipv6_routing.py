@@ -16,8 +16,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import yaml
 from coverage import CoverageData
+from yaml_helpers import load_yaml_file
 
 from conftest import _find_posix_test_shell
 from scripts.ci import coverage_core
@@ -40,7 +40,7 @@ EXPECTED = {
 
 @pytest.fixture(scope="module")
 def jobs():
-    return yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    return load_yaml_file(ROOT / ".github/workflows/ci.yml")["jobs"]
 
 
 def _step(jobs, job, prefix):

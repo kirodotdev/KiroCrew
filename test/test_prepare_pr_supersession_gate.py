@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 from prepare_pr_supersession_helpers import HEAD, ROOT, STATUS
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 # Four tests below execute the readiness step's REAL shell, which needs a POSIX
 # bash and jq. The Windows prerequisite probe requires neither -- it checks only
@@ -325,11 +326,8 @@ def test_the_gate_runner_bounds_one_call_and_reports_the_timeout(tmp_path: Path)
 
 
 def _readiness_steps() -> list[dict]:
-    import yaml
 
-    spec = yaml.safe_load(
-        (ROOT / ".github" / "workflows" / "pr-readiness.yml").read_text(encoding="utf-8")
-    )
+    spec = load_yaml_file(ROOT / ".github" / "workflows" / "pr-readiness.yml")
     return spec["jobs"]["readiness"]["steps"]
 
 

@@ -42,6 +42,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from aiohttp import web
 from source_corpus import iter_statements, repo_files_named, repo_root
+from yaml_helpers import load_yaml_file
 
 import kiro_crew.dashboard.handlers as handlers_pkg
 import kiro_crew.dashboard.handlers.messaging as msg
@@ -1859,13 +1860,12 @@ def _rules_missing_owners(rules: list[dict]) -> tuple[set[str], dict[str, list[s
 
 
 def _autosde_rules() -> list[dict]:
-    import yaml
 
     root = repo_root()
     return [
         rule
         for name in ("AUTOSDE.yaml", "website/AUTOSDE.yaml")
-        for rule in yaml.safe_load((root / name).read_text(encoding="utf-8"))["custom-rules"]
+        for rule in load_yaml_file(root / name)["custom-rules"]
     ]
 
 

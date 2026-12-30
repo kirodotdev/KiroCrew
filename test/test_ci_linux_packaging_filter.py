@@ -17,6 +17,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from yaml_helpers import load_yaml_file
+
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _CI_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
 _BUCKET = "linux_packaging"
@@ -26,7 +28,7 @@ _RELATIVE_REQUIRE = re.compile(r"""require\(\s*["'](\.{1,2}/[^"']+)["']\s*\)""")
 def _bucket_patterns() -> list[str]:
     import yaml
 
-    workflow = yaml.safe_load(_CI_WORKFLOW.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(_CI_WORKFLOW)
     filter_step = next(
         step
         for step in workflow["jobs"]["changes"]["steps"]

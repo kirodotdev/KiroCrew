@@ -11,7 +11,7 @@ import ast
 import re
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
@@ -20,7 +20,7 @@ JOB = "e2e-private-namespace"
 
 
 def _job():
-    return yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"][JOB]
+    return load_yaml_file(CI)["jobs"][JOB]
 
 
 def _pytest_timeout():

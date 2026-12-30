@@ -19,8 +19,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import yaml
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 from conftest import requires_symlinks
 
@@ -323,9 +323,7 @@ class TestTheCommittedTreeAgrees:
         it carries, by exact text, skips a push to main only when the merge
         queue landed it -- the merge group already ran this gate on that tree.
         """
-        workflow = yaml.safe_load(
-            (ROOT / ".github" / "workflows" / "fast-gate.yml").read_text(encoding="utf-8")
-        )
+        workflow = load_yaml_file(ROOT / ".github" / "workflows" / "fast-gate.yml")
         job = workflow["jobs"]["source-gates"]
         assert "needs" not in job, "source-gates gained a dependency and can now be skipped"
         assert (

@@ -14,9 +14,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -295,7 +295,7 @@ def test_the_watched_ui_set_matches_pr_policy() -> None:
 
 
 def test_pr_hygiene_runs_the_script_from_the_base_ref() -> None:
-    wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    wf = load_yaml_file(WORKFLOW)
     steps = wf["jobs"]["pr-hygiene"]["steps"]
     step = next(s for s in steps if s.get("name") == "Check the evidence sections name this head")
     assert 'git show "$BASE_TIP:.github/scripts/pr_evidence_check.py"' in step["run"]

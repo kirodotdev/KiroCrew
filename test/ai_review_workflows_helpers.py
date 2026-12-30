@@ -16,8 +16,8 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 from git_maintenance_helpers import git_global_config_text
+from yaml_helpers import load_yaml_file, load_yaml_text
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -196,7 +196,7 @@ _SCOPE_LANES = ("security-scope-review.yml", "fork-security-scope-review.yml")
 
 def _step_by_name(workflow_name: str, job_id: str, name_fragment: str) -> dict:
     """One step of one job, addressed by a fragment of its `name:`."""
-    job = (yaml.safe_load(_workflow(workflow_name)).get("jobs") or {})[job_id]
+    job = (load_yaml_text(_workflow(workflow_name)).get("jobs") or {})[job_id]
     for step in job.get("steps") or []:
         if name_fragment in str(step.get("name", "")):
             return step
@@ -287,7 +287,7 @@ def _fp_contract() -> str:
 
 
 def _step(workflow_name: str, step_name: str) -> dict:
-    doc = yaml.safe_load((WORKFLOWS / workflow_name).read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / workflow_name)
     for job in doc["jobs"].values():
         for step in job["steps"]:
             if step.get("name") == step_name:
@@ -706,7 +706,7 @@ def _bash_has_jq(bash: str) -> bool:
 
 
 def _concurrency_group(workflow_name: str) -> str:
-    workflow = yaml.safe_load((WORKFLOWS / workflow_name).read_text(encoding="utf-8"))
+    workflow = load_yaml_file(WORKFLOWS / workflow_name)
     return " ".join(str(workflow["concurrency"]["group"]).split())
 
 

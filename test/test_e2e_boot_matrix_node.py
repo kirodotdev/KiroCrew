@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.constants import MIN_NODE_VERSION
 
@@ -23,9 +23,7 @@ _BOOT_TEST = "test/e2e/test_gateway_boot_matrix.py"
 
 
 def _steps() -> list[dict]:
-    jobs = yaml.safe_load((_REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))[
-        "jobs"
-    ]
+    jobs = load_yaml_file(_REPO_ROOT / ".github/workflows/ci.yml")["jobs"]
     return jobs["e2e-boot-matrix"]["steps"]
 
 
@@ -63,9 +61,9 @@ def test_windows_leg_gets_its_node_from_setup_windows_tests() -> None:
         if step.get("uses") == "./.github/actions/setup-windows-tests"
     )
     assert windows < boot
-    action = yaml.safe_load(
-        (_REPO_ROOT / ".github/actions/setup-windows-tests/action.yml").read_text(encoding="utf-8")
-    )["runs"]["steps"]
+    action = load_yaml_file(_REPO_ROOT / ".github/actions/setup-windows-tests/action.yml")["runs"][
+        "steps"
+    ]
     pins = [
         int(str(step["with"]["node-version"]))
         for step in action

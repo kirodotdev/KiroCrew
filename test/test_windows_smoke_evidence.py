@@ -11,8 +11,8 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 from installer_test_helpers import run_bounded
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 SMOKE_SCRIPT = ROOT / "scripts" / "smoke-windows-install.ps1"
@@ -108,7 +108,7 @@ class TestWindowsSmokeEvidence:
             assert path.parent == paths["root"]
             path.write_text("smoke evidence\n", encoding="utf-8")
 
-        workflow = yaml.safe_load(BUILD_WORKFLOW.read_text(encoding="utf-8"))
+        workflow = load_yaml_file(BUILD_WORKFLOW)
         steps = workflow["jobs"]["smoke-install-windows"]["steps"]
         upload = next(step for step in steps if step.get("name") == "Upload smoke evidence")
         assert upload["if"] == "always()", "failure logs must also be collected"

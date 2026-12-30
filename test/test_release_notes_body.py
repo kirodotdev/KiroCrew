@@ -29,7 +29,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -40,7 +40,7 @@ STEP_NAME = "Extract CHANGELOG section for the release body"
 
 def _extract_step_script() -> str:
     """Pull the step's embedded python out of the workflow, verbatim."""
-    workflow = yaml.safe_load(RELEASE.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(RELEASE)
     step = next(
         s for s in workflow["jobs"]["github-release"]["steps"] if s.get("name") == STEP_NAME
     )
@@ -187,7 +187,7 @@ def test_the_release_step_still_combines_both_inputs(field: str) -> None:
     native New Contributors block) or stops passing a body is a deliberate edit
     here, not a silent one.
     """
-    workflow = yaml.safe_load(RELEASE.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(RELEASE)
     step = next(
         s
         for s in workflow["jobs"]["github-release"]["steps"]

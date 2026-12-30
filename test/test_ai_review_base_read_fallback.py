@@ -25,8 +25,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -123,7 +123,7 @@ _STAGED_PATHS = sorted(
 
 
 def _run_body(site: Site) -> str:
-    doc = yaml.safe_load((WORKFLOWS / site.workflow).read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / site.workflow)
     steps = [s for s in doc["jobs"][site.job]["steps"] if s.get("name") == site.step]
     assert len(steps) == 1, (site, len(steps))
     body = steps[0]["run"]

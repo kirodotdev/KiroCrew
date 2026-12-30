@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from spawn_test_helpers import unblocked_signals
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import wait_until
 
@@ -409,9 +410,8 @@ class TestCIProgress(unittest.TestCase):
         self.assertIsNone(recorder.stream)
 
     def test_windows_wiring_keeps_acceptance_and_other_jobs_unchanged(self):
-        import yaml
 
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
         job = workflow["jobs"]["backend-test-windows"]
         self.assertEqual(
             job["timeout-minutes"],
@@ -456,9 +456,8 @@ class TestCIProgress(unittest.TestCase):
         )
 
     def test_stability_wiring_records_progress_and_keeps_its_verdict(self):
-        import yaml
 
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
         job = workflow["jobs"]["new-test-stability"]
         step = next(s for s in job["steps"] if s.get("name", "").startswith("Run test files"))
         command = step["run"]
@@ -476,9 +475,8 @@ class TestCIProgress(unittest.TestCase):
         self.assertNotIn("continue-on-error", step)
 
     def test_linux_wiring_preserves_scope_and_failure_verdict(self):
-        import yaml
 
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        workflow = load_yaml_file(ROOT / ".github/workflows/ci.yml")
         job = workflow["jobs"]["backend-test"]
         # 65 on CodeBuild (5 of them for shard 1's measure step), 70 on a
         # non-fleet runner that shards four-wide and needs the longer per-shard budget.

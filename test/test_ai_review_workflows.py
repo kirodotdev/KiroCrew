@@ -25,6 +25,7 @@ from ai_review_workflows_helpers import (
     _step_script,
     _workflow,
 )
+from yaml_helpers import load_yaml_file, load_yaml_text
 
 _GHA_CONDITION_TOKEN = re.compile(
     r"\s*(\|\||&&|==|!=|>=|<=|>|<|!|\(|\)|'(?:[^']|'')*'|\d+(?:\.\d+)?|[A-Za-z_][\w.\-]*)"
@@ -359,7 +360,7 @@ class TestPrReadiness:
             path = WORKFLOWS / name
             if not path.exists():
                 continue
-            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            doc = load_yaml_file(path)
             for job in doc.get("jobs", {}).values():
                 for step in job.get("steps", []):
                     run = step.get("run") or ""
@@ -429,7 +430,7 @@ class TestPrReadiness:
             return creds, calls
 
         for name, expected_calls in lanes.items():
-            doc = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+            doc = load_yaml_file(WORKFLOWS / name)
             # Read the job that HOLDS the model calls, not the file's first job.
             # A staged lane splits the model call, the deterministic adjudication
             # and the publishing into separate jobs so the stage carrying the
@@ -651,7 +652,7 @@ class TestPrReadiness:
         # (test_pr_readiness_evaluate.py). PR Hygiene reads the description and
         # must hear the edit and every event Code Review does.
         def types(name: str) -> set[str]:
-            doc = yaml.safe_load(_workflow(name))
+            doc = load_yaml_text(_workflow(name))
             trigger = (doc.get("on") or doc[True])["pull_request"] or {}
             return set(trigger.get("types") or ("opened", "synchronize", "reopened"))
 
@@ -730,14 +731,14 @@ class TestPrReadiness:
         # completion payload never names the PR head: readiness exits SKIP, having
         # spent a REST request from the shared hourly pool for nothing. Such a lane
         # belongs in the check-run specs or behind `pr-readiness-sweep.yml`.
-        readiness = yaml.safe_load(_workflow("pr-readiness.yml"))
+        readiness = load_yaml_text(_workflow("pr-readiness.yml"))
         # PyYAML resolves a bare `on:` key to the boolean True.
         monitored = (readiness.get("on") or readiness[True])["workflow_run"]["workflows"]
         assert monitored, "readiness must monitor at least one lane"
 
         triggers: dict[str, object] = {}
         for path in sorted(WORKFLOWS.glob("*.yml")):
-            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            doc = load_yaml_file(path)
             if not isinstance(doc, dict):
                 continue
             name = doc.get("name")
@@ -758,7 +759,7 @@ class TestPrReadiness:
     def test_the_job_gate_refuses_a_workflow_run_upstream(self) -> None:
         # Second fence for the same rule, so re-adding such a lane has to clear
         # both. The allowlist is the primary one.
-        gate = yaml.safe_load(_workflow("pr-readiness.yml"))["jobs"]["readiness"]["if"]
+        gate = load_yaml_text(_workflow("pr-readiness.yml"))["jobs"]["readiness"]["if"]
 
         assert "github.event.workflow_run.event == 'pull_request'" in gate
         assert "github.event.workflow_run.event == 'dynamic'" in gate
@@ -777,7 +778,7 @@ class TestPrReadiness:
 
         declared: dict[str, str] = {}
         for path in sorted(WORKFLOWS.glob("*.yml")):
-            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            doc = load_yaml_file(path)
             if isinstance(doc, dict) and isinstance(doc.get("name"), str):
                 declared[path.name] = doc["name"]
 
@@ -816,7 +817,7 @@ class TestPrReadiness:
         # `pull_request_review` runs alone, which no other subscribed workflow
         # produces. Read from the file so a rename fails here rather than
         # silently dropping the trigger.
-        approval = yaml.safe_load(_workflow("sensitive-change-review-approval.yml"))
+        approval = load_yaml_text(_workflow("sensitive-change-review-approval.yml"))
         required.add(approval["name"])
         # The GPT lane's name before it was renamed: a re-run of an older run
         # keeps it, and that run's start must still hold readiness.
@@ -825,11 +826,11 @@ class TestPrReadiness:
         # runs on `pull_request_target`, whose events readiness already hears,
         # and the re-run a comment or review requests is made with
         # GITHUB_TOKEN, which starts no `workflow_run` (see pr-readiness.yml).
-        sensitive = yaml.safe_load(_workflow("sensitive-change-review.yml"))
+        sensitive = load_yaml_text(_workflow("sensitive-change-review.yml"))
         assert "pull_request_target" in (sensitive.get("on") or sensitive[True])
         required.discard(sensitive["name"])
 
-        readiness = yaml.safe_load(_workflow("pr-readiness.yml"))
+        readiness = load_yaml_text(_workflow("pr-readiness.yml"))
         readiness_on = readiness.get("on") or readiness[True]
         monitored = set(readiness_on["workflow_run"]["workflows"])
 
@@ -850,7 +851,7 @@ class TestPrReadiness:
         # is read from the workflow file itself: a rename there that the
         # allowlist and the job gate do not follow fails here instead of
         # silently dropping the trigger.
-        approval = yaml.safe_load(_workflow("sensitive-change-review-approval.yml"))
+        approval = load_yaml_text(_workflow("sensitive-change-review-approval.yml"))
         approval_name = approval["name"]
         approval_on = approval.get("on") or approval[True]
         # Reviews only: a comment trigger would dispatch readiness on every
@@ -860,7 +861,7 @@ class TestPrReadiness:
             approval_on["pull_request_review"]["types"]
         )
 
-        readiness = yaml.safe_load(_workflow("pr-readiness.yml"))
+        readiness = load_yaml_text(_workflow("pr-readiness.yml"))
         monitored = (readiness.get("on") or readiness[True])["workflow_run"]["workflows"]
         assert approval_name in monitored
 
@@ -896,7 +897,7 @@ class TestPrReadiness:
         run_attempt: int,
         admitted: bool,
     ) -> None:
-        gate = yaml.safe_load(_workflow("pr-readiness.yml"))["jobs"]["readiness"]["if"]
+        gate = load_yaml_text(_workflow("pr-readiness.yml"))["jobs"]["readiness"]["if"]
 
         assert (
             _eval_gha_condition(
@@ -911,7 +912,7 @@ class TestPrReadiness:
         # `inputs` and `vars`. Drift either way reopens the stale-green window: a
         # gated dispatch cancels a real hold, or an admitted run is cancelled. The
         # whole condition is compared, since the gate admits first-attempt runs too.
-        readiness = yaml.safe_load(_workflow("pr-readiness.yml"))
+        readiness = load_yaml_text(_workflow("pr-readiness.yml"))
         gate = readiness["jobs"]["readiness"]["if"]
 
         assert _readiness_hold_predicate(_concurrency_group("pr-readiness.yml")) == (
@@ -935,7 +936,7 @@ class TestPrReadiness:
         # disagree on a real run. `hold` must mean "the job will publish", for
         # every row of the admission table, or a cancelling group holds a run
         # that cannot replace what it cancels.
-        readiness = yaml.safe_load(_workflow("pr-readiness.yml"))
+        readiness = load_yaml_text(_workflow("pr-readiness.yml"))
         context = _readiness_gate_context(event_name, upstream_event, upstream_name, run_attempt)
         suffix = _readiness_hold_predicate(_concurrency_group("pr-readiness.yml"))
 
@@ -947,7 +948,7 @@ class TestPrReadiness:
         # the group that holds the verdict, and `cancel-in-progress` must stay
         # true for both: with `false` a superseded run waits PENDING in the
         # group instead of going away, which is how runs accumulate in `queued`.
-        readiness = yaml.safe_load(_workflow("pr-readiness.yml"))
+        readiness = load_yaml_text(_workflow("pr-readiness.yml"))
         group = _concurrency_group("pr-readiness.yml")
 
         assert readiness["concurrency"]["cancel-in-progress"] is True
@@ -963,7 +964,7 @@ class TestPrReadiness:
         # trigger does not subscribe to. Enumerate that from the workflow files
         # rather than trusting the names, so adding `labeled` to a fourth lane
         # fails here instead of silently losing its first hold.
-        readiness = yaml.safe_load(_workflow("pr-readiness.yml"))
+        readiness = load_yaml_text(_workflow("pr-readiness.yml"))
         readiness_on = readiness.get("on") or readiness[True]
         heard = set(readiness_on["pull_request_target"]["types"])
         monitored = set(readiness_on["workflow_run"]["workflows"])
@@ -971,7 +972,7 @@ class TestPrReadiness:
 
         unheard: set[str] = set()
         for path in sorted(WORKFLOWS.glob("*.yml")):
-            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            doc = load_yaml_file(path)
             if not isinstance(doc, dict) or doc.get("name") not in monitored:
                 continue
             on = doc.get("on", doc.get(True))

@@ -22,6 +22,7 @@ import pytest
 import yaml
 from real_adapter_gate import pinned_version
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
 from kiro_crew.agent_sdk.backends import BASELINE_SELECTABLE_BACKENDS
@@ -402,7 +403,7 @@ def test_every_selectable_backend_has_a_row() -> None:
 
 
 def test_the_workflow_checks_out_every_pin_file_and_closes_from_the_scripts_list() -> None:
-    steps = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["watch"]["steps"]
+    steps = load_yaml_file(_WORKFLOW)["jobs"]["watch"]["steps"]
 
     assert {pin.file for pin in _WATCH.PINS} <= set(steps[0]["with"]["sparse-checkout"].split())
     assert 'for number in $(cat "$dir/close.txt")' in steps[-1]["run"]
@@ -411,7 +412,7 @@ def test_the_workflow_checks_out_every_pin_file_and_closes_from_the_scripts_list
 
 def test_runs_go_one_at_a_time_and_the_running_one_is_never_cancelled() -> None:
     # Two runs side by side both list the titles before either files the due one.
-    workflow = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(_WORKFLOW)
 
     assert workflow["concurrency"] == {"group": "kas-node-watch", "cancel-in-progress": False}
 

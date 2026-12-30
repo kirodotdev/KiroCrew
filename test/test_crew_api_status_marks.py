@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_auth, crew_api_teammate
 from kiro_crew.dashboard.crew_api_errors import is_crew_api_path, is_owner_path
@@ -60,7 +60,7 @@ def _operations(paths: Mapping[str, Any]) -> dict[Route, Mapping[str, Any]]:
 def _spec_operations() -> dict[Route, Mapping[str, Any]]:
     found: dict[Route, Mapping[str, Any]] = {}
     for name in SPEC_FILES:
-        spec = yaml.safe_load((SPEC_DIR / name).read_text(encoding="utf-8"))
+        spec = load_yaml_file(SPEC_DIR / name)
         found.update(_operations(spec["paths"]))
     return found
 

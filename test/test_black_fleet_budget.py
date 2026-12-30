@@ -11,7 +11,7 @@ import sys
 from pathlib import Path, PurePosixPath
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 CI = ROOT / ".github" / "workflows" / "ci.yml"
@@ -19,7 +19,7 @@ SCRIPT = ROOT / "scripts" / "check_black_formatting.py"
 
 
 def _step():
-    steps = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]["backend-lint"]["steps"]
+    steps = load_yaml_file(CI)["jobs"]["backend-lint"]["steps"]
     return next(step for step in steps if step.get("name") == "Check formatting (black, baselined)")
 
 

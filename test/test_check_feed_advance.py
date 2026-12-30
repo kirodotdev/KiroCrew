@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check_feed_advance.py"
@@ -347,9 +347,7 @@ class TestWorkflowsAreWired:
             "publish-windows.yml",
             "sign-and-notarize.yml",
         ):
-            doc = yaml.safe_load(
-                (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
-            )
+            doc = load_yaml_file(ROOT / ".github" / "workflows" / name)
             for job_name, job in doc["jobs"].items():
                 steps = job.get("steps") or []
                 guard_steps = [
@@ -447,7 +445,7 @@ class TestWorkflowsAreWired:
         guard, or insiders stay on whichever RC last reached their feed. It
         runs after the stable lane's own pointers, so an insider-side failure
         never leaves a stable pointer unwritten."""
-        doc = yaml.safe_load((ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"))
+        doc = load_yaml_file(ROOT / ".github" / "workflows" / name)
         steps = doc["jobs"][job]["steps"]
         names = [s.get("name") for s in steps]
         assert "Mirror stable feed to insider" in names, f"{name}: stable never feeds insider"
@@ -463,9 +461,7 @@ class TestWorkflowsAreWired:
         that channel's ``cli/`` prefix, so a stable run stages the wheel under
         ``cli/insider/`` and writes its insider-signed manifest to the insider
         feed behind the insider guard, after every stable pointer."""
-        doc = yaml.safe_load(
-            (ROOT / ".github" / "workflows" / "publish-cli.yml").read_text(encoding="utf-8")
-        )
+        doc = load_yaml_file(ROOT / ".github" / "workflows" / "publish-cli.yml")
         steps = {s.get("name"): s for s in doc["jobs"]["publish-cli"]["steps"]}
         names = list(steps)
         assert "Mirror stable feed to insider" in steps, "stable never feeds the insider CLI"

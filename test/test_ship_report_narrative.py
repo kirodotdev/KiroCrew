@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ship-report.yml"
 
@@ -120,7 +120,7 @@ def _reply(text: str, stop: str = "end_turn", reasoning: str = "") -> dict:
 
 
 def _steps() -> dict[str, dict]:
-    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["report"]["steps"]
+    steps = load_yaml_file(WORKFLOW)["jobs"]["report"]["steps"]
     return {s.get("id", s["name"]): s for s in steps}
 
 

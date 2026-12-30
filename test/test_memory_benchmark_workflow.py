@@ -26,8 +26,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from git_maintenance_helpers import GIT_MAINTENANCE_OFF_CONFIG
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -40,7 +40,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def _doc() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return load_yaml_file(WORKFLOW)
 
 
 def _step(name_fragment: str, job: str = "measure") -> dict:
@@ -58,7 +58,8 @@ def _run(script: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedPro
         cwd=cwd,
         env=full,
         capture_output=True,
-        text=True, encoding="utf-8",
+        text=True,
+        encoding="utf-8",
     )
 
 
@@ -238,12 +239,12 @@ def test_a_brand_new_baseline_tree_is_detected_and_committed(tmp_path: Path) -> 
         tmp_path,
         gh=(
             'echo "gh $*" >> "$PWD/gh-calls.log"\n'
-            '# `pr view` failing is how the script learns no PR is open yet;\n'
-            '# `pr create` must then succeed or the step legitimately fails.\n'
+            "# `pr view` failing is how the script learns no PR is open yet;\n"
+            "# `pr create` must then succeed or the step legitimately fails.\n"
             'case "$*" in\n'
             '  *"pr view"*) exit 1 ;;\n'
-            '  *) exit 0 ;;\n'
-            'esac\n'
+            "  *) exit 0 ;;\n"
+            "esac\n"
         ),
     )
     out = _run(
@@ -324,14 +325,12 @@ def test_the_model_is_downloaded_before_the_run(tmp_path: Path) -> None:
     """
     steps = _doc()["jobs"]["measure"]["steps"]
     names = [str(s.get("name", "")) for s in steps]
-    ensure_idx = next(
-        i for i, n in enumerate(names) if "ensure the embedding model" in n.lower()
-    )
+    ensure_idx = next(i for i, n in enumerate(names) if "ensure the embedding model" in n.lower())
     run_idx = next(i for i, n in enumerate(names) if n.lower() == "run the benchmark")
     cache_idx = next(i for i, n in enumerate(names) if "cache the embedding model" in n.lower())
-    assert cache_idx < ensure_idx < run_idx, (
-        "order matters: restore the cache, then fill a miss, then measure"
-    )
+    assert (
+        cache_idx < ensure_idx < run_idx
+    ), "order matters: restore the cache, then fill a miss, then measure"
     body = steps[ensure_idx]["run"]
     assert "ensure_model" in body
     # A failed download must fail the job -- a silent skip would leave the arm to
@@ -419,6 +418,6 @@ def test_every_third_party_action_is_pinned_to_a_sha() -> None:
     assert uses, "no actions found; the parse is wrong"
     for ref in uses:
         pin = ref.split("@", 1)[1].split()[0]
-        assert len(pin) == 40 and all(c in "0123456789abcdef" for c in pin), (
-            f"{ref} is not pinned to a full commit sha"
-        )
+        assert len(pin) == 40 and all(
+            c in "0123456789abcdef" for c in pin
+        ), f"{ref} is not pinned to a full commit sha"

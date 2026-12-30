@@ -16,7 +16,7 @@ from pathlib import Path
 
 import gate_script_checks
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check_subprocess_encoding.py"
@@ -40,7 +40,7 @@ RATCHET_JOB = "backend-ratchets"
 
 
 def _ratchet_steps() -> list[dict]:
-    workflow = yaml.safe_load(CI.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(CI)
     jobs = workflow["jobs"]
     assert RATCHET_JOB in jobs, f"ci.yml has no {RATCHET_JOB} job"
     return jobs[RATCHET_JOB].get("steps") or []

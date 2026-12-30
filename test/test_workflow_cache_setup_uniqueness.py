@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -45,7 +45,7 @@ def _duplicate_cache_setups() -> list[str]:
     """Return one ``workflow:job action xN`` line per duplicated setup action."""
     findings: list[str] = []
     for wf in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]):
-        doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
+        doc = load_yaml_file(wf)
         if not isinstance(doc, dict):
             continue
         for job_id, job in (doc.get("jobs") or {}).items():

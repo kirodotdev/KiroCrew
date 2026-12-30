@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 
@@ -21,7 +21,7 @@ ALLOWED = {
 
 
 def _triggers(path: Path) -> set[str]:
-    spec = yaml.safe_load(path.read_text(encoding="utf-8"))
+    spec = load_yaml_file(path)
     # `on` is a YAML 1.1 boolean, so PyYAML keys the trigger block on True.
     on = spec.get("on", spec.get(True))
     return {on} if isinstance(on, str) else set(on)

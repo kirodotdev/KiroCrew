@@ -50,7 +50,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "fork-pr-description.yml"
@@ -92,7 +92,7 @@ Added a regression test.
 
 
 def _doc() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return load_yaml_file(WORKFLOW)
 
 
 def _triggers(doc: dict) -> dict:
@@ -745,9 +745,7 @@ def test_permissions_are_limited_to_writing_the_check() -> None:
 def test_pr_hygiene_runs_the_same_rules_for_every_pr() -> None:
     """Fork and same-repo PRs must follow one rule set, so PR Hygiene -- which
     blocks PR Readiness -- runs the same script and fails on its verdict."""
-    doc = yaml.safe_load(
-        (ROOT / ".github" / "workflows" / "pr-hygiene.yml").read_text(encoding="utf-8")
-    )
+    doc = load_yaml_file(ROOT / ".github" / "workflows" / "pr-hygiene.yml")
     steps = doc["jobs"]["pr-hygiene"]["steps"]
     step = next(s for s in steps if s.get("name") == "Require the PR template sections")
     assert "bash .github/scripts/pr-description-check.sh" in step["run"]

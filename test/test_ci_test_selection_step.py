@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 from scripts import ci_test_map as ctm
@@ -478,7 +478,7 @@ def test_an_archive_damaged_anywhere_is_its_member_or_no_bundle() -> None:
 
 
 def _ci() -> dict[str, Any]:
-    return yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    return load_yaml_file(ROOT / ".github" / "workflows" / "ci.yml")
 
 
 def _shadow_steps() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
@@ -558,7 +558,7 @@ def test_the_shadow_steps_hold_a_read_token_and_upload_the_ledgers_artifact() ->
 
 def test_the_nightly_workflow_publishes_the_bundle_the_step_asks_for() -> None:
     path = ROOT / ".github" / "workflows" / step.WORKFLOW
-    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc = load_yaml_file(path)
     # The events the step trusts are the only ones that start the publisher.
     assert set(doc.get("on") or doc[True]) == set(step.EVENTS)
     uploads = [

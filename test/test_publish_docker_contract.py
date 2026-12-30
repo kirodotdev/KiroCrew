@@ -27,6 +27,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from yaml_helpers import load_yaml_file
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "publish-docker.yml"
 CALLERS = (
@@ -133,7 +135,6 @@ def test_promotion_requires_a_recorded_digest_and_disables_rebuild_paths() -> No
     """Promotion is an explicit mode: an empty/malformed recorded digest
     aborts before artifact download, while every image-building step is
     structurally unreachable even if the digest output is missing."""
-    import yaml
 
     lines = _lines()
     validate = _step_index(lines, "Validate build or promotion mode")
@@ -158,11 +159,11 @@ def test_promotion_requires_a_recorded_digest_and_disables_rebuild_paths() -> No
             "!inputs.promote" in body
         ), f"{step_name} must be unreachable in explicit promotion mode"
 
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(WORKFLOW)
     inputs = workflow[True]["workflow_call"]["inputs"]
     assert inputs["promote"]["default"] is False
 
-    release = yaml.safe_load(CALLERS[1].read_text(encoding="utf-8"))
+    release = load_yaml_file(CALLERS[1])
     call = release["jobs"]["publish-docker"]["with"]
     # promote_mode, not channel: a stable rebuild runs ON the stable channel and
     # must build its own image rather than re-tag the candidate's digest.
@@ -299,9 +300,8 @@ def test_public_access_gate_is_required_by_every_canonical_caller() -> None:
     keep private packages, and the gate is additionally scoped to the
     canonical owner.
     """
-    import yaml
 
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(WORKFLOW)
     inputs = workflow[True]["workflow_call"]["inputs"]
     assert inputs["require_public_access"]["default"] is False, (
         "the input must stay opt-in so forks with private packages are "
@@ -318,7 +318,7 @@ def test_public_access_gate_is_required_by_every_canonical_caller() -> None:
     ), "anonymous pull verification must run only when public access is required"
 
     for caller in CALLERS:
-        doc = yaml.safe_load(caller.read_text(encoding="utf-8"))
+        doc = load_yaml_file(caller)
         docker_jobs = {
             name: job
             for name, job in doc["jobs"].items()
@@ -337,10 +337,9 @@ def test_callers_do_not_inherit_secrets_into_the_lane() -> None:
     """The lane authenticates with the implicit GITHUB_TOKEN only. Callers
     passing ``secrets: inherit`` would expose every repo secret (signing,
     CDN) to a workflow documented as needing none. Parsed structurally."""
-    import yaml
 
     for caller in CALLERS:
-        doc = yaml.safe_load(caller.read_text(encoding="utf-8"))
+        doc = load_yaml_file(caller)
         docker_jobs = {
             name: job
             for name, job in doc["jobs"].items()

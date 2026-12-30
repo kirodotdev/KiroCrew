@@ -13,7 +13,6 @@ from typing import Any
 
 import pytest
 import test_ci_fleet_routing_expression_parity as parity
-import yaml
 from ci_runner_watchdog_helpers import (
     REPO,
     ROOT,
@@ -30,6 +29,7 @@ from ci_runner_watchdog_helpers import (
     _verdict_of,
     wd,
 )
+from yaml_helpers import load_yaml_file
 
 # ── the watched set covers every fleet-routed workflow, and only those ──────
 
@@ -54,7 +54,7 @@ def _local_callers_of(callees: set[str]) -> set[str]:
     """
     callers: set[str] = set()
     for path in sorted(WORKFLOWS_DIR.glob("*.yml")):
-        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        workflow = load_yaml_file(path)
         for spec in (workflow.get("jobs") or {}).values():
             match = re.match(r"^\./\.github/workflows/(.+?\.yml)", str(spec.get("uses") or ""))
             if match and match.group(1) in callees:

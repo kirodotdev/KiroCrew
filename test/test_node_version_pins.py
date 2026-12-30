@@ -28,7 +28,7 @@ import json
 import re
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -64,7 +64,7 @@ def _setup_node_versions() -> list[tuple[str, str, str]]:
     found: list[tuple[str, str, str]] = []
     workflow_files = sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
     for wf in workflow_files:
-        doc = yaml.safe_load(wf.read_text(encoding="utf-8"))
+        doc = load_yaml_file(wf)
         for job_id, job in (doc.get("jobs") or {}).items():
             for step in job.get("steps") or []:
                 if not str(step.get("uses", "")).startswith("actions/setup-node@"):
@@ -95,9 +95,9 @@ def test_every_workflow_node_pin_tracks_nvmrc() -> None:
         )
         major = int(version.split(".")[0])
         if "." in version:
-            assert major >= target, (
-                f"{wf_name}: exact pin {version} is below the .nvmrc major {target}"
-            )
+            assert (
+                major >= target
+            ), f"{wf_name}: exact pin {version} is below the .nvmrc major {target}"
         else:
             assert major == target, (
                 f"{wf_name}: floating pin {version} does not equal the .nvmrc major {target} — "

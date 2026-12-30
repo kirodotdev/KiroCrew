@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Iterable
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -61,7 +61,7 @@ MATCHING_RUN = "v1.2.3-rc.1"
 
 
 def _workflow() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    return load_yaml_file(WORKFLOW)
 
 
 def _needs(spec: dict) -> list[str]:
@@ -187,7 +187,8 @@ def _run(
         ["bash", "-c", _gate_script()],
         cwd=repo,
         capture_output=True,
-        text=True, encoding="utf-8",
+        text=True,
+        encoding="utf-8",
         env={
             "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
             "HOME": str(repo),
@@ -284,7 +285,9 @@ def test_gate_full_history_checkout_is_blobless_and_has_headroom() -> None:
     for a slow clone instead of cancelling the gate mid-checkout.
     """
     job = _workflow()["jobs"][GATE_JOB]
-    checkout = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@"))
+    checkout = next(
+        s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")
+    )
     assert checkout["with"]["filter"] == "blob:none"
     assert int(job["timeout-minutes"]) >= 20
 
@@ -317,7 +320,7 @@ def test_promotion_query_reads_its_inputs_from_env() -> None:
     """No shell value is spliced into the jq filter text."""
     script = _gate_script()
     start = script.index("--jq '")
-    program = script[start + len("--jq '"):]
+    program = script[start + len("--jq '") :]
     program = program[: program.index("'")]
     assert "$" not in program, f"jq program splices a shell value: {program!r}"
     assert "env.VERSION" in program
@@ -522,13 +525,17 @@ def test_override_rescues_an_api_outage_too(tmp_path: Path) -> None:
         changelog_headings=["## [1.2.3] — 2026-08-07"],
         stable_tag="v1.2.3",
     )
-    assert _run(repo, channel="stable", version="1.2.3", override="1.2.3", gh="fail").returncode == 0
+    assert (
+        _run(repo, channel="stable", version="1.2.3", override="1.2.3", gh="fail").returncode == 0
+    )
 
 
 def test_override_for_a_different_version_does_not_apply(tmp_path: Path) -> None:
     """A stale override left in repo settings must not clear a later release."""
     repo = _make_repo(tmp_path, stable_tag="v1.2.3")
-    assert _run(repo, channel="stable", version="1.2.3", override="1.2.2", gh="none").returncode == 1
+    assert (
+        _run(repo, channel="stable", version="1.2.3", override="1.2.2", gh="none").returncode == 1
+    )
 
 
 def test_override_does_not_fire_when_nothing_is_wrong(tmp_path: Path) -> None:

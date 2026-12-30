@@ -40,6 +40,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from source_corpus import repo_files_named, repo_root, untraced
+from yaml_helpers import load_yaml_file
 
 import kiro_crew.dashboard.handlers as handlers_pkg
 import kiro_crew.dashboard.handlers.agents as agents
@@ -1609,13 +1610,12 @@ def _rules_missing_owners(rules: list[dict]) -> tuple[set[str], dict[str, list[s
 def test_every_review_rule_on_the_facade_also_covers_its_owners() -> None:
     """A rule that reviews the facade reviews the code composed into it: an owner
     outside its patterns would take moved code out of that rule's sight."""
-    import yaml
 
     root = repo_root()
     rules = [
         rule
         for name in ("AUTOSDE.yaml", "website/AUTOSDE.yaml")
-        for rule in yaml.safe_load((root / name).read_text(encoding="utf-8"))["custom-rules"]
+        for rule in load_yaml_file(root / name)["custom-rules"]
     ]
     matched, missing = _rules_missing_owners(rules)
     assert {

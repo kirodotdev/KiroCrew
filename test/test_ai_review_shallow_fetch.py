@@ -27,8 +27,8 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -84,7 +84,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def _step(lane: str, name: str) -> dict:
-    doc = yaml.safe_load((WORKFLOWS / lane).read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / lane)
     for job in doc["jobs"].values():
         for step in job.get("steps") or []:
             if step.get("name") == name:
@@ -351,7 +351,7 @@ def test_fork_lane_sees_the_full_clone_diff(world, lane: str) -> None:
     o, cases, full = world
     checkout = _step_checkout(lane)
     assert checkout.get("fetch-depth") == 1, lane
-    doc = yaml.safe_load((WORKFLOWS / lane).read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / lane)
     step = next(
         s["name"]
         for job in doc["jobs"].values()
@@ -392,7 +392,7 @@ def test_fork_lane_sees_the_full_clone_diff(world, lane: str) -> None:
 
 
 def _step_checkout(lane: str) -> dict:
-    doc = yaml.safe_load((WORKFLOWS / lane).read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / lane)
     for job in doc["jobs"].values():
         for step in job.get("steps") or []:
             if "actions/checkout" in str(step.get("uses") or ""):
@@ -403,7 +403,7 @@ def _step_checkout(lane: str) -> dict:
 @pytest.mark.parametrize("lane", SAME_REPO_LANES + FORK_LANES)
 def test_no_lane_keeps_a_three_dot_range_or_full_history(lane: str) -> None:
     """A three-dot range in a shallow clone has no merge-base and fails."""
-    doc = yaml.safe_load((WORKFLOWS / lane).read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / lane)
     for job in doc["jobs"].values():
         for step in job.get("steps") or []:
             assert (step.get("with") or {}).get("fetch-depth") != 0, lane

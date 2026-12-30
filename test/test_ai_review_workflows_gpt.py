@@ -13,7 +13,6 @@ from pathlib import Path
 
 import ai_review_workflow_checks
 import pytest
-import yaml
 from ai_review_workflows_helpers import (
     REVIEW_PROMPTS,
     ROOT,
@@ -26,6 +25,7 @@ from ai_review_workflows_helpers import (
     _step_script,
     _workflow,
 )
+from yaml_helpers import load_yaml_file, load_yaml_text
 
 
 class TestGptVerdictVisibility:
@@ -102,7 +102,7 @@ class TestGptRefusalTerminalState(
 
     @staticmethod
     def _pass_step(name: str) -> dict:
-        doc = yaml.safe_load(_workflow("codex-review.yml"))
+        doc = load_yaml_text(_workflow("codex-review.yml"))
         for step in list(doc["jobs"].values())[0]["steps"]:
             if step.get("name") == name:
                 return step
@@ -343,7 +343,7 @@ class TestGptDowngradeFenceTable:
             return " ".join(text.replace("#", " ").split())
 
         not_fenced, by_vocab = ids_in(table[:split]), ids_in(table[split:])
-        root = yaml.safe_load((ROOT / "AUTOSDE.yaml").read_text(encoding="utf-8"))
+        root = load_yaml_file(ROOT / "AUTOSDE.yaml")
         for rule in root["custom-rules"]:
             rid = rule["id"]
             fenced = anchor_re.search(f"Anchor: {rid}") is not None
@@ -360,7 +360,7 @@ class TestGptDowngradeFenceTable:
                 assert re.search(
                     rf"(?<![\w-]){re.escape(rid)}(?![\w-])", not_fenced
                 ), f"{rid} is not fenced but missing from the NOT fenced list"
-        website = yaml.safe_load((ROOT / "website" / "AUTOSDE.yaml").read_text(encoding="utf-8"))
+        website = load_yaml_file(ROOT / "website" / "AUTOSDE.yaml")
         for rule in website["custom-rules"]:
             if anchor_re.search(f"Anchor: {rule['id']}"):
                 assert rule["id"] in by_vocab, rule["id"]
@@ -371,7 +371,7 @@ def _fork_parity_flat(text: str) -> str:
 
 
 def _fork_parity_steps(workflow: str) -> list[dict]:
-    doc = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / workflow)
     return [step for job in doc["jobs"].values() for step in job.get("steps", [])]
 
 
@@ -439,7 +439,7 @@ class TestForkGptRepoContextParity:
         assert "12 pytest shards" not in block
         assert "3.10" not in block
         assert "(`backend-test` and `backend-test-windows` in ci.yml)" in block
-        ci = yaml.safe_load((WORKFLOWS / "ci.yml").read_text(encoding="utf-8"))
+        ci = load_yaml_file(WORKFLOWS / "ci.yml")
         assert {"backend-test", "backend-test-windows"} <= set(ci["jobs"])
 
 
@@ -772,7 +772,7 @@ class TestGptModelPreflight:
     STEP = "Preflight the review model (one short call)"
 
     def _steps(self) -> list[dict]:
-        doc = yaml.safe_load(_workflow("codex-review.yml"))
+        doc = load_yaml_text(_workflow("codex-review.yml"))
         return list(doc["jobs"].values())[0]["steps"]
 
     def test_it_runs_on_the_lane_role_before_the_first_pass(self) -> None:

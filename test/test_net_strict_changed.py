@@ -19,13 +19,13 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 from source_corpus import repo_root
 from test_ratchet_scope import (
     _GIT_COMMAND_LINE_CONFIG,
     _fixture_git_env,
     assert_fixture_ignores_ambient_git,
 )
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -357,7 +357,7 @@ def test_an_unwritable_report_path_does_not_crash_the_step(monkeypatch, tmp_path
 
 
 def _publish_step() -> dict:
-    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "fast-gate.yml").read_text("utf-8"))
+    workflow = load_yaml_file(ROOT / ".github" / "workflows" / "fast-gate.yml")
     steps = workflow["jobs"]["flake-pattern-ratchet"]["steps"]
     (step,) = [s for s in steps if s.get("name", "").startswith("Publish the network report")]
     return step

@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 import yaml
+from yaml_helpers import load_yaml_file
 
 _ROOT = Path(__file__).resolve().parents[1]
 _SDK = _ROOT / "packages" / "crew-sdk"
@@ -64,7 +65,7 @@ def test_ci_regenerates_the_clients_when_an_input_or_output_changes() -> None:
         assert (_ROOT / root / path).exists(), path
         needed.add(f"{root}/{path}" + ("" if name == "SPEC" else "/**"))
 
-    ci = yaml.safe_load((_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    ci = load_yaml_file(_ROOT / ".github" / "workflows" / "ci.yml")
     changes = ci["jobs"]["changes"]
     (filters,) = (s["with"]["filters"] for s in changes["steps"] if s.get("id") == "filter")
     assert set(yaml.safe_load(filters)["crew_sdk_drift"]) == needed

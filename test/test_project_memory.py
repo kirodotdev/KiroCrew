@@ -11,8 +11,8 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 from ai_review_workflows_helpers import _flat, _review_prompt, _workflow
+from yaml_helpers import load_yaml_text
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -426,7 +426,7 @@ class TestRoundMemory:
 def test_a_lane_takes_the_script_from_the_base(workflow: str) -> None:
     runs = [
         step.get("run", "")
-        for job in yaml.safe_load(_workflow(workflow))["jobs"].values()
+        for job in load_yaml_text(_workflow(workflow))["jobs"].values()
         for step in job["steps"]
     ]
     staging = [run for run in runs if "scripts/project_memory.py" in run]
@@ -458,7 +458,7 @@ def test_the_records_are_chosen_by_the_description_the_reviewer_gets() -> None:
     The function comes from the base commit, and an older one does not have it.
     """
     known = "! declare -F round_memory > /dev/null"
-    steps = yaml.safe_load(_workflow("codex-review.yml"))["jobs"]["codex-review"]["steps"]
+    steps = load_yaml_text(_workflow("codex-review.yml"))["jobs"]["codex-review"]["steps"]
     run = next(step["run"] for step in steps if "round_memory " in step.get("run", ""))
     read, kept, used, cut = (
         run.index(text)
@@ -470,7 +470,7 @@ def test_the_records_are_chosen_by_the_description_the_reviewer_gets() -> None:
         )
     )
     assert read < kept < used < cut and run.count("gh pr view") == 1
-    steps = yaml.safe_load(_workflow("fork-gpt-review.yml"))["jobs"]["fork-gpt-review"]["steps"]
+    steps = load_yaml_text(_workflow("fork-gpt-review.yml"))["jobs"]["fork-gpt-review"]["steps"]
     capture = next(step for step in steps if step.get("id") == "intent")
     assert """printf '%s' "$intent" > "$INTENT_FILE.whole\"""" in capture["run"]
     plan = next(step for step in steps if "round_plan " in step.get("run", ""))

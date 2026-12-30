@@ -42,8 +42,8 @@ from pathlib import Path
 import facade_mirror_scan
 import pytest
 import source_corpus
-import yaml
 from test_sandbox_launcher_program import RecordingLibc, launch, payload, program_on_disk, refusal
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import _facade_mirror, sandbox_launcher, sandbox_launcher_parts
 from kiro_crew import sandbox_launcher_program as program
@@ -693,9 +693,7 @@ def test_nothing_but_the_facade_imports_a_part() -> None:
 
 def test_every_autosde_rule_that_names_the_facade_names_the_parts() -> None:
     """The review rules that guard the launcher apply to the program's text in its parts."""
-    autosde = yaml.safe_load(
-        (source_corpus.repo_root() / "AUTOSDE.yaml").read_text(encoding="utf-8")
-    )
+    autosde = load_yaml_file(source_corpus.repo_root() / "AUTOSDE.yaml")
     facade_rel = "src/kiro_crew/sandbox_launcher_program.py"
     rules = [
         rule for rule in autosde["custom-rules"] if facade_rel in (rule.get("file-patterns") or [])

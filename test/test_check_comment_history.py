@@ -13,7 +13,7 @@ from pathlib import Path
 
 import gate_script_checks
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -29,7 +29,7 @@ SPEC.loader.exec_module(gate)
 
 
 def _gate_step() -> dict:
-    workflow = yaml.safe_load(FAST_GATE.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(FAST_GATE)
     job = workflow["jobs"].get("source-gates")
     assert job, "fast-gate.yml has no source-gates job"
     for step in job.get("steps") or []:

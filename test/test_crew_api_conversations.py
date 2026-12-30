@@ -20,7 +20,6 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-import yaml
 from test_crew_api_responses import (
     AS_OWNER,
     ASK,
@@ -34,6 +33,7 @@ from test_crew_api_responses import (
     _valid,
 )
 from test_crew_api_responses import client as _responses_client
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import member_records
 from kiro_crew.dashboard import crew_api_conversations as conversations
@@ -365,7 +365,7 @@ async def test_the_owner_makes_a_conversation_and_reads_it(client, monkeypatch) 
 
 @pytest.mark.asyncio
 async def test_what_the_spec_marks_not_served_yet_is_not_served(client) -> None:
-    paths = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))["paths"]
+    paths = load_yaml_file(SPEC_DIR / "crew-public.yaml")["paths"]
     quota = ["X-Crew-Quota-Limit", "X-Crew-Quota-Remaining", "X-Crew-Quota-Reset"]
     assert paths[PATH]["post"]["x-crew-not-served-yet"] == {"response-headers": quota}
     assert paths[PATH + "/{conversation_id}"]["get"]["x-crew-not-served-yet"] == {

@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -189,7 +189,7 @@ def test_the_cli_picks_the_previous_stable() -> None:
 
 def test_the_release_step_passes_the_chosen_base() -> None:
     """Without previous_tag the action lets GitHub choose, which is the defect."""
-    workflow = yaml.safe_load(RELEASE.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(RELEASE)
     steps = workflow["jobs"]["github-release"]["steps"]
     by_name = {s.get("name"): (i, s) for i, s in enumerate(steps)}
     chooser_name = "Choose the previous tag for the generated notes"
@@ -205,7 +205,7 @@ def test_the_release_step_passes_the_chosen_base() -> None:
 
 
 def _chooser_run() -> str:
-    workflow = yaml.safe_load(RELEASE.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(RELEASE)
     return next(
         s["run"]
         for s in workflow["jobs"]["github-release"]["steps"]
@@ -334,7 +334,7 @@ def test_a_hyphenated_prerelease_label_follows_its_line() -> None:
 )
 def test_a_failed_choice_does_not_hold_back_the_release_page(tmp_path: Path) -> None:
     """The step still succeeds, with an empty base, when the script itself fails."""
-    workflow = yaml.safe_load(RELEASE.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(RELEASE)
     chooser = next(
         s
         for s in workflow["jobs"]["github-release"]["steps"]

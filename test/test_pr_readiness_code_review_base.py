@@ -11,8 +11,8 @@ import shutil
 from pathlib import Path
 
 import pytest
-import yaml
 from test_pr_readiness_evaluate import RUN_ID, WORKFLOW, Runner, _lane_log, _runs_json
+from yaml_helpers import load_yaml_file
 
 # The POSIX restriction only. A missing jq is a red, not a skip: the base check
 # under test is a jq program, so no stand-in could check it.
@@ -103,7 +103,7 @@ def test_an_unrecorded_scan_still_counts_once_that_release_branch_runs_ci(runner
 
 
 def test_the_run_name_records_the_base_readiness_reads():
-    spec = yaml.safe_load((WORKFLOW.parent / "code-review.yml").read_text(encoding="utf-8"))
+    spec = load_yaml_file(WORKFLOW.parent / "code-review.yml")
     assert spec["run-name"] == "[base ${{ github.event.pull_request.base.ref }}]"
     on = spec.get("on", spec.get(True))
     assert "edited" not in on["pull_request"]["types"]

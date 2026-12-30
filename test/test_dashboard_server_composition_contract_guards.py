@@ -21,6 +21,7 @@ from dashboard_server_composition_contract_helpers import (
     _owner_sources,
 )
 from source_corpus import repo_root
+from yaml_helpers import load_yaml_file
 
 # One worker per file, so the shared checks run beside the tests that load this module.
 pytestmark = pytest.mark.xdist_group(name="dashboard_server_composition_contract_guards")
@@ -127,13 +128,12 @@ def _rules_missing_owners(rules: list[dict]) -> tuple[set[str], dict[str, list[s
 
 
 def _autosde_rules() -> list[dict]:
-    import yaml
 
     root = repo_root()
     return [
         rule
         for name in ("AUTOSDE.yaml", "website/AUTOSDE.yaml")
-        for rule in yaml.safe_load((root / name).read_text(encoding="utf-8"))["custom-rules"]
+        for rule in load_yaml_file(root / name)["custom-rules"]
     ]
 
 
@@ -161,11 +161,8 @@ def test_every_review_rule_on_the_facade_also_covers_its_owners() -> None:
 def test_the_container_smoke_lane_fires_on_the_owners() -> None:
     """The container contract's probe exemption is built by an owner, so the path
     filter that names the server names its owners too."""
-    import yaml
 
-    workflow = yaml.safe_load(
-        (repo_root() / ".github/workflows/docker-smoke.yml").read_text(encoding="utf-8")
-    )
+    workflow = load_yaml_file(repo_root() / ".github/workflows/docker-smoke.yml")
     on = workflow.get("on", workflow.get(True))
     patterns = [_globstar(p) for p in on["pull_request"]["paths"]]
     assert any(p.match("src/kiro_crew/dashboard/server.py") for p in patterns)

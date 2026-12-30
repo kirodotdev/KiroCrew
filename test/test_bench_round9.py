@@ -22,7 +22,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.eval.bench.corpus import BenchInstance, BenchSession, BenchTurn
 from kiro_crew.eval.bench.datasets import CorpusFetchError
@@ -248,5 +248,5 @@ def test_the_environment_identity_records_what_can_move_a_number() -> None:
 def test_the_measuring_job_pins_its_runner() -> None:
     """`ubuntu-latest` on a lane that produces comparable numbers means a silent
     image bump reads as a code change."""
-    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOW)
     assert doc["jobs"]["measure"]["runs-on"] == "ubuntu-24.04"

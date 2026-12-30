@@ -50,7 +50,7 @@ import json
 import re
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -81,7 +81,7 @@ PUBLISHING_CALLERS = ("nightly.yml", "release.yml")
 
 
 def _workflow(name: str = "build-windows.yml") -> dict:
-    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+    return load_yaml_file(WORKFLOWS / name)
 
 
 def _build_job() -> dict:

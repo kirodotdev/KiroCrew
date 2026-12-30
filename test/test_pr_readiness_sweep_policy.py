@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "pr-readiness-sweep.yml"
 
@@ -30,7 +30,7 @@ def test_concurrency_never_cancels_the_incumbent_run() -> None:
     never run again exactly when it is most needed. The fixed group
     alone collapses overlap (GitHub keeps at most one pending run per group);
     the incumbent must never be a cancellation target."""
-    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOW)
     assert doc["concurrency"]["group"] == "pr-readiness-sweep"
     assert doc["concurrency"]["cancel-in-progress"] is False
 
@@ -42,7 +42,7 @@ def test_job_timeout_outlasts_a_measured_sweep() -> None:
     up to 5, and a full MAX_DISPATCH drain about 6-7 more, so a cap at 15
     ends runs before their first dispatch. The cap must clear that sum with
     headroom for the open set to grow."""
-    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOW)
     assert doc["jobs"]["sweep"]["timeout-minutes"] >= 30
 
 
@@ -56,7 +56,7 @@ def test_a_sweep_that_succeeds_starts_the_next_one() -> None:
     minute or two), only on the upstream repository's main, and with
     GITHUB_TOKEN, whose ``workflow_dispatch`` starts a run. The schedule stays
     as the backstop."""
-    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOW)
     steps = doc["jobs"]["sweep"]["steps"]
     names = [step.get("name") for step in steps]
     assert names[-2:] == ["Start the next sweep", "Report GitHub API call counts"]

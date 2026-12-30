@@ -26,7 +26,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 import kiro_crew
 from kiro_crew import code_fingerprint, docstring_drop, packed_modules
@@ -709,7 +709,7 @@ def test_every_windows_payload_is_packed_before_its_image_is_made() -> None:
 def test_a_pull_request_installs_a_tree_finished_by_the_release_steps() -> None:
     """Steps of its own would let the two trees differ, and what breaks only the packed one
     would show in the release build first."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/build.yml").read_text(encoding="utf-8"))
+    workflow = load_yaml_file(ROOT / ".github/workflows/build.yml")
     steps = workflow["jobs"]["build-windows-installer"]["steps"]
     runs = [step.get("run", "") for step in steps]
     (finish,) = [run for run in runs if "finish_windows_backend" in run]

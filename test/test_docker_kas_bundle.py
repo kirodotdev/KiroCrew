@@ -18,6 +18,8 @@ import re
 import sys
 from pathlib import Path
 
+from yaml_helpers import load_yaml_file
+
 from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,10 +87,9 @@ def test_the_build_context_admits_no_kiro_cli_pin() -> None:
 
 
 def test_the_publish_lane_resolves_no_kiro_cli_label() -> None:
-    import yaml
 
     publish = ROOT / ".github" / "workflows" / "publish-docker.yml"
-    doc = yaml.safe_load(publish.read_text(encoding="utf-8"))
+    doc = load_yaml_file(publish)
     steps = [s for job in doc["jobs"].values() for s in job.get("steps", [])]
     assert not [s for s in steps if s.get("id") == "kirocli"]
     for step in steps:

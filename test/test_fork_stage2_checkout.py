@@ -51,7 +51,7 @@ from __future__ import annotations
 import pathlib
 import re
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOWS = pathlib.Path(__file__).resolve().parents[1] / ".github" / "workflows"
 #: The in-job spelling, available only where `steps.pr` exists.
@@ -78,7 +78,7 @@ _CONCURRENCY_WORKFLOW_RUN_LANES = (
 
 def test_fork_stage2_concurrency_uses_the_trusted_trigger_run_identity() -> None:
     for name in _CONCURRENCY_WORKFLOW_RUN_LANES:
-        doc = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+        doc = load_yaml_file(WORKFLOWS / name)
         concurrency = doc["concurrency"]
         group = " ".join(str(concurrency["group"]).split())
 
@@ -87,7 +87,7 @@ def test_fork_stage2_concurrency_uses_the_trusted_trigger_run_identity() -> None
 
 
 def test_workflow_guard_concurrency_preserves_both_event_shapes() -> None:
-    doc = yaml.safe_load((WORKFLOWS / "fork-workflow-guard.yml").read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / "fork-workflow-guard.yml")
     concurrency = doc["concurrency"]
     group = " ".join(str(concurrency["group"]).split())
 
@@ -100,7 +100,7 @@ def test_workflow_guard_concurrency_preserves_both_event_shapes() -> None:
 
 def _jobs(path: pathlib.Path) -> dict[str, dict]:
     # YAML 1.1 parses a bare `on:` key as the boolean True, so never index "on".
-    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc = load_yaml_file(path)
     return doc.get("jobs") or {}
 
 

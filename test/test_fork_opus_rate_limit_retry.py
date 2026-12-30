@@ -18,7 +18,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from ai_review_workflows_helpers import (
     _bash,
     _child_env,
@@ -28,6 +27,7 @@ from ai_review_workflows_helpers import (
     _stub_path,
     _workflow,
 )
+from yaml_helpers import load_yaml_text
 
 LANE = "fork-opus-review.yml"
 CLASSIFY = "Classify a validation failure (installation rate limit only)"
@@ -41,7 +41,7 @@ NOW = 1_800_000_000
 
 
 def _steps() -> list[dict]:
-    doc = yaml.safe_load(_workflow(LANE))
+    doc = load_yaml_text(_workflow(LANE))
     (job,) = doc["jobs"].values()
     return job["steps"]
 
@@ -296,7 +296,7 @@ class TestRetryWiring:
         assert _step("Detect turn-budget exhaustion")["env"]["REVIEW_EXEC"] == both
 
     def test_no_permission_was_widened(self) -> None:
-        doc = yaml.safe_load(_workflow(LANE))
+        doc = load_yaml_text(_workflow(LANE))
         assert doc["permissions"] == {
             "actions": "read",
             "checks": "write",

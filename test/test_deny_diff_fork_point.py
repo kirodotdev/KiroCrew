@@ -22,8 +22,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
-import yaml
 from git_maintenance_helpers import git_maintenance_off_entries
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -169,7 +169,7 @@ def clone(tmp_path: Path) -> Clone:
 
 
 def _run(lane: Lane, clone: Clone, base_sha: str, base_ref: str) -> dict[str, object]:
-    doc = yaml.safe_load((WORKFLOWS / lane.workflow).read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / lane.workflow)
     (step,) = [s for s in doc["jobs"][lane.job]["steps"] if s.get("name") == lane.step]
     where = {"head": clone.head, "base": base_sha, "tip": clone.tip}[lane.checkout]
     _git(clone.work, clone.env, "checkout", "-q", "--detach", where)
@@ -236,7 +236,7 @@ def test_without_the_base_branch_the_comparison_keeps_base_sha(clone: Clone, lan
 
 
 def test_the_fork_legs_read_the_base_branch_the_pulls_api_names() -> None:
-    doc = yaml.safe_load((WORKFLOWS / "fork-security-scope-review.yml").read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / "fork-security-scope-review.yml")
     assert doc["jobs"]["generate"]["outputs"].get("base_ref") == "${{ steps.pr.outputs.base_ref }}"
     (step,) = [
         s for s in doc["jobs"]["adjudicate"]["steps"] if s.get("name") == "Run the differential"

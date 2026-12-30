@@ -10,14 +10,14 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 ACTION = ROOT / ".github/actions/setup-windows-tests/action.yml"
 
 
 def _steps():
-    return yaml.safe_load(ACTION.read_text(encoding="utf-8"))["runs"]["steps"]
+    return load_yaml_file(ACTION)["runs"]["steps"]
 
 
 def _bash_probe():
@@ -107,7 +107,7 @@ def test_setup_node_uses_repo_pin_and_version_without_changing_hosted():
     assert steps[1]["uses"] == "./.github/actions/seed-node-tool-cache"
     node = steps[2]
     assert re.fullmatch(r"actions/setup-node@[0-9a-f]{40}", node["uses"])
-    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    ci = load_yaml_file(ROOT / ".github/workflows/ci.yml")
     assert any(
         step.get("uses") == node["uses"]
         and step.get("with", {}).get("node-version") == node["with"]["node-version"]

@@ -16,9 +16,9 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 from ai_review_workflows_helpers import _workflow
 from test_review_rounds import run_rounds
+from yaml_helpers import load_yaml_text
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -51,7 +51,7 @@ needs_git_delta = pytest.mark.skipif(
 
 
 def _steps(workflow: str) -> list[dict]:
-    jobs = yaml.safe_load(_workflow(workflow))["jobs"]
+    jobs = load_yaml_text(_workflow(workflow))["jobs"]
     found = [j["steps"] for j in jobs.values() if any(s.get("id") == "round" for s in j["steps"])]
     assert len(found) == 1, workflow
     return found[0]

@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 RATE_LIMIT_ACTION = "./.github/actions/gh-rate-limit"
 # The reset every stubbed `/rate_limit` read reports, and how far before it the
@@ -57,7 +57,7 @@ def install_wrapper(job: dict, root: Path, tmp_path: Path, env: dict[str, str]) 
     uses = [s for s in job["steps"] if s.get("uses") == RATE_LIMIT_ACTION]
     if not uses:
         return []
-    action = yaml.safe_load((root / RATE_LIMIT_ACTION / "action.yml").read_text(encoding="utf-8"))
+    action = load_yaml_file(root / RATE_LIMIT_ACTION / "action.yml")
     (install,) = action["runs"]["steps"]
     budget = (uses[0].get("with") or {}).get("max-wait", action["inputs"]["max-wait"]["default"])
     added = tmp_path / "github-path"

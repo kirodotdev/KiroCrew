@@ -18,12 +18,12 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from chat_test_helpers import _make_app, _make_state, store_unlistable
 from jsonschema import Draft202012Validator
 from redaction_structured_cases import github_classic
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import crew_mode, history_projection_reads, history_search_listing, members
 from kiro_crew.config.loader import config_dir
@@ -64,8 +64,8 @@ from kiro_crew.testing.wait import finished
 
 OWNER = "local-app"
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-_PUBLIC = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
+_PUBLIC = load_yaml_file(_SPEC / "crew-public.yaml")
 _NOBODY = "chat_" + "0" * 32
 
 

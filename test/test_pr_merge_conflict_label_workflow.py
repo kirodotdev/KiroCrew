@@ -26,7 +26,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 WORKFLOW = WORKFLOWS / "pr-merge-conflict-label.yml"
@@ -67,7 +67,7 @@ esac
 
 
 def _script() -> str:
-    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOW)
     (step,) = doc["jobs"]["label"]["steps"]
     return step["run"]
 

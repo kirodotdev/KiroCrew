@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "build-desktop.yml"
 
@@ -30,7 +30,7 @@ def _effective_timeout(expr: object, leg: dict) -> int:
 
 
 def test_the_universal_macos_leg_gets_90_minutes_and_the_linux_legs_60() -> None:
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(WORKFLOW)
     job = workflow["jobs"]["build-desktop"]
     legs = job["strategy"]["matrix"]["include"]
     caps = {leg["artifact-name"]: _effective_timeout(job["timeout-minutes"], leg) for leg in legs}

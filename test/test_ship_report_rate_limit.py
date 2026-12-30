@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "ship-report.yml"
@@ -114,7 +115,7 @@ def _step(key: str) -> dict:
 
 
 def _action() -> dict:
-    return yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    return load_yaml_file(ACTION)
 
 
 def _install_script() -> str:

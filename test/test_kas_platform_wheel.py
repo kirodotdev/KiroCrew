@@ -26,7 +26,7 @@ from email.parser import Parser
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.acp import kas_bundle, kas_engine_install, kas_engine_startup
 from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
@@ -429,9 +429,7 @@ def test_every_platform_wheel_leg_runs_the_pip_check_the_update_runs():
     see a misplaced WHEEL Tag, so each leg runs the same check on its installed
     wheel, in the venv it installed into, and a failure stops the leg."""
     build_yml = _REPO / ".github/workflows/build-platform-wheels.yml"
-    steps = yaml.safe_load(build_yml.read_text(encoding="utf-8"))["jobs"]["build-platform-wheels"][
-        "steps"
-    ]
+    steps = load_yaml_file(build_yml)["jobs"]["build-platform-wheels"]["steps"]
     runs = [step.get("run", "") for step in steps]
     install = next(
         i for i, run in enumerate(runs) if "--force-reinstall platform-dist/*.whl" in run

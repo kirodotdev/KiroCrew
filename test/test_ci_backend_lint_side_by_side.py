@@ -14,7 +14,6 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 from ai_review_workflows_helpers import (
     _bash,
     _child_env,
@@ -25,6 +24,7 @@ from ai_review_workflows_helpers import (
     _write_stub,
 )
 from spawn_test_helpers import unblocked_signals
+from yaml_helpers import load_yaml_text
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
@@ -70,7 +70,7 @@ exit "$(cat "$STUB_DIR/$me.rc")"
 
 
 def _lint_job() -> dict:
-    return yaml.safe_load(_workflow("ci.yml"))["jobs"]["backend-lint"]
+    return load_yaml_text(_workflow("ci.yml"))["jobs"]["backend-lint"]
 
 
 def _steps() -> list[dict]:

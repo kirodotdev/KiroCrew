@@ -9,8 +9,8 @@ nothing and runs in its own process. Every other config reads as it did.
 from __future__ import annotations
 
 import pytest
-import yaml  # type: ignore[import-untyped]
 from chat_runtime_sharing_helpers import _PlacementProvider, make_placement
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.acp_backends import ACP_BACKEND_DEEPSEEK, ACP_BACKEND_GOOSE
 from kiro_crew.providers import chat_share
@@ -95,7 +95,7 @@ def test_any_other_config_reads_as_it_did(eras, config):
 def test_the_loaded_value_is_the_one_safe_load_gave(tmp_path, config):
     path = tmp_path / "config.yaml"
     path.write_bytes(config.encode())
-    assert chat_share._load_harness_config(path) == yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert chat_share._load_harness_config(path) == load_yaml_file(path)
 
 
 def test_a_refused_config_keeps_two_chats_apart(eras, tmp_path):

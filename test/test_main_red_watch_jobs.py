@@ -19,7 +19,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import yaml
 from test_main_red_watch import (  # noqa: F401 - jq_instrument is the fixture _needs_posix uses
     ROOT,
     SHA,
@@ -35,6 +34,7 @@ from test_main_red_watch import (  # noqa: F401 - jq_instrument is the fixture _
     mod,
     prev_mod,
 )
+from yaml_helpers import load_yaml_file
 
 BOT = {"login": "app/github-actions", "is_bot": True}
 PREV_URL = "https://github.com/example/repo/actions/runs/900"
@@ -322,7 +322,7 @@ def test_a_test_issue_closes_on_the_full_backend_proof_alone(tmp_path: Path, cov
 
 
 def test_every_job_the_watcher_files_by_name_is_a_job_of_ci_yml() -> None:
-    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    ci = load_yaml_file(ROOT / ".github" / "workflows" / "ci.yml")
     names = {str(job.get("name", "")) for job in ci["jobs"].values()}
     assert set(prev_mod.RED_JOBS) <= names
     assert prev_mod.red_job(f"{LINT} (3.12)") == LINT

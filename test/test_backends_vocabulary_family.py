@@ -32,6 +32,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.agent_sdk import backends
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -423,12 +424,11 @@ def _rules_missing_owners(rules: list[dict]) -> tuple[set[str], dict[str, list[s
 def test_every_review_rule_on_the_facade_also_covers_its_owners() -> None:
     """A rule that reviews the vocabulary module reviews the sets its owners define: an
     owner outside its patterns would take those definitions out of that rule's sight."""
-    import yaml
 
     rules = [
         rule
         for name in ("AUTOSDE.yaml", "website/AUTOSDE.yaml")
-        for rule in yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))["custom-rules"]
+        for rule in load_yaml_file(ROOT / name)["custom-rules"]
     ]
     matched, missing = _rules_missing_owners(rules)
     assert "harness-parity" in matched

@@ -30,6 +30,7 @@ from ai_review_workflows_helpers import (
     _stub_path,
     _workflow,
 )
+from yaml_helpers import load_yaml_text
 
 # Description provenance: one capture, one digest, one stamp.
 #
@@ -1045,7 +1046,7 @@ class TestCaptureLanesKeepTheirTriggerSet:
 
     @pytest.mark.parametrize("name", _capture_lanes())
     def test_no_capture_lane_reruns_on_a_description_edit(self, name: str) -> None:
-        doc = yaml.safe_load(_workflow(name))
+        doc = load_yaml_text(_workflow(name))
         trigger = (doc.get(True) or doc.get("on") or {}).get("pull_request")
         if trigger is None:
             # The fork lanes are dispatched by a stage-1 gate, not by

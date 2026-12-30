@@ -27,6 +27,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
@@ -35,7 +36,7 @@ _JOB = "build-windows-installer"
 
 @pytest.fixture(scope="module")
 def jobs() -> dict:
-    return yaml.safe_load(BUILD_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    return load_yaml_file(BUILD_WORKFLOW)["jobs"]
 
 
 def _filter_paths(jobs: dict) -> list[str]:
@@ -78,7 +79,7 @@ def test_job_waits_on_the_resolver_and_reads_its_output(jobs: dict) -> None:
 
 def test_no_workflow_level_paths_filter(jobs: dict) -> None:
     """A bare ``paths:`` would skip the whole run and leave Build unreported."""
-    triggers = yaml.safe_load(BUILD_WORKFLOW.read_text(encoding="utf-8"))[True]
+    triggers = load_yaml_file(BUILD_WORKFLOW)[True]
     for event in ("push", "pull_request", "merge_group"):
         body = triggers.get(event) or {}
         assert "paths" not in body and "paths-ignore" not in body, event

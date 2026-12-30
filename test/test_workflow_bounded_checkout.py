@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -49,7 +50,7 @@ def _violations(workflows: Path = WORKFLOWS) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     for path in sorted(workflows.glob("*.yml")):
         try:
-            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            doc = load_yaml_file(path)
         except yaml.YAMLError:
             continue
         if not isinstance(doc, dict):
@@ -142,7 +143,7 @@ def test_full_history_jobs_moved_off_a_tight_budget_stay_blobless() -> None:
         ("fork-security-scope-review.yml", "validate"),
         ("fork-security-scope-review.yml", "adjudicate"),
     ):
-        job = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))["jobs"][job_id]
+        job = load_yaml_file(WORKFLOWS / workflow)["jobs"][job_id]
         checkout = next(s for s in job["steps"] if "actions/checkout" in str(s.get("uses") or ""))
         assert checkout["with"]["fetch-depth"] == 0, (workflow, job_id)
         assert checkout["with"]["filter"] == "blob:none", (workflow, job_id)

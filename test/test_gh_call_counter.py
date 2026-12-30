@@ -21,7 +21,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 INSTALL = "Count GitHub API calls (measurement only)"
@@ -58,7 +58,7 @@ exit "${STUB_RC:-0}"
 
 
 def _steps(workflow: str, job: str) -> list[dict]:
-    doc = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOWS / workflow)
     return doc["jobs"][job]["steps"]
 
 
@@ -125,7 +125,7 @@ FORK_GUARD = "github.event.pull_request.head.repo.full_name == github.repository
 def test_every_job_that_calls_gh_carries_identical_steps_first_and_last() -> None:
     install_run = report_run = None
     for workflow, jobs in INSTRUMENTED.items():
-        doc = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))
+        doc = load_yaml_file(WORKFLOWS / workflow)
         for job_name, job in doc["jobs"].items():
             names = [s.get("name") for s in job["steps"]]
             if job_name not in jobs:
@@ -171,7 +171,7 @@ def _calls_gh(step: dict) -> bool:
 def test_every_fork_review_job_that_calls_gh_counts_its_calls() -> None:
     counted = 0
     for path in sorted(WORKFLOWS.glob("fork-*-review.yml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        doc = load_yaml_file(path)
         for job_name, job in doc["jobs"].items():
             where = (path.name, job_name)
             steps = job["steps"]

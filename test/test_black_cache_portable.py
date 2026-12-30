@@ -25,7 +25,7 @@ from pathlib import Path
 import black
 import black.cache as black_cache
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "black_cache_portable.py"
@@ -276,7 +276,7 @@ def test_the_script_never_handles_blacks_file_format_itself() -> None:
 
 def test_the_audit_saves_from_main_pushes_only() -> None:
     # Only main may write the entry main restores; every other ref reads it.
-    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ratchet-gates"]["steps"]
+    steps = load_yaml_file(WORKFLOW)["jobs"]["ratchet-gates"]["steps"]
     writers = [
         s
         for s in steps
@@ -295,7 +295,7 @@ def test_the_cached_path_is_the_same_string_on_every_runner() -> None:
     # from runner.temp expands to the CodeBuild build's own random root, so every
     # save landed under a version no later build asked for: measured as a miss on
     # the exact key the previous run had just saved.
-    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ratchet-gates"]["steps"]
+    steps = load_yaml_file(WORKFLOW)["jobs"]["ratchet-gates"]["steps"]
     paths = {s["with"]["path"] for s in steps if "actions/cache/" in str(s.get("uses", ""))}
     assert len(paths) == 1
     (path,) = paths
@@ -307,7 +307,7 @@ def test_the_cached_path_is_the_same_string_on_every_runner() -> None:
 
 
 def test_the_black_gate_reads_the_rehydrated_cache() -> None:
-    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ratchet-gates"]["steps"]
+    steps = load_yaml_file(WORKFLOW)["jobs"]["ratchet-gates"]["steps"]
     names = [s.get("name") for s in steps]
     gate = names.index("Check formatting (black, baselined)")
     assert (

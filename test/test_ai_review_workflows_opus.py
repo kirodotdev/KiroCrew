@@ -14,7 +14,6 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from ai_review_workflows_helpers import (
     REDACTOR_PATH,
     ROOT,
@@ -30,6 +29,7 @@ from ai_review_workflows_helpers import (
     _workflow,
 )
 from skill_script_helpers import skill_text
+from yaml_helpers import load_yaml_text
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -257,7 +257,7 @@ class TestOpusTwoStageArchitecture:
     def test_the_job_wall_leaves_room_for_two_exhausted_stages(self) -> None:
         """Both stages share one job, so the wall bounds their SUM."""
         for lane in self.LANES:
-            spec = yaml.safe_load(_workflow(lane))
+            spec = load_yaml_text(_workflow(lane))
             walls = [job.get("timeout-minutes") for job in spec["jobs"].values()]
             assert walls == [self.WALL_MINUTES], (lane, walls)
             assert self.WALL_MINUTES * 60 > self.TURN_BUDGET * 2 * 12.5, lane
@@ -1393,7 +1393,7 @@ _RESUME_SESSION = "13c28e71-472b-412c-8b27-e2cb9fb32e1b"
 
 
 def _opus_steps(lane: str) -> list[dict]:
-    (job,) = yaml.safe_load(_workflow(lane))["jobs"].values()
+    (job,) = load_yaml_text(_workflow(lane))["jobs"].values()
     return job["steps"]
 
 

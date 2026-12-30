@@ -13,8 +13,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-import yaml
 from test_ci_additional_fleet_routes import _evaluate as _expression
+from yaml_helpers import load_yaml_file
 
 from conftest import _find_posix_test_shell
 
@@ -25,9 +25,7 @@ _ACTION = _REPO_ROOT / ".github/actions/setup-windows-tests"
 
 @pytest.fixture(scope="module")
 def jobs():
-    return yaml.safe_load((_REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))[
-        "jobs"
-    ]
+    return load_yaml_file(_REPO_ROOT / ".github/workflows/ci.yml")["jobs"]
 
 
 @pytest.fixture
@@ -283,7 +281,7 @@ def test_inventory_precedes_setup_and_hard_probe_precedes_tests(jobs, name):
     assert "matrix.group" not in steps[probe]["if"]
     assert "continue-on-error" not in steps[probe]
     assert steps[probe]["run"] == "python .github/actions/setup-windows-tests/probe.py"
-    body = yaml.safe_load((_ACTION / "action.yml").read_text(encoding="utf-8"))["runs"]["steps"][0]
+    body = load_yaml_file(_ACTION / "action.yml")["runs"]["steps"][0]
     assert body["shell"] == "powershell"
     assert body["if"] == "runner.os == 'Windows' && runner.environment == 'self-hosted'"
     for required in (

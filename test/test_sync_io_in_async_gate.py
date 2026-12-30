@@ -20,7 +20,7 @@ from pathlib import Path
 import gate_script_checks
 import pytest
 import source_corpus
-import yaml
+from yaml_helpers import load_yaml_file
 
 # One xdist worker for the whole module: every test here derives from ONE module-cached
 # scan of src/ (rglob + ast.parse, ~30s). Under `--dist loadgroup` an unmarked module is
@@ -59,7 +59,7 @@ RATCHET_JOB = "backend-ratchets"
 
 
 def _ratchet_steps() -> list[dict]:
-    workflow = yaml.safe_load(CI.read_text(encoding="utf-8"))
+    workflow = load_yaml_file(CI)
     jobs = workflow["jobs"]
     assert RATCHET_JOB in jobs, f"ci.yml has no {RATCHET_JOB} job"
     return jobs[RATCHET_JOB].get("steps") or []

@@ -13,11 +13,11 @@ from typing import Any
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from test_crew_api_app_credential import CLIENT, _bearer, _error, _grant, _send
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.apps.crew_api_grant import INSTALLED_ONLY_SCOPES
 from kiro_crew.dashboard import crew_api_auth, crew_api_scopes
@@ -55,7 +55,7 @@ def _spec_rows() -> dict[tuple[str, str], RouteScope]:
     """Every operation of the two spec files, as a table row."""
     rows: dict[tuple[str, str], RouteScope] = {}
     for name in ("crew-public.yaml", "crew-owner.yaml"):
-        paths = yaml.safe_load((SPEC_DIR / name).read_text(encoding="utf-8"))["paths"]
+        paths = load_yaml_file(SPEC_DIR / name)["paths"]
         for path, item in paths.items():
             for method, operation in item.items():
                 if isinstance(operation, dict) and "x-crew-tier" in operation:
@@ -195,7 +195,7 @@ def test_a_board_item_step_no_scope_reaches_is_owner_only_as_the_spec_says(step)
     path = "/v1/crew/boards/{board_id}/items/{item_id}/" + step
     refusal = refusal_for(("POST", path), set(la.SCOPES), OWNER_ONLY_TODAY, la.ENTITLEMENTS)
     assert refusal is not None and (refusal.code, refusal.reason) == ("owner_only", "no-scope")
-    spec = yaml.safe_load((SPEC_DIR / "crew-public.yaml").read_text(encoding="utf-8"))
+    spec = load_yaml_file(SPEC_DIR / "crew-public.yaml")
     assert "403 owner_only whatever its scopes" in spec["paths"][path]["post"]["description"]
 
 

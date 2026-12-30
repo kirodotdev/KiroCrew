@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
@@ -18,6 +17,7 @@ from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
 )
 from test_shared_crew_teammate_owner_access import TEAMMATES, _publish
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import crew_api_instance as instance
@@ -69,7 +69,7 @@ def _catalog(monkeypatch, ids: list[str]) -> None:
 
 
 def _schema() -> dict:
-    components = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))
+    components = load_yaml_file(_SPEC / "components.yaml")
     return components["components"]["schemas"]["Capabilities"]
 
 
@@ -161,7 +161,7 @@ async def test_the_owner_reads_the_instance(monkeypatch, tmp_path) -> None:
     body = json.loads(resp.body)
     assert body == {"id": INSTANCE, "form": "local", "api_version": "1.0"}
     assert seen == [tmp_path]
-    components = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))
+    components = load_yaml_file(_SPEC / "components.yaml")
     schema = components["components"]["schemas"]["InstanceInfo"]
     assert set(schema["required"]) <= set(body) <= set(schema["properties"])
     assert body["form"] in schema["properties"]["form"]["enum"]

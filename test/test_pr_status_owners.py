@@ -37,9 +37,9 @@ from types import ModuleType
 
 import pytest
 import source_corpus
-import yaml
 from prepare_pr_status_helpers import SCRIPT
 from skill_script_helpers import load_skill_script
+from yaml_helpers import load_yaml_file
 
 # One walk of the test tree, shared by this module's cases on one worker.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_test_pr_status_owners")
@@ -650,7 +650,7 @@ def test_a_bare_copy_runs_as_a_script_without_the_package_and_writes_no_bytecode
 
 def _sweep_checkout() -> list[str]:
     """The repository paths the readiness sweep's sparse checkout holds."""
-    steps = yaml.safe_load(SWEEP.read_text(encoding="utf-8"))["jobs"]["sweep"]["steps"]
+    steps = load_yaml_file(SWEEP)["jobs"]["sweep"]["steps"]
     checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
     lines = str(checkout["with"]["sparse-checkout"]).splitlines()
     return [line.strip() for line in lines if line.strip()]

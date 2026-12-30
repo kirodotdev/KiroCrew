@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
+from yaml_helpers import load_yaml_file
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / ".github" / "scripts" / "readiness_sweep_scan.py"
@@ -236,7 +236,7 @@ def test_the_failure_class_matches_the_workflows_spelling_exactly() -> None:
 
 def test_the_monitored_workflows_are_readinesss_workflow_run_list() -> None:
     # A lane added to readiness's trigger list must also hold the debounce.
-    doc = yaml.safe_load(READINESS.read_text(encoding="utf-8"))
+    doc = load_yaml_file(READINESS)
     on = doc.get("on") or doc[True]
     assert set(on["workflow_run"]["workflows"]) == scan.MONITORED_WORKFLOWS
 
@@ -800,7 +800,7 @@ def test_a_nulled_review_timeline_is_partial_evidence_not_a_dropped_pr(
 
 
 def test_the_workflow_runs_this_script_from_a_sparse_checkout() -> None:
-    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    doc = load_yaml_file(WORKFLOW)
     steps = doc["jobs"]["sweep"]["steps"]
     checkout = next(s for s in steps if str(s.get("uses", "")).startswith("actions/checkout@"))
     # The scan script, the withheld-verdict republisher, the stranded fork
