@@ -45,8 +45,13 @@ const renderSection = () =>
     </QueryClientProvider>,
   )
 
+/** The switch, once the saved value is read and it takes a press. */
+const openSwitch = async () => {
+  await waitFor(() => expect(kasSwitch()).not.toHaveAttribute('aria-disabled', 'true'))
+  return kasSwitch()
+}
 const kasSwitch = () =>
-  screen.getByRole('switch', { name: /use kiro workflows when kiro agent server is configured/i })
+  screen.getByRole('switch', { name: /^use kiro workflows$/i })
 
 describe('Kiro Workflows on Kiro Agent — the single Feature Previews toggle', () => {
   it('reflects the stored agent.kas_workflows value from the engine probe', async () => {
@@ -58,8 +63,9 @@ describe('Kiro Workflows on Kiro Agent — the single Feature Previews toggle', 
   it('writes agent.kas_workflows (not localStorage) when toggled', async () => {
     const patch = stubCard({ engine: 'crew', backend: 'kas', kas_backend: true, kas_workflows: false })
     renderSection()
-    await waitFor(() => expect(kasSwitch().getAttribute('aria-checked')).toBe('false'))
-    kasSwitch().click()
+    const off = await openSwitch()
+    expect(off.getAttribute('aria-checked')).toBe('false')
+    off.click()
     await waitFor(() => expect(patch).toHaveBeenCalledWith('agent.kas_workflows', true))
     // The opt-in is gateway config, so nothing is written to localStorage.
     expect(localStorage.getItem('mc-preview-kas-workflows')).toBeNull()
@@ -71,9 +77,27 @@ describe('Kiro Workflows on Kiro Agent — the single Feature Previews toggle', 
     vi.spyOn(api, 'workflowEngine').mockRejectedValue(new Error('engine probe unavailable'))
     // When: the section draws
     renderSection()
-    // Then: under the switch, a notice titled as a settings read failure carries the reason
+    // Then: beside the setting's name, a notice titled as a settings read failure carries the reason
     const reason = await screen.findByText('engine probe unavailable')
     expect(reason.closest('[role="alert"]')).toHaveTextContent('Could not load the settings.')
+    expect(screen.getByText('Use Kiro Workflows')).toBeInTheDocument()
+    // And: no switch stands there reading Off
+    expect(screen.queryByRole('switch', { name: /kiro workflows/i })).toBeNull()
+  })
+
+  it('takes no press until the saved value is read', async () => {
+    // Given: an engine read that is still out
+    let answer: (engine: Engine) => void = () => {}
+    const patch = stubCard({})
+    vi.spyOn(api, 'workflowEngine').mockReturnValue(new Promise(resolve => { answer = resolve }))
+    renderSection()
+    // When: the person presses the switch before the answer
+    expect(kasSwitch()).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(kasSwitch())
+    expect(patch).not.toHaveBeenCalled()
+    // Then: the answer shows the saved value and opens the switch
+    answer({ engine: 'kas', backend: 'kas', kas_backend: true, kas_workflows: true } as Engine)
+    expect((await openSwitch()).getAttribute('aria-checked')).toBe('true')
   })
 
   it('says why a save failed, and hands the agent that failure', async () => {
@@ -85,9 +109,8 @@ describe('Kiro Workflows on Kiro Agent — the single Feature Previews toggle', 
       recordError({ source: 'api', message: reason, status: 403, code: 'policy_locked', endpoint: '/api/config' }),
     ))
     renderSection()
-    await waitFor(() => expect(kasSwitch().getAttribute('aria-checked')).toBe('false'))
     // When: the person turns it on, then asks the agent
-    fireEvent.click(kasSwitch())
+    fireEvent.click(await openSwitch())
     // Then: the notice names what failed and why, and the agent gets the failed request
     const notice = (await screen.findByText(reason)).closest<HTMLElement>('[role="alert"]')!
     expect(notice).toHaveTextContent(i18nT('pages.developer.featurePreviewsTab.kas_workflows_failed'))
@@ -110,8 +133,7 @@ describe('Kiro Workflows on Kiro Agent — the single Feature Previews toggle', 
   it('stays usable off a Kiro Agent backend', async () => {
     stubCard({ engine: 'crew', backend: 'builtin', kas_backend: false, kas_workflows: false })
     renderSection()
-    await waitFor(() => expect(api.workflowEngine).toHaveBeenCalled())
-    expect(kasSwitch()).not.toHaveAttribute('aria-disabled', 'true')
+    expect(await openSwitch()).toBeInTheDocument()
   })
   it('says open chats pick up the change on their next session', () => {
     expect(i18nT('pages.developer.featurePreviewsTab.kas_workflows_desc')).toMatch(/next session/i)

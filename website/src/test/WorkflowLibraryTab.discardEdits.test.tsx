@@ -368,6 +368,39 @@ describe('WorkflowLibraryTab asks before the engine switch closes an edited Crew
     noDialog()
   })
 
+  const NEW = new RegExp(i18nT('pages.overview.workflowLibrary.new_workflow'))
+  const runInput = () => screen.getByLabelText(i18nT('pages.overview.workflowLibrary.run_input'))
+  const intent = () => screen.getByLabelText(i18nT('pages.overview.workflowLibrary.intent'))
+
+  it('asks about a typed run input, and no longer once a run has taken it', async () => {
+    mockApi.runWorkflowDefinition.mockResolvedValue({ run_id: 'run-1' })
+    await openCrewScripts()
+    fireEvent.change(runInput(), { target: { value: 'pr 7' } })
+    fireEvent.click(engine('kiro_agent'))
+    await answer(CANCEL)
+    expect(runInput()).toHaveValue('pr 7')
+    fireEvent.click(screen.getByRole('button', { name: i18nT('pages.overview.workflowLibrary.run') }))
+    await waitFor(() => expect(mockApi.runWorkflowDefinition).toHaveBeenCalledTimes(1))
+    await waitFor(noDialog)
+    fireEvent.click(engine('kiro_agent'))
+    expect(await screen.findByTestId('kas-workflows-panel')).toBeInTheDocument()
+    noDialog()
+  })
+
+  it('asks about a new workflow being described, not about an empty description', async () => {
+    await openCrewScripts()
+    fireEvent.click(screen.getByRole('button', { name: NEW }))
+    fireEvent.change(intent(), { target: { value: 'make one' } })
+    fireEvent.click(engine('kiro_agent'))
+    await answer(CANCEL)
+    expect(intent()).toHaveValue('make one')
+    await waitFor(noDialog)
+    fireEvent.change(intent(), { target: { value: '' } })
+    fireEvent.click(engine('kiro_agent'))
+    expect(await screen.findByTestId('kas-workflows-panel')).toBeInTheDocument()
+    noDialog()
+  })
+
   it('does not ask when the side already shown is pressed again', async () => {
     await openCrewScripts()
     type(TYPED)

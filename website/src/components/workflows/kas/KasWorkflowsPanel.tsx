@@ -11,7 +11,6 @@ import { FilePlus, Loader2, Lock, PenLine, RefreshCw, Trash2, Workflow } from 'l
 import type { KasNodeDescriptor, KasRecipe, KasRunRow } from '../../../api/client'
 import { Badge, Btn, Input } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
-import { useGuardedLeave } from '../../../components/NavigationLeaveGuard'
 import SimpleSelect from '../../../components/SimpleSelect'
 import { useConfirm } from '../../../components/ConfirmDialog'
 import { revealOrOpen, useCanOpenFile, useRevealFailure } from '../../../components/FilePathMenu'
@@ -21,7 +20,9 @@ import { KasLaunchForm, KasProjectDirInput } from './KasLaunchForm'
 import { KasRunList } from './KasRunView'
 import { KasDockModeSetting } from './KasWorkflowSettings'
 import { useKasProjectRuns, useKasState } from './useKasWorkflows'
+import { useDiscardGuard } from './useDiscardGuard'
 import { useKasRecipeDetail, useKasRecipeMutations, useKasRecipesList } from './useKasRecipes'
+import { recipeKey, useRecipePick, type LaunchFormHold } from './useRecipePick'
 
 /** Remembers the last project per device, so returning to the tab lands where you were. */
 export const KAS_PROJECT_STORAGE_KEY = 'mc-kas-workflows-project'
@@ -59,29 +60,21 @@ function errorText(error: unknown): string | null {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** A stable id for a recipe in the list. `source` is the natural key, but a
- *  non-launchable recipe has none, so fall back to a name-derived key. */
-function recipeKey(recipe: KasRecipe): string {
-  return recipe.source ?? `name:${recipe.name}`
-}
-
 export default function KasWorkflowsPanel() {
   const [draft, project, setDraft, commit] = useRememberedProject()
   const recipes = useKasRecipesList(project, true)
   const list = recipes.recipes
-  const [selectedKey, setSelectedKey] = useState<string | null>(null)
-  const selected = list.find(r => recipeKey(r) === selectedKey) ?? list[0] ?? null
+  const { recipe: selected, gone, pick, drop, release, hold } = useRecipePick(list, { openFirst: true })
   const runs = useProjectRunRows(project)
-  const leave = useGuardedLeave()
-  // Another recipe takes the launch form's place, so the form is asked first.
-  const select = (key: string) => {
-    if (!selected || key !== recipeKey(selected)) leave(() => setSelectedKey(key))
+  const commitProject = (value: string) => {
+    if (value !== project) release()
+    commit(value)
   }
 
   return (
     <div className="flex flex-col gap-4" data-testid="kas-workflows-panel">
       <p className="text-[13px] text-muted m-0">{i18nT('apps.workflows.kas.panel_description')}</p>
-      <KasProjectDirInput id="kas-workflows-project" value={draft} onChange={setDraft} onCommit={commit} />
+      <KasProjectDirInput id="kas-workflows-project" value={draft} onChange={setDraft} onCommit={commitProject} />
 
       {!project ? (
         <p className="text-[12px] text-muted m-0">{i18nT('apps.workflows.kas.pick_project')}</p>
@@ -94,9 +87,9 @@ export default function KasWorkflowsPanel() {
               error={recipes.error}
               project={project}
               selectedKey={selected ? recipeKey(selected) : null}
-              onSelect={select}
+              onSelect={pick}
               onRefresh={recipes.refresh}
-              onCreated={select}
+              onCreated={pick}
             />
           </aside>
           <section className="min-w-0">
@@ -104,7 +97,9 @@ export default function KasWorkflowsPanel() {
               <KasRecipeDetail
                 recipe={selected}
                 project={project}
-                onDeleted={() => setSelectedKey(null)}
+                gone={gone}
+                hold={hold}
+                onDeleted={drop}
               />
             ) : null}
           </section>
@@ -258,6 +253,7 @@ function KasNewRecipe({ project, onCreated }: { project: string; onCreated: (sou
   const [name, setName] = useState('')
   const [scope, setScope] = useState<'workspace' | 'global'>('workspace')
   const { create } = useKasRecipeMutations(project)
+  const { confirmDialog } = useDiscardGuard(open && name.trim() !== '', () => setName(''))
   // The same safe-basename rule the backend enforces, mirrored for an inline hint.
   const valid = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(name.trim())
   const error = create.error ? (create.error instanceof Error ? create.error.message : String(create.error)) : null
@@ -340,6 +336,7 @@ function KasNewRecipe({ project, onCreated }: { project: string; onCreated: (sou
       </div>
       {/* No hand-off: the recipe-name field above is an unsaved draft. */}
       <ErrorNotice title={i18nT('pages.overview.workflowLibrary.request_failed')} message={error} variant="inline" />
+      {confirmDialog}
     </form>
   )
 }
@@ -357,14 +354,20 @@ export function KasRecipeBadges({ recipe }: { recipe: KasRecipe }) {
 function KasRecipeDetail({
   recipe,
   project,
+  gone,
+  hold,
   onDeleted,
 }: {
   recipe: KasRecipe
   project: string
-  onDeleted: () => void
+  /** Its file is no longer there; it stays for the text typed in its form. */
+  gone: boolean
+  hold: LaunchFormHold
+  /** Told the key of the recipe that was deleted. */
+  onDeleted: (key: string) => void
 }) {
   // Only a launchable (file-backed) recipe has per-step prompt text to read.
-  const detail = useKasRecipeDetail(project, recipe.launchable ? recipe.source : null, true)
+  const detail = useKasRecipeDetail(project, recipe.launchable && !gone ? recipe.source : null, true)
   const steps = detail.data?.steps ?? []
   const definitionAvailable = detail.data?.definitionAvailable ?? false
 
@@ -375,8 +378,8 @@ function KasRecipeDetail({
         <h4 className="m-0 text-base font-semibold text-text-strong">{recipe.name}</h4>
         <KasRecipeBadges recipe={recipe} />
         <span className="ml-auto flex items-center gap-1.5">
-          {!recipe.readOnly && recipe.source ? (
-            <KasRecipeFileActions recipe={recipe} source={recipe.source} project={project} onDeleted={onDeleted} />
+          {!recipe.readOnly && recipe.source && !gone ? (
+            <KasRecipeFileActions recipe={recipe} source={recipe.source} project={project} onDeleted={() => onDeleted(recipeKey(recipe))} />
           ) : null}
         </span>
       </div>
@@ -416,7 +419,7 @@ function KasRecipeDetail({
         </>
       )}
 
-      <KasLaunchForm key={recipe.source ?? recipe.name} recipe={recipe} project={project} idPrefix={`kas-recipe-${recipe.name}`} />
+      <KasLaunchForm key={recipeKey(recipe)} recipe={recipe} project={project} idPrefix={`kas-recipe-${recipe.name}`} gone={gone} hold={hold} />
     </div>
   )
 }

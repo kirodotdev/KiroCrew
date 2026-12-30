@@ -257,3 +257,33 @@ describe('KasTaskRunnerSection: each failed read under the notice, titled', () =
     expect(screen.queryByText('No workflow runs yet.')).toBeNull()
   })
 })
+
+describe('KasTaskRunnerSection: the runs of the picked project alone', () => {
+  it("draws none of another project's runs, and the project's own that are not live", async () => {
+    // Given: a live run of another project, and a saved run of /p
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow({ workflowId: 'wf-q', name: 'Run of q' })], approvals: [], revision: 1, recipesRevision: 1 })
+    vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [kasRow({ workflowId: 'wf-p', name: 'Run of p' })], approvals: [], revision: 1 })
+    // When: the section draws for /p
+    renderWithProviders(<KasTaskRunnerSection />)
+    // Then: only /p's run has a card
+    expect(await screen.findByRole('article', { name: 'Run of p' })).toBeInTheDocument()
+    expect(screen.queryByRole('article', { name: 'Run of q' })).toBeNull()
+  })
+
+  it('says it is loading, not that there are no runs, until the read is in', async () => {
+    let answer: () => void = () => {}
+    vi.spyOn(api, 'kasRuns').mockReturnValue(new Promise(resolve => { answer = () => resolve({ runs: [], approvals: [], revision: 1 }) }))
+    renderWithProviders(<KasTaskRunnerSection />)
+    expect(await screen.findByText('Loading…')).toBeInTheDocument()
+    expect(screen.queryByTestId('kas-runs-empty')).toBeNull()
+    await act(async () => { answer() })
+    expect(await screen.findByTestId('kas-runs-empty')).toBeInTheDocument()
+  })
+
+  it('a refused list read does not also say the project has no workflows', async () => {
+    vi.spyOn(api, 'kasRecipes').mockRejectedValue(new Error('workflow list unavailable'))
+    renderWithProviders(<KasTaskRunnerSection />)
+    await alertWith('workflow list unavailable')
+    expect(screen.queryByText(i18nT('apps.workflows.kas.no_recipes'))).toBeNull()
+  })
+})

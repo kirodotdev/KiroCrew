@@ -1,22 +1,22 @@
 /**
  * The Task Runner's "Workflows" section, shown when Kiro Agent owns workflows:
  * pick a project and a KAS recipe, fill its inputs, launch it into a chat, and
- * follow recent runs. The Task Runner's own compose / spec / YAML modes are
+ * follow the project's recent runs. The Task Runner's own compose / spec / YAML modes are
  * untouched; this sits below them.
  */
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { Workflow } from 'lucide-react'
 
 import ErrorNotice from '../../../components/ErrorNotice'
-import { useGuardedLeave } from '../../../components/NavigationLeaveGuard'
 import SimpleSelect from '../../../components/SimpleSelect'
 import { PanelSectionHeader } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
 import { KasLaunchForm, KasProjectDirInput } from './KasLaunchForm'
 import { KasRunList } from './KasRunView'
-import { KasRecipeBadges, useRememberedProject } from './KasWorkflowsPanel'
+import { KasRecipeBadges, useProjectRunRows, useRememberedProject } from './KasWorkflowsPanel'
 import { KasEngineGate } from './KasEngineGate'
-import { useKasRecipes, useKasState } from './useKasWorkflows'
+import { useKasRecipes } from './useKasWorkflows'
+import { useRecipePick } from './useRecipePick'
 
 /** How many recent runs the section lists. */
 const RECENT_RUNS = 10
@@ -45,10 +45,14 @@ function KasTaskRunnerSectionBody() {
     () => (recipes.data?.recipes ?? []).filter((r): r is typeof r & { source: string } => !!r.source),
     [recipes.data],
   )
-  const [source, setSource] = useState('')
-  const recipe = list.find(r => r.source === source) ?? null
-  const leave = useGuardedLeave()
-  const state = useKasState(true)
+  const { recipe, gone, pick, release, hold } = useRecipePick(list)
+  // A recipe that left the list keeps its place in the picker with its form.
+  const options = recipe && gone ? [recipe, ...list] : list
+  const commitProject = (value: string) => {
+    if (value !== project) release()
+    commit(value)
+  }
+  const runs = useProjectRunRows(project)
 
   return (
     <section className="mt-6 border-t border-border pt-4 flex flex-col gap-3" data-testid="kas-task-runner-section">
@@ -56,7 +60,7 @@ function KasTaskRunnerSectionBody() {
       <p className="m-0 text-[13px] text-muted">
         <Workflow className="lucide-inline" /> {i18nT('apps.workflows.kas.panel_description')}
       </p>
-      <KasProjectDirInput id="kas-task-runner-project" value={draft} onChange={setDraft} onCommit={commit} />
+      <KasProjectDirInput id="kas-task-runner-project" value={draft} onChange={setDraft} onCommit={commitProject} />
       {project ? (
         <div className="flex flex-wrap items-center gap-2">
           <label htmlFor="kas-task-runner-recipe" className="text-[13px] text-muted font-medium">
@@ -66,16 +70,15 @@ function KasTaskRunnerSectionBody() {
             id="kas-task-runner-recipe"
             aria-label={i18nT('apps.workflows.kas.recipe')}
             style={{ flex: '0 1 280px', minWidth: 200 }}
-            options={list.map(r => r.source)}
-            optionLabels={list.map(r => r.name)}
+            options={options.map(r => r.source)}
+            optionLabels={options.map(r => r.name)}
             value={recipe?.source ?? ''}
-            // Another recipe takes the launch form's place, so the form is asked first.
-            onChange={next => { if (next !== recipe?.source) leave(() => setSource(next)) }}
-            disabled={recipes.isLoading || list.length === 0}
+            onChange={pick}
+            disabled={recipes.isLoading || options.length === 0}
             triggerFallback={
               recipes.isLoading
                 ? i18nT('apps.workflows.kas.loading_recipes')
-                : list.length === 0
+                : list.length === 0 && !recipes.error
                   ? i18nT('apps.workflows.kas.no_recipes')
                   : i18nT('apps.workflows.kas.choose_recipe')
             }
@@ -94,21 +97,26 @@ function KasTaskRunnerSectionBody() {
             // No hand-off: the Task Runner's compose drafts sit above this section.
             <ErrorNotice title={i18nT('apps.workflows.kas.invalid')} message={recipe.validationError} variant="inline" />
           ) : null}
-          <KasLaunchForm key={recipe.source} recipe={recipe} project={project} idPrefix="kas-task-runner" />
+          <KasLaunchForm key={recipe.source} recipe={recipe} project={project} idPrefix="kas-task-runner" gone={gone} hold={hold} />
         </>
       ) : null}
-      <h4 className="m-0 mt-2 text-sm font-semibold text-text-strong">{i18nT('apps.workflows.kas.recent_runs')}</h4>
-      {/* No hand-off: the Task Runner's compose drafts sit above this section. */}
-      <ErrorNotice title={i18nT('apps.workflows.kas.runs_read_failed')} message={errorText(state.error)} variant="inline" />
-      {/* A failed read says nothing about how many runs there are. */}
-      {state.error && !state.data?.runs.length ? null : (
-        <KasRunList
-          runs={state.data?.runs ?? []}
-          approvals={state.data?.approvals ?? []}
-          emptyText={i18nT('apps.workflows.kas.no_runs')}
-          limit={RECENT_RUNS}
-        />
-      )}
+      {project ? (
+        <>
+          <h4 className="m-0 mt-2 text-sm font-semibold text-text-strong">{i18nT('apps.workflows.kas.recent_runs')}</h4>
+          {/* No hand-off: the Task Runner's compose drafts sit above this section. */}
+          <ErrorNotice title={i18nT('apps.workflows.kas.runs_read_failed')} message={errorText(runs.error)} variant="inline" />
+          {runs.loading ? (
+            <p className="text-[12px] text-muted m-0" role="status">{i18nT('pages.hooksPage.loading')}</p>
+          ) : runs.error && runs.rows.length === 0 ? null : (
+            <KasRunList
+              runs={runs.rows}
+              approvals={runs.approvals}
+              emptyText={i18nT('apps.workflows.kas.no_runs')}
+              limit={RECENT_RUNS}
+            />
+          )}
+        </>
+      ) : null}
     </section>
   )
 }

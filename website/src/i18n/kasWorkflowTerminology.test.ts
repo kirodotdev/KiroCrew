@@ -27,8 +27,7 @@ function enString(path: string): string {
 /**
  * Copy guard: one name for the feature — "Kiro Workflows" — everywhere
  * the copy NAMES it. "Kiro Agent" is the engine/backend and stays only where it
- * means that (the switch label "… when Kiro Agent Server is configured",
- * "the backend is Kiro Agent", version-not-supported messages). These are the
+ * means that ("the backend is Kiro Agent", version-not-supported messages). These are the
  * user-facing strings that used to brand the feature "Kiro Agent workflow(s)" /
  * "Kiro Agent's own workflows"; this pins the single name so the old form
  * cannot creep back.
@@ -58,11 +57,9 @@ describe('KAS workflows — one feature name "Kiro Workflows"', () => {
     expect(missing).toEqual([])
   })
 
-  it('keeps "Kiro Agent" for the engine in the switch label', () => {
-    // The switch deliberately names both: the feature it turns on (Kiro
-    // Workflows) and the backend it needs (Kiro Agent Server).
-    expect(enString('pages.developer.featurePreviewsTab.kas_workflows')).toMatch(/Kiro Workflows/)
-    expect(enString('pages.developer.featurePreviewsTab.kas_workflows')).toMatch(/Kiro Agent Server/)
+  it('names the feature alone in the switch label, and the engine in what it waits for', () => {
+    expect(enString('pages.developer.featurePreviewsTab.kas_workflows')).toBe('Use Kiro Workflows')
+    expect(enString('pages.developer.featurePreviewsTab.kas_workflows_off_backend')).toMatch(/backend is Kiro Agent/)
   })
 })
 

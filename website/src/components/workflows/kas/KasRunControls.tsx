@@ -284,7 +284,13 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
       </DropdownMenu>
     ) : null
 
-  const failure = errorText(control.error ?? reconnect.error ?? retry.error ?? restart.error)
+  // The last control pressed speaks for the row: an earlier one's failure says
+  // nothing about it, and goes once the next is sent.
+  const last = [reconnect, retry, restart].reduce<{ submittedAt: number; error: unknown }>(
+    (a, b) => (b.submittedAt > a.submittedAt ? b : a),
+    control,
+  )
+  const failure = errorText(last.error)
   const controls =
     ids.length > 0 || menuItem ? (
       <span className={`inline-flex items-center shrink-0 ${look === 'icon' ? 'gap-0.5' : 'gap-1.5'}`} data-testid="kas-run-controls">
