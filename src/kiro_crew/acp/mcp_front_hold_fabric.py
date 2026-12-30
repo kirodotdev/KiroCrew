@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Collection
 from typing import TYPE_CHECKING
 
 from kiro_crew.acp.mcp_reattempt import reattempt_front_now
@@ -35,6 +36,11 @@ _CUT_SECS = 10.0
 _LOOK_SECS = 0.25
 
 
+def _asked(handle: AcpSessionHandle) -> Collection[tuple[str, str]]:
+    """The ``(session, server)`` pairs of *handle*'s engine Crew asked to connect again."""
+    return getattr(handle._runtime, "_mcp_reattempts", ())
+
+
 def _held_up(handle: AcpSessionHandle) -> tuple[str, ...]:
     """The servers of *handle*'s session on gatewayd a restart cut, that may still come back.
 
@@ -45,9 +51,8 @@ def _held_up(handle: AcpSessionHandle) -> tuple[str, ...]:
     if not isinstance(report, McpSessionReport):
         return ()
     states, session = report.not_ready(), handle._session_id
-    asked = getattr(handle._runtime, "_mcp_reattempts", ())
     waiting = {*states.get("connecting", ())}
-    waiting.update(name for name in states.get("failed", ()) if (session, name) in asked)
+    waiting.update(n for n in states.get("failed", ()) if (session, n) in _asked(handle))
     if not waiting:
         return ()
     return tuple(sorted(waiting & servers_cut_lately(handle._runtime, session, _CUT_SECS)))
@@ -81,8 +86,7 @@ async def hold_front_reconnects(handle: AcpSessionHandle) -> None:
         return
     report = handle._mcp_report
     moved = report.moved = report.moved or asyncio.Event()
-    asked = handle._runtime._mcp_reattempts
-    first = {name for name in names if (handle._session_id, name) not in asked}
+    first = {name for name in names if (handle._session_id, name) not in _asked(handle)}
     began = time.monotonic()
     while names and not handle._cancelled:
         moved.clear()
