@@ -5798,6 +5798,8 @@ Contract:
   A conductor's spec approves `wait` in advance and not `schedule`, so these three ends
   carry `{"end_wait_conductor": true}` for it (`live_turn._end_reason_fields`) and their text
   sends it back to `wait` alone: a card in a patrol nobody watches is answered by nobody.
+  The agent is the one the provider runs, or the session's own record on a harness whose
+  provider names none.
   A cancelled sleep returns no text.
 - **`until_pid`** (optional int) ends the sleep when that process exits. A
   negative pid is refused; 0 and 1, which agents send when they have no process to
