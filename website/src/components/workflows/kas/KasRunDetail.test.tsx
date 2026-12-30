@@ -8,6 +8,7 @@ import { createTestStore, renderWithProviders } from '../../../test/helpers'
 import { kasApproval, kasControls, kasIncludeRow, kasLoopRow, kasRow, kasTranscript, mapKasNodes } from '../../../test/kasFixtures'
 import { KasRunDetail, KasStepsTree } from './KasRunDetail'
 import { KasStepChat } from './KasStepChat'
+import { useNoteComposerApprovals } from './kasComposerCopy'
 import { foldReplies } from './kasModel'
 import { kasStepTranscriptPrefix } from './useKasWorkflows'
 
@@ -302,6 +303,30 @@ describe('KasRunDetail', () => {
     renderDetail(kasRow(), {}, seeded)
     expect(screen.getByTestId('kas-created-by')).toHaveTextContent('Created by session Workflow launch')
     expect(screen.getByTestId('kas-created-by-link')).toHaveTextContent('Workflow launch')
+    // The header row keeps to the run's own two controls, so the chat's name has a line of its own.
+    expect(screen.getByTestId('kas-run-header')).not.toContainElement(screen.getByTestId('kas-created-by'))
+    expect(within(screen.getByTestId('kas-run-meta')).getAllByRole('button').length).toBeLessThanOrEqual(2)
+  })
+
+  it.each([
+    ['drawn above the composer is answered there, not here too', ['ap-1'], []],
+    ['no composer draws is answered here', [], ['ap-1']],
+  ] as const)('a request %s', (_case, above, here) => {
+    // Given: a run with one held request, and a composer that draws it or not
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    function Composer() {
+      useNoteComposerApprovals('chat-abc', above)
+      return null
+    }
+    // When: the run's view is open beside that composer
+    renderWithProviders(
+      <>
+        <Composer />
+        <KasRunDetail row={kasRow()} approvals={[kasApproval()]} slotKey="chat-abc" selectedNodeId={undefined} onSelectStep={() => {}} onBack={() => {}} />
+      </>,
+    )
+    // Then: its buttons are on screen once
+    expect(screen.queryAllByTestId('kas-approval')).toHaveLength(here.length)
   })
 })
 
@@ -433,6 +458,42 @@ describe('KasStepChat', () => {
       await vi.advanceTimersByTimeAsync(6500)
     })
     expect(read).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('KasStepChat: how the step ended, and what ran it', () => {
+  it.each([
+    ['failed', 'Failed'],
+    ['aborted', 'Stopped'],
+    ['skipped', 'Skipped'],
+    ['completed', 'Done'],
+  ])('a %s step ends its last line with "%s"', async (status, word) => {
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle' }))
+    renderDetail(kasRow({
+      status: 'failed',
+      activeSteps: [],
+      controls: kasControls({ display: 'failed', primary: null, canStop: false }),
+      nodes: [{ ...kasRow().nodes[0], id: 'review', path: 'review', label: 'Review', status, sessionId: 's-review' }],
+    }), { selectedNodeId: 'review' })
+    expect(await screen.findByTestId('kas-step-footer')).toHaveTextContent(new RegExp(`· ${word}$`))
+  })
+
+  it.each([
+    ["the session's own effort beside its own model", { model: 'model-b', effort: 'low' }, 'low'],
+    ["no effort when the session's model has none", { model: 'model-b', effort: null }, null],
+    ["the plan's effort when the session names no model", { model: null }, 'high'],
+  ])('shows %s', async (_case, session, effort) => {
+    // Given: a step the plan gives a model at high effort, and what its session says it ran on
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle', ...session }))
+    // When: its chat opens
+    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" stepRunning={false} chatTitle={null} agent="reviewer" model="model-a" effort="high" />)
+    // Then: the effort on screen belongs to the model on screen
+    const form = await screen.findByTestId('kas-step-reply')
+    expect(form).toHaveTextContent(session.model ?? 'model-a')
+    for (const word of ['low', 'high']) {
+      if (word === effort) expect(form).toHaveTextContent(new RegExp(word, 'i'))
+      else expect(form).not.toHaveTextContent(new RegExp(word, 'i'))
+    }
   })
 })
 

@@ -39,7 +39,8 @@ vi.mock('framer-motion', async importOriginal => {
 })
 
 import { ApiError } from '../../../api/apiError'
-import { api, type WorkflowEngineInfo } from '../../../api/client'
+import { api, type KasRunRow, type WorkflowEngineInfo } from '../../../api/client'
+import { fmtTimeNumeric } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { appendMessage, setActiveSlot } from '../../../store/chatSlice'
 import { createTestStore, renderHookWithProviders, renderWithProviders } from '../../../test/helpers'
@@ -374,6 +375,47 @@ describe('Kiro Workflows turned off', () => {
     // Then: no run is read
     expect(state).not.toHaveBeenCalled()
     expect(screen.queryByTestId('kas-dock')).toBeNull()
+  })
+})
+
+describe('two live runs of one workflow', () => {
+  const first = kasRow({ workflowId: 'wf-aaaa', createdAt: '2026-10-16T10:00:01Z' })
+  const second = kasRow({ workflowId: 'wf-bbbb', createdAt: '2026-10-16T10:04:30Z' })
+  const openDock = (rows: KasRunRow[]) => {
+    renderWithProviders(<KasChatDockView runs={rows} slotKey="chat-abc" mode="combined" />)
+    fireEvent.click(screen.getByTestId('kas-dock-toggle'))
+    return new Map(screen.getAllByTestId('kas-dock-row').map(row => [row.dataset.workflowId, row]))
+  }
+
+  it('each row, its controls and its Stop confirm say when that run began', async () => {
+    // Given: the open dock with two runs that read alike but for when they began
+    const rows = openDock([first, second])
+    const names = [first, second].map(run => {
+      const row = rows.get(run.workflowId)!
+      const began = fmtTimeNumeric(run.createdAt!)
+      // Then: the row shows its start, and both its controls are named with it
+      expect(within(row).getByTestId('kas-run-mark')).toHaveTextContent(began)
+      return within(row).getAllByRole('button').map(b => b.getAttribute('aria-label'))
+    })
+    expect(new Set(names.flat()).size).toBe(4)
+    // When: the person stops the second one
+    await pickFromMore(rows.get('wf-bbbb')!, 'Stop run')
+    // Then: the confirm says which of the two it is, and stops that one
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByTestId('kas-confirm-run')).toHaveTextContent(`Review and fixStarted ${fmtTimeNumeric(second.createdAt!)}`)
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop run' }))
+    await waitFor(() => expect(api.kasRunControl).toHaveBeenCalledWith('wf-bbbb', 'cancel'))
+  })
+
+  it('that began in the same second are told apart by the end of their ids', () => {
+    const rows = openDock([first, { ...second, createdAt: first.createdAt }])
+    expect(within(rows.get('wf-aaaa')!).getByTestId('kas-run-mark')).toHaveTextContent(/· aaaa$/)
+    expect(within(rows.get('wf-bbbb')!).getByTestId('kas-run-mark')).toHaveTextContent(/· bbbb$/)
+  })
+
+  it('a run whose name is its own carries no mark', () => {
+    const rows = openDock([first, { ...second, name: 'Docs pass' }])
+    for (const row of rows.values()) expect(within(row).queryByTestId('kas-run-mark')).toBeNull()
   })
 })
 

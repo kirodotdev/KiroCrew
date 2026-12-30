@@ -18,7 +18,7 @@ import { revealComposer } from '../composerFocus'
 import type { ChatMessage } from '../../../types'
 import type { ErrorReport } from '../../../utils/errorReport'
 import { i18nT } from '../../../i18n/t'
-import type { RefusedPressAction } from '../refusedPressTitles'
+import { takeParkedRefusal, type RefusedPressAction } from '../refusedPressTitles'
 import { clearSendRaceNotice, isSendRaceConflict, sendIdempotencyKey, setSendRaceNotice } from '../../../api/sendRace'
 import { isComposerLocked, noteComposerLocked } from '../../../api/typingLease'
 import { baseRevisionForPress } from '../../../hooks/sharedCrew/sendRevisionSeed'
@@ -330,7 +330,8 @@ export function useRegenerate({
   useEffect(() => {
     if (!regenerating && !slotRunning && replacingMids.size > 0) setReplacingMids(NO_MIDS)
   }, [regenerating, slotRunning, replacingMids])
-  useEffect(() => { setRefusedPress(null) }, [activeSlot, setRefusedPress])
+  // A refusal that came for this chat while another was on screen shows now.
+  useEffect(() => { setRefusedPress(takeParkedRefusal(activeSlot)) }, [activeSlot, setRefusedPress])
   // A turn that actually starts retires the refusal: whatever the slot was busy
   // with is over, so the old reason would now describe a state that passed.
   useEffect(() => { if (slotRunning) setRefusedPress(null) }, [slotRunning, setRefusedPress])

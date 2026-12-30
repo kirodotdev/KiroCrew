@@ -1,3 +1,4 @@
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 import { i18nT } from '../../i18n/t'
 import type { SlashStage } from './ChatInput'
 
@@ -31,10 +32,30 @@ export const REFUSED_PRESS_TITLE_KEYS = {
 /** A press whose refusal the notice above the composer titles. */
 export type RefusedPressAction = keyof typeof REFUSED_PRESS_TITLE_KEYS
 
+/** A refusal as the notice above the composer shows it. */
+export interface RefusedPress { action: RefusedPressAction; message: string }
+
+/** The refusals that came while their chat was not on screen, by chat. */
+const parked = new Map<string, RefusedPress>()
+registerModuleStateReset(() => parked.clear())
+
+/** Keeps the refusal of a command sent from `slot` until that chat is on screen
+ *  again: above another chat's composer it would name a command never sent there. */
+export function parkRefusal(slot: string, refusal: RefusedPress): void {
+  parked.set(slot, refusal)
+}
+
+/** The refusal kept for `slot`, handed out once, or null. */
+export function takeParkedRefusal(slot: string | null): RefusedPress | null {
+  const refusal = (slot && parked.get(slot)) || null
+  if (slot) parked.delete(slot)
+  return refusal
+}
+
 /** The refused-press notice for an intercepted slash command that failed. The
  *  title names the command that was refused; the message is the gateway's
  *  reason, or a fallback saying the draft is still in the composer. */
-export function slashRefusal(res: { stage?: SlashStage; error?: string }): { action: RefusedPressAction; message: string } {
+export function slashRefusal(res: { stage?: SlashStage; error?: string }): RefusedPress {
   if (res.stage === 'workflow') {
     return { action: 'workflow_run', message: res.error ?? '' }
   }

@@ -1000,7 +1000,9 @@ keeps showing that run with Stop, and where it is false asks for no run.
   (`RESERVED_ROW_META_KEYS`) and a person's edit of the queued entry removes it, so
   the dashboard draws a workflow notice only for a marker the gateway sent, and a
   person's message that holds the same text stays their message ("The dashboard
-  UI", below). On Kiro Agent with the
+  UI", below). A run's outcome and a step's note are `notice` rows whose meta holds
+  the event under `kas_event` (`KAS_EVENT_META_KEY`), a reserved key too: a client
+  cannot send it, and the dashboard draws it on a `notice` row alone. On Kiro Agent with the
   switch off an ordinary turn whose session was started without the workflow tools
   names nothing to the router either; a marker is still answered as above.
 - `GET .../runs/{workflow_id}/steps/{node_id}/transcript` serves `step_transcript`
@@ -1441,7 +1443,11 @@ leads to shows no run then.
   off), several live runs gather in the dock above the composer
   (`KasChatDock.tsx`), as does one live run whose card the transcript does not
   draw (started by `/workflow-run` or a launch form, which write only a Started
-  row), as one card with its line and controls, a
+  row), as one card with its line and controls. Runs in one list that share a title
+  each show when they began, to the second, with the end of the run id when two
+  began in the same second (`twinMarks` in `kasModel.ts`), and their controls are
+  named with it; the Stop, Delete and Run again confirms always name the run and
+  when it began. A
   held step approval is answered above the composer (`KasComposerApprovals.tsx`),
   the launch, reconnect and observe rows and KAS's other workflow tools draw as
   short lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`; a user row is such
@@ -1466,7 +1472,8 @@ leads to shows no run then.
   (`KasRunDetail.tsx`): the steps table
   (`KasStepsTree.tsx`), the run and step controls, drawn only from the row's
   `actions` (`KasRunControls.tsx`, `KasParityControls.tsx`), the step's
-  questions (`KasQuestionCard.tsx`) and approvals, and the selected step's chat
+  questions (`KasQuestionCard.tsx`) and approvals, except one the chat's composer
+  already draws above itself (`useApprovalsAboveComposer`), and the selected step's chat
   with its reply composer (`KasStepChat.tsx`), Mark done and Mark failed in a
   row of their own under it; while the step waits for a reply that row says
   ending the step this way sends no reply. Each mark first asks for a confirm
@@ -1492,7 +1499,8 @@ leads to shows no run then.
   goes to the model as without the feature. `/workflow-run <name>
   key=value…` starts the one workflow of the chat's project whose name or
   source is `<name>` on that chat's own session,
-  with no new chat; the chat then shows the run's card in the dock and the
+  with no new chat (a key is all of a word up to its first `=`, so an input named
+  `target.region` is sent under that name); the chat then shows the run's card in the dock and the
   "Started workflow <name>" row. A launch the gateway accepted whose answer
   could not be read (`AcceptedBodyUnreadable`) counts as started: the command
   clears and the chat's runs are read again, so the dock shows the run and the
@@ -1506,7 +1514,10 @@ leads to shows no run then.
   workflow or several of that name, an invalid workflow, an input left out, a
   launch that fails) the command stays in the composer under the notice
   "Couldn't start the run" with the reason (`slashRefusal`, stage `workflow`, in
-  `pages/chat/refusedPressTitles.ts` with the notice's other titles);
+  `pages/chat/refusedPressTitles.ts` with the notice's other titles). When another
+  chat is on screen by then, the command goes back to the draft of the chat that
+  sent it and the notice waits there (`parkRefusal`), shown when that chat is
+  opened again;
   in a chat Pause all holds the reason is "This crew is paused. Resume it from
   the Board.". A pane (Split View, the Crew page) draws no dock, and the side
   panel shows the main chat's runs, so a pane refuses `/workflow-run` and

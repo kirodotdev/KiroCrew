@@ -42,7 +42,7 @@ import { useAppDispatch, useAppSelector } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
 import { fmtElapsed } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
-import { dockRuns, dockSummary, liveStatusLine, liveStepProgress, needsAttention, runBadge, runElapsedMs, runStartedAt, runTitle } from './kasModel'
+import { dockRuns, dockSummary, liveStatusLine, liveStepProgress, needsAttention, runBadge, runElapsedMs, runStartedAt, runTitle, twinMarks } from './kasModel'
 import { runsOfChat } from './KasChatRuns'
 import { extractKasWorkflowId } from './kasChatParts'
 import { KasRunStatusIcon, useNow } from './KasRunBits'
@@ -100,16 +100,16 @@ const ROW_LINE = 'flex-1 min-w-0 flex items-center gap-2 p-0 border-0 rounded te
  * One run's line in the dock. Its open target takes one of the row's two
  * places, so all the run's controls sit under its "..." menu. With `stopOnly`
  * (the switch is off) that menu holds Stop, and the line opens nothing: its
- * tooltip says why.
+ * tooltip says why. `mark` tells the row from another run of the same title.
  */
-function DockRow({ row, slotKey, now, stopOnly }: { row: KasRunRow; slotKey: string; now: number; stopOnly: boolean }) {
+function DockRow({ row, mark, slotKey, now, stopOnly }: { row: KasRunRow; mark: string | undefined; slotKey: string; now: number; stopOnly: boolean }) {
   const dispatch = useAppDispatch()
   const title = runTitle(row)
   const badge = runBadge(row)
   const live = liveStatusLine(row)
   const progress = liveStepProgress(row)
   const elapsed = runElapsedMs(row, now)
-  const { controls, failure: controlFailure } = useKasRunControls(row, { buttons: 0, stopOnly })
+  const { controls, failure: controlFailure } = useKasRunControls(row, { buttons: 0, stopOnly, mark })
   const open = () => {
     setKasSelection(slotKey, { workflowId: row.workflowId })
     dispatch(openActivityToTab('workflows'))
@@ -118,6 +118,7 @@ function DockRow({ row, slotKey, now, stopOnly }: { row: KasRunRow; slotKey: str
     <>
       <KasRunStatusIcon display={row.controls.display} attention={needsAttention(row)} size={13} />
       <span className="font-medium text-[12.5px] text-text-strong truncate min-w-0 max-w-[40%]">{title}</span>
+      {mark ? <span className="shrink-0 text-[11px] text-muted tabular-nums" data-testid="kas-run-mark">{mark}</span> : null}
       <span className="sr-only">{badge.label}</span>
       {live ? (
         <span className={`text-[12px] truncate min-w-0 ${live.kind === 'blocking' ? 'text-warn' : 'text-muted'}`}>{live.text}</span>
@@ -143,7 +144,7 @@ function DockRow({ row, slotKey, now, stopOnly }: { row: KasRunRow; slotKey: str
           type="button"
           className={`${ROW_LINE} hover:bg-transparent transition-none active:scale-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent`}
           onClick={open}
-          aria-label={i18nT('apps.workflows.kas.open_run_in_panel', { name: title })}
+          aria-label={i18nT('apps.workflows.kas.open_run_in_panel', { name: mark ? `${title} · ${mark}` : title })}
         >
           {line}
         </Btn>
@@ -193,12 +194,13 @@ export function KasChatDockView({
     return (
       <section className="flex flex-col" aria-label={i18nT('apps.workflows.kas.dock_label')} data-testid="kas-dock" data-mode="single">
         <div className="rounded-lg border border-border bg-bg-elevated shadow-sm min-w-0" data-testid="kas-dock-holder">
-          <DockRow row={live[0]} slotKey={slotKey} now={now} stopOnly={stopOnly} />
+          <DockRow row={live[0]} mark={undefined} slotKey={slotKey} now={now} stopOnly={stopOnly} />
         </div>
       </section>
     )
   }
   if (live.length < 2) return null
+  const marks = twinMarks(live)
   const summary = dockSummary(live)
   const headline = dockHeadline(summary.count, summary.needsYou)
   const start = live.reduce<number | null>((min, r) => {
@@ -222,7 +224,7 @@ export function KasChatDockView({
         <Unfold open={expanded} reduced={reduced}>
           <div className="flex flex-col divide-y divide-border border-b border-border" data-testid="kas-dock-rows">
             {[...live].reverse().map(row => (
-              <DockRow key={row.workflowId} row={row} slotKey={slotKey} now={now} stopOnly={stopOnly} />
+              <DockRow key={row.workflowId} row={row} mark={marks.get(row.workflowId)} slotKey={slotKey} now={now} stopOnly={stopOnly} />
             ))}
           </div>
         </Unfold>
@@ -290,7 +292,7 @@ export function KasChatDockView({
           </div>
           {[...rest].reverse().map(row => (
             <div key={row.workflowId} className="rounded-lg border border-border bg-bg-elevated">
-              <DockRow row={row} slotKey={slotKey} now={now} stopOnly={stopOnly} />
+              <DockRow row={row} mark={marks.get(row.workflowId)} slotKey={slotKey} now={now} stopOnly={stopOnly} />
             </div>
           ))}
         </div>
@@ -320,7 +322,7 @@ export function KasChatDockView({
         ) : null}
       </AnimatePresence>
       <div className="relative rounded-lg border border-border bg-bg-elevated shadow-sm min-w-0" style={{ zIndex: STACK_PEEK + 1 }} data-testid="kas-dock-holder">
-        <DockRow row={top} slotKey={slotKey} now={now} stopOnly={stopOnly} />
+        <DockRow row={top} mark={marks.get(top.workflowId)} slotKey={slotKey} now={now} stopOnly={stopOnly} />
         {/* On its own line: the row above already holds its two controls. */}
         <Btn
           type="button"

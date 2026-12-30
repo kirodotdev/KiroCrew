@@ -41,7 +41,7 @@ import { fmtCredits, fmtElapsed, fmtTimeNumeric } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { foldReplies, parseParentMessage, spanMs, type StepChip } from './kasModel'
 import { SessionMessageCard } from '../../../pages/chat/SessionMessageCard'
-import { useNow } from './KasRunBits'
+import { stepStatusLabel, useNow } from './KasRunBits'
 import { useKasReplyToStep, useKasStepTranscript } from './useKasWorkflows'
 
 /** A prompt longer than this many lines (or characters) starts collapsed. */
@@ -280,16 +280,22 @@ function Reply({ reply, chip, ts, startOpen }: { reply: Extract<KasStepEntry, { 
   )
 }
 
+/** The step ends the last line names as the steps tree does; any other reads "Done". */
+const UNSUCCESSFUL_ENDS: ReadonlySet<string> = new Set(['failed', 'aborted', 'skipped'])
+
 function Footer({
   transcript,
   running,
   waiting,
   needsYou,
+  endedAs,
 }: {
   transcript: KasStepTranscript
   running: boolean
   waiting: boolean
   needsYou: boolean
+  /** The step's end when it is not a success, in the steps tree's own word. */
+  endedAs: string | null
 }) {
   const now = useNow(running)
   const parts: string[] = []
@@ -305,7 +311,7 @@ function Footer({
         : i18nT('apps.workflows.kas.state_paused')
       : running
         ? i18nT('apps.workflows.kas.in_progress')
-        : i18nT('apps.workflows.kas.done'),
+        : endedAs ?? i18nT('apps.workflows.kas.done'),
   )
   return (
     <p className="m-0 pt-2 border-t border-border text-[11px] text-muted tabular-nums" data-testid="kas-step-footer">
@@ -446,6 +452,7 @@ export function KasStepChat({
   nodeId,
   path = null,
   stepRunning,
+  stepStatus = null,
   canReply = false,
   needsYou = false,
   chatTitle,
@@ -462,6 +469,8 @@ export function KasStepChat({
   path?: string | null
   /** The step is running per the run's tree: the composer says so. */
   stepRunning: boolean
+  /** The step's status in the run's tree: the last line names an end that is not a success. */
+  stepStatus?: string | null
   /** The step is parked for the person's next message: enable the composer. */
   canReply?: boolean
   /** The step waits on the person (`stepNeedsYou`), not only paused: the last
@@ -565,11 +574,11 @@ export function KasStepChat({
             stepRunning={!!running}
             agent={agentName}
             model={transcript.model ?? model}
-            effort={effort}
+            effort={transcript.model ? transcript.effort ?? null : effort}
             actions={stepActions}
           />
           {/* The existing credits · elapsed · state line sits UNDER the composer. */}
-          <Footer transcript={transcript} running={running && !canReply} waiting={canReply} needsYou={needsYou} />
+          <Footer transcript={transcript} running={running && !canReply} waiting={canReply} needsYou={needsYou} endedAs={stepStatus && UNSUCCESSFUL_ENDS.has(stepStatus) ? stepStatusLabel(stepStatus) : null} />
         </>
       ) : stepActions ? (
         <div className="sticky bottom-0 z-[1] bg-card flex justify-end pt-2 pb-1 border-t border-border">{stepActions}</div>

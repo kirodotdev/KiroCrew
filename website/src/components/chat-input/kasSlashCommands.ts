@@ -41,12 +41,13 @@ const KAS_CMD_RE = /^\/workflow-(run|resume|status|cancel)(?:\s+([\s\S]+))?$/
 const QUOTED_NAME_RE = /^"([^"]*)"/
 
 /** `key=value` / `key="quoted value"` pairs, the shape the IDE's recipe form
- *  serialises inputs as. Bare tokens (no `=`) are ignored. The map has no
+ *  serialises inputs as. A key is all of a word up to its first `=`, so a
+ *  recipe's `target.region` stays whole. Bare tokens (no `=`) are ignored. The map has no
  *  prototype, so an input named `constructor` or `__proto__` is one like any
  *  other, and one that was not typed is absent. */
 function parseInputs(rest: string): Record<string, string> {
   const out: Record<string, string> = Object.create(null)
-  const re = /([A-Za-z_][A-Za-z0-9_-]*)=(?:"([^"]*)"|(\S+))/g
+  const re = /(?:^|\s)([^\s="]+)=(?:"([^"]*)"|(\S+))/g
   let m: RegExpExecArray | null
   while ((m = re.exec(rest)) !== null) {
     out[m[1]] = m[2] ?? m[3] ?? ''

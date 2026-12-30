@@ -674,9 +674,10 @@ export function createTranscriptRenderers(
     },
     {
       // The gateway's KAS run-end / step-note rows (role 'notice', carrying
-      // meta.kas_event): drawn as one localized notice line (gap 10).
+      // meta.kas_event): drawn as one localized notice line (gap 10). Only a
+      // notice: a person's own row is never drawn as the gateway's words.
       id: 'kas_event_marker',
-      roles: ['*'],
+      roles: ['notice'],
       match: m => parseKasEventMarker(m) !== null,
       render: (m, ctx) => {
         const marker = parseKasEventMarker(m)

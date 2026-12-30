@@ -23,7 +23,7 @@ import ErrorNotice from '../../../components/ErrorNotice'
 import { Btn } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
 import { timeAgo } from '../../../utils/timeAgo'
-import { approvalsFor, isTerminalRun, needsAttention, RECENT_FINISHED_RUNS, runTitle, splitRuns } from './kasModel'
+import { approvalsFor, isTerminalRun, needsAttention, RECENT_FINISHED_RUNS, runTitle, splitRuns, twinMarks } from './kasModel'
 import { KasEngineGate } from './KasEngineGate'
 import { KasRunStatusIcon } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
@@ -42,11 +42,14 @@ function ageOf(row: KasRunRow): string {
 
 export function KasRunRowCompact({
   row,
+  mark,
   onOpen,
   onOpenStep,
   defaultExpanded,
 }: {
   row: KasRunRow
+  /** What tells it from another run of the same title in the list (`twinMarks`). */
+  mark?: string
   onOpen: () => void
   /** Opens one step's own chat; the row's step tree is shown only when given. */
   onOpenStep?: (nodeId: string, path: string) => void
@@ -62,6 +65,7 @@ export function KasRunRowCompact({
   // toggle and the run's controls sit under "...".
   const { controls, failure: controlFailure } = useKasRunControls(row, {
     buttons: 0,
+    mark,
     menuItem: canExpand
       ? {
           label: i18nT(expanded ? 'apps.workflows.kas.hide_steps' : 'apps.workflows.kas.show_steps', { name: title }),
@@ -78,10 +82,11 @@ export function KasRunRowCompact({
           type="button"
           className="flex-1 min-w-0 flex items-center gap-2 p-0 pl-1.5 pr-2 py-1.5 border-0 rounded text-left text-[12.5px] text-text hover:bg-transparent transition-none active:scale-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
           onClick={onOpen}
-          aria-label={i18nT('apps.workflows.kas.open_run', { name: title })}
+          aria-label={i18nT('apps.workflows.kas.open_run', { name: mark ? `${title} · ${mark}` : title })}
         >
           <KasRunStatusIcon display={row.controls.display} attention={needsAttention(row)} />
           <span className="truncate min-w-0">{title}</span>
+          {mark ? <span className="shrink-0 text-[11px] text-muted tabular-nums" data-testid="kas-run-mark">{mark}</span> : null}
           <span className="ml-auto text-[11px] text-muted tabular-nums shrink-0">{ageOf(row)}</span>
         </Btn>
         <span className="pr-1 inline-flex items-center">{controls}</span>
@@ -162,6 +167,7 @@ function KasRunSections({
   onOpenStep: (workflowId: string, nodeId: string, path: string) => void
 }) {
   const { live, done } = splitRuns(runs)
+  const marks = twinMarks(runs)
   const [limit, setLimit] = useState(RECENT_FINISHED_RUNS)
   const doneShown = done.slice(0, limit)
   const remaining = done.length - doneShown.length
@@ -169,6 +175,7 @@ function KasRunSections({
     <KasRunRowCompact
       key={row.workflowId}
       row={row}
+      mark={marks.get(row.workflowId)}
       defaultExpanded={soleLive}
       onOpen={() => onOpen(row.workflowId)}
       onOpenStep={(nodeId, path) => onOpenStep(row.workflowId, nodeId, path)}

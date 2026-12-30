@@ -873,6 +873,11 @@ DRAINS_ALONE_META = "drains_alone"
 #: and an edit of the queued entry drops it, because the words are then the editor's.
 KAS_MARKER_META_KEY = "kas_marker"
 
+#: Row meta key: the run end or step note a ``notice`` row draws
+#: (``kas_workflows.router``'s ``_write_marker``). Only the gateway writes it
+#: (``chat_handlers.RESERVED_ROW_META_KEYS``).
+KAS_EVENT_META_KEY = "kas_event"
+
 
 def releases_past_subagent_hold(item: dict) -> bool:
     """Whether the sub-agent hold lets *item* drain while children still run.

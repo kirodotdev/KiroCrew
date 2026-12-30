@@ -45,7 +45,7 @@ import { sessionRefDraftsSaveFailed, setSessionRefDraft } from '../../../utils/c
 import { splitKnowledgeQuery, type KnowledgeResult } from '../useKnowledgeFetch'
 import { i18nT } from '../../../i18n/t'
 import type { useActiveSlotState } from './activeSlotState'
-import { slashRefusal, type RefusedPressAction } from '../refusedPressTitles'
+import { parkRefusal, slashRefusal, type RefusedPressAction } from '../refusedPressTitles'
 
 /** Delay (ms) before scrolling to bottom after a state update, giving React time to commit. */
 const SCROLL_AFTER_RENDER_MS = 100
@@ -522,7 +522,12 @@ export function useComposerSend({
         // UNCONFIRMED turn keeps the composer too but is not a refusal: its
         // report is the side panel's own standing notice (set by the
         // interceptor), never this error surface.
-        if (slashResult.failed && !slashResult.unconfirmed) setRefusedPress(slashRefusal(slashResult))
+        // The await can span a slot switch: the reason stays with the chat that
+        // holds the command, and shows when that chat is on screen again.
+        if (slashResult.failed && !slashResult.unconfirmed) {
+          if (uiSlot && !(composerMountedRef.current && composerSlotRef.current === uiSlot)) parkRefusal(uiSlot, slashRefusal(slashResult))
+          else setRefusedPress(slashRefusal(slashResult))
+        }
         // A /workflow-* command that went through takes down a refusal still
         // on screen, which would otherwise stand over the command that worked.
         else if (!slashResult.failed && isKasWorkflowCommand(slashTxt) && composerSlotRef.current === uiSlot) setRefusedPress(null)

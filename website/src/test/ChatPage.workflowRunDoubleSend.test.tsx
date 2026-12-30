@@ -15,7 +15,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ThemeProvider } from '../hooks/useTheme'
-import chatReducer from '../store/chatSlice'
+import chatReducer, { setActiveSlot } from '../store/chatSlice'
 import dashboardReducer from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import { resetSendRaceForTests } from '../api/sendRace'
@@ -94,7 +94,7 @@ function makeStore() {
     preloadedState: {
       dashboard: {
         status: null, connected: true, slotsLoaded: true,
-        slots: [{ key: 'slot-a', messages: 0, running: false, mode: '', project: '/work', pending_approval: false, waiting_for_input: false, last_activity_ts: undefined }],
+        slots: ['slot-a', 'slot-b'].map(key => ({ key, messages: 0, running: false, mode: '', project: '/work', pending_approval: false, waiting_for_input: false, last_activity_ts: undefined })),
         unreadSlots: [], refreshTrigger: 0, approvalMode: 'normal',
         subagentRunning: {}, subagentDetails: {}, subagentText: {},
       } as unknown as RootState['dashboard'],
@@ -113,8 +113,11 @@ function makeStore() {
   })
 }
 
+let pageStore: ReturnType<typeof makeStore>
+
 async function renderPage(): Promise<HTMLTextAreaElement> {
   const store = makeStore()
+  pageStore = store
   vi.spyOn(appStore, 'getState').mockImplementation(store.getState)
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   await act(async () => {
@@ -191,6 +194,30 @@ describe('pressing Send more than once on one /workflow-run', { timeout: 20_000 
     // Then: exactly one more launch went out and the command left the composer
     await waitFor(() => expect(input.value).toBe(''))
     expect(launch).toHaveBeenCalledTimes(2)
+    expect(sendChat).not.toHaveBeenCalled()
+  })
+})
+
+describe('a launch refused after the person opened another chat', { timeout: 20_000 }, () => {
+  it('is not shown over that chat, and is shown when they come back to the one that sent it', async () => {
+    // Given: a launch from slot-a that has not answered
+    let refuse!: () => void
+    launch.mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error('launch refused')) }))
+    const input = await renderPage()
+    fireEvent.change(input, { target: { value: COMMAND } })
+    await pressSend()
+    await waitFor(() => expect(launch).toHaveBeenCalledTimes(1))
+    // When: the person opens slot-b, and the gateway then refuses slot-a's launch
+    await act(async () => { pageStore.dispatch(setActiveSlot('slot-b')) })
+    await act(async () => { refuse() })
+    // Then: slot-b's composer holds neither the refusal nor the command
+    expect(screen.queryByText("Couldn't start the run")).toBeNull()
+    expect((screen.getByLabelText('Message input') as HTMLTextAreaElement).value).toBe('')
+    // When: they go back to slot-a
+    await act(async () => { pageStore.dispatch(setActiveSlot('slot-a')) })
+    // Then: the refusal is there with the command it is about
+    expect(await screen.findByText("Couldn't start the run")).toBeTruthy()
+    await waitFor(() => expect((screen.getByLabelText('Message input') as HTMLTextAreaElement).value).toBe(COMMAND))
     expect(sendChat).not.toHaveBeenCalled()
   })
 })

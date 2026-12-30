@@ -48,6 +48,15 @@ describe('parseKasWorkflowCommand (gap 15)', () => {
     expect(parseKasWorkflowCommand('/workflow-run solo')).toEqual({ verb: 'run', recipe: 'solo', inputs: {} })
   })
 
+  it.each([
+    ['a dotted name', 'target.region=west', { 'target.region': 'west' }],
+    ['a name that starts with a digit', '2fa=on', { '2fa': 'on' }],
+    ['a value that holds an equals sign', 'query=a=b', { query: 'a=b' }],
+    ['a name beside a quoted value', 'a.b="x y" c=1', { 'a.b': 'x y', c: '1' }],
+  ])('reads %s whole', (_what, typed, inputs) => {
+    expect(parseKasWorkflowCommand(`/workflow-run deploy ${typed}`)).toEqual({ verb: 'run', recipe: 'deploy', inputs })
+  })
+
   it.each(['constructor', '__proto__', 'toString'])('reads an input named %s only when it was typed', name => {
     // Given / When: one command that types that input, and one that types another
     const typed = parseKasWorkflowCommand(`/workflow-run review ${name}=x`)

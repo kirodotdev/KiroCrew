@@ -19,6 +19,7 @@ import type {
   KasStepEntry,
 } from '../../../api/client'
 import type { ChatMessage } from '../../../types'
+import { fmtTimeNumeric } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { sessionAllowLabel } from '../../chat-input/sessionAllow'
 
@@ -310,6 +311,31 @@ export function splitRuns(rows: readonly KasRunRow[]): { live: KasRunRow[]; done
 /** A run's heading: its own name, else its workflow's, else its id. */
 export function runTitle(row: Pick<KasRunRow, 'name' | 'workflowName' | 'workflowId'>): string {
   return row.name || row.workflowName || row.workflowId
+}
+
+/** When the run began, to the second, as a row and its confirms name it; null when unknown. */
+export function runStartClock(row: Pick<KasRunRow, 'startedAt' | 'createdAt'>): string | null {
+  const started = runStartedAt(row)
+  return started ? fmtTimeNumeric(started) : null
+}
+
+/**
+ * What tells apart the runs of `rows` that share a title, by workflow id: the
+ * time each began, with the end of its id beside it when two began in the same
+ * second. A run whose title is its own has no entry.
+ */
+export function twinMarks(rows: readonly KasRunRow[]): ReadonlyMap<string, string> {
+  const count = (keys: string[]) => keys.reduce((n, key) => n.set(key, (n.get(key) ?? 0) + 1), new Map<string, number>())
+  const face = (row: KasRunRow) => JSON.stringify([runTitle(row), runStartClock(row)])
+  const titles = count(rows.map(runTitle))
+  const faces = count(rows.map(face))
+  const marks = new Map<string, string>()
+  for (const row of rows) {
+    if ((titles.get(runTitle(row)) ?? 0) < 2) continue
+    const tail = (faces.get(face(row)) ?? 0) > 1 ? row.workflowId.slice(-4) : null
+    marks.set(row.workflowId, [runStartClock(row), tail].filter(Boolean).join(' · ') || row.workflowId)
+  }
+  return marks
 }
 
 // ── IDE-style run card / rail helpers ──

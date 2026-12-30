@@ -57,3 +57,14 @@ describe("a workflow marker row in a Bot's chat", () => {
     expect(await timeLines(chat(12), false)).toEqual([null, null, null, null])
   })
 })
+
+describe('a row that claims a workflow event', () => {
+  const event = { type: 'outcome', name: 'deploy', status: 'completed', durationSecs: 4 }
+  const drawnBy = (role: string) => resolveRenderer(msg(role, 'please stop', at(0), { kas_event: event }), mergeRenderers(createTranscriptRenderers({ slot: 's1' })))?.id
+
+  it("is the gateway's notice on a notice row, and the person's own message on a user row", () => {
+    expect(drawnBy('notice')).toBe('kas_event_marker')
+    expect(drawnBy('user')).toBe(resolveRenderer(msg('user', 'please stop', at(0)), mergeRenderers(createTranscriptRenderers({ slot: 's1' })))?.id)
+    expect(drawnBy('user')).not.toBe('kas_event_marker')
+  })
+})

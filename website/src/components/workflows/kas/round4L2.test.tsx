@@ -49,6 +49,32 @@ describe('rich questions (gap 13): the answer the form sends', () => {
   })
 })
 
+describe("a step's own words that every object also has", () => {
+  const plain: KasQuestionItem = {
+    id: 'constructor',
+    prompt: 'Which part should I change?',
+    options: [{ label: 'constructor', subOptions: [{ label: 'Tests' }] }, { label: 'toString' }] as KasQuestionItem['options'],
+    multiSelect: false,
+    freeText: false,
+  }
+
+  it('an option named constructor keeps its sub-options on', () => {
+    expect(answerOf(plain, { picked: ['constructor'], text: '', off: {} })).toEqual(['constructor', 'Tests'])
+  })
+
+  it('a question named constructor is answered like any other', () => {
+    // Given: that question's form
+    const onSubmit = vi.fn()
+    renderWithProviders(<KasQuestionForm question={{ key: 'q', questions: [plain] }} title="Kiro asks" pending={false} onSubmit={onSubmit} onDismiss={() => {}} />)
+    // When: the person picks an option and sends
+    fireEvent.click(screen.getByRole('radio', { name: 'toString' }))
+    fireEvent.click(screen.getByRole('button', { name: /send/i }))
+    // Then: the answer goes out under the question's name
+    const [answers] = onSubmit.mock.calls[0]
+    expect(Object.entries(answers)).toEqual([['constructor', 'toString']])
+  })
+})
+
 describe('rich questions (gap 13): the question form', () => {
   it('shows the badge and sub-options, is ready to send, and sends the toggles', () => {
     const submit = vi.fn()

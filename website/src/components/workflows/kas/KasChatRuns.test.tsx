@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
+import { fmtTimeNumeric } from '../../../i18n/format'
 import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasRow, kasTranscript } from '../../../test/kasFixtures'
 import { namedCeiling } from '../../../test/namedCeiling'
@@ -170,6 +171,27 @@ describe('KasChatRuns — list', () => {
     expect(screen.getByTestId('crew')).toHaveTextContent('crew-alone')
     expect(screen.queryByTestId('kas-chat-runs')).toBeNull()
     expect(state).not.toHaveBeenCalled()
+  })
+})
+
+describe('KasChatRuns: runs of one workflow', () => {
+  it('each row and its menu say when that run began; a run with a name of its own does not', async () => {
+    // Given: a chat with two runs of one workflow and one of another
+    const runs = [
+      kasRow({ workflowId: 'wf-aaaa', slotKey: 'chat-1', createdAt: '2026-10-16T10:00:01Z' }),
+      kasRow({ workflowId: 'wf-bbbb', slotKey: 'chat-1', createdAt: '2026-10-16T10:04:30Z' }),
+      kasRow({ workflowId: 'wf-cccc', slotKey: 'chat-1', name: 'Docs pass' }),
+    ]
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs, approvals: [], revision: 1 })
+    // When: the chat's Workflows tab lists them
+    renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
+    const rows = await screen.findAllByTestId('kas-panel-row')
+    // Then: the two that read alike show and name their start, and the other shows none
+    const marks = rows.map(row => within(row).queryByTestId('kas-run-mark')?.textContent ?? null)
+    expect(marks.filter(Boolean).sort()).toEqual(runs.slice(0, 2).map(run => expect.stringContaining(fmtTimeNumeric(run.createdAt!))))
+    expect(marks.filter(mark => mark === null)).toHaveLength(1)
+    expect(new Set(screen.getAllByTestId('kas-run-more').map(b => b.getAttribute('aria-label'))).size).toBe(3)
   })
 })
 

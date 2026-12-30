@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api, type KasRunRow } from '../../../api/client'
+import { fmtTimeNumeric } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasRow } from '../../../test/kasFixtures'
@@ -122,6 +123,21 @@ describe("a confirm a run's ⋯ menu opens", () => {
     expect(insideWhileOpen).toBe(true)
     await waitFor(() => expect(document.activeElement).toBe(trigger))
     expect(control).not.toHaveBeenCalled()
+  })
+})
+
+describe('which run a confirm is about', () => {
+  const ended = (): KasRunRow => ({ ...finished(), actions: ['restart', 'delete'] })
+
+  it.each([
+    ['Stop run', running, 'apps.workflows.kas.stop_run'],
+    ['Delete', ended, 'apps.workflows.kas.delete'],
+    ['Run again', ended, 'apps.workflows.kas.run_again'],
+  ] as const)('%s names the run and when it began', async (_name, row, item) => {
+    renderWithProviders(<IconControls row={row()} buttons={0} withDelete />)
+    fireEvent.pointerDown(screen.getByTestId('kas-run-more'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: i18nT(item) }))
+    expect(within(await screen.findByRole('dialog')).getByTestId('kas-confirm-run')).toHaveTextContent(`Review and fixStarted ${fmtTimeNumeric('2026-10-16T10:00:00Z')}`)
   })
 })
 

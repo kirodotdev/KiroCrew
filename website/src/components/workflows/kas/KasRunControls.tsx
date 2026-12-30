@@ -25,7 +25,7 @@ import { useConfirm } from '../../../components/ConfirmDialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
 import { useMenuOpensDialog } from '../../../hooks/useMenuOpensDialog'
 import { i18nT } from '../../../i18n/t'
-import { ROW_BUTTONS, canStop, runControlIds, runTitle, type KasRunControlId } from './kasModel'
+import { ROW_BUTTONS, canStop, runControlIds, runStartClock, runTitle, type KasRunControlId } from './kasModel'
 import { useWithdrawStaleStop } from './KasRunBits'
 import { useKasParityActions, useKasRunActions } from './useKasWorkflows'
 
@@ -49,6 +49,8 @@ export interface KasRunControlsOptions {
   buttons?: number
   /** Controls that are never buttons, only menu items. */
   menuOnly?: readonly KasRunControlId[]
+  /** What tells this run from another of the same title (`twinMarks`): said in the menu's name and the confirms. */
+  mark?: string | null
   /** The row's own action with no place left for a button: the menu's first item. */
   menuItem?: KasRunMenuItem | null
 }
@@ -87,7 +89,7 @@ function errorText(error: unknown): string | null {
 const QUIET_STOP = 'hover:text-danger-text hover:border-danger hover:bg-danger-subtle'
 
 export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions = {}): KasRunControls {
-  const { look = 'icon', onOpenChat, recovery = true, withDelete = false, stopOnly = false, buttons = ROW_BUTTONS, menuOnly = [], menuItem = null } = options
+  const { look = 'icon', onOpenChat, recovery = true, withDelete = false, stopOnly = false, buttons = ROW_BUTTONS, menuOnly = [], mark = null, menuItem = null } = options
   const { control, reconnect } = useKasRunActions()
   const { retry, restart } = useKasParityActions()
   const { confirm, confirmDialog, cancel: withdraw } = useConfirm()
@@ -108,6 +110,15 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
     control.mutate({ workflowId, action })
   }
 
+  // Two runs of one workflow read alike, so each confirm says when its run began.
+  const began = mark ?? runStartClock(row)
+  const named = (
+    <div className="mb-2" data-testid="kas-confirm-run">
+      <p className="m-0 font-semibold text-text-strong">{title}</p>
+      {began ? <p className="m-0 text-[12px] text-muted">{i18nT('apps.workflows.kas.started_at', { when: began })}</p> : null}
+    </div>
+  )
+
   // Each confirm takes where focus goes when it closes: a menu item's passes the
   // menu's opener, a button's nothing (the confirm returns focus to it itself).
   const stop = async (returnFocusTo?: RefObject<HTMLElement | null>) => {
@@ -118,7 +129,7 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
         title: i18nT('apps.workflows.kas.stop_title'),
         body: (
           <>
-            <p className="m-0 mb-2 font-semibold text-text-strong">{title}</p>
+            {named}
             <p className="m-0">{i18nT('apps.workflows.kas.stop_body_warn')}</p>
           </>
         ),
@@ -137,7 +148,7 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
       title: i18nT('apps.workflows.kas.delete_title'),
       body: (
         <>
-          <p className="m-0 mb-2 font-semibold text-text-strong">{title}</p>
+          {named}
           <p className="m-0">{i18nT('apps.workflows.kas.delete_body')}</p>
         </>
       ),
@@ -151,7 +162,7 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
       title: i18nT('apps.workflows.kas.run_again_title'),
       body: (
         <>
-          <p className="m-0 mb-2 font-semibold text-text-strong">{title}</p>
+          {named}
           <p className="m-0">{i18nT('apps.workflows.kas.run_again_body')}</p>
         </>
       ),
@@ -261,7 +272,7 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
   const lead = buttons > 0 ? buttonable.slice(0, 1) : buttonable.filter(id => id === 'pausing')
   const shown = buttonable.length === ids.length && ids.length <= buttons ? ids : lead
   const more = ids.filter(id => !shown.includes(id) && id !== 'pausing')
-  const moreLabel = i18nT('apps.workflows.kas.run_more_actions', { name: title })
+  const moreLabel = i18nT('apps.workflows.kas.run_more_actions', { name: mark ? `${title} · ${mark}` : title })
   const menu =
     more.length > 0 || menuItem ? (
       <DropdownMenu>

@@ -28,6 +28,7 @@ import { interceptSlashCommand, isInterceptedSlashCommand, type SlashStage } fro
 import { isKasWorkflowCommand } from '../../../components/chat-input/kasSlashCommands'
 import { baseRevisionFor } from '../../../api/sendRace'
 import { noteComposerSent } from '../shared-crew/typingSignal'
+import { parkRefusal, slashRefusal } from '../refusedPressTitles'
 import type { SteerVars } from './turnActions'
 import type { ComposerDraftStores } from './composerDrafts'
 import type { ComposerStaging } from './composerStaging'
@@ -252,7 +253,7 @@ export function useBusyTurnControls({
           return
         }
         // A page left meanwhile has no composer and a stale draft map.
-        if (!composerMountedRef.current) { restoreToComposer(originSlot, cmdTxt); return }
+        if (!composerMountedRef.current) { restoreToComposer(originSlot, cmdTxt); if (!res.unconfirmed) parkRefusal(originSlot, slashRefusal(res)); return }
         const onScreen = originSlot === activeSlotRef.current && composerSlotRef.current === originSlot
         if (onScreen) {
           setInput(mergeIntoDraft(inputRef.current, cmdTxt))
@@ -270,6 +271,7 @@ export function useBusyTurnControls({
           // the flush preserves it.
           if (composerSlotRef.current === originSlot) inputRef.current = merged
           saveDrafts()
+          if (!res.unconfirmed) parkRefusal(originSlot, slashRefusal(res))
         }
       })
       // The composer's draft is consumed, so its typing lease ends now.

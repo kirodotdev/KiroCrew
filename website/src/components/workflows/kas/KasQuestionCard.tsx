@@ -42,6 +42,12 @@ function optionsOf(q: KasQuestionItem): KasQuestionOption[] {
   return (q.options ?? []) as KasQuestionOption[]
 }
 
+/** `map`'s own entry for `key`. Question ids and option labels are a step's words, so
+ *  one named `constructor` must not read what every object inherits. */
+function ownValue<T>(map: Record<string, T> | undefined, key: string): T | undefined {
+  return map && Object.hasOwn(map, key) ? map[key] : undefined
+}
+
 /** The draft a question opens with: its recommended answer picked (single choice only). */
 export function initialDraft(q: KasQuestionItem): Draft {
   const recommended = q.multiSelect ? undefined : optionsOf(q).find(o => o.recommended)
@@ -62,7 +68,7 @@ export function answerOf(q: KasQuestionItem, draft: Draft | undefined): string |
   if (label === undefined) return undefined
   const subs = optionsOf(q).find(o => o.label === label)?.subOptions ?? []
   if (subs.length === 0) return label
-  const off = new Set(draft.off?.[label] ?? [])
+  const off = new Set(ownValue(draft.off, label) ?? [])
   return [label, ...subs.map(s => s.label).filter(s => !off.has(s))]
 }
 
@@ -94,7 +100,7 @@ function QuestionField({
     }
   }
   const toggleSub = (label: string, sub: string, on: boolean) => {
-    const off = new Set(draft.off?.[label] ?? [])
+    const off = new Set(ownValue(draft.off, label) ?? [])
     if (on) off.delete(sub)
     else off.add(sub)
     onChange({ ...draft, off: { ...(draft.off ?? {}), [label]: [...off] } })
@@ -110,7 +116,7 @@ function QuestionField({
         const id = `${name}-o${i}`
         const checked = draft.picked.includes(option.label)
         const subs = !q.multiSelect && checked ? option.subOptions ?? [] : []
-        const off = new Set(draft.off?.[option.label] ?? [])
+        const off = new Set(ownValue(draft.off, option.label) ?? [])
         return (
           <div key={id} className="flex flex-col gap-1 min-w-0">
             <label htmlFor={id} className="flex items-start gap-2 text-[12.5px] text-text cursor-pointer">
@@ -226,8 +232,8 @@ export function KasQuestionForm({
   const formId = useId()
   // A question nobody touched yet reads as its initial draft (the recommended
   // answer picked), so Send is ready the moment the card opens on one.
-  const draftOf = (q: KasQuestionItem): Draft => drafts[q.id] ?? initialDraft(q)
-  const answers: KasQuestionAnswers = {}
+  const draftOf = (q: KasQuestionItem): Draft => ownValue(drafts, q.id) ?? initialDraft(q)
+  const answers: KasQuestionAnswers = Object.create(null)
   let complete = question.questions.length > 0
   for (const q of question.questions) {
     const value = answerOf(q, draftOf(q))

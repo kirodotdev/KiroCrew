@@ -14,7 +14,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from kiro_crew.dashboard.chat_utils_injected_rows import KAS_MARKER_META_KEY
+from kiro_crew.dashboard.chat_utils_injected_rows import KAS_EVENT_META_KEY, KAS_MARKER_META_KEY
 from kiro_crew.dashboard.handlers import kas_workflows as kas_handlers
 from kiro_crew.kas_workflows import router as router_mod
 
@@ -131,3 +131,54 @@ async def test_a_message_with_a_markers_text_is_the_persons(chat):
     assert KAS_MARKER_META_KEY not in row["meta"]
     assert KAS_MARKER_META_KEY not in (pop.get("meta") or {})
     assert KAS_MARKER_META_KEY in RESERVED_ROW_META_KEYS
+
+
+async def test_a_message_cannot_claim_the_gateways_event_row(chat):
+    # Given: a client that sends an ordinary message and claims it is a workflow's outcome
+    from kiro_crew.dashboard.chat_handlers import RESERVED_ROW_META_KEYS, api_chat
+
+    state, slot = chat
+    _busy(slot)
+
+    @web.middleware
+    async def person(request: web.Request, handler):
+        request["app"] = ""
+        request["user"] = "local-app"
+        return await handler(request)
+
+    app = web.Application(middlewares=[person])
+    app["state"] = state
+    app.router.add_post("/api/chat", api_chat)
+    claimed = {"type": "outcome", "name": "deploy", "status": "completed"}
+    # When: the message is sent, waits, and drains
+    with patch("kiro_crew.dashboard.chat_handlers._maybe_auto_title", new=AsyncMock()):
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post(
+                "/api/chat",
+                json={
+                    "slot": "chat-1",
+                    "message": "please stop",
+                    "meta": {KAS_EVENT_META_KEY: claimed},
+                },
+            )
+            assert resp.status == 200 and (await resp.json()).get("queued") is True
+    pop = await _drain(state, slot)
+    # Then: its row and frame are a person's message, without the event
+    row = _user_row(slot)
+    assert row["content"] == "please stop" and row["meta"]["human"] is True
+    assert KAS_EVENT_META_KEY not in row["meta"]
+    assert KAS_EVENT_META_KEY not in (pop.get("meta") or {})
+    assert KAS_EVENT_META_KEY in RESERVED_ROW_META_KEYS
+
+
+async def test_the_router_writes_its_event_rows_under_the_reserved_key():
+    # Given: a router whose dashboard records what it appends
+    router = router_mod.get_router()
+    append = MagicMock(return_value=True)
+    outcome = {"type": "outcome", "name": "deploy", "status": "completed", "durationSecs": 4}
+    # When: it writes a run's outcome in a chat
+    with patch.object(router, "_hooks", router_mod.DashboardHooks(append_marker=append)):
+        assert router._write_marker("chat-1", outcome) is True
+    # Then: the row's meta is that key alone, so no send can carry one like it
+    [(_slot, _line, meta)] = [call.args for call in append.call_args_list]
+    assert meta == {KAS_EVENT_META_KEY: outcome}
