@@ -958,9 +958,14 @@ async def _restart_for_approve_for_me(
     The record is already changed, so the turn's next settle holds the option off,
     every verdict the engine sends meanwhile takes the card (the owner check now says
     no), and the restart waits for an idle session.
+
+    With no session yet there is nothing to end, but the chat's background start may
+    be on its way with the switch as it was: the count makes that start end itself
+    (``eager_spawn._slot_binding``), so the next message starts an engine with this pick.
     """
     provider = state.sessions.get_provider(session_key)
     if provider is None:
+        slot._approve_for_me_missed_restarts += 1
         return True
     if _switch_target_busy(state, slot, session_key, provider):
         return False
