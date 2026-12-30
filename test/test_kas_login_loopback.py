@@ -138,10 +138,10 @@ async def test_begin_loopback_refused_when_transport_is_device(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_begin_loopback_rejects_non_social_provider(tmp_path, loopback_shape):
+async def test_begin_loopback_rejects_a_provider_with_no_browser_sign_in(tmp_path, loopback_shape):
     service, _ = _service(tmp_path)
     with pytest.raises(ValueError):
-        await service.begin_loopback("builder_id")
+        await service.begin_loopback("idc")
 
 
 @pytest.mark.asyncio
