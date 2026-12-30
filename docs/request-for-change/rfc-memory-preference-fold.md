@@ -1,6 +1,6 @@
 ---
 title: Fold near-duplicate preferences out of the session-start preferences block
-status: draft
+status: accepted
 author: dma9527
 created: 2026-12-17
 last-audited: 2026-12-29
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Fold near-duplicate preferences out of the session-start preferences block
 
-- Status: draft. Asks for the maintainer design sign-off that [#54442](https://github.com/kirodotdev/KiroCrew/issues/54442) needs before code.
+- Status: accepted. Maintainer bolichen97 accepted the design as it reads at `d40ace081b`, with Q1 and Q2 as written under "Decided questions", in [the decision on #54875](https://github.com/kirodotdev/KiroCrew/pull/54875#issuecomment-8208515854). Nothing built yet; tracks [#54442](https://github.com/kirodotdev/KiroCrew/issues/54442).
 - Extends [rfc-memory-injection.md](rfc-memory-injection.md): its P3 item identity and its render-time leader fold (D) cover the rule block, and this applies the same fold to the Preferences block, which that RFC records as unchanged.
 - Related: [#52526](https://github.com/kirodotdev/KiroCrew/issues/52526) (task facts left out when many preferences rank above them), [#29298](https://github.com/kirodotdev/KiroCrew/issues/29298) (consolidation writes task decisions as `pref.*` facts), [rfc-memory-hygiene.md](rfc-memory-hygiene.md) (its sweep exempts `pref.*`).
 
