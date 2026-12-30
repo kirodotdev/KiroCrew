@@ -443,10 +443,10 @@ _OVERFLOW_UID_FILE = "/proc/sys/kernel/overflowuid"
 def _single_id_userns_root() -> bool:
     """True when uid 0 is a user-namespace alias for one unprivileged outside uid.
 
-    ``/proc/self/uid_map`` holds one line, ``0 <outside> 1``. That root owns
-    nothing outside its single id, so it cannot rewrite a system binary. The
-    identity map, a multi-id map and an unreadable or unparsable map are not
-    this case.
+    ``/proc/self/uid_map`` holds one line, ``0 <outside> 1``. The gateway and
+    the agent's sandboxed shell both run as that uid 0, so a file the namespace
+    root owns is a file the agent can rewrite. The identity map, a multi-id map
+    and an unreadable or unparsable map are not this case.
     """
     try:
         with open(_UID_MAP, encoding="ascii") as handle:
@@ -459,15 +459,42 @@ def _single_id_userns_root() -> bool:
     return inside == 0 and outside != 0 and count == 1
 
 
-def _is_unmapped_owner(st_uid: int) -> bool:
-    """True for a file owned by an id the user namespace cannot name."""
-    if not _single_id_userns_root():
-        return False
+# Directories a distribution fills as the host's root account. In a single-id
+# namespace that account and every other unmapped account share one overflow
+# uid, so only these locations (never a home, ``/opt`` or ``/usr/local`` tree)
+# let that uid stand for root.
+_SYSTEM_ROOT_DIRS = frozenset({"usr", "bin", "sbin", "lib", "lib64"})
+
+
+def _check_single_id_userns_component(
+    path: Path, path_stat: os.stat_result, *, label: str, strict: bool
+) -> None:
+    """Ownership policy for one component when uid 0 is a single-id namespace root.
+
+    Namespace-root-owned components are agent-writable. A component owned by
+    the overflow uid is admitted only in relaxed mode, only when the gateway
+    cannot write it, and only at ``/`` or under a system directory.
+    """
+    if path_stat.st_uid == 0:
+        raise ValueError(
+            f"{label} is owned by the namespace root, which the agent shares"
+        )
     try:
         with open(_OVERFLOW_UID_FILE, encoding="ascii") as handle:
-            return st_uid == int(handle.read().strip())
+            overflow = int(handle.read().strip())
     except (OSError, ValueError):
-        return False
+        overflow = -1
+    if path_stat.st_uid != overflow:
+        raise ValueError(f"{label} is owned by another user (uid {path_stat.st_uid})")
+    if strict:
+        raise ValueError(f"{label} owner is unverifiable in a user namespace")
+    if path_stat.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or os.access(path, os.W_OK):
+        raise ValueError(f"{label} is writable by the gateway user")
+    parts = path.parts
+    if len(parts) > 1 and parts[1] not in _SYSTEM_ROOT_DIRS:
+        raise ValueError(
+            f"{label} is owned by an unmapped user outside the system directories"
+        )
 
 
 def check_provider_path_component(path: Path, *, label: str, uid: int, strict: bool) -> None:
@@ -476,15 +503,18 @@ def check_provider_path_component(path: Path, *, label: str, uid: int, strict: b
         path_stat = path.stat()
     except OSError as exc:
         raise ValueError("executable hierarchy is not accessible") from exc
+    if uid == 0 and _single_id_userns_root():
+        _check_single_id_userns_component(path, path_stat, label=label, strict=strict)
+        return
     if strict:
-        if path_stat.st_uid != 0 and not _is_unmapped_owner(path_stat.st_uid):
+        if path_stat.st_uid != 0:
             raise ValueError(f"{label} is not root-owned")
         if path_stat.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or os.access(path, os.W_OK):
             raise ValueError(f"{label} is writable by the gateway user")
         return
     # Relaxed policy: the gateway user's own installs are fine; a binary owned
     # by a third account or writable by the whole host is not.
-    if path_stat.st_uid not in (0, uid) and not _is_unmapped_owner(path_stat.st_uid):
+    if path_stat.st_uid not in (0, uid):
         raise ValueError(f"{label} is owned by another user (uid {path_stat.st_uid})")
     if path_stat.st_mode & stat.S_IWOTH:
         # A world-writable DIRECTORY is tolerated when it is sticky (`/tmp`,
