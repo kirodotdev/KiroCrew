@@ -214,7 +214,11 @@ async def run(
         await self._workflow_rebind(run)
         await self._apersist_runs()  # persist immediately so crash recovery works
         await self._notify(
-            "Task started", f"Spec: `{spec_path.name}`\nWorks in: `{task_dir}`", run=run
+            "Task started",
+            f"Spec: `{spec_path.name}`\nStarted for: `{task_dir}`\n"
+            "In a git repository the steps work in a separate copy on a new branch, when one can "
+            "be made.",
+            run=run,
         )
         if source == "yaml":
             run.tasks = _decompose_yaml_with_audit(

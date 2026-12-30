@@ -1104,15 +1104,15 @@ class TestTaskRunTool:
         assert p.call_args.args[1]["source"] == "mcp"
         assert out == "Task runner started: " + "s" * 80
 
-    def test_the_reply_names_the_folder_the_run_works_in(self) -> None:
+    def test_the_reply_names_the_folder_the_run_was_started_for(self) -> None:
         reply = {"ok": True, "work_dir": "/crew/work/spec"}
         with patch.object(mcp_core, "_resolve_session_key", return_value="dashboard:c"):
             with patch.object(mcp_core, "_post", return_value=reply):
                 out = _call_tool_inner("task_run", {"spec": "/repo/spec.md"})
         assert out.startswith("Task runner started: /repo/spec.md\n")
-        assert "work in this folder: /crew/work/spec\n" in out
-        assert "not to the spec's folder" in out
-        assert "when one can be made for the run, and else straight into this folder" in out
+        assert "started for this folder: /crew/work/spec\n" in out
+        assert "not the spec's folder" in out
+        assert "a separate copy of it on a new branch, when one can be made, and else" in out
 
     def test_a_backend_error_is_surfaced(self) -> None:
         with patch.object(mcp_core, "_resolve_session_key", return_value="dashboard:c"):

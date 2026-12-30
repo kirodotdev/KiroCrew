@@ -106,11 +106,12 @@ def task_run(name: str, args: dict[str, Any]) -> str:
         safe_folder, _ = redact_exfiltration_urls(folder)
         safe_folder, _ = redact_credentials(safe_folder)
         reply += (
-            f"\nIts steps work in this folder: {safe_folder}\n"
-            "Files they write by a relative path go there, not to the spec's folder or this "
-            "chat's project, unless it is the same folder. In a git repository they go to "
-            "a new branch when one can be made for the run, and else straight into this folder. "
-            "Tell the user this folder."
+            f"\nIt was started for this folder: {safe_folder}\n"
+            "That is not the spec's folder or this chat's project, unless it is the same folder. "
+            "In a git repository the steps work in a separate copy of it on a new branch, when "
+            "one can be made, and else straight in this folder. Anywhere else they work straight "
+            "in this folder. Tell the user this folder, and about the branch if it is a git "
+            "repository."
         )
     return reply
 
