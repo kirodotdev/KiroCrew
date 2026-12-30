@@ -546,8 +546,8 @@ def test_a_session_is_shared_by_the_tier_its_process_runs_at(
     assert seen == [allowed]
 
 
-@pytest.mark.parametrize(("backend", "handed"), [("kas", True), ("codex", False)])
-def test_only_a_kas_session_is_handed_the_running_tier(backend, handed):
+@pytest.mark.parametrize("handed", [True, False])
+def test_only_a_harness_that_takes_it_is_handed_the_running_tier(handed):
     from types import SimpleNamespace
 
     from kiro_crew.acp import runtime_session_setup
@@ -560,14 +560,20 @@ def test_only_a_kas_session_is_handed_the_running_tier(backend, handed):
         return SessionExtras()
 
     runtime = SimpleNamespace(
-        acp_backend=backend,
         _spawn_sandbox_tier="strict",
         _sandbox_mode="standard",
         _agent_capabilities={},
-        _harness=SimpleNamespace(session_extras=session_extras),
+        _harness=SimpleNamespace(session_extras=session_extras, takes_sandbox_tier=handed),
         _mcp_gateway_overlay=None,
         _work_dir=None,
         _refuse_if_loader_unreachable=lambda *_a: None,
     )
     asyncio.run(runtime_session_setup._kas_custom_agents(runtime, "a"))
     assert seen.get("sandbox_tier") == ("strict" if handed else None)
+
+
+def test_the_kas_harness_takes_the_running_tier_and_others_do_not():
+    from kiro_crew.acp.harness import harness_for
+
+    assert getattr(harness_for("kas"), "takes_sandbox_tier", False) is True
+    assert getattr(harness_for("codex"), "takes_sandbox_tier", False) is False
