@@ -1542,7 +1542,7 @@ _SYNC_IO_REACH_PENDING = frozenset({"resume", "slot_lifecycle"})
 
 #: Owners that define no coroutine, so the gate has nothing in them to reach.
 _SYNC_ONLY_OWNERS: frozenset[str] = frozenset(
-    {"send_binding", "slot_nest_parent", "slot_ownership"}
+    {"send_binding", "send_row_meta", "slot_nest_parent", "slot_ownership"}
 )
 
 

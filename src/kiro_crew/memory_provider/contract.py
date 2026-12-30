@@ -1017,7 +1017,7 @@ def _meta(value: object) -> dict[str, str]:
             raise ProviderInvalidResponse("meta pairs must be strings")
         if len(item) > MAX_META_VALUE:
             raise ProviderInvalidResponse(
-                f"meta {key!r} is longer than {MAX_META_VALUE} characters"
+                f"a meta value is longer than {MAX_META_VALUE} characters"
             )
         out[key] = item
     return out

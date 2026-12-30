@@ -36,6 +36,7 @@ DELETE /api/memory/provider/bench/runs/{id}
 DELETE /api/memory/provider/items/{id}
 DELETE /api/memory/provider/migrations/{id}
 DELETE /api/projects/{id}
+DELETE /api/remote-mcp-share
 DELETE /api/workflows/kas/recipes
 DELETE /v1/crew/artifacts/{artifact_id}
 DELETE /v1/conversations/{conversation_id}
@@ -321,6 +322,9 @@ POST /api/agent-ask/open
 POST /api/agent-ask/watch
 POST /api/agent-ask/{ask_id}/wait
 POST /api/agent-ask/{ask_id}/withdraw
+POST /api/agent-decision/open
+POST /api/agent-decision/{card_id}/withdraw
+POST /api/agent-decision/list
 POST /api/agent-panel/dashboard/apply
 POST /api/agent-panel/dashboard/preview
 POST /api/agent-panel/dashboard/record
@@ -531,6 +535,7 @@ POST /api/project-scaffold/create
 POST /api/project-scaffold/scan
 POST /api/projects
 POST /api/relay-viewer/token
+POST /api/remote-mcp-share
 POST /api/resource-subscriptions
 POST /api/resource-subscriptions/operator
 POST /api/resource-subscriptions/remove

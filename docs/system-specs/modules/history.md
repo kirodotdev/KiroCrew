@@ -2334,6 +2334,9 @@ no longer destroy older turns.
 - **Live window**: all of `slot.messages` (small, bounded by the 10000-message
   cap). A save whose file, metadata line and saved rows are unchanged since its own
   last committed write appends only the new rows (`transcript_merge.appendable_tail`).
+  A caller's snapshot that retires no row (`retired_rows=[]`, a decision card's answer)
+  only adds rows, so it is written the same way and does not advance
+  `rotation_generation`.
   Only rows a save writes are compared (`dashboard/row_digests.py`): the pieces of a
   streaming reply and a turn's `done` come and go without a line in the file, and a
   trim at the cap moves the count of file lines. `row_digest` feeds its hash at most
@@ -3091,7 +3094,12 @@ no longer destroy older turns.
   with the swap record read before the re-copy, since the event loop may
   apply and clear it meanwhile);
   a caller's own `messages` snapshot cannot be re-taken, so that save is refused
-  and the caller re-decides.
+  and the caller re-decides. A decision card's answer row uses the same guard: it
+  is written as a private snapshot before memory holds it, and its commit
+  publishes a swap that adds the row (`AppliedSwap.added`), so a save that copied
+  the window before that write re-takes it with the row (matched by `meta.mid`,
+  since memory appends its own copy), placed after the row the write followed
+  (`AppliedSwap.after`), instead of writing it away.
 - **Rewrite-vs-takeover ordering** (`TruncationClaim`, `slot_registry.py`): a
   same-name close-and-recreate that resumes the SAME transcript is not
   serialized against the per-session lock — the cleanup pops

@@ -24,6 +24,7 @@ from memory_provider_helpers import fixture_provider
 from kiro_crew.dashboard.handlers import memory_provider as handlers
 from kiro_crew.memory_provider import conformance
 from kiro_crew.memory_provider.contract import (
+    MAX_META_VALUE,
     MAX_REASON,
     BlockingProvider,
     Capabilities,
@@ -65,6 +66,22 @@ def test_a_timestamp_in_milliseconds_names_the_field_on_each_row_it_fails(
     for name in failed:
         assert rows[name]["detail"] == "created_at must be Unix time in seconds"
     assert not any(text in row["detail"] for row in rows.values())
+
+
+def test_a_meta_key_whose_value_is_too_long_never_shows_in_a_row(monkeypatch, tmp_path) -> None:
+    # Over the fixture app's real wire: the stored item's meta key holds a token and its
+    # value runs past MAX_META_VALUE. The rows name the cap, never the provider's key.
+    token = github_classic()
+    item = {"id": "m1", "kind": "fact", "text": "a fact", "created_at": 1_700_000_000}
+    item["meta"] = {token: "v" * (MAX_META_VALUE + 1)}
+    data = tmp_path / "provider.json"
+    store = {"stores": {"conformance": {"m1": item}}, "keys": {}, "next": 2, "calls": []}
+    data.write_text(json.dumps(store), encoding="utf-8")
+    with fixture_provider(monkeypatch, data) as served:
+        rows = _rows(asyncio.run(conformance.run(served.fixture)))
+    assert "context" in _failed(rows)
+    assert rows["context"]["detail"] == f"a meta value is longer than {MAX_META_VALUE} characters"
+    assert not any(token in row["detail"] for row in rows.values())
 
 
 class _Stub(BlockingProvider):
