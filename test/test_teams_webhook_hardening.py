@@ -34,6 +34,8 @@ because none of them is visible from the handler:
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -49,7 +51,12 @@ from kiro_crew.dashboard.token_auth import (
     TEAMS_WEBHOOK_PATH,
     is_csrf_exempt,
 )
-from kiro_crew.teams.client import TEAMS_ACTIVITY_REQUEST_KEY, TEAMS_MAX_ACTIVITY_BYTES
+from kiro_crew.teams.client import (
+    TEAMS_ACTIVITY_REQUEST_KEY,
+    TEAMS_MAX_ACTIVITY_BYTES,
+    JwtValidator,
+    TeamsClient,
+)
 
 
 class _FakeContent:
@@ -322,6 +329,7 @@ class TestActivityRouteHardening:
     @staticmethod
     def _request(**kwargs: Any) -> _FakeRequest:
         state = kwargs.pop("state", None)
+        kwargs.setdefault("headers", {"Authorization": "Bearer wrong"})
         req = _FakeRequest(**kwargs)
         req.app = {"state": state}
         return req
@@ -485,6 +493,114 @@ class TestActivityRouteHardening:
         assert resp.body is not None and b"auth_throttled" in resp.body
         # Throttled before delegating: the point is to avoid the JWKS fetch.
         assert calls == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {},
+            {"Authorization": "Basic dXNlcjpwYXNz"},
+            {"Authorization": "Bearer"},
+            {"Authorization": "Bearer   "},
+            {"X-KiroCrew-Token": "wrong"},
+        ],
+    )
+    async def test_no_bearer_is_refused_before_everything_and_never_counted(
+        self, headers: dict[str, str]
+    ) -> None:
+        """A page in the operator's browser can POST here but cannot attach a bearer:
+        401 before the throttle, the body read and the delegate, and never counted."""
+        calls: list[Any] = []
+
+        async def _delegate(request: Any) -> web.Response:
+            calls.append(request)
+            return web.Response(status=401)
+
+        state = _State(_delegate)
+        big = b"x" * (TEAMS_MAX_ACTIVITY_BYTES + 1)
+        for _ in range(webhooks._AUTH_FAIL_LIMIT + 1):
+            req = self._request(state=state, headers=headers, body=big)
+            req.content = None  # reading the body would raise
+            assert (await messaging.api_teams_activity(req)).status == 401
+        assert calls == [] and webhooks._auth_failures == {}
+        for _ in range(webhooks._AUTH_FAIL_LIMIT):
+            await messaging.api_teams_activity(self._request(state=state))
+        assert (await messaging.api_teams_activity(self._request(state=state))).status == 429
+        for extra in ({}, {"X-Forwarded-For": "198.51.100.7"}):
+            req = self._request(state=state, headers={**headers, **extra})
+            assert (await messaging.api_teams_activity(req)).status == 401
+        assert len(calls) == webhooks._AUTH_FAIL_LIMIT
+        assert list(webhooks._auth_failures) == ["203.0.113.9"]
+        off = self._request(state=_State(None), headers=headers)
+        assert (await messaging.api_teams_activity(off)).status == 503
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("remote", ["203.0.113.9", None])
+    async def test_the_early_401_and_its_audit_row_equal_the_clients_own(
+        self,
+        remote: str | None,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Holds the route's copy to what ``TeamsClient.on_activity`` answers and audits."""
+        loop_thread, threads = threading.get_ident(), []
+        theirs_sink, ours_sink = MagicMock(), MagicMock()
+        ours_sink.log_api_access.side_effect = lambda **_: threads.append(threading.get_ident())
+        monkeypatch.setattr("kiro_crew.teams.client.sel", lambda: theirs_sink)
+        monkeypatch.setattr(messaging, "_sel", lambda: ours_sink)
+        monkeypatch.setattr("kiro_crew.sel.sel_is_warm", lambda: True)
+        validator = JwtValidator("app", signing_key_getter=lambda token: "no-key")
+        client = TeamsClient(app_id="app", app_password="pw", validator=validator)
+        state = _State(client.on_activity)
+
+        theirs = await client.on_activity(self._request(headers={}, remote=remote))
+        ours = await messaging.api_teams_activity(
+            self._request(state=state, headers={}, remote=remote)
+        )
+        assert (ours.status, ours.text, dict(ours.headers)) == (
+            theirs.status,
+            theirs.text,
+            dict(theirs.headers),
+        )
+        assert len(theirs_sink.log_api_access.call_args_list) == 1
+        assert ours_sink.log_api_access.call_args_list == theirs_sink.log_api_access.call_args_list
+        # A warm log takes the row on the loop: no thread hop for a flood to buy.
+        assert threads == [loop_thread]
+        ours_sink.log_api_access.side_effect = RuntimeError("sink down")
+        ours = await messaging.api_teams_activity(self._request(state=state, headers={}))
+        assert ours.status == 401 and "could not audit" in caplog.text
+        # A cold log: the row is written on a worker and the answer waits for it.
+        loop = asyncio.get_running_loop()
+        started, release, let_go, due = loop.create_future(), threading.Event(), [], []
+
+        def _slow_write(**_: Any) -> None:
+            threads.append(threading.get_ident())
+            loop.call_soon_threadsafe(lambda: started.done() or started.set_result(None))
+            let_go.append(release.wait(3))
+
+        ours_sink.log_api_access.side_effect = _slow_write
+        monkeypatch.setattr("kiro_crew.sel.sel_is_warm", lambda: False)
+        rows = ours_sink.log_api_access.call_count
+        pending = asyncio.ensure_future(
+            messaging.api_teams_activity(self._request(state=state, headers={}))
+        )
+        await asyncio.wait({started, pending}, return_when=asyncio.FIRST_COMPLETED)
+        assert started.done() and not pending.done()
+        # The write is still running. Put the loop's clock a day on, so that a timer
+        # set for this request is due, and turn the loop: it is still not answered.
+        loop.call_later(3600, due.append, "ours")
+        a_day_on = loop.time() + 86400
+        with monkeypatch.context() as clock:
+            clock.setattr(loop, "time", lambda: a_day_on)
+            for _ in range(20):
+                turn = loop.create_future()
+                loop.call_soon(turn.set_result, None)
+                await turn
+        assert due == ["ours"] and not pending.done()
+        release.set()
+        assert (await pending).status == 401 and threads[-1] != loop_thread
+        assert ours_sink.log_api_access.call_count == rows + 1  # one row, as the client's
+        assert let_go == [True]  # the write ended because it was let go, not at its cap
 
     @pytest.mark.asyncio
     async def test_throttle_is_per_source(self) -> None:

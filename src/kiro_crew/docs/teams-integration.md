@@ -265,9 +265,11 @@ of auto-approval, so anything denied by policy stays denied.
   check, for `POST` only**, because it performs its own Bot Framework JWT
   validation — signature against the Bot Framework signing keys, `aud` equal to
   your App ID, issuer, and expiry (with the standard five-minute clock skew). A
-  request with a missing or invalid token is rejected with `401` before the
-  activity is acted on — the body is read and parsed first, under a size cap, so
-  that the route can bound it. The exemption is required, not a convenience: the
+  request with no bearer token, as the route reads one
+  (`crew_api_auth.bearer_credential`), is rejected with `401` before the route
+  reads its body. One whose bearer token is invalid is rejected with `401`
+  before the activity is acted on — its body is read and parsed first, under a
+  size cap, so that the route can bound it. The exemption is required, not a convenience: the
   Connector is a server-to-server caller that sends no `Origin` header, and the
   CSRF check has no setting that would admit it.
 - The activity's `channelId` is checked **positively** against `msteams`. An Azure
@@ -277,8 +279,10 @@ of auto-approval, so anything denied by policy stays denied.
 - The reply target is bound to the `serviceUrl` **inside the validated token**, so
   a replayed activity cannot redirect your bot's credential at another host.
 - The request body is size-capped and a redelivered activity is dropped as a
-  duplicate. Repeated failed authentications are throttled **when the gateway is
-  reached directly**; the throttle is skipped for a proxied request (it would
+  duplicate. Repeated failed authentications with a bearer token
+  (`crew_api_auth.bearer_credential`) are throttled **when the gateway is reached
+  directly** (a request with none is refused without being counted); the
+  throttle is skipped for a proxied request (it would
   otherwise key on the proxy), so the JWKS refetch an unknown signing key triggers
   is rate-limited separately, next to the fetch itself.
 - Authorization is **deny-by-default** on both the allow-list and the conversation
