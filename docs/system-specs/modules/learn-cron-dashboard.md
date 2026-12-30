@@ -5769,11 +5769,16 @@ Contract:
   you only after this turn ends, so end the turn instead of waiting again. If the
   user asked for this at a set time and you have 'schedule', first schedule it in
   the <n>s left: else it is lost. Was waiting for: <reason>` for a queued entry, and `Wait ended early after …: a
-  background job of this session ended, and you read its result next. Wait again
-  only for something other than that job. Was waiting for: <reason>` for a job's
-  end. For a job that still runs, `Wait ended at once, after …: a background job of
+  background job of this session ended, and you read its result next. … Was waiting
+  for: <reason>` for a job's end. For a job that still runs, `Wait ended at once, after …: a background job of
   this session still runs, and its end reaches you by itself, …` tells the agent to do
   first the later steps that do not need the job's whole result, then to end the turn.
+  Both send a time the user set to `schedule`, as the tool's own description does, since a
+  message of the user ends a sleep and not a schedule, and keep a second `wait` for a session
+  whose `schedule` is missing or refused, and for a state nothing checks (`_WAIT_AGAIN`).
+  A conductor's spec approves `wait` in advance and not `schedule`, so these three ends
+  carry `{"end_wait_conductor": true}` for it (`live_turn._end_reason_fields`) and their text
+  sends it back to `wait` alone: a card in a patrol nobody watches is answered by nobody.
   A cancelled sleep returns no text.
 - **`until_pid`** (optional int) ends the sleep when that process exits. The
   check is a local `platform_compat.pid_exists` call (a zombie counts as exited
