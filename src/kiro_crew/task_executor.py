@@ -445,7 +445,6 @@ async def execute_single_task(
                 commit_failed = True
                 logger.debug("Git commit failed for task %d", task.index, exc_info=True)
 
-        judged = await git_coord.snapshot(run, task.commit_sha) if run.branch_name else ""
         # Passed only when set, so the common call keeps its existing shape.
         _review_kw = {"commit_failed": True} if commit_failed else {}
         review_ok = await self_review(
@@ -461,9 +460,6 @@ async def execute_single_task(
             success, review_unverified = False, True  # the review's own commands did it
         elif not review_ok:
             undone = False
-            # The review's own commands can change files, and a reset takes only some of that
-            # back: then no comparison tells whether the re-run made the rejected files again.
-            left = await git_coord.snapshot(run) if run.branch_name else ""
             if committed and run.branch_name:
                 try:
                     undone = await git_coord.revert_step(run, task)
@@ -471,7 +467,6 @@ async def execute_single_task(
                     logger.debug("Git revert before retry failed", exc_info=True)
             hint = task.resume_hint = rejected_step_hint(task.error, undone=undone)
             task.status = TaskStatus.FAILED
-            before = await git_coord.snapshot(run) if run.branch_name else ""
             success = await execute_task(
                 run,
                 task,
@@ -490,25 +485,32 @@ async def execute_single_task(
                 task.status = TaskStatus.REVIEWING
                 if await git_coord.left_run_branch(run, task, stopping):
                     success, review_unverified = False, True
-            if success and run.branch_name:
+            if success:
                 again = ""
-                try:
-                    again = await git_coord.commit_step(run, task)
-                except Exception:
-                    pass
-                if left != judged or await git_coord.re_run_needs_review(
-                    run, task, judged, left, before
-                ):
-                    # Rejected, and the re-run may still lack the work: it passes only when
-                    # the reviewer finds the task done in the files as they are.
-                    success = await self_review(
-                        run, task, sessions, agent, session_key, ctx=ctx, need_verdict=True
-                    )
-                    if not success:
-                        if again:  # this commit stays, so its changes are not gone
-                            hint = rejected_step_hint(task.error)
-                        task.status, task.resume_hint = TaskStatus.FAILED, hint
-                        review_unverified = task.error.startswith(_REVIEW_UNVERIFIED)
+                _review_kw = {}
+                if run.branch_name:
+                    try:
+                        again = await git_coord.commit_step(run, task)
+                    except Exception:
+                        _review_kw = {"commit_failed": True}  # no diff will show its files
+                # Rejected once, so it passes only on a clear verdict. Changed files do not
+                # show that the re-run succeeded: its report can still say that it failed.
+                task.status = TaskStatus.REVIEWING
+                success = await self_review(
+                    run,
+                    task,
+                    sessions,
+                    agent,
+                    session_key,
+                    ctx=ctx,
+                    need_verdict=True,
+                    **_review_kw,
+                )
+                if not success:
+                    if again or not run.branch_name:  # its changes are not gone
+                        hint = rejected_step_hint(task.error)
+                    task.status, task.resume_hint = TaskStatus.FAILED, hint
+                    review_unverified = task.error.startswith(_REVIEW_UNVERIFIED)
 
     if success:
         task.status = TaskStatus.PASSED
