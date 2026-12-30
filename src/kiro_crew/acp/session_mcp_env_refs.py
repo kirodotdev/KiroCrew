@@ -86,16 +86,18 @@ def in_session_env(method: Callable[[Any], _R]) -> Callable[[Any], _R]:
 def session_env_reference_names() -> frozenset[str]:
     """The names in the scope's session env that a reference may resolve to.
 
-    Under the same filters as every reference: a secret-, credential- or
-    scrub-named variable is not one.
+    Only a name the session overlay keeps (``rewriter_env.session_env_overlay``):
+    a credential-shaped, scrubbed or denied name is never relayed, even when the
+    gateway holds a value under it, because KAS would expand it from its own
+    environment, the session's.
     """
     own = _SESSION_ENV.get()
     if not own:
         return frozenset()
-    from kiro_crew.mcp_gateway.rewriter_env import _placeholder_key, _placeholder_source_env
+    from kiro_crew.mcp_gateway.rewriter_env import _placeholder_key, session_env_overlay
 
-    view = _placeholder_source_env(own)
-    return frozenset(k for k in own if _placeholder_key(k) in view)
+    kept = session_env_overlay(own)
+    return frozenset(k for k in own if _placeholder_key(k) in kept)
 
 
 def carries_env_reference(entry: Any) -> bool:

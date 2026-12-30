@@ -208,6 +208,11 @@ def _rewrite_inputs_fingerprint(
     * ``mate_sources`` — present only on a pass that also rewrites the crewmate
       files (:mod:`kiro_crew.mcp_gateway.mate_overlays`): their folder, the
       accepted files' signatures, and whether that set was fully established.
+
+    Not an input: ``rewriter_env.session_env_overlay`` and
+    ``credential_shaped_env_key`` import the fixed ``agent.env`` name tables, but
+    only a session's own array calls them (with a session env); the pass never
+    passes one, so they change nothing it writes.
     """
     sources: dict[str, list[Any] | None] = {
         p.name: _source_sig(p)

@@ -369,9 +369,10 @@ def warn_unset_env_placeholders(
         _placeholder_source_env,
         _placeholder_value,
     )
+    from kiro_crew.mcp_gateway.rewriter_env import with_session_env
 
     routed_view = _placeholder_source_env()
-    session_view = _placeholder_source_env(session_env) if session_env else routed_view
+    session_view = with_session_env(routed_view, session_env) if session_env else routed_view
     stubs = {
         e.get("name")
         for e in (wire_servers if isinstance(wire_servers, (list, tuple)) else ())

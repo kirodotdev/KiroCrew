@@ -626,7 +626,10 @@ credentials occupy. An unknown provider defaults to *not* self-sandboxing.
 **Env expansion reads the session's own environment too.** Wherever a column above
 says Crew expands a reference (`acp/session_mcp_env_refs.py`), the view is the
 gateway's environment and `agent.env` with the session's extra environment laid
-over them, under the same filters, as the launch lays it over the harness child
+over them, as the launch lays it over the harness child; a session name that
+`agent.env` would refuse (a credential, `PATH`, `KIROCREW_*`, a harness home) or
+the scrub removes is left out
+(`rewriter_env.session_env_overlay`)
 (`session_env`, opened by `AcpClient._resolve_session_mcp_servers` and
 `AcpRuntime._mirrored_session_mcp`; a shared runtime's sharing key holds that
 environment). On KAS such a name is relayed by name instead. The pooled rewrite

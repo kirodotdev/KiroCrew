@@ -25,7 +25,11 @@ from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.kas_agents import to_client_custom_agent
 from kiro_crew.acp.mcp_ref_guard import warn_unset_env_placeholders
 from kiro_crew.acp.runtime import AcpRuntime
-from kiro_crew.acp.session_mcp_env_refs import session_env, session_env_reference_names
+from kiro_crew.acp.session_mcp_env_refs import (
+    expand_entry_env,
+    session_env,
+    session_env_reference_names,
+)
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -43,8 +47,8 @@ _NAME = "PROBE_SESSION_ONLY_URL"
 
 
 @pytest.fixture(autouse=True)
-def _gateway_lacks_the_name(monkeypatch):
-    monkeypatch.delenv(_NAME, raising=False)
+def _gateway_lacks_the_name(_floor_monkeypatch):
+    _floor_monkeypatch.delenv(_NAME, raising=False)
 
 
 def _probe_env(backend: str) -> list[dict]:
@@ -168,6 +172,45 @@ def test_the_unset_reference_guard_reads_the_session_env():
     assert judge({"AWS_SESSION_TOKEN": "x"}) == judge(None)
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "PROBE_API_KEY",
+        "probeAccessToken",
+        "PYTHONHOME",
+        "PATH",
+        "CODEX_HOME",
+        "KIROCREW_RUNTIME_AGENT_ENV",
+    ],
+)
+def test_a_session_name_the_child_never_sees_as_given_is_not_read(name, monkeypatch):
+    """A credential-shaped, scrubbed or rewritten session name resolves from the gateway."""
+    monkeypatch.setenv(name, "gateway-value")
+    with session_env({name: "session-value"}):
+        assert session_env_reference_names() == frozenset()
+        out = expand_entry_env("probe", {"command": "/bin/probe", "env": {"X": "${" + name + "}"}})
+    assert "session-value" not in str(out)
+
+
+def test_the_guard_reads_the_gateway_view_once(monkeypatch):
+    """The session overlay is laid in memory, so no second config read runs on the loop."""
+    from kiro_crew.mcp_gateway import rewriter_env
+
+    calls: list[int] = []
+    real = rewriter_env._configured_agent_env
+    monkeypatch.setattr(rewriter_env, "_configured_agent_env", lambda: calls.append(1) or real())
+    spec = {"mcpServers": {"probe": {"command": "/bin/probe", "env": {"X": "${" + _NAME + "}"}}}}
+    warn_unset_env_placeholders(
+        spec,
+        [{"name": "probe", "command": "/bin/probe", "env": []}],
+        backend=ACP_BACKEND_CODEX,
+        agent="a",
+        child_env=(),
+        session_env={_NAME: "http://127.0.0.1:1/mcp"},
+    )
+    assert calls == [1]
+
+
 def test_both_session_start_guards_pass_the_session_env(tmp_path):
     """The client and the runtime judge the array with the session's own env."""
     from types import SimpleNamespace
@@ -282,6 +325,12 @@ class TestKas:
     def test_a_credential_name_is_not_relayed(self):
         with session_env({"AWS_SESSION_TOKEN": "not-a-real-token"}):
             assert self._env({"X": "${AWS_SESSION_TOKEN}"}) is None
+
+    def test_a_credential_name_is_not_relayed_even_when_the_gateway_holds_it(self, monkeypatch):
+        """KAS would expand a relayed name from its own env, which is the session's."""
+        monkeypatch.setenv("PROBE_API_KEY", "gateway-value")
+        with session_env({"PROBE_API_KEY": "session-value"}):
+            assert self._env({"K": "${PROBE_API_KEY}"}) is None
 
     def test_the_runtime_projects_inside_its_own_env(self, tmp_path):
         """Both session/new and session/load project through ``_kas_custom_agents``."""
