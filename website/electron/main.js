@@ -697,8 +697,7 @@ const gateway = createGatewaySupervisor({
     windows?.menu.setSharingMenu(menuVisibility(state));
   },
   // A successor handoff exits with app.exit, which skips `before-quit`.
-  rememberRelaunchWindows: () => windows?.connectionWindows.rememberOnQuit(true) ?? false,
-  forgetRelaunchWindows: () => { windows?.connectionWindows.rememberOnQuit(false); },
+  keepRelaunchWindows: () => windows?.connectionWindows.keepForSuccessor() ?? null,
 });
 // No borrowed session cookie goes to a `localhost` port the gateway reports as shared.
 setSharedPortCheck((url) => gateway.loopbackNameUncovered(url));

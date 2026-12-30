@@ -3,7 +3,8 @@
 // A confirmed successor handoff ends this instance with app.exit(0), which skips
 // `before-quit`, the only other writer of the relaunch window list. The handoff
 // keeps the open connection windows itself, so the successor reopens them, and
-// drops them again when the handoff fails and this instance stays (#62209).
+// puts the record back as it was when the handoff fails and this instance
+// stays (#62209).
 
 const { EventEmitter } = require("node:events");
 const path = require("node:path");
@@ -37,9 +38,10 @@ function fakeWindow() {
 
 // `served` decides whether the port answers: false for the pre-spawn probe,
 // then whatever the test sets once the successor runs.
-function harness({ owner = "kirocrew" } = {}) {
+function harness({ owner = "kirocrew", unread } = {}) {
   const state = { served: false, exits: [], failures: [], timers: [], copy: null, quitting: false };
   const store = memoryStore();
+  if (unread) store.set(STORE_KEY, unread);
   const windows = createRelaunchWindows({ store });
   windows.track(fakeWindow(), 5480);
   windows.track(fakeWindow(), 5490);
@@ -84,8 +86,7 @@ function harness({ owner = "kirocrew" } = {}) {
     setLivenessMonitor: () => {},
     setTimeoutFn: (fn, ms) => { const timer = { fn, ms }; state.timers.push(timer); return timer; },
     clearTimeoutFn: (timer) => { state.timers = state.timers.filter((other) => other !== timer); },
-    rememberRelaunchWindows: () => windows.rememberOnQuit(true),
-    forgetRelaunchWindows: () => { windows.rememberOnQuit(false); },
+    keepRelaunchWindows: () => windows.keepForSuccessor(),
   });
   const begin = async () => {
     void handoff.relaunchViaConfirmedSuccessor((outcome) => state.failures.push(outcome.reason));
@@ -147,5 +148,41 @@ test("a busy port keeps nothing, since no successor is started", async () => {
   const copy = await begin();
   assert.equal(copy, null);
   assert.deepEqual(state.failures, ["port-busy"]);
+  assert.equal(store.get(STORE_KEY), undefined);
+});
+
+test("a list this launch has not restored yet is kept ahead of the open windows", async () => {
+  const { store, begin } = harness({ unread: [17892] });
+  await begin();
+  assert.deepEqual(store.get(STORE_KEY), [17892, 5480, 5490]);
+});
+
+test("a failed handoff puts back the list this launch has not restored yet", async () => {
+  const { state, store, begin } = harness({ unread: [17892] });
+  const copy = await begin();
+  copy.emit("exit", 1, null);
+  assert.deepEqual(state.failures, ["successor-failed"]);
+  assert.deepEqual(store.get(STORE_KEY), [17892]);
+});
+
+test("handoffs in flight at once count each window once and keep the record until the last fails", () => {
+  const store = memoryStore();
+  store.set(STORE_KEY, [17892]);
+  const windows = createRelaunchWindows({ store });
+  windows.track(fakeWindow(), 5480);
+  const undoFirst = windows.keepForSuccessor();
+  const undoSecond = windows.keepForSuccessor();
+  assert.deepEqual(store.get(STORE_KEY), [17892, 5480]);
+  undoFirst();
+  undoFirst();
+  assert.deepEqual(store.get(STORE_KEY), [17892, 5480], "the other handoff still needs it");
+  undoSecond();
+  assert.deepEqual(store.get(STORE_KEY), [17892]);
+});
+
+test("a handoff with no window open and no unread list writes nothing", () => {
+  const store = memoryStore();
+  const windows = createRelaunchWindows({ store });
+  assert.equal(windows.keepForSuccessor(), null);
   assert.equal(store.get(STORE_KEY), undefined);
 });
