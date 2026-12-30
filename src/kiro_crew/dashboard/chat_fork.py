@@ -631,7 +631,8 @@ async def api_chat_slot_fork(
             },
             status=400,
         )
-    dash_cfg = (await asyncio.to_thread(KiroCrewConfig.load)).dashboard
+    cfg = await asyncio.to_thread(KiroCrewConfig.load)
+    dash_cfg = cfg.dashboard
     if direction == _FORK_DIRECTION_TAIL and not dash_cfg.tail_fork_enabled:
         # Server-side gate: tail-fork requested but disabled in config —
         # fall back to a normal head-fork rather than reject the request outright.
@@ -723,6 +724,12 @@ async def api_chat_slot_fork(
         return _sandboxed.not_own_session()
     if isinstance(result, web.Response):
         return result
+    if not (request_app or cron_creator or request.get(_sandboxed.OWN_SESSION_KEY)):
+        # A person's fork opens on the mode they picked on the source, never above it;
+        # an app's, a cron's or an agent's stays on Normal.
+        from kiro_crew.dashboard.chat_default_mode import seed_fork
+
+        await seed_fork(state, request, source.slot, result.slot, cfg, source.execution)
     return web.json_response(
         {
             "ok": True,

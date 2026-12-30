@@ -125,6 +125,7 @@ starts today:
 | Owner's New chat in the dashboard, plain | the setting |
 | Owner's chat on a crewmate | unchanged (the crewmate's Profile seed) |
 | Owner's create naming its own `start_mode` (`kirocrew chat --headless --approval-mode trust`) | that mode, through the same gate, clamp and seed, a crewmate's chat included |
+| Owner's fork in the dashboard (`POST /api/chat/slots/{slot}/fork`) | the mode the owner picked on the source chat, never the setting, through the same gate, clamp and seed (`chat_default_mode.seed_fork`) |
 | A Shared Crew teammate's new chat | unchanged (Normal) |
 | Agent `session_create`, `session_fork`, Ultra Mode members | unchanged (the creator's posture, `approval_inheritance`) |
 | A crewmate's dispatched worker | unchanged (the Profile) |

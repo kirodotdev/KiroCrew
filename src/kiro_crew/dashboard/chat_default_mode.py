@@ -31,6 +31,12 @@ A create may also name its own start mode (``start_mode``: ``trust_reads`` or ``
 which ``kirocrew chat --headless --approval-mode trust`` sends. It takes the same gate, clamp
 and seed in place of the stored mode, and, being the caller's choice for this one chat,
 it also reaches a crewmate's chat.
+
+A person's fork (``POST /api/chat/slots/{slot}/fork``, :func:`seed_fork`) takes the same
+gate and seed, with the mode they picked on the source chat (:func:`fork_carried_mode`)
+in place of the stored one. A source with no such pick forks to Normal, so a fork never
+holds more than its source. An app's, a cron's and an agent's fork never call it, so
+they open on Normal as before.
 """
 
 from __future__ import annotations
@@ -109,18 +115,65 @@ def _audit_teammate_seed(teammate: str, slot: Any, mode: str) -> None:
         logger.warning("SEL audit failed for a teammate's new chat start mode")
 
 
+def fork_carried_mode(state: Any, source: Any) -> str:
+    """The mode a person picked on *source* that their fork of it opens on, else ``""``.
+
+    Only a pick that is the person's own: an owner-set Trust (not a card-scoped one), a
+    Reads, or Approve for me. A posture *source* inherited from the agent that created
+    it is no one's pick, so it is never carried.
+    """
+    if getattr(source, "_posture_inherited", False) is True:
+        return ""
+    if getattr(source, "_trust", False) is True:
+        owner_set = getattr(source, "_trust_owner_set", False) is True
+        return "trust" if owner_set and not getattr(source, "_trust_card_scoped", False) else ""
+    if getattr(source, "_trust_reads", False) is True:
+        return "trust_reads"
+    from kiro_crew.dashboard.approve_for_me import approve_for_me_keys
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key
+
+    if effective_session_key(source) in approve_for_me_keys(state):
+        return "approve_for_me"
+    return ""
+
+
+async def seed_fork(
+    state: Any, request: Any, source: Any, child: Any, cfg: Any, execution: Any
+) -> None:
+    """Put a person's just-made fork *child* of *source* on the mode they picked there.
+
+    When *source* holds no pick of theirs, *child* stays on Normal: the stored start
+    mode is not used, so a fork never holds more than its source. Same gate, clamp and
+    seed as :func:`seed_new_chat`. Never raises.
+    """
+    carried = fork_carried_mode(state, source)
+    if not carried:
+        return
+    await seed_new_chat(state, request, child, cfg, execution, carried=carried)
+    state.push_slots_update()
+
+
 async def seed_new_chat(
-    state: Any, request: Any, slot: Any, cfg: Any, execution: Any, requested: Any = None
+    state: Any,
+    request: Any,
+    slot: Any,
+    cfg: Any,
+    execution: Any,
+    requested: Any = None,
+    *,
+    carried: str = "",
 ) -> str:
     """Put the owner's just-created plain chat *slot* on the stored start mode.
 
     *execution* is the selection the create just recorded. *requested* is the create's
     own ``start_mode`` as sent; when set it replaces the stored mode, and a value that
-    is not ``trust_reads`` or ``trust`` seeds nothing. Returns ``"policy"`` when the
+    is not ``trust_reads`` or ``trust`` seeds nothing. *carried* is a fork's mode from
+    its source (:func:`fork_carried_mode`); it replaces the stored mode and is handled
+    as the stored mode is. Returns ``"policy"`` when the
     ``approval_modes`` ceiling holds the chat below the mode, else ``""``. Never
     raises: a failed seed leaves the chat on Normal and the create stands.
     """
-    mode = requested if requested else configured_mode(cfg)
+    mode = requested if requested else (carried or configured_mode(cfg))
     owner = _owner_browser_request(request)
     teammate = "" if owner else _teammate_seeder(request, slot)
     if not (owner or teammate):

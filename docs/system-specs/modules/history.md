@@ -2466,6 +2466,17 @@ no longer destroy older turns.
   a temporary chat neither. Each sends the `direction="head"` request with
   `memory_mode`, and the new chat shows the usual incognito or temporary badge
   from the response's `memory_mode`.
+- **A fork's approval mode**: a person's fork through `POST
+  /api/chat/slots/{slot}/fork` opens on the mode they picked on the source chat
+  (an owner-set Trust that is not card-scoped, Reads, or Approve for me;
+  `chat_default_mode.fork_carried_mode`), and never above it: a source with no such
+  pick forks to Normal, whatever `dashboard.default_approval_mode` says. It goes
+  through `chat_default_mode.seed_new_chat`,
+  so it takes that seed's gate (the owner's or an admitted teammate's own browser),
+  policy clamp and crewmate skip. A posture the source only inherited from the agent
+  that created it is never carried, and a fork an app, a cron or a sandboxed agent
+  sends opens on Normal. The agent `session_fork` path keeps the creator's posture
+  (`approval_inheritance`).
 - **Fork into a new folder**: the same message menu lists "Fork into a new
   folder" last among the fork entries, for a chat that runs on this machine whose
   project is a git repository's own root (the project-git probe the follow-up
