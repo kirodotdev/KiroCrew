@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import logging
+import re
 import uuid
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
@@ -117,6 +118,28 @@ JSON:"""
 
 EXTRACTION_TIMEOUT = 60.0
 
+#: Longest whitespace run a prompt carries as written, far past any real indentation.
+#: Whitespace costs nothing in the chunk size, so a chunk can hold padding of any length:
+#: a longer run reaches the prompt as one space, or as one newline and the indent of the
+#: line after it, and the stored chunk keeps it.
+_MAX_SPACE_RUN = 1_000
+# The lookbehind starts a match only where a run begins, which keeps the scan linear.
+_LONG_SPACE_RUN = re.compile(r"(?<!\s)\s{%d,}" % (_MAX_SPACE_RUN + 1))
+
+
+def _collapsed(run: re.Match[str]) -> str:
+    """One space for a run on one line; else one newline and the next line's indent."""
+    text = run.group()
+    if "\n" not in text:
+        return " "
+    indent = text[text.rindex("\n") + 1 :]
+    return "\n" + (indent if len(indent) <= _MAX_SPACE_RUN else "")
+
+
+def _prompt_chunk(chunk: str) -> str:
+    """*chunk* as its extraction prompt carries it: each long whitespace run collapsed."""
+    return _LONG_SPACE_RUN.sub(_collapsed, chunk)
+
 
 def _empty_result() -> dict:
     return {"title": "", "entities": [], "relations": [], "category": "document", "summary": ""}
@@ -149,7 +172,7 @@ class EntityExtractor:
         try:
             nonce = uuid.uuid4().hex
             prompt = EXTRACTION_PROMPT.format(
-                chunk=chunk,
+                chunk=_prompt_chunk(chunk),
                 begin_marker=f"<<<BEGIN_UNTRUSTED_CHUNK_{nonce}>>>",
                 end_marker=f"<<<END_UNTRUSTED_CHUNK_{nonce}>>>",
             )
@@ -187,7 +210,7 @@ class EntityExtractor:
             nonce = uuid.uuid4().hex
             prompts.append(
                 EXTRACTION_PROMPT.format(
-                    chunk=chunks[i],
+                    chunk=_prompt_chunk(chunks[i]),
                     begin_marker=f"<<<BEGIN_UNTRUSTED_CHUNK_{nonce}>>>",
                     end_marker=f"<<<END_UNTRUSTED_CHUNK_{nonce}>>>",
                 )

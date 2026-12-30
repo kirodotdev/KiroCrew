@@ -56,8 +56,12 @@ def _mark_partial(chunks: list[dict], cut_start: int, document_lines: int) -> No
         chunk["partial"] = partial
 
 
-def _fit_cap(chunks: list[dict]) -> list[dict]:
-    """Merge neighbouring chunks so at most MAX_CHUNKS_PER_FILE remain."""
+def _fit_cap(chunks: list[dict], joins: list[str] | None = None) -> list[dict]:
+    """Merge neighbouring chunks so at most MAX_CHUNKS_PER_FILE remain.
+
+    ``joins[i]`` goes between chunks ``i - 1`` and ``i`` when they merge: nothing
+    between two slices of one cut run or line, else (and without *joins*) a newline.
+    """
     per, kept = _merge_plan(len(chunks))
     if per == 1:
         return chunks
@@ -66,9 +70,12 @@ def _fit_cap(chunks: list[dict]) -> list[dict]:
     merged: list[dict] = []
     for g in range(0, len(chunks), per):
         group = chunks[g : g + per]
+        content = group[0]["content"]
+        for k in range(g + 1, g + len(group)):
+            content += (joins[k] if joins else "\n") + chunks[k]["content"]
         merged.append(
             {
-                "content": "\n".join(c["content"] for c in group),
+                "content": content,
                 "section_title": next(
                     (c["section_title"] for c in group if c["section_title"]), None
                 ),
@@ -99,15 +106,23 @@ _UNSPACED = re.compile(
 )
 
 
+#: The most characters a run with no unspaced script is priced as one word (a word,
+#: a path, a URL, a hash). A longer run (minified code, base64, a long log line) is
+#: priced by its characters, like the rest of an unspaced run. A full piece
+#: ``_cut_run`` cuts at the default chunk size is longer than this, so it is still
+#: priced by its characters and an overlap taken from it is cut to the overlap budget.
+_LONG_RUN = 1000
+
+
 def _char_tokens(ch: str) -> float:
-    """Approximate tokens one character adds to a run holding unspaced script."""
+    """Approximate tokens one character adds to a run priced by its characters."""
     if _UNSPACED.match(ch):
         return 1.0
     return 0.0 if ch.isspace() else 0.25
 
 
 def _cost(text: str) -> tuple[int, float]:
-    """The plain-word count and the unspaced-run cost ``_word_count`` prices.
+    """The plain-word count and the cost of the runs ``_word_count`` prices by character.
 
     Both sum over whitespace-separated runs, so the cost of two texts joined by
     whitespace is the sum of their costs: a caller growing a text piece by piece
@@ -117,7 +132,7 @@ def _cost(text: str) -> tuple[int, float]:
     extra = 0.0
     for run in text.split():
         unspaced = len(_UNSPACED.findall(run))
-        if unspaced:
+        if unspaced or len(run) > _LONG_RUN:
             extra += unspaced + (len(run) - unspaced) / 4
         else:
             words += 1
@@ -129,10 +144,11 @@ def _price(words: int, extra: float) -> int:
 
 
 def _word_count(text: str) -> int:
-    """Approximate token count: 1 word ≈ 1.3 tokens, with unspaced runs counted.
+    """Approximate token count: 1 word ≈ 1.3 tokens, with long and unspaced runs counted.
 
-    Only a run holding unspaced script is priced per character (other characters
-    in it at about 4 per token); every other run is one word, however long.
+    A run holding unspaced script, or one longer than ``_LONG_RUN`` characters, is
+    priced per character (unspaced script at 1 token each, other characters at about
+    4 per token); every other run is one word.
     """
     return _price(*_cost(text))
 
@@ -158,7 +174,9 @@ def _span(text: str, piece: str, cursor: int) -> tuple[int, int]:
     words matches. Pieces come out in source order, so the piece is first tried
     where the next text after *cursor* begins (a linear check); only when it is
     not there is the earliest match searched for. Either way a word-split piece
-    is never placed on a later line that repeats the same words exactly.
+    is never placed on a later line that repeats the same words exactly. A
+    one-run piece found there is taken even when it ends inside a run, since
+    ``_cut_run`` cuts a long run into slices.
     """
     words = piece.split()
     if not words:
@@ -174,7 +192,7 @@ def _span(text: str, piece: str, cursor: int) -> tuple[int, int]:
             break
         pos += len(word)
     else:
-        if pos == len(text) or text[pos].isspace():
+        if pos == len(text) or text[pos].isspace() or len(words) == 1:
             return start, pos
     found = re.compile(r"\s+".join(map(re.escape, words))).search(text, cursor)
     if found is None:
@@ -186,7 +204,9 @@ def _heading_at(line: str) -> tuple[int, str | None] | None:
     """``(level, title)`` when *line* is an ATX heading, else None.
 
     A heading is 1-6 ``#`` followed by a space, a tab or the end of the line;
-    an empty title is None, and ``#tag`` is body text.
+    an empty title is None, and ``#tag`` is body text. A title longer than
+    ``_LONG_RUN`` characters (an inline data URI) is None too: every chunk of
+    the section carries its title, and the heading stays in the section's text.
     """
     rest = line.lstrip("#")
     level = len(line) - len(rest)
@@ -194,7 +214,8 @@ def _heading_at(line: str) -> tuple[int, str | None] | None:
         return None
     if rest and rest[0] not in " \t":
         return None
-    return level, rest.strip() or None
+    title = rest.strip()
+    return level, title if 0 < len(title) <= _LONG_RUN else None
 
 
 class HeadingAwareChunker:
@@ -230,6 +251,8 @@ class HeadingAwareChunker:
         located = located[:kept]
         raw_chunks: list[str] = []
         lines: list[tuple[int, int]] = []
+        # Whether each chunk starts, and whether it ends, inside a run ``_cut_run`` cut.
+        inside: list[tuple[bool, bool]] = []
         for g in range(0, len(located), per):
             group = located[g : g + per]
             if per == 1:
@@ -239,6 +262,13 @@ class HeadingAwareChunker:
             else:
                 raw_chunks.append("\n".join(piece[0] for piece in group))
             lines.append((group[0][3], group[-1][4]))
+            at, end = group[0][1], group[-1][2]
+            inside.append(
+                (
+                    0 < at < end and not text[at - 1].isspace(),
+                    at < end < len(text) and not text[end].isspace(),
+                )
+            )
 
         # Build result with overlap
         result = []
@@ -251,10 +281,20 @@ class HeadingAwareChunker:
                 # prev_words[-0:] is prev_words[0:] — i.e. the ENTIRE previous chunk,
                 # which would silently duplicate it into every subsequent chunk.
                 overlap_word_count = max(1, int(self.overlap / 1.3))
-                overlap_text = " ".join(prev_words[-overlap_word_count:])
-                # One unspaced "word" can be the whole previous chunk, so the tail
-                # is cut to the overlap budget instead of copying that chunk again.
-                if _word_count(overlap_text) > max(self.overlap, int(overlap_word_count * 1.3)):
+                overlap_words = prev_words[-overlap_word_count:]
+                starts_inside, ends_inside = inside[i - 1]
+                if starts_inside and len(overlap_words) == len(prev_words):
+                    # The first word is the rest of a cut run, priced as one word when
+                    # it is short: the whole words after it are the overlap, and it
+                    # is cut to the overlap budget only when it is the whole chunk.
+                    overlap_words = overlap_words[1:] or [_tail_within(prev_words[0], self.overlap)]
+                overlap_text = " ".join(overlap_words)
+                # One unspaced "word" can be the whole previous chunk, and a slice
+                # the chunk ends in can be priced as one word, so such a tail is cut
+                # to the overlap budget instead of copying that chunk again.
+                if ends_inside or _word_count(overlap_text) > max(
+                    self.overlap, int(overlap_word_count * 1.3)
+                ):
                     overlap_text = _tail_within(overlap_text, self.overlap)
                 content = overlap_text + "\n" + content
 
@@ -271,29 +311,37 @@ class HeadingAwareChunker:
             _mark_partial(result, dropped[0][3], dropped[-1][4])
         return result
 
-    def _recursive_split(self, text: str, separators: list[str]) -> list[str]:
-        """Recursively split text by separators until chunks fit target_size."""
+    def _recursive_split(
+        self, text: str, separators: list[str], cut: list[int] | None = None
+    ) -> list[str]:
+        """Recursively split text by separators until chunks fit target_size.
+
+        ``cut[0]`` counts the slices ``_cut_run`` has cut from the document so far;
+        a caller splitting one document in several calls passes the same list.
+        """
+        cut = [0] if cut is None else cut
         if _word_count(text) <= self.target_size:
             return [text.strip()] if text.strip() else []
 
         if not separators:
             # No more separators: group whole words, at most target/1.3 per piece.
-            # A run of unspaced script too large for one piece on its own is cut
-            # by character cost into slices of the source instead.
+            # A run priced by its characters that is too large for one piece on
+            # its own is cut by character cost into slices of the source instead.
             target_words = max(1, int(self.target_size / 1.3))
             chunks = []
             group: list[str] = []
             words = 0
             extra = 0
             for run in text.split():
-                run_cost = _word_count(run)
+                run_words, run_extra = _cost(run)
+                run_cost = _price(run_words, run_extra)
                 if run_cost > self.target_size:
                     if group:
                         chunks.append(" ".join(group))
                         group, words, extra = [], 0, 0
-                    chunks.extend(self._cut_run(run))
+                    chunks.extend(self._cut_run(run, cut))
                     continue
-                plain = not _UNSPACED.search(run)
+                plain = run_words == 1
                 next_words = words + (1 if plain else 0)
                 next_extra = extra + (0 if plain else run_cost)
                 if group and (
@@ -340,7 +388,7 @@ class HeadingAwareChunker:
             flush()
             # If this single piece exceeds target, recurse with finer separator
             if _price(piece_words, piece_extra) > self.target_size:
-                chunks.extend(self._recursive_split(piece, remaining_seps))
+                chunks.extend(self._recursive_split(piece, remaining_seps, cut))
                 start, cur_words, cur_extra = -1, 0, 0.0
             else:
                 start = at if piece else -1
@@ -349,19 +397,61 @@ class HeadingAwareChunker:
         flush()
         return chunks
 
-    def _cut_run(self, run: str) -> list[str]:
-        """Cut one separator-free run into contiguous slices under target_size."""
+    def _cut_run(self, run: str, cut: list[int]) -> list[str]:
+        """Cut one separator-free run into contiguous slices under target_size.
+
+        Once ``cut[0]`` reaches MAX_CHUNKS_PER_FILE x MAX_MERGE_WIDTH slices of the
+        document, the rest of a run is one last slice and a later run is not cut:
+        no document keeps a piece past that count (``_merge_plan``), so a tiny chunk
+        size does not cut every long run a few characters at a time.
+        """
         pieces = []
         start = 0
         cost = 0.0
         for i, ch in enumerate(run):
             step = _char_tokens(ch)
             if cost + step > self.target_size and i > start:
+                if cut[0] >= MAX_CHUNKS_PER_FILE * MAX_MERGE_WIDTH:
+                    break
                 pieces.append(run[start:i])
+                cut[0] += 1
                 start, cost = i, 0.0
             cost += step
         pieces.append(run[start:])
         return pieces
+
+    def _cut_line(self, line: str, cut: list[int]) -> list[str]:
+        """*line* cut before the run that would fill a chunk, priced as ``_word_count``
+        prices it, and inside a run too large for one (``_cut_run``), in slices that
+        keep every character.
+
+        Each cut counts in ``cut``: once a document has the cuts it keeps, the rest of
+        the line is one slice, past the pieces the per-file cap keeps.
+        """
+        cap = MAX_CHUNKS_PER_FILE * MAX_MERGE_WIDTH
+        bounds, cost, filled = [0], 0.0, False
+        for run in re.finditer(r"\S+", line):
+            if cut[0] >= cap:
+                break
+            words, extra = _cost(run.group())
+            step = words * 1.3 + extra
+            if cost + step > self.target_size and filled:
+                bounds.append(run.start())
+                cut[0] += 1
+                cost = 0.0
+            if extra > self.target_size:
+                *pieces, last = self._cut_run(run.group(), cut)
+                at = run.start()
+                for piece in pieces:
+                    at += len(piece)
+                    bounds.append(at)
+                if pieces and cut[0] < cap:
+                    # The run's last slice keeps its character price, however short.
+                    cost, step = 0.0, sum(map(_char_tokens, last))
+            cost += step
+            filled = True
+        bounds.append(len(line))
+        return [line[a:b] for a, b in zip(bounds, bounds[1:])]
 
     def chunk_code(self, text: str, language: str | None = None) -> list[dict]:
         """Split code by function/class boundaries.
@@ -384,7 +474,17 @@ class HeadingAwareChunker:
         current_start = 1
         current: list[str] = []
         for i, line in enumerate(lines):
-            if boundaries.match(line) and current:
+            # Blank lines before the first boundary lead its block while they fit
+            # one chunk's characters: alone they would be a chunk of their own when
+            # that block is too large to join. More stay a block of their own, as on main.
+            if (
+                boundaries.match(line)
+                and current
+                and (
+                    any(seen.strip() for seen in current)
+                    or len("\n".join(current)) > 4 * self.target_size
+                )
+            ):
                 blocks.append((current_start, current))
                 current = [line]
                 current_start = i + 1
@@ -398,6 +498,7 @@ class HeadingAwareChunker:
         # lines' costs (see _cost); running totals keep a run of blank lines
         # linear instead of re-joining and re-counting the block per line.
         merged: list[tuple[int, list[str]]] = []
+        cut = [0]  # slices cut from the document's runs (_cut_run)
         last_cost = (0, 0.0)
         for start, block in blocks:
             block_cost = _cost("\n".join(block))
@@ -413,8 +514,24 @@ class HeadingAwareChunker:
                 chunk_start = start
                 words, extra = 0, 0.0
                 for line in block:
-                    chunk_lines.append(line)
                     line_words, line_extra = _cost(line)
+                    # Past the pieces a document keeps (_merge_plan) nothing is
+                    # stored, so a line there is not cut a few characters at a time.
+                    if (
+                        line_extra > self.target_size
+                        and len(merged) <= MAX_CHUNKS_PER_FILE * MAX_MERGE_WIDTH
+                    ):
+                        # A run too large for one chunk (minified code, a blob)
+                        # is cut as plain text cuts it, each piece cited on that
+                        # line: the lines before it join its first piece, the
+                        # lines after it its last one.
+                        line_no = chunk_start + len(chunk_lines)
+                        *done, line = self._cut_line(line, cut)
+                        for piece in done:
+                            merged.append((chunk_start, [*chunk_lines, piece]))
+                            chunk_start, chunk_lines, words, extra = line_no, [], 0, 0.0
+                        line_words, line_extra = _cost(line)
+                    chunk_lines.append(line)
                     words, extra = words + line_words, extra + line_extra
                     if _price(words, extra) >= self.target_size:
                         merged.append((chunk_start, chunk_lines))
@@ -422,9 +539,16 @@ class HeadingAwareChunker:
                         chunk_lines = []
                         last_cost = (words, extra)
                         words, extra = 0, 0.0
-                if chunk_lines:
+                if any(line.strip() for line in chunk_lines) or (
+                    len("\n".join(chunk_lines)) > 4 * self.target_size
+                ):
+                    # Blank lines too many for one chunk's characters stay a chunk
+                    # of their own, as on main.
                     merged.append((chunk_start, chunk_lines))
                     last_cost = (words, extra)
+                elif chunk_lines:
+                    # Fewer join the block's last chunk instead of being a chunk.
+                    merged[-1][1].extend(chunk_lines)
 
         results = [
             {
@@ -436,7 +560,12 @@ class HeadingAwareChunker:
             }
             for i, (start, block) in enumerate(merged)
         ]
-        return _fit_cap(results)
+        # Slices of one cut line keep every character, so they rejoin with nothing.
+        joins = ["\n"] + [
+            "" if cur["line_start"] == prev["line_end"] else "\n"
+            for prev, cur in zip(results, results[1:])
+        ]
+        return _fit_cap(results, joins)
 
     def chunk_markdown(self, text: str) -> list[dict]:
         """Split markdown by headings (##, ###) as natural chunk boundaries.
@@ -488,6 +617,8 @@ class HeadingAwareChunker:
 
         # Merge small sections, split oversized ones
         results: list[dict] = []
+        joins: list[str] = []
+        cut = [0]  # slices cut from the document's runs (_cut_run)
         idx = 0
         current_title: str | None = None
         current_body = ""
@@ -514,9 +645,12 @@ class HeadingAwareChunker:
                 # An oversized body is a single unmerged section, so each sub
                 # piece is located in the source from the section's first line.
                 cursor, line = current_offset, current_start
-                for sub in self._recursive_split(current_body, _SEPARATORS):
+                for n, sub in enumerate(self._recursive_split(current_body, _SEPARATORS, cut)):
                     at, end = _span(text, sub, cursor)
                     sub_line_start = line + text.count("\n", cursor, at)
+                    # A slice of a cut run starts where the one before it ends, so
+                    # if the per-file cap merges the two they rejoin with nothing.
+                    joins.append("" if n and at == cursor and end > at else "\n")
                     cursor, line = end, sub_line_start + text.count("\n", at, end)
                     results.append(
                         {
@@ -534,6 +668,7 @@ class HeadingAwareChunker:
                 # bodies with a synthetic "\n" that the source never had, so
                 # counting newlines in current_body would inflate the end by one
                 # line per merged section and cite past the section's real text.
+                joins.append("\n")
                 results.append(
                     {
                         "content": current_body.strip(),
@@ -568,7 +703,7 @@ class HeadingAwareChunker:
         if current_body.strip():
             _flush()
 
-        return _fit_cap(results)
+        return _fit_cap(results, joins)
 
     def chunk_slides(self, text: str) -> list[dict]:
         """Split presentation text by slide markers."""
