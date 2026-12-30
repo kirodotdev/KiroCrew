@@ -288,12 +288,15 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
         </p>
       )}
       {input && (
-        <ReadingView id={approval.reading_id} args={input} fallback={
-          // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command.
-        <pre tabIndex={0} role="region" aria-label={i18nT('components.crewMode.approval_input_label')}
-          className="max-w-full max-h-40 overflow-auto whitespace-pre-wrap break-all bg-bg-hover rounded-md px-2 py-1.5 text-[12px] font-mono"
-        ><ApprovalInputText text={input} /></pre>
-        } />
+        // Bounded like the raw input it stands for, so the answers below stay in view.
+        <div className="max-h-40 overflow-y-auto">
+          <ReadingView id={approval.reading_id} args={input} title={approval.tool_purpose} fallback={
+            // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command.
+            <pre tabIndex={0} role="region" aria-label={i18nT('components.crewMode.approval_input_label')}
+              className="max-w-full max-h-40 overflow-auto whitespace-pre-wrap break-all bg-bg-hover rounded-md px-2 py-1.5 text-[12px] font-mono"
+            ><ApprovalInputText text={input} /></pre>
+          } />
+        </div>
       )}
       <ModeSetAsideNote reason={approval.mode_set_aside} />
       {/* A failed decision with nothing to lose: the request is already on the
