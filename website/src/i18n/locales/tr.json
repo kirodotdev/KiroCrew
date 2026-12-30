@@ -1810,6 +1810,8 @@
       "rendering": "İşleniyor…",
       "retry": "Yeniden dene",
       "show_artifact": "Yapıtı göster",
+      "widget_action_chat_closed": "Bu düğme, Ajan sohbeti içindeki mesaj kutusunu doldurur. Bu sayfanın üst kısmında Ajan sohbeti düğmesine basın, ardından bu düğmeye yeniden basın.",
+      "widget_action_no_composer": "Bu düğme burada mesaj kutusunu dolduramaz. Bunun yerine bir sohbette ajana yazın.",
       "view_full_size": "Tam boyutta görüntüle",
       "too_large": "Bu yapıt burada gösterilemeyecek kadar büyük. Görüntülemek için indirin."
     },

@@ -2218,6 +2218,8 @@
       "rendering": "Rendu en cours…",
       "retry": "Réessayer",
       "show_artifact": "Afficher l'artefact",
+      "widget_action_chat_closed": "Ce bouton remplit la zone de message de la Discussion avec l’agent. Ouvre la Discussion avec l’agent en haut de cette page, puis appuie de nouveau sur le bouton.",
+      "widget_action_no_composer": "Ce bouton ne peut pas remplir la zone de message ici. Écris plutôt à l’agent dans une discussion.",
       "too_large": "Cet artefact est trop volumineux pour s'afficher ici. Télécharge-le pour le consulter."
     },
     "artifactChatPanel": {

@@ -2138,6 +2138,8 @@
       "rendering": "渲染中…",
       "retry": "重试",
       "show_artifact": "显示产物",
+      "widget_action_chat_closed": "此按钮用于填写智能体对话的消息输入框。请在本页面顶部打开智能体对话，然后再次点击此按钮。",
+      "widget_action_no_composer": "此按钮无法在这里填写消息输入框。请改为在对话中给智能体发消息。",
       "too_large": "此产物太大，无法在此显示。请下载后查看。"
     },
     "artifactChatPanel": {

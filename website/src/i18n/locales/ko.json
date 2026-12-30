@@ -2074,6 +2074,8 @@
       "rendering": "렌더링 중…",
       "retry": "다시 시도",
       "show_artifact": "아티팩트 표시",
+      "widget_action_chat_closed": "이 버튼은 에이전트 채팅의 메시지 입력란을 채웁니다. 이 페이지 상단에서 에이전트 채팅을 연 다음 버튼을 다시 누르세요.",
+      "widget_action_no_composer": "이 버튼은 여기에서 메시지 입력란을 채울 수 없습니다. 대신 채팅에서 에이전트에게 메시지를 보내세요.",
       "too_large": "이 아티팩트는 너무 커서 여기에 표시할 수 없습니다. 다운로드하여 확인하세요."
     },
     "kiroAccountModal": {
