@@ -594,8 +594,9 @@ NO goes on as main. On YES or an unreadable answer:
   ones a normal start sets. On the dashboard the leave does not spend the turn's one
   lost-session retry.
 - **Live work: the change applies in place.** Live work is attached sub-agents,
-  background work its harness launched, an armed monitor loop, a remote workspace or an
-  injection on its way (`session_hibernate.holds_live_work`, bound to the lease table by
+  background work its harness launched, a KAS background job that runs or whose wake is
+  on its way or unread, an armed monitor loop, a remote workspace or an injection on its
+  way (`session_hibernate.holds_live_work`, bound to the lease table by
   the dashboard; nobody to ask counts as live work). An MCP server that may keep state is
   not, though it holds a session through the idle sweep: the re-injection's own close and
   load start it again on either engine. Nothing is queued and no turn runs on the old set: main's

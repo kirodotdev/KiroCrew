@@ -137,14 +137,19 @@ def _holds_work(cleanup: SessionCleanup, key: str, session: Any) -> bool:
     """Whether ending *session* now would lose work nothing brings back.
 
     Read from memory: background work its harness launched (a backgrounded command or
-    Workflow, at any age: the hold window only bounds the ordinary expiry) and an armed
+    Workflow, at any age: the hold window only bounds the ordinary expiry), a KAS
+    background job that runs or whose wake is on its way or unread
+    (``provider_jobs_held``: the engine ends both with the session) and an armed
     monitor loop bound to its slot. An unreadable answer counts as holding some.
     """
     try:
         if cleanup._harness_background_launch(session) is not None:
             return True
         from kiro_crew import autonudge
+        from kiro_crew.agent_sdk.background_tasks import provider_jobs_held
 
+        if provider_jobs_held(getattr(session, "provider", None)):
+            return True
         binding = autonudge.binding_key_for(key)
         if binding is not None:
             service = autonudge.get_instance()

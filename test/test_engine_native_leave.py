@@ -42,6 +42,7 @@ from kiro_crew.acp.chat_runtime_sharing_fabric import per_session_fields
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.harness import harness_for
 from kiro_crew.acp.kas_settings_mcp import excluded_whole, finish_settings_mcp
+from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     METHOD_SESSION_CLOSE,
@@ -570,6 +571,38 @@ async def test_an_armed_monitor_loop_is_live_work(monkeypatch):
     )
     sessions = SimpleNamespace(_cleanup_boundary=lambda: cleanup, _sessions={KEY: object()})
     assert await session_hibernate.holds_live_work(sessions, KEY) is True
+
+
+@fabric
+@pytest.mark.asyncio
+async def test_a_kas_background_job_is_live_work_until_its_wake_is_over(monkeypatch):
+    """The engine ends a session's jobs with the session, and drops the wake of one that
+    just ended, so neither the move to the front nor the leave may close it then."""
+    from kiro_crew import autonudge
+    from kiro_crew.agent_sdk import background_tasks as bt
+
+    store = bt.BackgroundTaskStore()
+    monkeypatch.setattr(bt, "STORE", store)
+    monkeypatch.setattr(autonudge, "get_instance", lambda: None)
+    monkeypatch.setattr(session_hibernate, "held_on_disk", lambda *_a: frozenset())
+    provider = MagicMock(spec=AcpSessionProvider)
+    provider.session_id = "sid-job"
+    provider.agent_turn_pending = lambda: False
+    cleanup = SimpleNamespace(
+        _has_attached_subagents=AsyncMock(return_value=False),
+        _injection_pending=lambda _key: False,
+        _harness_background_launch=lambda _session: None,
+    )
+    held = {KEY: SimpleNamespace(provider=provider)}
+    sessions = SimpleNamespace(_cleanup_boundary=lambda: cleanup, _sessions=held)
+
+    assert await session_hibernate.holds_live_work(sessions, KEY) is False
+    store.upsert("sid-job", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+    assert await session_hibernate.holds_live_work(sessions, KEY) is True
+    store.upsert("sid-job", bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+    assert await session_hibernate.holds_live_work(sessions, KEY) is True
+    monkeypatch.setattr(bt, "WAKE_GRACE_SECS", 0)
+    assert await session_hibernate.holds_live_work(sessions, KEY) is False
 
 
 @fabric
