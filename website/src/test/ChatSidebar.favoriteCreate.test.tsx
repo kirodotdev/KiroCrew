@@ -313,6 +313,28 @@ describe('create-button caret menu: New chat with favorite', () => {
     expect(call[ARG_EFFORT]).toBeUndefined()
   })
 
+  it.each([
+    { kind: 'a Temporary favorite only once its chat is there', at: 1, atOnce: false },
+    { kind: 'a normal favorite as it is sent', at: 0, atOnce: true },
+  ])('the message box is taken by $kind', async ({ at, atOnce }) => {
+    // Until a private chat is there the box belongs to another chat (see the ephemeral create test).
+    mobile.value = true
+    const box = document.body.appendChild(document.createElement('textarea'))
+    onTestFinished(() => box.remove())
+    box.setAttribute('data-composer-input', '')
+    const focused = vi.fn()
+    box.addEventListener('focus', focused)
+    let created = (_: { key: string }) => {}
+    mocks.createChatSlot.mockReturnValue(new Promise(resolve => { created = resolve }))
+    renderSidebar([BOT, TEMPORARY])
+    openCreateMenu()
+    fireEvent.click(await screen.findByTestId(`new-chat-with-favorite-${at}`))
+    await waitFor(() => expect(mocks.createChatSlot).toHaveBeenCalledTimes(1))
+    expect(focused.mock.calls.length > 0).toBe(atOnce)
+    created({ key: 'chat-new-1' })
+    await waitFor(() => expect(focused).toHaveBeenCalled())
+  })
+
   it('Ctrl-click on a favorite opens the new chat as a background tab, as on the New button', async () => {
     mobile.value = true
     const onOpen = vi.fn()

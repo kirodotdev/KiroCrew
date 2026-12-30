@@ -312,10 +312,11 @@ export function useSessionCreate({ setNewChatError, setNewChatNotice, dispatch, 
   const store = useStore<RootState>()
 
   // A create that opens here takes the keys typed until it has; one for another tab
-  // leaves this chat's focus alone.
+  // leaves this chat's focus alone. So does an Incognito or Temporary one: until it is
+  // there the box belongs to another chat, which would keep or send the private text.
   const createFromNew = (args: Exclude<Parameters<typeof createSlot>[0], string>) => {
     const created = createSlotWithOrigin(dispatch, args)
-    if (args?.activate !== false) focusComposerDuringCreate()
+    if (args?.activate !== false && !args?.memory_mode) focusComposerDuringCreate()
     return created
   }
 
@@ -436,12 +437,11 @@ export function useSessionCreate({ setNewChatError, setNewChatNotice, dispatch, 
   const createEphemeralChatMutation = useMutation({
     mutationFn: (memoryMode: 'incognito' | 'temporary') => {
       setNewChatError('')
-      const created = dispatch(createSlot({ mode: mode || '', memory_mode: memoryMode, defaultFolder: true, startModeDefault: true, previousProject: true })).unwrap()
-      focusComposerDuringCreate()
-      return created
+      return dispatch(createSlot({ mode: mode || '', memory_mode: memoryMode, defaultFolder: true, startModeDefault: true, previousProject: true })).unwrap()
     },
     // Incognito/temporary always activate the new slot, so always leave Split
-    // View and show it, then focus the composer (#21935). Guard on the live
+    // View and show it, then focus the composer (#21935), never before it is there
+    // (see createFromNew). Guard on the live
     // activeSlot (see createChatMutation): a switched-away create leaves
     // activeSlot on the old session, and firing the callback then would strand
     // the user on a session they did not open (#21959 review).
