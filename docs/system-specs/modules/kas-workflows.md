@@ -200,7 +200,10 @@ dashboard chats; Kiro Crew sends nothing for it in `session/new` or `session/loa
   the chat offers it (`capability`, positive on `ACP_BACKENDS_NATIVE_WORKFLOWS`).
   A dashboard chat with no session yet offers it while `chat_workflows_enabled()`
   holds, at the value its first session will be set to, over the three known
-  values without names, since only a live session knows the agent's.
+  values without names, since only a live session knows the agent's. A chat whose
+  saved session is not loaded (`resumes_saved_session`) keeps that session's own value,
+  not the one new chats start on: with no pick of its own its `value` is `""`, unknown
+  until the session is loaded, once anyone has picked at all.
 - `POST /api/chat/slots/{slot}/workflow-launch` `{value}`
   (`dashboard/handlers/chat_workflow_launch.py`) is the dashboard owner's alone
   (an app token, or an agent's internal credential, gets 403). It takes the
@@ -213,12 +216,12 @@ dashboard chats; Kiro Crew sends nothing for it in `session/new` or `session/loa
   read-back; a refusal answers 502 `workflow_launch_refused` and the chat keeps its
   value. A write that gets no reply (a timeout, a dead process) answers 502
   `workflow_launch_unconfirmed`, whose text says that the chat's value could not be
-  confirmed, since Kiro Agent may have taken it; nothing is kept or remembered. When
-  the session took the pick and the file write then fails, the answer is
-  still that 200 read-back, with `not_saved: true` beside it: the chat keeps the pick
-  and new chats start on the earlier value. A chat with no session running keeps the
-  pick for its next session (500 `workflow_launch_not_saved` and the chat's earlier
-  pick when the file write fails).
+  confirmed, since Kiro Agent may have taken it; nothing is kept or remembered. A chat
+  with no session running keeps the pick for its next session, with no await between
+  looking the session up and keeping it; a session a background start registers during
+  the reads before that is written to like any live one. When the file write fails after
+  either, the answer is still that 200, with `not_saved: true` beside it: the chat keeps
+  the pick, as it keeps its model, and new chats start on the earlier value.
 - Only the person's pick is kept, by that route alone, and in two places. A value the
   agent reports or restores is written to neither.
   - The chat's own pick is a setting of its slot (`_ChatSlot.workflow_launch`), saved on
@@ -920,7 +923,9 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   held under the chat, with no Started row. A creation that gets no answer (a timeout, a
   dead process) can leave a run the router cannot name, so the router notes each launch
   before it goes out and forgets it once an answer says what came of it: an error Kiro
-  Agent answered with, or a run it holds. The empty-session discard asks the router
+  Agent answered with, or a run it holds. No launch is forgotten for a newer one: past
+  `MAX_UNSETTLED_LAUNCHES` the new launch is refused before it is sent, as one whose
+  process is dead is, and neither leaves a note. The empty-session discard asks the router
   for such a launch (`chat.has_unsettled_launch`) and for the chat's runs
   (`chat.runs_since`), finished ones included, and refuses while it holds either or its
   rows cannot be read. A chat whose launch was refused is discarded.
@@ -1241,7 +1246,9 @@ chat. It answers the chat, the run id and the run's row the route sent. A launch
 into a new chat that fails removes that chat through the empty-only discard
 (`POST /api/chat/slots/{slot}/discard`), which the gateway refuses once a turn
 runs, waits or was written in the chat, or a run belongs or may belong to it (409
-`workflow_run_held`). So a launch whose run exists keeps its chat and its run, whether
+`workflow_run_held`). A launch the gateway gave no answer to at all asks for no discard:
+a restart drops the router's note of it, before Kiro Agent lists the run again. So a
+launch whose run exists keeps its chat and its run, whether
 its reply was lost or Kiro Agent gave no answer to the run's creation or its start; a
 refused launch into a given chat leaves that chat as it was. The client takes the
 chat's row, and the selection when the person is in it, away only after the gateway
@@ -1352,11 +1359,12 @@ composer's pickers share), `null` while the chat offers none, and `choose` posts
 `api.chatSlotWorkflowLaunch`. A landed write puts the agent's read-back in that
 query's cache, dropping the field when the reply no longer carries the option; a
 refused one leaves the cache as it was and gives `errorMessage`
-(`agentSwitchFailureMessage`). A saved pick is also what new chats start on, so it marks
-every other chat's `selection-capabilities` read stale, which reads the one in view
-again. `notSaved` is a landed write's `not_saved`: the chat
-runs and keeps the pick, and new chats do not start on it. `shownValue` is the pick on
-its way, else the chat's value. The labels and subtitles a surface draws for each value id are that
+(`agentSwitchFailureMessage`). A saved pick is also what new chats start on, and any
+pick is the value of every chat on the same session, so a landed write marks every other
+chat's `selection-capabilities` read stale, which reads the one in view again, a first
+read still on its way included. `notSaved` is a landed write's `not_saved`:
+the chat keeps the pick, and new chats do not start on it. `shownValue` is the pick on
+its way, else the chat's value (`''` while unknown). The labels and subtitles a surface draws for each value id are that
 surface's; the hook carries only the agent's value ids and names.
 
 ## The dashboard UI
@@ -1519,7 +1527,7 @@ bell note, security log row or card sees it.
 | Step sessions with identity caches | 256 | `MAX_STEP_SESSIONS` |
 | Chats' sessions named on turns | 1,024 | `MAX_PARENT_SESSIONS` |
 | A chat's Use workflows option | a value id is at most 64 characters, an option read with at most 32 values and 200-character names | `launch_setting.MAX_VALUE_CHARS`, `MAX_OPTIONS`, `MAX_NAME_CHARS` |
-| Launches whose outcome is unknown | 1,024, the oldest dropped first | `router_launch.MAX_UNSETTLED_LAUNCHES` |
+| Launches whose outcome is unknown | 1,024, then a new launch is refused | `router_launch.MAX_UNSETTLED_LAUNCHES` |
 | Runs remembered as read with `inspect` | 500 | `MAX_INSPECTED_RUNS` |
 | A chat's sessions its run list asks about | 9 | `MAX_CHAT_SESSIONS_LISTED` |
 | Reconnects | one per chat per 120 s, 3 tries | `RECONNECT_INTERVAL_SECS`, `RECONNECT_MAX_TRIES` |

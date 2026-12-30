@@ -408,11 +408,12 @@ async def test_kas_naming_a_new_run_by_an_over_long_id_is_refused(tmp_path):
     assert len(router.mirror) == 0 and router._run_runtime == {}
 
 
-async def _launch(router, answers, session_id="acp-parent"):
+async def _launch(router, answers, session_id="acp-parent", alive=True):
     """Launch once with *answers*; the error's text where the launch failed, else None."""
     from kiro_crew.kas_workflows.router import KasWorkflowError, WorkflowLaunch
 
     rt = FakeRuntime()
+    rt.alive = alive
     rt.answers.update(answers)
     launch = WorkflowLaunch(cwd="/work", source="bundled://x", inputs={})
     try:
@@ -453,12 +454,34 @@ async def test_a_later_launch_that_settles_leaves_an_earlier_unsettled_one():
 
 
 @pytest.mark.asyncio
-async def test_unsettled_launches_are_bounded_oldest_first(monkeypatch):
+async def test_a_launch_past_the_unsettled_bound_is_refused_and_drops_no_earlier_one(monkeypatch):
+    # Given: as many launches without an answer as are remembered
     monkeypatch.setattr("kiro_crew.kas_workflows.router_launch.MAX_UNSETTLED_LAUNCHES", 2)
     router = make_router(audit=lambda **_k: None)
-    for n in range(3):
+    for n in range(2):
         await _launch(router, {wire.METHOD_NEW: TimeoutError("no answer")}, session_id=f"s{n}")
-    assert list(router._unsettled_launches.values()) == ["s1", "s2"]
+
+    # When: one more goes out, to a Kiro Agent that would start it
+    refusal = await _launch(router, {wire.METHOD_NEW: {"workflowId": "w1"}}, session_id="s2")
+
+    # Then: it was never sent, and each earlier chat is still held
+    assert refusal is not None and "did not answer" in refusal
+    assert router.rows() == []
+    assert list(router._unsettled_launches.values()) == ["s0", "s1"]
+
+
+@pytest.mark.asyncio
+async def test_a_launch_on_a_dead_process_is_not_unsettled():
+    # Given: a Kiro Agent process that has died
+    router = make_router(audit=lambda **_k: None)
+    name_chat_session(router)
+
+    # When: a launch reaches it
+    refusal = await _launch(router, {wire.METHOD_NEW: {"workflowId": "w1"}}, alive=False)
+
+    # Then: nothing was sent, so its empty chat may be discarded
+    assert refusal is not None and "stopped before" in refusal
+    assert router.has_unsettled_launch("chat-1") is False
 
 
 def test_reconnect_tries_of_chats_no_held_run_names_are_dropped():

@@ -32,7 +32,8 @@ if TYPE_CHECKING:
 MAX_LAUNCH_INPUTS = 64
 _MAX_LAUNCH_FIELD_CHARS = 4096
 
-#: Launches remembered as unsettled (:func:`has_unsettled_launch`), the oldest dropped first.
+#: Launches remembered as unsettled (:func:`has_unsettled_launch`). None is dropped for a
+#: newer one, whose chat could then be discarded with its run: past it a launch is refused.
 MAX_UNSETTLED_LAUNCHES = 1024
 
 
@@ -86,7 +87,10 @@ async def start_in_session(
     """Create and start *launch*'s run with *session_id* as its parent.
 
     *owners*: the machine's owner launched it, so its steps take the chat's mode;
-    a teammate's take none, whatever turn the chat runs."""
+    a teammate's take none, whatever turn the chat runs.
+
+    Refused before anything is sent, so with no run to look for: a dead process, and a
+    launch past :data:`MAX_UNSETTLED_LAUNCHES`."""
     try:
         params = wire.new_run_params(
             source=launch.source,
@@ -98,6 +102,8 @@ async def start_in_session(
         )
     except ValueError as exc:
         raise KasWorkflowError(str(exc)) from exc
+    if not runtime.is_alive():
+        raise KasWorkflowError("Kiro Agent stopped before the run could start. Try again.")
     unsettled = _note_unsettled_launch(self, session_id)
     try:
         created = await self._call(runtime, wire.METHOD_NEW, params)
@@ -135,10 +141,12 @@ def _note_unsettled_launch(router: KasWorkflowRouter, session_id: str) -> object
 
     Keyed per launch: another launch of the same chat that settles leaves it.
     """
+    if len(router._unsettled_launches) >= MAX_UNSETTLED_LAUNCHES:
+        raise KasWorkflowError(
+            "Kiro Agent did not answer too many earlier launches. Restart Kiro Crew, then try again."
+        )
     key = object()
     router._unsettled_launches[key] = session_id
-    while len(router._unsettled_launches) > MAX_UNSETTLED_LAUNCHES:
-        router._unsettled_launches.pop(next(iter(router._unsettled_launches)))
     return key
 
 
