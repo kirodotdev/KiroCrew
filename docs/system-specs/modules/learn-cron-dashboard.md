@@ -5760,7 +5760,9 @@ Contract:
   job's end reaches the agent by itself, so a sleep for it only keeps the turn from the
   work the request still needs, and the result text says so. A later sleep of the same
   turn is for something no job watches and runs its time
-  (`held_job_notices.take_running_note`). A session no tab shows (a Slack thread) and a session the pool does not
+  (`held_job_notices.take_running_note`). While the hourly cap on job turns would stop the turn
+  the job's end starts (`background_tasks.wake_would_stop`), a sleep beside a running job
+  goes on until `job_end`, so this turn reads the result. A session no tab shows (a Slack thread) and a session the pool does not
   hold (a cron run or a sub-agent, found through `background_settle.run_jobs`, its
   activity left untouched; any other unknown key is still 404) end a sleep for these
   two reasons only. A run's ping reads and writes no tab, though a cron run's key folds to
