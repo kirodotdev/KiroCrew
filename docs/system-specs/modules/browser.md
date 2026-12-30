@@ -2900,9 +2900,9 @@ One card and three controls; everything else is under a collapsed More group.
   live view in chat and shown only when `status.credentials.provider` is non-null
   (an edition supplies a sign-in provider; the public build never renders it). It
   reads the EFFECTIVE `credentials.enabled` (the edition's default while the key is
-  unset); its info tip says the sign-in goes to Kiro's own browser only, never the
-  person's Chrome, and that the agent may be able to read the sign-in's cookies
-  there. The status line follows `credentials.state`: `applied` is
+  unset); its line says the agent may be able to read the sign-in's cookies. That the
+  sign-in goes to Kiro's own browser only, never the person's Chrome, is in the guide.
+  The status line under it follows `credentials.state`: `applied` is
   "N cookies applied" (`credentials.applied`) and no line at all when that count
   is 0, because a provider that signs each site as it opens sets no cookie up
   front and "0" would read as a sign-in that did nothing; `needs_refresh` is the provider's
@@ -2936,12 +2936,14 @@ One card and three controls; everything else is under a collapsed More group.
   there is put back by the next install first; on Windows a copy still in use
   refuses the move and the redownload fails with nothing changed), and **Run with
   no window**.
-- A grey footer line states the privacy fence (no usage data, no cloud browser);
-  it is a statement, not a control.
+- One "Learn more" link at the foot opens the guide (`browser-control.md`), which also
+  states the privacy fence (no usage data, no cloud browser).
 
-Every explanation is an `InfoTip` beside its label (hover, focus or tap;
-`aria-describedby` while open, `title` while closed), passed as the settings
-primitives' `hint`, never a description line under a control.
+A row explains itself only where its choice has a consequence. Which browser and
+Browser isolation show one line per option in the open menu, on whose logins that
+option uses (`optionSublines`); the provider sign-in says its cookie risk on the row.
+The rest is in the guide, per [the Settings text rule](../../../website/docs/frontend-conventions.md#settings-pages-a-name-and-a-control).
+The one info tip is on the sign-in sites.
 
 `browser.choice` keeps four values and the CLI may write any of them. The page
 splits it: the picker reads `headless` as `kiro_chromium`, and picking

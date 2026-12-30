@@ -5398,8 +5398,8 @@ off", where it reads "Turn on Computer Use in Settings"
 than a live view) and opens the Computer Use switch (`highlight=computer-use.enable-computer-use`):
 `cardCaption` names the switch (`link`). "Live view stopped: screenshots denied" links, as
 "Allow screenshots in Settings" (`components.computerUseLive.allow_screenshots_in_settings`),
-to the row "Screenshots from Ask Kiro Crew requests" of the desktop agent's setup, not to the
-page's "Attach screenshots", and only in the Mac app that shows that setup
+to the row "Screenshots in Ask Kiro Crew" of the desktop agent's setup, not to the
+page's "Automatic screenshots in chats", and only in the Mac app that shows that setup
 (`useDesktopAgentOffered`). Settings search does not index that card, so the link names the
 row by its `data-setting-key` (`highlight=key:desktop-agent-screenshots`), which
 `useSettingHighlight` waits for (`LATE_MOUNT_ANCHORS`).
@@ -5445,7 +5445,12 @@ is acked, since an unacked frame would lower the picture.
 **Settings.** The More section of `ComputerUsePanel` holds the switch
 (`computer_use.live.enabled`) and, while it is on, the frame-rate select over
 `max_fps_choices`. The optimistic save merges `live` key by key, as the PUT does
-(`optimisticConfig`).
+(`optimisticConfig`). What the page says is held to
+[the Settings text rule](../../../website/docs/frontend-conventions.md#settings-pages-a-name-and-a-control):
+the enable says agents can see and use the owner's apps (and, on Windows and Linux, that
+their typing on the owner's desktop takes the keyboard focus), Automatic screenshots in chats that pictures go to the AI
+model, and Keep the screen awake that it also holds off the screen lock, on a Mac also one the
+organization sets. The rest is in the user guide, which the page's one link opens.
 
 ---
 
@@ -8843,10 +8848,8 @@ The UI is three pieces under `website/src/pages/settings/`:
   their detail, since `kirocrew computer setup` and the agent read them too; the
   dialog renders `problem.message` only as a reason no catalog line replaces, and
   never `user_action` or `limitations`.
-- `ComputerUseSetupStatus.tsx`: the Settings card. Readiness, OS support, the
-  driver, the two permissions (macOS, from the config payload's `permissions` prop, until
-  the check passed), the
-  desktop session (Windows, Linux), and, under the row of the first grant that
+- `ComputerUseSetupStatus.tsx`: the Settings card. Readiness, the two permissions (macOS, from the config payload's `permissions` prop, until
+  the check passed; the OS, the driver and the desktop session are in Diagnostics), and, under the row of the first grant that
   reads missing on the built-in driver, Accessibility before Screen Recording, that
   grant's `permissionStep` (one element with a Framer `layoutId`, so it moves from
   one row to the other instead of being replaced): the dialog's heading for the
@@ -10983,21 +10986,19 @@ width, and a notice line (a send's error, this link) widens the face up to its w
 352 pt, before it wraps (`DesktopAgentPage.tsx`, `desktop-agent-notes`). When a voice start could not record (voice input off or
 unable to run), the panel shows the link "Set up voice input in Settings", which
 opens Settings > Voice in the main window over the pop-out channel, never by
-navigating the panel. In the setup card the Computer Use step reads "Let Kiro Crew
-click and type in your apps", with one hint line under it, "Stop it anytime, or click
-or type in the app it uses to pause it" (Stop is the panel's, the tray's and the
+navigating the panel. The setup card has no control for Computer Use: the switch at
+the top of the page is the one control, and its off stops a run at once. While it is
+off, the card's first line reads "Needs Computer Use"; its other rows stay usable, so
+setup can come first. How to stop or pause a run is in
+the guide (Stop is the panel's, the tray's and the
 shortcut's; a key or mouse button pressed in the target app while it is frontmost is a
-takeover, which pauses the run). Its **Turn on** saves `{ enabled: true }` through the
-same handler as the Computer Use switch; once the step is on, the row shows
-**Turn off** in its place, which saves `{ enabled: false }` through that handler. Each
-is disabled while that save runs or while a policy locks the setting; the shortcut
+takeover, which pauses the run). The shortcut
 step shows a check once the shortcut is on, `Off` and **Turn on shortcut** otherwise
 (the shortcut row in Settings > Shortcuts uses the same label), the Permissions card
 holds the two grants ([The permissions card and the guide](#the-permissions-card-and-the-guide)),
 and the screenshot switch reads
-"Screenshots from Ask Kiro Crew requests" with the tip "Ask Kiro Crew
-sends no screenshots while this is off, even with Attach screenshots on", which
-names the page's other screenshot switch by its label in every locale. A State read
+"Screenshots in Ask Kiro Crew", beside the page's "Automatic screenshots in chats": the two
+names say which is which, so neither has a tip. A State read
 that failed through its retries leaves the screenshot and spoken-reply switches off
 and greyed out, so the card says so beside them ("Could not load the switches
 below", an inline `ErrorNotice` with no agent hand-off, because the limit fields

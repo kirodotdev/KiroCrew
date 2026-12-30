@@ -772,6 +772,39 @@ transcribed the same way.
 | `stt.transcribe_vocabulary` | Name of an Amazon Transcribe custom vocabulary to recognise your names and terms, from the same region. Its language must match `stt.language_code`, or Amazon Transcribe refuses it and dictation fails. Empty uses none (`transcribe` provider only) | `""` |
 | `stt.transcribe_languages` | Languages speakers switch between in one recording, for example `["vi-VN", "en-US"]`. With two or more, a live Transcribe stream identifies the language of each part and transcribes it in that language instead of using `stt.language_code`; with fewer, `stt.language_code` is used. At most five, one dialect per language (`en-US` and `en-GB` cannot be listed together), and a list that breaks either rule is ignored with a log warning. Applies to streaming dictation and meetings; a voice message, or dictation with `stt.streaming` off, still uses `stt.language_code`, because Amazon Transcribe identifies several languages only in a raw PCM stream. A custom vocabulary is then sent in the form identification accepts, and its language should be one of the candidates. Needs `amazon-transcribe` 0.6.3 or newer (`transcribe` provider only) | `[]` |
 
+#### Where your audio goes
+
+- **On the computer Kiro Crew runs on** (`local`, `apple`): the audio is processed there and
+  not saved. From a phone or another computer it goes there first.
+- **Amazon Transcribe**: the audio is streamed to AWS. No transcription job or file is
+  created in your account, which is why the Transcribe console shows nothing. AWS may keep
+  a copy to improve its services; an
+  [AI services opt-out policy](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_ai-opt-out.html)
+  in AWS Organizations stops that and deletes what was kept for it.
+- **Codex** (experimental): the audio goes to OpenAI through your Codex ChatGPT login, with
+  no separate API key. Your OpenAI account's retention rules, usage and limits apply, and
+  voice access is checked when recording starts. Kiro Crew does not save the audio.
+
+The text you dictate is saved with your message, like anything you type. A recording that
+fails to transcribe is not kept on the computer Kiro Crew runs on. When the message box offers
+to retry or save it, do that before you dictate again or close the tab.
+
+#### Start dictation without the microphone button
+
+Both are in **Settings > Voice > Fine-tuning** and are kept per browser. A new browser
+starts with the ones you last saved in another.
+
+- **With a key.** The default is Right Option on a Mac and Alt + Shift + Space elsewhere;
+  **Shortcut key** under **Dictation key** shows yours.
+  **How the key works**: Press on/off starts and stops with a press, Hold to talk records
+  while you hold the key, and Both does either: a press shorter than **Tap vs. hold cutoff**
+  starts recording and leaves it on. A key such as Option, Control or Shift types nothing on
+  its own. Right Alt is not recommended on Windows and Linux, where most layouts use it to
+  compose characters.
+- **By holding the message box** (off by default). Hold the mouse or trackpad button on the
+  message box to talk, and let go to finish. Moving the pointer cancels, and a quick click
+  still places the cursor. A longer **Hold time** keeps a slow click from starting it.
+
 #### The local provider downloads one model, once
 
 Recognition needs weights, and they are too large to ship inside the package, so
