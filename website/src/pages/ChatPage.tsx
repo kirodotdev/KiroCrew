@@ -162,7 +162,7 @@ const createFailReason = (e: unknown): string => {
  *  so a 404 from its detail fetch is a create/fetch race on a slot that exists
  *  -- the reducer keeps it selected instead of unwinding to the previous chat
  *  (#6309). Defined here because this page owns the classified call site. */
-const activateHandoffSlot = (dispatch: AppDispatch, key: string) => dispatch(switchSlot({ key, keepTargetOnMissing: true })).unwrap()
+const activateHandoffSlot = (dispatch: AppDispatch, key: string) => dispatch(switchSlot({ key, keepTargetOnMissing: true, leaveSplit: true })).unwrap()
 
 
 // `mentionBoundary` / `strictMentionBoundary` / `leadingMentionBoundary`
