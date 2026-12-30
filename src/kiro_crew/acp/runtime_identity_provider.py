@@ -4,7 +4,7 @@ KAS keeps one IdP connection per engine process, configured by the top-level
 ``identityProvider`` block of the user-level ``mcp.json``. Crew starts its sign-in with
 ``_kiro/mcp/identityProvider/signIn`` (params ``{}``, answered ``{success}`` once the
 user signed in, or with an error). The engine opens the IdP's page with
-``_kiro/openExternalUrl`` carrying ``identityProviderSignIn: true`` (:data:`kiro_crew.acp.types.KAS_IDP_SIGN_IN_FLAG`) and no
+``_kiro/openExternalUrl`` carrying ``identityProviderSignIn: true`` (:data:`kiro_crew.acp.runtime_host_requests.KAS_IDP_SIGN_IN_FLAG`) and no
 ``serverName``. The ID and refresh tokens it keeps go to Crew's MCP sign-in vault as
 ``kiro.mcp.idp.<sha256>.session`` (:mod:`kiro_crew.acp.kas_secret_storage`), so one
 sign-in serves every engine the gateway starts, as every saved MCP sign-in does.

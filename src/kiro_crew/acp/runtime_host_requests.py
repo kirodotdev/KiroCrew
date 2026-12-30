@@ -45,7 +45,6 @@ from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text
 from kiro_crew.acp.runtime_wire import AcpRuntimeStdinStalled
 from kiro_crew.acp.session_handle import AcpRuntimeDead
 from kiro_crew.acp.types import (
-    KAS_IDP_SIGN_IN_FLAG,
     METHOD_KAS_MCP_RESET_SERVER,
     METHOD_MCP_OAUTH_REQUEST,
     JsonRpcMessage,
@@ -63,6 +62,10 @@ logger = logging.getLogger("kiro_crew.acp.runtime")
 # server→client request with this itself (see _answer_ownerless_request);
 # mirrors the private constant AcpClient keeps for its own dispatch sites.
 _JSONRPC_METHOD_NOT_FOUND = -32601
+
+#: Set on a ``_kiro/openExternalUrl`` request that opens the organization (IdP) sign-in
+#: page (``runtime_identity_provider``).
+KAS_IDP_SIGN_IN_FLAG = "identityProviderSignIn"
 
 
 # How long an MCP sign-in may hold its slot. The engine answers the reset when
