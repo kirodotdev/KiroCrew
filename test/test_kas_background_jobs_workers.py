@@ -80,7 +80,7 @@ def _start(key: str, agent: str) -> bool:
         ("dashboard:chat-1", "kirocrew-worker", jobs.CHAT_WORKER),
         ("dashboard:chat-1", _CONDUCTOR, jobs.CHAT_CONDUCTOR),
         ("dashboard:member-ada", "kirocrew", jobs.CHAT_BOT),
-        ("dashboard:chat-1", "kirocrew-mate-worker", jobs.CHAT_BOT),
+        ("dashboard:chat-1", "kirocrew-mate-worker", jobs.CHAT_WORKER),
         ("slack:C1:1.2", "kirocrew", jobs.CHAT_CHANNEL),
         ("discord:9", "kirocrew-worker", jobs.CHAT_CHANNEL),
         ("cron:nightly", "kirocrew", jobs.CHAT_CRON),
@@ -90,8 +90,11 @@ def _start(key: str, agent: str) -> bool:
     ],
 )
 def test_each_kind_of_chat_is_named_and_only_plain_worker_and_conductor_get_jobs(
-    conductors, key, agent, kind
+    conductors, monkeypatch, key, agent, kind
 ):
+    # A Bot's worker, its Bot in Trust.
+    monkeypatch.setattr(bt, "_bot_worker_without_trust", lambda key, agent: False)
+    monkeypatch.setattr(bt, "worker_chat_left_trust", lambda key, agent: False)
     assert jobs.chat_kind(key, agent) == kind
     gets = kind in {jobs.CHAT_PLAIN, jobs.CHAT_WORKER, jobs.CHAT_CONDUCTOR}
     assert jobs.chat_gets_jobs(key, agent) is gets
@@ -115,7 +118,7 @@ def test_a_worker_another_crew_dispatched_here_gets_no_jobs(conductors, setting,
     mailbox.open_mailbox(request, "chat-r")
     key = "dashboard:chat-r"
     # Whatever agent the other crew picked for it, a worker's or a conductor's.
-    for agent in ("kirocrew-worker", _CONDUCTOR):
+    for agent in ("kirocrew-worker", "kirocrew-mate-worker", _CONDUCTOR):
         assert jobs.session_gets_jobs(key, agent, _CAPS) is False
         assert bt.chat_gets_jobs(key, agent) is False
         assert bt.jobs_need_cold_start(key, agent) is False

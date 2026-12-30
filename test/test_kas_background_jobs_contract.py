@@ -332,7 +332,23 @@ def test_preview_on_a_bots_own_thread_states_jobs_and_says_how_they_behave(setti
     setting(True)
     agent = "kirocrew-mate-conductor"
     assert _start("dashboard:member-ada", agent) is True
-    assert _has_job_text(_render(PROVIDER_LABEL_KAS, agent, "dashboard:member-ada"))
+    text = _render(PROVIDER_LABEL_KAS, agent, "dashboard:member-ada")
+    assert _has_job_text(text)
+    # Its workers' jobs are live work, as a conductor's workers' are.
+    assert text.count(sections.JOBS_CONDUCTOR_RULE) == 1
+
+
+def test_preview_on_a_bots_worker_is_told_how_its_jobs_meet_its_reports(setting, monkeypatch):
+    setting(True)
+    monkeypatch.setattr(bt, "_bot_worker_without_trust", lambda key, agent: False)
+    monkeypatch.setattr(bt, "worker_chat_left_trust", lambda key, agent: False)
+    agent, key = "kirocrew-mate-worker", "dashboard:chat-7"
+    assert _start(key, agent) is True
+    text = _render(PROVIDER_LABEL_KAS, agent, key)
+    assert _has_job_text(text)
+    assert text.count(sections.JOBS_WORKER_RULE) == 1
+    # On another engine it reads what it read before.
+    assert _render("claude", agent, key) == _today(agent, key)
 
 
 def test_preview_on_a_conductor_gets_the_job_text(setting, monkeypatch):
