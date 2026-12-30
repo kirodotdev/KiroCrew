@@ -91,6 +91,7 @@ from kiro_crew.acp.kas_permissions import (
 from kiro_crew.acp.kas_prompt import prompt_unread_notice
 from kiro_crew.acp.kas_spec_denies import gate_refused_blocked
 from kiro_crew.acp.kas_target_hooks import (
+    POLICY_REFUSED,
     OwnHooks,
     declared_hooks,
     hooks_left_out,
@@ -165,6 +166,12 @@ _GATE_ONLY = (
     "only to the agent a chat runs"
 )
 _OWN_HOOKS = "its preToolUse hooks aren't in {parent}'s file"
+#: Left out for its hooks too, as :data:`_OWN_HOOKS` is, and kept with it in the
+#: notice and the deny: the hook policy refuses one of them under its own name.
+_HOOKS_REFUSED = (
+    "the hook policy does not let all of its preToolUse hooks run under its name, "
+    "or that could not be checked"
+)
 #: The session-start line for the agents left out for their hooks (:func:`_notice`).
 #: ``{names}`` is one agent or several, ``{why}`` the reason as a person reads it
 #: and ``{one}`` that agent's name, or ``each``. The other ways to use such an agent
@@ -193,8 +200,13 @@ _GATE_LIMIT = (
 _UNATTESTED = "it uses {servers}, which this chat's own agent does not load"
 _WIDER_TOOLS = "a built-in agent with more built-in tools than this agent has"
 _PAST_CAP = f"its pattern adds at most {MAX_SUBAGENT_TARGETS} agents"
+#: The default agent's mount, which reads no pattern (:func:`_notice`'s count).
+_PAST_FOLDER_CAP = f"only the first {MAX_SUBAGENT_TARGETS} own agents in name order are tried"
 _BATCH_FULL = "the chat's agent list is full"
 _UNFIRED = "its turn after a mode switch would not run this agent's preToolUse hooks"
+#: For a target the parent is denied that declares ``preToolUse`` hooks, whatever
+#: its own refusal: only a registered target's hooks are checked again at a claim.
+_LEFT_OUT = "it has preToolUse hooks and is not registered in this chat"
 
 #: The engine's bundled sub-agents whose own tool list reaches past a narrowed
 #: parent's built-ins: ``general-task-execution`` mounts every tool (``"*"``) and
@@ -686,16 +698,17 @@ def project_subagent_targets(
     # A target left out for its hooks is denied to the registered targets too, and
     # so is one with hooks that is left out for another reason: only a registered
     # target is read again at each claim.
-    own_hooks = _OWN_HOOKS.format(parent=parent)
+    own_hooks = (_OWN_HOOKS.format(parent=parent), _HOOKS_REFUSED)
     hooked = {name for name, own in target_hooks.items() if own and own[0]}
-    left_out = [name for name, why in missed.items() if why == own_hooks or name in hooked]
+    left_out = [name for name, why in missed.items() if why in own_hooks or name in hooked]
     entries = _deny_unfired(parent, entries, target_hooks, left_out, session_key, checkout)
     # A person's whole agents folder is counted, not listed.
     untried = () if every_agent else pattern_only[MAX_SUBAGENT_TARGETS:]
     if refused_out is not None:
         refused_out.update(pattern_only[MAX_SUBAGENT_TARGETS:], full)
     if refused_why is not None:
-        refused_why.update(dict.fromkeys(pattern_only[MAX_SUBAGENT_TARGETS:], _PAST_CAP))
+        past_cap = _PAST_FOLDER_CAP if every_agent else _PAST_CAP
+        refused_why.update(dict.fromkeys(pattern_only[MAX_SUBAGENT_TARGETS:], past_cap))
         refused_why.update(dict.fromkeys(full, _BATCH_FULL))
     registered = {e.get("id") for e in entries}
     skipped = {
@@ -736,8 +749,10 @@ def _deny_unfired(
     for entry in entries:
         name = str(entry.get("id"))
         # The engine checks the id an agent is registered under (*parent*'s may differ).
-        unfired = [kas_wire_agent_id(n) for n in unfired_under(name, batch, session_key, checkout)]
-        [entry] = deny_refused_targets([entry], name, unfired, dict.fromkeys(unfired, _UNFIRED))
+        named = unfired_under(name, batch, session_key, checkout)
+        unfired = [kas_wire_agent_id(n) for n in named]
+        why = {kas_wire_agent_id(n): _LEFT_OUT if n in left_out else _UNFIRED for n in named}
+        [entry] = deny_refused_targets([entry], name, unfired, why)
         out.append(entry)
     return out
 
@@ -1088,7 +1103,7 @@ def _project_target(
         folder = paths_mod.project_agents_dir(work_dir) if work_dir else None
         if folder_gated_out is not None and project_hooks and prompt_dir == folder:
             folder_gated_out.add(name)
-        return _OWN_HOOKS
+        return _HOOKS_REFUSED if left_out == POLICY_REFUSED else _OWN_HOOKS
     if for_default_mount and _denies_by_default(spec):
         return _GATE_ONLY
     from kiro_crew.mate_held_rules import HeldLimitsNotApplied, held_child_spec
@@ -1636,8 +1651,8 @@ def _notice(
     """
     # Three groups, each with a next step that is true for it: the targets left out
     # for their hooks, the names no agent answers to, and every other reason.
-    own_hooks = _OWN_HOOKS.format(parent=parent)
-    hooked = [name for name, why in missed.items() if why == own_hooks]
+    own_hooks = (_OWN_HOOKS.format(parent=parent), _HOOKS_REFUSED)
+    hooked = [name for name, why in missed.items() if why in own_hooks]
     absent = [name for name, why in missed.items() if why in (_NOT_FOUND, _NO_MATCH)]
     lines: list[str] = []
     if hooked:

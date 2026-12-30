@@ -504,6 +504,42 @@ async def test_a_target_left_out_for_its_hooks_is_denied_to_the_registered_targe
     assert _denied_to(extras, "helper") == ["reviewer"]
 
 
+@pytest.mark.asyncio
+async def test_a_hooked_target_left_out_for_another_reason_is_denied_as_not_registered(
+    agents_dir, monkeypatch
+):
+    """Its hooks are covered, so the registered target's security event says it is
+    not registered, not that a mode switch would skip its hooks."""
+    from kiro_crew.acp import kas_subagent_targets as targets
+
+    events: list[dict] = []
+    log = SimpleNamespace(log_api_access=lambda **kw: events.append(kw))
+    monkeypatch.setattr(targets, "sel", lambda: log)
+    _write(agents_dir, _delegator("reviewer", "helper", hooks=_HOOK))
+    _write(agents_dir, _agent("reviewer", hooks=_HOOK))
+    _write(agents_dir, _hands_back("helper", hooks=_HOOK))
+    real = targets._project_target
+
+    def project(name, *a, **k):
+        out = real(name, *a, **k)
+        return targets._GATE_ONLY if name == "reviewer" else out
+
+    monkeypatch.setattr(targets, "_project_target", project)
+
+    extras = await _extras()
+
+    assert _ids(extras) == ["delegator", "helper"]
+    assert _denied_to(extras, "helper") == ["reviewer"]
+    helper = [
+        e
+        for e in events
+        if e["operation"] == "kas_subagent_target_denied" and "for agent helper" in e["resources"]
+    ]
+    assert [e["metadata"]["reasons"] for e in helper] == [
+        {"reviewer": "it has preToolUse hooks and is not registered in this chat"}
+    ]
+
+
 def test_the_same_entry_from_another_kind_of_folder_is_another_hook(agents_dir, tmp_path):
     """The hook runner vets a hook by where its spec came from."""
     from kiro_crew.acp.kas_target_hooks import NOT_FIRED, RUN, declared_hooks, hooks_left_out
@@ -581,6 +617,37 @@ async def test_a_hook_refused_under_the_targets_name_leaves_it_out(agents_dir, m
 
     assert _ids(extras) == ["delegator"]
     assert "reviewer" in _denied(extras)
+
+
+@pytest.mark.asyncio
+async def test_a_target_the_hook_policy_refuses_is_logged_for_that_reason(
+    agents_dir, monkeypatch, caplog
+):
+    """The delegator's file carries the hook, so the log and the security event
+    name the policy, not a hook missing from that file."""
+    from kiro_crew.acp import kas_subagent_targets as targets
+
+    events: list[dict] = []
+    log = SimpleNamespace(log_api_access=lambda **kw: events.append(kw))
+    monkeypatch.setattr(targets, "sel", lambda: log)
+    caplog.set_level(logging.INFO, logger=targets.__name__)
+    _write(agents_dir, _delegator("reviewer", "helper", hooks=_HOOK))
+    _write(agents_dir, _agent("reviewer", hooks=_HOOK))
+    _write(agents_dir, _agent("helper"))
+    _hook_policy(monkeypatch, {"hooks": {"mode": "deny", "deny": ["reviewer/PreToolUse/1"]}})
+
+    extras = await _extras()
+
+    assert _ids(extras) == ["delegator", "helper"]
+    # Denied as before, to the delegator and to the target it registers.
+    assert "reviewer" in _denied(extras)
+    assert "reviewer" in _denied_to(extras, "helper")
+    assert "reviewer can't be used from this chat" in extras.withheld_credentials_notice
+    why = "the hook policy does not let all of its preToolUse hooks run under its name"
+    assert f"'reviewer' of 'delegator' is not registered: {why}" in caplog.text
+    assert "aren't in delegator's file" not in caplog.text
+    reasons = [e["metadata"]["reasons"] for e in events if e.get("metadata")]
+    assert any(r.get("reviewer", "").startswith(why) for r in reasons), reasons
 
 
 @pytest.mark.asyncio

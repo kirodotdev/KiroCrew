@@ -81,9 +81,11 @@ logger = logging.getLogger(__name__)
 OwnHooks = tuple[list[dict[str, Any]], tuple[str, ...], bool]
 
 #: :func:`hooks_left_out`'s answers: every hook that needs to runs; a
-#: ``preToolUse`` hook has no entry of its own.
+#: ``preToolUse`` hook has no entry of its own; the policy does not let one run
+#: under the agent's name, or that could not be checked.
 RUN = ""
 NOT_FIRED = "not-fired"
+POLICY_REFUSED = "policy-refused"
 
 
 #: The ``agents_dir_revision`` the outermost :func:`one_profile_snapshot` took before any read.
@@ -268,14 +270,15 @@ def hooks_left_out(own: OwnHooks, cover: list[dict[str, Any]]) -> str:
     fires *cover* (:func:`session_cover`), or :data:`RUN`.
 
     :data:`RUN` for an agent with no such hook. Otherwise each ``preToolUse`` hook
-    must meet an entry of *cover* of its own, in order (:data:`NOT_FIRED`). A hook
+    must be one the policy lets run under the agent's name (:data:`POLICY_REFUSED`)
+    and meet an entry of *cover* of its own, in order (:data:`NOT_FIRED`). A hook
     on another event refuses no call, so it is not asked about.
     """
     records = own[0]
     if not records:
         return RUN
     if any(not record["policy_permitted"] for record in records):
-        return NOT_FIRED
+        return POLICY_REFUSED
     fired = iter(cover)
     return RUN if all(any(_covers(e, r) for e in fired) for r in records) else NOT_FIRED
 
@@ -399,12 +402,16 @@ def _targets_stale(provider: Any, agent: str, session_key: str, project_hooks: b
                 continue
             if cover is None:
                 cover = session_cover(agent, session_key, checkout)
-            if hooks_left_out(own, cover):
+            why = hooks_left_out(own, cover)
+            if why:
                 logger.info(
-                    "sub-agent %r declares a preToolUse hook the turn of %r does not fire; "
-                    "re-projecting the session",
+                    "sub-agent %r declares a preToolUse hook %s; re-projecting the session",
                     name,
-                    agent,
+                    (
+                        "the hook policy refuses under its name"
+                        if why == POLICY_REFUSED
+                        else f"the turn of {agent!r} does not fire"
+                    ),
                 )
                 return True
         except KasAgentSpecAbsent:
