@@ -633,6 +633,7 @@ export function createOnboardingEndpoints({ get, post, put, j, jNullable, jKasLo
       provider: string,
       extra?: {
         replaces?: string
+        start_url?: string
         external_idp_domain?: string
         external_idp_start_url?: string
         region?: string

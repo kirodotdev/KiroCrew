@@ -1121,8 +1121,9 @@ async def resolve_self_served_launch(backend: str) -> tuple[str, list[str], str,
 
     Off-loop, like the per-harness resolutions it replaces: the ladder reads the
     environment and stats candidate paths. Cached per backend until the cached file
-    is gone (:func:`resolution_gone`). A cached miss stays for the gateway's life,
-    which is what the install probe's ``restart_required`` answer reports on.
+    is gone (:func:`resolution_gone`) or OpenCode's version is refused. A cached miss
+    stays for the gateway's life, which is what the install probe's ``restart_required``
+    answer reports on.
 
     Kiro-cli does not reach here and neither do the three Node adapters, so this
     adds no step and no conditional to their construction paths (harness-parity

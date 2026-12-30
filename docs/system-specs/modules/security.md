@@ -356,10 +356,12 @@ labels the configured folder (the plan's `kiro_hooks`) and everything in it read
 instead of writable (`Mask._write_label`, the `EXPOSE` label, raised to keep whatever an entry's
 own label already denies Low, `read_only_keeping`), so a Low process cannot write a hook
 there. An absent configured folder is created before any label is written
-(`Mask._make_kiro_hooks`), as on Linux and macOS, so the harness cannot create it later with its
+(`Mask._make_kiro_folders`), as on Linux and macOS, so the harness cannot create it later with its
 write folder's writable label. Like the no-follow walk there, it is made one folder at a time inside
 a held folder that sits where it is named, so a link put at a missing name is never entered and
-nothing is made through it; the label walk holds the hooks folder the same way first. A session whose write folders do not hold it labels it the same way at start
+nothing is made through it; the label walk holds the hooks folder the same way first. One a write
+folder holds that is still absent after that, through an error or a link at a missing name, refuses
+the session before any label is written, since the harness could create it there. A session whose write folders do not hold it labels it the same way at start
 (`Mask.label_kiro_hooks`), so hooks an earlier session in the holding project left writable are
 read-only to every later harness; a file there with a second name keeps its label, as in a write
 folder. Its own name still sits in a Low folder, so the harness can rename or replace the folder
@@ -368,8 +370,8 @@ stays put only when it and every folder above it keep Low out (`Mask._ceiling_he
 is why a write folder holding a governance policy file is refused; only a refusal would close this
 one too, and a project start is never refused for it. A folder that only
 holds another Kiro folder (the default hooks, agents or settings folder, or a `KIRO_HOME`'s) labels
-that folder read-only the same way (every one of the plan's `kiro_cli` folders), with the same
-rename-or-replace limit; when the reader's
+that folder read-only the same way (every one of the plan's `kiro_cli` folders), and one that is absent
+is created first as the configured folder is, with the same rename-or-replace limit; when the reader's
 sensitive-path check stalls, the seal seals it anyway if the reader's other rules pass
 (`kiro_hooks.kiro_hooks_dir_within_path_rules`), and `paths._configured_kiro_hooks_targets` puts it on the file-tool write tier,
 read from `config.json` at each check, both as written and as the folder it resolves to. Those
@@ -557,8 +559,9 @@ Kiro Crew's own store, `<data home>/mcp.json` (the MCP page's servers), is on th
 file-tool write tier (`paths_lists._CREW_MCP_REGISTRY_ROWS`) and mounted read-only in
 every sandbox (`_CREW_READONLY_LEAVES`, pre-created as `{}` so an absent store cannot
 be created from inside one). Its gateway saves go through
-`mcp_config_files._atomic_write`, which records each one in `config.write_provenance`
-like a `config.json` save, so a page save landing between a spawn's pre-pass and its
+`mcp_config_files._atomic_write`. On Linux they write the file in place (see "Saves of the
+two MCP registries" below); a save by rename is recorded in `config.write_provenance`
+like a `config.json` save, so one landing between a spawn's pre-pass and its
 pin is not refused. kiro-cli's `~/.kiro/settings/mcp.json` is on the file-tool tier
 too, and read-only on both of Kiro Crew's launchers
 ([decision](../../decisions/2026-11-23-agents-ask-before-changing-kiro-cli-project-and-app-mcp-files.md)):
@@ -1291,10 +1294,36 @@ start leaves both files alone even when the rebuild it would have run had new co
 `oauth.clientSecret`). On POSIX both writers leave them owner-only by mode. On Windows the spec
 writer (`agent_parts/spec_files._atomic_json_write_unguarded`) applies
 `platform_compat.restrict_to_owner` to its temp file before any content, and
-`mcp_cleanup._replace_mcp_json` writes through `atomic_write(restrict_to_owner=True)`, so
+`mcp_cleanup._replace_mcp_json` writes through `atomic_write(restrict_to_owner=True)` there, so
 neither file takes the inherited DACL of a `KIRO_HOME` with broad grants. A lockdown failure
 refuses the write. `already_holds` never skips a write on Windows, so every rebuild rewrites
 and re-locks each spec. Pinned by `test/test_windows_secret_spec_dacl.py`.
+
+**Saves of the two MCP registries.** On Linux, a running sandbox holds the inode of
+each registry read-only. The MCP page, onboarding and cleanup update an owned regular
+file with one link in place, under the writers' lock. If the file cannot be opened for
+writing, the save fails on that inode. An editor that saves by rename puts a new file at the path.
+
+Before changing any data, the writer syncs an owner-only note containing the old bytes
+and their CRC32. The note of a registry inside the data home lives in that data home's
+`config-provenance` directory. For a kiro-cli registry anywhere else, every gateway uses
+`~/.kiro/crew/config-provenance`. Startup creates the note directories of the two
+registries this gateway saves, with owner-only permissions, before opening a sandbox. An
+instance whose `KIRO_HOME` is inside its own data home (a pod, a harness gateway) therefore
+creates nothing in `~/.kiro/crew`.
+The writer syncs a zero byte at the beginning, syncs the body and its length, then
+publishes the first byte and syncs again. Startup, setup, snapshot creation and restore
+application check the note under the writers' lock. They write the old bytes back to a marked
+file, preserve a complete file and keep a damaged note for the owner to inspect.
+
+A Linux write lease delays new readers when available. When a program keeps the file
+open or the filesystem lacks leases, other programs can briefly see an unfinished file.
+Kiro Crew readers require two matching, unmarked reads. While a file stays unfinished, an
+`mcp_servers` rule refuses calls to a server that the agent's own file does not hold, unless
+the session recorded what it runs. Snapshot creation compares
+the staged bytes of pinned copies and keeps earlier archives if it cannot obtain a
+whole registry. Listing or previewing backups leaves pending saves for recovery.
+If one gateway stops during a shared save, another gateway can recover it on restart.
 
 **The gateway's own config save, admitted on its publication record.** The two runtime-config
 files are sealed as files (they sit at the data-home root and cannot move into a directory),
@@ -4195,7 +4224,7 @@ A tier that hides a tool's store at its `$HOME` default also hides it where the 
 
 **Per-variable opt-in (`mcp_gateway.pool_identity_env`, default empty)** — an operator may name variables whose value IS part of a shared backend's identity. A named variable survives filter (1) *because* it is folded into `effective_env_hash`: the hash becomes injective over it, two sessions declaring different values get different backends, and "no single value is correct" stops being true for that key — so forwarding it is safe by the same argument that already licenses every other hashed key. It does not lift filter (2); `rewriter.pool_identity_env_keys` drops credential-scrub names at the source so a name can never sit in the identity while the forwarder still refuses it. The cost is the one the exclusion was avoiding: rotating a named value re-partitions that server's pool, so the next session cold-starts a backend. Naming nothing computes byte-identical hashes to before the setting existed, so no existing `PoolKey` is invalidated on upgrade. Because it selects the rewrite's output it is part of the rewrite fingerprint. **The stub's copy carries no authority**: the resolved names are passed on stub argv (names only — values stay in the `0600` sidecar) purely so the stub can compute the same hash, and `gatewayd` recomputes under the operator's own configured set, so a stub claiming a wider set produces a hash the daemon does not reproduce and the coherence gate below forwards nothing. Widening what may reach a shared backend therefore stays an operator decision, enforced by the gate that already existed rather than by a new check.
 
-The forwarded set is therefore a **strict subset** of the hashed set — including under the opt-in, which widens both together and so can never widen one alone. Forwarding additionally **verifies coherence at spawn time**: `gatewayd` recomputes `hashing.hash_effective_env` over the sidecar it just read and forwards only when it equals the backend's `PoolKey.effective_env_hash`, skipping forwarding entirely on mismatch. That check is what makes "every forwarded key is part of the PoolKey, so all co-tenants of that backend declared the same value" true rather than merely intended — the stub hashes the sidecar when its session starts, but `gatewayd` re-reads it at cold spawn, so an operator editing `mcpServers.<name>.env` mid-session (with a running stub still holding the old PoolKey, e.g. across an adopted-daemon restart) would otherwise let a crash/idle-reap respawn apply the NEW values under the OLD key. Secret-bearing servers are unaffected: they read credentials from disk (the platform credential helper / the provider's default credential chain, protected per-session by the sandbox bind-mounts), name the variable via `mcp_gateway.pool_identity_env`, or stay unstubbed. The flag fails **closed** — an unreadable config, missing sidecar, malformed sidecar, or hash mismatch all forward nothing.
+The forwarded set is therefore a **strict subset** of the hashed set — including under the opt-in, which widens both together and so can never widen one alone. Forwarding additionally **verifies coherence at spawn time**: `gatewayd` recomputes `hashing.hash_effective_env` over the sidecar it just read and forwards only when it equals the backend's `PoolKey.effective_env_hash`, skipping forwarding entirely on mismatch. That check is what makes "every forwarded key is part of the PoolKey, so all co-tenants of that backend declared the same value" true rather than merely intended — the stub hashes the sidecar when its session starts, but `gatewayd` re-reads it at cold spawn, so an operator editing `mcpServers.<name>.env` mid-session (with a running stub still holding the old PoolKey, e.g. across an adopted-daemon restart) would otherwise let a crash/idle-reap respawn apply the NEW values under the OLD key. Secret-bearing servers are unaffected: they read credentials from disk (the platform credential helper / the provider's default credential chain, protected per-session by the sandbox bind-mounts), name the variable via `mcp_gateway.pool_identity_env`, or stay unstubbed. The flag fails **closed** — an unreadable config, missing sidecar, malformed sidecar, or hash mismatch all forward nothing. An approval covers a command, its args and its env together, so a target found by the server's name after an edit of its args is refused, not started without its env, unless every approval of those args has no env.
 
 The flag also gates pooling eligibility at **rewrite time**: with forwarding OFF, an opted-in server that declares a non-empty `env` is left **unwrapped** (no stub) rather than pooled — a shared backend spawned without the env it declares dies at prime on every session, trips the circuit breaker, and degrades through a per-session fallback exec anyway (a permanent crash-loop for every env-declaring opted-in server). That coupling is why the default is ON: with it OFF, declaring a single ordinary key such as `LOG_LEVEL` forfeits pooling for the whole server, on the strength of a co-tenant disagreement the spawn-time hash check has already ruled out. Turning it off remains the escape hatch for a server that genuinely must not share a backend. The rewriter warns naming the knob, once per server per rewrite pass however many agent specs (and the Kiro global `mcp.json`) declare it (`_RewritePassNotes.withheld_env_logged`); the session launches the server directly with its declared env applied, exactly as if it were not opted in. Because the flag selects the rewrite's OUTPUT, it is part of the rewrite fingerprint — flipping it regenerates the overlays. A declared value carrying a `${VAR}` reference selects the output too, but through the environment rather than a config file, and the environment is not a fingerprinted input: a pass that resolved one is therefore not cached at all and re-resolves on every boot, so a rotated credential cannot keep flowing its old value while no file changes. A placeholder-free spec is unaffected and still served from cache. Similarly, an opted-in server whose bare `command` cannot be resolved on the gateway's search path (the spec `env.PATH`, then the contributed MCP directories, then the host `PATH` augmented by `env.augmented_path` — the same resolution the MCP probe uses) is left unwrapped instead of being stubbed into a guaranteed-ENOENT pooled spawn: that same absence ENOENTs on every pooled spawn, while kiro-cli's own spawn environment may still resolve the command, so the session launches it directly rather than degrading through a pooled-spawn-then-fallback cycle every session.
 
@@ -10151,6 +10180,12 @@ dashboard owner. The owner's own delivery surfaces do not scan content:
 not scan, and `GET /api/outbox/{filename}` serves the bytes as-is when
 `is_owner_dashboard_request` holds. The MIME allowlist and the filename check
 apply on every surface.
+
+For a chat whose engine starts its `kirocrew-core`, `file_send` reads the file as that
+chat, through `mcp_sent_file.read_chat_file`. A process of the chat's own opens the
+path with `safe_read_file_bytes`. A shared one reads the sealed copy that the chat's
+stub made ([mcp.md](../../architecture/mcp.md), "Files a call names") and refuses when
+there is none.
 
 `_gate_upload_file` reads through `safe_read_file_bytes_nolink` and asks the OPENED descriptor's own path to lie under the outbox or the workspace root, so a file swapped for a link after the containment check is judged where it really is and refused. A hardlinked file is admitted as before (`admit_hardlinked` answers yes): its bytes get the same content scans.
 

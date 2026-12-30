@@ -208,6 +208,14 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # The remote-dispatch preview switch (Settings → Developer → Feature previews,
     # rfc-conductor-remote-dispatch.md). Read on every call, so no restart.
     "work_ledger.remote_dispatch": {"type": "bool"},
+    # The Event and wake switches (Settings → Developer → Feature previews,
+    # ``DevSwitchesSection.tsx``). Each is read at gateway start, so a restart applies it.
+    # Resettable: the schema-derived rule they had before took ``unset``, and no
+    # guard here needs stepping around.
+    "mcp_gateway.event_subscriptions.enabled": {"type": "bool", "resettable": True},
+    "mcp_gateway.resource_subscriptions.enabled": {"type": "bool", "resettable": True},
+    "mcp_gateway.resource_subscriptions.event_service": {"type": "bool", "resettable": True},
+    "channel_servers.webhook_inbox": {"type": "bool", "resettable": True},
     # Task Runner's switch (Settings > Display > Sidebar). Every start reads it, so no restart.
     "taskrunner.enabled": {"type": "bool"},
     # Default model for new sessions. Membership can NOT be validated against a

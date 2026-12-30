@@ -73,6 +73,7 @@ from kiro_crew.history import (
     transcript_stem,
 )
 from kiro_crew.history_files import CacheIdentity, _cache_identity
+from kiro_crew.history_late_results import settled
 from kiro_crew.history_metadata_line import parse_metadata_line
 from kiro_crew.history_projection import DISPLAY_ONLY_ROLES
 from kiro_crew.history_rewrite import rewrite_transcript, undecodable_copies
@@ -461,7 +462,8 @@ class _Read(NamedTuple):
         return parse_metadata_line((self.text or "").partition("\n")[0].encode())[0]
 
     def messages(self) -> list[dict]:
-        rows = (message_row(line) for line in (self.text or "").splitlines())
+        # Each with its own result, and none with another's: of two copies one is dropped.
+        rows = map(message_row, settled((self.text or "").splitlines()))
         return [row for row in rows if row is not None]
 
 

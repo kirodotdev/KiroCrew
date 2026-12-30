@@ -657,8 +657,13 @@ async def _route_subagent_to_tab(
     """
     # Imported here: this body runs on the gateway's globals.
     from kiro_crew.cron_turn_agents import report_agent_of
+    from kiro_crew.dashboard import completion_steer
     from kiro_crew.dashboard.chat_runner import stamp_reported_agent
     from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
+    from kiro_crew.dashboard.completion_steer import (
+        steer_into_completion_turn,
+        turn_takes_completion_steer,
+    )
     from kiro_crew.dashboard.external_turns import child_report_mark
     from kiro_crew.tracing import subagents as trace_subagents
 
@@ -790,24 +795,77 @@ async def _route_subagent_to_tab(
         # can't let an earlier turn fire synthesis before this result
         # is delivered. try/finally so a CancelledError can't leak it.
         _injection_slot._subagent_deliveries_inflight += 1
+        _inflight = [True]
+        # A steer still waiting on the running turn's echo (`completion_steer`).
+        _steer: Any = None
+        _queued = [False]
+
+        def _handed_off() -> None:
+            # Consumed by the running turn, so out of flight: that turn's end
+            # reads the synthesis gate without it.
+            if _inflight[0]:
+                _inflight[0] = False
+                _injection_slot._subagent_deliveries_inflight -= 1
+
         try:
             if _injection_slot_busy(_injection_slot):
                 # Slot is busy (or an injection is dispatched but
-                # not yet started) — wait for that task to finish,
+                # not yet started). A running completion turn takes this one
+                # at its next tool boundary when its harness says so
+                # (`completion_steer`); otherwise wait for that task to finish,
                 # then inject. No visible queue card.
                 _current = _injection_slot.task
-                if _current is not None:
-                    try:
-                        await asyncio.wait_for(
-                            asyncio.shield(_current),
-                            timeout=INJECTION_TIMEOUT,
+
+                def _steered() -> None:
+                    # The running turn took it: owe its delivery marks to that
+                    # consumption and settle them now, as the queue drain does once
+                    # a turn consumed a queued completion.
+                    from kiro_crew.dashboard.chat_runner import (
+                        settle_drained_subagent_notices,
+                    )
+
+                    _handed_off()
+                    if not _queued[0]:
+                        # A copy queued after the wait ran out already owes them.
+                        self._defer_queued_delivery(
+                            _injection_slot, announce, info, flush_only=_flush_only
                         )
+                    settle_drained_subagent_notices(
+                        self.dashboard_state, _injection_slot, [announce]
+                    )
+                    info._report_delivered = True
+
+                # One deadline covers the steer's write, its echo and the wait below.
+                _wait_until = asyncio.get_running_loop().time() + INJECTION_TIMEOUT
+                if _current is not None and turn_takes_completion_steer(
+                    self.dashboard_state, _injection_slot, parent_key, carried
+                ):
+                    _steer = await steer_into_completion_turn(
+                        self.dashboard_state,
+                        _injection_slot,
+                        info,
+                        announce=announce,
+                        sub_meta=sub_meta,
+                        on_consumed=_steered,
+                        deadline=_wait_until,
+                    )
+                    if _steer is not None and _steer.consumed.is_set():
+                        return
+                _left = max(0.0, _wait_until - asyncio.get_running_loop().time())
+                if _current is not None and _steer is not None:
+                    # A pending steer ends the wait at its echo as well as at the turn's end.
+                    await completion_steer.wait_consumed_or_turn_end(_steer, _current, _left)
+                elif _current is not None:
+                    try:
+                        await asyncio.wait_for(asyncio.shield(_current), timeout=_left)
                     except asyncio.TimeoutError:
                         pass  # Timed out waiting — slot still busy, will be queued below
                     except asyncio.CancelledError:
                         raise  # Don't swallow cancellation of this coroutine
                     except Exception:
                         pass  # Task failed — slot is now idle
+                if _steer is not None and _steer.consumed.is_set():
+                    return  # The echo came during that wait.
 
                 # Re-check: another injection may have claimed the slot
                 # during the await above.
@@ -849,6 +907,11 @@ async def _route_subagent_to_tab(
                     # Its turn is judged as the cron turn's agent the run recorded.
                     stamp_reported_agent(_injection_slot, _queue_id, report_agent_of(info))
                     trace_subagents.note_delivery(_queue_id, carried)
+                    if _steer is not None:
+                        # The running turn may still take the steer: its echo then
+                        # removes this copy (`completion_steer`).
+                        _steer.queued_as = _queue_id
+                        _queued[0] = True
                     # Queuing is not delivery. The announce promises
                     # result paths the parent can read on demand, but
                     # it will not be in the parent's context until a
@@ -994,7 +1057,9 @@ async def _route_subagent_to_tab(
                 _slot_name,
             )
         finally:
-            _injection_slot._subagent_deliveries_inflight -= 1
+            _handed_off()
+            if _steer is not None and not _steer.queued_as:
+                completion_steer.forget(_injection_slot, _steer)
             # While this count was up, a drain at another turn's end kept the
             # user messages queued (`_start_next_queued_turn`). When this
             # delivery started no turn of its own (it was collected inline, or

@@ -3,7 +3,8 @@
 Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (Phase 3 step 5). The call itself is in `monitor-loop.md`.
 
    - **10** → still running. In a chat slot, load `kirocrew-core::monitor_start`
-     as the `[TOOL NAMES]` block says, request a finite same-session loop, then END THE TURN.
+     as the `[TOOL NAMES]` block says, request a finite same-session loop, do the
+     work of "While it runs" below, then END THE TURN.
      Slot-less subagent, cron, webhook and task-runner turns cannot arm one: use
      bounded in-turn `wait` + re-poll, or a poll job where your rules name
      `start_in_background` (`babysit`, "In-turn wait and poll"), and disclose that
@@ -23,12 +24,22 @@ Moved verbatim from the kirocrew-prepare-pr `SKILL.md` core (Phase 3 step 5). Th
      retry. A manual pause or user stop is preserved; only an authorized budget
      increase revives a budget-paused loop.
 
-     An acknowledgement is only a pending request. END THE TURN so it can apply;
-     do not retry because no loop is visible before the turn ends. On a later
+     An acknowledgement is only a pending request, applied by the end of the turn. Do
+     the ready work of "While it runs" below, then END THE TURN; do not retry
+     because no loop is visible before the turn ends. On a later
      turn verify it with `monitor_inspect()` or
      `python3 $SKILL_DIR/scripts/monitor_armed.py --pr <n>` (**0** armed, **20**
      not, **2** unreadable — not proof of absence), and confirm `cycle_count`
      advances. Keep pending cycles to one status poll.
+
+## While it runs
+
+The checks take many minutes, and most of what follows them can be done now, each
+only when the request asks for it: run on this head a check that comes after the
+merge, prepare the backport on its own branch, draft the release note, verify the
+head on a real machine. A problem found now costs one push, found after the merge
+a second pull request. Never merge, tag, publish or mark ready early, and never
+push to the pull request only to fill the time: a push restarts its checks.
 
 ## Which mechanism drives the loop
 
