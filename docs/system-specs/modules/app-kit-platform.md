@@ -15785,7 +15785,8 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
   same way and matched the same way, pane reads or not (`APP_REFUSED_READS`): a listing
   and a search of the files of the computer the pod runs on (`/api/browse-files`,
   `/api/file-search`), the audit rows (`/api/sel/events`), the memory history
-  (`/api/memory/history`), a chat's export (`/api/chat/slots/{slot}/export`), the
+  (`/api/memory/history`), a chat's export (`/api/chat/slots/{slot}/export`), a picture an
+  answered decision card left in its chat (`/api/chat/slots/{slot}/card-picture/{name}`), the
   knowledge export (`/api/knowledge/export`) and a prompt as it was sent
   (`/api/telemetry/prompt-as-sent`). A pod runs with its owner's home, so the list also
   holds the reads that answer from that home or for a folder the caller names

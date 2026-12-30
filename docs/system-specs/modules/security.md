@@ -3968,9 +3968,9 @@ withheld or may read (`crew_host_runtime_leaves`); `sandbox_tiers` each tier's m
 and carve-outs (the install-root, kiro-agents and app-backend targets), the environment
 scrubs, and the configured mode with the governance-floor clamp; `sandbox_precreate` the
 leaves the launcher may create or no-follow pin before sealing, and what it creates them
-with; `sandbox_seals` the absent-ceiling seals, the refusal of a linked or aliased
-protected leaf, and the real-file checks for a model, the cloud config and the launch
-state; `sandbox_aliases` which protected leaves tolerate, degrade on or refuse an alias,
+with; `sandbox_seals` the absent-ceiling seals and the refusal of a linked or aliased
+protected leaf; `sandbox_use_checks` the real-file checks a model load, a cloud launch and
+a launch-record read make on the file they are about to use; `sandbox_aliases` which protected leaves tolerate, degrade on or refuse an alias,
 and the hardlink and linked-component scan of a masked leaf; `sandbox_staging` the mask
 targets the launcher binds over (the plain masked directories, the live-target pointer
 and its fitness check, an empty `.env` and a `{}` refresh-chain store on a home with none,
