@@ -554,9 +554,11 @@ async def read_board(state: Any, binding: Binding) -> model.BoardSnapshot | None
             seen[key] = worker_live(state, key)
         return seen[key]
 
-    # The scrub's first host-name read is a reverse DNS lookup: warm its cache
+    # The scrub's first host-name read is a reverse DNS lookup, and its first
+    # home read asks the volume for the 8.3 short spelling: warm both caches
     # off the event loop, since ``project`` runs inline.
     await asyncio.to_thread(model._host_names)
+    await asyncio.to_thread(model.refresh_home_spellings)
     from kiro_crew.slack.code_channels.board import stops
 
     return project(

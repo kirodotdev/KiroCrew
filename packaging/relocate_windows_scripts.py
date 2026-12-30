@@ -1,4 +1,4 @@
-"""Replace pip's frozen console-script launchers in the Windows bundle's Scripts\\.
+"""Write the Windows bundle's launchers: Scripts\\*.exe and bin\\kirocrew.exe.
 
 pip writes every ``Scripts\\<name>.exe`` as distlib's launcher stub, then a
 ``#!<interpreter>`` line, then a zip whose ``__main__.py`` is the script.  At
@@ -57,6 +57,18 @@ code = subprocess.call([sys.executable, "-s", "-P", script] + sys.argv[1:])
 sys.exit(code - (1 << 32) if code >= 1 << 31 else code)
 """
 
+#: ``bin\\kirocrew.exe``'s ``__main__.py``: the environment, Ctrl+C and exit
+#: code rules of :data:`_BOOTSTRAP`, but it runs ``-m kiro_crew`` itself, so the
+#: child's command line is the one ``bin\\kirocrew.cmd`` produces.
+_CLI_BOOTSTRAP = """\
+import os, signal, subprocess, sys
+os.environ.pop("PYTHONPATH", None)
+os.environ.pop("PYTHONHOME", None)
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+code = subprocess.call([sys.executable, "-s", "-P", "-m", "kiro_crew"] + sys.argv[1:])
+sys.exit(code - (1 << 32) if code >= 1 << 31 else code)
+"""
+
 #: A fixed zip timestamp, so the same build always yields the same bytes.
 _ZIP_DATE_TIME = (2020, 1, 1, 0, 0, 0)
 
@@ -94,11 +106,11 @@ def frozen_launchers(scripts: Path) -> list[Path]:
     return [p for p in sorted(scripts.glob("*.exe")) if frozen_interpreter(p) is not None]
 
 
-def relocated_launcher(stub: bytes) -> bytes:
-    """A launcher with *stub* that runs the ``-script.py`` beside it."""
+def relocated_launcher(stub: bytes, bootstrap: str = _BOOTSTRAP) -> bytes:
+    """A launcher with *stub* that runs *bootstrap* on the bundle's ``python.exe``."""
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w") as archive:
-        archive.writestr(zipfile.ZipInfo("__main__.py", date_time=_ZIP_DATE_TIME), _BOOTSTRAP)
+        archive.writestr(zipfile.ZipInfo("__main__.py", date_time=_ZIP_DATE_TIME), bootstrap)
     return stub + _SHEBANG + stream.getvalue()
 
 
@@ -126,12 +138,27 @@ def relocate_scripts(root: Path) -> list[str]:
     return replaced
 
 
+def write_cli_launcher(root: Path) -> None:
+    """Write ``root/bin/kirocrew.exe``, the CLI entry no shell parses.
+
+    ``bin\\kirocrew.cmd`` stays beside it, but cmd.exe cuts its command line at
+    the first line break and re-reads ``&``, ``|``, ``^`` and ``%NAME%``. The
+    stub is the bundled pip's; a bundle without it fails the build.
+    """
+    stub = root / "Lib" / "site-packages" / "pip" / "_vendor" / "distlib" / "t64.exe"
+    launcher = relocated_launcher(stub.read_bytes(), _CLI_BOOTSTRAP)
+    (root / "bin").mkdir(exist_ok=True)
+    (root / "bin" / "kirocrew.exe").write_bytes(launcher)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", required=True, type=Path, help="Windows backend bundle root")
     args = parser.parse_args(argv)
     replaced = relocate_scripts(args.root)
     print(f"relocated {len(replaced)} Scripts launcher(s): {', '.join(replaced) or 'none'}")
+    write_cli_launcher(args.root)
+    print("wrote bin\\kirocrew.exe")
     return 0
 
 

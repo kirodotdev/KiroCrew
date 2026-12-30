@@ -1,9 +1,12 @@
 """Tests for kiro_crew.metrics.local_exporter — JsonlMetricExporter."""
 
+import base64
 import json
+import random
 from unittest.mock import MagicMock
 
 import pytest
+from metric_shard_helpers import shard_lines, shard_paths
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 
@@ -29,9 +32,9 @@ def test_export_writes_valid_jsonl(tmp_path):
         )
         provider.force_flush()
 
-        files = list(tmp_path.glob("metrics-*.jsonl"))
-        assert len(files) == 1
-        lines = files[0].read_text(encoding="utf-8").strip().splitlines()
+        files = list(tmp_path.glob("metrics-*"))
+        assert [f.name.endswith(".jsonl.gz") for f in files] == [True]
+        lines = shard_lines(files[0])
         assert lines, "expected at least one JSON line"
         parsed = json.loads(lines[0])  # each line is one valid JSON object
         assert "resource_metrics" in parsed
@@ -49,10 +52,11 @@ def test_export_appends_one_line_per_flush(tmp_path):
         counter.add(1)
         provider.force_flush()
 
-        files = list(tmp_path.glob("metrics-*.jsonl"))
+        files = shard_paths(tmp_path)
         assert len(files) == 1
-        lines = files[0].read_text(encoding="utf-8").strip().splitlines()
-        assert len(lines) == 2
+        assert len(shard_lines(files[0])) == 2
+        # One gzip member per line: each append is a whole member.
+        assert files[0].read_bytes().count(b"\x1f\x8b\x08") >= 2
     finally:
         provider.shutdown()
 
@@ -125,15 +129,28 @@ def test_prune_enforces_total_size_cap_oldest_first(tmp_path):
     assert mid.exists()
 
 
+def _incompressible_records(n: int) -> "list[str]":
+    """*n* records of seeded random text, each over half a 1 MB cap once gzipped."""
+    rng = random.Random(118)
+    return [base64.b64encode(rng.randbytes(700 * 1024)).decode() for _ in range(n)]
+
+
+class _NoonUtc(local_exporter.datetime):
+    """A ``datetime`` whose ``now`` is a fixed noon, so the shard day cannot roll mid-test."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 1, 1, 12, tzinfo=tz)
+
+
 def test_export_rotates_live_shard_before_it_can_grow_past_cap(tmp_path, monkeypatch):
     # Fresh CI runners can have monotonic uptime below the 300s throttle.
     monkeypatch.setattr(local_exporter.time, "monotonic", lambda: 1.0)
+    # Only the exporter's own binding: the shard name and _target_file() read the day.
+    monkeypatch.setattr(local_exporter, "datetime", _NoonUtc)
     exp = JsonlMetricExporter(tmp_path, max_total_mb=1)
     payload = MagicMock()
-    payload.to_json.side_effect = [
-        "x" * (700 * 1024),
-        "y" * (700 * 1024),
-    ]
+    payload.to_json.side_effect = _incompressible_records(2)
 
     assert exp.export(payload).name == "SUCCESS"
     # Pruning is intentionally throttled, so reopen its gate for this explicit
@@ -143,10 +160,10 @@ def test_export_rotates_live_shard_before_it_can_grow_past_cap(tmp_path, monkeyp
 
     # The first destructive sweep warns and preserves both shards. The next
     # eligible sweep enforces the cap and removes the closed rotated shard.
-    assert len(list(tmp_path.glob("metrics-*.jsonl"))) == 2
+    assert len(shard_paths(tmp_path)) == 2
     exp._prune()
 
-    shards = list(tmp_path.glob("metrics-*.jsonl"))
+    shards = shard_paths(tmp_path)
     assert shards == [exp._target_file()]
     assert shards[0].stat().st_size < 1024 * 1024
 
@@ -204,9 +221,9 @@ def test_export_writes_when_prune_lock_is_contended(tmp_path, monkeypatch):
     monkeypatch.setattr(exp, "_prune", mark_pruned)
 
     assert exp.export(payload).name == "SUCCESS"
-    shards = list(tmp_path.glob("metrics-*.jsonl"))
+    shards = shard_paths(tmp_path)
     assert len(shards) == 1
-    assert shards[0].read_text(encoding="utf-8") == '{"resource_metrics": []}\n'
+    assert shard_lines(shards[0]) == ['{"resource_metrics": []}']
     assert pruned is False
 
 
@@ -243,6 +260,9 @@ def test_prune_ignores_files_outside_exact_generated_shard_grammar(tmp_path):
         "metrics-2026-01-01-0123.jsonl",
         "metrics-2026-01-01-123-label.jsonl",
         "metrics-2026-01-01-123-0.jsonl",
+        "metrics-2026-01-01-123.jsonl.gzip",
+        "metrics-2026-01-01-123.jsonl.gz.bak",
+        "metrics-2026-01-01-123.gz",
     ]
     unrelated = [_shard(tmp_path, name, 10, age_days=999) for name in names]
 
@@ -261,9 +281,35 @@ def test_export_then_prune_never_raises(tmp_path):
     try:
         provider.get_meter("test").create_counter("kirocrew.test.count").add(1)
         provider.force_flush()
-        assert list(tmp_path.glob("metrics-*.jsonl"))
+        assert shard_paths(tmp_path)
     finally:
         provider.shutdown()
+
+
+def test_retention_covers_gzip_shards_and_plain_ones_from_an_older_build(tmp_path):
+    """An upgraded install keeps its plain ``.jsonl`` shards; both kinds age out."""
+    exp = JsonlMetricExporter(tmp_path, retention_days=7)
+    old_plain = _shard(tmp_path, "metrics-2000-01-01-1.jsonl", 10, age_days=30)
+    old_gz = _shard(tmp_path, "metrics-2000-01-01-2-5.jsonl.gz", 10, age_days=30)
+    fresh = [
+        _shard(tmp_path, "metrics-2000-01-29-3.jsonl", 10, age_days=1),
+        _shard(tmp_path, "metrics-2000-01-29-4.jsonl.gz", 10, age_days=1),
+    ]
+    assert sorted(exp._prune_plan()) == sorted([old_plain, old_gz])
+    assert not set(exp._prune_plan()) & set(fresh)
+
+
+def test_size_cap_rotates_a_gzip_shard_to_a_gzip_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_exporter, "datetime", _NoonUtc)  # no day roll mid-test
+    exp = JsonlMetricExporter(tmp_path, max_total_mb=1)
+    payload = MagicMock()
+    payload.to_json.side_effect = _incompressible_records(2)
+    exp.export(payload)
+    exp.export(payload)
+    rotated = [p for p in shard_paths(tmp_path) if p != exp._target_file()]
+    assert len(rotated) == 1
+    assert local_exporter._SHARD_NAME_RE.fullmatch(rotated[0].name).group("rotation")
+    assert len(shard_lines(rotated[0])) == 1
 
 
 # ── Resource-level process identity (deterministic cumulative resets) ──────
@@ -287,8 +333,8 @@ def test_export_stamps_process_identity_at_resource_level(tmp_path):
         provider.get_meter("test").create_counter("kirocrew.test.count").add(1)
         provider.force_flush()
 
-        (shard,) = tmp_path.glob("metrics-*.jsonl")
-        lines = shard.read_text(encoding="utf-8").strip().splitlines()
+        (shard,) = shard_paths(tmp_path)
+        lines = shard_lines(shard)
         assert len(lines) == 2
         for line in lines:
             parsed = json.loads(line)
@@ -313,8 +359,8 @@ def test_export_omits_identity_when_platform_read_unavailable(tmp_path, monkeypa
         provider.get_meter("test").create_counter("kirocrew.test.count").add(1)
         provider.force_flush()
 
-        (shard,) = tmp_path.glob("metrics-*.jsonl")
-        parsed = json.loads(shard.read_text(encoding="utf-8").strip().splitlines()[0])
+        (shard,) = shard_paths(tmp_path)
+        parsed = json.loads(shard_lines(shard)[0])
         for rm in parsed["resource_metrics"]:
             attrs = rm["resource"]["attributes"]
             assert local_exporter.RESOURCE_ATTR_PROCESS_START_TIME not in attrs

@@ -240,9 +240,9 @@ def _call_tool_via_gateway(name: str, raw_args: dict[str, Any]) -> str | None:
         if refusal:
             return f"Error: {refusal}"
         args = dict(raw_args)
-        if name == "cron_add" and not args.get("channel"):
-            # Preserve the direct runtime's delivery default as an ordinary,
-            # server-validated argument; it confers no ownership authority.
+        if name == "cron_add" and not args.get("channel") and args.get("works_in_apps") is not True:
+            # Preserve the direct runtime's delivery default as an ordinary, server-validated
+            # argument; it confers no ownership authority. A routine's result stays in its chat.
             channel = _default_cron_channel()
             if channel:
                 args["channel"] = channel
@@ -1034,6 +1034,11 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         auto_err = _refuse_tool_auto_approval("cron_add", args)
         if auto_err:
             return auto_err
+        in_apps = args.get("works_in_apps") is True
+        if in_apps and not getattr(current_caller(), "works_in_apps", False):
+            from kiro_crew.dashboard.desktop_routine import NOT_FROM_HERE  # the route did not check
+
+            return NOT_FROM_HERE
         n = args["name"]
         msg = args.get("message", "")
         script = args.get("script", "")
@@ -1258,6 +1263,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                     auto_pause_after_failures=auto_pause_val,
                     alert_after_failures=alert_after_val,
                     person_owner=getattr(current_caller(), "person_tab", False),
+                    works_in_apps=in_apps,
                     # A Bot's job keeps the Profile mode the Bot holds now, across a
                     # restart; each fire re-checks it against the live Profile.
                     owner_grant=_creator_grant(owner_key),
@@ -1310,6 +1316,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             new_chat_per_run=new_chat_per_run,
             one_shot=bool(at_ts) and not every and not cron_expr,
         )
+        delivery = "" if in_apps else delivery  # the panel: ``desktop_routine`` says so
         return (
             f"Added job: {job.id} ({job.name}) [{sched_str}]. "
             f"Tell the user: scheduled for {sched_str}.{_first_run_note(job)}{delivery}{caveats}"

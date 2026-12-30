@@ -43,7 +43,7 @@ const detail = {
     { role: 'assistant', content: 'Here is the release checklist.', ts: new Date().toISOString() },
   ],
 }
-const NOTICE = `${MEMBER} has its own memory, so it can only start a new chat. This chat keeps its current agent.`
+const NOTICE = `${MEMBER} has its own memory and can only start a new chat. This chat keeps its current agent.`
 
 function assert(label, ok, extra = '') {
   if (!ok) throw new Error(`${label}${extra ? `: ${extra}` : ''}`)

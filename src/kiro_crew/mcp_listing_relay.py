@@ -138,6 +138,7 @@ _LISTING_IMPORTS = (
     "mcp_core_parts/__init__.py",
     "mcp_core_parts/gateway.py",
     "mcp_core_parts/identity.py",
+    "mcp_mate_decision_cards.py",
     "mcp_panel_snapshot.py",
     "mcp_reply_limit.py",
     "mcp_shared.py",

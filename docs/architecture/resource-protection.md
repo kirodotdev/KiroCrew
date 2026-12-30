@@ -915,12 +915,18 @@ itself and the injection works as described above.
   `AcpRuntime` (`acp/runtime_spawn_launch.py`) registers at spawn.
 
 - **Browser-triggerable filesystem work runs on an isolated pool.** Dashboard list
-  endpoints (`GET /api/skills`, `/api/agents/installed`, `/api/prompts`, plus the themes,
-  steering and prompt readers) do `os.walk`-style filesystem discovery on the dedicated
-  `discovery_executor` pool (`executors.py`), kept separate from the reaper-critical
-  `maintenance_executor` so a burst of concurrent user-triggered scans can never starve the
-  orphan sweeps. The prompt WRITE handlers (`POST /api/prompts`,
-  `PUT`/`DELETE /api/prompts/{name}`) use the same pool for the same reason: directory
+  endpoints (`/api/agents/installed`, `/api/prompts`, plus the themes, steering and prompt
+  readers) do `os.walk`-style filesystem discovery on the dedicated `discovery_executor` pool
+  (`executors.py`), kept separate from the reaper-critical `maintenance_executor` so a burst
+  of concurrent user-triggered scans can never starve the orphan sweeps. The whole skill list
+  build behind `GET /api/skills` runs on its own `mc-skilllist` pool, as wide as the discovery
+  pool (`skill_list_pool.skill_list_executor`), and the project key check before it on another
+  (`mc-skillkey`), so a reader never waits behind a build to join one. Both pools are built
+  off the event loop before first use, and an unsupported platform answers the project check
+  without touching the folder. On a GIL-busy gateway one build can run for
+  minutes, and four would hold every discovery worker the agent catalog needs
+  (`test/scale_budget/test_skill_list_budget.py`). The prompt WRITE handlers (`POST /api/prompts`,
+  `PUT`/`DELETE /api/prompts/{name}`) use the discovery pool for the same reason: directory
   resolution, the link check, and the write itself all touch the filesystem, and on a
   network-mounted home that is a multi-second stall the event loop must not take.
   Quick dashboard reads stay off `subprocess_executor` too, because process-tree walks can

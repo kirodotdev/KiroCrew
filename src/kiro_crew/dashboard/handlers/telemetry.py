@@ -1,7 +1,7 @@
 """Telemetry handlers — read the local OTEL metric shards for the dashboard.
 
-An OpenTelemetry recorder's default sink is per-process JSONL
-under ``~/.kiro/crew/metrics/metrics-YYYY-MM-DD-<pid>.jsonl`` (see
+An OpenTelemetry recorder's default sink is per-process gzip JSONL, one member per line,
+under ``~/.kiro/crew/metrics/metrics-YYYY-MM-DD-<pid>.jsonl.gz`` (see
 ``kiro_crew.metrics.local_exporter``). Each line is one export cycle serialized
 via ``MetricsData.to_json()`` — resource_metrics -> scope_metrics -> metrics ->
 data.data_points, where a histogram data point carries ``bucket_counts`` +
@@ -63,7 +63,7 @@ from kiro_crew.dashboard.handlers.usage_outcome import (
 from kiro_crew.dashboard.state import NEW_SESSION_TITLE
 from kiro_crew.hooks import validate_file_path
 from kiro_crew.jsonl_util import bounded_records
-from kiro_crew.metrics import kiro_export
+from kiro_crew.metrics import gzip_records, kiro_export
 from kiro_crew.metrics.product_metrics import HELD_FROM_EXPORT
 from kiro_crew.metrics.provider import (
     TELEMETRY_ENV_VAR,
@@ -377,14 +377,13 @@ def _shards_in_window(directory: Path, days: float, until: float | None = None) 
     cutoff = (end - timedelta(days=days)).date()
     last = end.date()
     out: list[Path] = []
-    for p in directory.glob("metrics-*.jsonl"):
+    for p in directory.glob("metrics-*.jsonl*"):
         # Parse the filename date first (cheap string work) and skip shards
         # outside the window before the path gate, so an unpruned directory does
         # not pay the full validate_file_path resolve for shards it never reads.
-        # filename: metrics-YYYY-MM-DD-<pid>.jsonl
-        stem = p.stem  # metrics-YYYY-MM-DD-<pid>
-        parts = stem.split("-")
-        if len(parts) < 4:
+        # filename: metrics-YYYY-MM-DD-<pid>.jsonl.gz, or .jsonl from older builds
+        parts = p.name.removesuffix(".gz").removesuffix(".jsonl").split("-")
+        if len(parts) < 4 or not p.name.endswith((".jsonl", ".jsonl.gz")):
             continue
         try:
             d = datetime.strptime("-".join(parts[1:4]), "%Y-%m-%d").date()
@@ -781,17 +780,18 @@ def _iter_export_cycles(
     yielded from a shard that then fails mid-read are kept — a torn tail must not
     discard the cycles ahead of it.
 
-    Canonical shard names are ``metrics-YYYY-MM-DD-<pid>[-rotated…].jsonl``; the
-    PID scopes scalar samples to their owning process. A stem that doesn't carry
-    one aggregates under ``""`` rather than being dropped.
+    Canonical shard names are ``metrics-YYYY-MM-DD-<pid>[-rotated…].jsonl.gz``, one
+    gzip member per line (``.jsonl`` plain lines from older builds); the PID scopes
+    scalar samples to their owning process. A stem without one aggregates under ``""``.
     """
     for p in shard_paths:
-        stem_parts = p.stem.split("-")
+        stem_parts = p.name.removesuffix(".gz").removesuffix(".jsonl").split("-")
         shard_day = "-".join(stem_parts[1:4])
         shard_pid = stem_parts[4] if len(stem_parts) > 4 and stem_parts[4].isdigit() else ""
         try:
             with p.open("rb") as fh:
-                for line in bounded_records(fh, p, label="telemetry"):
+                read = gzip_records.gzip_member_records if p.suffix == ".gz" else bounded_records
+                for line in read(fh, p, label="telemetry"):
                     try:
                         obj = json.loads(line)
                     except (ValueError, RecursionError):  # past the nesting limit

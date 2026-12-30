@@ -75,6 +75,7 @@ from kiro_crew.change_card_catalog_kinds import (
     LIST_OP_ADD,
     LIST_OP_REMOVE,
     OP_APPLY,
+    PAUSED_CHECK_INS_KEY,
 )
 from kiro_crew.change_card_catalog_plans import (
     DASHBOARD_KEYS,
@@ -389,13 +390,15 @@ def _build_undo(
         back = {k: then[k] for k in CHECK_IN_FIELDS if k in p and k in then and p[k] != then[k]}
         if not back:
             return None, "identity_unknown"
-        return [
-            step(
-                "PUT",
-                _check_ins_path(str(slug)),
-                {"member": p["member"], **back, "expected": {k: p[k] for k in back}},
-            )
-        ], None
+        # A switch that read off because its job was paused stays on, and that
+        # job is paused again; a job the card created is removed.
+        paused = before.get(PAUSED_CHECK_INS_KEY) or {}
+        hold = {k: paused[k] for k in back if back[k] is False and k in paused}
+        body = {"member": p["member"], **back, **dict.fromkeys(hold, True)}
+        if hold:
+            body["hold"] = hold
+        body["expected"] = {k: p[k] for k in back}
+        return [step("PUT", _check_ins_path(str(slug)), body)], None
     if kind == KIND_CREWMATE_CAPABILITIES:
         # Step 0 is a preview (not a write), step 1 is the PUT. ``applied_steps``
         # counts writes (see :func:`applied_write_count`), so a PUT that never

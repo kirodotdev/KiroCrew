@@ -15,7 +15,9 @@ Only fixed, home-anchored store locations are read (``identity_stores.state_db_c
 with an empty environment): the fence that keeps agent file tools out of this store is
 home-anchored, so a store re-rooted by ``XDG_DATA_HOME`` or ``LOCALAPPDATA`` sits where an
 agent may author rows, and is skipped with a reason. A candidate reached through a link or
-junction (at the name or any ancestor, tested before the path is stat-ed) is refused.
+junction below the home (at the name or any ancestor, tested before the path is stat-ed) is
+refused. A link at or above the home is the owner's own layout and is followed, except on
+Windows, where it is refused too.
 
 Every contact with the store goes through the sanctioned credential-read audit
 (``hooks.emit_internal_read_audit`` under :data:`READ_ID`, core's own row), and the export
@@ -72,6 +74,14 @@ def _audit(outcome: str) -> bool:
     return bool(hooks.emit_internal_read_audit(READ_ID, outcome))
 
 
+def _reaches(home: Path, real: Path) -> bool:
+    """Whether the system, walking *home*, arrives at the folder *real* names."""
+    try:
+        return os.path.samefile(home, real)
+    except OSError:
+        return False
+
+
 def store_location() -> tuple[Path | None, str]:
     """This host's store at a fixed, home-anchored location, or ``(None, reason)``."""
     from kiro_crew.identity_stores import _store_write_time, state_db_candidates  # noqa: PLC0415
@@ -80,9 +90,20 @@ def store_location() -> tuple[Path | None, str]:
         is_link_or_junction,
     )
 
-    fixed = state_db_candidates(sys.platform, Path.home(), {})
-    relocatable = state_db_candidates(sys.platform, Path.home(), os.environ)
-    if any(candidate not in set(fixed) for candidate in relocatable):
+    home = Path.home()
+    fixed = state_db_candidates(sys.platform, home, {})
+    relocatable = state_db_candidates(sys.platform, home, os.environ)
+    default_names = set(fixed)
+    if os.name != "nt" and _reaches(home, real := Path(os.path.realpath(home))):
+        # A link at or above the home (``/home/u`` -> ``/data/u``) is the machine owner's
+        # layout, so only the path below it is tested: whoever could plant a link up there
+        # could put a real folder there too. Windows tests the whole path, because resolving
+        # a junction to a share connects to it. ``realpath`` is used only where the system
+        # reaches that same folder: it can name one the home does not lead to.
+        fixed = state_db_candidates(sys.platform, real, {})
+        default_names.update(fixed)
+    # By name only: resolving the setting would let a link below the home pass as the default.
+    if any(candidate not in default_names for candidate in relocatable):
         return None, "store_relocated_outside_fence"
     declined = ""
     cleared: list[Path] = []
@@ -169,7 +190,7 @@ def export_into(tar: Any, scratch: Path) -> ConversationExport:
     dst = scratch / "conversations.sqlite3"
     per_table: dict[str, int] = {}
     try:
-        uri = f"file:{urllib.parse.quote(str(db))}?mode=ro"
+        uri = f"file:{urllib.parse.quote(os.fsencode(db))}?mode=ro"
         with contextlib.closing(sqlite3.connect(uri, uri=True)) as source:
             source.execute("BEGIN")
             present = {

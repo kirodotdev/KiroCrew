@@ -455,7 +455,7 @@ def _doctor_path_launcher() -> None:
 
     Read-only: it resolves and compares paths, and never writes or relinks.
     """
-    from kiro_crew.agent import _resolve_kirocrew_bin
+    from kiro_crew.agent import _is_bundle_launcher, _resolve_kirocrew_bin
     from kiro_crew.env_own_kirocrew import exe_interpreter, forwarder_target
 
     found = shutil.which("kirocrew")
@@ -476,7 +476,14 @@ def _doctor_path_launcher() -> None:
     else:
         on_path = forwarder_target(found) or found
         running = _resolve_kirocrew_bin()
-    if not os.path.isabs(running) or os.path.realpath(on_path) == os.path.realpath(running):
+    same = os.path.realpath(on_path) == os.path.realpath(running)
+    # The Windows bundle's bin\kirocrew.cmd and .exe are one install.
+    if not same and _is_bundle_launcher(on_path) and _is_bundle_launcher(running):
+        folders = {
+            os.path.normcase(os.path.dirname(os.path.realpath(p))) for p in (on_path, running)
+        }
+        same = len(folders) == 1
+    if not os.path.isabs(running) or same:
         # Canonical spelling, matching the Data Home row and the comparison above.
         print(f"  kirocrew CLI: ✅ {os.path.realpath(on_path)}")
     elif _toolbox_launcher_runs_this_version(on_path):
@@ -911,7 +918,7 @@ def _doctor_tz_data(issues: list[str]) -> None:
 
     A ``tz data`` row is printed either way. Out-of-date or missing data is an
     issue, and the remedy names the source that supplies the data: the
-    operating system's timezone package, or the ``tzdata`` Python package. A
+    operating system's updates, or the ``tzdata`` Python package. A
     running gateway keeps every zone it already loaded until it restarts, so
     the remedy ends with a restart.
     """
@@ -933,8 +940,11 @@ def _doctor_tz_data(issues: list[str]) -> None:
     print("               It still moves America/Vancouver back to UTC-8 on")
     print("               2026-11-01, so a job in that zone runs an hour late.")
     if _tz_data_from_system():
-        print("               Fix: update the operating system's timezone data")
-        print("               (the tzdata package), then restart the gateway.")
+        # One sentence for every system tree, with no branch: macOS brings this data
+        # with its own updates and Linux with the tzdata package. A tree somebody
+        # installed apart from the system gets the same sentence, on purpose.
+        print("               Fix: install your operating system's updates (on Linux, its")
+        print("               tzdata package), then restart the gateway.")
     elif cli_doctor.pip_install_channel_available():
         print(f"{render._INDENT}Fix: {cli_doctor.pip_install_command_for('-U', 'tzdata')}")
         print("               then restart the gateway.")

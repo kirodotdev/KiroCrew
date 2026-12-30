@@ -37,6 +37,7 @@ from kiro_crew.cron_service.execution import (
     interruption_note,
     one_shot_consume_owed,
     run_parks_one_shot,
+    starts_before_due,
 )
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.service.wake_timer import _reread_store
@@ -258,6 +259,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # Kept for the reaper: a store reload replaces the registry's job
         # objects, and the never-started marker stays on this one.
         claim.job = job
+        job.run_before_due = starts_before_due(job.schedule, trigger, started_at)
         # Compared with the store's by the merge and the reaper, so a resume
         # issued mid-run is not written back over.
         job.auto_paused_at_start = job.auto_paused
@@ -477,7 +479,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             # retried on every timer pass, would otherwise fill the shared,
             # capped index.
             quiet = terminal.quiet_run and (
-                status == "success" or (status == "failure" and terminal.run_never_started)
+                status in ("success", "skipped")
+                or (status == "failure" and terminal.run_never_started)
             )
             # The row's cause is this run's own. A stopped run with no
             # outcome carries the previous run's last_error (close_run),
@@ -764,7 +767,7 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
     job.refusal_cannot_clear = False
     job.quiet_run = False
     job.idle_run = False
-    job.run_skipped = False
+    job.run_skipped, job.run_row = False, ""
     job.usage_limit_held_run = False
     # The callback only increments `_transient_attempts`; this method reads,
     # clears and persists it, in a `finally` so a cancelled run cannot leak a

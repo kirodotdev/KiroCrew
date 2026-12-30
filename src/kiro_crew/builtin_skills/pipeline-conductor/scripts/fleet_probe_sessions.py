@@ -234,6 +234,29 @@ def _text_of(entry: dict[str, Any]) -> str:
     return str(entry.get("text", ""))
 
 
+def _with_last_words(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*entries*, each reply that was cut at a tool call with its last words.
+
+    A later row carries them, as ``kiro_crew.history_late_results`` writes it; the
+    round-trip test pins this against the real writer.
+    """
+    replies: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        meta = entry.get("meta")
+        meta = meta if isinstance(meta, dict) else {}
+        tool = meta.get("crew_tool")
+        late = tool.get("late") if isinstance(tool, dict) else None
+        for item in late if isinstance(late, list) else ():
+            try:
+                reply, new = replies[item["mid"]], item["meta"]["row_text"]
+                reply["content"] = reply["content"][: new["at"]] + new["text"]
+            except (KeyError, TypeError):
+                continue  # for a tool row, or for a row before the window
+        if entry.get("role") == "assistant" and isinstance(meta.get("mid"), str):
+            replies[meta["mid"]] = entry
+    return entries
+
+
 def _tail_entries(path: Path, max_bytes: int) -> tuple[list[dict[str, Any]], int | None]:
     """Parse the tail window, and report how many rows the SESSION has produced.
 
@@ -266,7 +289,7 @@ def _tail_entries(path: Path, max_bytes: int) -> tuple[list[dict[str, Any]], int
         if isinstance(parsed, dict):
             entries.append(parsed)
     produced = _count_own_rows(raw)
-    return entries, (produced - 1 if produced else None)
+    return _with_last_words(entries), (produced - 1 if produced else None)
 
 
 #: The roles of the rows a turn writes as it runs, tool rows included.

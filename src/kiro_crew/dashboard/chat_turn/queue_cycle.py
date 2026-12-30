@@ -46,15 +46,17 @@ if TYPE_CHECKING:
         title_then_refresh,
         turn_credit_cap,
     )
-    from kiro_crew.dashboard.chat_turn.agent_started import AGENT_STARTED_ACTOR
+    from kiro_crew.dashboard.chat_turn.agent_started import (
+        AGENT_STARTED_ACTOR,
+        _goes_on_after_job_turn,
+        _waiting_job_wake,
+    )
     from kiro_crew.dashboard.chat_turn.eager_spawn import schedule_eager_spawn
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _arm_parked_queue_drain,
         _is_own_recovery,
-        _mark_turn_end,
         _next_queued_is_recovery_continuation,
         _start_next_queued_turn,
-        _tell_turn_end,
         idle_slot_admits_drain,
     )
     from kiro_crew.dashboard.chat_turn.regenerate_swap import settle_regenerate
@@ -65,6 +67,7 @@ if TYPE_CHECKING:
         _restore_consumed_merge_contexts,
         _stamp_and_reconcile_consumed_merge_contexts,
     )
+    from kiro_crew.dashboard.chat_turn.turn_end_row import _mark_turn_end, _tell_turn_end
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
@@ -122,7 +125,7 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
         from kiro_crew import crew_pause
 
         # A Pause all or a close that landed after the caller's verdict holds it too, armed.
-        if not slot._pending_synthesis or slot.is_closing or crew_pause.holds_slot(slot):
+        if not slot._pending_synthesis or slot.is_closing or crew_pause.holds_automatic(slot):
             await _finish_queue_cycle(state, slot)
             return
         from kiro_crew.dashboard import stop_report_hold
@@ -142,7 +145,7 @@ async def _run_pending_synthesis(state: DashboardState, slot: _ChatSlot) -> None
             if await _start_next_queued_turn(state, slot, end_batch=True):
                 return
             # That drain awaited: a close, a Pause all or a Stop meanwhile holds this too.
-            if slot.is_closing or crew_pause.holds_slot(slot) or stop_report_hold.holds(slot):
+            if slot.is_closing or crew_pause.holds_automatic(slot) or stop_report_hold.holds(slot):
                 await _finish_queue_cycle(state, slot)
                 return
         # The fire gate's verdict was taken by the caller (`_finish_queue_cycle`
@@ -403,9 +406,12 @@ async def _finish_queue_cycle(
             and not teardown_hold_active(state, slot)
             # Conductor mode "Pause all" holds this session: the synthesis stays
             # armed, and the turn end after Resume all (or its Continue) fires it.
-            and not crew_pause.holds_slot(slot)
+            and not crew_pause.holds_automatic(slot)
             # A closing chat starts nothing, as in the queue drain.
             and not slot.is_closing
+            # A background job's turn waits unread, and a prompt would cancel it: it runs
+            # once this turn lets go of the slot, and its end fires the synthesis.
+            and _waiting_job_wake(state, slot) is None
         )
         if verdict == SYNTHESIS_UNKNOWN:
             _arm_synthesis_recheck(state, slot)
@@ -682,6 +688,9 @@ async def _hand_off_queue(
             and await synthesis_fire_verdict(state, slot) == SYNTHESIS_CLEAR
         )
         state.push_slots_update()
+        predecessor_actor, predecessor_turn_id = _goes_on_after_job_turn(
+            slot, (predecessor_actor, predecessor_turn_id)
+        )
         if await _start_next_queued_turn(
             state,
             slot,
@@ -1019,6 +1028,7 @@ async def _end_turn_tail(
         slot._turn_run_from_channel = False
         slot._turn_foreign_steered = False
         slot._turn_steered = False
+        slot._turn_takes_completion_steer = False
         slot._turn_channel_origin = False
         slot._turn_user_sent = False
         slot._turn_person_asked = False
@@ -1368,8 +1378,16 @@ async def _turn_record_outcome(turn: _ChatTurn) -> None:
     # turn, or a turn whose only text is narration before a tool call has none.
     # ``turn.assistant_text`` is that trailing segment: every tool boundary
     # flushes and resets it, and the end-of-turn flush leaves it in place.
+    # The final note also reaches a turn as a completion steered into it
+    # (`completion_steer`).
     slot._synthesis_final_turn_ran = (
-        turn._incoming_message.rstrip().endswith(SUBAGENT_FINAL_COMPLETION_NOTE)
+        (
+            turn._incoming_message.rstrip().endswith(SUBAGENT_FINAL_COMPLETION_NOTE)
+            or slot._turn_took_final_completion_steer
+        )
+        # Text written before a final steer answers what came before it: the cut
+        # it owes (`_steer_break_owed`) clears only at text after it.
+        and (not slot._turn_took_final_completion_steer or turn._steer_break_owed is None)
         and turn._turn_landed
         and turn._stop_class.is_success
         and isinstance(turn.assistant_text, str)

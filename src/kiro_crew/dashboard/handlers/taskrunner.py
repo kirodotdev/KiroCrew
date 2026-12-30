@@ -757,7 +757,17 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
     await run_admission.attach_child(
         str(task_id), session_key=origin, also=(f"taskrunner:{task_id}",)
     )
-    return web.json_response({"ok": True, "spec": spec_path, "task_id": task_id})
+    started = state.task_runner._runs.get(task_id)
+    return web.json_response(
+        {
+            "ok": True,
+            "spec": spec_path,
+            "task_id": task_id,
+            # What the run was started for, seldom the spec's folder. In a git repository the
+            # steps work at the top of a checkout made later (``git_coord.init_workspace``).
+            **({"work_dir": started.work_dir} if started is not None else {}),
+        }
+    )
 
 
 async def api_taskrunner_cancel(request: web.Request) -> web.Response:
@@ -996,6 +1006,10 @@ async def api_taskrunner_retry(request: web.Request) -> web.Response:
         return disabled
     task_id = _canonical_task_reference(state.task_runner, request.match_info["task_id"])
     if (foreign := await _foreign_run_refusal(request, task_id)) is not None:
+        return foreign
+    # Retry takes no agent: an app's retry of a run that keeps none is refused.
+    run = (state.task_runner, task_id)
+    if (foreign := await _foreign_agent_refusal(request, "", "retry", None, run)) is not None:
         return foreign
     body, body_err = await read_bounded_json(request, allow_absent=True)
     if body_err is not None:
@@ -1475,7 +1489,8 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
     assert body is not None  # read_bounded_json returns (dict, None) on success
     agent = body.get("agent", "")
     kept = _kept_agent(state.task_runner, task_id) if request.get("app") and agent else None
-    if (foreign := await _foreign_agent_refusal(request, agent, "execute", kept)) is not None:
+    run = (state.task_runner, task_id)
+    if (foreign := await _foreign_agent_refusal(request, agent, "execute", kept, run)) is not None:
         return foreign
     from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
 

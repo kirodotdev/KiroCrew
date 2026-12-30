@@ -187,8 +187,9 @@ It writes the spec and every client's generated code. On first use it installs t
 generators pinned in `tools/requirements-gen.txt` into `tools/.venv`, and the pinned
 cargo-typify into `tools/.cargo`.
 
-`test/test_crew_sdk_spec.py` (backend suite) and `.github/workflows/crew-sdk.yml` fail when the
-checked-in client is not what the OpenAPI gives. Never edit generated files by hand.
+The `crew-sdk-drift` job in `.github/workflows/ci.yml` runs `--check` and fails when the spec or a
+checked-in client is not what the OpenAPI gives; `test/test_crew_sdk_spec.py` (backend suite) checks
+the spec alone. Never edit generated files by hand.
 
 ## Test
 

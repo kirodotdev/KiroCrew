@@ -109,6 +109,52 @@ def _server_ceiling(name: str, wheel_root: Path | None) -> object:
     return shipped.mcpServers if shipped.name == name else None
 
 
+def adopted_record(name: str) -> bool:
+    """Whether *name*'s active record was adopted from its pin, trusted to run or not.
+
+    For its strict internal paths, with :func:`may_run_now`: a lost or withdrawn
+    grant must not lift them, and the gateway reads the set once, before a lost grant
+    is put back (``builtin_adoption_heal``). Never raises (unreadable is False).
+    """
+    try:
+        from kiro_crew.apps.builtin_adoption import record_is_adopted_from
+        from kiro_crew.apps.builtin_adoption_pins import adoption_pin
+        from kiro_crew.apps.builtin_adoption_state import read_ledger
+        from kiro_crew.apps.manager import _read_installed
+
+        pin = adoption_pin(name)
+        if pin is None:
+            return False
+        # The ledger first: a swap killed between the two records leaves none on disk
+        # until it is recovered, after the gateway read its strict paths.
+        ledger = read_ledger(name)
+        if ledger is not None and ledger.state == "adopted":
+            return True
+        return record_is_adopted_from(_read_installed(name), pin.repository)
+    except Exception:  # noqa: BLE001 - unknown provenance is no adopted record
+        logger.warning("app %s: adopted record unreadable", name, exc_info=True)
+        return False
+
+
+def may_run_now(name: str) -> bool:
+    """Whether *name*'s app may run as it is: turned on and admitted to execute.
+
+    Writes no audit row: nothing is run on this answer. Never raises (unreadable is
+    False, which keeps the strict paths on).
+    """
+    try:
+        from kiro_crew.apps.execution import third_party_ceiling_closed
+        from kiro_crew.apps.manager import get_app
+
+        record = get_app(name, grant_rows=False)
+        if not record or not record.get("enabled") or record.get("sessionApprovalConsentPending"):
+            return False
+        return third_party_ceiling_closed(name) is None
+    except Exception:  # noqa: BLE001 - unknown is not running
+        logger.warning("app %s: run state unreadable", name, exc_info=True)
+        return False
+
+
 def adopted_under_pin_trust(name: str) -> bool:
     """Whether *name*'s active record is the former built-in adopted from its pin.
 

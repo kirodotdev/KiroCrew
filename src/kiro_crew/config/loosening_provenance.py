@@ -370,12 +370,26 @@ def leaf_pending(leaf: str) -> bool:
     Raises ``OSError`` when the endorsed copy exists but cannot be read, as
     :func:`endorsed_bytes` does.
     """
+    return _differs_from_endorsed(leaf) and adopt_known_writer(leaf) is None
+
+
+def _differs_from_endorsed(leaf: str) -> bool:
     if not enforcement_active():
         return False
     endorsed = endorsed_bytes(leaf)
-    if endorsed is None or endorsed == _disk_bytes(leaf):
+    return endorsed is not None and endorsed != _disk_bytes(leaf)
+
+
+def edit_waits(leaf: str) -> bool:
+    """:func:`leaf_pending` for a read that writes nothing: it adopts no file.
+
+    A ``config.json`` the next save would adopt (an older release wrote it) does not wait,
+    and neither does one a save of Kiro Crew's own is about to rename.
+    """
+    if not _differs_from_endorsed(leaf) or _own_save_underway(leaf):
         return False
-    return adopt_known_writer(leaf) is None
+    disk = _disk_bytes(leaf)
+    return leaf != LEAF_CONFIG or disk is None or _known_writer(leaf, disk) is None
 
 
 def refuse_save_if_pending(leaf: str | None) -> None:

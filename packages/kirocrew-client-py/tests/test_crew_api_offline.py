@@ -244,6 +244,14 @@ def test_a_success_body_off_the_spec_is_reported_as_such() -> None:
         api.list_models(crew)
 
 
+def test_settings_from_a_gateway_without_the_change_route_still_read() -> None:
+    row = {"value": "auto", "saved": None, "source": "default", "restart_pending": False}
+    crew = _crew(lambda request: httpx.Response(200, json={"settings": {"agent.model": row}}))
+    read = api.get_owner_settings(crew)
+    assert read.version is None
+    assert read.settings["agent.model"].writable is None
+
+
 def test_stream_response_asks_for_a_stream_and_parses_each_event() -> None:
     sse = (
         ": keep-alive\n\n"
@@ -586,6 +594,23 @@ def test_an_enum_in_a_request_stays_strict() -> None:
         models.OwnerApprovalDecision(decision="maybe")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         models.OwnerApprovalDecision.model_validate({"decision": "allow_always"})
+
+
+def test_a_bots_servers_decode_whatever_an_app_registered() -> None:
+    """No launch line, empty arguments, and a place or state a later server names."""
+    row = {"object": "crew.bot_mcp_server", "revision": "r1", "status": {"state": "not_checked"}}
+    kept = {"set": True, "stored_in": "app_registration"}
+    data = [
+        {**row, "name": "notes:args", "command": "/n", "args": [], "env": {}},
+        {**row, "name": "notes:text", "command": "/n", "args": ["80"], "env": {"PORT": kept}},
+        {**row, "name": "notes:none"},
+        {**row, "name": "later", "url": "https://a.example.com/", "headers": {"A": {"set": True, "stored_in": "somewhere_new"}}},
+    ]
+    listed = models.OwnerBotMcpServerList.model_validate({"object": "list", "revision": "r1", "data": data})
+    assert [server.args for server in listed.data] == [[], ["80"], None, None]
+    assert listed.data[1].env and listed.data[1].env["PORT"].stored_in == "app_registration"
+    assert listed.data[2].command is None and listed.data[2].env is None
+    assert listed.data[3].headers and listed.data[3].headers["A"].stored_in == "somewhere_new"
 
 
 def _acrew(handler: Any, **kw: Any) -> AsyncCrew:

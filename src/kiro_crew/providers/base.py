@@ -1316,6 +1316,11 @@ class LLMProvider(ABC):
         """True when the current model accepts a reasoning-effort level. Default False."""
         return False
 
+    def harness_default_effort(self) -> str | None:
+        """The level Default runs when the harness chose it itself; ``None`` (the
+        default) when the session reports none."""
+        return None
+
     def ultracode_enabled(self) -> bool | None:
         """Whether the session's ultracode switch is on; ``None`` (the default) when
         the session offers no such switch."""

@@ -74,6 +74,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # decoded. Neither sends anything; the turn's row is redacted where it is read.
         "row_cut.py",
         "channel_host/deliver.py",
+        # A routine's name, which a model wrote, is redacted before it becomes its chat's
+        # title and notice. It sends nothing; each surface that shows a chat redacts too.
+        "dashboard/desktop_routine.py",
         # The output seams' table and scope: it applies no redactor and
         # emits nothing; the call-site scan matches the seam names its prose
         # lists (`redact(x)`, `redact_log_via_context`).
@@ -883,7 +886,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # redactor calls, moved verbatim, under the facade's existing non-egress
         # classification; the split adds no egress path.
         "dashboard/chat_api/agent_switch.py",
-        "dashboard/chat_api/chat_send.py",
         # ``chat_send``'s sandboxed send steps, split out for the file-line cap: the
         # agent-origin redaction moved verbatim, under the same classification.
         "dashboard/sandboxed_chat_send.py",
@@ -891,6 +893,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/chat_api/pending_context.py",
         "dashboard/chat_api/resume.py",
         "dashboard/chat_api/resume_window.py",
+        "dashboard/chat_api/send_row_meta.py",
         "dashboard/chat_api/slot_create.py",
         "dashboard/chat_api/slot_detail.py",
         "dashboard/first_stage_chat.py",  # slot_detail's functions again, for a staged start

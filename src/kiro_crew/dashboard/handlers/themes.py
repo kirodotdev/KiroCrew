@@ -81,6 +81,7 @@ from kiro_crew.hooks import (
     screen_windows_linked_ancestors,
     unc_probe_allowed,
 )
+from kiro_crew.live_temp_dir import live_temp_dir
 from kiro_crew.pinned_fs import fd_real_path
 from kiro_crew.platform_compat import (
     IS_WINDOWS,
@@ -900,6 +901,7 @@ def _do_install(
     """
     source_fd = -1
     source_stat: os.stat_result | None = None
+    live_temp_dir()
     tmp_root = Path(tempfile.mkdtemp(prefix="theme-install-"))
     try:
         if stype == "local":
@@ -1352,6 +1354,7 @@ def _do_install_zip(
 
     The fourth element is the error ``code`` for an archive the unpacker refused.
     """
+    live_temp_dir()
     tmp_root = Path(tempfile.mkdtemp(prefix="theme-zip-"))
     try:
         unpacked = tmp_root / "pack"

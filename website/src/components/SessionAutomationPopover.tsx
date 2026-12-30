@@ -36,8 +36,10 @@ interface Props {
   onChange: (automation: AutomationRecord | null) => void
   /** True only after both per-slot REST reads prove creation cannot replace an unseen record. */
   creationReady?: boolean
-  /** The cold snapshot failed; create remains guarded while the server-backed legacy fallback stays reachable. */
+  /** The cold snapshot failed: the bounded view shows its notice, and the goal view withholds its create form. */
   snapshotFailed?: boolean
+  /** The cold snapshot has not yet proven that nothing is armed (first read, or the loop store still loading). */
+  absenceUnproven?: boolean
   interrupted?: boolean
   /** Crew/member sessions route ingress through their crew and cannot host direct monitor turns. */
   sessionMode?: string
@@ -241,6 +243,7 @@ export default function SessionAutomationPopover({
   onChange,
   creationReady = true,
   snapshotFailed = false,
+  absenceUnproven = false,
   interrupted = false,
   sessionMode = '',
 }: Props) {
@@ -408,6 +411,13 @@ export default function SessionAutomationPopover({
   const status = monitor ? deriveAutomationStatus(monitor) : 'arm_pending'
   const statusLabel = i18nT(MONITOR_STATUS_KEYS[status])
   const legacyLoop = automation?.kind === 'legacy_goal_loop' ? automation : null
+  /* The goal editor with no loop IS the create form. Until the per-slot read
+     has proved nothing is armed (a restart can answer before the loop store
+     has loaded), it says the state is loading or could not be read instead. A
+     background re-read of a proven answer keeps the form. */
+  const legacyAbsenceUnknown = legacyLoop ? null
+    : snapshotFailed ? 'failed' as const
+      : absenceUnproven ? 'loading' as const : null
   const legacyCycle = legacyLoop?.maxCycles
     ? `${legacyLoop.cycleCount}/${legacyLoop.maxCycles}`
     : String(legacyLoop?.cycleCount ?? 0)
@@ -599,6 +609,11 @@ export default function SessionAutomationPopover({
         if (armed) onChange(armed)
       }}
       onSetUpBoundedMonitor={legacyLoop ? undefined : () => setBoundedModeSlot(slotKey)}
+      absenceUnknown={legacyAbsenceUnknown}
+      startBlocked={!legacyLoop && !creationReady}
+      onRetryRead={() => {
+        void queryClient.refetchQueries({ queryKey: ['session-automation', slotKey], exact: true })
+      }}
       writeDisabled={sessionModeUnsupported}
       interrupted={interrupted}
       trigger={(

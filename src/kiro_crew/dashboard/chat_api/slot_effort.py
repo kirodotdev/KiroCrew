@@ -300,6 +300,7 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
     unapplied = (
         provider.effort_left_unapplied(stored_effort) if supported and stored_effort else None
     )
+    harness_default = provider.harness_default_effort() if supported else None
     ultracode = provider.ultracode_enabled()
     fast = provider.fast_mode_enabled()
     auto_mode = provider.auto_mode_enabled()
@@ -317,6 +318,9 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
             # (or the inherited one), because this model does not offer it: that
             # level and the one that runs (``""``: the model's own, no name).
             **_effort_unapplied_fields(unapplied, inherited=not slot.reasoning_effort),
+            # The level Default runs when the harness chose it itself; absent when it
+            # chose none, where the composer says the model decides.
+            **({"effort_harness_default": harness_default} if harness_default in levels else {}),
             # Each present only while the session advertises that switch.
             **({} if ultracode is None else {"ultracode": ultracode}),
             **({} if fast is None else {"fast": fast}),
@@ -958,9 +962,14 @@ async def _restart_for_approve_for_me(
     The record is already changed, so the turn's next settle holds the option off,
     every verdict the engine sends meanwhile takes the card (the owner check now says
     no), and the restart waits for an idle session.
+
+    With no session yet there is nothing to end, but the chat's background start may
+    be on its way with the switch as it was: the count makes that start end itself
+    (``eager_spawn._slot_binding``), so the next message starts an engine with this pick.
     """
     provider = state.sessions.get_provider(session_key)
     if provider is None:
+        slot._approve_for_me_missed_restarts += 1
         return True
     if _switch_target_busy(state, slot, session_key, provider):
         return False
