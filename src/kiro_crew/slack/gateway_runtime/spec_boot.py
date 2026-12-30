@@ -202,7 +202,7 @@ async def _settle_agent_specs(self: GatewayOrchestrator) -> None:
         set_aside_overlays, resolve_overlay_dir(self._cfg.mcp_gateway.overlay_dir)
     )
     # Before the reconcile, which removes the jobs of an app it finds no record of, and
-    # before the apps are vetted. Two folder listings when no update was cut.
+    # before the apps are vetted. One listing of an empty folder when no update was cut.
     from kiro_crew.apps.interrupted_updates import recover_all
 
     await recover_all()

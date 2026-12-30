@@ -8,7 +8,9 @@ owner's disable, the UI script copy) must come back with the files.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from app_manager_helpers import app_home_fixture  # noqa: F401 - fixture
@@ -21,6 +23,7 @@ from kiro_crew.apps import (
     manager_records,
     protected_app_state,
     protected_app_ui,
+    startup_modules,
 )
 
 NAME = "test-app"
@@ -31,9 +34,10 @@ class _HardKill(BaseException):
     """Stands in for the process dying: no ``except Exception`` arm catches it."""
 
 
-def _source(tmp_path: Path, version: str) -> Path:
+def _source(tmp_path: Path, version: str, **manifest: Any) -> Path:
     api = ["/api/status"] if version == "1.0.0" else ["/api/status", "/api/apps"]
-    src = _make_app_source(tmp_path / version, version=version, permissions={"api": api})
+    fields = {"permissions": {"api": api}, "ui": {"startup": "app.js"}, **manifest}
+    src = _make_app_source(tmp_path / version, version=version, **fields)
     (src / "ui").mkdir()
     (src / "ui" / "app.js").write_text(f"v = {version!r}", encoding="utf-8")
     return src
@@ -61,8 +65,20 @@ def _installed(tmp_path: Path) -> dict[str, object]:
 KILLS = ["_rename_pinned", "_move_in_new_entries", "_write_approved_grants", "_write_installed"]
 
 
-def _kill_update(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str) -> None:
-    source = _source(tmp_path, "2.0.0")
+def _once_then(kill: Callable[..., None]) -> Callable[..., None]:
+    """The real ``write_update_stem`` for the note an update writes, *kill* for its removal."""
+    real = protected_app_state.write_update_stem
+
+    def _write(name: str, stem: str | None, prior: Any = None) -> None:
+        real(name, stem, prior) if stem is not None else kill()
+
+    return _write
+
+
+def _kill_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str, **manifest: Any
+) -> None:
+    source = _source(tmp_path, "2.0.0", **manifest)
 
     def _die(*_args: object, **_kwargs: object) -> None:
         raise _HardKill
@@ -151,6 +167,177 @@ async def test_a_killed_update_never_comes_back_over_a_later_install_or_uninstal
     assert (record.version if record else None) == ("2.0.0" if then == "install" else None)
 
 
+def _set_api(*entries: str) -> None:
+    stored = json.loads(protected_app_state.read_grants_text(NAME) or "{}")
+    protected_app_state.write_grants_text(NAME, json.dumps({**stored, "api": list(entries)}))
+
+
+def _revoke_startup() -> None:
+    # What ``kirocrew app startup --revoke`` runs; it needs no install record.
+    assert "error" not in startup_modules.set_approval(NAME, False)
+
+
+#: What changed while only the update was dead, and what the old version then holds:
+#: its approved ``api`` entries, whether its startup approval stands, and whether it is on.
+LATER = {
+    "startup revoked": (_revoke_startup, ["/api/status"], False, True),
+    "permission taken back": (lambda: _set_api(), [], True, True),
+    "permission given to the new version": (
+        lambda: _set_api("/api/status", "/api/apps"),
+        ["/api/status"],
+        True,
+        True,
+    ),
+    "turned off": (
+        lambda: protected_app_state.set_owner_disabled(NAME, True),
+        ["/api/status"],
+        True,
+        False,
+    ),
+    "set damaged": (
+        lambda: protected_app_state.write_grants_text(NAME, "{"),
+        [],
+        True,
+        True,
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", LATER)
+async def test_the_tighter_of_the_old_value_and_a_later_change_stands(
+    app_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    _installed(tmp_path)
+    _kill_update(tmp_path, monkeypatch, "_write_installed")
+    later: Callable[[], None]
+    later, api, startup, on = LATER[change]
+    later()
+
+    await interrupted_updates.recover_all()
+
+    assert manager._read_approved_grants(NAME)["api"] == api
+    assert (protected_app_state.read_startup_text(NAME) == STARTUP) is startup
+    (app,) = [a for a in manager.list_apps() if a["name"] == NAME]
+    assert (app["version"], app["enabled"]) == ("1.0.0", on)
+
+
+@pytest.mark.asyncio
+async def test_what_the_killed_update_wrote_itself_is_undone(
+    app_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _installed(tmp_path)
+    # Gives up its one permission, and asks for session control, which turns it off.
+    asks = {"permissions": {"api": [], "sessionApproval": True}}
+    _kill_update(tmp_path, monkeypatch, "_write_installed", **asks)
+    assert protected_app_state.owner_disabled(NAME)
+    assert manager._read_approved_grants(NAME)["api"] == []
+
+    await interrupted_updates.recover_all()
+
+    assert _outside() == before
+
+
+@pytest.mark.asyncio
+async def test_a_kill_while_the_new_files_are_copied_leaves_the_app_on(
+    app_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _installed(tmp_path)
+    source = _source(tmp_path, "2.0.0", permissions={"sessionApproval": True})
+
+    def _die(*_args: object, **_kwargs: object) -> None:
+        raise _HardKill
+
+    with monkeypatch.context() as killing:
+        killing.setattr(manager_records._UpdateMarker, "__exit__", lambda *_a: None)
+        killing.setattr(manager, "copy_app_tree_as_installed", _die)
+        with pytest.raises(_HardKill):
+            manager.update_app(source)
+
+    await interrupted_updates.recover_all()
+
+    assert _outside() == before
+
+
+@pytest.mark.asyncio
+async def test_an_uninstall_killed_after_the_files_are_gone_stays_an_uninstall(
+    app_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _installed(tmp_path)
+    remove = manager._rmtree_app_dir
+
+    def _die(*_args: object, **_kwargs: object) -> None:
+        raise _HardKill
+
+    def _remove_and_die(folder: Path) -> None:
+        remove(folder)
+        raise _HardKill
+
+    with monkeypatch.context() as killing:
+        killing.setattr(manager_records._UpdateMarker, "__exit__", lambda *_a: None)
+        # The new record is written; what names the old tree is not cleared yet.
+        killing.setattr(protected_app_state, "write_update_stem", _once_then(_die))
+        with pytest.raises(_HardKill):
+            manager.update_app(_source(tmp_path, "2.0.0"))
+    assert protected_app_state.recorded_updates() == [NAME]
+    with monkeypatch.context() as killing:
+        killing.setattr(manager, "_rmtree_app_dir", _remove_and_die)
+        with pytest.raises(_HardKill):
+            manager.uninstall_app(NAME)
+
+    await interrupted_updates.recover_all()
+
+    assert manager._read_installed(NAME) is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reinstall_leaves_no_record_without_its_files(
+    app_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _installed(tmp_path)
+    _kill_update(tmp_path, monkeypatch, "_rename_pinned")
+
+    def _full(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as failing:
+        failing.setattr(manager, "_copy_app_tree", _full)
+        assert not manager.install_app(_source(tmp_path / "again", "2.0.0")).ok
+
+    await interrupted_updates.recover_all()
+
+    assert manager._read_installed(NAME) is None
+
+
+@pytest.mark.asyncio
+async def test_an_app_another_process_holds_is_left_for_the_next_start(
+    app_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _installed(tmp_path)
+    _kill_update(tmp_path, monkeypatch, "_write_installed")
+    monkeypatch.setattr(interrupted_updates, "_LOCK_WAIT_SECONDS", 0.0)
+
+    # Held by this thread; the recovery runs in a worker thread, so it has to wait.
+    with manager.app_record_lock(NAME):
+        await interrupted_updates.recover_all()
+        assert manager._read_installed(NAME) is None
+
+    await interrupted_updates.recover_all()
+    assert _outside() == before
+
+
+def test_a_finished_update_leaves_nothing_for_the_start_to_look_at(
+    app_home: Path, tmp_path: Path
+) -> None:
+    assert protected_app_state.recorded_updates() == []
+    _installed(tmp_path)
+    assert manager.update_app(_source(tmp_path, "2.0.0")).ok
+    assert protected_app_state.recorded_updates() == []
+
+
 @pytest.mark.asyncio
 async def test_approvals_that_cannot_be_put_back_keep_the_app_away_until_they_can(
     app_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -162,7 +349,7 @@ async def test_approvals_that_cannot_be_put_back_keep_the_app_away_until_they_ca
         raise OSError("disk full")
 
     with monkeypatch.context() as refusing:
-        refusing.setattr(protected_app_state, "write_startup_text", _refuse)
+        refusing.setattr(protected_app_state, "write_grants_text", _refuse)
         await interrupted_updates.recover_all()
         assert manager._read_installed(NAME) is None
 

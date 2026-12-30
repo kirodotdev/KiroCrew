@@ -8655,16 +8655,26 @@ an `-update-out-` tree holding the record (no
 live record); S2, an `-update-old-` tree and no live record; S3, an `-update-old-`
 tree beside the new record. `recover_interrupted_adoption` restores S1 (the last
 two restore steps) and S2 (all of them), idempotently. Every gateway start runs it for
-each app with a leftover (`interrupted_updates.recover_all`, from `_settle_agent_specs`),
+each app with a swap record (`interrupted_updates.recover_all`, from `_settle_agent_specs`),
 before the cron reconcile, which removes the jobs of an app it finds no record of, and
 before any app is vetted, so an app whose update was killed is listed again at the old
-version, on or off as it was. What the update replaces outside the app directory (the
+version, on or off as it was. The listener waits for this, so the step costs one listing of
+`member-records/app-update-trees/`, empty unless an update runs or was killed, and it waits
+at most 5 seconds in total for apps another process holds. The reconcile keeps the jobs of
+an app that is still not back (paused when the app may not run), as it does for an app whose
+record cannot be read. What the update replaces outside the app directory (the
 approved permissions, the startup approval, the owner's disable and the UI script copy) is
 kept with the stem in `member-records/app-update-trees/<name>`, synced before the first
-move, and goes back before the record does. Once the new record stands, the sweep below
+move, and goes back before the record does. What the update itself writes there is kept
+too, because a gateway that outlived the killed process takes the owner's changes
+meanwhile: a value that is neither the old one nor the update's own is such a change, and
+the tighter of the two then stands (approved permissions: only what both approve; the
+owner's disable: off when either says so). A startup approval that is gone is never put
+back: `app startup --revoke` works without a record and leaves the same state as an update
+whose version drops `ui.startup`. Once the new record stands, the sweep below
 drops the UI script copy the update set aside together with the old tree. The gateway acts only on that record: an
-install that stands and an uninstall remove it, so an older killed update never comes back
-over them. A swap of the
+install and an uninstall remove it before they remove any file, so an older killed update
+never comes back over them. A swap of the
 earlier shape, which moved the whole tree and set `data/` aside (no app
 directory, or `.<name>-data-tmp` / `.<name>-secret-tmp` beside an `-update-old-`
 tree), takes the branch that puts that shape back; an S2 killed before the

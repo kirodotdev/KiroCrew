@@ -490,6 +490,29 @@ class TestCronServiceBridge:
         ]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("allowed", [True, False])
+    async def test_boot_keeps_crons_of_app_whose_killed_update_is_not_undone_yet(
+        self, app_env, monkeypatch, allowed
+    ):
+        import kiro_crew.apps.bridges as bridges_mod
+        import kiro_crew.apps.execution as execution_mod
+        from kiro_crew.apps import protected_app_state
+
+        protected_app_state.write_update_stem("cut-app", "1-0badf00d")
+        monkeypatch.setattr(bridges_mod, "list_apps", lambda **_kw: [])
+        monkeypatch.setattr(execution_mod, "third_party_execution_allowed", lambda: allowed)
+        job = SimpleNamespace(id="j1", created_by="app:cut-app", enabled=True)
+        service = MagicMock()
+        service.list_jobs_async = AsyncMock(return_value=[job])
+        service.enable_job_async = AsyncMock(return_value=True)
+        service.remove_jobs_by_owner = AsyncMock()
+
+        assert await bridges_mod.reconcile_app_crons_for_execution(service) == []
+
+        service.remove_jobs_by_owner.assert_not_awaited()
+        assert service.enable_job_async.await_count == (0 if allowed else 1)
+
+    @pytest.mark.asyncio
     async def test_boot_keeps_crons_of_app_whose_record_is_not_an_object(
         self, app_env, monkeypatch
     ):

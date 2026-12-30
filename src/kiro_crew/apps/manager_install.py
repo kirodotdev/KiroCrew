@@ -475,6 +475,9 @@ def install_app(
             return AppResult(ok=False, name=name, error=f"cannot move the kept data aside: {exc}")
 
     try:
+        # The removal below takes files an older killed update left here, so no start may
+        # put back the rest of them any more.
+        protected_app_state.write_update_stem(name, None)
         if dest.exists():
             # No installed metadata for this app (checked above), yet the dest dir
             # exists. Emptied by the move above, it is what a default uninstall
@@ -671,10 +674,6 @@ def install_app(
         with contextlib.suppress(FileNotFoundError):  # an install may hold nothing back
             sync_record(protected_app_state._owner_held_path(name))
         _write_installed(name, meta, on_written=_record_landed, synced=True)
-        # This install stands: no start may put an older killed update's tree back over it,
-        # or bring the app back after its uninstall.
-        with contextlib.suppress(OSError):
-            protected_app_state.write_update_stem(name, None)
     except (OSError, ValueError) as exc:
         try:
             (dest / INSTALLED_META_FILENAME).unlink(missing_ok=True)
@@ -1233,7 +1232,12 @@ def update_app(
 
     try:
         prior = interrupted_updates.before_update(
-            name, prior_grants_text, prior_startup_text, prior_owner_disabled
+            name,
+            prior_grants_text,
+            prior_startup_text,
+            prior_owner_disabled,
+            new_grants=approved_grants,
+            turns_off=existing.enabled and not meta.enabled,
         )
     except (OSError, ValueError) as exc:
         return AppResult(ok=False, name=name, error=f"could not read the UI scripts copy: {exc}")
@@ -1273,12 +1277,6 @@ def update_app(
         previous_ui: Path | None = None
         ui_recorded = False
         try:
-            if existing.enabled and not meta.enabled:
-                # Turned off for consent. Decided here, from the record read
-                # before the swap: the swap leaves no record on disk for
-                # ``_write_installed`` to compare against. The rollback below
-                # puts the prior state back.
-                protected_app_state.set_owner_disabled(name, True)
             # The old manifest leaves the app directory below: its credential masks
             # and read-only directories must stand in their records first
             # (apps.credential_masks, apps.agent_readonly_dirs).
@@ -1335,6 +1333,13 @@ def update_app(
             ui_copy = protected_app_ui.copy_root(name)
             sync_tree(ui_copy)
             fsync_dir(ui_copy.parent.parent)
+            if existing.enabled and not meta.enabled:
+                # Turned off for consent. Decided here, from the record read
+                # before the swap: the swap leaves no record on disk for
+                # ``_write_installed`` to compare against. The rollback below
+                # puts the prior state back. Not before the old record is out, or a kill
+                # while the new files are copied leaves the old version off.
+                protected_app_state.set_owner_disabled(name, True)
             _write_approved_grants(name, approved_grants)
             sync_record(protected_app_state.grants_path(name))
             if not manifest.ui.startup:

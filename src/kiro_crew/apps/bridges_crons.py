@@ -1347,8 +1347,13 @@ async def reconcile_app_crons_for_execution(cron_service: Any) -> list[str]:
     # fires (the timer runs enabled jobs only, and a repaired record re-enables
     # nothing) and the person's job settings survive. A readable record is an
     # ordinary owner below.
+    # So is one whose killed update could not be undone yet (``apps.interrupted_updates``).
+    from kiro_crew.apps.protected_app_state import recorded_updates
+
     candidates = sorted(cron_owner_names - installed_names)
-    unreadable = await asyncio.to_thread(lambda: {n for n in candidates if _record_unreadable(n)})
+    unreadable = await asyncio.to_thread(
+        lambda: {n for n in candidates if _record_unreadable(n)}.union(recorded_updates())
+    )
     for app_name in candidates:
         if app_name in unreadable:
             if await asyncio.to_thread(_cron_restore_denied, app_name):
