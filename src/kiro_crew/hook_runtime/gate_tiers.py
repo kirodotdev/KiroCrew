@@ -1583,8 +1583,11 @@ def _tier_read_only(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     # verbatim from the ACP ``kind`` field (``acp/_dispatch_parts/permission_requests.py``),
     # so it is an arbitrary agent-influenced string and a DENYLIST of mutating kinds can never
     # be complete -- ``kind="other"`` is a real ACP value. Only these two spellings
-    # mean "this cannot change anything".
-    if kind in _READ_ONLY_TOOL_KINDS:
+    # mean "this cannot change anything". An operator confirm pattern naming the
+    # call still asks, as it does on the built-in branches above.
+    if kind in _READ_ONLY_TOOL_KINDS and not _operator_confirms(
+        facts, (call.title, facts.normalized, call.mcp_tool)
+    ):
         return ToolHookResult.auto_approve(read_only=True)
     # Computer-use observation tools ("reads don't nag" for this feature too), proven
     # by the host-stamped identity alone (``_cu_read_only_auto_approve``): a click whose
@@ -1608,7 +1611,9 @@ def _tier_read_only(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     # computer use specifically because `_is_read_only_tool` matches on a
     # leading read-ish verb and rejects EVERY `mcp__kirocrew-computer__*` title
     # (verified) — so a forged computer-use title cannot reach an auto-approve
-    # through this path either.
-    if _is_read_only_tool(call.title):
+    # through this path either. A confirm pattern naming the call still asks.
+    if _is_read_only_tool(call.title) and not _operator_confirms(
+        facts, (call.title, facts.normalized, call.mcp_tool)
+    ):
         return ToolHookResult.auto_approve(read_only=True)
     return None
