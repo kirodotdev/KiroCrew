@@ -297,7 +297,10 @@ async def test_the_source_provider_glab_child_is_not_handed_a_gh_token(
 
     seen: dict[str, Any] = {}
 
-    async def wrap(argv, *, mode="standard", env=None, _prepare=None):  # noqa: ANN001, ANN202
+    # ``**_options``: glab's run also passes its sign-in lift (``extra_visible_dirs``).
+    async def wrap(
+        argv, *, mode="standard", env=None, _prepare=None, **_options
+    ):  # noqa: ANN001, ANN202
         seen["env"] = dict(env or {})
         raise RuntimeError("stop after the wrap")
 

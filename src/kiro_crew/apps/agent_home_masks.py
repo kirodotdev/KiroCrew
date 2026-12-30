@@ -25,7 +25,6 @@ agent is not touched. Masks only add: nothing here lifts a mask of any tier.
 
 from __future__ import annotations
 
-import configparser
 import io
 import logging
 import os
@@ -157,7 +156,7 @@ def parse(value: object) -> HomeMasks:
 
 def _registration_manifest(app_name: str) -> Any:
     """The manifest *app_name*'s agents were registered from, or ``None`` when unreadable."""
-    from kiro_crew.apps.bridges_sources import _registration_source
+    from kiro_crew.apps.bridges import _registration_source
 
     return _registration_source(app_name)[0]
 
@@ -217,6 +216,8 @@ def profile_config(profile: str, text: str) -> str:
 
     ``""`` when *text* does not parse or holds no such profile.
     """
+    import configparser  # call-time: the manifest parse that imports this module needs none
+
     parser = configparser.RawConfigParser(strict=False, interpolation=None)
     try:
         parser.read_string(text)

@@ -28,6 +28,7 @@ from kiro_crew import sandbox
 from kiro_crew.apps import agent_home_masks, agent_launch
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.platform.interfaces import SpawnIdentity
+from kiro_crew.testing.wait import default_timeout
 
 pytestmark = [
     pytest.mark.skipif(not sys.platform.startswith("linux"), reason="namespace sandbox only"),
@@ -167,7 +168,7 @@ def _run(home: Path, session: str, configured: str) -> tuple[str, dict]:
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=120,
+            timeout=default_timeout(),
             check=False,
         )
     finally:
