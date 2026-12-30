@@ -84,12 +84,19 @@ async def post_markdown(
 
 
 async def seal_placeholder(
-    slack: SlackClientOps, channel: str, ts: str, text: str, thread_ts: str | None
+    slack: SlackClientOps, channel: str, ts: str | None, text: str, thread_ts: str | None
 ) -> None:
     """Replace placeholder *ts* with *text*, or post *text* if Slack refuses the edit.
 
-    Raises when the edit fails any other way, or the post fails too.
+    With no placeholder (*ts* None: Slack refused that post too) *text* is posted.
+    The post waits out Slack's 429s (``retry.post_answer``). Raises when the edit
+    fails any other way, or the post fails too.
     """
+    from kiro_crew.slack.retry import post_answer
+
+    if ts is None:
+        await post_answer(lambda: post_markdown(slack, channel, text, thread_ts))
+        return
     try:
         await _update_markdown(slack, channel, ts, text)
     except SlackApiError as exc:
@@ -101,7 +108,7 @@ async def seal_placeholder(
         if not (_slack_rejected_outright(exc) or _slack_rate_limited(exc)):
             raise
         logger.warning("Slack refused the reply edit; posting the reply instead", exc_info=True)
-        await post_markdown(slack, channel, text, thread_ts)
+        await post_answer(lambda: post_markdown(slack, channel, text, thread_ts))
 
 
 async def post_continuation(
@@ -146,11 +153,10 @@ async def post_continuation(
 
 
 async def _wait_retry_after(exc: BaseException) -> None:
-    """Wait the ``Retry-After`` of 429 *exc*: 1 s when absent, at most ``_MAX_RETRY_AFTER_SECS``."""
-    from kiro_crew.slack.retry import _MAX_RETRY_AFTER_SECS, _retry_after_secs
+    """Wait the ``Retry-After`` of 429 *exc* (``retry.retry_wait_secs``)."""
+    from kiro_crew.slack.retry import retry_wait_secs
 
-    wait = _retry_after_secs(exc)
-    await asyncio.sleep(min(1.0 if wait is None else wait, _MAX_RETRY_AFTER_SECS))
+    await asyncio.sleep(retry_wait_secs(exc))
 
 
 async def _post_retrying_429(
