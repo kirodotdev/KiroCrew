@@ -1197,10 +1197,9 @@ class AcpEvent:
     #: asking session under, never the agent's text. It finds that session's own browser
     #: (``deferred_approvals.call_key``). ``""`` elsewhere.
     asking_session: str = ""
-    #: scratch_binding: the ``KIROCREW_SCRATCH`` value the host gave this session's
-    #: process (``work_scratch_dir``; with the runtime fabric on, the chat's own folder
-    #: in it, ``session_scratch_fabric.binding``), stamped by the host, never by the agent. ``""``
-    #: when it has none or another process runs the call (``runs_in_session_shell``),
+    #: scratch_binding: the ``KIROCREW_SCRATCH`` value the host, never the agent, gave this
+    #: session's process (``work_scratch_dir``; fabric on, ``session_scratch_fabric.binding``).
+    #: ``""`` when it has none or another process runs the call (``runs_in_session_shell``),
     #: and the self-kill floor then reads the variable as on main.
     scratch_binding: str = ""
     #: spec_denied_grant: on the same requests, the grants the agent's spec gets only
