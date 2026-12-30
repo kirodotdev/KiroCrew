@@ -342,6 +342,9 @@ FOLDER_INGEST_CHUNK_BUDGET_MAX = 10000
 DEDUP_EVERY_N_SWEEPS_MAX = 288
 SWEEP_CHUNK_BUDGET_MAX = 50000
 EMBED_RATE_LIMIT_MAX = 10000
+# Bounds for configurable RRF leg weights on Knowledge Library hybrid search.
+SEARCH_WEIGHT_MIN = 0.0
+SEARCH_WEIGHT_MAX = 10.0
 # Ceiling on the explicit-import cross-file chunk budget, same rationale as the
 # folder/sweep budgets above: clamp a negative to 0 (0 == unbounded) and cap an
 # absurd hand-edited value so it cannot load verbatim into real work.

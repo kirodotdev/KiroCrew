@@ -19,7 +19,12 @@ from typing import Any
 from kiro_crew.executors import EmbedAdmissionTimeout, run_in_embed_pool
 from kiro_crew.knowledge.audience import Scope
 from kiro_crew.knowledge.embedder import embedder_signature
-from kiro_crew.knowledge.retrieval import HybridRetriever
+from kiro_crew.knowledge.retrieval import (
+    DEFAULT_SEARCH_WEIGHTS,
+    HybridRetriever,
+    normalize_search_weights,
+    read_search_weights,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +38,12 @@ MIN_CONFIDENCE_SCORE = 0.012
 EMBED_ADMISSION_SECS = 30.0
 
 
+def _load_search_weights() -> tuple[float, float, float]:
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    return read_search_weights(KiroCrewConfig.load())
+
+
 async def answer(
     store: Any,
     embedder: Any,
@@ -42,20 +53,29 @@ async def answer(
     source_id: str | None,
     namespace: str | None,
     scope: Scope,
+    weights: tuple[float, float, float] | None = None,
 ) -> dict[str, Any]:
     """The route's answer: ``{"results": [...], "available": bool}``, or
     ``{"code": "unknown_source", "results": []}``.
 
-    Nothing here runs on the event loop but the awaits. The embedding space's
-    signature is read on a thread, without a model load; the source and the
-    stored vectors are checked before the model is touched; and only when there
-    are vectors to score does one embed-pool call, under one admission wait, both
-    ask whether the model can embed and embed the query. The SQL, the ranking and
-    the Bedrock leg run on a thread of their own.
+    Nothing here runs on the event loop but the awaits. The configured RRF
+    weights are loaded on a thread; when semantic weight is zero, the model is
+    never touched. Otherwise the embedding space's signature is read on a
+    thread, without a model load; the source and the stored vectors are checked
+    before the model is touched; and only when there are vectors to score does
+    one embed-pool call, under one admission wait, both ask whether the model
+    can embed and embed the query. The SQL, the ranking and the Bedrock leg run
+    on a thread of their own.
     """
     query = normalized_query(query)
+    resolved_weights = (
+        await asyncio.to_thread(_load_search_weights)
+        if weights is None
+        else normalize_search_weights(weights)
+    )
+    semantic_enabled = resolved_weights[2] > 0.0
     embed_sig = None
-    if embedder is not None:
+    if semantic_enabled and embedder is not None:
         embed_sig = await asyncio.to_thread(embedder_signature, embedder)
     plan = await asyncio.to_thread(
         prepare,
@@ -69,7 +89,10 @@ async def answer(
     if plan.get("code") == "unknown_source":
         return {"code": "unknown_source", "results": []}
     query_vec = None
-    if embedder is None:
+    if not semantic_enabled:
+        # Semantic search was explicitly weighted to zero, not unavailable.
+        available = True
+    elif embedder is None:
         available = False
     elif plan.get("embed"):
         try:
@@ -96,6 +119,7 @@ async def answer(
         scope=scope,
         query_vec=query_vec,
         embed_sig=embed_sig if query_vec is not None else None,
+        weights=resolved_weights,
     )
     return {"results": results, "available": available}
 
@@ -170,6 +194,7 @@ def search(
     scope: Scope,
     query_vec: list[float] | None,
     embed_sig: str | None,
+    weights: tuple[float, float, float] | None = None,
 ) -> list[dict]:
     """The ranked rows the tool renders: local legs, the score floor, then the
     Bedrock leg interleaved by rank.
@@ -182,9 +207,23 @@ def search(
     # No vector computed (nothing to compare it with when ``prepare`` looked, or no
     # model): no vector leg, rather than one whose embed answers nothing.
     embedder = (lambda _q: query_vec) if embed_sig is not None and query_vec is not None else None
-    retriever = HybridRetriever(store, embedder=embedder, embed_sig=embed_sig)
+    resolved_weights = (
+        DEFAULT_SEARCH_WEIGHTS if weights is None else normalize_search_weights(weights)
+    )
+    retriever = (
+        HybridRetriever(store, embedder=embedder, embed_sig=embed_sig)
+        if resolved_weights == DEFAULT_SEARCH_WEIGHTS
+        else HybridRetriever(
+            store, embedder=embedder, embed_sig=embed_sig, weights=resolved_weights
+        )
+    )
     results = retriever.search(
-        query, limit=limit, source_id=source_id, namespace=namespace, scope=scope
+        query,
+        limit=limit,
+        source_id=source_id,
+        namespace=namespace,
+        scope=scope,
+        weights=weights,
     )
     results = [r for r in results if r.get("score", 0) >= MIN_CONFIDENCE_SCORE]
     if namespace is not None:

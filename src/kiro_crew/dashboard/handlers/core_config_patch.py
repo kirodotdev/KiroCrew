@@ -429,6 +429,25 @@ async def _check_config_value(
             )
         elif value < lo or value > hi:
             return _deny(f"must be between {lo} and {hi}", f"{path_key}={value}")
+        if not unset and path_key in (
+            "knowledge.keyword_weight",
+            "knowledge.graph_weight",
+            "knowledge.semantic_weight",
+        ):
+            cur_cfg = await asyncio.to_thread(KiroCrewConfig.load)
+            cur_k = cur_cfg.knowledge
+            next_weights = {
+                "knowledge.keyword_weight": float(cur_k.keyword_weight),
+                "knowledge.graph_weight": float(cur_k.graph_weight),
+                "knowledge.semantic_weight": float(cur_k.semantic_weight),
+            }
+            next_weights[path_key] = float(value)
+            if sum(next_weights.values()) <= 0.0:
+                return _deny(
+                    "at least one search weight must be greater than 0",
+                    f"{path_key}={value}",
+                    code="all_search_weights_zero",
+                )
     elif spec["type"] == "str":
         if not isinstance(value, str):
             return _deny("must be a string", f"{path_key}={value}")

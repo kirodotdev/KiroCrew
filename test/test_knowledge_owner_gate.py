@@ -41,6 +41,7 @@ MUTATING_ROUTES = [
     ("PATCH", "/api/knowledge/items/{id}", kh.update_item),
     ("DELETE", "/api/knowledge/items/{id}", kh.delete_item),
     ("POST", "/api/knowledge/embedding/generate", kh.batch_embed_items),
+    ("POST", "/api/knowledge/search/preview", kh.preview_search),
 ]
 
 # POST routes that change nothing, so the owner gate does not apply. Each one
