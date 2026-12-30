@@ -130,7 +130,8 @@ With ``KIROCREW_FAKE_ACP_RATE_DIR`` naming a directory, every prompt first spend
 a request limit that every fake process sharing the directory counts, and fails
 with Kiro's per-user limit frame when it runs out
 (:mod:`kiro_crew.testing.fake_acp_rate_limit` documents the knobs). An
-interpreter that cannot import ``kiro_crew`` ignores the directory.
+interpreter that cannot import ``kiro_crew``, even from this file's own checkout,
+ignores the directory.
 
 Observing a cancel mid-turn requires reading stdin while a prompt is streaming,
 so ``main()`` reads on a background thread into a queue rather than looping
@@ -1518,5 +1519,19 @@ def main() -> None:
         _handle(msg)
 
 
+def _put_own_package_first() -> None:
+    """Let a run by path import the ``kiro_crew`` this file belongs to.
+
+    The interpreter of the shebang may have no ``kiro_crew`` installed, or another
+    checkout's. Without this one, the script and the request limit that a variable
+    turned on would be skipped.
+    """
+    source = os.path.realpath(__file__)
+    for _ in range(3):  # testing/, kiro_crew/, and the directory that holds it
+        source = os.path.dirname(source)
+    sys.path.insert(0, source)
+
+
 if __name__ == "__main__":
+    _put_own_package_first()
     main()

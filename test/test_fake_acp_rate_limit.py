@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 
 import pytest
 
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.transport_errors import _raise_acp_error
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing import fake_acp_backend
 from kiro_crew.testing import fake_acp_rate_limit as rl
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 @pytest.fixture
@@ -90,3 +95,40 @@ def test_a_backend_that_cannot_import_the_limit_still_replies(tmp_path, monkeypa
     assert len(reply) == 1 and "result" in reply[0]
     assert not (tmp_path / "requests.jsonl").exists()
     assert f"{rl.RATE_DIR_ENV} ignored" in capsys.readouterr().err
+
+
+def test_a_backend_run_by_path_with_no_kiro_crew_installed_still_limits(tmp_path):
+    """``-S -E`` drops site-packages and ``PYTHONPATH``, so only the file's own checkout is left."""
+    frames = [
+        {"id": 1, "method": "session/new", "params": {"cwd": str(tmp_path), "mcpServers": []}},
+        *(
+            {
+                "id": n,
+                "method": "session/prompt",
+                "params": {"sessionId": "fake-1", "prompt": [{"type": "text", "text": "hi"}]},
+            }
+            for n in (2, 3)
+        ),
+    ]
+    env = {
+        **os.environ,
+        rl.RATE_DIR_ENV: str(tmp_path),
+        rl.BURST_ENV: "1",
+        rl.PER_SEC_ENV: "0",
+        rl.CALLS_ENV: "1",
+    }
+    done = subprocess.run(
+        [sys.executable, "-S", "-E", str(fake_acp_backend.__file__), "acp"],
+        input="".join(json.dumps({"jsonrpc": "2.0", **frame}) + "\n" for frame in frames),
+        capture_output=True,
+        **UTF8_TEXT,
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    answers = {m["id"]: m for m in map(json.loads, done.stdout.splitlines()) if "id" in m}
+    assert "result" in answers[2]
+    assert answers[3]["error"]["data"]["errorType"] == "ClientThrottleError"
+    rows = [json.loads(x) for x in (tmp_path / "requests.jsonl").read_text("utf-8").splitlines()]
+    assert [r["outcome"] for r in rows] == ["ok", "throttled", "throttled", "throttled", "failed"]
