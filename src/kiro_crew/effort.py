@@ -150,7 +150,8 @@ def model_effort_known(model: str | None) -> bool | None:
             return declared
     except Exception:
         pass  # fall back to the heuristic
-    # Ergo is left out on purpose, and its registry row says ``supports_effort: false``:
+    # Ergo is left out on purpose, and its registry row (which lists every Ergo
+    # spelling, the dotted ``amazon.ergo-1.0`` too) says ``supports_effort: false``:
     # it reasons at one fixed effort, and Bedrock accepts a level and ignores it. An
     # engine that takes or advertises a level for Ergo is therefore no reason to add it.
     # https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
