@@ -179,5 +179,6 @@ class StartLoad:
         return not arriving_servers() or self.queue_secs(now) <= _QUEUE_SECS
 
     def holds_up_a_wave(self, now: float) -> bool:
-        """Whether slow servers keep the queue here longer than :data:`_WAVE_QUEUE_SECS`."""
-        return self.queue_secs(now) > _WAVE_QUEUE_SECS
+        """Whether slow servers keep the arriving start's own waiting here longer than
+        :data:`_WAVE_QUEUE_SECS`. A chat with no server waits for none of them."""
+        return arriving_servers() > 0 and self.queue_secs(now) > _WAVE_QUEUE_SECS

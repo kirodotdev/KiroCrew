@@ -164,14 +164,15 @@ def test_the_queue_is_timed_from_when_it_began(table):
 
 
 @pytest.mark.parametrize(
-    ("came_up", "opens"),
+    ("servers", "came_up", "opens"),
     [
-        (0, True),  # 3 s and more each, four at a time: some 13 s for the 17 ahead
-        (4, False),  # quicker: 12 s for the 13 ahead would be 9 s
+        (20, 0, True),  # 3 s and more each, four at a time: some 13 s for the 17 ahead
+        (20, 4, False),  # quicker: 12 s for the 13 ahead would be 9 s
+        (0, 0, False),  # no server of its own waits there, only the chat for a start place
     ],
 )
 def test_a_chat_back_from_a_dead_engine_waits_for_slow_servers_only_so_long(
-    table, monkeypatch, came_up, opens
+    table, monkeypatch, servers, came_up, opens
 ):
     """Its wave has its one engine, so it waits there, but not behind slow servers for good."""
     monkeypatch.setattr(recovery, "_now", lambda: table[0])
@@ -187,13 +188,18 @@ def test_a_chat_back_from_a_dead_engine_waits_for_slow_servers_only_so_long(
         first = await _start("0", 20, spawn)
         report = _report(*(f"s{n}" for n in range(20)))
         ro.table().mark_started(first.lease, report)
+        # Its start places are taken as well.
+        others = [await _start(f"new {n}", 0, spawn) for n in range(rof.START_BURST)]
+        assert _engines([first, *others]) == 1
         table[0] += 3.0
         report.settle(*(f"s{n}" for n in range(came_up)))
-        second = asyncio.ensure_future(_start("1", 20, spawn))
+        second = asyncio.ensure_future(_start("1", servers, spawn))
         await async_wait_until(lambda: second.done() or ro.table()._place_waiters)
         waited = not second.done()
         if waited:
             report.settle(*(f"s{n}" for n in range(20)))
+            for other in others:
+                ro.table().mark_started(other.lease)
         return waited, first, await finished(second, "the second chat placed")
 
     waited, first, second = asyncio.run(run())
