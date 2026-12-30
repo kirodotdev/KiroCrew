@@ -16937,6 +16937,7 @@
         "perm_not_applicable": "不需要",
         "holder_hint": "macOS 会把此权限授予启动了 {{productName}} 的应用。",
         "holder_hint_unknown": "macOS 会把此权限授予启动了 {{productName}} 的应用，例如终端或桌面应用。",
+        "open_directly": "或者退出 {{productName}}，再从程序坞或“应用程序”文件夹打开它，以使用它自己的权限。正在进行的回复会停止。",
         "ask_accessibility": "向 macOS 请求辅助功能权限",
         "ask_screen_recording": "向 macOS 请求屏幕录制权限",
         "grant_asked": "macOS 正在询问。",

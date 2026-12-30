@@ -16937,6 +16937,7 @@
         "perm_not_applicable": "不要",
         "holder_hint": "macOS はこの権限を、{{productName}} を起動したアプリに与えます。",
         "holder_hint_unknown": "macOS はこの権限を、ターミナルやデスクトップアプリなど、{{productName}} を起動したアプリに与えます。",
+        "open_directly": "または、{{productName}} を終了し、Dock または Applications フォルダーから開くと、このアプリ自体の権限を使えます。進行中の応答は停止します。",
         "ask_accessibility": "macOS にアクセシビリティを求める",
         "ask_screen_recording": "macOS に画面収録を求める",
         "grant_asked": "macOS が今たずねています。",
