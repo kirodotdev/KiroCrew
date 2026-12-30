@@ -54,15 +54,14 @@ _RECORDINGS = (
 
 
 #: These turns still write the whole file once, as every turn with a tool did before: a
-#: refused call that is renamed, a file edit (its card belongs on its own row), a call id
-#: used twice, or new arguments that leave out something the first ones said.
+#: call whose title said more than the tool's name and is renamed without arguments, a file
+#: edit (its card belongs on its own row), a call id used twice, or new arguments that leave
+#: out something the first ones said.
 _ONE_COPY = frozenset(
     {
         "antigravity/turn-live-1.5.2-tools",
         "antigravity/turn-live-tools",
         "claude/tools-allowlist-builtins-row-live",
-        "claude/tools-allowlist-default-live",
-        "claude/tools-allowlist-user-files-live",
         "deepseek/tool-call-id-reuse-live",
         "kas/side-read-only-live",
         "kiro/side-read-only-live",

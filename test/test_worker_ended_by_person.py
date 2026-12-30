@@ -9,12 +9,14 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from crew_pause_store import isolate_pause_store
 
 from kiro_crew import (
     conductor_wake,
+    crew_pause,
     ledger_attention,
     ledger_wake,
     undelivered_call_watch,
@@ -22,6 +24,7 @@ from kiro_crew import (
     worker_ended,
 )
 from kiro_crew.dashboard import chat_handlers
+from kiro_crew.dashboard import gateway_notice as gn
 from kiro_crew.dashboard.chat_api import turn_stop
 from kiro_crew.probes.work_ledger import WorkLedgerProbe
 
@@ -65,6 +68,24 @@ def _stalls(probe: WorkLedgerProbe) -> list[str]:
     )
     probe.identity(ctx)
     return [o.brief for o in probe.observe(ctx).observations if "reason=stall" in o.brief]
+
+
+def _restart(*, load: bool = True) -> None:
+    """What a gateway restart does to the notes: memory is dropped, the file is read back."""
+    worker_ended._ended.clear()
+    worker_ended._ran.clear()
+    worker_ended._loaded_from = None
+    if load:
+        worker_ended.load()
+
+
+def _pause_stopped_the_worker(mp: pytest.MonkeyPatch, tmp_path) -> None:
+    isolate_pause_store(mp, tmp_path / "crew-pause.json")
+    crew_pause.pause(CONDUCTOR, [WORKER], [WORKER])
+
+
+def _no_chat(_conductor: str) -> None:
+    return None
 
 
 def _slot(**more: object) -> SimpleNamespace:
@@ -164,7 +185,7 @@ async def test_a_worker_that_runs_again_before_the_push_is_not_told(pushed):
     item = _item()
     ended = worker_ended.note(WORKER, worker_ended.STOPPED)
     worker_ended.forget(WORKER)
-    undelivered_call_watch.tell_person_ended(WORKER, ended)
+    undelivered_call_watch.tell_person_ended(WORKER, ended, chat=_no_chat)
     await asyncio.gather(*undelivered_call_watch._telling)
     assert pushed == [] and not _stale(item)
 
@@ -208,7 +229,9 @@ async def test_a_stop_in_slack_tells_the_conductor_only_of_one_worker(monkeypatc
 @pytest.mark.asyncio
 async def test_the_next_item_of_a_stopped_worker_is_new_work(pushed):
     first = _item()
-    undelivered_call_watch.tell_person_ended(WORKER, worker_ended.note(WORKER, "stopped"))
+    undelivered_call_watch.tell_person_ended(
+        WORKER, worker_ended.note(WORKER, "stopped"), chat=_no_chat
+    )
     await asyncio.gather(*undelivered_call_watch._telling)
     work_ledger.apply_conductor_action(CONDUCTOR, "close", item_id=first, state="abandoned")
     assert not _stale(_item())
@@ -286,8 +309,236 @@ def test_the_needs_you_list_says_to_ask_that_person():
     assert listed() == ""
 
 
-def test_the_notes_are_bounded(monkeypatch):
+def test_the_notes_are_bounded(monkeypatch, caplog):
     monkeypatch.setattr(worker_ended, "_MAX_NOTES", 2)
     for n in range(4):
         worker_ended.note(f"chat-{n}", worker_ended.STOPPED)
     assert list(worker_ended._ended) == ["chat-2", "chat-3"]
+    dropped = [r.getMessage() for r in caplog.records if "is forgotten" in r.getMessage()]
+    assert ["chat-0" in dropped[0], "chat-1" in dropped[1], len(dropped)] == [True, True, 2]
+    # The file was never read: each worker that runs is kept for that, up to the same bound.
+    for n in range(4):
+        worker_ended.forget(f"chat-{n}")
+    assert len(worker_ended._ran) == 2
+
+
+@pytest.mark.parametrize("how", [worker_ended.STOPPED, worker_ended.CLOSED])
+@pytest.mark.asyncio
+async def test_a_restart_keeps_who_ended_it_and_tells_it_once(pushed, how):
+    item = _item()
+    ended = worker_ended.note(WORKER, how)
+    undelivered_call_watch.tell_person_ended(WORKER, ended, chat=_no_chat)
+    await asyncio.gather(*undelivered_call_watch._telling)
+    _restart()
+    assert _stale(item)
+    told = _stalls(WorkLedgerProbe())
+    assert len(told) == 1 and f"{how}_by=person {worker_ended.ASK_FIRST}" in told[0]
+    _restart()
+    assert _stalls(WorkLedgerProbe()) == []  # the same Stop, told before the restart
+
+
+@pytest.mark.parametrize("ran", ["before the restart", "before the file is read", "after"])
+def test_a_worker_that_ran_again_is_not_ended_after_a_restart(ran):
+    item = _item()
+    worker_ended.note(WORKER, worker_ended.STOPPED).item_id = item
+    worker_ended.save()
+    if ran != "before the restart":
+        _restart(load=ran == "after")
+    worker_ended.forget(WORKER)
+    worker_ended.load()
+    assert not _stale(item)
+    _restart()
+    assert not _stale(item)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_and_a_close_answer_once_they_are_stored(monkeypatch, pushed):
+    """A restart right after the answer, before the conductor is told, still knows."""
+    item = _item()
+    turn = asyncio.create_task(asyncio.Event().wait())  # it never ends: nobody is told yet
+    answer = await undelivered_call_watch.person_stops(
+        _slot(task=turn), AsyncMock(return_value={"ok": True})()
+    )
+    assert answer == {"ok": True} and pushed == []
+    assert json.loads(worker_ended._path().read_text())[WORKER]["how"] == worker_ended.STOPPED
+    monkeypatch.setattr(chat_handlers, "_whole_conductor_line", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_handlers, "close_slot", AsyncMock())
+    await chat_handlers.close_as_person(SimpleNamespace(_slots={}), SimpleNamespace(), WORKER)
+    assert json.loads(worker_ended._path().read_text())[WORKER] == {
+        "how": worker_ended.CLOSED,
+        "event_id": worker_ended.current(WORKER).event_id,
+        "item_id": item,
+    }
+    turn.cancel()
+    await asyncio.gather(*undelivered_call_watch._telling)
+
+
+def test_a_restart_keeps_the_order_the_oldest_note_is_dropped_in(monkeypatch):
+    monkeypatch.setattr(worker_ended, "_MAX_NOTES", 6)
+    for n in range(6):
+        worker_ended.note(f"chat-{n}", worker_ended.STOPPED).item_id = "it_00000000"
+    worker_ended.save()
+    _restart(load=False)
+    worker_ended.note("chat-early", worker_ended.STOPPED)
+    worker_ended.load()
+    worker_ended.note("chat-late", worker_ended.STOPPED)
+    assert list(worker_ended._ended) == [
+        *(f"chat-{n}" for n in range(2, 6)),
+        "chat-early",
+        "chat-late",
+    ]
+
+
+def test_a_note_made_before_the_file_is_read_is_the_newer_one():
+    item = _item()
+    worker_ended.note(WORKER, worker_ended.STOPPED).item_id = item
+    worker_ended.note("chat-other", worker_ended.STOPPED).item_id = "it_00000000"
+    worker_ended.save()
+    _restart(load=False)
+    newer = worker_ended.note(WORKER, worker_ended.CLOSED)
+    worker_ended.load()
+    assert worker_ended.current(WORKER) is newer
+    assert worker_ended.current("chat-other") is not None
+
+
+@pytest.mark.parametrize(
+    "text", ["{", "[]", '{"chat-worker": 1}', '{"chat-worker": {"how": "stopped", "event_id": 3}}']
+)
+def test_a_damaged_file_names_nobody_and_is_written_again(text):
+    item = _item()
+    path = worker_ended._path()
+    path.write_text(text, encoding="utf-8")
+    _restart()
+    assert not _stale(item)
+    worker_ended.note(WORKER, worker_ended.STOPPED).item_id = item
+    worker_ended.save()
+    _restart()
+    assert _stale(item)
+
+
+def test_a_file_that_cannot_be_read_is_not_replaced(monkeypatch):
+    item = _item()
+    worker_ended.note(WORKER, worker_ended.STOPPED).item_id = item
+    worker_ended.save()
+    with monkeypatch.context() as mp:
+
+        def refused(_path: object) -> bytes:
+            raise PermissionError("in use")
+
+        mp.setattr(worker_ended, "read_bytes_with_retry", refused)
+        _restart()
+        worker_ended.note("chat-other", worker_ended.STOPPED).item_id = "it_00000000"
+        worker_ended.save()
+    worker_ended.save()
+    _restart()
+    assert _stale(item) and worker_ended.current("chat-other") is not None
+
+
+@pytest.mark.parametrize("how", ["stop", "stop after a pause", "close", "close, in a channel"])
+@pytest.mark.asyncio
+async def test_what_the_disk_refused_is_said_and_stored_by_the_next_turn(
+    monkeypatch, tmp_path, pushed, how
+):
+    if how == "close, in a channel":  # its slot has the filename form of its session key
+        monkeypatch.setitem(globals(), "CONDUCTOR", "discord:dm-1:gen2")
+    item = _item()
+    said: list[tuple[str, dict]] = []
+    chat = _slot(
+        running=how == "stop",
+        append=lambda _role, text, _cls, *, meta: said.append((text, meta)),
+    )
+    if how == "stop after a pause":
+        _pause_stopped_the_worker(monkeypatch, tmp_path)
+    monkeypatch.setattr(chat_handlers, "_whole_conductor_line", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_handlers, "close_slot", AsyncMock())
+    with monkeypatch.context() as mp:
+        mp.setattr(worker_ended, "atomic_write", Mock(side_effect=OSError("disk full")))
+        if how == "stop":
+            stop = AsyncMock(return_value={"ok": True})
+            assert await undelivered_call_watch.person_stops(chat, stop()) == {"ok": True}
+        elif how.startswith("close"):  # said in the conductor's chat: the worker's is gone
+            chat.key, chat.linked_session_key = CONDUCTOR.replace(":", "_"), CONDUCTOR
+            state = SimpleNamespace(_slots={chat.key: chat})
+            await chat_handlers.close_as_person(state, SimpleNamespace(), WORKER)
+        else:
+            await undelivered_call_watch.person_stops_idle(chat).wait()
+    assert said == [(gn.GATEWAY_WORKER_STOP_UNSAVED_TEXT, {"notice": "worker_stop_unsaved"})]
+    assert _stale(item) and not worker_ended._path().exists()
+    # Another worker's turn starts. In a thread the write is done when this returns.
+    await asyncio.to_thread(worker_ended.forget, "chat-any-other")
+    _restart()
+    assert _stale(item)
+    await asyncio.gather(*undelivered_call_watch._telling)
+
+
+def test_a_delete_the_disk_refused_costs_a_question_until_the_next_write(monkeypatch):
+    item = _item()
+    worker_ended.note(WORKER, worker_ended.STOPPED).item_id = item
+    worker_ended.save()
+    with monkeypatch.context() as mp:
+        mp.setattr(worker_ended, "atomic_write", Mock(side_effect=OSError("disk full")))
+        worker_ended.forget(WORKER)
+    assert not _stale(item)
+    assert WORKER in json.loads(worker_ended._path().read_text())
+    worker_ended.forget("chat-any-other")
+    _restart()
+    assert not _stale(item)
+
+
+def test_a_cleanup_the_disk_refused_as_the_file_was_read_is_done_by_the_next_turn(monkeypatch):
+    item = _item()
+    worker_ended.note(WORKER, worker_ended.STOPPED).item_id = item
+    worker_ended.save()
+    _restart(load=False)
+    worker_ended.forget(WORKER)  # it runs again before the file is read
+    with monkeypatch.context() as mp:
+        mp.setattr(worker_ended, "atomic_write", Mock(side_effect=OSError("disk full")))
+        worker_ended.load()
+    assert WORKER in json.loads(worker_ended._path().read_text())
+    worker_ended.forget("chat-any-other")
+    _restart()
+    assert not _stale(item)
+
+
+@pytest.mark.asyncio
+async def test_the_next_gateway_reads_the_notes_as_it_starts():
+    from aiohttp import web
+
+    from kiro_crew.dashboard import server
+
+    item = _item()
+    worker_ended.note(WORKER, worker_ended.STOPPED).item_id = item
+    worker_ended.save()
+    _restart(load=False)
+    app = web.Application()
+    server._register_mcp_routes(app)
+    assert worker_ended.startup_load in list(app.on_startup)
+    await worker_ended.startup_load(app)
+    await asyncio.gather(*worker_ended._loading)
+    assert _stale(item)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_of_a_worker_that_pause_all_stopped_counts(monkeypatch, tmp_path, pushed):
+    item = _item()
+    _pause_stopped_the_worker(monkeypatch, tmp_path)
+    assert not _stale(item)  # the pause alone is no person's Stop of this worker
+    await _press_stop(monkeypatch, {"ok": True, "info": "no active turn"}, running=False)
+    assert _stale(item)
+    assert pushed == [(CONDUCTOR, item)]
+    _restart()
+    assert _stale(item)
+
+
+@pytest.mark.parametrize("paused", [True, False])
+@pytest.mark.asyncio
+async def test_a_stop_with_no_turn_to_stop_counts_only_after_a_pause(
+    monkeypatch, tmp_path, pushed, paused
+):
+    item = _item()
+    if paused:
+        _pause_stopped_the_worker(monkeypatch, tmp_path)
+    undelivered_call_watch.person_stops_idle(_slot(running=False))
+    await asyncio.gather(*undelivered_call_watch._telling)
+    assert _stale(item) is paused
+    assert pushed == ([(CONDUCTOR, item)] if paused else [])

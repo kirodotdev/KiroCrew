@@ -421,8 +421,12 @@ export function createMemoryEndpoints({ get, post, put, del, j, jfetch: fetch }:
         scope?: 'global' | 'workspace'; workspace?: string; repo_scope?: string
         replaces?: { rule: string; repo_scope: string }
       },
+      // The chat the lesson is for (a chat card's Remember this): the route then
+      // writes it to that chat's store, a Bot's own for a Bot's chat, and refuses
+      // it for a chat that keeps no memory. Absent: the Crew store.
+      sessionKey?: string,
     ) =>
-      post('/api/lessons', { rule, category, ...row }).then(j) as Promise<{
+      post('/api/lessons', { rule, category, ...row }, sessionKey).then(j) as Promise<{
         ok: boolean
         outcome: 'inserted' | 'enriched' | 'unchanged' | 'deduped' | 'refused' | 'replaced'
         reason: string

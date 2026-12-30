@@ -203,6 +203,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/webhook_connections.py", "_refuse_new_chat"),
                 # The agent route's transaction; the in-turn /agent command shares it.
                 ("chat_api/agent_switch.py", "switch_slot_agent"),
+                # A send's agent check, split out of _api_chat_send: an agent is
+                # not bound onto a slot a send has already reserved.
+                ("chat_api/send_agent_guard.py", "_agent_binding_refusal"),
                 ("chat_api/turn_stop.py", "api_chat_slot_interrupt"),
                 # The idle Run now dispatch split out of the route above, shared
                 # with session_run_queued, re-reading the same state under the lock.
@@ -263,6 +266,13 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # or deferred when the caller asked not to skip running slots.
                 ("chat_api/slot_model.py", "_bulk_effort_only_switch"),
                 ("chat_api/continue_turn.py", "continue_slot_turn"),
+                # A run of a waiting chat message looks for the end of the turn it stopped; a
+                # reserved slot is about to start the next one.
+                ("crew_api_chat_queue.py", "_came_of"),
+                # The same run refuses while the chat's own turn is a typed /compact.
+                ("crew_api_chat_queue.py", "_run_now"),
+                # A message that asks to wait waits for a turn that is reserved too.
+                ("crew_api_chat_when_busy.py", "cannot_wait"),
                 # A paused member's own Continue drains what queued for it only
                 # on an unreserved slot, as continue_slot_turn below refuses one.
                 ("chat_api/continue_turn.py", "api_chat_slot_continue"),
@@ -411,7 +421,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("crew_api_bot_messaging.py", "_working"),
                 # A Crew API send asks to join the turn executing now, as the composer
                 # does; ``chat_send`` still settles the reservation.
-                ("crew_api_chat_send.py", "_through_the_dashboard"),
+                ("crew_api_chat_when_busy.py", "delivery_fields"),
                 # The gateway's Connect card is raised for the refused tool call of
                 # the turn executing now, the same admission as the guide caller's.
                 ("connect_card_raise.py", "dashboard_user_turn_slot"),

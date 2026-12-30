@@ -16,6 +16,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew import mcp_core
 from kiro_crew.acp import kas_background_jobs as jobs
 from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.agent_sdk import background_settle as settle
@@ -385,6 +386,43 @@ def test_a_job_that_ended_is_named_before_one_that_runs(session, running):
     assert later["end_wait_reason"] == "job_running"
 
 
+@pytest.mark.parametrize("cap", ["WAKE_CAP", "GATEWAY_WAKE_CAP"])
+@pytest.mark.parametrize("tab, key", [(SLOT, "known"), ("", "slack:1700000000.000100")])
+def test_a_wait_goes_on_to_the_jobs_end_while_the_wake_cap_would_stop_its_turn(
+    session, running, monkeypatch, cap, tab, key
+):
+    """The turn the job's end starts would be stopped, so this turn reads the result."""
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    monkeypatch.setattr(dash_bt, cap, 1)
+    monkeypatch.setattr(dash_bt, "_notice", lambda *_a, **_k: None)
+    state = _state(_ChatSlot(SLOT) if tab else None)
+    if tab:
+        assert dash_bt.wake_allowed(state, SLOT) is True
+    else:
+        dash_bt.count_thread_wake(state, key)
+
+    first = {"wait_id": "w1", "remaining": 600}
+    assert _ping(state, first, session, tab=tab, key=key) == {"ok": True}
+    jobs.observe_frame(SID, _notice_row())
+    reply = _ping(state, {"wait_id": "w1", "remaining": 595}, session, tab=tab, key=key)
+    assert reply["end_wait_reason"] == "job_end"
+    # Asking counted no wake, and the turn was not told of a running job: under the cap
+    # again, its next wait is.
+    monkeypatch.setattr(dash_bt, cap, 2)
+    later = _ping(state, {"wait_id": "w2", "remaining": 600}, session, tab=tab, key=key)
+    assert later["end_wait_reason"] == "job_running"
+
+
+def test_a_runs_wait_reads_no_chats_cap(session, running, monkeypatch):
+    """A cron run or a sub-agent reads its jobs' turns itself, with no hourly cap."""
+    from kiro_crew.dashboard import background_tasks as dash_bt
+
+    monkeypatch.setattr(dash_bt, "GATEWAY_WAKE_CAP", 0)
+    reply = _ping(_state(None), {"wait_id": "w1"}, session, tab="", key="subagent:a1")
+    assert reply["end_wait_reason"] == "job_running"
+
+
 def test_the_record_of_told_turns_is_bounded(monkeypatch):
     from kiro_crew.agent_sdk import held_job_notices as held
 
@@ -482,14 +520,22 @@ async def test_a_cron_runs_wait_leaves_its_jobs_tab_alone(session, monkeypatch):
 # ── the tool ──
 
 
+# As the tool's description says: a message of the user ends a wait, not a schedule.
+_AGAIN = (
+    "For a time the user set, call `schedule`, and `wait` again only if it is missing or "
+    "refuses. Otherwise call `wait` again only for something no job of yours watches and no "
+    "command can check. "
+)
+
+
 def test_the_tool_says_the_jobs_result_comes_next():
     step = _WaitStep(seconds=300, reason_safe="CI run", identified=True)
     with patch.object(_WaitStep, "_retire_card"):
         text = step._finish(ended_early=True, ended_by="", end_reason="job_end")
     assert text.startswith("Wait ended early after ")
     assert text.endswith(
-        ": a background job of this session ended, and you read its result next. Wait "
-        "again only for something other than that job. Was waiting for: CI run"
+        ": a background job of this session ended, and you read its result next. "
+        f"{_AGAIN}Was waiting for: CI run"
     )
 
 
@@ -501,4 +547,20 @@ def test_the_tool_says_to_go_on_while_the_job_runs():
     assert "its end reaches you by itself, in this turn or as a new one" in text
     assert "Do not wait for it, and do not end the turn yet" in text
     assert "With none left, end your turn and say what still runs" in text
-    assert text.endswith("Was waiting for: CI run")
+    assert text.endswith(f"{_AGAIN}Was waiting for: CI run")
+
+
+@pytest.mark.parametrize(("waited", "schedule_for", "wait_for"), [(120, 180, 180), (290, 15, 60)])
+def test_a_queued_message_leaves_the_rest_of_a_set_time_a_way_on(waited, schedule_for, wait_for):
+    """With schedules off, the remainder goes to ``wait``; neither tool gets a value it refuses."""
+    step = _WaitStep(seconds=300, reason_safe="CI run", identified=True)
+    with (
+        patch.object(_WaitStep, "_retire_card"),
+        patch.object(mcp_core, "time", SimpleNamespace(monotonic=lambda: step.started + waited)),
+    ):
+        text = step._finish(ended_early=True, ended_by="", end_reason="queued")
+    assert f"first call `schedule` for the {schedule_for}s left" in text
+    assert (
+        f"If `schedule` is missing or refuses, `wait` {wait_for}s more in the turn that "
+        "message starts. " in text
+    )

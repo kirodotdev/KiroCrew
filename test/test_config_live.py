@@ -551,6 +551,91 @@ class TestDegradedReloadKeepsLastValid:
         assert w._tear == () and told[-1] == ()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("booted_short", "damaged_before"), [(False, False), (True, False), (False, True)]
+    )
+    async def test_a_shortage_past_the_bound_ends_without_a_save(
+        self,
+        cfg_file: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        booted_short: bool,
+        damaged_before: bool,
+    ) -> None:
+        """A process out of descriptors for longer than the bound reads the unchanged
+        file on the first tick that can, also when the gateway booted on that shortage
+        or the file was damaged and repaired earlier. Until then the snapshot stays
+        closed and the file is not reported. Only the earlier damage outlasts it."""
+        monkeypatch.setattr(live, "_UNREAD_RETRY_TICKS", 2)
+        if damaged_before:
+            cfg_file.write_text('{"dashboard": {', encoding="utf-8")
+            KiroCrewConfig.load()
+        _write(cfg_file, {"dashboard": {"default_memory_mode": "persistent"}})
+        real_read_text = Path.read_text
+
+        def no_descriptor(path: Path, *args: Any, **kwargs: Any) -> str:
+            if path.parent == cfg_file.parent:
+                raise OSError(errno.EMFILE, "Too many open files", str(path))
+            return real_read_text(path, *args, **kwargs)
+
+        w = ConfigWatch()
+        if not booted_short:
+            w.prime(KiroCrewConfig.load())
+        _write(cfg_file, {"dashboard": {"default_memory_mode": "persistent"}, "timezone": "UTC"})
+        with patch.object(Path, "read_text", no_descriptor):
+            if booted_short:
+                w.prime(KiroCrewConfig.load())
+            for _ in range(5):
+                assert await w._cycle() is None
+            snap = w.snapshot()
+            assert snap is not None and "*" in snap.degraded_sections
+            assert snap.dashboard.default_memory_mode == (
+                "temporary" if booted_short or damaged_before else "persistent"
+            )
+            assert w._tear == ()
+        assert await w._cycle() is not None
+        snap = w.snapshot()
+        assert snap is not None and snap.timezone == "UTC"
+        assert snap.degraded_sections == ({"*", "*config.json"} if damaged_before else set())
+        assert snap.dashboard.default_memory_mode == (
+            "temporary" if damaged_before else "persistent"
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_shortage_on_one_file_keeps_the_other_from_settling(
+        self, cfg_file: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With one file unreadable and the other short of a descriptor, neither settles.
+        Once the shortage ends, only the unreadable file is reported, and its repair
+        brings the other file's edit in too."""
+        monkeypatch.setattr(live, "_UNREAD_RETRY_TICKS", 2)
+        local = cfg_file.parent / "local.json"
+        _write(local, {"timezone": "Europe/Paris"})
+        w = ConfigWatch()
+        w.prime(KiroCrewConfig.load())
+        _write(local, {"timezone": "UTC"})
+        failing = {cfg_file: errno.EACCES, local: errno.EMFILE}
+        real_read_text = Path.read_text
+
+        def read_text(path: Path, *args: Any, **kwargs: Any) -> str:
+            if path in failing:
+                raise OSError(failing[path], "injected", str(path))
+            return real_read_text(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", read_text):
+            for _ in range(5):
+                assert await w._cycle() is None
+            assert w._tear == () and w._fingerprint is None, "both files are read again"
+            del failing[local]
+            for _ in range(3):
+                assert await w._cycle() is None
+            assert w._tear == (f"{cfg_file} could not be read.",)
+            del failing[cfg_file]
+            _write(cfg_file, {"session": {"pool_size": 9}})
+            change = await w._cycle()
+        assert change is not None and change.new.session.pool_size == 9
+        assert change.new.timezone == "UTC"
+
+    @pytest.mark.asyncio
     async def test_a_save_during_an_unreadable_hold_gets_its_own_budget(
         self, cfg_file: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

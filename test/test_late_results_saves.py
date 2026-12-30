@@ -6,6 +6,7 @@ to a person: a result with no row to go on, a stop, a disk that fails, a crash, 
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import os
@@ -19,7 +20,7 @@ from chat_test_helpers import _make_app, _make_state
 from test_late_results_random_saves import KEY, NAME, WINDOW, _Chat, _plain
 
 from kiro_crew import history as history_module
-from kiro_crew import history_late_results
+from kiro_crew import history_late_results, history_state_places
 from kiro_crew.dashboard import chat_persistence, late_results
 from kiro_crew.dashboard.chat_persistence import save_all_slots_to_history
 from kiro_crew.history import ConversationLog
@@ -74,6 +75,58 @@ def test_a_longer_title_is_carried_whole(chat) -> None:
     [carrier] = _carriers(chat)
     assert chat.whole == 0
     assert ("tool", row["content"]) in history_late_results.row_texts(carrier)
+
+
+@pytest.mark.parametrize(
+    "first, arguments, appends",
+    [
+        ("Tool: bash", None, True),
+        ("Tool: mcp__notes_find", "", True),
+        ("Tool: bash", "ls /work", False),
+        ("Tool: Read File", None, False),
+        ("Tool: /work/notes", None, False),
+        ("Tool: key7", None, False),
+        ("Approved: bash", None, False),
+    ],
+)
+def test_a_new_title_without_arguments_is_added_only_over_a_tools_name(
+    chat, first, arguments, appends
+) -> None:
+    """Any other first title may be one that was taken back, so it has to leave the file."""
+    chat.call()
+    row = chat.slot.messages[-1]
+    row["content"] = first
+    if arguments is not None:
+        row["meta"]["input"] = arguments
+    chat.flush()
+    chat.whole, before = 0, chat.path.read_bytes()
+    row["content"] = "Tool: echo titleneedle"
+    _end(chat)
+    chat.say()
+    chat.save()
+    assert chat.whole == (0 if appends else 1)
+    assert chat.path.read_bytes().startswith(before) is appends
+    assert (first in chat.path.read_text()) is appends
+    [saved] = [r for r in chat.read() if r["meta"]["mid"] == row["meta"]["mid"]]
+    assert (saved["content"], saved["meta"]) == (row["content"], row["meta"])
+    chat.restart()
+
+
+def test_a_second_new_title_takes_the_first_one_out_of_the_file(chat) -> None:
+    chat.call()
+    row = chat.slot.messages[-1]
+    row["content"] = "Tool: bash"
+    chat.flush()
+    chat.whole, row["content"] = 0, "Tool: echo oneneedle"
+    chat.say()
+    chat.save()
+    assert chat.whole == 0 and "oneneedle" in chat.path.read_text()
+    row["content"] = "Tool: echo twoneedle"
+    chat.say()
+    chat.save()
+    assert chat.whole == 1 and "oneneedle" not in chat.path.read_text()
+    chat.restart()
+    assert "twoneedle" in chat.path.read_text()
 
 
 @pytest.mark.parametrize("now", ["Tool: other", "Tool: run 2 /work"])
@@ -316,15 +369,30 @@ def test_a_rewind_that_leaves_no_row_with_room_keeps_the_result(chat, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_an_edit_works_when_no_row_has_room_for_a_result(chat, tmp_path, monkeypatch) -> None:
-    """The result goes on its own row, too long or not, as a whole write always did."""
+@pytest.mark.parametrize("noted", [True, False])
+async def test_an_edit_works_when_no_row_has_room_for_a_result(
+    chat, tmp_path, monkeypatch, noted
+) -> None:
+    """The result goes on its own row, too long or not, as a whole write always did.
+
+    So it does when the new file cannot be noted (``history_state_places.replaced``)."""
+    if not noted:
+        broken = MagicMock(side_effect=RuntimeError("no place"))
+        monkeypatch.setattr(history_state_places, "_replacement", broken)
     monkeypatch.setattr("kiro_crew.dashboard.chat_rewind._run_chat", AsyncMock(return_value=None))
     chat.state.sessions = _make_state(tmp_path / "other").sessions
     chat.state.sessions._session_map.get = MagicMock(return_value="")
-    row = _end_out_of_the_window(chat)
-    while chat.slot.messages[0]["role"] != "user":
-        chat.slot.append("user", "words", "")
-    chat.state._flush_dirty_slots()
+
+    def saved_without_its_row() -> dict:
+        row = _end_out_of_the_window(chat)
+        while chat.slot.messages[0]["role"] != "user":
+            chat.slot.append("user", "words", "")
+        chat.state._flush_dirty_slots()
+        return row
+
+    # Off the loop, as the gateway flushes: on it another thread gives the transcript's lock
+    # back, and a flush that comes meanwhile leaves the chat for the next one.
+    row = await asyncio.to_thread(saved_without_its_row)
     assert _output_of(chat, row) == ["outneedle"] and _carriers(chat)
     chat.slot._turn_admission_reserved = False
     lines = chat.path.read_text().splitlines()

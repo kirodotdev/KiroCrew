@@ -188,18 +188,20 @@ export function HarnessSetupRow({ id, label, icon, status, current, open, onTogg
         aria-controls={open ? detailId : undefined}
         aria-describedby={describedBy}
         onClick={onToggle}
-        className="flex w-full justify-between gap-3 rounded-none border-0 bg-card px-3 py-2 text-left focus-visible:outline-offset-[-2px] active:scale-100"
+        className="flex w-full justify-between gap-2.5 rounded-none border-0 bg-card px-3 py-2 text-left focus-visible:outline-offset-[-2px] active:scale-100"
       >
-        <span className="flex min-w-0 items-center gap-2.5">
+        <span className="flex shrink-0 items-center gap-2.5">
           <ChevronRight
             size={14}
             aria-hidden
             className={`shrink-0 text-muted transition-transform motion-reduce:transition-none ${open ? 'rotate-90' : ''}`}
           />
           <span className="flex shrink-0 items-center text-muted" aria-hidden="true">{icon}</span>
-          <span className="truncate text-sm font-medium text-text-strong">{label}</span>
         </span>
-        {status}
+        <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <span className="shrink-0 text-sm font-medium text-text-strong">{label}</span>
+          {status}
+        </span>
       </Btn>
       {open && (
         <div id={detailId} data-testid="agent-harness-detail" className="space-y-3 border-t border-border bg-card p-4">{children}</div>

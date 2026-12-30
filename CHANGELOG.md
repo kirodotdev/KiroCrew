@@ -4,11 +4,30 @@ All notable changes to KiroCrew are documented in this file.
 
 ## [0.18.0] - 2026-12-28
 
-The desktop app opens much faster, and the agent can keep working while it waits for your approval. In long Kiro Agent chats, Kiro Crew can now summarize older messages while you keep working. A script on the Kiro Crew computer, or a GitHub change that you watch, can now start work in a chat.
+This release is about speed and lower cost. In our tests on an everyday start, your chats appear 1 to 2 seconds after you open the desktop app, and shorter instructions to the model cut the credits for a Kiro Agent task by about 11% on average. The agent can now also work on other parts of your request while a slow command runs or waits for your approval.
 
-### Your chats load first
+### Your chats appear in about 2 seconds
 
-The desktop app now loads your chat list and your open chat first. In our test with 2,500 saved chats, the wait from opening the app to a chat you can use fell from 24 to 2 seconds on Windows, 12 to 2 on Linux and 9 to 1 on a Mac. Later updates are faster too: in our tests, the restart took 6 seconds instead of 128 on Windows, and about 5 instead of 59 on a Mac.
+On an everyday start with 2,500 saved chats, you now see your chats and can type after 2 seconds instead of 24 on Windows, 2 instead of 12 on Linux and 1 instead of 8.5 on a Mac. A restart for an update now takes about 6 seconds instead of 128 on Windows, and about 5 instead of 59 on a Mac. The update from 0.17 itself still takes longer, in our test about 53 seconds on Windows, and the first start after an update can take about 7 seconds on a Mac.
+
+### The agent works while a slow step runs
+
+While a test, a deploy or a review is still running, the agent can now do the parts of your request that do not need its result. It can also start slow commands that do not depend on each other at the same time. If you want it to wait, tell it so in the chat.
+
+- **More work during the wait**: in our tests, the share of chats that used the wait for other work rose from 69% to 97% with Claude Opus 5.5 and from 54% to 97% with Claude Sonnet 5.6. With Auto, the default, it rose from 53% to 67%.
+- **Earlier results**: with Claude Sonnet 5.6, a task that repaired five packages took 135 seconds instead of 191. In a deploy task, the first part of the report was ready after 15 seconds instead of 4 minutes, but the whole task took about as long as before.
+- **What it costs**: this extra work used 2% to 8% more credits for a task on average, depending on the model.
+
+### Shorter instructions, fewer credits
+
+Kiro Crew gives the model its own instructions together with your request, and these are now shorter. This works by itself in every chat.
+
+- **With Kiro Agent**: in our tests on 23 models, a task used about 11% fewer credits on average. The agent completed 95% of the tasks, up from 91%.
+- **With Claude Code**: in our tests on 10 models, a task used about 10% fewer input tokens (pieces of text the model reads) on average, but two models used more. The agent completed 98% of the tasks, up from 93%.
+
+### Skills open with fewer tries
+
+When a task needs one of the skills under Customize > Skills, Kiro Agent now needs fewer tries to open it. In our test, it made 1.3 tool calls on average to open a skill, down from 2.3. Failed calls that used the skill's file location instead of its name in the list fell from 31 to 1 in 64 chats per version.
 
 ### The agent keeps working while you decide
 
@@ -26,16 +45,19 @@ Kiro Crew can now summarize the older messages of a long Kiro Agent chat in the 
 
 ### A 2-hour limit for background jobs
 
-Kiro Agent can run a long command, such as a test, in the background, and now it does this in Bot chats too. After 2 hours in the background, Kiro Crew now stops the command and tells you in the chat. You cannot turn this limit off, so start anything longer yourself in the Terminal of the side panel.
+Kiro Agent can now run a long command, such as a test, in the background in a Bot chat. It can also do this in a chat the Bot opens for longer work if the Shared Crew preview is off. For that separate chat, choose Trust both in the Bot's Profile > Settings > Permissions and in the chat's approval menu.
+
+Once a Kiro Agent command has run in the background for 2 hours while the computer is awake, Kiro Crew asks it to stop and posts a notice in the chat. This limit is fixed. To run a longer command yourself, open Terminal in the chat's side panel.
 
 ### Answer requests from the bell
 
-Smart notification is off by default. Turn it on under Settings > Notifications > Sources, and the dashboard alerts you only when something needs you, such as an approval or a question. Press the bell to answer most of these, and look for failed jobs and tasks on the Schedule and Task Runner pages.
+Turn on Smart notification, which is off by default, under Settings > Notifications > Sources, and the dashboard alerts you only when something needs you, such as an approval or a question. Press the bell to answer most of these, and look for failed jobs on the Schedule page. The Task Runner page shows failed tasks, and you can add it to the left side under Settings > Display > Sidebar.
 
 ### In the chat
 
-- **Write during a long command**: when you send a message, Kiro Agent can now move the running command to the background and read your message sooner. To stop this, switch off Move long commands to the background automatically under Settings > Chat > Advanced, then start or resume a chat.
-- **After your own command**: run a command from the chat with `!` in front of it, or press Run in terminal. On a Mac or Linux, the agent now reads the result and continues by itself. In zsh, the usual shell on a Mac, you may need to send another message before the agent sees the result of a loop, `source` or a command with `$(...)`.
+- **Write during a long command**: when you send a message with Steer, Kiro Agent can now move the running command to the background and read your message sooner. In our test, the answer came after 3 seconds instead of 42. To stop this, switch off Move long commands to the background automatically under Settings > Chat > Advanced, then start or resume a chat.
+- **After your own command**: in a regular local chat in the main dashboard window, type `!`, a space and a command, choose Review terminal command and confirm the run. If Kiro Crew runs on a Mac or Linux, the agent can now go on by itself once the command has ended and the chat is free. In zsh, the usual shell on a Mac, you may still need to send a message after a loop, `source` or a command with `$(...)`.
+- **Short waits**: in a regular dashboard chat, Kiro Agent now tries to run a short wait in the background, so it can answer your message sooner.
 
 ### Get your settings back
 
@@ -50,7 +72,7 @@ Kiro Crew now keeps earlier versions of its main settings, your Bots included. I
 ### Start work from a script or a change
 
 - **From your script**: under Settings > Webhooks, press New connection, enter a name, choose a chat or a Bot, and press Create. Copy the token now, because you see it only once. A script on the Kiro Crew computer uses it as a password to send messages to that chat or Bot.
-- **From a change**: first, on the Kiro Crew computer, run `glab auth login` for GitLab or `gh auth login` for a private GitHub repository. Then, under Settings > Webhooks, press New watch and choose GitHub, GitLab, a file or another source. Enter the details, pick the chat or Bot that gets the message, and press Create.
+- **From a change**: for GitHub, install `gh` on the Kiro Crew computer and run `gh auth login`, for a public repository too. For GitLab, install `glab` on that computer and run `glab auth login`. Under Settings > Webhooks, press New watch, choose GitHub, GitLab, a file or another source, enter the details, choose a chat or Bot, and press Create.
 - **What a watch does**: the first check only notes what is already there. After that, the agent starts work when something is new or changed. The checks use no credits, but the agent's work does.
 
 ### Bots and scheduled jobs
@@ -88,6 +110,7 @@ When you reach a 5-hour or weekly limit, open Settings > Kiro account. You now s
 ### Security
 
 - **Scheduled jobs and tasks**: an agent in the sandbox can no longer cancel another chat's scheduled run or read its run history. It also cannot stop or inspect that chat's tasks.
+- **AWS keys**: under Settings > Security, three rules that stop the agent from reading AWS keys out of environment variables now show as always on. They already worked this way, even when you had switched them off.
 - **Group chats**: when you write to a Webex, Feishu or WhatsApp group from the dashboard, Kiro Crew no longer adds your private memories by itself.
 
 ### Notable fixes
@@ -100,7 +123,7 @@ When you reach a 5-hour or weekly limit, open Settings > Kiro account. You now s
 
 **Decisions (Preview).** If you use Decisions, two of its sharing switches are off again: one for the chats and pull requests a loop watches, and one for excerpts from your saved memories. Under Settings > Developer > Feature Previews, open Decisions and read what each one sends before you turn it on.
 
-**AWS GovCloud (US).** Under Settings > Kiro account, Company SSO and Work account now accept a Kiro profile in us-gov-west-1 or us-gov-east-1. Chat and your credit balance work with that sign-in too. If you leave AWS Region empty for Company SSO, Kiro Crew uses the Region in your start URL, or us-gov-west-1 if the URL names none.
+**AWS GovCloud (US).** Under Settings > Kiro account, Company SSO now accepts a Kiro profile in us-gov-west-1 or us-gov-east-1 for chat and your credit balance. You can also use Work account if that option appears in your local dashboard. If you leave AWS Region empty for Company SSO, Kiro Crew uses the Region in your GovCloud start URL, or us-gov-west-1 if that URL names none.
 
 **Apps.** If Auto-Improvement or Dev Fleet shows Permissions waiting for approval after you install 0.18.0, open the app's page and approve only if you agree to the list. Until then, the features that need these permissions do not work. If a later update gives an app new permissions that work right after the update, Update on the app's page first lists them and asks you.
 
@@ -108,17 +131,47 @@ When you reach a 5-hour or weekly limit, open Settings > Kiro account. You now s
 
 **Chat.** When you write after midnight in a chat from the day before, the agent now knows the new date and time. If you close a busy chat, your waiting messages no longer start, and you find them there when you open it again. In our test with a very long chat (50 MB), one message now writes about 1 KB to the disk instead of 207 MB.
 
-**Background jobs.** When several jobs end close together, the chat now shows the agent's replies about the later jobs too. If an update interrupts a job, the waiting chat can now continue and tell you which job stopped.
+**Keeping your edits.** When you write a new prompt under Customize > Prompts, the browser's Back button now asks in more cases before you lose it. On the Schedule page, Cancel now asks before it drops your changes to a job. If an agent uses its artifact tool to replace text you saved on an artifact's page, you find your copy under Version, except for dashboard packages.
+
+**Sending a message.** Text you type right after you press New no longer goes to the chat you are leaving. If you send `/compact` or `/goal` with Steer while the agent answers, it now waits in the queue and, by default, runs after the answer. If you pick Approve for me right after you open a new chat, it now works from your first message.
+
+**Updates.** Once you are on 0.18.0, Restart and install now under Settings > About in the desktop app asks you first when a restart would stop running work. If the power fails while an app such as Dev Fleet updates, the app's files are no longer left empty.
+
+**Dictation.** With Local selected under Settings > Voice, live dictation now stops the microphone if it falls too far behind, and then writes down what you already said. Before, you could lose the last 90 seconds or more. With Detect language automatically selected, it now recognizes your language more reliably after a long quiet time.
+
+**Search.** In a terminal, `kirocrew memory search 部署` can now find that word inside a Chinese sentence in your saved memory history, and Japanese words work too. In a chat's Files panel, a Content search can now find text in much longer lines.
+
+**Switches that came back on.** A Kiro Crew tool that you switched off from a card in the chat now stays off after `kirocrew setup`. If you delete the job of a Bot's check-in on the Schedule page, a change to another check-in no longer restores the deleted job.
+
+**Background jobs.** When several background jobs finish close together, the chat now shows the agent's replies about the later jobs too. After an update, a waiting chat can continue and tell you which jobs were running. If the agent fails to respond when a background command finishes during a scheduled run, Kiro Crew now asks the agent to continue.
 
 **YOLO in one chat.** With YOLO set to Per chat under Settings > Security, turning it on in a chat now also covers the background chats its agent creates. This ends when you turn YOLO off in that chat. If you turned on a denied command rule for wiping a disk, for example, that command still asks you first.
 
 **Approvals.** When you ask the agent to delete something in AWS, it can now run the command under your approval mode instead of refusing. Every approval card in the dashboard now warns you when the command is on Kiro Crew's list of cloud commands that cannot be undone. If a restart closes an open approval request, the chat now says so, and the agent knows that the command did not run.
 
-**Schedules.** If Kiro Crew restarts just before a one-time job starts, the job can now still run afterward. A run that you cancel no longer counts as a failure.
+**Schedules.** If Kiro Crew restarts just before a one-time job starts, the job can now still run afterward. A run that you cancel no longer counts as a failure. If you run a one-time reminder early, it now still comes at its set time.
+
+**Slack answers.** If Slack asks the connection under Settings > Messaging Channels > Slack to slow down, Kiro Crew now waits and tries again to post the answer. Before, you could miss it.
 
 **A Bot's scheduled results.** When a Bot's scheduled job reports its result in the Bot's chat, you no longer get a second copy as a Slack direct message. To get it in Slack too, edit the job on the Schedule page, enter the Slack channel's ID in Channel ID, and keep Silent mode off.
 
+**Talk to Ask Kiro Crew.** In a voice conversation with Ask Kiro Crew on a Mac, you can usually leave out "Kiro" if you start speaking within 8 seconds after listening starts. The same applies to your next sentence if you start it within 8 seconds after Kiro Crew finishes speaking. Words you say to someone else in either of these moments may also reach the agent.
+
+**Task Runner.** When Task Runner creates a separate working folder for a git repository, it now tells each step to use that folder. In that folder, Task Runner runs one step at a time to keep each step's changes after it passes, so the run can take longer. If a step switches that folder to another branch, Task Runner stops and tells you where to find the work.
+
+**Failed Task Runner runs.** When a Task Runner run fails, its page now shows the reason. When the agent starts a run, it now names the folder the run is for, and in a git repository you usually find the result on a new branch. If two chats run task files with the same name, the second run no longer stays at running forever.
+
+**Changes to an MCP server.** If a chat loses access to a custom server after you edit it under Settings > Connections & MCP > MCP Servers, start a new chat to use the updated settings. An open chat no longer starts the server with new arguments and missing environment settings.
+
+**Pause all.** In conductor mode, if Kiro Crew restarts while the crew is paused, Resume all now skips any turn you stopped yourself. If you stop a worker on this computer yourself, the conductor is now reminded to ask you before it gives that work out again, even after Pause all or a restart.
+
+**Memory in other languages.** With SQLite 3.54 or later, Kiro Crew could stop responding while it saved a memory that contains Chinese characters or accented letters. One user reported that this happened 20 to 30 minutes after startup. The freeze is fixed.
+
 **Desktop app.** On Windows, the app now opens again by itself if it installs an update when you quit, its window no longer grows a little at each restart, and it no longer hangs on the loading screen after an update. On a Mac, the background service now starts the updated version. If you still get the old version, run `kirocrew service install` once in a terminal.
+
+**Commands on Windows.** The desktop app now comes with `kirocrew.exe`, which keeps text of more than one line and every option after it. If you or your agent run `kirocrew.cmd` instead, it still drops everything after the first line.
+
+**Linux packages.** If you installed the desktop app from a deb or rpm file and it restarted itself for an earlier update, quit it and open it once from the applications menu. You can then install updates as usual. An rpm update also now keeps the `kirocrew-desktop` command.
 
 ## [0.17.1] - 2026-12-28
 

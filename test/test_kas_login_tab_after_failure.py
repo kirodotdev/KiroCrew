@@ -20,7 +20,7 @@ from test_kas_login_external_idp import (
 )
 
 _CODE = "with the code shown there"
-_RETRY = "retry from the Kiro Crew dashboard"
+_RETRY = "retry from Kiro Crew"
 
 
 async def _failed_exchange(tmp_path, provider: str) -> str:

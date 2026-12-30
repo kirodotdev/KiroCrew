@@ -815,6 +815,7 @@ def _seed_member_approval(state: DashboardState, slot: Any, mode: str, name: str
     if slot._member_approval_seeded:
         return
     from kiro_crew.approval_mode_policy import verdict_pending
+    from kiro_crew.dashboard.chat_trust_restart import UNREAD_PROFILE_MODE
     from kiro_crew.dashboard.crewmate_approval import value_at_seed
 
     if verdict_pending():
@@ -822,6 +823,10 @@ def _seed_member_approval(state: DashboardState, slot: Any, mode: str, name: str
         # than commit a passing deny as this thread's mode.
         return
     slot._member_approval_seeded = True
+    if slot._own_mode:
+        # Picked while the Bot's settings could not be read: it stands, and the turn compares.
+        slot._member_approval_from = UNREAD_PROFILE_MODE
+        return
     slot._member_approval_from = value_at_seed(state, slot, name, mode)
     effective = mode or MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE
     seed_slot_approval(state, slot, effective, caller="dashboard:member_profile", sel=_sel)

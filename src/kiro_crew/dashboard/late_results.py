@@ -25,6 +25,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import json
+import re
 import time
 from collections import Counter
 from collections.abc import Iterator
@@ -38,12 +39,15 @@ from kiro_crew.dashboard.state import row_mid
 from kiro_crew.jsonl_util import RECORD_CAP
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.slot_persistence.transcript_merge import PrefixSource
     from kiro_crew.dashboard.state import _ChatSlot
+    from kiro_crew.dashboard.streamed_prefix import PrefixSource
 
 #: The keys a result may always change on the saved row. Another changed or removed key can be
 #: an edit or a redaction, and then the old value must leave the file: see :func:`_repeats`.
 _MAY_CHANGE = frozenset({"done", _late.TOOL_KEY})
+
+#: The title of a call whose arguments have not come: a tool's name, or at most a bare word.
+_ONLY_A_NAME = re.compile(r"Tool: [A-Za-z_]+")
 
 #: The longest a result waits for a new row, at this file size and above. Proposal: a whole
 #: write of a file this size at most once a minute.
@@ -199,9 +203,11 @@ def _gained(
     same = {"meta": None, "content": None}
     if {**before, **same} != {**after, **same} or old.keys() - new.keys():
         return None
-    # A title is made from the arguments, so new ones that repeat the old repeat it too.
+    # A title is made from the arguments, so new ones that repeat the old repeat it too. With
+    # none, only a title that was no more than the tool's name took nothing back.
     if tool and was != now and "input" not in gained:
-        return None
+        if old.get("input") or not _ONLY_A_NAME.fullmatch(was):
+            return None
     changed = gained.keys() & old.keys() - _MAY_CHANGE
     return gained if all(_repeats(key, old, new) for key in changed) else None
 
@@ -350,7 +356,7 @@ def carry_over(
     if isinstance(prefix, str):
         start = _late.end_of(prefix, path)
     else:
-        start = prefix.offset + prefix.size
+        start = prefix.end
     kept_lines = {line.strip() for line in foreign}
     theirs = [mid for line in foreign if (mid := _late.open_mid(_late.parsed(line)))]
     here = Counter([*map(row_mid, entries), *theirs])
@@ -394,9 +400,7 @@ def carry_over(
     if not results:
         return prefix
     if not isinstance(prefix, str):
-        with open(prefix.path, "rb") as handle:
-            handle.seek(prefix.offset)
-            prefix = handle.read(prefix.size).decode("utf-8")
+        prefix = prefix.text()
     return _late.put_in_text(prefix, results)
 
 

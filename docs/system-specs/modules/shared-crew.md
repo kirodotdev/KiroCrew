@@ -1731,7 +1731,11 @@ request body: the verified actor of a person's own dashboard request; for an age
 write (`learn_add` posts through the internal caller), whoever started the turn
 running in the calling session (`decisions.running_turn_initiator`); else Unknown. A
 known writer is stored on the row as `written_by` `{id, kind, name}` in both lesson
-stores. A row without one (every lesson written before this) loads unchanged.
+stores. A row without one (every lesson written before this) loads unchanged. A lesson
+the chat approval card's Remember this saves (memory-skills-hooks, write source 5) is the
+clicking person's own dashboard request, so its writer is whoever rejected the call: a
+teammate's tick is the teammate's lesson, and the owner's name goes on one only when the
+owner rejected.
 
 Newest wins. The lesson stores decide what conflicts. The vector store (V1) replaces
 an older lesson on topic overlap (shared keywords at least half the larger set) or
@@ -2593,7 +2597,8 @@ Rules:
    409 `{"error", "code": "composer_locked", session_key, holder (public), lease}`
    and nothing is accepted. A steer into a running turn passes, and Stop is a
    separate route, so a locked collaborator can still steer or stop the turn that
-   is running. An app or automation send has no composer and is not held by
+   is running. A typed command (`/goal`, `/compact`) sent as a steer is queued, so
+   it is held like any queued send. An app or automation send has no composer and is not held by
    the lease; it may ask to wait for a draft (*Waiting for a draft*).
    First-submit-wins (below) stays the backstop for the moment a lease ends.
 6. A personal Crew never locks: the only person is the operator, who is always
@@ -2743,7 +2748,7 @@ that never learned a revision sends none and is not compared.
 | a chat send with `base_revision` | 409 `send_race` with `winner` and `current_revision` when another principal's send was accepted after it |
 | `GET /api/shared-crew/typing-lease?session_key=` | who holds the session's typing lease (dashboard users only) |
 | `POST /api/shared-crew/typing-lease/takeover` `{session_key}` | requires `KIROCREW_SHARED_CREW_PREVIEW=1` (else 404): the caller takes the lease; the new lease body, with `ended: "taken_over"`, `taken_over_from` and `taken_over_from_ids` when it moved; 403 `forbidden` (not a dashboard user) or `not_admitted` (actor cannot hold a lease), 400 `invalid_session_key`, 404 `unknown_session` |
-| a chat send while someone else types | 409 `composer_locked` with `holder` and `lease`; a steer into a running turn is not held |
+| a chat send while someone else types | 409 `composer_locked` with `holder` and `lease`; a steer into a running turn is not held, a typed command is |
 | `GET /api/shared-crew/tailscale/invites` | owner: `connected`, `tailnet`, key expiry, `invites`, `members`, `sync` (§2 Tailscale invites) |
 | `POST /api/shared-crew/tailscale/invites` `{emails, multi_use, alias, avatar_id}` | owner: the created `invites` |
 | `POST /api/shared-crew/tailscale/invites/{id}/resend` | owner: `{resent: true}` |

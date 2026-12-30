@@ -36,14 +36,17 @@ DELETE /api/memory/provider/bench/runs/{id}
 DELETE /api/memory/provider/items/{id}
 DELETE /api/memory/provider/migrations/{id}
 DELETE /api/projects/{id}
+DELETE /api/remote-mcp-share
 DELETE /api/workflows/kas/recipes
 DELETE /v1/crew/artifacts/{artifact_id}
 DELETE /v1/conversations/{conversation_id}
 DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}
 DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}
+DELETE /v1/crew/chats/{chat_id}/queue/{message_id}
 DELETE /v1/crew/owner/bots/{slug}
 DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}
 DELETE /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}
+DELETE /v1/crew/owner/bots/{slug}/mcp-servers/{server}
 DELETE /v1/crew/owner/grants/{grant_id}
 DELETE /v1/crew/schedules/{schedule_id}
 DELETE /v1/files/{file_id}
@@ -284,6 +287,7 @@ GET /v1/crew/bots/{bot_id}/reports
 GET /v1/crew/capabilities
 GET /v1/crew/chats
 GET /v1/crew/chats/{chat_id}/items
+GET /v1/crew/chats/{chat_id}/queue
 GET /v1/crew/chats/{chat_id}/stream
 GET /v1/crew/events
 GET /v1/crew/grant
@@ -315,11 +319,16 @@ PATCH /api/security/soft-confirm-allows
 PATCH /v1/crew/artifacts/{artifact_id}
 PATCH /v1/crew/chats/{chat_id}
 PATCH /v1/crew/owner/bots/{slug}
+PATCH /v1/crew/owner/bots/{slug}/mcp-servers/{server}
 PATCH /v1/crew/owner/grants/{grant_id}
+PATCH /v1/crew/owner/settings
 PATCH /v1/crew/schedules/{schedule_id}
 POST /api/agent-ask/open
 POST /api/agent-ask/{ask_id}/wait
 POST /api/agent-ask/{ask_id}/withdraw
+POST /api/agent-decision/open
+POST /api/agent-decision/{card_id}/withdraw
+POST /api/agent-decision/list
 POST /api/agent-panel/dashboard/apply
 POST /api/agent-panel/dashboard/preview
 POST /api/agent-panel/dashboard/record
@@ -460,6 +469,7 @@ POST /api/instances/{id}/crew-turn
 POST /api/kas-bundle/kiro-cli-notice/dismiss
 POST /api/knowledge/agent-document
 POST /api/knowledge/agent-remove-source
+POST /api/knowledge/agent-search
 POST /api/knowledge/import
 POST /api/knowledge/ingest
 POST /api/knowledge/pick-folder
@@ -529,6 +539,7 @@ POST /api/project-scaffold/create
 POST /api/project-scaffold/scan
 POST /api/projects
 POST /api/relay-viewer/token
+POST /api/remote-mcp-share
 POST /api/resource-subscriptions
 POST /api/resource-subscriptions/operator
 POST /api/resource-subscriptions/remove
@@ -628,6 +639,7 @@ POST /v1/crew/chats
 POST /v1/crew/chats/{chat_id}/cancel
 POST /v1/crew/chats/{chat_id}/close
 POST /v1/crew/chats/{chat_id}/messages
+POST /v1/crew/chats/{chat_id}/queue/{message_id}/run
 POST /v1/crew/chats/{chat_id}/reopen
 POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/knowledge/search
@@ -637,6 +649,7 @@ POST /v1/crew/owner/approvals/{approval_id}/decision
 POST /v1/crew/owner/bots/{slug}/avatar
 POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore
 POST /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore
+POST /v1/crew/owner/bots/{slug}/mcp-servers
 POST /v1/crew/owner/bots/{slug}/restart
 POST /v1/crew/owner/bots/{slug}/wake
 POST /v1/crew/owner/cards/{card_id}/decision

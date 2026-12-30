@@ -498,7 +498,7 @@ async def api_chat_mode(request: web.Request) -> web.Response:
         undo_pick()
         raise
     if answer.status == 200:
-        await mode_scope.after_pick(state, slot, owner_set=owner_set, pick=undo_pick)
+        await mode_scope.after_pick(state, slot, owner_set=owner_set, pick=undo_pick, mode=mode)
     else:
         undo_pick()
         if still is not None and not still():

@@ -947,6 +947,14 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "naming a watch gates the loop on its own"
                         ),
                     },
+                    "deliver": {
+                        "type": "string",
+                        "enum": ["events"],
+                        "description": (
+                            '"events": run this watch of ONE GitHub PR on MCP events; '
+                            "no gate=false, watch or banner"
+                        ),
+                    },
                 },
                 "required": ["message"],
             },

@@ -1,6 +1,6 @@
 import { sliceCodePoints } from '../utils/codePoints'
 import { safeSetItem } from '../utils/safeStorage'
-import { useState, useEffect, useCallback, useRef, useMemo, Fragment, type RefObject } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo, Fragment, type MutableRefObject, type RefObject } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Trans } from 'react-i18next'
 import { useImeGuard } from '../hooks/useImeGuard'
@@ -60,6 +60,7 @@ import { JobRunText } from './SchedulePageJobRunText'
 import { JobWhenCell, PausedOneShotNote, jobStatePill } from './ScheduleJobWhen'
 import CronRowActions from '../components/CronRowActions'
 import { useConfirm } from '../components/ConfirmDialog'
+import DiscardJobDraftDialog from '../components/DiscardJobDraftDialog'
 import AddJobSplitButton from '../components/AddJobSplitButton'
 import ScheduleDenyRules from './ScheduleDenyRules'
 import RunBackgroundJobs from '../components/RunBackgroundJobs'
@@ -384,6 +385,8 @@ export default function SchedulePage() {
   // browser's Back cannot unmount it: the leave is refused, and the draft stays
   // in the dialog already on screen until the user closes it.
   const [draftDirty, setDraftDirty] = useState(false)
+  // The job dialog's own way out: it asks before typed work goes.
+  const leaveDetailRef = useRef<(() => void) | null>(null)
   useRegisterNavigationLeaveGuard(() => !draftDirty)
   usePublishNavigationStake(draftDirty)
   const [jobsView, setJobsView] = useState<'list' | 'calendar' | 'executions'>('list')
@@ -717,7 +720,7 @@ export default function SchedulePage() {
   }, [selectedIds, load])
   const confirmArmed = confirmText.trim().toLowerCase() === BULK_DELETE_TOKEN
 
-  const { batchBusy, runConfirmIds, runSkipped, batchMenuLayer, closeRunConfirm, closeBatchConfirm, applyBatch, onBatchAction, sendToTelegram, telegramResult } =
+  const { batchBusy, routinesHeld, runConfirmIds, runSkipped, batchMenuLayer, closeRunConfirm, closeBatchConfirm, applyBatch, onBatchAction, sendToTelegram, telegramResult } =
     useScheduleBatchActions({ selectedJobs, running, load, setSelectedIds, setActionError, setBatchConfirm })
 
   // Open the create panel blank (from "Create your first job" / "Add Job").
@@ -936,6 +939,7 @@ export default function SchedulePage() {
                   <CronBatchActionsMenu
                     jobs={selectedJobs}
                     running={running}
+                    routinesHeld={routinesHeld}
                     busy={batchBusy}
                     layer={batchMenuLayer}
                     onAction={onBatchAction}
@@ -1203,7 +1207,7 @@ export default function SchedulePage() {
                     the page -- it was spending the column's pixels to fit fewer
                     characters. `fmtCron`'s raw-expression fallback stays legible
                     without it. */}
-                <TableCell className="truncate" title={j.schedule}>{fmtListSchedule(j)}{j.timezone && <span className="block truncate text-[11px] text-muted">{jobZoneCaption(j)}</span>}{j.strict_schedule && <span className="flex items-center gap-1 text-[11px] text-muted" title={i18nT('pages.schedulePage.enable_strict_schedule_no_jitter')} data-testid="schedule-strict-badge"><Clock size={11} className="shrink-0" aria-hidden="true" />{i18nT('pages.schedulePage.strict_badge')}</span>}</TableCell>
+                <TableCell className="truncate" title={j.schedule}>{fmtListSchedule(j)}{jobZoneCaption(j, renderTz) && <span className="block truncate text-[11px] text-muted">{jobZoneCaption(j, renderTz)}</span>}{j.strict_schedule && <span className="flex items-center gap-1 text-[11px] text-muted" title={i18nT('pages.schedulePage.enable_strict_schedule_no_jitter')} data-testid="schedule-strict-badge"><Clock size={11} className="shrink-0" aria-hidden="true" />{i18nT('pages.schedulePage.strict_badge')}</span>}</TableCell>
                 {/* A script or command is the one kind the row marks: its file or
                     shell line in code, after the kind's icon. An agent job is
                     the default, and a Bot's job sits under its Bot's header. */}
@@ -1294,7 +1298,7 @@ export default function SchedulePage() {
         </div>
       </div>
 
-      <Dialog open={detailDialogOpen} onOpenChange={next => { if (!next) closeDetail() }}>
+      <Dialog open={detailDialogOpen} onOpenChange={next => { if (!next) leaveDetailRef.current?.() }}>
         {detailDialogOpen && (
           <JobDetailDialog
             key={creating ? (prefill ? `preset#${prefillNonce}` : 'new') : selected?.id}
@@ -1306,6 +1310,7 @@ export default function SchedulePage() {
             defaultAgent={defaultAgent}
             rosterFailure={rosterFailure}
             onClose={closeDetail}
+            leaveRef={leaveDetailRef}
             onChanged={load}
             onDirtyChange={setDraftDirty}
             onLateFailure={f => setLateFailures(prev => [...prev, { ...f, id: ++lateFailureSeq.current }])}
@@ -1771,8 +1776,8 @@ function TemplateUpdatedNotice({ job }: { job: CronJob }) {
 /** `confirmed`: the server refused the save, so it was not saved. */
 type LateSaveFailure = { name: string; message: string; confirmed: boolean; report?: ErrorReport }
 
-export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, onChanged, onDirtyChange, onLateFailure, denyOffer = null, onDismissDenyOffer = () => {} }: {
-  job?: CronJob; initialTab?: 'details' | 'logs'; prefill?: CronPrefill; prefillWrites?: boolean; agents: KiroCrewAgent[]; defaultAgent: string; rosterFailure?: { reloading: boolean; onReload: () => void }; onClose: () => void; onChanged: () => void; onDirtyChange: (dirty: boolean) => void; onLateFailure: (f: LateSaveFailure) => void; denyOffer?: string | null; onDismissDenyOffer?: () => void
+export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillWrites, agents, defaultAgent, rosterFailure, onClose, leaveRef, onChanged, onDirtyChange, onLateFailure, denyOffer = null, onDismissDenyOffer = () => {} }: {
+  job?: CronJob; initialTab?: 'details' | 'logs'; prefill?: CronPrefill; prefillWrites?: boolean; agents: KiroCrewAgent[]; defaultAgent: string; rosterFailure?: { reloading: boolean; onReload: () => void }; onClose: () => void; leaveRef?: MutableRefObject<(() => void) | null>; onChanged: () => void; onDirtyChange: (dirty: boolean) => void; onLateFailure: (f: LateSaveFailure) => void; denyOffer?: string | null; onDismissDenyOffer?: () => void
 }) {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -1787,6 +1792,12 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
   const live = useRef(true)
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
   const onSaved = () => { onChanged(); if (live.current) onClose() }
+  const dirty = useRef(false)
+  const [askDiscard, setAskDiscard] = useState(false)
+  // Escape, a press outside, the X and Cancel. During a save the strip above the
+  // footer says what closing means, so nothing is asked then.
+  const leave = () => { if (dirty.current && !saving) setAskDiscard(true); else onClose() }
+  if (leaveRef) leaveRef.current = leave
   // A live form shows its own error; a closed one hands it to the page.
   const onSubmitError = (message: string, confirmed: boolean, name = '', report?: ErrorReport) => { if (!live.current) onLateFailure({ name, message, confirmed, report }) }
 
@@ -1837,7 +1848,7 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
                 <span>{i18nT('pages.schedulePage.writes_notice')}</span>
               </div>
             )}
-            <JobForm job={job} prefill={prefill} agents={agents} defaultAgent={defaultAgent} rosterFailure={rosterFailure} onSaved={onSaved} layout="vertical" externalSubmit submitRef={submitRef} onSavingChange={setSaving} onSubmitError={onSubmitError} onDirtyChange={onDirtyChange} />
+            <JobForm job={job} prefill={prefill} agents={agents} defaultAgent={defaultAgent} rosterFailure={rosterFailure} onSaved={onSaved} layout="vertical" externalSubmit submitRef={submitRef} onSavingChange={setSaving} onSubmitError={onSubmitError} onDirtyChange={d => { dirty.current = d; onDirtyChange(d) }} />
             {/* No hand-off: JobForm draft */}
             <ErrorNotice message={panelError} testId="schedule-job-panel-error" />
             {job?.script && <ScriptSourcePanel jobId={job.id} />}
@@ -1888,12 +1899,13 @@ export function JobDetailDialog({ job, initialTab = 'details', prefill, prefillW
           </Btn>
         ) : <div />}
         <div className="flex items-center gap-2">
-          <Btn onClick={onClose}>{saving ? i18nT('app.close') : i18nT('pages.schedulePage.cancel')}</Btn>
+          <Btn onClick={leave}>{saving ? i18nT('app.close') : i18nT('pages.schedulePage.cancel')}</Btn>
           <SendBtn onClick={() => submitRef.current?.()} disabled={saving || detailTab === 'logs'}>
             <SaveCreateLabel isEdit={!!job} saving={saving} />
           </SendBtn>
         </div>
       </DialogFooter>
+      <DiscardJobDraftDialog open={askDiscard} isEdit={!!job} onKeep={() => setAskDiscard(false)} onDiscard={onClose} />
       {/* Nested confirm. `z-[110]` clears the parent dialog's z-[101] — the same
           stacking the Crews page uses for its create-dialog-over-detail case. */}
       {job && (

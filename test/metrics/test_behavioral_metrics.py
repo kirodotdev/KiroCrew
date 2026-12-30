@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from metric_shard_helpers import shard_lines, shard_paths
 
 from kiro_crew.config.loader import KiroCrewConfig, TelemetryConfig
 from kiro_crew.metrics import feature_usage as fu
@@ -266,8 +267,8 @@ def test_a_recorder_without_a_behavioral_meter_changes_nothing():
 def _exported(local_dir) -> "dict[str, list[tuple[str, dict]]]":
     """metric name -> [(scope name, point attributes)] off the real local shards."""
     out: "dict[str, list[tuple[str, dict]]]" = {}
-    for shard in sorted(local_dir.glob("metrics-*.jsonl")):
-        for line in shard.read_text(encoding="utf-8").splitlines():
+    for shard in shard_paths(local_dir):
+        for line in shard_lines(shard):
             if not line.strip():
                 continue
             for rm in json.loads(line).get("resource_metrics") or []:

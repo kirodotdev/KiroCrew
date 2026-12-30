@@ -101,6 +101,7 @@ from kiro_crew.acp.kas_steering import inheritance_off_notice, with_kas_steering
 from kiro_crew.acp.kas_subagent_targets import (
     _excluding_switched_off,
     deny_refused_targets,
+    note_spawn_instead,
     project_subagent_targets,
 )
 from kiro_crew.acp.kas_tool_limits import (
@@ -220,6 +221,9 @@ def _with_reply_limit(element: Any) -> Any:
 
 class KasHarness(MembershipHarness):
     """The KAS host: Kiro Crew's own engine."""
+
+    #: ``session_extras`` takes the running process's ``sandbox_tier`` (the share scope).
+    takes_sandbox_tier = True
 
     backend = ACP_BACKEND_KAS
 
@@ -613,6 +617,7 @@ class KasHarness(MembershipHarness):
         ssh_auth_sock_forwarded: bool = False,
         governance_app: str | None = None,
         remote_workspace: bool = False,
+        sandbox_tier: str = "",
     ) -> SessionExtras:
         """Project the agent spec onto KAS, for both session start paths.
 
@@ -661,6 +666,7 @@ class KasHarness(MembershipHarness):
                     "started it cannot be applied and it was not started",
                     agent=agent,
                 )
+            note_spawn_instead(session_key, "", [], {})
             return SessionExtras(vault_identity=vault_identity)
 
         # Filled by the projection of the session's own agent, read after the build.
@@ -668,6 +674,19 @@ class KasHarness(MembershipHarness):
         from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
 
         marks_pointers = loopback.harness_marks_pointers(self)
+
+        def _build_in_scope() -> Any:
+            # A session confined beyond the standard tier keeps every remote server's
+            # own bridge: the gateway's shared session is fenced less than it is.
+            from kiro_crew.acp import kas_env_launch
+            from kiro_crew.mcp_gateway.runtime_confinement import runtime_confined
+
+            # The tier the RUNNING process was wrapped at (the runtime's, as
+            # ``uses_shared_backends`` judges the live session), not the one asked for.
+            mode = sandbox_tier or self.spawn_sandbox_mode
+            allowed = mode is not None and not runtime_confined(ACP_BACKEND_KAS, mode)
+            with kas_env_launch.share_scope(allowed):
+                return _build()
 
         def _build() -> tuple[
             list[dict[str, Any]],
@@ -1146,6 +1165,21 @@ class KasHarness(MembershipHarness):
             # The own agents the mount left out, denied by name before its deny on
             # every name: the engine's refusal quotes the first deny that matches.
             custom_agents = name_left_out(custom_agents, agent, refused - listed, refused_why)
+            # Before the prompt is rendered, which reads it: the agents denied above
+            # that spawn_sub_agents runs as a session of their own. None on a remote
+            # workspace, which refuses a run on an agent with its own limits.
+            note_spawn_instead(
+                session_key,
+                agent,
+                custom_agents,
+                (
+                    {}
+                    if remote_workspace
+                    else {n: refused_why[n] for n in refused if n in refused_why}
+                ),
+                # The shared gateway's stubs, which the entry does not declare again.
+                session_servers=frozenset(stubbed - withdrawn),
+            )
             custom_agents = with_managed_stub(custom_agents, agent, spec, prompt_unread)
             custom_agents = with_rendered_prompt(
                 custom_agents, agent, session_key, PROVIDER_LABEL_KAS
@@ -1263,7 +1297,7 @@ class KasHarness(MembershipHarness):
                 # The session's agent and each of its sub-agent targets read the same
                 # app manifests, skill files and agent specs: one start reads each once.
                 build_reuse.in_one_build,
-                _build,
+                _build_in_scope,
             )
             return SessionExtras(
                 custom_agents=built,

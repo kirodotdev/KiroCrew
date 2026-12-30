@@ -2739,7 +2739,7 @@ runs three stages in `config/loader_pipeline.py`, each callable on its own:
 | Stage | Does | Never does |
 |---|---|---|
 | `read_config_document() -> ConfigDocument` | Draws the load-order ticket, takes one fingerprint stat pass of both files, and serves the cache entry that fingerprint names or reads, merges, repairs, validates, clamps and caches the document (a security clamp that fires records a SEL event; a repair that drops the `agents` value or an agents entry sets `agents_repaired`, which marks `agents` degraded for that load only and rides the cache entry, so a crewmate it drops does not read as deleted and a fixed file stops deferring the live appliers). Reports superseded defaults, and on a disk read decides which ones are adoptable and whether the legacy `skills.lazy_load` rewrite is due. | Raise for a missing, unreadable or malformed file, or write a config file. |
-| `build_config(doc, config_cls=KiroCrewConfig) -> KiroCrewConfig` | Reads `doc` and the process-wide sticky set of degraded-section observations, and extends that set. Extracts and degrades every section, runs the section builders, assembles the config and captures unknown sections and keys from the base view. Applies the fail-closed overrides for what it finds degraded itself or the sticky set records: Temporary memory mode for a degraded dashboard section or file, and publish denial for a malformed narrowing. An unloaded document (neither file read) gives the field defaults plus the seeded default crew, with the project-skills off-switch an unreadable file leaves. | Any filesystem I/O, a read-stage repair (the agent off-switch coercion, validation, the security clamp), or the write-back. |
+| `build_config(doc, config_cls=KiroCrewConfig) -> KiroCrewConfig` | Reads `doc` and the process-wide sticky set of degraded-section observations, and extends that set. Extracts and degrades every section, runs the section builders, assembles the config and captures unknown sections and keys from the base view. Applies the fail-closed overrides for what it finds degraded itself or the sticky set records: Temporary memory mode for a degraded dashboard section or file (a file this read could not open included, `doc.unread_marks`), and publish denial for a malformed narrowing. An unloaded document (neither file read) gives the field defaults plus the seeded default crew, with the project-skills off-switch an unreadable file leaves. | Any filesystem I/O, a read-stage repair (the agent off-switch coercion, validation, the security clamp), or the write-back. |
 | `persist_write_back(cfg, doc)` | Returns at once for an unloaded document. Otherwise decides the pending migrations, seeds the default crew and `default_agent` into `cfg`, writes the delta under the lock, moves `cfg` to each confirmed adoption, records the `connections_ui` marker, and drops the cache when an adoption did not land. | Read or write `config.json` for an upgrade on the event loop (below), write after a load that degraded a section, create `config.json` (a home with only `config.local.json` keeps a crew the load seeds in memory), or raise. |
 
 **An upgrade is written only off the event loop.** Many loads run on the loop, and a write
@@ -3519,6 +3519,14 @@ load reports `onboarded=false`, validates the whole body first (a 400 writes not
 answers an unreadable file with `500 {"code": "config_unreadable"}` and the bytes
 untouched, and builds its response from a fresh load.
 
+`run_config_write` holds the loop-side config lock until its worker thread is done,
+through `run_to_completion`: a cancelled caller keeps waiting, and the cancellation is
+re-raised afterwards. Its worker is the executor's future (`run_in_executor` with the
+caller's context), not a task, so a loop teardown (`asyncio.run` cancelling every task
+after a second Ctrl-C) cancels only the caller: the caller ends once the write is done,
+a write still queued behind a busy executor still runs, and nothing re-awaits a
+cancelled task forever. Pinned by `test/test_run_config_write_loop_teardown.py`.
+
 ### Partial config updates: `read_config_for_update()` / `write_config_atomically()`
 
 Many callers do not hold a whole `KiroCrewConfig` — they flip one toggle
@@ -4296,8 +4304,10 @@ is. A file still unreadable and unchanged after 15 such ticks in a row (about 30
 cause such as a permission, not a hold) settles: the tick is held the same way, the
 tear reporter is told "<path> could not be read.", and the fingerprint is kept, so
 the file is read again only once its stat changes (an edit, or a permission fix on
-POSIX), with 15 ticks again for that change. A tear the probe finds in the same
-tick takes the tear path above.
+POSIX), with 15 ticks again for that change. A read that failed because the host was
+short of descriptors or memory never settles: it ends without the file changing, so
+every tick reads the file again and no tear is reported. A tear the probe finds in the
+same tick takes the tear path above.
 
 A fail-closed refusal is **deferred, never dropped**: the applier raises
 `ConfigDeferred(paths)` and the watcher records those paths in the same stale
@@ -4325,7 +4335,8 @@ restarts a channel twice.
 The refusal keys on the applier's OWN section being in `degraded_sections`, never
 on the whole-config marker `*` alone. The loader keeps every degradation it has
 observed for the life of the process (`resolution._OBSERVED_DEGRADED_SECTIONS`:
-its gates must stay closed after a save has normalized the evidence away), so a
+its gates must stay closed after a save has normalized the evidence away; a read
+that only ran out of file descriptors or memory is the exception, below), so a
 document loaded after a since-repaired tear still carries `*`; an applier that
 refused on it would defer every tick until a restart while each save reported
 applied — a revocation written after one transient typo would never land. It
@@ -4343,6 +4354,17 @@ non-object anywhere else before the loader could flag it) — are the ones a tea
 never produces and a save destroys the evidence of, hence the ones that stay
 sticky and keep their appliers deferred until the restart main documents for a
 malformed fail-closed section.
+
+A read that fails with `EMFILE`, `ENFILE` or `ENOMEM` says the host was short, not
+that the file is damaged, and it saw nothing a save could hide. It degrades only the
+load it failed in (`ConfigDocument.unread_marks`: `*` and the file's name, so that load
+is Temporary, admits no tailnet login and writes nothing back), and the next load that
+reads the file whole is clean. Every other failure (`EIO`, `EACCES`, bytes that are not
+UTF-8, text that is not a JSON object) stays until a restart.
+`observed_degraded_sections()` still lists a shortage until a restart, because its
+callers judge values that do not carry `degraded_sections`: the code-channel dispatch
+switch stays refused, since the live Slack config can predate an opt-out written
+during the shortage.
 
 Where appliers live: an applier owned by a long-lived object registers in that
 object's constructor (session manager, subagent manager, each channel
@@ -4395,7 +4417,8 @@ on the way to `gateway.log`: the file handler and the queue handler
 `cli._setup_cli_logging` installs carry no level of their own (kiro_crew
 records are gated at the kiro_crew logger, an admitted edition companion's
 records with them because discovery makes its top-level logger a child of
-`kiro_crew` (`platform.discovery._log_through_kiro_crew`), third-party records on the detached
+`kiro_crew` (`platform.discovery._log_through_kiro_crew`), records from an app's hook modules and
+its `ctx.logger` the same way (`apps.module_loader._log_through_kiro_crew`), third-party records on the detached
 gateway's root-attached handler at the root logger's WARNING), so the runtime
 change reaches the file with nothing else to update. A level set on either
 handler would be a boot-time copy that nothing updates, so a gateway booted at
@@ -4761,6 +4784,8 @@ class AgentConfig:
     dependency_wait_deadline_secs: int = 3600  # wall-clock ceiling on one dependency wait; 0 = attempts cap only. Load-time clamped to [0, 86400]
     dependency_wake_per_tick: int = 0          # waiters released per wake tick after the recovery probe; 0 = the current effective admission capacity. Load-time clamped to [0, 4096]
     dependency_wake_spacing_secs: float = 1.0  # pause between staged wake ticks. Load-time clamped to [0, 60]
+    request_limit_gate: bool = True            # on by default (RFC provider-throttle-queue §4.6): one gate paces every Kiro prompt once Kiro sends its per-user limit (USER_REQUEST_RATE_EXCEEDED): one shared cool-down, a learned cap on prompts in flight (halved per throttled window, half as much again per clean 10 s), typed turns first. false = every prompt sent at once. Live. See modules/acp-client.md § Kiro request limit gate
+    request_limit_wait_secs: float = 900.0     # how long a chat turn Kiro throttled for that limit keeps re-sending through the gate before the throttle row. Load-time clamped to [0, 86400]. Live
     interactive_command_policy: str = "cancel"  # "cancel" | "wait": what the tool-stall watchdog does when a stalled shell command is classified waiting_input -- cancel that call non-lethally and re-drive with a non-interactive hint, or announce waiting_input once and keep the turn open (bounded by the turn ceiling). Never answers the prompt. An unknown value loads as "cancel". Read by _load_watchdog_settings (new handles + hot-apply). See modules/acp-client.md § Interactive-command policy
 
 @dataclass
@@ -6357,6 +6382,19 @@ gate, while a new or not-yet-onboarded workspace sees import before the existing
 onboarding. `GET /api/theme/boot` exposes the resolved `import_onboarded` boolean
 alongside the existing non-secret theme boot fields.
 
+With the `dashboard.feature_previews.first_run_cards` preview on, first run opens neither
+the import nor the tour: the boot answer carries `first_run_cards: true`, and the owner's
+first page saves both flags in one `PUT /api/config/theme`. The harness choice and sign-in
+before them (`FirstRunSignInHold`) are unchanged, and the save waits until they let the app
+go. A page load that left a setup screen for Settings saves nothing. After their Skip or
+"Set up later", or when their status cannot be read, both chapters still open on that page
+load, as the tour's last card names the sign-in. In a tab that holds "Tell Kiro about you"
+answers not saved yet, the tour goes on after a reload. A save that is refused
+is said once, and the next page load tries again. A flag that `config.local.json` holds at
+`false` is no refusal: it asks for first run on each page load, and this one has no
+screens, so nothing is said. `/onboarding` still plays both chapters, and
+Settings > General still opens the import alone.
+
 The frontend also recognizes the older browser-only `mc-onboarded` marker when
 no `mc-import-onboarded` marker exists. Before applying false server defaults,
 it persists both onboarding flags through `PUT /api/config/theme`; an explicit
@@ -6783,10 +6821,14 @@ section's key) fails too.
 
 ### Owner settings over the Crew API
 
-`GET /v1/crew/owner/settings` (`dashboard/crew_api_owner_settings.py`) lets the machine
-owner read the keys in `SETTINGS`, and no others, on a gateway with no dashboard. The list
-is closed. Do not add a key that concerns sign-in, credentials, listeners, sandboxing,
-approval, deny rules, policy, MCP servers or commands.
+`GET` and `PATCH /v1/crew/owner/settings` (`dashboard/crew_api_owner_settings.py`) let the
+machine owner read and change the keys in `SETTINGS`, and no others, on a gateway with no
+dashboard. The list is closed: another key is `400 setting_not_available` and its value is
+never returned. Do not add a key that concerns sign-in, credentials, listeners, sandboxing,
+approval, deny rules, policy, MCP servers or commands, or one that lets an agent do more
+without asking.
+
+The read:
 
 - **What `value` says.** It is the value `KiroCrewConfig.load()` gives, so a value the
   loader does not take as written differs from `saved`. A harness this machine's policy
@@ -6794,16 +6836,16 @@ approval, deny rules, policy, MCP servers or commands.
   harness leaves KAS selectable as a placeholder that starts no session
   (`policy_denied_placeholder`), and `value` is then null. The policy narrows the harnesses
   at start and rules on no other listed setting.
-- **One read, no write.** `value`, `saved` and `source` all come from one read of each file,
-  parsed as the loader parses it, so they cannot disagree. The route calls neither
+- **One read, no write.** `value`, `saved`, `source` and `version` all come from one read of
+  each file, parsed as the loader parses it, so they cannot disagree. The route calls neither
   `KiroCrewConfig.load()`, which saves an old-format file in the new format, nor
   `read_config_document()`, which gives no stored value and can take over an endorsed copy or
   file a security event. It gives the sections it lists to the loader's own merge, validation
   and `build_config`, and `test_the_value_is_the_one_the_loader_gives` compares the answer
   with `KiroCrewConfig.load()`.
 - **Which version of the files.** The one the loader parses: where the sandbox seals the
-  files it is the endorsed copy, so a hand edit that waits for the owner's review is in no
-  field. A save endorses before it publishes, so while one is on its way the answer may show a
+  files it is the endorsed copy, so a hand edit that waits for the owner's review is in no value
+  field (`writable` turns false). A save endorses before it publishes, so while one is on its way the answer may show a
   value that is not saved yet, or one that then fails; read again for the settled one. After a
   save killed in between, the loader and this route both use the copy until the gateway starts
   again. A `config.json` that is no settings file is `500 config_unreadable`; such a
@@ -6819,3 +6861,50 @@ approval, deny rules, policy, MCP servers or commands.
   ceiling follows at a restart.
 - **A replaced section.** A section of `config.local.json` that is not an object replaces the
   whole one of `config.json`, so each setting in it answers `source: local_override`.
+- **What can be changed.** `writable` is false when a change is refused whatever its value:
+  `config.local.json` decides the setting, this build fixes it (`edition_locks`), its
+  section in `config.json` is not an object, an edit of the file waits for review, the file
+  holds a value too deep to encode, or it is the harness and no choice passes the sandbox check. `choices` is `_allowed_backends`, the harnesses this
+  machine's policy allows.
+
+The change:
+
+- **One check.** `core_config_patch._check_config_value` judges one value for this route and
+  for `PATCH /api/config/kirocrew`. `agent.log_level` and `agent.max_subagents` keep the
+  rules of their own dashboard controls, the second through `_persisted_subagent_cap` and
+  `_max_subagents_problem`, here over both files merged.
+- **Policy.** A harness this build has and `_allowed_backends` does not list is `403
+  locked_by_policy`. A name that is no harness of this build, the retired `kiro` included,
+  is `400 invalid_request`. When the policy denies every harness, any value is the 403,
+  since none could be taken.
+- **Sandbox.** `_acp_backend_sandbox_refusal` judges the harness the value makes sessions
+  run on, so `""` (no choice) is judged as the one the policy leaves, here and on the
+  dashboard.
+- **One write.** All keys are saved by one `update_config_locked` call through
+  `run_config_write`, which holds `_get_config_lock()`, or none is. The document that write
+  starts from and one read of `config.local.json`, both inside the lock, give the `version`
+  compared with the caller's, the settings the overlay decides, the sub-agent cap and the
+  value before. A stale version is `409 settings_changed`; a setting the overlay decides is
+  `409 config_overlay_owned`.
+- **After the write.** `_hot_apply_after_write()` runs only once the file is on disk. A
+  change that names `agent.log_level` also sets the logger, since `-v` can have started it
+  at another level than the one stored. Nothing restarts the gateway.
+- **Audit.** Every outcome files a SEL row with the caller and the `version` sent. Each
+  changed key files two, with the value before and after: `requested`, a critical write made
+  inside the lock before the save, and `ok` after it. A `requested` row that cannot be
+  written is `503 audit_unavailable` and nothing is saved. A log level that is stored
+  already and only moves the running logger files the same two rows, with the level the
+  logger ran at as the value before. The keys sent that change nothing file one `ok` row
+  together, `changed: false`. A change that is not made files one row, `denied` for a 4xx
+  and `error` for a 5xx, with the code, the listed settings the request named (`fields`),
+  the number of other keys (`unlisted`) and what refused it (`field`), and no value. A `403
+  owner_only` is the owner gate's own row and names no setting, since the body is not read.
+  A new outcome adds its row to `OUTCOMES` in `test_crew_api_owner_settings_change.py`.
+- **A cancelled request.** Before the body is read, nothing is saved and there is no row.
+  After it, `run_to_completion` carries the change to its end. The save, the move of the
+  logger and every row of a change that reached the lock are one thread's work (`_commit`),
+  which no cancellation stops, and `run_config_write` holds the lock until it is done.
+- **A killed process.** `config.json` is the old file or the new one, never half of one, and
+  the next start takes back a file whose save stopped before its rename
+  (`adopt_interrupted_save`). A kill between the save and its `ok` row leaves a `requested`
+  row with no outcome: a read of the settings tells whether the change is on disk.

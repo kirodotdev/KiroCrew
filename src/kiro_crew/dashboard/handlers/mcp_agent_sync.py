@@ -40,6 +40,7 @@ from kiro_crew.dashboard.handlers.mcp_config_files import (
     _config_entry_for,
     _extra_mcp_scopes,
     _global_mcp_json,
+    _read_global_mcp_text,
 )
 from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_sessions_for_mcp_change
 from kiro_crew.mcp_provenance import COPIED_KEY, WITHHELD_KEY
@@ -471,9 +472,7 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         # code-page save) reads as no entry, and as no file read for the grant.
         gservers: Any = {}
         try:
-            gdata = loads_mcp_config(
-                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
-            )
+            gdata = loads_mcp_config(_read_global_mcp_text(), jsonc=True, blank_ok=True)
             gservers = gdata.get("mcpServers", {})
             # The key the server switch resolves: a raw key aliasing onto a name
             # the store declares is another server, so nothing is copied for it.
@@ -685,9 +684,7 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
         mcp_servers = cfg.setdefault("mcpServers", {})
         gread: Any = None  # the global's servers for the grant; None when unreadable
         try:
-            gdata = loads_mcp_config(
-                _global_mcp_json().read_text(encoding="utf-8"), jsonc=True, blank_ok=True
-            )
+            gdata = loads_mcp_config(_read_global_mcp_text(), jsonc=True, blank_ok=True)
             gread = gdata.get("mcpServers", {})
         except FileNotFoundError:
             gdata, gread = {}, {}

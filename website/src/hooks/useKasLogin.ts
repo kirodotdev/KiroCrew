@@ -89,7 +89,7 @@ export function signInErrorText(err: Error): string {
  *  default. A cancel that finds some credential stored does not count: that
  *  credential may be another sign-in's. */
 function rememberLandedCompanySignIn(landed: ActiveSession | null): void {
-  if (landed?.kind !== 'device' || landed.provider !== 'idc' || !landed.extra?.start_url) return
+  if (landed?.provider !== 'idc' || !landed.extra?.start_url) return
   rememberCompanySignIn(landed.extra.start_url, landed.extra.region ?? '', { confirmed: true })
 }
 
@@ -111,6 +111,14 @@ export function isLoopbackUnavailable(err: unknown): boolean {
   const code = apiErrorCode(err)
   if (code) return code === 'loopback_unavailable'
   return /loopback_unavailable/.test(String((err as { message?: string })?.message ?? err))
+}
+
+/** The poll codes of a browser sign-in that a code would not finish either: the token
+ *  cannot be saved, the organization's own rule blocks Kiro, Kiro gives this company
+ *  sign-in no profile, or the time to pick one ran out. A failed profile lookup is none:
+ *  Kiro may take the token a code gives. */
+export function isDeadEnd(code: string | undefined): boolean {
+  return ['token_store_failed', 'organization_blocked', 'no_kiro_profile', 'profile_choice_expired'].includes(code ?? '')
 }
 
 /** Open the portal in a new tab. Popup blockers may refuse; the wait screen
@@ -306,11 +314,11 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     // Nor is a browser on another computer: the code is simply its way, so the code
     // screen explains no switch. The organization sign-in has no device path, so
     // both stay an error there.
-    onError: (err, { provider }) => {
+    onError: (err, { provider, extra }) => {
       const remote = err instanceof BrowserNotLocalError
       if (provider !== 'external_idp' && (remote || isLoopbackUnavailable(err)) && !abandoned.current) {
-        setFellBack(remote ? false : 'unreached')
-        beginDevice.mutate({ provider })
+        setFellBack(remote || refusalReason(err) === 'code_only' ? false : 'unreached')
+        beginDevice.mutate({ provider, extra })
       }
     },
   })
@@ -378,17 +386,20 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
 
   // Loopback degradation: a listener nobody reached (timeout — the browser is
   // not on this machine) or that failed before persisting a token restarts the
-  // SAME provider on the device flow. Only a persist failure is a real dead end.
+  // SAME provider on the device flow, unless a code would fail too (isDeadEnd).
   const pollCode = pollQuery.data?.code
   const pollStatus = pollQuery.data?.status
+  const pollAwsChoice = pollQuery.data?.aws_choice === true
   useEffect(() => {
     if (session?.kind !== 'loopback' || settling) return
     // No device flow exists for the organization sign-in: its terminal answer is
     // a problem screen, never a restart on another transport.
     if (session.provider === 'external_idp') return
     if (pollStatus !== 'expired' && pollStatus !== 'error') return
-    if (pollCode === 'token_store_failed') return
-    const provider = session.provider
+    // Nor for an AWS account picked on the Kiro page: this provider's code would not finish it.
+    if (pollAwsChoice) return
+    if (isDeadEnd(pollCode)) return
+    const { provider, extra } = session
     setFellBack(
       pollStatus === 'expired'
         ? 'unreached'
@@ -397,10 +408,10 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
           : 'loopback_failed',
     )
     setSession(null)
-    beginDevice.mutate({ provider })
+    beginDevice.mutate({ provider, extra })
     // beginDevice is a stable mutation handle; listing it would re-fire on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session, pollStatus, pollCode, settling])
+  }, [session, pollStatus, pollCode, pollAwsChoice, settling])
 
   const status = statusQuery.data
 
@@ -494,9 +505,9 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
   // The organization sign-in has no device flow to switch to.
   const switchToCode = () => {
     if (!session || session.provider === 'external_idp') return
-    return replaceAttempt(({ provider }) => {
+    return replaceAttempt(({ provider, extra }) => {
       setFellBack('unreached')
-      beginDevice.mutate({ provider })
+      beginDevice.mutate({ provider, extra })
     })
   }
 
@@ -544,20 +555,17 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     beginLoopback.reset()
     setFellBack(false)
     setReplaceWarning(false)
-    // Google, GitHub and Builder ID have a loopback flow with the device flow as
-    // fallback. The organization sign-in is loopback only; the chooser offers it
-    // only when `loopbackOk`. IdC runs the SSO-OIDC device flow on every shape.
+    // Every sign-in has a loopback flow with the device flow as fallback, except the
+    // organization sign-in: it is loopback only, and the chooser offers it only when
+    // `loopbackOk`.
     if (provider === 'external_idp') {
       beginLoopback.mutate({ provider, extra })
       return
     }
-    if (loopbackOk && (provider === 'google' || provider === 'github' || provider === 'builder_id')) {
-      beginLoopback.mutate({ provider })
-      return
-    }
+    const { mutate: begin } = loopbackOk ? beginLoopback : beginDevice
     const startUrl = extra?.start_url
     if (provider !== 'idc' || !startUrl) {
-      beginDevice.mutate({ provider, extra })
+      begin({ provider, extra })
       return
     }
     // The portals the form warns for come from the cached status, which can
@@ -572,9 +580,9 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
         fresh => warned || !(fresh.local_agent_off_start_urls ?? []).some(url => sameCompanyPortal(url, startUrl)),
         () => true,
       )
-      .then(begin => {
+      .then(goOn => {
         setRereading(false)
-        if (begin) beginDevice.mutate({ provider, extra })
+        if (goOn) begin({ provider, extra })
       })
   }
 
@@ -619,9 +627,7 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     beginErrorCode:
       beginLoopback.variables?.provider === 'external_idp' && beginLoopback.error instanceof BrowserNotLocalError
         ? 'browser_not_local'
-        : apiErrorCode(
-            beginDevice.error ?? (beginLoopback.variables?.provider === 'external_idp' ? beginLoopback.error : null),
-          ),
+        : apiErrorCode(beginDevice.error ?? beginLoopback.error),
     /** The device begin's error, for the SSO form's refusal reason and report. */
     beginDeviceError: beginDevice.error,
     pick,

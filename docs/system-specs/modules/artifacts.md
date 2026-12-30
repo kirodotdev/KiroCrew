@@ -1758,7 +1758,12 @@ column in the agent's own `view.html`, `timed_out` when the run hit its limit, o
 too: the frame catches a callback's throw so the page's other callbacks still run, and
 hands it to a hook only the check installs before the page
 (`dashboard_frame.CALLBACK_THREW_HOOK`), which reports it as a script error (a thrown
-`Error` with the line it was thrown on); the tab installs no hook.
+`Error` with the line it was thrown on); the tab installs no hook. A script error or
+unhandled rejection the page marks handled (`window.onerror` returning `true`, or
+`preventDefault()` in its own listener) counts too, because the tab's init guard counts it
+and withholds the ready beacon: a script the check installs before the page
+(`dashboard_verify_handled.REPORT_HANDLED_JS`) hands each such event to a DevTools binding,
+and the result carries a note saying the page's handler hid it.
 **The page is not given the record.** The check runs before the page is applied, so a page that is not live never receives a value: the read `LivePage.arm` builds for the tab is taken inside the
 gateway only to be copied (`dashboard_synth.synthesize`), and the browser is handed the
 copy alone. The copy keeps the record's shape -- the fields the package declares, list
@@ -2710,6 +2715,36 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   with inline styles and `data:` images) precedes every page byte. `WidgetThumb` takes `goalReport` as a required prop, so every
   thumbnail, the Drive library's included, names the frame it opens in. No `dangerouslySetInnerHTML` without
   DOMPurify; no inline event handlers.
+- **Widget icons** — a `<mcwidget>` names a Lucide icon
+  with `<i data-lucide="check"></i>`. The host ships no icon library into the
+  frame (a widget may still load Lucide from the jsDelivr or cdnjs hosts the
+  frame's script policy allows), so `WidgetFrame` passes `buildSrcdoc` an `inlineIcons` callback that
+  swaps each such element for the icon's SVG while the document is built
+  (`lib/widgetIcons.ts`), including inside `<template>` content. Only the icons
+  a widget names are written into it; the SVG keeps the element's other
+  attributes, `data-lucide` included as Lucide's own `createIcons` keeps it, so a
+  widget's `[data-lucide]` rules and queries still find the icon and a second
+  pass redraws it without stacking classes (an attribute the SVG cannot carry is dropped, never thrown) and
+  draws in `currentColor`. It is `aria-hidden` unless it carries `aria-label`,
+  `aria-labelledby`, a non-blank `title`, or its own `aria-hidden`. Every non-blank
+  `title` becomes an SVG `<title>`, even with ARIA attributes; a titled icon gets
+  `role="img"` only if it has no explicit role. A name that is no Lucide icon is
+  left as it is. The icon
+  data is lucide-react's `icons` map, read from the app-sdk shared-module
+  registry, the one module allowed to import lucide-react's barrel
+  (`scripts/lib/lucideDeepImports.mjs`). `useWidgetIconInliner` loads it the
+  first time a widget names an icon, through the loader the dashboard entry
+  registers (`lib/widgetIconRegistry.ts`, set in `main.tsx` to
+  `loadAppRegistry({ demanded: false })`). `WidgetFrame` never reaches the
+  registry's `import()` itself: an app window reaches `WidgetFrame`, and the
+  first-load chunking moves everything an app window reaches into
+  `first-load-shared`. A window that registers no loader renders widget icons
+  blank. The optional load means a chunk gone after a deploy never reloads
+  the page; the widget keeps its skeleton until the load settles, a failed load builds it without icons, and
+  the next widget to mount tries again. New frames share that retry and wait for
+  it; frames that already settled keep their document and icon result unchanged.
+  Only the chat `<mcwidget>` frame sets
+  the callback: artifact pages, Bot Dashboards and app frames are unchanged.
 - **An artifact a Crew API app created names its grant, and is never a frame
   kind.** It carries `created_by_grant`, the grant id, set only at create time by
   `dashboard/crew_api_artifacts.py` from the verified credential and kept across
@@ -2737,6 +2772,17 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   whose mark or record cannot be read are refused, each with a denial row
   ([app-kit-platform § 56](app-kit-platform.md#56-an-app-deletes-only-the-artifacts-it-created-no-seam-level)). It does not change what
   `/api/artifacts/*` admits or what the owner may delete.
+- **A `data-action` button in an html or widget artifact fills the composer of the
+  chat on the same page**, on the artifact page (Agent chat open beside it) and in
+  the side panel, and never sends. Only the artifact in view may do it, not a hidden
+  tab's or one behind another Crew, and only for a press in it (`hasGesture`). A quiet notice above the frame says whether a
+  chat took the text, in full screen too, which stays open with its form and the
+  focus. It covers none of the document: on the artifact page it stands between the
+  header and the scroll area, in the side panel the frame gets shorter by it. With
+  no chat to take the text, it says to write to the agent in a chat; on a desktop
+  artifact page with Agent chat closed, it says to open Agent chat. A payload that
+  JSON cannot hold, or a far too large one, shows an error instead. The path is
+  [injected-messages: Widget actions](../common/injected-messages.md#widget-actions).
 - **The detail frame is sized to its document, and promoted to its own
   compositing layer.** Both are corrections to shapes that only misbehave on iOS
   WebKit, so both are invisible in a desktop dev loop and both are pinned by
@@ -3357,7 +3403,7 @@ by the page's `ErrorNotice`.
 
 **Panel (frontend)** — the comments sidebar and the chat panel are mutually
 exclusive flex siblings of the artifact body, toggled from the toolbar (the
-sparkle button for chat, **More → Show comments** for comments); neither overlays
+**Agent chat** button for chat, **More → Show comments** for comments); neither overlays
 the artifact. The
 comment-count auto-reveal never switches away from an open chat panel, since the
 chat panel opens only on explicit action.
