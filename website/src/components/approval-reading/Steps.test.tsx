@@ -90,6 +90,31 @@ describe('more below', () => {
     }
   })
 
+  it('brings the losing step into view, clear of the bar', () => {
+    const spy = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.hasAttribute('data-bad')) return { top: 300, bottom: 360 } as DOMRect
+      return { top: 0, bottom: this.hasAttribute('data-clip') ? 200 : 500 } as DOMRect
+    })
+    const scrollIntoView = vi.fn()
+    Element.prototype.scrollIntoView = scrollIntoView
+    try {
+      render(<div data-clip="" style={{ overflowY: 'auto' }}><div><Steps steps={[step]} /><MoreBelow /></div></div>)
+      const cue = screen.getByTestId('approval-more-below')
+      // A real button, named by the loss it leads to.
+      expect(cue.tagName).toBe('BUTTON')
+      expect(cue.textContent).toBe(screen.getByTestId('approval-step').getAttribute('data-bad'))
+      fireEvent.click(cue)
+      const losing = screen.getByTestId('approval-step')
+      expect(scrollIntoView.mock.contexts).toEqual([losing])
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+      // Without the margin the bar sits on the step it just brought up.
+      expect(losing.className).toContain('scroll-mb-12')
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView
+      spy.mockRestore()
+    }
+  })
+
   it('measures again for a change in its own box, and not for one elsewhere', async () => {
     let edge = 600
     const spy = layout(() => edge)

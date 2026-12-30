@@ -35,7 +35,7 @@ export function Disclosure({ label, initiallyOpen = false, children }: { label: 
  *  and only the code is boxed, so the two tell apart without being read. */
 function Row({ warn, mark, own, words, code }: { warn?: string; mark?: 'bad' | 'warn'; own?: boolean; words: ReactNode; code: ReactNode }) {
   return (
-    <div data-warn={warn} data-mark={mark} className="flex flex-col gap-1.5 @[34rem]:px-3 @[34rem]:py-2.5 @[34rem]:hover:bg-bg-hover @[34rem]:focus-within:bg-bg-hover @[34rem]:grid @[34rem]:grid-cols-[minmax(0,27%)_minmax(0,1fr)] @[34rem]:gap-x-5">
+    <div data-warn={warn} data-mark={mark} className="scroll-mb-12 flex flex-col gap-1.5 @[34rem]:px-3 @[34rem]:py-2.5 @[34rem]:hover:bg-bg-hover @[34rem]:focus-within:bg-bg-hover @[34rem]:grid @[34rem]:grid-cols-[minmax(0,27%)_minmax(0,1fr)] @[34rem]:gap-x-5">
       <div className="flex min-w-0 select-none flex-col items-start gap-1">{words}</div>
       <div data-testid="approval-code" data-command={own ? '' : undefined} className={`min-w-0 rounded-md border bg-[color-mix(in_srgb,black_5%,var(--bg))] px-2.5 py-2 @[34rem]:border-0 @[34rem]:bg-transparent @[34rem]:p-0 border-border`}>
         {/* A script's finding is marked on its own lines. */}
@@ -112,7 +112,7 @@ function Step({ step }: { step: ReadingStep }) {
   const folds = step.lines.some(l => l.n >= from && l.n <= to)
   const lines = folds && !open ? step.lines.filter(l => l.n < from || l.n > to) : step.lines
   return (
-    <li ref={item} data-testid="approval-step" data-bad={step.bad ? losses[0] ?? say(step.title) : undefined} className="flex flex-col gap-1.5 @[34rem]:gap-0 @[34rem]:[&>button]:mx-3 @[34rem]:[&>button]:mb-2">
+    <li ref={item} data-testid="approval-step" data-bad={step.bad ? losses[0] ?? say(step.title) : undefined} className="scroll-mb-12 flex flex-col gap-1.5 @[34rem]:gap-0 @[34rem]:[&>button]:mx-3 @[34rem]:[&>button]:mb-2">
       <Row
         own
         warn={warnOf(block)}
