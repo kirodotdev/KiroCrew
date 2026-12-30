@@ -466,7 +466,7 @@ async def test_a_throttle_after_output_teaches_the_cap(monkeypatch):
 
     monkeypatch.setattr(chat_runner, "_persist_partial_reply", _nothing)
     monkeypatch.setattr(chat_runner, "_recover_posttoken_transient", _nothing)
-    slot = SimpleNamespace(key="w", _posttoken_retry_used=True)
+    slot = SimpleNamespace(key="w", _posttoken_retry_used=True, _transient_ladder_paced=False)
     turn = SimpleNamespace(
         _first_turn_history_assembled=False,
         _msg="go",
@@ -491,7 +491,9 @@ async def test_a_chat_throttle_reaches_the_budget_under_its_session_key(monkeypa
 
     monkeypatch.setattr(chat_runner, "_persist_partial_reply", _nothing)
     monkeypatch.setattr(chat_runner, "_recover_posttoken_transient", _nothing)
-    slot = SimpleNamespace(key="chat-1-1", _posttoken_retry_used=True)
+    slot = SimpleNamespace(
+        key="chat-1-1", _posttoken_retry_used=True, _transient_ladder_paced=False
+    )
     turn = SimpleNamespace(
         _first_turn_history_assembled=False,
         _msg="go",
