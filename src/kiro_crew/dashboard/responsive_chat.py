@@ -647,6 +647,9 @@ def note_person_steer(request: web.Request, slot: Any, *, person: bool = True) -
         from kiro_crew.autonudge import release_approval_hold_for
 
         release_approval_hold_for(slot.key, why="a person steered into the turn", arm=False)
+        from kiro_crew.dashboard.mcp_watch_turns import approval_answered
+
+        approval_answered(slot.key)
 
 
 def _owner_sent(request: web.Request) -> bool:

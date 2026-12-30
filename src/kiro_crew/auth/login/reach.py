@@ -32,9 +32,9 @@ class ReachCheck:
         self._answered = False
 
     @staticmethod
-    def url(port: int) -> str:
+    def url(port: int, host: str = "localhost") -> str:
         """Where the dashboard asks: the very host its sign-in sends the browser back to."""
-        return f"http://localhost:{port}{REACH_PATH}"
+        return f"http://{host}:{port}{REACH_PATH}"
 
     async def handle(self, request: web.Request) -> web.Response:
         """The value for the dashboard's own page, else what any stray hit gets.

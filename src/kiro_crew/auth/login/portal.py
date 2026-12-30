@@ -37,6 +37,7 @@ import socket
 import string
 import urllib.parse
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import TypeVar
 
@@ -416,6 +417,37 @@ async def revoke_sign_in(session: aiohttp.ClientSession, refresh_token: str) -> 
                 logger.warning("sign-out revoke answered HTTP %s", resp.status)
     except Exception as err:  # noqa: BLE001 - signed out already, whatever failed
         logger.warning("sign-out revoke failed: %s", type(err).__name__)
+
+
+@dataclass(frozen=True)
+class SocialSignIn:
+    """A Google or GitHub sign-in in the browser, through Kiro's own page."""
+
+    provider: SocialProvider
+
+    def auth_url(self, port: int, state: str, challenge: str) -> str:
+        # This sign-in is built for Google and GitHub; offer the one clicked.
+        return build_auth_url(port, state, challenge, signin_methods=self.provider.value.lower())
+
+    async def exchange(
+        self,
+        callback: Mapping[str, str],
+        verifier: str,
+        port: int,
+        *,
+        session: aiohttp.ClientSession,
+    ) -> KasToken:
+        option = callback["login_option"]
+        # The page is asked to offer only the clicked provider, but the sign-in
+        # happens there. Trust the callback's login_option so the stored provider
+        # matches the account.
+        chosen = next(
+            (p for p in SocialProvider if p.value.lower() == option.lower()), self.provider
+        )
+        redirect_uri = rebuild_redirect_uri(port, callback["path"], option)
+        return await exchange_code(
+            chosen, callback["code"], verifier, redirect_uri, session=session
+        )
 
 
 async def wait_for_callback(

@@ -24,7 +24,14 @@ from typing import Any, Callable
 import aiohttp
 
 from kiro_crew import kiro_cps_hosts
-from kiro_crew.auth.login import builder_id, control_plane, device, external_idp, portal
+from kiro_crew.auth.login import (
+    builder_id,
+    control_plane,
+    device,
+    external_idp,
+    oidc_browser,
+    portal,
+)
 from kiro_crew.auth.login.endpoints import (
     BUILDER_ID_REGION,
     BUILDER_ID_START_URL,
@@ -34,10 +41,12 @@ from kiro_crew.auth.login.endpoints import (
     social_service_url,
 )
 from kiro_crew.auth.login.reach import ReachCheck
+from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED, ORGANIZATION_BLOCKED_CODE
 from kiro_crew.auth.refresh import (
     HTTP_TIMEOUT,
     IdentitySignedOut,
     RefreshBlocked,
+    RefreshBlockedByOrganization,
     RefreshError,
     RefreshRejected,
     ensure_fresh,
@@ -315,6 +324,8 @@ def _profile_region(arn: str) -> str:
 
 def _lookup_failure_answer(err: control_plane.ControlPlaneError) -> dict[str, Any]:
     """The poll's answer for a profile lookup that failed after the sign-in was approved."""
+    if isinstance(err, control_plane.ControlPlaneBlocked):
+        return {"status": "error", "code": ORGANIZATION_BLOCKED_CODE}
     throttled = isinstance(err, control_plane.ControlPlaneThrottled)
     answer: dict[str, Any] = {
         "status": "error",
@@ -364,8 +375,8 @@ class _PendingLoopbackLogin:
     # Answers the token and the store's sign-in generation read as it was approved: the
     # poll that saves it can come much later (a hidden tab), after a newer sign-in.
     task: asyncio.Task[tuple[KasToken, str]]
-    # The social provider the user clicked, or None for the organization
-    # (external IdP) sign-in, which has no device-flow fallback.
+    # The social provider the user clicked, or None for AWS Builder ID and for the
+    # organization (external IdP) sign-in, which has no device-flow fallback.
     provider: SocialProvider | None
     expires_at: datetime
     # The organization sign-in's listing, filled by its task when it lists several
@@ -420,18 +431,6 @@ def _validate_replaces(replaces: str) -> str:
 
 
 _PendingKind = _PendingLogin | _PendingOidcLogin | _PendingLoopbackLogin | _PendingProfileChoice
-
-
-def _social_from_login_option(login_option: str) -> SocialProvider | None:
-    """Map the portal callback's ``login_option`` (``google``/``github``) to the enum.
-
-    ``None`` for an empty or unrecognised value, so the caller can fall back to the
-    provider the user clicked rather than fail an otherwise-valid callback.
-    """
-    try:
-        return _parse_provider(login_option)
-    except ValueError:
-        return None
 
 
 def _choice_deadline(token: KasToken) -> datetime:
@@ -699,12 +698,12 @@ class KasLoginService:
                 auth = await builder_id.start_device_authorization(
                     client, region=region, start_url=start_url, session=session
                 )
-            except builder_id.StartUrlRejectedError:
+            except (builder_id.StartUrlRejectedError, builder_id.OrganizationBlockedError):
                 raise
             except builder_id.BuilderIdAuthError as err:
                 logger.info("stored SSO-OIDC client refused, registering a new one: %s", err)
         if client is None or auth is None:
-            extra = {"form": form} if form is not None else {}
+            extra: dict[str, Any] = {"form": form} if form is not None else {}
             client = await builder_id.register_client(
                 region, session=session, scopes=scopes, **extra
             )
@@ -828,9 +827,8 @@ class KasLoginService:
         payload = {"deviceCode": pending.auth.device_code, "clientId": USER_AGENT}
         answered = False
         try:
-            async with session.post(
-                url, json=payload, headers=_HEADERS, proxy=resolve_proxy(url)
-            ) as resp:
+            proxy = await asyncio.to_thread(resolve_proxy, url)
+            async with session.post(url, json=payload, headers=_HEADERS, proxy=proxy) as resp:
                 # The issuer answered, so whatever went wrong on earlier polls of this
                 # login was transient: the budget starts over.
                 answered = True
@@ -960,6 +958,10 @@ class KasLoginService:
                 provider=pending.provider,
                 session=session,
             )
+        except builder_id.OrganizationBlockedError as err:
+            logger.warning("oidc device poll failed: %s", err)
+            await self._forget(login_id)
+            return {"status": "error", "code": ORGANIZATION_BLOCKED_CODE}
         except builder_id.BuilderIdAuthError as err:
             # expired_token and terminal rejections: unrecoverable for this login_id.
             logger.warning("oidc device poll failed: %s", err)
@@ -1125,6 +1127,8 @@ class KasLoginService:
             raise ProfileChoiceUnavailable(
                 "sign_in_expired", "This sign-in has expired. Sign in again."
             ) from None
+        except RefreshBlockedByOrganization:
+            raise ProfileChoiceUnavailable(*ORGANIZATION_BLOCKED) from None
         except RefreshError as err:
             # The type only: the message quotes the issuer's answer.
             logger.warning("could not renew the stored sign-in (%s)", type(err).__name__)
@@ -1139,6 +1143,8 @@ class KasLoginService:
                 viewer_cps_url=await _relay_viewer_cps_url(),
                 token_type="EXTERNAL_IDP" if token.identity == "external_idp" else "",
             )
+        except control_plane.ControlPlaneBlocked:
+            raise ProfileChoiceUnavailable(*ORGANIZATION_BLOCKED) from None
         except control_plane.ControlPlaneError as err:
             logger.warning("could not list the stored sign-in's Kiro profiles: %s", err)
             raise ProfileChoiceUnavailable(
@@ -1147,6 +1153,8 @@ class KasLoginService:
         profiles = listing.profiles
         if len(profiles) < 2 and listing.incomplete:
             # A control plane failed, so another profile may only be unlisted.
+            if listing.blocked:
+                raise ProfileChoiceUnavailable(*ORGANIZATION_BLOCKED)
             raise ProfileChoiceUnavailable(
                 "profile_lookup_failed", "Could not look up your Kiro profiles. Try again."
             )
@@ -1371,10 +1379,11 @@ class KasLoginService:
         Google/GitHub run the portal's social sign-in; ``external_idp`` runs the
         organization sign-in (the portal looks up the org's own OIDC IdP, from the
         optional work e-mail domain or Kiro start URL, and the code exchange happens
-        at that IdP; see :meth:`_run_external_idp_loopback`). Builder ID / IdC stay
-        on the device flow (as in kiro-cli). The organization sign-in has no device
-        flow at all, so a non-loopback install cannot run it. ``region`` (external
-        IdP only) is the control-plane region the profile is resolved in.
+        at that IdP; see :meth:`_run_external_idp_loopback`). ``builder_id`` goes
+        straight to AWS (:mod:`.login.oidc_browser`). IdC stays on the device flow.
+        The organization sign-in has no device flow at all, so a non-loopback install
+        cannot run it. ``region`` (external IdP only) is the control-plane region the
+        profile is resolved in.
 
         ``reach_check`` in the answer is what the listener tells the page at
         *page_origin*, which asks before it opens the URL (:mod:`.login.reach`).
@@ -1386,9 +1395,10 @@ class KasLoginService:
 
         Raises ValueError for any other provider, InvalidExternalIdpInputError or
         InvalidRegionError for a malformed organization hint, LoopbackUnavailableError
-        when the transport is not loopback for this install shape or no callback port
-        can be bound, and SignedOutDuringLoginError when a sign-out landed between
-        this call's start and its registration.
+        when the transport is not loopback for this install shape, no callback port
+        can be bound or AWS does not register the client, and
+        SignedOutDuringLoginError when a sign-out landed between this call's start
+        and its registration.
         """
         epoch = self._epoch  # before the first await; see _register_pending
         signout_gen = await asyncio.to_thread(self._store.signout_generation)
@@ -1403,9 +1413,12 @@ class KasLoginService:
                 epoch=epoch,
                 signout_gen=signout_gen,
             )
-        provider = _parse_provider(provider_str)
+        aws = (provider_str or "").strip().lower() == "builder_id"
+        social = None if aws else _parse_provider(provider_str)
         if await asyncio.to_thread(select_transport) is not Transport.LOOPBACK:
             raise LoopbackUnavailableError("loopback transport not available on this install")
+        # Before a port is held. The device flow tries AWS again, and names what is wrong.
+        sign_in = portal.SocialSignIn(social) if social else await self._register_aws_client()
         # A signed-in listener still answering late tabs is retired like an older
         # sign-in, so this one can take its port (a container maps only a few).
         await portal.close_finished_listeners()
@@ -1417,16 +1430,10 @@ class KasLoginService:
             raise LoopbackUnavailableError(str(err)) from err
         verifier = portal.generate_code_verifier()
         state = portal.generate_state()
-        auth_url = portal.build_auth_url(
-            port,
-            state,
-            portal.generate_code_challenge(verifier),
-            # This sign-in is built for Google and GitHub; offer the one clicked.
-            signin_methods=provider.value.lower(),
-        )
+        auth_url = sign_in.auth_url(port, state, portal.generate_code_challenge(verifier))
         reach = ReachCheck(page_origin)
         task = asyncio.create_task(
-            self._run_loopback(sock, port, provider, state, verifier, reach),
+            self._run_loopback(sock, port, sign_in, state, verifier, reach),
             name=f"kas-loopback-{port}",
         )
 
@@ -1439,7 +1446,7 @@ class KasLoginService:
         task.add_done_callback(_close_socket)
         expires_at = datetime.now(timezone.utc) + timedelta(seconds=LOOPBACK_TIMEOUT_SECS)
         result = await self._register_pending(
-            _PendingLoopbackLogin(task=task, provider=provider, expires_at=expires_at),
+            _PendingLoopbackLogin(task=task, provider=social, expires_at=expires_at),
             user_code="",
             verification_uri_complete=auth_url,
             expires_at=expires_at,
@@ -1449,8 +1456,23 @@ class KasLoginService:
         )
         # The dashboard opens this URL itself: the browser is the user's, not ours.
         result.update(auth_url=auth_url, port=port)
-        result.update(reach_url=reach.url(port), reach_check=reach.value)
+        host = "localhost" if social else oidc_browser.CALLBACK_HOST
+        result.update(reach_url=reach.url(port, host), reach_check=reach.value)
         return result
+
+    async def _register_aws_client(self) -> oidc_browser.AwsSignIn:
+        """The AWS client of one Builder ID browser sign-in."""
+        try:
+            return await oidc_browser.register(
+                region=BUILDER_ID_REGION,
+                start_url=BUILDER_ID_START_URL,
+                scopes=oidc_scopes(await _oidc_scope_prefix()),
+                identity="builder_id",
+                provider="BuilderId",
+                session=await self._http(),
+            )
+        except (builder_id.BuilderIdAuthError, aiohttp.ClientError, asyncio.TimeoutError) as err:
+            raise LoopbackUnavailableError(f"AWS registered no browser client: {err}") from err
 
     async def _begin_external_idp_loopback(
         self,
@@ -1637,7 +1659,7 @@ class KasLoginService:
         self,
         sock: Any,
         port: int,
-        provider: SocialProvider,
+        sign_in: portal.SocialSignIn | oidc_browser.AwsSignIn,
         state: str,
         verifier: str,
         reach: ReachCheck,
@@ -1655,21 +1677,16 @@ class KasLoginService:
         """
 
         async def _exchange(callback: dict) -> tuple[KasToken, str]:
-            redirect_uri = portal.rebuild_redirect_uri(
-                port, callback["path"], callback["login_option"]
-            )
-            # The page is asked to offer only the clicked provider, but the sign-in
-            # happens there. Trust the callback's login_option so the stored provider
-            # matches the account.
-            chosen = _social_from_login_option(callback["login_option"]) or provider
-            session = await self._http()
             try:
-                token = await portal.exchange_code(
-                    chosen, callback["code"], verifier, redirect_uri, session=session
-                )
+                token = await sign_in.exchange(callback, verifier, port, session=await self._http())
             except portal.AccountRefusedError:
                 raise
-            except (portal.PortalAuthError, aiohttp.ClientError, asyncio.TimeoutError) as err:
+            except (
+                portal.PortalAuthError,
+                builder_id.BuilderIdAuthError,
+                aiohttp.ClientError,
+                asyncio.TimeoutError,
+            ) as err:
                 # The browser came back; the auth service, reached or not, did not finish.
                 raise _LoopbackExchangeError(str(err)) from err
             return token, await asyncio.to_thread(self._store.signin_generation)

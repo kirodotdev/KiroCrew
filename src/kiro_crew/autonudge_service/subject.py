@@ -12,12 +12,16 @@ them because the gate and the loader share them.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
-from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
+from kiro_crew.monitoring.gated_rules import (  # noqa: F401 -- the reading helpers, re-exported
+    _JUDGE_PR_SEEN_REMARKS,
+    _PR_FACTS_STILL_COMPUTING,
+    _PR_FACTS_TICK_KEYS,
+    _pr_facts_as_last_settled,
+    _pr_facts_digest,
+)
 from kiro_crew.monitoring.models import MonitorCreationSurface, MonitorState
 from kiro_crew.monitoring.registry import REVIEW_READY
 from kiro_crew.probes import targets
@@ -43,99 +47,11 @@ def _pr_observation_of(probe: Any) -> Any | None:
     return observation
 
 
-#: Keys on a published reading that describe the TICK rather than the subject.
-#: ``observed_at`` is the clock, a remark's ``age_s`` grows on every tick, and
-#: ``first_seen_this_tick`` is the delta the core stamps for the judge. A digest
-#: carrying any of them would call every reading a change, and the comparison it
-#: exists for would never hold once.
-_PR_FACTS_TICK_KEYS = ("observed_at", "age_s", "first_seen_this_tick")
-
-
-#: Facts GitHub computes in the background, each with the value it reports until it has.
-#: ``mergeable`` and ``mergeStateStatus`` read ``UNKNOWN`` for a while after the head or
-#: the base moves, which says only that GitHub has not finished. Every other fact on a
-#: reading is a state of the subject: a pending check is a run in progress, and a
-#: ``PENDING`` review is a draft its author has not submitted.
-_PR_FACTS_STILL_COMPUTING: Mapping[str, str] = MappingProxyType(
-    {"mergeability": "UNKNOWN", "merge_state": "UNKNOWN"}
-)
-
-
-#: How many remark ids the judged baseline retains. The reading itself is already
-#: bounded to a fetch horizon, so this is the ceiling that keeps a long-lived watch
-#: from growing one unbounded list in a persisted record. An id pushed out of it
-#: reads as new again, which fires -- the safe direction.
-_JUDGE_PR_SEEN_REMARKS = 200
-
-
 #: Width the stored baseline digest is held to on LOAD. The value this build writes is
 #: a 16-character hex digest; the bound is what holds when the row came off a store an
 #: agent shell can write, where a longer string would otherwise be retained and
 #: re-serialized on every persist. A clipped digest simply fails to match, which fires.
 _JUDGE_PR_SEEN_DIGEST_CHARS = 64
-
-
-def _pr_facts_digest(facts: Mapping[str, Any]) -> str:
-    """A stable digest of WHAT a pull-request reading says, ignoring WHEN it was read.
-
-    Two readings with the same digest describe the same subject state, so no criterion
-    ABOUT the subject can have become true between them. ``observation_status`` is part
-    of it, so a reading that went short of whole is a change rather than a match.
-
-    Returns ``""`` when the facts cannot be rendered, which no caller may read as a
-    match: an unanswerable comparison has to resolve toward spending the turn.
-    """
-
-    def strip(value: object) -> object:
-        if isinstance(value, Mapping):
-            return {
-                key: strip(inner)
-                for key, inner in sorted(value.items())
-                if key not in _PR_FACTS_TICK_KEYS
-            }
-        if isinstance(value, (list, tuple)):
-            return [strip(item) for item in value]
-        return value
-
-    try:
-        rendered = json.dumps(strip(facts), sort_keys=True, default=str)
-    except Exception:
-        logger.debug("AutoNudge: could not digest a pull-request reading", exc_info=True)
-        return ""
-    return hashlib.sha256(rendered.encode("utf-8", "replace")).hexdigest()[:16]
-
-
-def _pr_facts_as_last_settled(
-    facts: Mapping[str, Any], baseline: object
-) -> tuple[dict[str, Any], dict[str, str]]:
-    """*facts* as the reading digest compares them, and the settled values to keep.
-
-    A still-computing fact (:data:`_PR_FACTS_STILL_COMPUTING`) that reads its
-    placeholder is compared as the value it last settled on, which the judged
-    *baseline* keeps under ``settled``. A recompute that settles where it was is then
-    no change, and one that settles anywhere else is a change on the tick that reads
-    it. With nothing settled yet the placeholder is compared as read, so the doubt
-    spends the turn. *facts* itself is not changed: the published reading still says
-    what GitHub reported.
-
-    The second value is what the baseline keeps next: this reading's value for each
-    fact it has settled, and the carried value for each it has not.
-    """
-    recorded = baseline.get("settled") if isinstance(baseline, Mapping) else None
-    last_settled = recorded if isinstance(recorded, Mapping) else {}
-    comparable = dict(facts)
-    settled: dict[str, str] = {}
-    for name, placeholder in _PR_FACTS_STILL_COMPUTING.items():
-        value = facts.get(name)
-        if value != placeholder:
-            if isinstance(value, str) and value:
-                settled[name] = value
-            continue
-        carried = last_settled.get(name)
-        if isinstance(carried, str) and carried and carried != placeholder:
-            comparable[name] = carried
-            settled[name] = carried
-    return comparable, settled
 
 
 def _transcript_key(slot_key: str) -> str:

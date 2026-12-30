@@ -333,7 +333,7 @@ def test_snapshot_contains_state_and_is_capped():
         tried_rejected_because="too slow",
     )
     snap = sl.render_snapshot(key)
-    assert snap.startswith("[work ledger")
+    assert snap.startswith("[session ledger")
     for needle in (
         "ship it",
         "implementing",
@@ -364,7 +364,7 @@ async def test_compose_nudge_body_prefixes_snapshot():
     _unit(slot=sl.ledger_key(slot_key))
     _record(sl.ledger_key(slot_key), goal="babysit PR 42", next_step="check CI")
     out = await compose_nudge_body("check {{STOP_FILE}}", "/x/.stop", slot_key)
-    assert out.startswith("[work ledger")
+    assert out.startswith("[session ledger")
     assert "babysit PR 42" in out
     assert out.endswith("check /x/.stop")
 
@@ -1146,7 +1146,7 @@ def test_mcp_tools_pass_the_verified_key_to_transport(monkeypatch):
     monkeypatch.setattr(
         mcp_core, "_get", lambda _path, *, session_key, timeout: {"state": {}, "events": []}
     )
-    assert tools.session_ledger_read("x", {}).startswith("This session has no work ledger yet.")
+    assert tools.session_ledger_read("x", {}).startswith("This session has no ledger yet.")
 
 
 def test_mcp_read_returns_an_events_only_record(monkeypatch):
@@ -1162,7 +1162,7 @@ def test_mcp_read_returns_an_events_only_record(monkeypatch):
         mcp_core, "_get", lambda _path, *, session_key, timeout: {"state": state, "events": [event]}
     )
     read = tools.session_ledger_read("x", {})
-    assert not read.startswith("This session has no work ledger yet.")
+    assert not read.startswith("This session has no ledger yet.")
     assert json.loads(read)["events"] == [event]
 
 

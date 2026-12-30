@@ -5,9 +5,9 @@ import type { AppStore } from '../store'
 const noStore = () => () => {}
 
 /**
- * The gate has not decided yet, over an app it left on screen (`FirstRunSignInHold`).
- * First run's own chapters wait for it: one that opened now would vanish again
- * under a setup screen.
+ * The gate has not decided yet whether this page gets a setup screen
+ * (`FirstRunSignInHold`). First run's own chapters wait for it: one that opened
+ * now would vanish again under that screen.
  */
 export const SetupUndecidedContext = createContext(false)
 

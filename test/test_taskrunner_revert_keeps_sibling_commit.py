@@ -81,6 +81,8 @@ async def test_rejected_step_revert_keeps_a_passed_siblings_commit(
         if task.index == 2:
             two_reviewed.set()
             return True
+        if calls[1] == 2:  # no start was recorded here, so the re-run is reviewed too
+            return True
         one_review_started.set()
         await asyncio.wait_for(two_reviewed.wait(), _WAIT_S)
         task.error = "review: a.txt is wrong"
@@ -249,7 +251,7 @@ async def test_a_revert_after_a_hook_refused_commit_still_lands(tmp_path: Path) 
 @requires_git
 @pytest.mark.asyncio
 @pytest.mark.parametrize("sibling_edits", ["a.txt", "b.txt"])
-async def test_a_rejected_steps_rerun_is_told_when_its_work_was_not_undone(
+async def test_a_rejected_steps_rerun_is_told_whether_its_work_was_undone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sibling_edits: str
 ) -> None:
     run = await _repo_run(tmp_path)
@@ -265,6 +267,8 @@ async def test_a_rejected_steps_rerun_is_told_when_its_work_was_not_undone(
         return True
 
     async def fake_self_review(_run, task, *_a, **_k) -> bool:
+        if len(hints) == 2:  # the re-run made nothing, so the reviewer is asked again
+            return True
         await _commit(run, 2, sibling_edits, "step 2")  # on top of the step under review
         task.error = "review: a.txt is wrong"
         return False
@@ -293,5 +297,5 @@ async def test_a_rejected_steps_rerun_is_told_when_its_work_was_not_undone(
     if sibling_edits == "a.txt":  # the revert conflicts, so the first try is still there
         assert "a.txt is wrong" in hints[1] and "was undone" in hints[1]
     else:
-        assert hints[1] == ""
+        assert "a.txt is wrong" in hints[1] and "was then taken back" in hints[1]
     await git_coord.finalize(run)

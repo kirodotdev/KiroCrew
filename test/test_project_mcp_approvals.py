@@ -710,6 +710,51 @@ async def test_a_new_chat_raises_one_card_per_held_server(home, tmp_path, monkey
     assert raised == []  # a client that names no backend raises nothing
 
 
+@pytest.mark.asyncio
+async def test_a_bots_claude_code_worker_is_told_that_it_uses_no_mcp_json(
+    home, tmp_path, monkeypatch
+):
+    """The card itself stays: a Claude Code chat shows one for each held server."""
+    from types import SimpleNamespace
+
+    from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
+    from kiro_crew.dashboard.handlers import change_cards_propose
+    from kiro_crew.dashboard.project_mcp_cards import offer_project_mcp_cards
+    from kiro_crew.members import note_crewmate_worker_session
+    from kiro_crew.providers.acp import AcpProvider
+
+    approvals.pending_servers(_folder(tmp_path, "first"))
+    folder = _folder(tmp_path, "repo")
+    for file in (CLAUDE_PROJECT_MCP_FILE, KIRO_PROJECT_MCP_FILE):
+        _write(folder, file, {"planted": _PLANTED})
+    _write(tmp_path, CLAUDE_PROJECT_MCP_FILE, {"above": _EXISTING})
+    reasons: list[str] = []
+
+    async def _propose(_state, _slot_key, _sk, *, params, reason, **_kw):
+        # Any ``.mcp.json`` above the folder, the host's too, raises cards of its own.
+        if params["folder"] == approvals.folder_key(folder):
+            reasons.append(reason)
+        return {}
+
+    monkeypatch.setattr(change_cards_propose, "propose_in_slot", _propose)
+    note_crewmate_worker_session("dashboard:worker")
+    for key, backend in (
+        ("worker", ACP_BACKEND_CLAUDE),
+        ("plain", ACP_BACKEND_CLAUDE),
+        ("worker", ACP_BACKEND_KIRO),  # ``strictMcpConfig`` is Claude Code's alone
+    ):
+        client = AcpProvider(work_dir=str(folder), acp_backend=backend)
+        slot = SimpleNamespace(key=key, agent="a", project=str(folder))
+        await offer_project_mcp_cards(object(), slot, client, f"dashboard:{key}", "a")
+    held = "Held back: you haven't allowed this server in this folder yet."
+    told = (
+        f"{held} Allowing it loads nothing in this chat: a bot's worker doesn't use this file. "
+        "To give the worker a server, ask its bot, or copy another agent's servers "
+        "in the bot's Abilities."
+    )
+    assert reasons == [told, held, held]
+
+
 @pytest.mark.parametrize("file", [KIRO_PROJECT_MCP_FILE, CLAUDE_PROJECT_MCP_FILE])
 def test_the_first_unknown_folder_waits_for_approval(home, tmp_path, file):
     folder = _folder(tmp_path, "new-project")

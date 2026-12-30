@@ -126,7 +126,6 @@ from kiro_crew.session_directive import (
     refuse_if_markerless,
 )
 from kiro_crew.session_token_sig import session_key_from_env_token  # noqa: F401
-from kiro_crew.skills import SkillsLoader
 from kiro_crew.trigger_match import rank_triggered  # noqa: F401
 from kiro_crew.validation import (
     MCP_CORE_SCHEMAS,
@@ -142,7 +141,6 @@ from kiro_crew.validation import (
 # appears to use.
 _HANDLER_SURFACE = (
     KnowledgeStore,
-    SkillsLoader,
     dedup_sweep,
     list_agents,
     outbox_dir,
@@ -152,15 +150,18 @@ _HANDLER_SURFACE = (
 )
 
 
-#: Names only the AutoNudge tools need -> the module that defines them. ``autonudge``
-#: loads the monitor stack (``irq``, the probes), which no other call reaches, so the
-#: server imports it on first use instead of at boot. ``mcp_core.<name>`` still reads them
-#: (the module ``__getattr__`` below), so a ``monkeypatch.setattr`` / ``mock.patch``
-#: through the facade works as before; this module's own code reads them through
-#: :func:`_on_first_use`, which looks in its globals first, so such a patch still wins.
+#: Names only some tools need -> the module that defines them, imported on first use
+#: instead of at boot. ``autonudge`` loads the monitor stack (``irq``, the probes), which
+#: only the AutoNudge tools reach. ``skills`` loads the skill runtime and the cron service
+#: (about 90 modules and 100 ms of a chat's first core call), which only the skill tools
+#: reach. ``mcp_core.<name>`` still reads them (the module ``__getattr__`` below), so a
+#: ``monkeypatch.setattr`` / ``mock.patch`` through the facade works as before; this
+#: module's own code reads them through :func:`_on_first_use`, which looks in its
+#: globals first, so such a patch still wins.
 _ON_FIRST_USE: dict[str, str] = {
     "binding_key_for": "kiro_crew.autonudge",
     "structured_monitor_binding_key_for": "kiro_crew.autonudge",
+    "SkillsLoader": "kiro_crew.skills",
 }
 
 
@@ -785,6 +786,7 @@ if TYPE_CHECKING:  # the names of _ON_FIRST_USE, for type checkers and IDEs
         binding_key_for,
         structured_monitor_binding_key_for,
     )
+    from kiro_crew.skills import SkillsLoader  # noqa: F401
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.mcp_core_parts.crew import (  # noqa: F401

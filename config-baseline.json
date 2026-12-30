@@ -3130,7 +3130,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max Parallel Steps",
-      "help": "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized from available memory and agent.subagent_cost_gb, between 3 and agent.subagent_auto_max (3 when memory cannot be read). A positive value only *lowers* concurrency — it is capped at the auto maximum and can never exceed the host-safe limit.",
+      "help": "Maximum task steps to run in parallel. 0 = auto: a host-safe cap sized from available memory and agent.subagent_cost_gb, between 3 and agent.subagent_auto_max (3 when memory cannot be read). A positive value only *lowers* concurrency — it is capped at the auto maximum and can never exceed the host-safe limit. A run that works in a git worktree of its own runs its steps one at a time.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0
@@ -3378,7 +3378,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Trace Cap KB",
-      "help": "Max kilobytes for run trace field.",
+      "help": "Max kilobytes for run trace field. 0 = no limit.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 50
@@ -3392,7 +3392,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max Records Per Job",
-      "help": "Max history records kept per job file.",
+      "help": "Max history records kept per job file. 0 = no limit.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 100
@@ -3406,7 +3406,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max Index Records",
-      "help": "Max records in the global index.",
+      "help": "Max records in the global index. 0 = no limit.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 2000

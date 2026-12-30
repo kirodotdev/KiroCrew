@@ -183,14 +183,20 @@ def _cron_auth_expiry(job: CronJob, exc: BaseException) -> bool:
     sign-in could not be renewed just then (``sign_in_not_renewed``), or an update
     removed the install this gateway runs from
     (``AcpInstallRemoved``'s ``install_removed`` tag), which the restart its error asks
-    for clears. Agent jobs only: a command or script job never runs the ACP turn those
+    for clears, or the organization's own rule blocks Kiro (``organization_blocked``).
+    Agent jobs only: a command or script job never runs the ACP turn those
     verdicts come from, and its own launch checks the interpreter (``cron_exec``).
     """
     if job.command or job.script:
         return False
     return acp_error_needs_sign_in(exc) or any(
         getattr(exc, tag, False) is True
-        for tag in ("install_removed", "signed_in_refused", "sign_in_not_renewed")
+        for tag in (
+            "install_removed",
+            "signed_in_refused",
+            "sign_in_not_renewed",
+            "organization_blocked",
+        )
     )
 
 

@@ -21,6 +21,7 @@ from crew_pause_store import forget_and_reload, isolate_pause_store
 
 from kiro_crew import crew_mode, crew_pause
 from kiro_crew.dashboard import chat_handlers, chat_runner
+from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY
 from kiro_crew.dashboard.chat_utils import (
     CRON_NOTIFICATION_KIND,
     SUBAGENT_COMPLETION_KIND,
@@ -211,6 +212,42 @@ async def test_the_stopped_turn_goes_on_when_the_pause_revoked_its_retry(desk, q
         await resume
     else:
         await _resume(desk)
+    assert await _settle(desk) == ["continued", *(["auto"] if queue else [])]
+    assert crew_pause.record(ROOT) is None and not desk.slot._queue
+
+
+@pytest.mark.parametrize("queue", [None, *_QUEUED])
+@pytest.mark.asyncio
+async def test_a_pause_in_a_jobs_turn_goes_on_with_the_failed_message(desk, monkeypatch, queue):
+    """A job's turn ran before the retry of a failed message. The pause stops both, and
+    Resume all goes on once: the chat's own message, never the retry beside it."""
+    desk.slot.append("user", "add the summary", "msg msg-u")
+    if queue:
+        queue(desk)
+    meta = {TURN_ACTOR_META_KEY: "user", chat_runner._RECOVERY_TURN_META_KEY: "t1"}
+    desk.slot.queue_insert(0, "retry", kind=SYNTHETIC_RECOVERY_KIND, meta=meta)
+    monkeypatch.setattr(chat_runner, "_waiting_job_wake", lambda *_a: wake)
+    wake = object()
+    job = asyncio.Event()
+
+    async def _job_turn() -> None:
+        await job.wait()
+        await chat_runner._start_next_queued_turn(desk.state, desk.slot)
+
+    def _spawn(_state: Any, slot: Any) -> None:
+        slot.task = asyncio.ensure_future(_job_turn())
+
+    monkeypatch.setattr(chat_runner, "_spawn_agent_turn", _spawn)
+    assert await chat_runner._start_next_queued_turn(
+        desk.state, desk.slot, predecessor_actor="user", predecessor_turn_id="t1"
+    )
+    crew_pause.pause(ROOT, [KEY], [desk.slot.key])
+    desk.slot._stopping = True
+    desk.slot._stopping = False
+    resume = await _resuming(desk)
+    job.set()
+    await resume
+
     assert await _settle(desk) == ["continued", *(["auto"] if queue else [])]
     assert crew_pause.record(ROOT) is None and not desk.slot._queue
 
