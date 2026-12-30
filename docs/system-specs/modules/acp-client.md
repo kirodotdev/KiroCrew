@@ -4392,7 +4392,8 @@ spec the same way kiro-cli v2 does where the wire allows it:
   reason under `metadata.reasons` (`project_subagent_targets(refused_why=)`), so
   the clipped `resources` keeps every name. A denied target refused for its own
   limits, hooks or servers (`spawn_runs_instead`) is also named to the model: when
-  the session agent's finished entry declares `kirocrew-core` and keeps
+  the session agent reaches `kirocrew-core` (declared in its finished entry, or
+  as a shared-gateway stub on the session-level array) and its entry keeps
   `@kirocrew-core/spawn_sub_agents` (`kas_subagent_targets.note_spawn_instead`,
   recorded before `with_rendered_prompt`; none for a `subagent:` run, held to its
   parents' denies, or a remote workspace), the operating contract
