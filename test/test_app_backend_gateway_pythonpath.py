@@ -149,6 +149,7 @@ def test_venv_base_site_follows_include_system_site_packages(
     monkeypatch.setattr(sys, "prefix", str(venv))
     monkeypatch.setattr(sys, "base_prefix", str(base))
     monkeypatch.setattr(sys, "base_exec_prefix", str(base_exec))
+    monkeypatch.setattr(site, "getsitepackages", lambda *_args, **_kwargs: [])
 
     def _paths(*, vars=None):
         if vars is None:
@@ -198,17 +199,66 @@ def test_interpreter_prefix_reported_by_site_is_not_a_gateway_package_dir(tmp_pa
     prefix = tmp_path / "python-prefix"
     purelib = prefix / "Lib/site-packages"
     purelib.mkdir(parents=True)
-    monkeypatch.setattr(site, "getsitepackages", lambda: [str(prefix)])
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+    monkeypatch.setattr(sys, "exec_prefix", str(prefix))
+    monkeypatch.setattr(sys, "base_prefix", str(prefix))
+    monkeypatch.setattr(sys, "base_exec_prefix", str(prefix))
+    monkeypatch.setattr(site, "getsitepackages", lambda *_args, **_kwargs: [str(prefix)])
     monkeypatch.setattr(
         sysconfig,
         "get_paths",
-        lambda: {"purelib": str(purelib), "platlib": str(purelib)},
+        lambda **_kwargs: {"purelib": str(purelib), "platlib": str(purelib)},
     )
     env = {"PYTHONPATH": str(prefix)}
 
     subprocess_env.without_gateway_site_pythonpath(env, str(tmp_path))
 
     assert env["PYTHONPATH"] == str(prefix)
+
+
+@pytest.mark.parametrize("include_system_site", [True, False])
+def test_dist_packages_follows_include_system_site_packages(
+    tmp_path, monkeypatch, include_system_site
+):
+    venv = tmp_path / "venv"
+    venv_site = venv / "site-packages"
+    base = tmp_path / "base"
+    base_exec = tmp_path / "base-exec"
+    base_site = base / "site-packages"
+    dist_packages = base / "lib/python3/dist-packages"
+    venv_site.mkdir(parents=True)
+    base_site.mkdir(parents=True)
+    base_exec.mkdir()
+    dist_packages.mkdir(parents=True)
+    (venv / "pyvenv.cfg").write_text(
+        f"include-system-site-packages = {'true' if include_system_site else 'false'}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    monkeypatch.setattr(sys, "exec_prefix", str(venv))
+    monkeypatch.setattr(sys, "base_prefix", str(base))
+    monkeypatch.setattr(sys, "base_exec_prefix", str(base_exec))
+
+    def _paths(*, vars=None):
+        if vars is None:
+            return {"purelib": str(venv_site), "platlib": str(venv_site)}
+        assert vars == {"base": str(base), "platbase": str(base_exec)}
+        return {"purelib": str(base_site), "platlib": str(base_site)}
+
+    def _system_sites(prefixes=None):
+        assert prefixes == [str(base), str(base_exec)]
+        return [str(base), str(dist_packages)]
+
+    monkeypatch.setattr(sysconfig, "get_paths", _paths)
+    monkeypatch.setattr(site, "getsitepackages", _system_sites)
+    env = {"PYTHONPATH": os.pathsep.join([str(base), str(dist_packages)])}
+
+    subprocess_env.without_gateway_site_pythonpath(env, str(tmp_path))
+
+    if include_system_site:
+        assert env["PYTHONPATH"] == str(base)
+    else:
+        assert env["PYTHONPATH"] == os.pathsep.join([str(base), str(dist_packages)])
 
 
 def test_backend_filters_after_cwd_choice_before_provisioned_deps(tmp_path, app_env, monkeypatch):

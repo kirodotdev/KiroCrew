@@ -436,6 +436,7 @@ def minimal_env(**extra: str) -> dict[str, str]:
 
 def _gateway_site_dirs() -> list[str]:
     """Existing install-scheme directories available with ``-s`` and no path env."""
+    import site
     import sysconfig
 
     paths = sysconfig.get_paths()
@@ -455,6 +456,15 @@ def _gateway_site_dirs() -> list[str]:
                 vars={"base": sys.base_prefix, "platbase": sys.base_exec_prefix}
             )
             candidates.extend([base_paths.get("purelib"), base_paths.get("platlib")])
+            for system_site in site.getsitepackages([sys.base_prefix, sys.base_exec_prefix]):
+                is_prefix = False
+                for prefix in (sys.base_prefix, sys.base_exec_prefix):
+                    with contextlib.suppress(OSError):
+                        if os.path.samefile(system_site, prefix):
+                            is_prefix = True
+                            break
+                if not is_prefix:
+                    candidates.append(system_site)
     found: list[str] = []
     for raw in candidates:
         if not raw or not os.path.isdir(raw):
