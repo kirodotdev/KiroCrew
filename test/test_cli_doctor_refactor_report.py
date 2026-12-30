@@ -884,8 +884,8 @@ Runtime
   tz data:     ⚠️  out of date (older than IANA tzdb 2026b)
                It still moves America/Vancouver back to UTC-8 on
                2026-11-01, so a job in that zone runs an hour late.
-               Fix: update the operating system's timezone data
-               (the tzdata package), then restart the gateway.
+               Fix: install your operating system's updates (on Linux, its
+               tzdata package), then restart the gateway.
   <<_doctor_source_checkout>>
 
 Vector Memory (in-process embeddings)

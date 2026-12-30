@@ -355,7 +355,8 @@ function failedWorkflowState(endedAt: string | null | undefined, now: number): R
 }
 
 /** The choices an idle session's newest reply offers, or none when it is not
- *  waiting on them: the session is running or interrupted, or a queued prompt
+ *  waiting on them: the session is running, its newest turn was interrupted (a turn
+ *  cut below finished wake-ups is only Resume's), or a queued prompt
  *  may already be the answer. A command-shaped label is dropped, since sent
  *  bare it would run rather than say (see dispatchShape.ts). The one definition
  *  of the rule; the Command Center and the sidebar's needs-me card both read it. */
@@ -363,14 +364,14 @@ export function replyOptions(s: ReplySlot): string[] {
   return offeredReplyOptions(s).filter(label => !dispatchIsCommandShaped(label))
 }
 
-type ReplySlot = Pick<ChatSlot, 'has_options' | 'options' | 'running' | 'interrupted' | 'queue_depth'>
+type ReplySlot = Pick<ChatSlot, 'has_options' | 'options' | 'running' | 'interrupted' | 'interrupted_below_wakes' | 'queue_depth'>
 
 /** Every option an idle slot's last reply offers, command-shaped labels included.
  *  Whether the slot waits on the person reads this; which labels may be sent bare
  *  reads `replyOptions`. */
 export function offeredReplyOptions(s: ReplySlot): string[] {
   const offered = s.has_options ? (s.options || []).filter(Boolean) : []
-  if (!offered.length || s.running || s.interrupted || (s.queue_depth ?? 0) > 0) return []
+  if (!offered.length || s.running || (s.interrupted && !s.interrupted_below_wakes) || (s.queue_depth ?? 0) > 0) return []
   return offered
 }
 
@@ -407,8 +408,10 @@ export function buildCommandCenter(source: CommandCenterSources, now = Date.now(
       question: { slot: s.key, followUp: true, reply_ts: s.options_ts || '', questions: [{ question: '', options: labels.map(label => ({ label })) }] } })
   }
   for (const s of slots) {
-    const approval = s.pending_approval_info
-    if (s.pending_approval && approval?.request_id) {
+    const first = s.pending_approval ? s.pending_approval_info : null
+    // A session may wait on several requests: `more` holds those after the first.
+    for (const approval of first ? [first, ...(first.more ?? [])] : []) {
+      if (!approval.request_id) continue
       // An override card is answered only in its session, so it is listed as one with
       // no buttons, as the coordinator's is below.
       if (approval.origin === 'native' && approval.request_mid && approval.deny_override !== '1') {

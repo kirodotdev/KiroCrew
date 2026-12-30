@@ -52,6 +52,7 @@ if TYPE_CHECKING:
         _register_stand_in,
         _retire_stage_or_die,
         _ssh_config_words,
+        _stage_dir_is_ours,
         _stage_mkdtemp,
         _stand_in_identity,
         _stand_in_mkdtemp,
@@ -1323,10 +1324,17 @@ def _open_unreadable_stand_in(launch, what):
         )
         return None
     _stage = _stage_mkdtemp(launch)
-    # Read after the create: a retry moves the stand-in root, and the stage is compared
-    # with the root it was actually made in.
-    _parent = launch.tmpfs_src or tempfile.gettempdir()
+    # The directory the stage was actually made in: a system temp directory, the stand-in
+    # root, or another root a create there moved to.
+    _parent = os.path.dirname(_stage)
     _pin = os.open(_stage, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY)
+    if not _stage_dir_is_ours(launch, _pin):
+        os.close(_pin)
+        sys.exit(
+            "sandbox: BLOCKED -- the private stage for the unreadable mask "
+            "over %s was replaced before it could be used. Lower "
+            "agent.sandbox to run without this control deliberately." % what
+        )
     try:
         _err = _mount_private_tmpfs(launch, ("/proc/self/fd/%d" % _pin).encode())
     finally:
@@ -1395,6 +1403,26 @@ def _retire_unreadable_stage(launch, sealed, what):
         pass
 
 
+def _created_document(launch, f, pinned):
+    """What Kiro Crew created at the policy file *f*, or b"" when *pinned* holds more.
+
+    Read from the pinned object, so the answer is about the file the mask covers. A copy
+    of the document says that no policy is set, where an empty file reads as a broken one.
+    A file this user may not read is masked all the same, with an empty file.
+    """
+    document = launch.created_documents.get(f, "").encode()
+    if not document:
+        return b""
+    try:
+        fd = os.open("/proc/self/fd/%d" % pinned, os.O_RDONLY)
+        try:
+            return document if os.read(fd, len(document) + 1) == document else b""
+        finally:
+            os.close(fd)
+    except OSError:
+        return b""
+
+
 def mask_sensitive_files(launch):
     """Bind an empty file over each sensitive file; unreadable leaves get a mode-0 one.
 
@@ -1404,16 +1432,27 @@ def mask_sensitive_files(launch):
     on it rather than carrying zero bytes out as its content: after the bind, a
     read-only remount makes chmod through the masked name fail with EROFS, and the stage
     tmpfs is detached, or covered where the detach is refused, so the read-only bind is
-    the only way left to the inode. Restores dumpability once every file mask is in
-    place.
+    the only way left to the inode. A policy file that holds only the document Kiro Crew
+    created gets a read-only copy of it with no other name (:func:`_created_document`).
+    Restores dumpability
+    once every file mask is in place.
     """
+    _copies = set()
     for f in launch.sensitive_files:
         _file_fd, _file_target = _pin_mount_path(
             launch, _path_bytes(f), stat.S_ISREG, require_present=_mask_required(launch, f)
         )
         if _file_target is None:
             continue
+        _pinned_st = os.fstat(_file_fd)
+        _pinned_id = (_pinned_st.st_dev, _pinned_st.st_ino)
+        if _pinned_id in _copies:
+            # A second spelling of a name that shows its copy already.
+            os.close(_file_fd)
+            _verify_masked_name(launch, _path_bytes(f), _pinned_id, f)
+            continue
         _sealed = None
+        _document = b""
         try:
             if os.path.basename(f) in launch.unreadable_masks:
                 _sealed = _open_unreadable_stand_in(launch, f)
@@ -1421,7 +1460,14 @@ def mask_sensitive_files(launch):
                 _empty_st = os.fstat(_sealed[0])
                 _empty_src = ("/proc/self/fd/%d" % _sealed[0]).encode()
             else:
+                _document = _created_document(launch, f, _file_fd)
                 fd, empty_path = _stand_in_mkstemp(launch)
+                if _document:
+                    try:
+                        os.write(fd, _document)
+                    except OSError:  # no space: the empty file needs none
+                        os.ftruncate(fd, 0)
+                        _document = b""
                 # ``mkstemp`` hands back the descriptor of the file it created, which is
                 # the stand-in's identity pinned already; no second resolution.
                 _empty_st = os.fstat(fd)
@@ -1432,7 +1478,7 @@ def mask_sensitive_files(launch):
             _mount_or_die(
                 launch, _empty_src, _file_target, _MS_BIND, "hiding sensitive file %s" % f
             )
-            if _sealed is not None:
+            if _sealed is not None or _document:
                 # The remount names the NAME, not the pinned descriptor: that descriptor
                 # still refers to the mount underneath the bind. _verify_masked_name runs
                 # after it, so a name swapped before the remount still refuses the spawn.
@@ -1441,8 +1487,22 @@ def mask_sensitive_files(launch):
                     _path_bytes(f),
                     _path_bytes(f),
                     _MS_REMOUNT | _MS_BIND | _MS_RDONLY | _locked_mount_flags(_path_bytes(f)),
-                    "sealing unreadable mask %s" % f,
+                    "sealing the mask %s" % f,
                 )
+            if _document:
+                _copies.add(_empty_id)
+                # The stand-in root can be a shared directory the sandbox writes to. With
+                # its name gone, the read-only bind is the only way to the copy.
+                try:
+                    os.unlink(empty_path)
+                except FileNotFoundError:
+                    pass  # the host emptied the directory first
+                except OSError as exc:
+                    sys.exit(
+                        "sandbox: BLOCKED -- could not remove the second name of the "
+                        "read-only copy over %s (%s). Lower agent.sandbox to run without "
+                        "this control deliberately." % (f, exc)
+                    )
         finally:
             os.close(_file_fd)
         _verify_masked_name(launch, _path_bytes(f), _empty_id, f)

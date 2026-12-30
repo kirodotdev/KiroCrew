@@ -50,6 +50,7 @@ class TestCodexStubInstanceEnv:
         monkeypatch.setattr(session_mcp, "_mcp_registry_mode", lambda: False)
         monkeypatch.setenv("KIROCREW_BOUND_PORT", str(OWNER_PORT))
         monkeypatch.delenv("KIROCREW_PORT", raising=False)
+        monkeypatch.setenv("KIROCREW_BOUND_HOST", "::1")
         helpers._write_spec(
             agents,
             servers={"kirocrew-core": dict(helpers._CORE), "echo-mcp": {"command": "/bin/e"}},
@@ -77,6 +78,7 @@ class TestCodexStubInstanceEnv:
         core = {p["name"]: p["value"] for p in by_name["kirocrew-core"]["env"]}
         echo = {p["name"]: p["value"] for p in by_name["echo-mcp"]["env"]}
         assert core.get("KIROCREW_BOUND_PORT") == str(OWNER_PORT)
+        assert core.get("KIROCREW_BOUND_HOST") == "::1"
         assert core.get("KIROCREW_STUB_SESSION_TOKEN") == "tok"
         # Instance only: the stub names its session by token, never by key.
         assert "KIROCREW_SESSION_KEY" not in core
@@ -97,6 +99,7 @@ class TestCodexStubInstanceEnv:
         monkeypatch.setenv("KIROCREW_BOUND_PORT", str(OWNER_PORT))
         monkeypatch.delenv("KIROCREW_PORT", raising=False)
 
+        monkeypatch.delenv("KIROCREW_BOUND_HOST", raising=False)
         env = identity.control_plane_instance_env(label="codex")
         assert env == {"KIROCREW_HOME": home, "KIROCREW_BOUND_PORT": str(OWNER_PORT)}
 
@@ -113,3 +116,13 @@ class TestCodexStubInstanceEnv:
             "KIROCREW_HOME": home,
             "KIROCREW_BOUND_PORT": str(OWNER_PORT),
         }
+
+    def test_an_unpaired_host_does_not_describe_the_fallback_port(self, monkeypatch):
+        from kiro_crew.providers.mirrors import identity
+
+        monkeypatch.delenv("KIROCREW_BOUND_PORT", raising=False)
+        monkeypatch.setenv("KIROCREW_BOUND_HOST", "::1")
+        monkeypatch.setenv("KIROCREW_PORT", str(OWNER_PORT))
+        env = identity.control_plane_instance_env(label="codex")
+        assert env["KIROCREW_BOUND_PORT"] == str(OWNER_PORT)
+        assert "KIROCREW_BOUND_HOST" not in env

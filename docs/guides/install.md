@@ -222,7 +222,8 @@ interpreter. The selected channel is recorded to `~/.kiro/crew/channel`.
 Before it downloads anything, the installer checks free space. It stops, naming
 the directory, when the disk beside the data home (where the managed venv and
 Python go) has less than about 1800 MB free or the temp directory has less than
-about 400 MB (set `TMPDIR` to use another). A step that still runs out of space
+about 400 MB (set `TMPDIR` to use another). An update of a managed venv asks for
+the same 1800 MB beside the data home before it downloads anything. A step that still runs out of space
 says so in plain words, and a failed first install removes the managed venv it
 started. The Python it downloaded to `~/.kiro/crew-python` stays, so a re-run
 does not fetch it again.
@@ -356,7 +357,9 @@ reset would discard the local commits; `kirocrew update --force` discards them
 deliberately. A clone that is only ahead is reported up to date. A detached
 checkout, such as a release tag, is on no branch: `kirocrew update` moves it to
 the first of `main`, `mainline` and `master` that `origin` has, and refuses <!-- wokeignore:rule=master -->
-when `origin` has none of them. A checkout detached exactly at a release tag can
+when `origin` has none of them. When the release has commits that branch lacks, the
+update is refused and names both ways on: `kirocrew update --force` moves to the
+branch, and the release tag keeps the release's commits. A checkout detached exactly at a release tag can
 instead take `kirocrew update --release VERSION`, which fetches only the release
 tag of VERSION and moves to it, and does nothing when the checkout is already on
 that release or a newer one; this is what **Update** runs on a cloud crew from a
@@ -657,10 +660,12 @@ updates** on the About page), which hands the package to `dpkg` / `rpm`. That ne
 elevation prompt (`pkexec` or `sudo`) at install time — it is the package
 manager doing the write, not the app. If that install fails, the app
 quits without installing and without a message (updates never pop up). The
-`sudo dpkg -i` / `sudo rpm -U` command that installs the downloaded package by
+`sudo dpkg -i` / `sudo dnf install` command that installs the downloaded package by
 hand is written to `gateway-launch.log` in the app's log folder
 (`~/.config/kirocrew-desktop/logs/` for the stable app), and the same update is
-offered again at the next launch. `sudo apt remove kirocrew` /
+offered again at the next launch. A copy that an older version restarted after an update
+cannot ask for the password: About then says to quit the app and open it from the
+applications menu before you install. `sudo apt remove kirocrew` /
 `sudo dnf remove kirocrew` uninstalls; see
 [Uninstalling](#uninstalling) for what happens to your data.
 
@@ -1277,7 +1282,9 @@ This writes `/etc/apparmor.d/kirocrew-launcher`, granting the same single
 kernel can apply it at exec time with no cooperation from the process. The
 backend the app spawns inherits it. It is the same mechanism stock Ubuntu uses
 for `/etc/apparmor.d/chrome`, `brave`, `1password` and `Discord`.
-`kirocrew sandbox remove-profile` unloads and removes it.
+`kirocrew sandbox remove-profile` unloads and removes it. Without sudo rights,
+run `install-profile` anyway: it prints one command for an administrator to run, or
+names the profile that is there already and has to be removed first.
 
 Three things the command refuses to do, because an attachment is a permission
 grant keyed on a path:
@@ -1292,7 +1299,9 @@ grant keyed on a path:
 - **A world-writable location** (`/tmp`, `/var/tmp`, `/dev/shm`, `/run`, or any
   directory in the path whose permissions let others write). Anyone with a local
   account could put their own file at that path and inherit the grant. Keep the
-  AppImage somewhere durable such as `~/Applications`. This also rules out the
+  AppImage somewhere durable such as `~/Applications`. On Ubuntu a file or folder
+  you make is group-writable, so the command refuses both and prints the one
+  `chmod go-w` line that clears them. This also rules out the
   AppImage's own `/tmp/.mount_XXXXXX` runtime directory, which is a fresh random
   path on every launch and could never match twice.
 - **A shared interpreter** such as `/usr/bin/python3`. That would grant
@@ -1337,7 +1346,8 @@ sandbox probe names the failing step so you can tell them apart:
 | `unshare(CLONE_NEWUSER)` fails `ENOSPC` / `EUSERS` and `/proc/sys/user/max_user_namespaces` reads `0` (token `userns_cap_zero`) | User namespaces are disabled: `user.max_user_namespaces=0`, a deliberate hardening setting on CIS-hardened and IT-managed hosts | Check with whoever manages the host, then raise it (`sudo sysctl -w user.max_user_namespaces=15000`) and persist it in a file under `/etc/sysctl.d/`. On ENOSPC the result is not cached, so no restart is needed once the value is raised. On EUSERS the result is cached for the life of the gateway, so restart the gateway after raising the value. |
 | `unshare(CLONE_NEWUSER)` fails `ENOSPC` / `EUSERS` and that file reads non-zero or cannot be read (token `max_user_namespaces`) | The per-user cap was reached, or (`ENOSPC` only) momentary resource pressure | Retry; if it keeps happening, raise that sysctl |
 | `unshare` fails and `kernel.unprivileged_userns_clone=0` | Debian-family legacy knob (defaults to 1 since Debian 11) | Set it to 1 |
-| `unshare` fails `EINVAL` / `ENOSYS` | Kernel built without `CONFIG_USER_NS` | None short of a different kernel |
+| `unshare` fails `EINVAL` / `ENOSYS` (token `no_user_ns`) | Kernel built without `CONFIG_USER_NS` | None short of a different kernel |
+| `unshare` fails `EINVAL` / `ENOSYS` on WSL (token `wsl_no_user_ns`) | WSL 1 has no user namespaces, or a WSL 2 custom kernel was built without `CONFIG_USER_NS` | WSL 1: back up your files, then run `wsl --set-version <distribution name> 2` in Windows PowerShell, with the name `wsl -l -v` lists. WSL 2 custom kernel: use one built with `CONFIG_USER_NS` |
 | Fails inside Docker/Podman | The container's seccomp filter denies `unshare` | Container run flags, **not** host config |
 | Both `unshare` steps pass, `mount(MS_REC\|MS_PRIVATE)` on `/` fails `EACCES` (or `EPERM`) | The container runtime's default AppArmor profile (`deny mount`), or a seccomp filter without `mount`; the Kubernetes default on AppArmor nodes | `--security-opt apparmor=unconfined` / Pod `appArmorProfile: Unconfined` plus a seccomp profile permitting `unshare` and `mount`, or `agent.sandbox_allow_unsandboxed_exec=true` — see [Kubernetes and AppArmor](docker.md#kubernetes-and-apparmor) |
 | RHEL/Fedora/Rocky/AL2023 | SELinux, not AppArmor | userns is enabled there; the profile is inert |
@@ -1354,7 +1364,7 @@ sb.reset_backend(); print(sb.detect_backend(), sb._last_unshare_failure)"
 dashboard's **Sandbox unavailable** screen names the mechanism and the command
 for it directly — the probe classifies the failing step into one of
 `apparmor_userns`, `userns_cap_zero`, `max_user_namespaces`, `userns_denied`,
-`no_user_ns` or `mount_denied`, which is the row of the table above that applies
+`no_user_ns`, `wsl_no_user_ns` or `mount_denied`, which is the row of the table above that applies
 to you.
 
 ## Troubleshooting

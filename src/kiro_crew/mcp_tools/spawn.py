@@ -230,6 +230,14 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     tasks = args.get("tasks")
     task = args.get("task")
 
+    # The batch arm reads ``tasks`` alone, so a ``task`` beside it (a shared
+    # instruction, say) would reach no subagent and nobody would know.
+    if tasks and task and task.strip():
+        return (
+            "Error: give task or tasks, never both. Nothing was started. Write what every "
+            "task needs to know into each entry of tasks, and leave task out."
+        )
+
     # Support both single task and batch tasks. A ``tasks`` entry is a prompt
     # string or an object carrying per-task overrides; both
     # normalise to (prompt, overrides) here so the dispatch loop has one shape.
@@ -704,10 +712,9 @@ def _spawn_run_receipt(
         elif parent_session:
             if can_work:
                 spawn_lines.append(
-                    "\nAdvance only your ready, non-overlapping parent work for a short bounded "
-                    "step (at most one minute), then END YOUR TURN so queued completion events "
-                    "can be delivered. If no such work remains, reply with one line saying what you "
-                    "started, then END YOUR TURN. "
+                    "\nParent work is supported: go on with your own ready work that no child has, for "
+                    "as long as there is any. Then reply with one line saying what you started and "
+                    "END YOUR TURN: completion events reach you only after it. "
                     "Do not poll, duplicate child work, or claim the task is complete."
                 )
             else:
@@ -1105,6 +1112,8 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls  # noqa: F401
     from kiro_crew.spawn_label import SPAWN_LABEL_MAX_CHARS  # noqa: F401
     from kiro_crew.subagent_ending import (  # noqa: F401
+        START_REJECTED_NOTE,
+        START_REJECTED_ORIGIN,
         STOPPED_AS_IT_FINISHED,
         STOPPED_BEFORE_COMPLETING,
     )

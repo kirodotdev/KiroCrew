@@ -271,8 +271,13 @@ async def test_events_start_only_with_a_usable_wake_store_and_are_published_once
         is None
     )
 
+    from kiro_crew.dashboard import mcp_watch_turns
+
+    bound_at_start: list[bool] = []
+
     async def started(self: Any) -> None:
-        return None
+        # A wake sent as the source starts finds its watch's turn observer bound.
+        bound_at_start.append(mcp_watch_turns._SOURCE == [self])
 
     monkeypatch.setattr(McpSource, "start", started)
     monkeypatch.setattr("kiro_crew.scheduling.chat_wakes.entry_error", lambda entry: "")
@@ -283,6 +288,7 @@ async def test_events_start_only_with_a_usable_wake_store_and_are_published_once
     assert found is not None and state._mcp_events is found
     assert found.servers() == frozenset({"fake"})
     await found.close()
+    assert bound_at_start == [True] and mcp_watch_turns._SOURCE == []
 
 
 @pytest.mark.asyncio
@@ -369,6 +375,18 @@ async def test_with_event_subscriptions_off_a_sources_listing_reads_nothing() ->
     off = _state(None)
     said = await answer(off, "s1", CHAT, {"op": "list", "kind": "sources"}, binding=BINDING)
     assert said == "MCP event subscriptions are off on this Kiro Crew."
+
+
+@pytest.mark.asyncio
+async def test_a_switch_that_is_on_while_nothing_runs_is_not_called_off(monkeypatch) -> None:
+    from kiro_crew.config import KiroCrewConfig
+
+    cfg = KiroCrewConfig()
+    cfg.mcp_gateway.event_subscriptions.enabled = True
+    monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls: cfg))
+    said = await answer(_state(None), "s1", CHAT, {"op": "subscribe"}, binding=BINDING)
+    assert "are off" not in said
+    assert "channel_servers.wakes" in said and "mcp_gateway.stub_servers" in said
 
 
 def test_a_sources_answer_keeps_whole_entries_and_a_next_that_reads_on() -> None:

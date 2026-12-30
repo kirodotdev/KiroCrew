@@ -9,6 +9,7 @@ import { api } from '../../api/client'
 import { sendTurn } from '../../chat-core/transport/sendTurn'
 import { sendFailureCopy } from '../../chat-core/transport/receiptCopy'
 import ErrorNotice, { ErrorNoticeMenuItem } from '../../components/ErrorNotice'
+import { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import { announceSentIn } from '../../hooks/useTranscriptAnnouncement'
 import SessionActionsMenu from '../../components/SessionActionsMenu'
 import SearchMenuRow from '../../components/chatHistorySearch/SearchMenuRow'
@@ -74,6 +75,9 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
   // Controlled open state: lets the colour-swatch row (not a Radix menu item)
   // close the menu after a pick, via the onColorPicked hook passed below.
   const [open, setOpen] = useState(false)
+  // Rename and Search each open a field that takes focus; the closing menu must
+  // not take it back.
+  const menuLayer = useMenuOpensDialog()
   // MCP server list is fetched lazily when its submenu opens (driven by the
   // Radix Sub's open state).
   const [mcpOpen, setMcpOpen] = useState(false)
@@ -210,7 +214,7 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
           </button>
         )}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="min-w-[180px]">
+      <DropdownMenuContent align="start" className="min-w-[180px]" onCloseAutoFocus={menuLayer.onCloseAutoFocus}>
         {newSessionHere && (
           <>
             <DropdownMenuItem data-testid="mobile-new-session-here" disabled={newSessionHere.disabled} onSelect={newSessionHere.onSelect}>
@@ -221,7 +225,7 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
         )}
         {activeSlot && onOpenSearch && (
           <>
-            <SearchMenuRow onSelect={onOpenSearch} testId="chat-header-search" />
+            <SearchMenuRow onSelect={() => menuLayer.openField(onOpenSearch)} testId="chat-header-search" />
             <DropdownMenuSeparator />
           </>
         )}
@@ -314,7 +318,7 @@ export function ChatHeaderMenu({ activeSlot, agent, onReveal, onRename, onAutoTi
           ) : undefined}
           onReveal={onReveal}
           onAutoTitle={onAutoTitle}
-          onRename={onRename}
+          onRename={onRename && (() => menuLayer.openField(onRename))}
           // The header controls its own menu, so close it after a colour pick.
           onColorPicked={() => setOpen(false)}
         />

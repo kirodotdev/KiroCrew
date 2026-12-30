@@ -799,7 +799,7 @@ two reasons:
 
 | Reason | Actions |
 |---|---|
-| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `members.dashboard_summary_on` (turning a page summary on; turning it off is open), `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `chat_questions.answer` (reading, too, a question a chat waits on, through the Crew API), `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write`, `subagent.steer_keeps_chat_mode` (a steer stays open; the run it steers stops following its chat's mode, since a dashboard steer names no session the run belongs to) |
+| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `webhooks.connections` (reading the list is open), `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `members.dashboard_summary_on` (turning a page summary on; turning it off is open), `saved_credentials.write`, `yolo.acknowledge`, `job_deny_rules.allow`, `routines.start` (a job that works in the owner's apps: start it, resume it, set it on Trust; the agent of a turn that runs a teammate's words is refused too, and any other job is open), `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `api_access.manage`, `chat_questions.answer` (reading, too, a question a chat waits on, through the Crew API), `gateway_settings.access` (reading, too, the gateway-wide settings through the Crew API), `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write`, `subagent.steer_keeps_chat_mode` (a steer stays open; the run it steers stops following its chat's mode, since a dashboard steer names no session the run belongs to) |
 | It destroys something of the owner's that nothing here can restore | `session.delete`, `sessions.clear`, `session_trash.empty`, `bot.delete`, `artifact.delete`, `artifact_folder.delete_contents`, `library.delete` (skills, prompts, steering files, agent templates, knowledge), `app_data.delete` (an uninstall with `purge_data`), `remote_crew.delete` |
 
 An action with no row is a teammate's too. The second reason covers work and history: a
@@ -865,7 +865,11 @@ so a handler that asks it gets the same answer. Two kinds of request pass on:
   (409 `source_changed` once someone confirmed it) and removes no other entity.
 
 A card's step is held against its whole plan first (`teammate_may_run_plan`): a plan with a
-step the teammate may not take is refused at its first step, so it never stops halfway.
+step the teammate may not take is refused at its first step, so it never stops halfway. A step
+on a job is left to the job's own handler (`ROUTINES_START` alone, no other row with
+`held_in`): the step is the teammate's own request, and only the handler knows whether the job
+is a routine. So an "Update schedule" card applies for them on any job, and no card can set
+Trust.
 
 `PATCH /api/config/kirocrew` refuses a teammate 403 `owner_only` on a key
 `owner_rule_for_config_key` covers: `config.access` is the `dashboard.shared_crew`,
@@ -909,7 +913,8 @@ with what is saved, searches every source and adds servers from them. A cron job
 vault value to a job. Start now (`POST /api/chat/slots/{slot}/start-now`, §4 Start now)
 trades another person's wait for the caller's. A backup holds the raw config and an import replaces it. Turning
 Remote Control off shuts every person out until someone is at the host (the handler
-refuses the owner too on a relayed request, 403 `relay_remote_control_refused`, for the
+refuses the owner too on a relayed request and on the trusted-front port, 403
+`relay_remote_control_refused`, for the
 same reason); reading its state stays open. A tool grant is a teammate's: "Always allow
 this tool" on a card and the MCP list's switch write it for the whole machine, as the
 owner's do. "Always allow" on a chat card stays a
@@ -921,8 +926,10 @@ handler asks for the owner once it reads that field. A remote crew's delete take
 Outside the table, every route the relay refuses a remote caller by its path alone
 (`kiro_relay.limits.remote_route_limit`) is the owner's: remote instances, whose routes
 mint a peer's owner token; Crew's local tokens and sign-in links, the vault, an app
-secret or its exchange, a webhook bearer, a built-in app's own credential mints and the
-relay viewer; shutdown; and a path not in canonical form. Each is a credential that would
+secret or its exchange, a webhook bearer, a built-in app's own credential mints, the
+routes that write a credential (connection mints, an MCP client secret, a cron job's
+secrets, the Kiro API key, the Tailscale credential and invites, the sign-in link
+status) and the relay viewer; shutdown; and a path not in canonical form. Each is a credential that would
 outlive the teammate's access, or the gateway process, so one table holds a teammate on
 any path to the boundary the relay holds every remote caller to. `/api/cloud/*` also
 refuses a teammate on a `kiro_managed_env` job.
@@ -1384,6 +1391,10 @@ says. `token_auth_middleware(ssm_gate=...)` hands every such request to
 | `X-Internal-Secret` header, or a strict internal path | `internal_path` |
 | No valid invite cookie (a malformed one included, whatever bytes it holds), or a revoked or wrong invite | `not_invited` |
 | A valid invite | none |
+
+A guest's open page learns of a revoke from the same refusal: once its WebSocket is
+closed, `useDashboardHealthProbe` reads `ssm_refused` from `/api/status` and reloads, so
+the guest sees the "You can't open this Crew" page and not the gateway-offline notice.
 
 A dashboard token, cookie or app token on this port means nothing. An admitted
 request is the dashboard user `ssm:<invite id>` (never the owner subject), carries
@@ -2107,7 +2118,7 @@ A forced turn counts in `root_active` and the Crew total like any other, so the 
 
 Apps reach Start now only through `ChatSlotSDK.start_now(state, slot)` (App SDK level 116, `apps/chat_slot_start_now.py`); the route keeps refusing an app token. The SDK applies `stop_turn`'s check (`_require_live`): a slot that is not the app's own live slot, the owner's chats and another app's included, answers the route's uniform `slot_not_found` body and forces nothing; its audit row's `code` is `slot_not_found`, as the route's unknown slot's is, while the metric keeps `not_queued`. On its own slot it takes the slot's waiting turn (`admission_entry.slot_work_id`), never a parked follow-up or the turn it waits behind, so those answer `not_queued`; it calls `start_now` with the caller `app`, records the attempt as the route does with the app's principal, and answers the route's JSON body (`admission_start_now.outcome_body`, which the route's 200 body also comes from). An app's slots run as the automation person, so the charge-back lands there. No Crew API scope reaches the owner's chats for this (RFC decision 6).
 
-**Dashboard.** The slot row carries `admission_work_id`, the waiting turn's id (`admission_entry.pending_work_id`, `""` when none waits). `StartNowButton` (`website/src/pages/chat/shared-crew/`) sits on the sidebar row's queued line and on the waiting user message's line (`QueuedSendLabel`), and posts that slot id. `QueuedSendLabel` also selects Cancel, its revision and its reason by that id; without a matching queued chat-turn item it offers no Cancel. A parked follow-up is broadcast as a later `user` row carrying `meta.queuedEntryId` and its parked work id in `meta.sharedCrewWork` (`admission_entry.QUEUED_WORK_META_KEY`, copied from the queue entry by `responsive_chat.write_row_at_send`). The slot row also carries `admission_queue_ids`, the queue ids of the drained sends the waiting turn runs (`admission_entry.pending_queue_ids`, `[]` for a turn queued at send time): `turn_gate.queued_work` records the drained entries' ids and `gate_turn` hands them to `admitted_chat_turn`, which keeps them while the turn waits and drops them, unless a successor replaced them, once it starts or ends. `queuedAdmissionRow` puts the action on the newest `user` row whose `queuedEntryId` is one of those ids, the row `responsive_chat.reusable_row` anchors a merged turn on. That also holds when the drain re-admitted a merge under a new work id (`admit_turn`), which no row names. With no such row it takes the `user` row whose `sharedCrewWork` equals `admission_work_id`, which is a follow-up the drain's `start_parked` queued for admission unchanged; with neither it takes the newest `user` row without `queuedEntryId`, so a follow-up still parked behind the waiting turn does not take the action from it. It reads no turn end, so a recovery's second `turn_stats` reply or an attachment drained alone before a merge cannot move the action. A gateway that sends no `admission_queue_ids` cannot tell a merged drain from a turn queued at send time, so unless a row's `sharedCrewWork` names the waiting turn the message line shows no Start now or Cancel; the sidebar row's button, which needs only `admission_work_id`, still shows. A gateway without `admission_work_id` gets no button. It renders only while `useOwnerOnlyAction('start_now.use')` lets the viewer through, so a teammate never sees it. An `InfoTip` beside it, also named by the button's `aria-describedby`, says what it costs: the turn runs past the Crew limit, other queued turns keep their place, and up to two can start early at once. A 200 leaves the next row push and the work read to clear the queued state; `start_now_limit` and `memory_floor` keep the button and show an `ErrorNotice` with the agent hand-off. The memory text says the host cannot confirm enough memory, which covers both a below-floor reading and an unavailable reading. Sidebar feedback is a popover (`components/ui/popover`) anchored at the button's left edge, outside the status line's clipping and fixed-height layout; Escape, a press outside it, its Dismiss control and any scroll close it, and Escape and Dismiss give focus back to the button. Its wrapper stops mouse-down and click propagation before the row's selection handler, including while the button is busy. On the message line the notice renders below the Queued / Cancel / Start now row (`feedbackSlot`), so the button keeps its place. `not_queued` only refreshes the work read. A Start now or Cancel request that throws shows `sharedCrew.start_now_failed` or `sharedCrew.cancel_failed`, translated when it renders rather than when it failed, and its agent hand-off carries the request's own report (`reportForError`): the endpoint, status and backend code. `GET /api/shared-crew/capacity` also says `crew_concurrency_set` (the Crew limit is below `NO_CREW_LIMIT`); a teammate's queued line adds "The Crew owner started a turn ahead of the queue." while that is true and `start_now.in_use > 0`, naming no chat or person.
+**Dashboard.** The slot row carries `admission_work_id`, the waiting turn's id (`admission_entry.pending_work_id`, `""` when none waits). `StartNowButton` (`website/src/pages/chat/shared-crew/`) sits on the sidebar row's queued line and on the waiting user message's line (`QueuedSendLabel`), and posts that slot id. `QueuedSendLabel` also selects Cancel, its revision and its reason by that id; without a matching queued chat-turn item it offers no Cancel. A parked follow-up is broadcast as a later `user` row carrying `meta.queuedEntryId` and its parked work id in `meta.sharedCrewWork` (`admission_entry.QUEUED_WORK_META_KEY`, copied from the queue entry by `responsive_chat.write_row_at_send`). The slot row also carries `admission_queue_ids`, the queue ids of the drained sends the waiting turn runs (`admission_entry.pending_queue_ids`, `[]` for a turn queued at send time): `turn_gate.queued_work` records the drained entries' ids and `gate_turn` hands them to `admitted_chat_turn`, which keeps them while the turn waits and drops them, unless a successor replaced them, once it starts or ends. Beside them it carries `admission_row_mid`, the `meta.mid` of the row the waiting turn runs on (`admission_entry.pending_row_mid`, `""` when none waits): `gate_turn` reads it off the drain's `_current_message`, and `admitted_chat_turn` keeps and drops it with the queue ids. `queuedAdmissionRow` puts the action on the `user` row with that `meta.mid` first. A merge whose last entry is a steer the previous turn never took (`steer_queue` requeues it) runs on the steer's own row, which was written when the steer was sent and so carries no `queuedEntryId`. Without that mid, or when no loaded row has it, `queuedAdmissionRow` puts the action on the newest `user` row whose `queuedEntryId` is one of those ids, the row `responsive_chat.reusable_row` anchors a merged turn on. That also holds when the drain re-admitted a merge under a new work id (`admit_turn`), which no row names. With no such row it takes the `user` row whose `sharedCrewWork` equals `admission_work_id`, which is a follow-up the drain's `start_parked` queued for admission unchanged; with neither it takes the newest `user` row without `queuedEntryId`, so a follow-up still parked behind the waiting turn does not take the action from it. It reads no turn end, so a recovery's second `turn_stats` reply or an attachment drained alone before a merge cannot move the action. A gateway that sends no `admission_queue_ids` cannot tell a merged drain from a turn queued at send time, so unless a row's `sharedCrewWork` names the waiting turn the message line shows no Start now or Cancel; the sidebar row's button, which needs only `admission_work_id`, still shows. A gateway without `admission_work_id` gets no button. It renders only while `useOwnerOnlyAction('start_now.use')` lets the viewer through, so a teammate never sees it. An `InfoTip` beside it, also named by the button's `aria-describedby`, says what it costs: the turn runs past the Crew limit, other queued turns keep their place, and up to two can start early at once. A 200 leaves the next row push and the work read to clear the queued state; `start_now_limit` and `memory_floor` keep the button and show an `ErrorNotice` with the agent hand-off. The memory text says the host cannot confirm enough memory, which covers both a below-floor reading and an unavailable reading. Sidebar feedback is a popover (`components/ui/popover`) anchored at the button's left edge, outside the status line's clipping and fixed-height layout; Escape, a press outside it, its Dismiss control and any scroll close it, and Escape and Dismiss give focus back to the button. Its wrapper stops mouse-down and click propagation before the row's selection handler, including while the button is busy. On the message line the notice renders below the Queued / Cancel / Start now row (`feedbackSlot`), so the button keeps its place. `not_queued` only refreshes the work read. A Start now or Cancel request that throws shows `sharedCrew.start_now_failed` or `sharedCrew.cancel_failed`, translated when it renders rather than when it failed, and its agent hand-off carries the request's own report (`reportForError`): the endpoint, status and backend code. `GET /api/shared-crew/capacity` also says `crew_concurrency_set` (the Crew limit is below `NO_CREW_LIMIT`); a teammate's queued line adds "The Crew owner started a turn ahead of the queue." while that is true and `start_now.in_use > 0`, naming no chat or person.
 
 ### Accepted work, revalidation and recovery
 
@@ -2582,7 +2593,8 @@ Rules:
    409 `{"error", "code": "composer_locked", session_key, holder (public), lease}`
    and nothing is accepted. A steer into a running turn passes, and Stop is a
    separate route, so a locked collaborator can still steer or stop the turn that
-   is running. An app or automation send has no composer and is not held by
+   is running. A typed command (`/goal`, `/compact`) sent as a steer is queued, so
+   it is held like any queued send. An app or automation send has no composer and is not held by
    the lease; it may ask to wait for a draft (*Waiting for a draft*).
    First-submit-wins (below) stays the backstop for the moment a lease ends.
 6. A personal Crew never locks: the only person is the operator, who is always
@@ -2658,7 +2670,9 @@ session_key, revision, last}` and every accepted send pushes the same body as a
 running turn too, so a frame that lands after the press never raises it. A tab reads
 the send state for every open session whatever the capabilities, and a send whose
 revision was unknown at the press joins that read (`ensureSendRevision`, up to 1.5 s), then goes without a
-base. A session the send itself creates starts at revision 0. A frame or a read
+base. Since a send can wait for it, a session's first send-state read is a front read
+(`api/readGate.ts`): a page load has about thirty reads in line, and in line order a message
+sent in the first seconds left only after them, or after the 1.5 s. A session the send itself creates starts at revision 0. A frame or a read
 only raises the tab's revision; a `send_race` conflict answer replaces it with the
 host's `current_revision`, even when lower, so a tab open across a host restart
 (the host counts from zero again) recovers on its first conflict and Send now goes
@@ -2730,7 +2744,7 @@ that never learned a revision sends none and is not compared.
 | a chat send with `base_revision` | 409 `send_race` with `winner` and `current_revision` when another principal's send was accepted after it |
 | `GET /api/shared-crew/typing-lease?session_key=` | who holds the session's typing lease (dashboard users only) |
 | `POST /api/shared-crew/typing-lease/takeover` `{session_key}` | requires `KIROCREW_SHARED_CREW_PREVIEW=1` (else 404): the caller takes the lease; the new lease body, with `ended: "taken_over"`, `taken_over_from` and `taken_over_from_ids` when it moved; 403 `forbidden` (not a dashboard user) or `not_admitted` (actor cannot hold a lease), 400 `invalid_session_key`, 404 `unknown_session` |
-| a chat send while someone else types | 409 `composer_locked` with `holder` and `lease`; a steer into a running turn is not held |
+| a chat send while someone else types | 409 `composer_locked` with `holder` and `lease`; a steer into a running turn is not held, a typed command is |
 | `GET /api/shared-crew/tailscale/invites` | owner: `connected`, `tailnet`, key expiry, `invites`, `members`, `sync` (§2 Tailscale invites) |
 | `POST /api/shared-crew/tailscale/invites` `{emails, multi_use, alias, avatar_id}` | owner: the created `invites` |
 | `POST /api/shared-crew/tailscale/invites/{id}/resend` | owner: `{resent: true}` |
@@ -2852,7 +2866,7 @@ The sidebar's interrupted-session count is unchanged.
 | `admitted`, `running`, `cancelling`, `reconciling` | the chat's running turn | sent |
 | `completed`, `failed`, `expired`, `cancelled`, `unknown_outcome` | the transcript; no extra label | sent |
 | `rejected` | refusal notice by the composer, with whose limit and the next step | restored |
-| lost send race (`send_race`, never an `OperationState`) | notice above the composer: "X sent first", "Send after X's message" (the Send now action), Dismiss; no bubble or error row | restored |
+| lost send race (`send_race`, never an `OperationState`) | notice above the composer: "X sent first", "Send after X's message" (the Send now action; it does nothing while a new chat is being made, as Send is held then), Dismiss; no bubble or error row | restored |
 | someone else typing (typing lease, never an `OperationState`) | composer read-only, button row replaced by "X is typing…"; Stop and Steer stay for a running turn; with `KIROCREW_SHARED_CREW_PREVIEW=1`, a Take over button | kept, read-only |
 | someone took the lease over from this person (preview only) | composer read-only, "X took over typing" in the banner, Take over to take it back | kept, read-only |
 | this person took the lease over (preview only) | composer unlocks once the lease is re-read | kept, editable |
@@ -2920,6 +2934,9 @@ Once the open is redeemed, a request whose cookie is missing or wrong, one that 
 valid UTF-8 included, gets the closed page (401) and a `denied` SEL row.
 The gateway dials the relay through the proxy the environment names (`HTTPS_PROXY`,
 `NO_PROXY`; `relay_client/proxy_env.py`'s `env_proxy_for`), as the Crew list and lease calls do.
+The value is normalized by `http_proxy.usable_proxy`: a bare `host:port` gets `http://`, and a
+`socks5://` or schemeless password-bearing value raises `ProxyUnavailable`, so the dial fails
+naming that reason instead of handing aiohttp a value it cannot use.
 Each relayed page gets one gateway-served same-origin script (`/.kcr/watch.js`)
 that holds `/.kcr/alive` open; the gateway answers it the moment the open is
 dropped (sign-out, sign-in, account change), or the sign-in it compares on each

@@ -545,10 +545,10 @@ def write_episodic_outcome(
             # caches after its own commit (``memory_copy_job.drop_caches``).
             _episodic_search.patch_episodic_scoring(self, inserted=mem_id)
         if embedding_blob is not None and self._faiss_index is not None:
-            vec = np.frombuffer(embedding_blob, dtype=np.float32).reshape(1, -1)
+            row = np.frombuffer(embedding_blob, dtype=np.float32).reshape(1, -1)
             self._faiss_id_map.append(mem_id)
             try:
-                self._faiss_index.add(vec)  # type: ignore[attr-defined]
+                self._faiss_index.add(row)  # type: ignore[attr-defined]
             except Exception:
                 self._faiss_id_map.pop()  # roll back partial add — keep in sync
                 raise

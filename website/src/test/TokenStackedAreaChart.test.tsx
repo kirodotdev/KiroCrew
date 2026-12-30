@@ -283,7 +283,7 @@ describe('TokenStackedAreaChart', () => {
     // The slider's value text reads the same label out.
     expect(screen.getByRole('slider')).toHaveAttribute('aria-valuetext', expect.stringContaining('Started by Oct 4'))
     expect(screen.getByTestId('usage-series-cohort-caption')).toHaveTextContent(
-      'Layers group spend by the week each session was first seen in this window; a session that began earlier counts from its first turn here, so the oldest layer, “Started by” a date, also holds older sessions.',
+      'Layers group spend by the week each session was first seen in this window. A session that began earlier counts from its first turn here. The oldest layer, “Started by” a date, also holds those older sessions.',
     )
   })
 

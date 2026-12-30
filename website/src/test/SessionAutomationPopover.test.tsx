@@ -280,7 +280,7 @@ describe('SessionAutomationPopover', () => {
     )
   })
 
-  it('surfaces a failed cold snapshot while leaving the server-guarded legacy fallback enabled', () => {
+  it('surfaces a failed cold snapshot in the bounded view and keeps its Start disabled', () => {
     const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
     render(
       <QueryClientProvider client={client}>

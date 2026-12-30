@@ -142,6 +142,7 @@ describe('pages/chat/page owners', () => {
       'useChatEventBridges',
       'useColdFileTabHydration',
       'useOpeningSession',
+      'useNewChatOpening',
       'useComposerChips',
       'usePaneLayoutState',
       'useRegenerate',

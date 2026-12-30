@@ -45,6 +45,12 @@ _OWNER_TARGETS = (*_VISITOR_TARGETS, "/fake-home/.kube")
 @pytest.fixture(autouse=True)
 def _cold_models(_floor_monkeypatch):
     _floor_monkeypatch.setattr(client_claude_file_asks, "_claude_write_ask_rules", lambda: ())
+    # The session's one read builds both sets: the rules above, no row cut first.
+    _floor_monkeypatch.setattr(
+        client_claude_file_asks,
+        "_claude_write_ask_rule_sets",
+        lambda: (client_claude_file_asks._claude_write_ask_rules(), frozenset()),
+    )
     _floor_monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
     _floor_monkeypatch.setattr(
         client_claude_seed, "other_sources_define_available_models", lambda *a, **k: False

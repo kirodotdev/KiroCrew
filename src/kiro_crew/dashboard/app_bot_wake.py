@@ -33,7 +33,7 @@ import logging
 import time
 from typing import Any
 
-from kiro_crew.dashboard import create_rate_limit, mate_thread_wakes
+from kiro_crew.dashboard import create_rate_limit, mate_limited_reports, mate_thread_wakes
 
 #: The envelope one app's wake opens with; the app name follows, then ``"]``.
 WAKE_PREFIX = '[App wake from "'
@@ -152,7 +152,9 @@ async def request_wake(state: Any, app: str, slug: str, ref: str) -> str:
     held = mate_thread_wakes.app_wakes(state)
     refs = held.get(key, {}).get(app, [])
     if ref not in refs and len(refs) >= MAX_PENDING_REFS:
-        # Refused before it is counted or acknowledged, so no accepted ref is dropped.
+        # Refused before it is counted or acknowledged, so no accepted ref is dropped. It
+        # still asks: refs a usage limit held fill the queue, and this sends them after its reset.
+        _ask(state, key, slot)
         return QUEUE_FULL
     if not create_rate_limit.allow_create(
         create_rate_limit.APP_BOT_WAKE, f"{app}/{slug}", now=_now()
@@ -170,8 +172,15 @@ async def request_wake(state: Any, app: str, slug: str, ref: str) -> str:
     refs = held.setdefault(key, {}).setdefault(app, [])
     if ref not in refs:
         refs.append(ref)
-    mate_thread_wakes.schedule_flush(state, key)
+    _ask(state, key, slot)
     return STARTED if ready else QUEUED
+
+
+def _ask(state: Any, key: str, slot: Any) -> None:
+    """Flush *key*'s thread. An ask, as a turn end is: after a usage limit's reset it sends
+    the batch the limit held (:func:`mate_limited_reports.ask_flush`)."""
+    mate_limited_reports.ask_flush(state, key, slot)
+    mate_thread_wakes.schedule_flush(state, key)
 
 
 __all__ = [

@@ -34,6 +34,7 @@ from kiro_crew.dashboard.project_mcp_cards import (
     offer_cards_for_refused_start,
     offer_project_mcp_cards,
 )
+from kiro_crew.dashboard.session_channel import session_channel_id
 from kiro_crew.dashboard.slot_queue_repository import UNREADABLE_SOURCE_CHANNEL
 from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.llm_helpers import _billing_stats
@@ -897,13 +898,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         from kiro_crew.dashboard import crew_api_owner_bot_health
 
         crew_api_owner_bot_health.watch(state, slot)
-        # A crewmate's conductor chat and each of its workers take the
-        # crewmate's Profile Permissions before the provider is claimed, so a
-        # session restored after a restart (slot trust is in memory only) does
-        # not fall back to asking for every tool.
-        from kiro_crew.dashboard.crewmate_approval import seed_for_turn
+        # A crewmate's chat and its workers take its Profile Permissions before the claim,
+        # so one restored after a restart does not fall back to asking for every tool.
+        from kiro_crew.dashboard.crewmate_approval import settle_for_turn
 
-        seed_for_turn(state, slot, loaded_cfg, execution_context)
+        await settle_for_turn(state, slot, loaded_cfg, execution_context)
         # A crewmate's worker runs in the crewmate's own git worktree of the
         # repository this turn is about, unless the edition works it in place.
         from kiro_crew.dashboard.crewmate_worktree_scope import scope_worker_turn
@@ -972,18 +971,6 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             switch_background=not _workflow_turn,
         )
     ).default_model
-    # A linked channel can retain a dashboard-owned key. Resolve both the
-    # dedicated Slack field and any inbound-capable channel-neutral mirror
-    # before provider construction, so a restart cannot erase the dispatcher
-    # signal that distinguishes a linked turn from a direct dashboard turn.
-    # Outbound-only mirrors do not own inbound resume and stay direct turns.
-    _mirror_link = state.sessions.get_mirror_link(session_key)
-    _mirror_resumes = state.sessions.mirror_accepts_inbound(session_key)
-    _provider_channel_id = getattr(slot, "_slack_channel", "") or (
-        getattr(_mirror_link, "channel_id", "")
-        if _mirror_link is not None and _mirror_resumes
-        else ""
-    )
     # The model this turn SELECTS for the session: the slot's own pin, then the
     # crew's pin. With neither, the turn selects nothing and the allocation
     # resolves the default-model ladder itself (the allocation's stamp then
@@ -1005,10 +992,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         cwd=slot.project or None,
         # The chat says when its folder is an earlier run's hidden scratch folder.
         fallback_hidden_cwd=True,
-        # The persisted channel stays separate from the dashboard-owned key
-        # so provider startup can distinguish a linked dispatcher from a
-        # direct dashboard turn.
-        channel_id=_provider_channel_id or None,
+        channel_id=session_channel_id(state.sessions, slot, session_key),
         reasoning_effort_override=slot.reasoning_effort or None,
         start_priority=_turn_priority,
         **_overlay_mark,

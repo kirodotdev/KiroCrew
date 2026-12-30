@@ -260,7 +260,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
     hasRemoteExecutedRow, hiddenFilters, hiddenFolderCount, instanceSessions, isMobile, lane,
     laneSwitchLabel, listNarrowed, manualOrderError, modelFilterInverted, modelFilterRows, newChatError, newChatNotice, nextLane, pinnedOrderError, prStatusRefreshError,
     recentAmountDraft, recentUnitDraft, recentWindowMs, refetchColumns, refetchFolders, remoteSessionsError,
-    renameError, searchRanked, seedError, seedStateLanesMutation, selectRecentPreset, setAllFiltersPaused, toggleFilterPaused,
+    renameError, searchRanked, seedError, seedErrorReport, seedStateLanesMutation, selectRecentPreset, setAllFiltersPaused, toggleFilterPaused,
     setAutoTitleError, setFilterSortOpen, setFolderActionError, setFolderOfflineNotice, setManualOrderError, setModelFilterExcluded, setNewChatError, setNewChatNotice,
     setPinnedOrderError, setPrStatusRefreshError, setRecentAmountDraft, setRenameError, setSeedError, setSlotFilter, setSortKey, setStaleCollapseMs,
     setToggleSaveFailed, showAllFolders, slotFilter, slotSearchActive, sortError, sortKey, staleCollapseMs, tagFilterRows, toggleFilter,
@@ -1373,6 +1373,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
           <ErrorNotice
             title={toggleSaveFailed ? undefined : i18nT('pages.chatSidebar.lane_seed_failed')}
             message={seedError}
+            report={seedErrorReport?.message === seedError ? seedErrorReport.report : undefined}
             askAgent
             onDismiss={() => { setSeedError(''); setToggleSaveFailed(false) }}
             testId="lane-seed-error"

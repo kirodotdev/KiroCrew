@@ -13,9 +13,9 @@ Which windows there are, and their titles, is what accessibility says at that mo
 One whose title is refused or did not come has no name and is not in the list. An app that
 did not answer in time has none either. A request by a name gets one answer for all of these.
 
-Many apps hand out no window of another Space but their focused and their main one. Any other
-there cannot be read or used, so it has no name: the list says how many there are, and a
-request for one says where it is.
+One of another Space that neither its app nor a look by its id gives
+(``other_space_macos``) cannot be read or used, so it has no name: the list says how many there
+are, and a request for one says where it is.
 """
 
 from __future__ import annotations
@@ -148,12 +148,16 @@ class Windows(NamedTuple):
     cut: bool = False
 
 
-def windows_of(app: AppRef, desk: _Desk) -> Windows:
+def windows_of(app: AppRef, desk: _Desk, number: int = 0) -> Windows:
     """*app*'s titled windows, each named, those on the screen first. BLOCKING, and only for an
     app the target policy allows.
 
     None of them when a window on the screen has a refused title, which refuses the whole app
     there, or a title that did not come. One off the screen is left out by itself.
+
+    With *number*, for a call that names this one, no other window of another Space is looked
+    for by its id. Without, for the list, only those with a title: a look takes a moment, and
+    one without is mostly a helper.
     """
     cfg = enable_state.load_policy_config()
     shown, there, here, nowhere = (
@@ -163,8 +167,9 @@ def windows_of(app: AppRef, desk: _Desk) -> Windows:
     if any(policy.title_is_refused(title, cfg) for title in shown.values()):
         return Windows()
     listed = {**shown, **there, **here, **nowhere}
+    far = {number} & there.keys() if number else {i for i in there if there[i] or not desk.titled}
     plain = replace(app, other_space=False, off_screen="")
-    read = window_state_macos.by_accessibility(plain, listed, cfg)
+    read = window_state_macos.by_accessibility(plain, listed, cfg, far)
     usable = {ref.window_id: ref for ref in read.usable}
     missing = {
         i: title
@@ -181,7 +186,11 @@ def windows_of(app: AppRef, desk: _Desk) -> Windows:
     if every is not None:
         # One of this Space was closed: the window list keeps such a one for a while.
         gone = missing.keys() - every
-        away = frozenset(i for i in gone & there.keys() if _is_whole(there[i]))
+        away = frozenset(
+            i
+            for i in gone & there.keys()
+            if _is_whole(other_space_macos.allowed_title_listed(i, app.pid) or "")
+        )
         missing = {i: title for i, title in missing.items() if i in every}
     # One on the screen that the app did not hand out goes by the title in the window list.
     unseen = shown.keys() & missing.keys()
@@ -219,7 +228,7 @@ def resolve(query: str, apps: "tuple[AppRef, ...]", known: "tuple[AppRef, ...]")
         if not is_app(app, owner) or not apps_macos.may_be_asked(app, cfg):
             continue
         try:
-            windows = windows_of(app, _Desk.read())
+            windows = windows_of(app, _Desk.read(), number)
         except Exception:
             logger.debug("the windows of an app could not be read", exc_info=True)
             continue

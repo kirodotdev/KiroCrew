@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         _arm_secondary_listener_guard,
         _dispatch_healthy_boot_marker,
         _export_bound_port,
+        _export_reserved_bind_evidence,
         _install_api_middlewares,
         _kick_config_watch,
         _kick_connections_warm_scavenge,
@@ -376,6 +377,11 @@ async def start_api_server(
     from kiro_crew.shared_crew import teammate_gate
 
     teammate_gate.install(app)
+    # The scope refusals it is still counting are written on every planned exit, as on
+    # the dashboard, whose ``routes.system`` installs it beside the token exchange.
+    from kiro_crew.dashboard import app_token_denials
+
+    app_token_denials.install(app)
     _register_mcp_routes(app)
 
     # Probe parity with the full dashboard server. Headless gateways are often
@@ -439,6 +445,9 @@ async def start_api_server(
     # exclusively, so no other process can bind 127.0.0.1 on it beside a
     # widened bind.
     _api_sock = await _reserve_dashboard_port(bind_addr, port)
+    # Same bind evidence as start_dashboard: a `::1` bind exports
+    # KIROCREW_BOUND_HOST, which children need to dial the family this socket holds.
+    _export_reserved_bind_evidence(_api_sock)
     try:
         site = web.SockSite(runner, _api_sock)
         await site.start()

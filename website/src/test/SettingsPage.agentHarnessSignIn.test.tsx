@@ -390,7 +390,7 @@ describe('Settings > Kiro account sign-in deep link, through the real tab', () =
     choices.value = ['kiro', 'claude']
     harness.value = 'claude'
     renderAt('/settings/agent')
-    await screen.findByRole('radio', { name: 'Claude Code' }, LAZY_TAB)
+    await screen.findByRole('button', { name: 'Claude Code' }, LAZY_TAB)
     expect(screen.queryByText('Kiro account')).toBeNull()
   })
 
@@ -406,7 +406,7 @@ describe('Settings > Kiro account sign-in deep link, through the real tab', () =
 
   it('keeps one line and a link in the Kiro Agent row, and no card', async () => {
     renderAt('/settings/agent')
-    const kas = await screen.findByRole('radio', { name: 'Kiro Agent' }, LAZY_TAB)
+    const kas = await screen.findByRole('button', { name: 'Kiro Agent', expanded: false }, LAZY_TAB)
     fireEvent.click(kas)
     const link = await screen.findByTestId('kiro-account-status-link', {}, LAZY_TAB)
     expect(link).toHaveTextContent('Go to Kiro account')

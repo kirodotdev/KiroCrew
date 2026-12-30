@@ -497,13 +497,15 @@ def _claim_backstop(job: CronJob, subprocess_bound: int) -> float:
 
 
 def _run_cancelled_reader() -> Callable[[], bool] | None:
-    """A reader of the flag ``cancel()`` sets on this task's run (``_RunClaim.cancelled``).
+    """A reader of the flags ``cancel()`` and ``stop()`` set on this task's run.
 
     The cron callbacks hand it to the runner (``run_cancelled``), which asks it
     right before the spawn. ``cancel()`` flags the claim before its kill call, so
     a cancel that landed while the job was in neither spawn registry (the checks
     ahead of the slot, before the worker took its hand-off claim, between the two
-    attempts of the config-save rerun) is still honoured. None outside a run's
+    attempts of the config-save rerun) is still honoured. ``stop()`` flags it
+    (``_RunClaim.stopped``) before it ends the children that run, so none starts
+    behind it. None outside a run's
     callback, where ``RUN_CLAIM`` is unset.
     """
     from kiro_crew.cron_service.claims import RUN_CLAIM
@@ -512,7 +514,7 @@ def _run_cancelled_reader() -> Callable[[], bool] | None:
     if own is None or own[1] is None:
         return None
     claim = own[1]
-    return lambda: claim.cancelled
+    return lambda: claim.cancelled or claim.stopped
 
 
 def _vet_at_claim_then(
@@ -798,6 +800,9 @@ async def _cron_stream_with_posttoken_resume(
     _fb_state: FallbackState | None = None
     # A turn a background job's end started is read, not sent; its continue is a prompt.
     agent_started = bool(stream_kwargs.pop("agent_started", False))
+    # A turn of the run's wait for its jobs, read or sent: a cut one's text and credits
+    # are the caller's to keep.
+    in_wait = bool(stream_kwargs.pop("in_wait", False)) or agent_started
     msg = message
     try:
         while True:
@@ -867,7 +872,7 @@ async def _cron_stream_with_posttoken_resume(
                     # A wake's snapshot leaves the published total for the caller's read,
                     # which a cut before the next attempt still counts (``pending_snapshot``).
                     pending_snapshot = (
-                        provider_last_turn_usage(client, consume=not agent_started).credits or 0.0
+                        provider_last_turn_usage(client, consume=not in_wait).credits or 0.0
                     )
                     carried_credits = (carried_credits or 0.0) + pending_snapshot
                     _delay = transient_retry_delay(1)
@@ -907,9 +912,7 @@ async def _cron_stream_with_posttoken_resume(
                 # continuation runs AcpPromptStats.carry_over(), which zeroes the
                 # per-turn credit counter, and the caller's single post-turn read
                 # would otherwise bill only the continuation.
-                carried_credits = provider_last_turn_usage(
-                    client, consume=not agent_started
-                ).credits
+                carried_credits = provider_last_turn_usage(client, consume=not in_wait).credits
                 pending_snapshot = carried_credits or 0.0
                 _delay = transient_retry_delay(1)
                 logger.warning(
@@ -932,7 +935,7 @@ async def _cron_stream_with_posttoken_resume(
         # A wake read that ends any way but a reply (an engine exit, a cut at its
         # cutoff, even during a backoff) keeps what it delivered, folded as a reply
         # is, and the credits its earlier prompts carried, for the caller to keep.
-        if agent_started:
+        if in_wait:
             try:
                 exc.partial_output = strip_quoted_markers(  # type: ignore[attr-defined]
                     preserved + delivered

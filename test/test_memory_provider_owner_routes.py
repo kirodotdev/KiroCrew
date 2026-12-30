@@ -769,6 +769,62 @@ async def test_a_failed_benchmark_resumes_unless_a_provider_changed(served, monk
 
 
 @pytest.mark.asyncio
+async def test_a_resumed_run_reports_its_saved_rows_under_the_current_rules(
+    served, monkeypatch
+) -> None:
+    """A run paused under an older category mapping and resumed after an upgrade: its
+    saved EventQA verdicts and its plan's n/a reasons follow the rules it resumes under."""
+    from kiro_crew.eval.bench.item_corpus import ItemCorpus
+    from kiro_crew.eval.bench.suites import get, mab
+    from kiro_crew.eval.bench.target import RecencyBaseline
+
+    row = {
+        "context": "Chapter one. Mara found a brass key under the mill. " * 3,
+        "questions": ["What did Mara find under the mill?", "Where was the key?"],
+        "answers": [["a brass key"], ["under the mill"]],
+        "metadata": {"source": "eventqa_131072"},
+    }
+    suite = get("mab")
+    corpus = ItemCorpus("mab", "eventqa", tuple(mab.parse_row(row, "eventqa", i) for i in (0, 1)))
+    target = RecencyBaseline()
+    target.info.as_of = False
+    pid = target.info.id
+
+    async def says_right(_prompt: str) -> str:
+        return "yes, a brass key under the mill"
+
+    monkeypatch.setattr(bench, "_load_corpus", lambda _options: (suite, corpus))
+    monkeypatch.setattr(bench, "_targets", lambda *_a: ({pid: target}, ""))
+    monkeypatch.setattr(bench, "_llm", lambda _request, _model: says_right)
+    options = provider_run.RunOptions.from_request(
+        {"suite": "mab", "providers": [pid], "k": [5], "mode": "answer"}
+    )
+    run = provider_run.BenchRun(provider_run.new_run_id(), options, "owner", state="paused")
+    run.plan = provider_run.plan(run, corpus, suite, {pid: target})
+    # As the earlier mapping planned and saved them: EventQA under M4, with its as_of
+    # caveat. Unit 1's rows landed but its checkpoint did not, so it runs again.
+    run.plan["providers"][0]["na"] = {"M4": "measured without as_of"}
+    old = [
+        {"provider": pid, "unit": u.unit_id, "q": q.query_id, "cat": "knowledge_update"}
+        | {"dims": ["M4"], "correct": True, "abstained": False, "proxy": False}
+        for u in corpus.units
+        for q in u.queries
+    ]
+    provider_run._append(run.id, ".results.jsonl", old)
+    run.checkpoint = {"provider": 0, "unit": 1}
+    provider_run.save(run)
+    resumed = await bench.api_bench_run_resume(
+        _owner(served, "/x", method="POST", match_info={"id": run.id})
+    )
+    assert resumed.status == 200, _json(resumed)
+    await _bench_done(run.id)
+    dims = provider_run.read_report(run.id)["providers"][0]["dims"]
+    # Every verdict once, in the one dimension EventQA feeds, and no stale M4 reason.
+    assert set(dims) == {"M1"}, dims
+    assert dims["M1"]["metric"] == "judge_accuracy" and dims["M1"]["n"] == len(old), dims
+
+
+@pytest.mark.asyncio
 async def test_a_suite_fetch_names_what_it_loaded_or_why_not(served) -> None:
     fetched = await bench.api_bench_suite_fetch(
         _owner(served, "/x", method="POST", body={}, match_info={"id": "isolation"})

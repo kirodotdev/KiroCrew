@@ -40,7 +40,7 @@ def _ledger_replays(slot: Any) -> set[str]:
     """The queue ids the recovery-replay ledger tracks: a Stop that moves the stop
     count revokes those at the drain (``_drop_revoked_replays``)."""
     replays = replays_of(slot)
-    return {replays.entry_id(family) for family in ENTRY_FAMILIES} - {""}
+    return {entry for family in ENTRY_FAMILIES for entry in replays.entry_ids(family)}
 
 
 def _reports(slot: Any) -> list[dict[str, Any]]:
@@ -219,6 +219,19 @@ def discard(state: Any, slot: Any) -> None:
     if told := [*(str(item.get("content") or "") for item in reports), *notices]:
         settle_drained_subagent_notices(state, slot, told)
     _drop_synthesis(slot)
+
+
+def settle_prompt_notices(state: Any, turn: Any) -> None:
+    """*turn* ended: settle what its prompt told the agent, if the model read it.
+
+    Otherwise the notices go back to the front, still owed, so they are announced again."""
+    if turn._consumed_reported:
+        deferred_approvals.note_heard(turn.slot, turn.message)
+    if notices := turn._drained_subagent_notices:
+        if turn._consumed_reported:
+            settle_drained_subagent_notices(state, turn.slot, notices)
+        else:
+            turn.slot._pending_subagent_failures[:0] = notices
 
 
 def _drop_synthesis(slot: Any) -> None:

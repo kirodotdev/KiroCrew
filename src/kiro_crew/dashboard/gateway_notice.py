@@ -179,7 +179,8 @@ GATEWAY_NOTICE_BACKGROUND_TURN_ABANDONED = "background_turn_abandoned"
 GATEWAY_NOTICE_CREW_TURN_NO_PERMIT = "crew_turn_no_permit"
 
 # Interruption rows a restart or a chat-close reconcile lands
-# (``slot_persistence/turn_marker``). Fixed text; no args.
+# (``slot_persistence/turn_marker``). Fixed text. The restart row carries ``partial: 0``
+# when no part of the reply is in the chat to look at; else no args.
 GATEWAY_NOTICE_TURN_INTERRUPTED_RESTART = "turn_interrupted_restart"
 GATEWAY_NOTICE_TURN_INTERRUPTED_CLOSE = "turn_interrupted_close"
 
@@ -194,6 +195,19 @@ GATEWAY_NOTICE_CAPABILITY_TOOL_LIMITS_UNSUPPORTED = "capability_tool_limits_unsu
 # recognises get it, with the route they name in ``notice_args["route"]``.
 GATEWAY_NOTICE_KAS_SIGNED_OUT = "kas_signed_out"
 
+# Kiro refused a prompt while the sign-in is valid (``AcpError.signed_in_refused``):
+# the one retry after Crew renewed the sign-in, and the row that ends the turn.
+# Fixed text; no args.
+GATEWAY_NOTICE_SIGN_IN_RENEWED_RETRYING = "sign_in_renewed_retrying"
+GATEWAY_NOTICE_SIGNED_IN_REFUSED = "signed_in_refused"
+# The same end when the chosen Kiro profile was deleted: the dashboard opens the profile
+# chooser of Settings > Kiro account over the row. Fixed text; no args.
+GATEWAY_NOTICE_KIRO_PROFILE_GONE = "kiro_profile_gone"
+
+# A Kiro sign-in that could not be renewed now and was not refused. Its English is
+# ``host_auth.KAS_SIGN_IN_NOT_RENEWED``. Fixed text; no args.
+GATEWAY_NOTICE_SIGN_IN_NOT_RENEWED = "sign_in_not_renewed"
+
 # The Windows spawn a host policy refused (``AcpSpawnBlocked``). Its English is
 # ``spawn_blocked.spawn_blocked_message``; the file it names rides in
 # ``notice_args["binary"]``.
@@ -205,6 +219,10 @@ GATEWAY_NOTICE_WINDOWS_SPAWN_BLOCKED = "windows_spawn_blocked"
 # when a restart from this process can run (the card then offers its restart
 # button), 0 when only quitting and opening Kiro Crew again is left.
 GATEWAY_NOTICE_INSTALL_REMOVED = "install_removed"
+
+# The organization's own network or key rule blocks Kiro (``AcpError.organization_blocked``).
+# Its English is ``auth.organization_block.ORGANIZATION_BLOCKED_TEXT``. Fixed text; no args.
+GATEWAY_NOTICE_ORGANIZATION_BLOCKED = "organization_blocked"
 
 # A session start whose managed MCP servers missed the KAS readiness deadline
 # (``mcp_readiness_timeout``). Fixed text; no args. The row's English stays the

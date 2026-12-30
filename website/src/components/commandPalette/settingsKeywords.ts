@@ -180,6 +180,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.double-click-to-edit-your-messages': ['edit a sent message', 'edit my message', 'double click edit'],
   'chat.exact-threshold': ['exact compact percent', 'precise compaction threshold', 'compact at exact percent'],
   'chat.fallback-model': ['backup model', 'model when default fails', 'model unavailable', 'retry with another model'],
+  'chat.favorite-sessions': ['favorite agent and model', 'saved new chat presets', 'quick start a chat with an agent', 'new chat with favorite', 'start a temporary chat on a model'],
   'chat.feature-tips': ['tips', 'hints', 'onboarding tips', 'hide tips', 'turn off tips'],
   'chat.file-change-chips': ['changed files chips', 'edited files list', 'file chips'],
   'chat.folder-suggestions': ['suggest a folder', 'folder suggestion for a new chat', 'sort chats into folders'],
@@ -320,6 +321,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.jev-api-key': ['jev key', 'decision model key', 'jev token'],
   'developer.kiro-agent-sub-agents': ['kas sub-agents', 'kas subagents', 'engine sub-agents', 'in-engine subagents'],
   'developer.kiro-managed-environments': ['sso', 'company login', 'single sign-on', 'idc portal', 'remote machine', 'cloud machine'],
+  'developer.link-peeks': ['link peeks', 'file link hover', 'hover a file link', 'preview lines on hover', 'peek at a file'],
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers'],
   'developer.model-for-the-small-model-judge': ['judge model', 'small judge model', 'cheap judge'],
@@ -335,6 +337,11 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'webhooks.accept-webhooks': ['webhook', 'incoming webhook', 'http hook', 'external triggers'],
   'developer.which-judge-answers': ['judge', 'pick a judge', 'judge choice', 'small model or decision model'],
   'developer.worker-status-under-the-reply': ['worker status in chat', 'workers under the reply', 'see what workers are doing', 'conductor worker count'],
+  // The "Chats that act on their own" group (DevSwitchesSection.tsx).
+  'developer.let-tools-on-this-computer-message-a-chat-on-their-own': ['mcp event subscriptions', 'tool wakes a chat', 'subscribe to server events', 'chat reacts to events'],
+  'developer.tell-a-chat-when-a-file-or-page-it-follows-changes': ['mcp resource subscriptions', 'watch a file for changes', 'resource updates wake a chat', 'follow a page'],
+  'developer.file-and-page-updates-wait-safely-for-a-busy-chat': ['durable resource wakes', 'event service inbox', 'keep updates after restart'],
+  'developer.messages-from-other-programs-wait-safely-for-a-busy-chat': ['webhook inbox', 'durable webhook messages', 'keep webhook messages after restart', 'queued webhook messages'],
 
   // General: the agent import and the Back up & restore configuration card.
   'general.back-up-restore-configuration': ['import', 'import configuration', 'import settings', 'import config', 'restore', 'restore settings', 'backup', 'export', 'export settings', 'snapshot', 'config snapshot', 'settings snapshot'],

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.agent import (
+        _BACKGROUND_CC_MODEL,
         _BUNDLED_CFG_DIR,
         CrewConfigUnreadable,
         SecurityEvent,
@@ -109,7 +110,8 @@ _MAIN_AGENT_NAME = "kirocrew"
 # Last-resort fallback for the claude_code (CC) seam ONLY: that backend cannot
 # resolve the "auto" sentinel, so an unpinned background role needs a concrete
 # cheap model. The kiro-cli path uses the resolved role model (default "auto").
-_BACKGROUND_CC_MODEL = "claude-sonnet-4.6"
+# The value lives with the provider factory's selection (``background_cc_model``);
+# the facade binds it as ``_BACKGROUND_CC_MODEL``.
 
 
 def _background_agent_model() -> str:
@@ -414,7 +416,13 @@ def _load_crew_config(path: Path) -> dict[str, Any]:
         data = loads_user_json(text)
     except (ValueError, RecursionError) as exc:
         # A syntax error, and the decoder's own limits (nesting depth, integer digits).
-        raise CrewConfigUnreadable(path, f"fix its JSON ({exc})") from exc
+        if text.strip():
+            fix = f"fix its JSON ({exc})"
+        elif path.name == "config.json":
+            fix = "it is empty: put your settings back with kirocrew config restore"
+        else:
+            fix = "it is empty: put your settings back, or write {} in it to have none"
+        raise CrewConfigUnreadable(path, fix) from exc
     if not isinstance(data, dict):
         raise CrewConfigUnreadable(path, "its top-level JSON must be an object")
     return data

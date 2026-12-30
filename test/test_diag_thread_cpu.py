@@ -325,7 +325,7 @@ def test_an_overlapping_build_cannot_publish_a_newer_baseline(
     ledgers: list[dict[str, Any]] = []
     build_ledger = dt._build_ledger
 
-    def overlap() -> dict[int, str]:
+    def overlap(_callers: Any = None) -> dict[int, str]:
         # Runs between the build's timestamp and its baseline read. Another
         # thread's sample gets in here only if the lock is free.
         if not overlapped:

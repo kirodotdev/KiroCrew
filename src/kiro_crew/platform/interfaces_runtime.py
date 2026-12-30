@@ -957,13 +957,22 @@ class Ended:
 
 DuplexEvent = Union[Transcript, UtteranceEnd, Speech, SpeechEnd, Ended]
 
+#: What :meth:`DuplexSession.start` answers for a refusal the page has words for. Settings has
+#: a step left, or the account could not be read again.
+DUPLEX_NOT_READY = "duplex_not_ready"
+#: The person's own account may not use the service.
+DUPLEX_NO_PERMISSION = "duplex_no_permission"
+#: The service took no session, or did not answer.
+DUPLEX_NO_ANSWER = "duplex_no_answer"
+
 
 class DuplexSession(Protocol):
     """One open voice session. Core sends the next ``say`` only once the last one ended.
     ``close()`` keeps no audio and no text, and is safe to call twice."""
 
     async def start(self) -> Optional[str]:
-        """``None``, or why the session cannot start."""
+        """``None``, or why the session cannot start: a ``DUPLEX_*`` word, or any other text,
+        which reaches nobody."""
 
     async def send_audio(self, pcm16_16k: bytes) -> bool:
         """The microphone, 16 kHz mono. False once the session takes no more."""
@@ -1420,6 +1429,71 @@ class DashboardContributor(Protocol):
         refresh the window's activity clock on each reply. It is a PURE
         transform — it returns the (possibly-decorated) text and must not block on
         network I/O. v1 method addition (no ``CONTRACT_VERSION`` bump).
+        """
+        ...
+
+
+#: The ``entry`` :meth:`FrontVerifier.verify` is given by the trusted-front port.
+FRONT_ENTRY_TRUSTED_FRONT_PORT = "trusted_front_port"
+
+
+@dataclass(frozen=True)
+class VerifiedFront:
+    """Who a front's credential names, as a :class:`FrontVerifier` verified it.
+
+    ``subject`` is in the front's own namespace; the core compares it byte for byte
+    with the owner subject the deployment configured. ``expires_at`` is the
+    credential's expiry in seconds since the epoch, or ``None`` when it states none;
+    the core closes an open response at that time. The core reads these two
+    attributes off the answer, so a verifier may return this class or one of its
+    own with the same two. ``issued_at`` is when the credential was issued, in
+    seconds since the epoch, or ``None`` when it states no such time; the
+    trusted-front port does not read it.
+    """
+
+    subject: str
+    expires_at: Optional[float]
+    issued_at: Optional[float] = None
+
+
+class FrontVerifier(Protocol):
+    """Verifies the credential a trusted front sends in ``signed`` mode.
+
+    The edition concern behind ``KIROCREW_TRUSTED_FRONT_MODE=signed``
+    (``dashboard/trusted_front.py``): the deployment says which port the front uses
+    and who the owner is; the verifier says only who a request's credential names.
+    The public Default declares no header and names nobody, so ``signed`` mode
+    admits no caller and a standalone process is unchanged.
+
+    The core does the rest and the verifier cannot change it: the mode, the port,
+    the bind address and the owner subject are deployment settings; the subject is
+    compared byte for byte; the headers named by :meth:`credential_headers` are taken
+    off the request before any barrier, handler, app backend or log line reads them.
+
+    Contract:
+
+    * :meth:`verify` must not block the event loop; the core awaits it under a
+      timeout and treats an exception, a timeout and ``None`` as a refusal;
+    * it is handed only the values of the headers it declared;
+    * it never logs or returns a credential value.
+
+    v1 field addition (no ``CONTRACT_VERSION`` bump).
+    """
+
+    def credential_headers(self) -> Tuple[str, ...]:
+        """The request headers the front's credential travels in; fixed for the process.
+
+        An empty answer verifies nothing: every request is refused.
+        """
+        ...
+
+    async def verify(self, headers: Mapping[str, str], *, entry: str) -> Optional[VerifiedFront]:
+        """Who the credential in *headers* names, or ``None`` when it verifies nothing.
+
+        *headers* maps each declared header the request carried exactly once to its
+        value. *entry* names the listener that asks, so a verifier can refuse a
+        credential that was issued for another one: the trusted-front port passes
+        :data:`FRONT_ENTRY_TRUSTED_FRONT_PORT`.
         """
         ...
 

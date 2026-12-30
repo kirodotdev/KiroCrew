@@ -646,8 +646,30 @@ def reconcile(leaf: str, disk_bytes: bytes) -> bytes:
         return disk_bytes
     if adopt_known_writer(leaf) == disk_bytes:
         return disk_bytes
-    _report_once(leaf, "is not the gateway's own write", held=True)
+    if not _own_save_underway(leaf):
+        _report_once(leaf, "is not the gateway's own write", held=True)
     return endorsed
+
+
+def _own_save_underway(leaf: str) -> bool:
+    """Whether *leaf* differed from its endorsed copy only because Kiro Crew was saving it.
+
+    A save endorses its bytes and then renames the file (:func:`endorsing`), so a read
+    beside it can pair the old file with the new copy. Then either the two match when
+    read again, or the note of the save (:func:`_mark_inflight`, in the directory no
+    sandbox can write) names the bytes still on disk. An edit made outside Kiro Crew
+    matches neither. For the log line only: the endorsed copy is served either way.
+    """
+    for _ in range(3):  # a save may start or end between these reads
+        note = _inflight_note(leaf)
+        disk = _disk_bytes(leaf)
+        if note is not None and note[1] == _signature_of(disk):
+            return True
+        if disk is not None and disk == endorsed_bytes(leaf):
+            return True
+        if _disk_bytes(leaf) == disk and _inflight_note(leaf) == note:
+            return False
+    return False
 
 
 #: The security-event-log operation a known-writer adoption is recorded under, beside

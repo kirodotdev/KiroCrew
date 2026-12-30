@@ -8,7 +8,9 @@ The shared execution-prompt reader (``context_assembly.agent_spec``) takes KAS's
 prompt spelling, ``file://`` expansion and path check here too, the dashboard's
 unread-prompt notice its wording and backend gate, and a script cron's MCP client
 (``cron_script_mcp``) reads how KAS's header bridge dials a remote entry, and a channel
-turn's spec-hook gate (``channel_spec_hooks``) asks whether its read finds a spec.
+turn's spec-hook gate (``channel_spec_hooks``) asks whether its read finds a spec. The
+Crew API's read of a Bot's servers (``dashboard.crew_api_owner_bot_mcp``) shows an
+app's server as a session would start it.
 Application code may not import ``kiro_crew.acp``
 (``scripts/check_agent_sdk_boundary.py``), so this module is the one seam they
 reach those reads through.
@@ -24,7 +26,7 @@ own module is seen here.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 
 class AgentSpecUnreadable(ValueError):
@@ -34,17 +36,20 @@ class AgentSpecUnreadable(ValueError):
     """
 
 
-def load_agent_spec(agents_dir: Path, agent_id: str) -> dict[str, Any]:
+def load_agent_spec(
+    agents_dir: Path, agent_id: str, *, read_from: list[Path] | None = None
+) -> dict[str, Any]:
     """*agent_id*'s spec in *agents_dir*, as a copy the caller owns. Blocking.
 
     The same read a KAS session runs (``acp.kas_agents.load_agent_spec``: a spec
-    declaring ``name == agent_id`` wins over the file named for it). Raises
+    declaring ``name == agent_id`` wins over the file named for it). *read_from*, when
+    given, gets the path of the file it was read from. Raises
     :class:`AgentSpecUnreadable` when there is no readable spec.
     """
     from kiro_crew.acp import kas_agents
 
     try:
-        return kas_agents.load_agent_spec(agents_dir, agent_id)
+        return kas_agents.load_agent_spec(agents_dir, agent_id, read_from=read_from)
     except kas_agents.KasAgentTranslationError as exc:
         raise AgentSpecUnreadable(str(exc)) from exc
 
@@ -145,6 +150,17 @@ def turn_spec_declared(provider: object, agent: str) -> bool:
     return bool(spec)
 
 
+def spec_opts_out_of_server(spec: dict[str, Any], server: str) -> bool:
+    """Whether *spec* itself withholds *server* whole (``acp.default_crew_servers.opted_out``).
+
+    With none of the bounds past which ``agent_sdk.spec_withholds_server_whole`` answers
+    yes for every server.
+    """
+    from kiro_crew.acp.default_crew_servers import opted_out
+
+    return opted_out(spec, server)
+
+
 def session_mcp_server_is_disabled(
     name: str, agent: str | None, *, work_dir: str | Path | None = None, session_key: str = ""
 ) -> bool:
@@ -168,6 +184,26 @@ def disabled_tools_for(agent: str | None) -> frozenset[tuple[str, str]]:
     from kiro_crew.acp import session_mcp
 
     return session_mcp.session_mcp_disabled_tools(agent)
+
+
+def started_server(name: str, entry: Any) -> dict[str, Any] | None:
+    """What a session starts for the ``mcpServers`` *entry*, or ``None`` when it starts nothing.
+
+    ``acp.session_mcp.acp_server_element``, the launch's own reading of an entry written by
+    hand, with ``env`` and ``headers`` given back as maps. The launch reads arguments that
+    are not a list as none, and a number as its text, so a caller that shows a server says
+    what runs.
+    """
+    from kiro_crew.acp import session_mcp
+
+    element = session_mcp.acp_server_element(name, entry)
+    if element is None:
+        return None
+    return {
+        key: {pair["name"]: pair["value"] for pair in value} if key in ("env", "headers") else value
+        for key, value in element.items()
+        if key != "name"
+    }
 
 
 def switched_off_tools(spec: dict[str, Any] | None) -> frozenset[tuple[str, str]]:
@@ -369,6 +405,20 @@ def remote_bridge_url(url: str) -> str:
     from kiro_crew.acp import kas_env_launch
 
     return kas_env_launch.bridge_url(url)
+
+
+def remote_bridgeable(entry: Mapping[str, Any]) -> bool:
+    """Whether KAS's header bridge dials this remote entry (``acp.kas_env_launch.bridgeable``)."""
+    from kiro_crew.acp import kas_env_launch
+
+    return kas_env_launch.bridgeable(entry)
+
+
+def kas_accepts_remote_url(url: str) -> bool:
+    """Whether KAS opens *url* itself (``acp.kas_env_launch.kas_accepts_url``)."""
+    from kiro_crew.acp import kas_env_launch
+
+    return kas_env_launch.kas_accepts_url(url)
 
 
 def plain_http_headers_refused(url: str) -> bool:

@@ -1400,10 +1400,48 @@ async def test_grant_is_withdrawn_if_the_app_is_uninstalled_mid_write(
         async with _client() as client:
             resp = await client.post(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 409
-            assert (await resp.json())["code"] == "app_uninstalled_mid_grant"
+            body = await resp.json()
+            assert body["code"] == "app_uninstalled_mid_grant"
+            assert "Install the app again to trust it." in body["error"]
 
     # The orphan is gone from the persisted list, not merely reported.
     assert _stored(home)["apps_trusted"] == []
+
+
+@pytest.mark.asyncio
+async def test_failed_withdrawal_does_not_advise_a_plain_reinstall(
+    home: Path, tmp_path: Path, mock_sel
+):
+    # The grant may still be saved, so reinstalling first would run the app unasked.
+    from kiro_crew.apps import manager as appmanager
+
+    real_get_app = appmanager.get_app
+    real_mutate = security._mutate_agent_config
+    reads: list[str] = []
+    writes: list[int] = []
+
+    def _get_app_then_vanish(name: str):
+        reads.append(name)
+        return real_get_app(name) if len(reads) <= 2 else None
+
+    async def _fail_the_undo(change):
+        writes.append(1)
+        if len(writes) > 1:
+            raise security.ConfigCorruptError("unreadable")
+        return await real_mutate(change)
+
+    _install(tmp_path, _APP)
+    with (
+        patch.object(security, "get_app", _get_app_then_vanish),
+        patch.object(security, "_mutate_agent_config", _fail_the_undo),
+    ):
+        async with _client() as client:
+            resp = await client.post(f"/api/security/trusted-apps/{_APP}")
+            assert resp.status == 409
+            error = (await resp.json())["error"]
+
+    assert "may still be trusted. Press Remove trust" in error
+    assert "Install the app again to trust it." not in error
 
 
 # ── 3. revoke does not over-disable ──

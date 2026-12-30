@@ -585,6 +585,7 @@ from kiro_crew.slack.gateway_runtime.cron_failure import (
 )
 from kiro_crew.slack.gateway_runtime.cron_fire import (
     APP_JOB_BOT_REFUSAL,
+    GRANT_JOB_REFUSAL,
     _annotate_model_downgrade,
     _app_job_lacks_agent,
     _app_job_names_bot,
@@ -751,6 +752,7 @@ if TYPE_CHECKING:
     from kiro_crew.discord.client import DiscordClient
     from kiro_crew.imessage.client import IMessageClient
     from kiro_crew.kiro_prerequisite import KiroPrerequisiteService
+    from kiro_crew.mcp_gateway.declaration_wake import DeclarationWake
     from kiro_crew.memory_startup import MemoryStartup
     from kiro_crew.messaging.registry import ChannelDescriptor
     from kiro_crew.providers.base import LLMProvider
@@ -784,11 +786,11 @@ class GatewayOrchestrator:
     :mod:`interactions` respectively.
     """
 
-    #: The stub set the broker's last start ATTEMPT was made with, which is not
-    #: the configured one: a stub change is recorded for the next gateway start
-    #: and deliberately not applied in place. Anything that restarts the broker
-    #: for an unrelated reason re-emits THIS set, or it silently applies a change
-    #: the operator was told is pending.
+    #: The stub set the broker serves, which is not always the configured one: that
+    #: of its last start ATTEMPT, or the set a change applied in the running broker
+    #: (``_replace_mcp_targets``) left. Anything that restarts the broker for an
+    #: unrelated reason re-emits THIS set, or it silently applies a change nothing
+    #: has applied yet.
     #:
     #: Written on the attempt rather than on success, because a start that fails
     #: leaves the broker down and something still has to know which set to bring
@@ -942,10 +944,13 @@ class GatewayOrchestrator:
     _mcp_event_subscription_task: asyncio.Task[None] | None
     # The service runs for remote (url) subscriptions alone: no broker is up.
     _mcp_subscriptions_remote_only: bool = False
+    # Servers the gateway owns and offers its daemon (mcp_gateway/owned_targets.py).
+    _mcp_owned_servers: frozenset[str] = frozenset()
     _channel_host_task: asyncio.Task[None] | None
     _bot_messaging_task: asyncio.Task[None] | None
     _mcp_target_env: dict[str, str]
     _mcp_overlay_refresh_lock: asyncio.Lock | None = None
+    _mcp_declaration_wake: DeclarationWake | None = None
     _mcp_rewrite_inputs: dict[str, Any] | None = None
     _mcp_rewrite_policy: dict[str, Any] | None = None
     _mcp_resolve_home: str
@@ -1238,6 +1243,7 @@ class GatewayOrchestrator:
     _schedule_paused_share_note = _mcp_broker._schedule_paused_share_note
     _auto_share_mcp_servers = _mcp_broker._auto_share_mcp_servers
     _watch_mcp_declarations = _mcp_broker._watch_mcp_declarations
+    _apply_mcp_declarations_now = _mcp_broker._apply_mcp_declarations_now
     _init_mcp_gateway = _mcp_broker._init_mcp_gateway
     _mark_mcp_broker_ready = _mcp_broker._mark_mcp_broker_ready
     _start_remote_only_subscriptions = _mcp_broker._start_remote_only_subscriptions
@@ -1262,6 +1268,7 @@ class GatewayOrchestrator:
     _apply_mcp_stub = _mcp_broker._apply_mcp_stub
     _refresh_mcp_overlays = _mcp_broker._refresh_mcp_overlays
     _replace_mcp_targets = _mcp_broker._replace_mcp_targets
+    _lift_withheld_mcp_servers = _mcp_broker._lift_withheld_mcp_servers
     _wire_mcp_gateway_dashboard = _mcp_broker._wire_mcp_gateway_dashboard
 
     # ------------------------------------------------------------------

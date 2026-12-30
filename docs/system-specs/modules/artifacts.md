@@ -342,7 +342,7 @@ in-app-browser hand-off below applies.
 
 | Field | Type | Notes |
 |---|---|---|
-| `slug` | string | URL-safe handle. Derived from `name` when not given, resolving a collision by suffixing (`-2`, `-3`, …); an explicitly-passed slug is refused — never renamed — when it is already taken or malformed |
+| `slug` | string | URL-safe handle. Derived from `name` when not given, resolving a collision by suffixing (`-2`, `-3`, …); an explicitly-passed slug is refused — never renamed — when it is already taken or malformed, and a new one may not be a Windows device name (`WINDOWS_DEVICE_STEMS`: `nul`, `con`, …) on any platform, because Windows reports that name as present in every folder; an artifact already stored under one stays readable and deletable |
 | `name` | string | Human-readable display name |
 | `kind` | enum | `widget`, `html`, `markdown`, `svg`, `json`, `text`, `webapp`, `image`, `dashboard`, `canvas` — inferred on save when the caller omits it (see [Kind inference](#kind-inference)), except `dashboard`, which inference never returns and a caller passes explicitly (see [Dashboard packages](#dashboard-packages-kinddashboard)), and `canvas`, which only a `.canvas` source path infers (see [Canvases](#canvases-kindcanvas)) |
 | `source` | enum | `chat` (default), `cron`, `subagent`, `manual`, `import`, `dashboard`, `slack`, `cli`, `task-runner`, `unknown`; a non-string the store is asked to record is a validation error (400 on the create route). The create route still falls back to the request's own source for a falsy value (`{}`, `[]`), and a `source_path` dedup update never reads the field |
@@ -353,7 +353,7 @@ in-app-browser hand-off below applies.
 | `version` | int | Latest snapshot version; bumps when a content change is snapshotted |
 | `content_token` | string | Optimistic-concurrency token for the current store-backed content: 256 random bits as 64-char lowercase hex, rotated on every content write (`ArtifactStore._rotate_content_token_locked`) and on a snapshot that takes the text of a linked file, so a token read before the link stays stale after the link is cleared. A current store-backed read echoes it back as `expected_token` on a conditional save (see [HTTP](#http)); a malformed value is dropped and reassigned on the next current read. Absent for untokened legacy records and live file-backed artifacts |
 | `created_by_app` | string | The installed app whose own app token created the artifact: written only by a genuine create on `POST /api/artifacts`, from the app claim token auth verified (`creating_app`), never from a body field, and kept across every later write. Absent for every other creator (the owner, the dashboard, an agent, the internal-secret transport) and for a `source_path` dedup, which updates an existing artifact. A non-string value loads as no app's. It is what lets that app delete the artifact (`DELETE /api/apps/{name}/artifacts/{slug}`); an artifact saved before the field existed carries none, so no app may delete it that way |
-| `source_mirror_pending` | string | Set when a save of a live `source_path` pointer could not be written to the file because another program held it open (the pinned writer answered `busy`, which happens on Windows): the file's `mtime_ns:size` stamp at that save. The link stays: reads serve `current.html` while it is set, and the next save or `get` retries the mirror, clearing it on success. A retry never writes over a file whose stamp moved (the holder saved its own edit), and replaces only the bytes it hashed at that stamp (compare-and-swap, so a save during the write wins): the artifact demotes to `source_copy_only` instead, as on a refusal, so both edits survive. A refused mirror demotes at once. Absent when empty; `relocate` clears it |
+| `source_mirror_pending` | string | Set when a save of a live `source_path` pointer could not be written to the file because another program held it open (the pinned writer answered `busy`, which happens on Windows): the file's `mtime_ns:size` stamp at that save, then `#` and the sha256 of the bytes the file held, when they could be read whole (read only after the write answered `busy`) and the stamp had not moved meanwhile. The link stays: reads serve `current.html` while it is set, and the next save or `get` retries the mirror, clearing it on success. A retry with that digest is a compare-and-swap on exactly those bytes, whatever the stamp says (a same-size edit inside one FAT 2 s write-time tick leaves the stamp equal; a touch moves it on unchanged bytes); a file that holds this save, or the prior one it replaces, also counts as unchanged. A retry with the stamp alone (a hold that also denied reads, a file past the size cap, a record from an earlier store) never writes over a file whose stamp moved, and replaces only the bytes it hashed at that stamp; it trusts an equal stamp, so a same-size edit in one FAT tick is not caught there. Either way a file the holder edited is never written over: the artifact demotes to `source_copy_only` instead, as on a refusal, so both edits survive. A refused mirror demotes at once. Absent when empty; `relocate` clears it |
 | `source_mirror_pending_as_given` | bool | `true` beside `source_mirror_pending` when `current.html` holds the held save exactly as given; written only beside a stamp, never in a response. A save held by an earlier store has no mark: that store wrote each `\n` as the platform line separator (`\r\n` on Windows), so reads and the mirror retry undo that, and the file gets the text the user saved. Until that hold ends, every save and Snapshot of the record keeps that form and leaves the mark unset, so a write that fails part-way never leaves bytes the record misnames; a Snapshot's version is written from the text as given. When that hold ends (the file is written, the artifact demotes, or `relocate` clears the stamp), `current.html` is rewritten as given, only after the record without the stamp is written; if that rewrite fails, the copy keeps the earlier form |
 | `created_at` / `updated_at` | string | ISO 8601 UTC microseconds. A create always stamps `created_at` after the newest one its root holds: when the clock does not read later (a tie, or a backward step), the stamp is that newest one plus one microsecond (`artifacts_writes._creation_stamp`), or the clock when that newest one is the last representable instant, so a list walked in `created_at` order with an `after` cursor cannot leave a new artifact behind the cursor. The newest stamp is read from disk on a root's first create in a process (again on the next create when a record could not be read) and kept in memory after that, moved on only once a create's record is written |
 
@@ -682,7 +682,10 @@ misses and two or more listed paths match: the list is sorted by depth and then 
 sidebar's order, so its first folder is not one the caller chose. A walk that
 branched across same-named folders also counts the folders listed with that path, so
 one chain left there and a slash-named folder rendering the same path are refused
-together. Only when the path as
+together. `artifact_save`, `artifact_move` and `artifact_folder_create` refuse a path the
+same way before they send it, on the longest leading part that exists
+(`_artifact_folder_path_error`); the routes themselves take the first match in file order,
+so an app's save never stops on it. Only when the path as
 typed names no folder do they match again
 with each segment cut that way and only a sole match taken, so the path that created a folder names it. A folder stored decomposed is found the same way; where a composed twin exists, a path keeps the twin. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
 with a `parent` path refuse what their create would refuse before they mkdir -p, so
@@ -1755,7 +1758,12 @@ column in the agent's own `view.html`, `timed_out` when the run hit its limit, o
 too: the frame catches a callback's throw so the page's other callbacks still run, and
 hands it to a hook only the check installs before the page
 (`dashboard_frame.CALLBACK_THREW_HOOK`), which reports it as a script error (a thrown
-`Error` with the line it was thrown on); the tab installs no hook.
+`Error` with the line it was thrown on); the tab installs no hook. A script error or
+unhandled rejection the page marks handled (`window.onerror` returning `true`, or
+`preventDefault()` in its own listener) counts too, because the tab's init guard counts it
+and withholds the ready beacon: a script the check installs before the page
+(`dashboard_verify_handled.REPORT_HANDLED_JS`) hands each such event to a DevTools binding,
+and the result carries a note saying the page's handler hid it.
 **The page is not given the record.** The check runs before the page is applied, so a page that is not live never receives a value: the read `LivePage.arm` builds for the tab is taken inside the
 gateway only to be copied (`dashboard_synth.synthesize`), and the browser is handed the
 copy alone. The copy keeps the record's shape -- the fields the package declares, list
@@ -2828,7 +2836,11 @@ bytes with each `os.linesep` turned back into `\n`, for a version an older Windo
 wrote, which wrote each `\n` that way; or with every `\r\n` and lone `\r` read as `\n`,
 so a version another machine's store wrote, carried in by a restored snapshot, matches
 an unchanged LF file. The MCP `artifact_update` path defaults to snapshots, while
-dashboard Save does not unless it sends `snapshot: true`.
+dashboard Save does not unless it sends `snapshot: true`. Before an agent's content write,
+or its snapshot of a linked file whose text differs, replaces `current.html`, text there
+that the newest version does not hold gets a version of its own, with an `edited` event by
+`user`; a dashboard package, whatever kind holds it, is left out, because such an event can
+approve its page.
 Older versions remain untouched until the prune cap is reached, so any retained
 version can be read via `get(slug, version=N)` or restored as a fresh snapshot by
 `artifact_revert`.
@@ -3555,7 +3567,9 @@ only for the `remote_url` the gateway vetted: a host this install deployed
 (`deploy/deployed_hosts.py`, written from each `engine.deploy` result and from
 the owner's Deployments listing, never from artifact metadata), while it still
 equals the artifact's `public_url`; a hand-typed URL for a site this install
-never deployed gets the hero and a link;
+never deployed gets the hero and a link. A CloudFront host missing from the record
+answers `remote_unrecorded`, and the card then reads the Deployments listing once,
+which records the sites this install deployed before the record existed, and asks again;
 (3) a status hero.
 
 ### WebApp Metadata Schema
@@ -3585,7 +3599,7 @@ never deployed gets the hero and a link;
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/api/artifacts/{slug}/app-preview` | standard dashboard auth | Validate the artifact + `app_dir` and mint a short-lived (15 min) HMAC path token. Returns `{available: true, base, expires_in}`. A caller that is not direct-local gets `{available: false}`; every other miss (no oracle) gets `{available: false, remote_framable}` (plus `remote_url` when true), which tells the card whether it may frame the live deployment (the host must be in `deploy/deployed_hosts.py`'s record of hosts this install deployed, then a 3 s `HEAD` of the deployment's public URL, sent through the outbound proxy `http_proxy.resolve_proxy` picks for it, that finds no `X-Frame-Options` and no `frame-ancestors` shutting out a local origin; a failed request reads as not framable). Only Linux and macOS serve the local copy (`_PLATFORM_SUPPORTED`); elsewhere every mint is a miss. |
+| `GET` | `/api/artifacts/{slug}/app-preview` | standard dashboard auth | Validate the artifact + `app_dir` and mint a short-lived (15 min) HMAC path token. Returns `{available: true, base, expires_in}`. A caller that is not direct-local gets `{available: false}`; every other miss (no oracle) gets `{available: false, remote_framable}` (plus `remote_url` when true, or `remote_unrecorded` when only the record lacks the host), which tells the card whether it may frame the live deployment (the host must be in `deploy/deployed_hosts.py`'s record of hosts this install deployed, then a 3 s `HEAD` of the deployment's public URL, sent through the outbound proxy `http_proxy.resolve_proxy` picks for it, that finds no `X-Frame-Options` and no `frame-ancestors` shutting out a local origin; a failed request reads as not framable). Only Linux and macOS serve the local copy (`_PLATFORM_SUPPORTED`); elsewhere every mint is a miss. |
 | `GET` | `/artifact-app/{slug}/{token}/{path}` | HMAC path token (auth-middleware bypass) | Serve one static file from the app's web root — **`app_dir/public` is mandatory** (deploy-contract layout); an app_dir without a contained `public/` directory reports the preview unavailable, it is never served directly. Sandboxed preview iframes carry no cookies, so the token IS the auth. |
 
 Serve-time security (fail-closed 404 for every rejection): allow-listed local

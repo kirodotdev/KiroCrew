@@ -77,6 +77,7 @@ from kiro_crew.hooks import (
     screen_windows_linked_ancestors,
     unc_probe_allowed,
 )
+from kiro_crew.live_temp_dir import live_temp_dir
 from kiro_crew.pinned_fs import fd_real_path
 from kiro_crew.platform_compat import (
     IS_WINDOWS,
@@ -92,6 +93,7 @@ from kiro_crew.sandbox import (
 from kiro_crew.security import (
     is_sensitive_canonical_path,
     redact_and_truncate,
+    redact_local_paths,
 )
 from kiro_crew.skills_discovery import _recorded_bytes_match
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -628,6 +630,7 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
     """
     source_fd = -1
     source_stat: os.stat_result | None = None
+    live_temp_dir()
     tmp_root = Path(tempfile.mkdtemp(prefix="theme-install-"))
     try:
         if stype == "local":
@@ -963,6 +966,7 @@ def _do_install_zip(
 
     The fourth element is the error ``code`` for an archive the unpacker refused.
     """
+    live_temp_dir()
     tmp_root = Path(tempfile.mkdtemp(prefix="theme-zip-"))
     try:
         unpacked = tmp_root / "pack"
@@ -1152,11 +1156,16 @@ async def api_theme_detail(request: web.Request) -> web.Response:
             discovery_executor(), _validate_theme_dir, dir_target
         )
         if err or summary is None:
-            # ``err`` can name the on-disk theme directory; keep it server-side
-            # and send the client a generic message (rendered verbatim in the UI).
+            # ``err`` can name the on-disk theme directory, so ``error`` stays generic
+            # and ``reason`` carries the finding with the path taken out.
             logger.warning("invalid installed theme: %s", err)
+            reason, _ = redact_local_paths(err or "")
             return web.json_response(
-                {"error": "invalid installed theme", "code": "invalid_installed_theme"},
+                {
+                    "error": "invalid installed theme",
+                    "code": "invalid_installed_theme",
+                    "reason": reason,
+                },
                 status=500,
             )
         manifest, _m_err = await loop.run_in_executor(

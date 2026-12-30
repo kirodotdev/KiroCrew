@@ -553,7 +553,9 @@ def _open_gate(monkeypatch):
     monkeypatch.setattr(
         crew_workers,
         "_ledger_items",
-        lambda root: {"w1": crew_workers.LedgerFacts("it_1", "Writing the haiku")},
+        lambda root: {
+            "w1": crew_workers.LedgerFacts("it_1", "Writing the haiku", title="Write haiku one")
+        },
     )
     return crew_workers
 
@@ -586,6 +588,9 @@ async def test_the_worker_list_is_the_roots_tree_with_status_and_item(_open_gate
     # The card's one line: the task line from the ledger, else the last reply.
     assert by_key["w1"]["summary"] == "Writing the haiku"
     assert by_key["w2"]["summary"] == "Two lines done"
+    # The approval card's line: the task itself, never a report or a reply.
+    assert by_key["w1"]["task"] == "Write haiku one"
+    assert by_key["w2"]["task"] == ""
     # Who dispatched whom: w2 was dispatched by the sub-conductor w1.
     assert by_key["w1"]["dispatched_by"] == "root"
     assert by_key["w2"]["dispatched_by"] == "w1"

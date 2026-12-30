@@ -14,8 +14,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from kiro_crew.cli_config_settings_checks import settings_value_error
 from kiro_crew.config.loader_pipeline import ConfigDocument, build_config
 from kiro_crew.config.schema import SCHEMA_REGISTRY
-from kiro_crew.dashboard.handlers import config_all_settings as all_settings
-from kiro_crew.dashboard.handlers.core_config_schema import _EDITABLE_CONFIG, _editable_config_spec
+from kiro_crew.dashboard import config_all_settings as all_settings
+from kiro_crew.dashboard.core_config_schema import _EDITABLE_CONFIG, _editable_config_spec
 
 _BY_PATH = {e.path: e for e in SCHEMA_REGISTRY}
 
@@ -876,9 +876,13 @@ async def test_patch_refuses_unset_on_a_curated_key(tmp_config) -> None:
     assert "unset is not allowed" in body["error"]
 
 
-def test_only_pinned_memory_is_a_resettable_curated_key() -> None:
+def test_only_the_keys_that_had_a_generic_reset_are_resettable_curated_keys() -> None:
+    # Each was schema-derived, and so took ``unset``, before a Settings switch got
+    # it a curated rule: pinned memory, and the Developer page's event and wake switches.
+    from kiro_crew.dashboard.dev_switches_at_start import DEV_SWITCH_KEYS
+
     resettable = {path for path, spec in _EDITABLE_CONFIG.items() if spec.get("resettable")}
-    assert resettable == {"memory.pinned_memory"}
+    assert resettable == {"memory.pinned_memory", *DEV_SWITCH_KEYS}
 
 
 async def test_the_curated_pinned_memory_key_keeps_its_reset(tmp_config) -> None:

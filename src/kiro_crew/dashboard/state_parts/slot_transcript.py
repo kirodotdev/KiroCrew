@@ -314,6 +314,10 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # the next save can append its new rows instead of rewriting the file.
     # None: the next save rewrites.
     self._append_basis = None
+    from kiro_crew.dashboard.late_results import SlotResults  # circular: reads through state
+
+    # The saved tool rows whose calls had not ended, and what the file still lacks of them.
+    self._late_results = SlotResults()
     # Hashes of kept foreign lines already logged, so a re-scan stays quiet.
     self._foreign_reported = frozenset()
     # Set by rewind/regenerate after they TRUNCATE the window. While set,
@@ -355,11 +359,13 @@ def live_choice(self: _ChatSlot) -> str:
     thinking reads as the list reads it.
     """
     from kiro_crew.dashboard.chat_utils_injected_rows import TRANSIENT_RETRY_KIND
+    from kiro_crew.dashboard.cut_turn import cut_turn_end, offered_above_cut
     from kiro_crew.dashboard.slot_projection import summary_rows
     from kiro_crew.dashboard.slot_row_memo import summarize_rows
 
+    rows = summary_rows(self)
     summary = summarize_rows(
-        summary_rows(self),
+        rows,
         transient_roles=_TRANSIENT_ROLES,
         redact=_redact,
         parse_options=_parse_options,
@@ -368,7 +374,9 @@ def live_choice(self: _ChatSlot) -> str:
         last_message_preview=lambda text: "",
         retry_kind=TRANSIENT_RETRY_KIND,
     )
-    return summary.options_ts if summary.has_options else ""
+    if not summary.has_options or offered_above_cut(rows, cut_turn_end(rows), summary.options_ts):
+        return ""
+    return summary.options_ts
 
 
 def append(
@@ -627,8 +635,10 @@ def append(
 
 def _fold_head(self: _ChatSlot, excess: int) -> None:
     """Drop the oldest *excess* window rows, crediting the saved ones to the frozen prefix."""
-    from kiro_crew.dashboard import deferred_approvals  # circular: reads through state
+    # circular: both read through state
+    from kiro_crew.dashboard import deferred_approvals, late_results
 
+    late_results.note_folded(self, self.messages[:excess])
     if deferred_approvals.first_open_row(self, excess) < excess:
         # What the card asks and which mode may answer it are read off its row, so the card
         # goes with the row.
