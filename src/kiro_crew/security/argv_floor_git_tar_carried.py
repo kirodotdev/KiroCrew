@@ -190,7 +190,7 @@ def _reenter_floors(
     (fail closed).  Only a refusal-free answer is kept: a refusal reports the
     inner row's hit (``_reentered_floor_hit``), so it is always read afresh.
     A *literal* read, and every read nested in it, reads hosts with no DNS
-    (``argv_floor_ssh._LITERAL_HOSTS``).  A *dial_only* read counts only a refusal
+    (``argv_floor_ssh._LITERAL_HOSTS``).  A *dial_only* read runs only the floors
     under ``_DIAL_RULES``.
     """
     state = _REENTRY_CHAIN.get()

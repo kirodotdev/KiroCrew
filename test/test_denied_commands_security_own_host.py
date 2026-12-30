@@ -698,6 +698,14 @@ class TestSandboxEscapeSshSelfOwnHost:
             # real pager is still refused by the kill floor itself.
             ("git grep -e '-O" + _KILL + "' -- src", False, None, None),
             ("git grep -nO'" + _KILL + " #' -e x -- src/x.py", False, None, "self-protection-kill"),
+            # The kill floor runs first, so it is not run there at all: it cannot
+            # shadow the dial refusal of a destination still pending.
+            (
+                "GIT_SSH_COMMAND='ssh far.example.test " + _KILL + "' git fetch origin",
+                False,
+                None,
+                "sandbox-escape-ssh-self",
+            ),
         ],
     )
     def test_off_linux_dotted_remote_waits_for_the_first_own_name_pass(

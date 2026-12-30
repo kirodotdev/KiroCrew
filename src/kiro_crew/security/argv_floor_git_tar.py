@@ -289,7 +289,7 @@ def _command_value_dials_self(
         # host: ``git -c url.<base>.insteadOf=`` can rewrite a remote to one.  So
         # is any value off Linux before the canonical name is known, so the ssh
         # destination it dials gets the pending check (``_own_fqdn_window_open``),
-        # and only a dial refusal counts: a value main never re-enters stays allowed
+        # and only the dial floors read it: a value main never re-enters stays allowed
         # for what else it holds (a ``git grep -e`` pattern read as a pager).
         window_only = not (names_self or _value_runs_git_or_tar(candidate))
         if window_only and not _own_fqdn_window_open():
