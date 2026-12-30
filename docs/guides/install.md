@@ -634,8 +634,9 @@ app shows each release on the About page, and downloads it when you click
 Download there.
 A locally built app is stamped ahead of the stable channel, so on stable it gets
 no update until a newer release ships. The updater is also off when the app runs from the DMG or
-another read-only volume, from a macOS translocated copy (move it to
-Applications), as an AppImage in a directory it cannot write, as an unknown
+another read-only volume, from a macOS translocated copy (the app
+offers to move itself to Applications, or to restart from there when it is there
+already), as an AppImage in a directory it cannot write, as an unknown
 package format, under a bare `EXTERNALLY-MANAGED` marker, or as an unpackaged
 build; About then says automatic updates are unavailable, or managed elsewhere,
 instead of showing the switch. Details:
