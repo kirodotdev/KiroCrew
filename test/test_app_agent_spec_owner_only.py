@@ -31,8 +31,14 @@ def _widen(*files: Path) -> list[tuple[int, int, int, int, bytes]]:
     return [_state(path) for path in files]
 
 
-def test_spec_and_record_are_written_owner_only(app_env, tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(atomic_write_mod, "_default_mode", 0o644)  # as under umask 022
+#: The mode a write with no mode gives under umask 022, 002 and 000. The last two hold a
+#: group or other WRITE bit, which a mask that kept one would let through.
+DEFAULTS = [0o644, 0o664, 0o666]
+
+
+@pytest.mark.parametrize("default", DEFAULTS)
+def test_spec_and_record_are_written_owner_only(app_env, tmp_path, monkeypatch, default) -> None:
+    monkeypatch.setattr(atomic_write_mod, "_default_mode", default)
     src = _make_app_source(tmp_path)
     manifest = AppManifest.from_dict(json.loads((src / APP_MANIFEST_FILENAME).read_text()))
     spec = app_env["kiro_agents"] / "test-app--my-agent.json"
@@ -77,8 +83,30 @@ def test_inside_the_data_home_the_mode_stays_the_data_homes(app_env, tmp_path, m
     assert _state(inside / "test-app--my-agent.json")[0] == 0o600
 
 
-def test_a_copy_of_a_spec_is_written_owner_only(tmp_path, monkeypatch) -> None:
-    monkeypatch.setattr(atomic_write_mod, "_default_mode", 0o644)  # as under umask 022
+def test_a_file_this_code_wrote_stays_under_a_later_narrower_umask(
+    app_env, tmp_path, monkeypatch
+) -> None:
+    """A NAMED difference from the code before owner-only writes, held here so it cannot
+    change unseen. That code wrote 0644 under umask 022; a later start under umask 077
+    found its own file wider than its default and wrote it again, with the same bytes.
+    This code's file is 0600, within any later default that leaves the owner both bits,
+    so the later pass leaves it in place: same inode, same change and modify time."""
+    monkeypatch.setattr(atomic_write_mod, "_default_mode", 0o644)  # the first start: umask 022
+    src = _make_app_source(tmp_path)
+    manifest = AppManifest.from_dict(json.loads((src / APP_MANIFEST_FILENAME).read_text()))
+    spec = app_env["kiro_agents"] / "test-app--my-agent.json"
+    files = [spec, spec.with_suffix(".template")]
+    assert bridges._register_agents("test-app", manifest, src) == ["test-app/my-agent"]
+    written = [_state(path) for path in files]
+    assert [state[0] for state in written] == [0o600, 0o600]
+    monkeypatch.setattr(atomic_write_mod, "_default_mode", 0o600)  # a later start: umask 077
+    assert bridges._register_agents("test-app", manifest, src) == ["test-app/my-agent"]
+    assert [_state(path) for path in files] == written
+
+
+@pytest.mark.parametrize("default", DEFAULTS)
+def test_a_copy_of_a_spec_is_written_owner_only(tmp_path, monkeypatch, default) -> None:
+    monkeypatch.setattr(atomic_write_mod, "_default_mode", default)
     spec = tmp_path / "app--agent.json"
     spec.write_text('{"name": "agent"}')
     copy = agent_copies.copy_path(spec)
