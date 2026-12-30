@@ -186,6 +186,30 @@ def test_large_inventory_resumes_without_blocking_other_stores(home, monkeypatch
     assert _by_store(home)["global"] == sorted(f"fact {number}" for number in range(12))
 
 
+def test_next_inventory_pass_recovers_fact_shifted_behind_saved_offset(home, monkeypatch) -> None:
+    from dataclasses import replace
+
+    from kiro_crew.memory_provider import builtin
+
+    # Eight single-row pages reproduce the 800-of-801 boundary without 801 writes.
+    monkeypatch.setattr(builtin, "CAPABILITIES", replace(builtin.CAPABILITIES, max_page=1))
+    ids = {
+        f"fact {n}": _put("default", NewItem(kind="fact", text=f"fact {n}", title=f"user.f{n}"))
+        for n in range(9)
+    }
+    assert home.run()["pushed"] == 8
+    first = _by_store(home)["global"]
+    (skipped,) = ids.keys() - set(first)
+    removed = first[0]
+    assert BUILTIN.blocking_delete(_scope("default"), ids[removed]).outcome == "deleted"
+
+    # The ninth row is now before the saved offset. Resuming reaches the end.
+    assert home.run()["pushed"] == 0
+    assert skipped not in _by_store(home)["global"]
+    assert home.run()["pushed"] == 1
+    assert _by_store(home)["global"] == sorted(ids.keys() - {removed})
+
+
 def test_deletion_checks_are_bounded_and_reach_both_stores(home, monkeypatch) -> None:
     from dataclasses import replace
 

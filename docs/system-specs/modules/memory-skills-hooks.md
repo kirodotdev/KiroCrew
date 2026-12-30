@@ -8782,7 +8782,10 @@ write does not release it. Older checkpoints supply the labels from their item I
 
 A round takes up to eight provider pages from each store. When its writes are drained, it
 checkpoints the next cursor for each unfinished store. A later round resumes there; the
-status counts these stores as `stores_with_more_inventory`. Absence from a page never
+status counts these stores as `stores_with_more_inventory`. The built-in provider pages
+by offset. Deleting an already listed row can shift an unread row behind the saved
+offset. Once the store reaches the end and its writes drain, its next round starts at
+the beginning and picks up skipped rows if the listing stays stable. Absence from a page never
 deletes a record without a tombstone in its own store.
 
 Deletion checks have their own cursor in the namespace checkpoint. A round checks up to
