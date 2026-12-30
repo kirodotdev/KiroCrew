@@ -975,10 +975,13 @@ fresh state and `http://127.0.0.1:<port>/oauth/callback`. From then on only that
 state finishes, once, and the code goes to AWS's token endpoint as a Company SSO or
 Builder ID sign-in does, profile listing included. A URL or Region that fails the
 checks ends the login with the checks' own words, and the tab is never sent to AWS.
-On the work-account listener a Region typed on the form must also be in the AWS
-partition of the one the choice names (`external_idp.check_partition`, the same check
-and words as the organization leg; Builder ID counts as commercial, no `idc_region` as
-unconfirmed). Reopening the sign-in page replays the 302 only for the same
+The destination (start URL and SSO Region) is resolved once, by
+`KasLoginService._aws_destination` as Company SSO does, and the partition check, the
+registration and the AWS sign-in page all use that pair. On the work-account listener
+a Region typed on the form must be in its AWS partition (`external_idp.check_partition`,
+the same check and words as the organization leg). Builder ID counts as commercial; a
+destination counts as confirmed when the choice names an `idc_region` or the start
+URL's host names a Region, and a typed GovCloud Region with neither is refused. Reopening the sign-in page replays the 302 only for the same
 `login_option`, start URL and Region; another company picked there is not sent to the
 first one's page. A hand-off still registering when the login is cancelled or expires
 is stopped with the listener. An organization rule met there stays `organization_blocked`. Once the person picked an

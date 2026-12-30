@@ -17,7 +17,7 @@ import html
 import urllib.parse
 
 import pytest
-from test_kas_login_company_browser import _RULES, COMMERCIAL, _arn, _Company
+from test_kas_login_company_browser import _RULES, COMMERCIAL, GOVCLOUD, _arn, _Company
 from test_kas_login_external_idp import _bind_ephemeral, _get, _poll_until_terminal, _portal_leg
 from test_kas_login_loopback import loopback_shape  # noqa: F401 - a fixture
 
@@ -341,8 +341,8 @@ async def test_a_region_typed_on_the_organization_form_is_kept_to_its_partition(
     for typed, option, extra, words in (
         ("us-gov-west-1", "awsidc", {}, "could not confirm that your organization is in"),
         ("us-gov-west-1", "internal", {"idc_region": "us-east-1"}, "was found in us-east-1"),
-        # Not a Region: read as none, and never echoed.
-        ("us-gov-west-1", "awsidc", {"idc_region": "eu-west-1x\nx"}, "could not confirm"),
+        # Not a Region: the Company SSO check refuses it, its line break escaped.
+        ("us-gov-west-1", "awsidc", {"idc_region": "eu-west-1x\nx"}, "'eu-west-1x\\nx'"),
         ("us-gov-west-1", "builderid", {}, "was found in us-east-1"),
         ("us-east-1", "awsidc", {"idc_region": "us-gov-west-1"}, "was found in us-gov-west-1"),
     ):
@@ -361,4 +361,66 @@ async def test_a_region_typed_on_the_organization_form_is_kept_to_its_partition(
     service, begin, state = await _begin(tmp_path, aws, "external_idp", region="us-west-2")
     await _hand_off(begin, state, "awsidc", aws, idc_region="us-east-1")
     assert aws.calls
+    await service.cancel(begin["login_id"])
+
+
+C, G = "us-east-1", "us-gov-west-1"
+# (typed on the Work account form, the page's idc_region, start URL) -> where AWS is
+# called, or None: refused before AWS. A commercial start URL names no Region, a
+# GovCloud one does; the page's Region wins when it names one.
+_DESTINATIONS = [
+    *[("", page, COMMERCIAL, page or C) for page in (C, G, "")],
+    (C, C, COMMERCIAL, C),
+    (C, G, COMMERCIAL, None),
+    (C, "", COMMERCIAL, C),  # the common company account: no Region from the page
+    (G, C, COMMERCIAL, None),
+    (G, G, COMMERCIAL, G),
+    (G, "", COMMERCIAL, None),  # nothing confirms GovCloud
+    *[("", page, GOVCLOUD, page or G) for page in (C, G, "")],
+    (C, C, GOVCLOUD, C),
+    (C, G, GOVCLOUD, None),
+    (C, "", GOVCLOUD, None),  # the start URL itself is GovCloud
+    (G, C, GOVCLOUD, None),
+    (G, G, GOVCLOUD, G),
+    (G, "", GOVCLOUD, G),
+]
+
+
+@pytest.mark.parametrize("typed, page, start_url, called", _DESTINATIONS)
+@pytest.mark.asyncio
+async def test_the_aws_choice_signs_in_where_its_partition_check_looked(
+    tmp_path, loopback_shape, typed, page, start_url, called  # noqa: F811
+):
+    aws = _Company()
+    service, begin, state = await _begin(tmp_path, aws, "external_idp", region=typed)
+    extra = {"issuer_url": start_url, **({"idc_region": page} if page else {})}
+    status, answer = await _get(
+        begin["port"], "/signin/callback", _choice(state, "awsidc", **extra)
+    )
+    if called is None:
+        assert status == 200 and "Login failed" in answer
+        assert aws.calls == []
+        result = await _poll_until_terminal(service, begin["login_id"])
+        assert (result["status"], result["aws_choice"]) == ("error", True)
+        return
+    # One destination for the registration, its device request and the sign-in page.
+    assert status == 302 and answer.startswith(f"https://oidc.{called}.amazonaws.com/authorize?")
+    assert aws.calls and all(url.startswith(f"https://oidc.{called}.") for url, _ in aws.calls)
+    await service.cancel(begin["login_id"])
+
+
+@pytest.mark.parametrize("typed, called", [("", C), (C, C), (G, None)])
+@pytest.mark.asyncio
+async def test_a_builder_id_choice_is_kept_to_the_commercial_partition(
+    tmp_path, loopback_shape, typed, called  # noqa: F811
+):
+    aws = _Company()
+    service, begin, state = await _begin(tmp_path, aws, "external_idp", region=typed)
+    status, answer = await _get(begin["port"], "/signin/callback", _choice(state, "builderid"))
+    if called is None:
+        assert status == 200 and aws.calls == []
+        result = await _poll_until_terminal(service, begin["login_id"])
+        assert (result["status"], result["aws_choice"]) == ("error", True)
+        return
+    assert status == 302 and answer.startswith(f"https://oidc.{called}.amazonaws.com/authorize?")
     await service.cancel(begin["login_id"])

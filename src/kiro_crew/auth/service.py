@@ -1373,7 +1373,9 @@ class KasLoginService:
         sign_in = (
             portal.SocialSignIn(social)
             if social
-            else await self._register_aws_client(name == "idc", start_url, region)
+            else await self._register_aws_client(
+                name == "idc", *self._aws_destination(name == "idc", start_url, region)
+            )
         )
         # A Google or GitHub listener may end in a company sign-in too (_aws_choice).
         listed = ProfileListed() if name == "idc" or social else None
@@ -1421,16 +1423,28 @@ class KasLoginService:
         result.update(reach_url=reach.url(port, host), reach_check=reach.value)
         return result
 
-    async def _register_aws_client(
-        self, company: bool, start_url: str, region: str
-    ) -> oidc_browser.AwsSignIn:
-        """The AWS client of one Company SSO or Builder ID browser sign-in."""
+    @staticmethod
+    def _aws_destination(company: bool, start_url: str, region: str) -> tuple[str, str]:
+        """The start URL and SSO Region an AWS browser sign-in registers and signs in at.
+
+        Resolved once; everything after it (the partition check, the registration and
+        its device request, the sign-in address) reads this pair, never the raw input.
+        """
+        if not company:
+            return BUILDER_ID_START_URL, BUILDER_ID_REGION
         try:
-            portal_url, sso_region = (
-                _company_portal(start_url, region)
-                if company
-                else (BUILDER_ID_START_URL, BUILDER_ID_REGION)
-            )
+            return _company_portal(start_url, region)
+        except (MissingStartUrlError, InvalidStartUrlError, InvalidRegionError) as err:
+            raise LoopbackUnavailableError(f"AWS sign-in cannot open here: {err}") from err
+
+    async def _register_aws_client(
+        self, company: bool, portal_url: str, sso_region: str
+    ) -> oidc_browser.AwsSignIn:
+        """The AWS client of one Company SSO or Builder ID browser sign-in.
+
+        *portal_url* and *sso_region* are a destination :meth:`_aws_destination` resolved.
+        """
+        try:
             if company and await asyncio.to_thread(idc_profile, portal_url) is not None:
                 # The profile fixes the grants its client is registered with.
                 raise LoopbackUnavailableError(
@@ -1446,14 +1460,7 @@ class KasLoginService:
             )
         except builder_id.OrganizationBlockedError:
             raise  # A code would meet the same rule.
-        except (
-            MissingStartUrlError,
-            InvalidStartUrlError,
-            InvalidRegionError,
-            builder_id.BuilderIdAuthError,
-            aiohttp.ClientError,
-            asyncio.TimeoutError,
-        ) as err:
+        except (builder_id.BuilderIdAuthError, aiohttp.ClientError, asyncio.TimeoutError) as err:
             raise LoopbackUnavailableError(f"AWS sign-in cannot open here: {err}") from err
 
     async def _begin_external_idp_loopback(
@@ -1685,26 +1692,25 @@ class KasLoginService:
         The Kiro page's Continue, for a person it knows by an AWS Builder ID or IAM
         Identity Center session, answers with that choice and leaves the sign-in to the
         client. The start URL and Region the answer names pass the Company SSO begin's
-        checks (:meth:`_register_aws_client`) before AWS or the browser sees them, and
+        checks (:meth:`_aws_destination`) before AWS or the browser sees them, and
         the AWS leg gets a state and PKCE pair of its own. *chosen* says the person
         picked one (``picked``), and holds that sign-in and its verifier for the
         exchange once the hand-off ran. A Region typed on the organization form
-        (*typed_region*) must be in the partition of the one the answer names, as on
-        the organization's own leg, before any client is registered.
+        (*typed_region*) must be in the partition of the resolved destination, as on
+        the organization's own leg, before any client is registered. The destination
+        counts as confirmed when the answer names a Region or its start URL's host does.
         """
 
         async def _handoff(query: Any) -> tuple[str, str]:
             chosen["picked"] = True
             company = query.get("login_option") != "builderid"
-            named = (query.get("idc_region") or "").strip().lower() if company else ""
-            external_idp.check_partition(
-                typed_region, named or ("" if company else BUILDER_ID_REGION)
+            raw_region = (query.get("idc_region") or "") if company else ""
+            portal_url, sso_region = self._aws_destination(
+                company, query.get("issuer_url", "") if company else "", raw_region
             )
-            sign_in = await self._register_aws_client(
-                company,
-                query.get("issuer_url", "") if company else "",
-                query.get("idc_region", "") if company else "",
-            )
+            confirmed = not company or bool(raw_region.strip() or _portal_region(portal_url))
+            external_idp.check_partition(typed_region, sso_region if confirmed else "")
+            sign_in = await self._register_aws_client(company, portal_url, sso_region)
             verifier = portal.generate_code_verifier()
             state = portal.generate_state(32)
             chosen.update(sign_in=sign_in, verifier=verifier)
