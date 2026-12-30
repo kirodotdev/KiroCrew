@@ -2466,22 +2466,21 @@ no longer destroy older turns.
   a temporary chat neither. Each sends the `direction="head"` request with
   `memory_mode`, and the new chat shows the usual incognito or temporary badge
   from the response's `memory_mode`.
-- **A fork's approval mode**: a person's fork through `POST
-  /api/chat/slots/{slot}/fork` opens on the mode the owner picked on the source
-  chat, and never on a wider one (`dashboard/chat_fork_mode.py`). Only an owner-set
-  Trust that is not card-scoped, or a Reads the owner picked (`_mode_own_pick`), is
-  carried; anything else forks to Normal, whatever `dashboard.default_approval_mode`
-  says: a posture the source inherited from the agent that created it, a Reads an
-  app, a cron or a code channel set, Approve for me and YOLO. The mode is read before
-  the fork and set by a `fork_slot` stamp, so the child is published and saved
-  holding it; the stamp reads the source again and gives nothing when the source was
-  lowered meanwhile, and the route writes the kept-chats record
-  (`mode_scope.record_or_notify`) before it answers. It takes `chat_default_mode`'s
-  gate (the owner's or an admitted teammate's own browser, never a relayed pane),
-  its crewmate skip and the `approval_modes` clamp, and is recorded as
-  `mode_change:<mode>` under `chat_default_mode`. A fork an app, a cron or a
-  sandboxed agent sends opens on Normal. The agent `session_fork` path keeps the
-  creator's posture (`approval_inheritance`).
+- **A fork's approval mode**: the machine owner's own fork through `POST
+  /api/chat/slots/{slot}/fork` of a chat holding a Trust the owner set
+  (`_trust_owner_set`, not card-scoped, not inherited) opens on Trust
+  (`dashboard/chat_fork_mode.py`). Every other fork opens on Normal, whatever
+  `dashboard.default_approval_mode` says: Reads (nothing records who turned it on),
+  Approve for me, YOLO, a Shared Crew teammate's fork, a relayed pane's, a
+  crewmate's chat, and a fork an app, a cron or a sandboxed agent sends. A
+  `fork_slot` stamp seeds the child before it is published, and reads the source
+  again and leaves a child the owner already picked a mode on (`_mode_own_pick`)
+  alone. The kept-chats record is written inside `fork_slot` (`before_ack`), before
+  its last deleted-source check; a record the disk refused takes the Trust back,
+  withdraws the child and answers 503 `mode_not_saved`. The `approval_modes` policy
+  applies, and the seed is recorded as `mode_change:trust` under
+  `chat_default_mode`. The agent `session_fork` path keeps the creator's posture
+  (`approval_inheritance`).
 - **Fork into a new folder**: the same message menu lists "Fork into a new
   folder" last among the fork entries, for a chat that runs on this machine whose
   project is a git repository's own root (the project-git probe the follow-up

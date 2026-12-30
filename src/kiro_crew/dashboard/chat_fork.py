@@ -16,7 +16,13 @@ from kiro_crew.dashboard import approval_news, transcript_snapshot
 from kiro_crew.dashboard.chat_folders import _unhide_folder
 from kiro_crew.dashboard.chat_fork_conductor import conductor_root_fork_template
 from kiro_crew.dashboard.chat_fork_memory_mode import fork_child_memory_mode
-from kiro_crew.dashboard.chat_fork_mode import chain_stamps, fork_mode_stamp, fork_start_mode
+from kiro_crew.dashboard.chat_fork_mode import (
+    ForkModeNotSaved,
+    chain_stamps,
+    fork_mode_saved,
+    fork_mode_stamp,
+    fork_start_mode,
+)
 from kiro_crew.dashboard.chat_fork_pins import carry_pins
 from kiro_crew.dashboard.chat_fork_worktree import worktree_maker, worktree_refusal
 from kiro_crew.dashboard.chat_persistence import (
@@ -683,13 +689,11 @@ async def api_chat_slot_fork(
     child_stamp = _inherit_pin(source.slot) if dash_cfg.fork_inherits_pin else None
     fork_mode = ""
     if not (request_app or cron_creator or request.get(_sandboxed.OWN_SESSION_KEY)):
-        # A person's fork opens on the mode they picked on the source, never above it;
-        # an app's, a cron's or an agent's stays on Normal.
-        fork_mode, teammate = await fork_start_mode(request, source.slot, cfg, source.execution)
+        # The owner's fork of a chat they set to Trust opens on Trust; every other
+        # fork, an app's, a cron's or an agent's included, stays on Normal.
+        fork_mode = await fork_start_mode(request, source.slot, cfg, source.execution)
         if fork_mode:
-            child_stamp = chain_stamps(
-                child_stamp, fork_mode_stamp(state, request, source.slot, fork_mode, teammate)
-            )
+            child_stamp = chain_stamps(child_stamp, fork_mode_stamp(state, source.slot))
     try:
         result = await fork_slot(
             state,
@@ -726,17 +730,21 @@ async def api_chat_slot_fork(
                 if body.get("worktree") is True
                 else None
             ),
+            before_ack=fork_mode_saved(state) if fork_mode else None,
             _promote_from_ephemeral=_promote_from_ephemeral,
         )
     except _sandboxed.SessionRebound:
         return _sandboxed.not_own_session()
+    except ForkModeNotSaved:
+        return web.json_response(
+            {
+                "error": "the fork's approval mode could not be saved; try again",
+                "code": "mode_not_saved",
+            },
+            status=503,
+        )
     if isinstance(result, web.Response):
         return result
-    if fork_mode:
-        from kiro_crew.dashboard.mode_scope import record_or_notify
-
-        # Kept over a restart before the fork is answered, as a pick is.
-        await record_or_notify(state)
     return web.json_response(
         {
             "ok": True,
@@ -899,6 +907,7 @@ async def fork_slot(
     to_template: str = "",
     memory_mode: object = None,
     make_project: "Callable[[], Awaitable[str | web.Response]] | None" = None,
+    before_ack: "Callable[[_ChatSlot], Awaitable[None]] | None" = None,
     _promote_from_ephemeral: bool = False,
 ) -> "ForkResult | web.Response":
     """Copy *source*'s transcript up to (or after) the fork point into a new slot.
@@ -925,6 +934,10 @@ async def fork_slot(
     only assign in-memory fields; it is not awaited and must not raise for
     ordinary input (a raise here is treated as fork finalisation failing, and
     the child is withdrawn).
+
+    ``before_ack``, when given, is awaited on the child after its transcript save and
+    before the acknowledgment check, so a source deleted while it runs still rolls the
+    child back. A raise there withdraws the child and is re-raised.
 
     ``recheck``, when given, is a SYNCHRONOUS re-assertion of whatever the caller
     decided before handing over: it runs immediately before the child is minted
@@ -1685,6 +1698,9 @@ async def fork_slot(
         await asyncio.to_thread(
             carry_pins, state.conversation_log, slot_history_key(slot), slot_history_key(new_slot)
         )
+        if before_ack is not None:
+            # The caller's own durable write, inside the acknowledgment boundary.
+            await before_ack(new_slot)
     except Exception:
         # The child's row was announced when the mint block exited. A partial
         # save can leave message rows, and the withdrawal keeps such a record.
