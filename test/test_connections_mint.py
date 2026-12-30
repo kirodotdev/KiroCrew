@@ -83,6 +83,8 @@ def test_grant_artifact_paths_share_the_presence_layout(tmp_path: Path):
         ("https://mcp.example.com", "https://mcp.example.com/"),
         ("https://bücher.example/mcp", "https://xn--bcher-kva.example/mcp"),
         ("http://mcp.example.com/mcp", "http://mcp.example.com:80/mcp"),
+        ("http://[::1]/mcp", "http://[::1]:80/mcp"),
+        ("wss://mcp.example.com/mcp", "wss://mcp.example.com:443/mcp"),
     ],
 )
 def test_the_grant_key_normalizes_the_way_the_runtime_does(left: str, right: str):

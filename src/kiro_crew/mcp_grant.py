@@ -54,7 +54,7 @@ _KIRO_OAUTH_CACHE_RELATIVE = (".aws", "sso", "cache")
 _TOKEN_SUFFIX = ".token.json"
 _REGISTRATION_SUFFIX = ".registration.json"
 # Per scheme, as the Rust ``url`` crate omits them from an origin serialization.
-_DEFAULT_PORTS = {"http": 80, "https": 443}
+_DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
 # SEL label for the grant-presence stat, registered in
 # ``hooks._AUDIT_ONLY_READ_IDS``. Emitting with an unregistered id records nothing.
 # The value keeps its original spelling because that registry key is the contract,
