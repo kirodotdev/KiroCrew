@@ -122,6 +122,16 @@ async def test_a_second_resume_after_the_ladder_gave_up_carries_it_too(tmp_path,
 
 
 @pytest.mark.asyncio
+async def test_a_resumed_turn_ends_the_note_that_a_person_stopped_it(tmp_path, monkeypatch):
+    from kiro_crew import worker_ended
+
+    state, slot = _resumed_chat(tmp_path, monkeypatch, _KasHistory(failures=0, frame=""))
+    worker_ended.note(slot.key, worker_ended.STOPPED)
+    await _press_resume(state, slot)
+    assert worker_ended.current(slot.key) is None
+
+
+@pytest.mark.asyncio
 async def test_a_retry_with_a_notice_in_front_carries_it_too(tmp_path, monkeypatch):
     kas = _KasHistory(failures=1, frame=_THROTTLE_FRAME)
     state, slot = _resumed_chat(tmp_path, monkeypatch, kas)

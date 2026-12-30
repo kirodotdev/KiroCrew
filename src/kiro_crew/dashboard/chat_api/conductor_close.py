@@ -218,13 +218,21 @@ async def close_as_person(
     """
     from kiro_crew import worker_ended
     from kiro_crew.dashboard.cron_inject import note_cron_tab_closed_by_person
+    from kiro_crew.dashboard.session_control import caller_slot_key
     from kiro_crew.undelivered_call_watch import tell_person_ended
 
     line = await _whole_conductor_line(state, name)
     await close_slot(state, slot, name, pre_pop_check=pre_pop_check)
     await note_cron_tab_closed_by_person(state, slot)
     if not by_agent and state._slots.get(name) is None:  # else a new session took the key
-        tell_person_ended(name, worker_ended.note(name, worker_ended.CLOSED))
+        ended = worker_ended.note(name, worker_ended.CLOSED)
+
+        def conductors_chat(conductor: str) -> Any:
+            # The key is a session's, which for a channel conductor is not its slot's.
+            return state._slots.get(caller_slot_key(state, conductor))
+
+        # This chat is gone: what could not be saved is said in the conductor's.
+        await tell_person_ended(name, ended, chat=conductors_chat).wait()
     return await _close_managed(state, name, line, before_worker) if line else ([], [])
 
 
