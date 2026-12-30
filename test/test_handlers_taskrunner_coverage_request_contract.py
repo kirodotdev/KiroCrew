@@ -116,6 +116,18 @@ async def test_member_file_input_uses_ordinary_path_validation(tmp_path, handler
 
 
 @pytest.mark.asyncio
+async def test_a_start_answers_the_folder_the_run_works_in(tmp_path):
+    runner = _runner(tmp_path)
+    work = str(tmp_path / "work" / "task")
+    runner._runs["tid-1"] = TaskRun("", "", task_id="tid-1", work_dir=work)
+    spec = tmp_path / "task.md"
+    spec.write_text("work", encoding="utf-8")
+    response = await api_taskrunner_start(_request(_state(runner), json_body={"spec": str(spec)}))
+    assert response.status == 200
+    assert json.loads(response.body)["work_dir"] == work
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["incognito", "temporary"])
 async def test_restricted_inline_start_keeps_input_in_memory(tmp_path, mode):
     runner = _runner(tmp_path)
