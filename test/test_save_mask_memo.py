@@ -10,9 +10,11 @@ What must hold, and what each test here catches when it breaks:
                    that row's text only.
   the key       -- a hit never serves a text masked under other inputs: the setting
                    turned on again, ``always_scan`` inside a seam that stands down,
-                   the event-loop reading of a long text, the token prefix set.
+                   the event loop, the token-parameter, JSON and escaped-quote
+                   readings, the token prefix set.
   what is kept  -- a pass that failed closed or spanned a setting change is not kept;
-                   the memo keeps two saves' texts and no raw text.
+                   the memo keeps two saves' texts and no raw text; an append keeps
+                   nothing.
 
 Masked work is counted in calls and bytes handed to the credential pass, never in time.
 """
@@ -161,6 +163,24 @@ def test_an_unchanged_window_masks_nothing_and_a_changed_row_masks_only_itself(
     assert OTHER.encode() not in _transcript(tmp_path).split(b"the key moved")[1][:200]
 
 
+def test_an_append_keeps_nothing_in_the_memo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_shared_cache
+) -> None:
+    from kiro_crew.dashboard.chat import _save_slot_to_history
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    slot = _slot_with(state, _corpus()[:4])
+    _save(state, slot)
+    kept = len(slot._save_mask_memo)
+    for i in range(3):
+        slot.append("assistant", f"appended row {i} {OTHER}")
+        slot.drain()
+        assert _save_slot_to_history(state, slot) is True
+    assert len(slot._save_mask_memo) == kept
+    assert OTHER.encode() not in _transcript(tmp_path)
+
+
 def test_the_memo_keeps_two_saves_of_texts_and_never_a_raw_one() -> None:
     memo = save_mask_memo.SaveMaskMemo()
 
@@ -233,6 +253,77 @@ def test_a_long_text_read_on_an_event_loop_is_not_served_off_it() -> None:
 
     asyncio.run(on_loop())
     assert passes.calls == 2
+
+
+def test_a_short_text_read_on_an_event_loop_is_not_served_off_it() -> None:
+    # The URL pass can make a text longer, so the credential pass may read a short
+    # text's output as long; the loop itself is in the key, whatever the length.
+    memo, passes = save_mask_memo.SaveMaskMemo(), _Passes()
+    memo.mask("t", passes)
+
+    async def on_loop() -> None:
+        memo.mask("t", passes)
+
+    asyncio.run(on_loop())
+    assert passes.calls == 2
+
+
+@pytest.mark.parametrize(
+    "reading",
+    [
+        "kiro_crew.security.redaction._TOKEN_PARAM_EXEMPT_SUSPENDED",
+        "kiro_crew.security.redaction_structured.readings.JSON_READING",
+        "kiro_crew.security.redaction_structured.known_key.ESCAPED_QUOTES",
+    ],
+)
+def test_a_text_read_under_another_reading_is_not_served_the_old_answer(reading: str) -> None:
+    import importlib
+
+    module_name, _, name = reading.rpartition(".")
+    var = getattr(importlib.import_module(module_name), name)
+    memo, passes = save_mask_memo.SaveMaskMemo(), _Passes()
+    memo.mask("t", passes)
+    token = var.set(not var.get())
+    try:
+        memo.mask("t", passes)
+    finally:
+        var.reset(token)
+    assert passes.calls == 2
+
+
+def test_a_setting_change_while_the_key_is_read_is_not_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(redaction_seams, "_redaction_off", False)
+    monkeypatch.setattr(redaction_seams, "_generation", 0)
+    real_key, flipped = save_mask_memo._key, []
+
+    def key_then_flip(text: str):
+        key = real_key(text)
+        if not flipped:
+            flipped.append(True)
+            redaction_seams._generation += 1  # the setting moved after the key was read
+        return key
+
+    monkeypatch.setattr(save_mask_memo, "_key", key_then_flip)
+    memo, passes = save_mask_memo.SaveMaskMemo(), _Passes()
+    memo.mask("t", passes)
+    memo.mask("t", passes)
+    assert passes.calls == 2
+
+
+def test_the_save_before_serves_its_masked_copy() -> None:
+    memo, calls = save_mask_memo.SaveMaskMemo(), []
+
+    def passes(text: str) -> str:
+        calls.append(text)
+        return redaction.redact_credentials(text)[0]
+
+    first = memo.mask(f"x {SECRET}", passes)
+    memo.sweep()
+    assert memo.mask(f"x {SECRET}", passes) == first
+    assert SECRET not in first
+    assert len(calls) == 1
 
 
 def test_a_changed_token_prefix_set_is_not_served_the_old_answer(

@@ -68,10 +68,12 @@ class SaveMaskMemo:
     def mask(self, text: str, passes: Callable[[str], str], attachments: object = None) -> str:
         """``passes(text)``, or what it returned for this text under this reading.
         *attachments* is the save's ``(sessions directory, stem)``, part of the epoch."""
+        # The epoch is read first: a setting that changes after it moves it, so a pass
+        # read under the new setting is never stored under a key read under the old one.
+        epoch = _epoch(attachments)
         key = _key(text)
         if key is None:
             return passes(text)
-        epoch = _epoch(attachments)
         with self._lock:
             if self._epoch != epoch:
                 self._epoch, self._current, self._previous = epoch, {}, {}
@@ -109,24 +111,29 @@ def _failed_closed(masked: str) -> bool:
 def _key(text: str) -> bytes | None:
     """The keyed digest of *text* and of every other input the passes read here, or
     ``None`` where the memo does not apply (a stream's look-behind is set)."""
+    from kiro_crew.atomic_write import on_event_loop
     from kiro_crew.security import redaction
-    from kiro_crew.security.redaction_structured import compat, readings
+    from kiro_crew.security.redaction_structured import compat, known_key, readings
     from kiro_crew.security.redaction_switch import credential_pass_bypassed
 
     if compat._LOOK_BEHIND.get() is not None:
         return None
+    # The loop itself, not ``reads_as_written_here(text)``: the credential pass asks
+    # that of the URL pass's output, which can be longer than *text*.
     flags = bytes(
         (
             credential_pass_bypassed(),
-            bool(redaction.reads_as_written_here(text)),
+            bool(on_event_loop()),
             bool(redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.get()),
             bool(readings.JSON_READING.get()),
+            bool(known_key.ESCAPED_QUOTES.get()),
         )
     )
-    prefixes = "\0".join(redaction._token_param_exempt_prefixes())
-    raw = text.encode("utf-8", errors="surrogatepass")
-    tail = flags + b"\x01" + prefixes.encode("utf-8", errors="surrogatepass")
-    mac = hmac.new(_SALT, len(raw).to_bytes(8, "big") + raw + tail, hashlib.sha256)
+    prefixes = tuple(redaction._token_param_exempt_prefixes())
+    mac = hmac.new(_SALT, flags + len(prefixes).to_bytes(8, "big"), hashlib.sha256)
+    for part in (text, *prefixes):
+        raw = part.encode("utf-8", errors="surrogatepass")
+        mac.update(len(raw).to_bytes(8, "big") + raw)
     return mac.digest()
 
 
