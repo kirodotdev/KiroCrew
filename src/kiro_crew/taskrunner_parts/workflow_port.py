@@ -22,6 +22,7 @@ from kiro_crew.execution_context import ExecutionContext
 from kiro_crew.task_models import Project
 from kiro_crew.task_planner import plan_to_yaml
 from kiro_crew.taskrunner_log import logger
+from kiro_crew.taskrunner_parts.run_scope import is_saved_run
 from kiro_crew.workflow_memory import TaskSnapshotError, read_task_registry
 from kiro_crew.workflows.registry import RunRegistry, _await_owned
 
@@ -302,9 +303,7 @@ def _committed_name(runner: TaskRunner, run: Project) -> tuple[str, int]:
     for row in rows:  # the rows this runner wrote, a list of objects
         if row.get("task_id") == run.task_id:
             return str(row.get("name") or ""), version
-    context = run.execution_context
-    kept = run.source != "cron" and not (context and context.memory_mode != "persistent")
-    return ("" if kept else run.name), version
+    return ("" if is_saved_run(run) else run.name), version
 
 
 async def _workflow_publish_name(

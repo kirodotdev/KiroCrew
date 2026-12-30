@@ -105,8 +105,9 @@ class Task:
     start_sha: str = ""
     # The files at that point, uncommitted ones included (git_coord.snapshot). In memory only.
     start_tree: str = ""
-    # That commit also took a passed step's files that no commit had taken yet
-    # (``uncommitted_work``), so git_coord.revert_step leaves it. In memory only.
+    # That commit also took files of an earlier step that no commit had taken yet (a passed
+    # step's ``uncommitted_work``, or ``Project.keep_worktree``), so git_coord.revert_step
+    # leaves it. In memory only.
     commit_carries_passed_work: bool = False
 
     if not TYPE_CHECKING:
