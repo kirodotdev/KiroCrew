@@ -117,6 +117,29 @@ describe('CodeBlock: one sticky header carries every action', () => {
       expect((container.querySelector('.code-block')!.firstElementChild as HTMLElement).className).toContain('sticky')
     })
 
+    it('top-down layout: subtracts the scroller top padding the composer dock takes', () => {
+      // A 900px block in a 1000px scroller fits; in top-down the dock strip is
+      // 150px of top padding, the inset counts from inside it, so 850px is
+      // left and it sticks.
+      const { container } = render(
+        <div className="chat-container" data-live-edge-at-top="" data-h={1000} data-transcript-top-inset="0px" style={{ overflowY: 'auto', paddingTop: '150px' }}>
+          <CodeBlock code={'line one\nline two'} complete />
+        </div>,
+      )
+      expect((container.querySelector('.code-block')!.firstElementChild as HTMLElement).className).toContain('sticky')
+    })
+
+    it('bottom layout: leaves the scroller top padding inside the view', () => {
+      // The pane's bottom layout pays its host band as top padding too; with
+      // no top-down mark the view is as before, so the 900px block fits.
+      const { container } = render(
+        <div className="chat-container" data-h={1000} data-transcript-top-inset="0px" style={{ overflowY: 'auto', paddingTop: '150px' }}>
+          <CodeBlock code={'line one\nline two'} complete />
+        </div>,
+      )
+      expect((container.querySelector('.code-block')!.firstElementChild as HTMLElement).className).not.toContain('sticky')
+    })
+
     it('re-measures when the inset changes on the scroller without a resize', async () => {
       // The pinned prompt card expanding publishes a larger inset on the
       // scroller; neither the block nor the scroller resizes.

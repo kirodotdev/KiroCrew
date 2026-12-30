@@ -29,7 +29,11 @@ function box(r: DOMRect): Box { return { left: r.left, top: r.top, width: r.widt
 
 function chatArea(): Box {
   const dock = document.querySelector('[data-testid="composer-dock-root"]')
-  const pane = dock?.parentElement
+  // The dock's host column. ComposerFocusOrder wraps the dock in a slot div,
+  // so step past that slot. ChatPage also wraps the slot in `display: contents`
+  // divs, which have no box of their own, so step past those too.
+  let pane = (dock?.closest('[data-composer-focus-order-slot]') ?? dock)?.parentElement
+  while (pane && getComputedStyle(pane).display === 'contents') pane = pane.parentElement
   return pane ? box(pane.getBoundingClientRect()) : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
 }
 

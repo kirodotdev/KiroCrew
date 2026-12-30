@@ -125,6 +125,22 @@ describe('anchorGeometry', () => {
     expect(captureTopAnchorFrom(scroller(), entries, (i) => (i === 1 ? null : `k${i}`))).toEqual({ key: 'k2', top: 30, bottom: 90, index: 2 })
   })
 
+  it('in the top-down layout skips a row that ends under the composer dock, and measures from the scroller top', () => {
+    // The shell pays the dock's band as top padding and marks the layout with a
+    // `[data-vc-leading]` child. Attached: a detached element has no computed style.
+    const el = scroller()
+    el.style.paddingTop = '60px'
+    el.appendChild(document.createElement('div')).setAttribute('data-vc-leading', '')
+    document.body.appendChild(el)
+    try {
+      // Row 1 ends at 30, under the 60px band; row 2 is the first one the reader can read.
+      const entries: [Element, number][] = [[node(-80, 50), 0], [node(-30, 60), 1], [node(30, 60), 2]]
+      expect(captureTopAnchorFrom(el, entries, (i) => `k${i}`)).toEqual({ key: 'k2', top: 30, bottom: 90, index: 2 })
+    } finally {
+      el.remove()
+    }
+  })
+
   it('locates a mounted row by key, or reports it unmounted', () => {
     const entries: [Element, number][] = [[node(10, 50), 4], [node(60, 50), 5]]
     expect(rowTopFrom(scroller(), entries, (i) => `k${i}`, 'k5')).toBe(60)
@@ -139,6 +155,35 @@ describe('anchorGeometry', () => {
     const cands = captureAnchorCandsFrom(scroller(), entries, (i) => items[i], (it, i) => `${it}${i}`)
     // Row 0 is above the viewport, row 2 has no height, row 5 has no item.
     expect(cands).toEqual([{ key: 'b1', top: 0 }, { key: 'd3', top: 200 }, { key: 'e4', top: 300 }])
+  })
+
+  // Row 1 ends at 40, inside a 60px dock band; row 3 crosses the band's edge.
+  const bandEntries = (): [Element, number][] => [[node(0, 40), 1], [node(50, 40), 3], [node(200, 40), 4]]
+  const bandItems = ['a', 'b', 'c', 'd', 'e']
+
+  it('in the top-down layout skips a height candidate that ends under the composer dock', () => {
+    const el = scroller()
+    el.style.paddingTop = '60px'
+    el.appendChild(document.createElement('div')).setAttribute('data-vc-leading', '')
+    document.body.appendChild(el)
+    try {
+      const cands = captureAnchorCandsFrom(el, bandEntries(), (i) => bandItems[i], (it, i) => `${it}${i}`)
+      expect(cands).toEqual([{ key: 'd3', top: 50 }, { key: 'e4', top: 200 }])
+    } finally {
+      el.remove()
+    }
+  })
+
+  it("in the bottom layout a host's top padding keeps every visible candidate, as on main", () => {
+    const el = scroller()
+    el.style.paddingTop = '60px'
+    document.body.appendChild(el)
+    try {
+      const cands = captureAnchorCandsFrom(el, bandEntries(), (i) => bandItems[i], (it, i) => `${it}${i}`)
+      expect(cands).toEqual([{ key: 'b1', top: 0 }, { key: 'd3', top: 50 }, { key: 'e4', top: 200 }])
+    } finally {
+      el.remove()
+    }
   })
 
   it('answers nothing in an environment without layout', () => {

@@ -7,6 +7,9 @@ import { Fragment, createContext, useContext, useLayoutEffect, useRef, useState,
 const KeptHostMoves = createContext(0)
 export const KeptHostMovesProvider = KeptHostMoves.Provider
 
+/** The kept-host move count an outer provider publishes, for a layer that adds its own moves. */
+export function useKeptHostMoves() { return useContext(KeptHostMoves) }
+
 /** Remounts its children each time the kept host they render in moves. A
  *  browser reloads an iframe that moves to a new parent, in place, while the
  *  frame's React owner stays mounted, so an owner that keeps state for the

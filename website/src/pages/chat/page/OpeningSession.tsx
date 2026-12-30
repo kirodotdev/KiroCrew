@@ -11,6 +11,7 @@ import { activeElementIsEditable } from '../../../utils/editableTarget'
 import { isTouchDevice } from '../../../utils/isTouchDevice'
 import { linkSlotKey } from '../../../utils/sessionKeys'
 import { focusComposerElement, queryComposer } from '../composerFocus'
+import { topDownDockTop } from '../composerDockMetrics'
 
 /** How long after its last key an unfinished word in the box holds the opened session back.
  *  A phone keyboard composes every word and leaves the last one open, so its end alone may
@@ -136,14 +137,15 @@ function OpeningMessageBox({ session: { key, onComposing } }: { session: Opening
  * from it: the skeleton every open shows, and the session's message box, without the buttons
  * it has once the session is there. It sits over the turn rail beside the rows, and under
  * the header and the sessions drawer. *gutter* is the scrollbar's column the dock leaves free.
+ * With *topDown* the dock sits at *dockTop* under the title band, so the box sits there too.
  */
-export function OpeningSessionCover({ session, gutter = 0 }: { session: OpeningSession; gutter?: number }) {
+export function OpeningSessionCover({ session, gutter = 0, topDown = false, dockTop = 0 }: { session: OpeningSession; gutter?: number; topDown?: boolean; dockTop?: number }) {
   return (
     <div className="absolute inset-0 z-[4] cursor-progress" data-testid="session-opening">
       <div aria-busy="true"><ChatTranscriptSkeleton /></div>
       {/* The composer's own column, box and context row, so the box stays where it is as the session opens. */}
-      <div className="absolute left-0 bottom-0 z-[3]" style={{ right: gutter }}>
-        <div className="mx-auto w-full px-4 pb-9" style={{ maxWidth: 'var(--mc-input-width, 900px)' }}>
+      <div className={topDown ? 'absolute left-0 z-[3]' : 'absolute left-0 bottom-0 z-[3]'} style={topDown ? { right: gutter, top: topDownDockTop(dockTop) } : { right: gutter }} data-testid="session-opening-box">
+        <div className={topDown ? 'mx-auto w-full px-4 pt-1' : 'mx-auto w-full px-4 pb-9'} style={{ maxWidth: 'var(--mc-input-width, 900px)' }}>
           <Glass radius={COMPOSER_RADIUS} className="glass-shadow">
             <OpeningMessageBox session={session} />
           </Glass>

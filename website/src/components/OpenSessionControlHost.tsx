@@ -10,12 +10,14 @@ import type { SessionControlContext } from './SessionControlHost'
  * dock and a ChatPane.
  */
 export function OpenSessionControlHost({
-  sessionControls, openSessionControl, activeSlot, anchorRect, session, onClose,
+  sessionControls, openSessionControl, activeSlot, anchorRect, openBelow = false, session, onClose,
 }: {
   sessionControls: readonly ResolvedSessionControl[]
   openSessionControl: { key: string; slot: string } | null
   activeSlot: string | null
   anchorRect: DOMRect | null
+  /** Open under the trigger: the top-down layout's composer sits at the top. */
+  openBelow?: boolean
   /** Built only when a control mounts. */
   session: () => SessionControlContext
   onClose: () => void
@@ -34,6 +36,7 @@ export function OpenSessionControlHost({
       key={sc.key}
       control={sc}
       anchorRect={anchorRect}
+      openBelow={openBelow}
       onClose={onClose}
       session={session()}
     />
