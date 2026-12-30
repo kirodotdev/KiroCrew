@@ -1377,7 +1377,7 @@ async def _route_linked_thread(
         _safe_text,
         "msg msg-u",
         broadcast_user=True,
-        **({"meta": dict(user_meta)} if user_meta else {}),
+        meta=dict(user_meta) if user_meta else None,
     )
     _queued_text = text
     # Conductor mode "Pause all" holds this session: the message queues as it does
