@@ -8242,6 +8242,10 @@
       "applies_to_default": "গ্রহণ করলে, তুমি {{name}}-কে {{productName}}-এ অনুমোদন না চেয়েই সেই টুলগুলো চালাতে দাও। যে চ্যাট ও Bots ডিফল্ট হারনেস ব্যবহার করে, তাদের জন্য এটি প্রযোজ্য।",
       "applies_to_bot": "গ্রহণ করলে, তুমি {{name}}-কে {{productName}}-এ অনুমোদন না চেয়েই সেই টুলগুলো চালাতে দাও। এটি {{bot}}-এর জন্য প্রযোজ্য।",
       "accept": "গ্রহণ করো"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}}টি ফিল্ড",
+      "heading_other": "Frontmatter · {{count}}টি ফিল্ড"
     }
   },
   "hooks": {

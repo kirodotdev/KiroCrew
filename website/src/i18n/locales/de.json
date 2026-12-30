@@ -8242,6 +8242,10 @@
       "applies_to_default": "Mit dem Akzeptieren erlaubst du {{name}}, diese Tools ohne Genehmigungsanfrage in {{productName}} auszuführen. Das gilt für Chats und Bots, die den Standard-Harness nutzen.",
       "applies_to_bot": "Mit dem Akzeptieren erlaubst du {{name}}, diese Tools ohne Genehmigungsanfrage in {{productName}} auszuführen. Das gilt für {{bot}}.",
       "accept": "Akzeptieren"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} Feld",
+      "heading_other": "Frontmatter · {{count}} Felder"
     }
   },
   "hooks": {

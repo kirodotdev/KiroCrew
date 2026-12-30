@@ -8397,6 +8397,11 @@
       "applies_to_default": "En acceptant, tu autorises {{name}} à exécuter ces outils sans demande d’approbation dans {{productName}}. Cela s’applique aux chats et aux Bots qui utilisent le harness par défaut.",
       "applies_to_bot": "En acceptant, tu autorises {{name}} à exécuter ces outils sans demande d’approbation dans {{productName}}. Cela s’applique à {{bot}}.",
       "accept": "Accepter"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} champ",
+      "heading_many": "Frontmatter · {{count}} champs",
+      "heading_other": "Frontmatter · {{count}} champs"
     }
   },
   "hooks": {

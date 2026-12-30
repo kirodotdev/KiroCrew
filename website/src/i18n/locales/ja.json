@@ -8087,6 +8087,9 @@
       "applies_to_default": "承諾すると、{{name}} が {{productName}} の承認プロンプトなしでそれらのツールを実行することを許可します。これは、デフォルトのハーネスを使うチャットと Bot に適用されます。",
       "applies_to_bot": "承諾すると、{{name}} が {{productName}} の承認プロンプトなしでそれらのツールを実行することを許可します。これは {{bot}} に適用されます。",
       "accept": "承諾"
+    },
+    "frontmatterCard": {
+      "heading_other": "Frontmatter · {{count}} 個のフィールド"
     }
   },
   "hooks": {

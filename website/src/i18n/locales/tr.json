@@ -8222,6 +8222,10 @@
       "applies_to_default": "Kabul ederek {{name}} için bu araçları {{productName}} içinde onay istemi olmadan çalıştırma izni verirsiniz. Bu, varsayılan altyapıyı kullanan sohbetler ve Bot'lar için geçerlidir.",
       "applies_to_bot": "Kabul ederek {{name}} için bu araçları {{productName}} içinde onay istemi olmadan çalıştırma izni verirsiniz. Bu, {{bot}} için geçerlidir.",
       "accept": "Kabul et"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} alan",
+      "heading_other": "Frontmatter · {{count}} alan"
     }
   },
   "connectedComputers": {

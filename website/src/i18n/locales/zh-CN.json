@@ -8087,6 +8087,9 @@
       "applies_to_default": "接受后，即表示你允许 {{name}} 在 {{productName}} 中不经批准提示就运行这些工具。这适用于使用默认运行框架的聊天和 Bot。",
       "applies_to_bot": "接受后，即表示你允许 {{name}} 在 {{productName}} 中不经批准提示就运行这些工具。这适用于 {{bot}}。",
       "accept": "接受"
+    },
+    "frontmatterCard": {
+      "heading_other": "Frontmatter · {{count}} 个字段"
     }
   },
   "hooks": {
