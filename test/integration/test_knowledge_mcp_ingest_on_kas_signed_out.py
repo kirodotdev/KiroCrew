@@ -236,19 +236,14 @@ async def test_a_document_added_over_mcp_is_extracted_on_kas_and_found_with_its_
         )
         print("add_document answered:", added)
         assert not added.startswith("Could not add the document"), added
-        # The search caches its store in a module global: close it on every thread.
-        monkeypatch.setattr(mcp_core, "_KNOWLEDGE_CACHE", None)
-        try:
-            found = await asyncio.to_thread(
-                _as_mcp_caller,
-                headers,
-                lambda: knowledge_tools.local_knowledge_search(
-                    "local_knowledge_search", {"query": SEARCH_WORD}
-                ),
-            )
-        finally:
-            if mcp_core._KNOWLEDGE_CACHE is not None:
-                mcp_core._KNOWLEDGE_CACHE[1]._close_all_for_tests()
+        # The search runs in the gateway (``POST /api/knowledge/agent-search``).
+        found = await asyncio.to_thread(
+            _as_mcp_caller,
+            headers,
+            lambda: knowledge_tools.local_knowledge_search(
+                "local_knowledge_search", {"query": SEARCH_WORD}
+            ),
+        )
         window = _launches(launch_log)[before_ingest:]
 
         source_lines = [line for line in found.splitlines() if line.startswith("**Source:**")]

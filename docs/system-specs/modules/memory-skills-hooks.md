@@ -8455,7 +8455,20 @@ contract onto today's functions (lessons via `write_lesson` / `delete_lesson`, f
 with ids `lesson:<key>`, `lesson:jsonl.<n>` (Global V1's lessons file), `fact:<key>`,
 `episode:<id>`, `doc:preferences` / `doc:projects` (one `document` item per Global V1
 file) and `doc:history.<date>` (one `summary` per history day, `created_at` that day).
-`list` returns timestamps and provenance in reserved meta; `revisions` reads the
+`list` returns timestamps and provenance in reserved meta. It lists the sections lessons,
+the lessons file, facts, episodes and documents: lessons and facts by key, episodes by id
+and documents by theirs (the two documents, then the days by date), which no edit changes,
+and the lessons file in the file's order, where an edit keeps a row's place. Its cursor is
+`<section>>` plus the key or id of the last row a page read (`<section>#<hex>` when that
+key is stored as a BLOB, so it binds as one again); the lessons file's cursor holds the
+count of all its rows read, listed or not, and a digest of their ids, each with how many
+identical rows the file holds, instead. Its next page starts after those rows while they
+are as read, else from the section's start: a move replays the rows it already sent, and
+an export (`migration.iter_items`) drops the items it already wrote. So a move resumed
+after rows were edited or deleted still reads every row that was there when it paused and
+still is, and lists no row twice unless the lessons file is read again from its start. A
+`<section>:<offset>` cursor saved before reads its section again from the start
+(the move replays those keys); any other cursor lists the first page. `revisions` reads the
 accepted rows of `memory_revisions` (a `conflict` row is a proposal awaiting review,
 not a change the item took). A move writes a document into an empty file and refuses a different
 one with `document_differs`; an explicit edit replaces it. A Memory V2 store lists no
@@ -8550,7 +8563,17 @@ multiple choice), PrecisionMemBench (must-include and must-exclude assertions, n
 Crew's forget suite (built at run time; removed, leaked and collateral rates) and
 isolation probe (two stores held at once; a hit with the other store's origin or its
 marker text is a leak, and the count must be 0), and HaluMem (off by
-default; CC BY-NC-ND, converted in memory only). Data is fetched on demand from pinned
+default; CC BY-NC-ND, converted in memory only). A suite's `dims` are the dimensions it
+measures; `variant_dims` names them for a variant that measures others, and the plan's n/a
+reasons and the `dims` the run plan and saved report list follow the variant that runs: MemoryAgentBench's EventQA is single-fact recall
+(`M1`), while the suite's `dims` stay FactConsolidation's multi-hop and knowledge update
+(`M2`, `M4`). HaluMem's question types map to report categories
+(`halumem.QUESTION_CATEGORIES`); a type with no dimension (`Generalization & Application`,
+and `Memory Boundary` with evidence, whose verdict is judged on its answer and so is no
+abstention) keeps its verdict in its row under no dimension, so no cell or paired delta
+counts it, and the corpus notes, which the run's plan carries, name it with its question
+count; a question with no evidence feeds `M5` whatever its type. Data
+is fetched on demand from pinned
 revisions (`datasets.SUITE_SPECS`, `beam_spec`, `personamem_history_spec`); nothing is
 vendored, and suites whose license is not stated upstream are left out. Each unit is
 one store: prepare (reset), write in time order or replay sessions, settle (polled up
@@ -8562,7 +8585,7 @@ and scores only, and are read once per provider, unit and query, so a unit a res
 ran again is counted once; an append a full disk cuts is taken back whole. The provider's `usage` blocks are drained after each unit into
 that unit's row (a unit the call budget cut under a key of its own, so it never replaces the row an earlier, uncut run of that unit wrote), and what no unit drained (a unit that raised otherwise, a pause, the isolation probe) into a row of its own as the run stops; the report's `provider_usage`
 adds them up. A unit still indexing when the 600 s settle wait ends is
-not scored and the run says so in its warnings. A cleanup reads a store as empty only at the end of its listing (an empty page with a cursor is not empty). A resume refuses (409 `provider_changed`) when a provider's version, app version or capability fingerprint differs from the run's plan, so a report never pools two configurations. One runner per run and per move job: a second resume or rollback of the same id while one runs or is being prepared is refused with 409 (`run_busy`, `job_busy`). A restart resumes at the next unit; `max_llm_calls` stops a run, for good (it does not resume),
+not scored and the run says so in its warnings. A cleanup reads a store as empty only at the end of its listing (an empty page with a cursor is not empty). A resume refuses (409 `provider_changed`) when a provider's version, app version or capability fingerprint differs from the run's plan, so a report never pools two configurations. A resume replaces the run's plan with the one it checked, and the report files each saved query row under the category and dimensions the corpus gives now (extraction and forget rows excepted), so a run resumed after an upgrade reports one mapping. One runner per run and per move job: a second resume or rollback of the same id while one runs or is being prepared is refused with 409 (`run_busy`, `job_busy`). A restart resumes at the next unit; `max_llm_calls` stops a run, for good (it does not resume),
 `budget_exhausted`; the queries the unit in hand already scored are written to the results before its store is reset (a pause or shutdown that lands meanwhile lets that write finish, then stops the run), and the run's warnings name that unit as cut by the call budget; a unit whose results already hold an earlier attempt's rows (a resume redoing it) keeps that attempt whole, so its cut redo writes no rows and no second warning. The report (`kirocrew-bench-report/1`) gives each provider M1 to
 M12 with a bootstrap 95% interval, `n/a` with a reason where a dimension cannot be
 measured (never zero), a text-overlap proxy labelled `proxy` for a provider that keeps
