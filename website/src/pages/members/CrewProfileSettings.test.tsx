@@ -382,10 +382,23 @@ describe('CrewProfileSettings permission', () => {
   })
 
   it.each([
-    { proves_live: false, held: '' },
-    { proves_live: undefined, held: '' },
-    { proves_live: true, held: 'preview_off' },
-  ])('hides an inapplicable WeCom note but keeps Slack: %o', async ({ proves_live, held }) => {
+    { proves_live: false, held: '', shown: false },
+    { proves_live: undefined, held: '', shown: false },
+    { proves_live: true, held: 'preview_off', shown: false },
+    { proves_live: true, held: 'builtin_same_bot', shown: false },
+    { proves_live: true, held: 'same_bot_twice', shown: false },
+    { proves_live: true, held: '', denied: true, shown: false },
+    { proves_live: true, held: '', refused: 'shared_conversation', shown: false },
+    { proves_live: true, held: '', refused: 'shared_no_list', shown: false },
+    { proves_live: true, held: '', valid: false, shown: false },
+    { proves_live: true, held: '', bot_id_changed: true, shown: false },
+    { proves_live: true, held: '', credentials_rejected: true, shown: false },
+    { proves_live: true, held: '', restart_needed: true, shown: true },
+    { proves_live: true, held: '', taken_over: true, shown: true },
+    { proves_live: true, held: '', unreachable: true, shown: true },
+    { proves_live: true, held: '', connecting: true, shown: true },
+    { proves_live: true, held: '', inbox_unreadable: true, shown: true },
+  ])('gates the WeCom note but keeps Slack: %o', async ({ proves_live, shown, ...state }) => {
     setPreviewFlag(PREVIEW_WECOM_V2, true)
     setPreviewFlag(PREVIEW_MCP_EVENTS, true)
     onTestFinished(() => { setPreviewFlag(PREVIEW_WECOM_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
@@ -393,27 +406,32 @@ describe('CrewProfileSettings permission', () => {
     mockApi.botChannels.mockResolvedValue({
       ...connected,
       ...(proves_live === undefined ? {} : { proves_live }),
-      connections: [slack, { ...slack, channel_type: 'wecom', server: 'wecom-oncall', held }],
+      connections: [slack, { ...slack, channel_type: 'wecom', server: 'wecom-oncall', ...state }],
     })
     setup(member())
     const p = open('approval_mode')
     await waitFor(() => expect(p).toHaveTextContent(SLACK_HINT))
-    expect(p).not.toHaveTextContent(WECOM_HINT)
+    expect(p.textContent?.includes(WECOM_HINT)).toBe(shown)
   })
 
-  it('skips a held Slack connection on the permission page', async () => {
+  it.each([
+    ['held', { held: 'preview_off' }],
+    ['denied', { denied: true }],
+    ['refused', { refused: 'shared_no_list' }],
+    ['invalid', { valid: false }],
+  ])('keeps a %s Slack connection on the permission page', async (_case, state) => {
     setPreviewFlag(PREVIEW_WECOM_V2, true)
     setPreviewFlag(PREVIEW_MCP_EVENTS, true)
     onTestFinished(() => { setPreviewFlag(PREVIEW_WECOM_V2, false); setPreviewFlag(PREVIEW_MCP_EVENTS, false) })
     const [slack] = connected.connections
     mockApi.botChannels.mockResolvedValue({
       ...connected, proves_live: true,
-      connections: [{ ...slack, held: 'preview_off' }, { ...slack, channel_type: 'wecom', server: 'wecom-oncall' }],
+      connections: [{ ...slack, ...state }, { ...slack, channel_type: 'wecom', server: 'wecom-oncall' }],
     })
     setup(member())
     const p = open('approval_mode')
     await waitFor(() => expect(p).toHaveTextContent(WECOM_HINT))
-    expect(p).not.toHaveTextContent(SLACK_HINT)
+    expect(p).toHaveTextContent(SLACK_HINT)
   })
 
   it.each([

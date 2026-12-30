@@ -2286,8 +2286,10 @@ or background job holds the chat, or at the next apply. The read's `live` says a
 host runs. Its `proves_live` comes from
 `host.proves_live()` (the same `_HANDS_SECRET` used to start a server). The WeCom
 Trust notes in the dialog and Permissions page appear only when it is true and
-the connection is not held; a new connection counts as not held. A missing field
-hides the notes. The Permissions page skips held Slack connections too. Each
+the connection is valid, not denied, held or refused, and has neither a changed
+Bot ID nor rejected credentials. A new connection still shows the dialog note;
+waiting for a restart does not hide either note. A missing `proves_live` hides
+both WeCom notes. Any Slack connection shows the Permissions page's Slack note. Each
 non-refused connection then has its own Restart button, `POST
 /api/members/{slug}/channels/restart` with `{member, server}`, gated as a save is.
 The route identifies the row by `server`, then follows its stable `entry` name

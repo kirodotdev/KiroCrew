@@ -74,19 +74,40 @@ describe('BotChannelsSection', () => {
 
     it.each([
       { proves_live: true, held: '' as const, creating: false, shown: true },
+      { proves_live: true, held: '' as const, creating: true, shown: true },
       { proves_live: false, held: '' as const, creating: false, shown: false },
       { proves_live: undefined, held: '' as const, creating: false, shown: false },
       { proves_live: false, held: '' as const, creating: true, shown: false },
       { proves_live: undefined, held: '' as const, creating: true, shown: false },
       { proves_live: true, held: 'preview_off' as const, creating: false, shown: false },
-    ])('gates the WeCom Trust hint and its description: %o', async ({ proves_live, held, creating, shown }) => {
+      { proves_live: true, held: 'builtin_same_bot' as const, creating: false, shown: false },
+      { proves_live: true, held: 'same_bot_twice' as const, creating: false, shown: false },
+      { proves_live: true, held: '' as const, denied: true, creating: false, shown: false },
+      { proves_live: true, held: '' as const, refused: 'shared_conversation' as const, creating: false, shown: false },
+      { proves_live: true, held: '' as const, refused: 'shared_no_list' as const, creating: false, shown: false },
+      { proves_live: true, held: '' as const, valid: false, creating: false, shown: false },
+      { proves_live: true, held: '' as const, bot_id_changed: true, creating: false, shown: false },
+      { proves_live: true, held: '' as const, credentials_rejected: true, creating: false, shown: false },
+      { proves_live: true, held: '' as const, restart_needed: true, creating: false, shown: true },
+      { proves_live: true, held: '' as const, taken_over: true, creating: false, shown: true },
+      { proves_live: true, held: '' as const, unreachable: true, creating: false, shown: true },
+      { proves_live: true, held: '' as const, connecting: true, creating: false, shown: true },
+      { proves_live: true, held: '' as const, inbox_unreadable: true, creating: false, shown: true },
+    ])('gates the WeCom Trust hint and its description: %o', async ({ proves_live, creating, shown, ...state }) => {
       setPreviewFlag(PREVIEW_WECOM_V2, true)
       vi.mocked(api.botChannels).mockResolvedValue({
         preview: true, channel_types: ['wecom'],
         ...(proves_live === undefined ? {} : { proves_live }),
-        connections: creating ? [] : [{ ...WECOM, held }],
+        connections: creating ? [] : [{ ...WECOM, ...state }],
       })
       renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      if (state.valid === false) {
+        // Invalid entries already have no edit dialog, so cannot show its hint.
+        fireEvent.click(await screen.findByTestId('bot-channel-wecom-momo'))
+        expect(screen.queryByTestId('bot-channel-dialog')).toBeNull()
+        expect(screen.queryByText('On Trust, anyone you list here can run tools without asking you.')).toBeNull()
+        return
+      }
       fireEvent.click(await screen.findByTestId(creating ? 'bot-channel-connect-wecom' : 'bot-channel-wecom'))
       const dialog = await screen.findByTestId('bot-channel-dialog')
       expect(!!within(dialog).queryByText('On Trust, anyone you list here can run tools without asking you.')).toBe(shown)
