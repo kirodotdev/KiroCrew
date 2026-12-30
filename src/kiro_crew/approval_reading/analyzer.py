@@ -412,12 +412,13 @@ class _Shell(_Destroys):
                             note.msg["q"] = called.hides
                 if self.depth == 0 and self.reading.moved:
                     self.reading.adrift |= command.separator not in ("", "&&", "|")
-            if len(self.source) <= _PREFIX_READS:
+            # A line with no hit as a whole has none to place, so its prefixes are
+            # not read: reading each would cost the square of its length.
+            if len(self.source) <= _PREFIX_READS and soft_confirm.matching_hits(self.source):
                 hits = soft_confirm.matching_hits(self.source[:end])
                 new = hits[hits_before:]
                 hits_before = max(hits_before, len(hits))
             else:
-                # Every prefix of a long command would be read once per step.
                 new = soft_confirm.matching_hits(self.source[start:end])
                 hits_before += len(new)
                 if end == len(self.source):
