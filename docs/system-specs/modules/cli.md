@@ -2814,7 +2814,17 @@ else in an update route calls `dep_sync.sync_or_reinstall` or
    in every other step, and the image build ends with it, since it stays in the
    preparation's process group. Measured on that Mac with 20 chats, the first start of a new
    tree: page after 6.6 s without this step, 1.2 s with it.
-4. Only then is the release switched to. On the wheel route the engine step and the
+4. On the wheel route the new tree is then put on disk
+   (`release_apply._sync_new_tree`, `apps.tree_sync.sync_tree`, eight files at a time).
+   A file system can keep the stable link and the names of the new files long before
+   their bytes, so without this a power cut within about half a minute of an update left
+   an empty `bin/kirocrew` or a cut-off engine, and `kirocrew update` called that version
+   the latest. A disk that refuses the sync fails the update and the running version
+   stays; a file system that has no sync at all is no failure. A cancel stops the sync
+   between two batches of files. `cli.sh` has the new tree's own interpreter do the same
+   (`_drop_backup`) before it removes the previous install, for pipx as for the managed
+   venv; if that fails it says so and keeps the previous install beside the new one.
+5. Only then is the release switched to. On the wheel route the engine step and the
    preparation run inside the update lock after `verify_shadow_venv` and before the
    memory snapshot and `promote`; a failure is an `EngineInstallError` (a
    `WheelUpdateError`, classified `failed`) and the stable link never flips. On
