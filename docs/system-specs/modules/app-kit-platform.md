@@ -8489,6 +8489,18 @@ the gate turns the tree away before any copy into the app directory is made.
 With a preserved `data/` awaiting, the shipped entry is replaced by the
 directory that is put back, and the same source installs.
 
+**What a power cut leaves.** A file system may commit a new file's name long before
+its bytes, so files that were only written can come back empty, the record included,
+and an empty record reads as an app that is not installed. `update_app` therefore puts
+the new tree on disk (`tree_sync.sync_tree`, eight files at a time) before it moves the
+first old entry out, and syncs the protected UI script copy, the approved permissions
+and the new `installed.json` under their final names while the old version can still be
+put back. A disk that refuses one of these syncs rolls the update back. Built-in
+adoption updates through `update_app`, so the first start after an upgrade is covered,
+and `replace_legacy_app_secret` syncs the new secret before it removes the old file. A
+fresh install is not synced: a power cut within the kernel's write-back time (about 30
+seconds) can leave its files empty, and installing it again repairs it.
+
 **What a killed update leaves.** `update_app` holds a token
 (`<pid>-<8 hex>`) in `.<name>-update-inflight` across the swap and never moves the
 app directory, its `data/` or its `.app_secret`, so a sandbox already running keeps

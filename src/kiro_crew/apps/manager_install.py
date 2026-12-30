@@ -1258,6 +1258,12 @@ def update_app(
                 )
             new_pin = pins.enter_context(contextlib.closing(_pin(staging)))
             _remove_in(new_pin, INSTALLED_META_FILENAME)
+            # On disk before the old files leave (``tree_sync``). Function-local, so this
+            # facade owner gains no module name (``_facade_mirror``).
+            from kiro_crew.apps.tree_sync import sync_record, sync_tree
+            from kiro_crew.atomic_write import fsync_dir
+
+            sync_tree(staging)
             out_pin = pins.enter_context(contextlib.closing(_new_pinned_dir(moving_out)))
             _move_out_old_entries(dest_pin, out_pin)
             _rename_pinned(out_pin, retired)
@@ -1280,10 +1286,15 @@ def update_app(
             # installs, never from the sandbox-writable tree (``protected_app_ui``).
             previous_ui = protected_app_ui.record(name, source / "ui", source, allow_hardlinks=True)
             ui_recorded = True
+            # Both under their final names, while the rollback can still put the old back.
+            ui_copy = protected_app_ui.copy_root(name)
+            sync_tree(ui_copy)
+            fsync_dir(ui_copy.parent.parent)
             _write_approved_grants(name, approved_grants)
+            sync_record(protected_app_state.grants_path(name))
             if not manifest.ui.startup:
                 protected_app_state.write_startup_text(name, None)
-            _write_installed(name, meta, on_written=_record_landed)
+            _write_installed(name, meta, on_written=_record_landed, synced=True)
         except (OSError, shutil.Error, ValueError, InstalledTreeRefused) as exc:
             rollback_error = ""
             if record_written:
@@ -1299,7 +1310,7 @@ def update_app(
                 protected_app_state.write_startup_text(name, prior_startup_text)
                 protected_app_state.set_owner_disabled(name, prior_owner_disabled)
                 dest_pin.verify()
-                _write_installed(name, existing)
+                _write_installed(name, existing, synced=True)
                 with contextlib.suppress(OSError):  # a stale stem matches no later tree
                     protected_app_state.write_update_stem(name, None)
             except (OSError, shutil.Error, ValueError) as rollback_exc:
