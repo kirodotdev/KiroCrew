@@ -102,6 +102,7 @@ from kiro_crew.acp.kas_steering import inheritance_off_notice, with_kas_steering
 from kiro_crew.acp.kas_subagent_targets import (
     _excluding_switched_off,
     deny_refused_targets,
+    note_spawn_instead,
     project_subagent_targets,
 )
 from kiro_crew.acp.kas_tool_limits import (
@@ -752,6 +753,7 @@ class KasHarness(MembershipHarness):
                     "started it cannot be applied and it was not started",
                     agent=agent,
                 )
+            note_spawn_instead(session_key, "", [], {})
             return SessionExtras(vault_identity=vault_identity)
 
         from kiro_crew import kas_registry_loopback as _loopback  # noqa: PLC0415

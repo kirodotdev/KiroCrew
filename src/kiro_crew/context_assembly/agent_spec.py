@@ -1380,6 +1380,7 @@ def _resolve_agent_prompt(
         # Not snapshotted here: the record already holds still between a session's
         # starts and loads, and a load must change it (``contract_jobs_mode``).
         background_jobs=lambda: _live_background_jobs(provider_type, key),
+        spawn_instead=lambda: _live_spawn_instead(provider_type, agent, key),
         member_dispatch_mounted=member_dispatch_mounted,
         spawns_forbidden=spawns_forbidden,
     )
@@ -1422,6 +1423,17 @@ def _live_background_jobs(provider_type: str | None, key: str) -> str:
     return contract_jobs_mode(provider_type, key)
 
 
+def _live_spawn_instead(provider_type: str | None, agent: str | None, key: str) -> str:
+    """The ``spawn_sub_agents`` line a KAS start noted for *key*, on KAS only: a chat
+    that moved to another backend keeps its key but not KAS's denies."""
+    from kiro_crew.agent_sdk.kas_engine_subagents import spawn_instead_line
+    from kiro_crew.agent_sdk.kas_tool_names import is_kas_provider_label
+
+    if not is_kas_provider_label(provider_type):
+        return ""
+    return spawn_instead_line(key, _named_agent(agent))
+
+
 def _fill_live_bot_name(prompt: str) -> str:
     """``{bot_name}`` filled outside the builder: the live name, else the configured
     one (a CLI chat starts no config watcher), else KAS's default."""
@@ -1448,6 +1460,7 @@ def render_live_contract(
         substitute_bot_name=_fill_live_bot_name,
         engine_subagents=lambda: _live_engine_subagents(provider_label, agent, session_key),
         background_jobs=lambda: _live_background_jobs(provider_label, session_key),
+        spawn_instead=lambda: _live_spawn_instead(provider_label, agent, session_key),
     )
 
 
@@ -1462,6 +1475,7 @@ def _render_contract(
     substitute_bot_name: Callable[[str], str],
     engine_subagents: Callable[[], str] = lambda: "",
     background_jobs: Callable[[], str] = lambda: "",
+    spawn_instead: Callable[[], str] = lambda: "",
     member_dispatch_mounted: bool | None = None,
     spawns_forbidden: bool = False,
 ) -> str:
@@ -1530,6 +1544,12 @@ def _render_contract(
     role_rule = _sections.background_jobs_role_rule(kind, jobs=bool(jobs))
     if role_rule and role_rule not in agent_prompt:
         agent_prompt = f"{agent_prompt}\n\n{role_rule}" if agent_prompt else role_rule
+    # A KAS chat whose sub-agent tool is denied listed agents that a session of their
+    # own runs: it is told to start them with ``spawn_sub_agents``. Recorded at the
+    # session's start, before either render, so the block and the wire prompt agree.
+    line = "" if spawns_forbidden else spawn_instead()
+    if line and line not in agent_prompt:
+        agent_prompt = f"{agent_prompt}\n\n{line}" if agent_prompt else line
     # Native Windows refuses a ``command`` cron, so the rule names a ``script`` job,
     # and its shell is PowerShell, so a background-jobs watch loop is put in words.
     from kiro_crew import platform_compat

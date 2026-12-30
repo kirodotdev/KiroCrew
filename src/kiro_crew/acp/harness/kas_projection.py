@@ -116,6 +116,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     muted_stubs = _k.muted_stubs
     name_left_out = _k.name_left_out
     native_batch = _k.native_batch
+    note_spawn_instead = _k.note_spawn_instead
     partial = _k.partial
     paths_mod = _k.paths_mod
     project_subagent_targets = _k.project_subagent_targets
@@ -637,6 +638,15 @@ def project(req: ProjectionRequest) -> ProjectionResult:
                 forward_ssh_auth_sock=forward_ssh_auth_sock,
                 scope_muted=scope_muted,
             )
+    # Before the prompt is rendered, which reads it: the agents denied above
+    # that spawn_sub_agents runs as a session of their own. None on a remote
+    # workspace, which refuses a run on an agent with its own limits.
+    note_spawn_instead(
+        session_key,
+        agent,
+        custom_agents,
+        ({} if remote_workspace else {n: refused_why[n] for n in refused if n in refused_why}),
+    )
     custom_agents = with_managed_stub(custom_agents, agent, spec, prompt_unread)
     custom_agents = with_rendered_prompt(custom_agents, agent, session_key, PROVIDER_LABEL_KAS)
     # Resolved HERE, in this thread, for the runtime's hoist: the managed

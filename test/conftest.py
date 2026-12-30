@@ -556,6 +556,7 @@ from conftest_resets_hibernate import (  # noqa: E402,F401 -- bound for pytest a
 from conftest_resets_history_archive import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_history_archive_segment_memo,
 )
+from conftest_resets_history_state import _forget_searched_transcripts  # noqa: E402,F401
 from conftest_resets_host_grants import _fresh_frozen_host_grants_warning  # noqa: E402,F401
 from conftest_resets_host_pods import _forget_host_pod_runner_choice  # noqa: E402,F401
 from conftest_resets_host_sign_in_probe import _forget_host_sign_in_probe  # noqa: E402,F401
@@ -747,6 +748,7 @@ from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for p
 from conftest_resets_spawn_call_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_spawn_call_receipts,
 )
+from conftest_resets_spawn_instead import _no_spawn_instead_line_carried  # noqa: E402,F401
 from conftest_resets_stop_declines import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stop_declines_in_flight,
 )
