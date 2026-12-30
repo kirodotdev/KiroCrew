@@ -220,10 +220,11 @@ def _user_server_maps() -> Iterable[Mapping[str, Any]]:
     from kiro_crew.agent import _kiro_mcp_json
     from kiro_crew.agent_discovery import read_agent_spec_strict
     from kiro_crew.config.paths import data_home, kiro_agents_dir, mate_agents_dir
+    from kiro_crew.mcp_file_save import read_mcp_text
 
     for path in (_kiro_mcp_json(), data_home() / "mcp.json"):
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(read_mcp_text(path))
         except FileNotFoundError:
             continue
         servers = raw.get("mcpServers") if isinstance(raw, dict) else None

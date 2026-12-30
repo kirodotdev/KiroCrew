@@ -356,10 +356,12 @@ labels the configured folder (the plan's `kiro_hooks`) and everything in it read
 instead of writable (`Mask._write_label`, the `EXPOSE` label, raised to keep whatever an entry's
 own label already denies Low, `read_only_keeping`), so a Low process cannot write a hook
 there. An absent configured folder is created before any label is written
-(`Mask._make_kiro_hooks`), as on Linux and macOS, so the harness cannot create it later with its
+(`Mask._make_kiro_folders`), as on Linux and macOS, so the harness cannot create it later with its
 write folder's writable label. Like the no-follow walk there, it is made one folder at a time inside
 a held folder that sits where it is named, so a link put at a missing name is never entered and
-nothing is made through it; the label walk holds the hooks folder the same way first. A session whose write folders do not hold it labels it the same way at start
+nothing is made through it; the label walk holds the hooks folder the same way first. One a write
+folder holds that is still absent after that, through an error or a link at a missing name, refuses
+the session before any label is written, since the harness could create it there. A session whose write folders do not hold it labels it the same way at start
 (`Mask.label_kiro_hooks`), so hooks an earlier session in the holding project left writable are
 read-only to every later harness; a file there with a second name keeps its label, as in a write
 folder. Its own name still sits in a Low folder, so the harness can rename or replace the folder
@@ -368,8 +370,8 @@ stays put only when it and every folder above it keep Low out (`Mask._ceiling_he
 is why a write folder holding a governance policy file is refused; only a refusal would close this
 one too, and a project start is never refused for it. A folder that only
 holds another Kiro folder (the default hooks, agents or settings folder, or a `KIRO_HOME`'s) labels
-that folder read-only the same way (every one of the plan's `kiro_cli` folders), with the same
-rename-or-replace limit; when the reader's
+that folder read-only the same way (every one of the plan's `kiro_cli` folders), and one that is absent
+is created first as the configured folder is, with the same rename-or-replace limit; when the reader's
 sensitive-path check stalls, the seal seals it anyway if the reader's other rules pass
 (`kiro_hooks.kiro_hooks_dir_within_path_rules`), and `paths._configured_kiro_hooks_targets` puts it on the file-tool write tier,
 read from `config.json` at each check, both as written and as the folder it resolves to. Those
@@ -557,8 +559,9 @@ Kiro Crew's own store, `<data home>/mcp.json` (the MCP page's servers), is on th
 file-tool write tier (`paths_lists._CREW_MCP_REGISTRY_ROWS`) and mounted read-only in
 every sandbox (`_CREW_READONLY_LEAVES`, pre-created as `{}` so an absent store cannot
 be created from inside one). Its gateway saves go through
-`mcp_config_files._atomic_write`, which records each one in `config.write_provenance`
-like a `config.json` save, so a page save landing between a spawn's pre-pass and its
+`mcp_config_files._atomic_write`. On Linux they write the file in place (see "Saves of the
+two MCP registries" below); a save by rename is recorded in `config.write_provenance`
+like a `config.json` save, so one landing between a spawn's pre-pass and its
 pin is not refused. kiro-cli's `~/.kiro/settings/mcp.json` is on the file-tool tier
 too, and read-only on both of Kiro Crew's launchers
 ([decision](../../decisions/2026-11-23-agents-ask-before-changing-kiro-cli-project-and-app-mcp-files.md)):
@@ -1291,10 +1294,36 @@ start leaves both files alone even when the rebuild it would have run had new co
 `oauth.clientSecret`). On POSIX both writers leave them owner-only by mode. On Windows the spec
 writer (`agent_parts/spec_files._atomic_json_write_unguarded`) applies
 `platform_compat.restrict_to_owner` to its temp file before any content, and
-`mcp_cleanup._replace_mcp_json` writes through `atomic_write(restrict_to_owner=True)`, so
+`mcp_cleanup._replace_mcp_json` writes through `atomic_write(restrict_to_owner=True)` there, so
 neither file takes the inherited DACL of a `KIRO_HOME` with broad grants. A lockdown failure
 refuses the write. `already_holds` never skips a write on Windows, so every rebuild rewrites
 and re-locks each spec. Pinned by `test/test_windows_secret_spec_dacl.py`.
+
+**Saves of the two MCP registries.** On Linux, a running sandbox holds the inode of
+each registry read-only. The MCP page, onboarding and cleanup update an owned regular
+file with one link in place, under the writers' lock. If the file cannot be opened for
+writing, the save fails on that inode. An editor that saves by rename puts a new file at the path.
+
+Before changing any data, the writer syncs an owner-only note containing the old bytes
+and their CRC32. The note of a registry inside the data home lives in that data home's
+`config-provenance` directory. For a kiro-cli registry anywhere else, every gateway uses
+`~/.kiro/crew/config-provenance`. Startup creates the note directories of the two
+registries this gateway saves, with owner-only permissions, before opening a sandbox. An
+instance whose `KIRO_HOME` is inside its own data home (a pod, a harness gateway) therefore
+creates nothing in `~/.kiro/crew`.
+The writer syncs a zero byte at the beginning, syncs the body and its length, then
+publishes the first byte and syncs again. Startup, setup, snapshot creation and restore
+application check the note under the writers' lock. They write the old bytes back to a marked
+file, preserve a complete file and keep a damaged note for the owner to inspect.
+
+A Linux write lease delays new readers when available. When a program keeps the file
+open or the filesystem lacks leases, other programs can briefly see an unfinished file.
+Kiro Crew readers require two matching, unmarked reads. While a file stays unfinished, an
+`mcp_servers` rule refuses calls to a server that the agent's own file does not hold, unless
+the session recorded what it runs. Snapshot creation compares
+the staged bytes of pinned copies and keeps earlier archives if it cannot obtain a
+whole registry. Listing or previewing backups leaves pending saves for recovery.
+If one gateway stops during a shared save, another gateway can recover it on restart.
 
 **The gateway's own config save, admitted on its publication record.** The two runtime-config
 files are sealed as files (they sit at the data-home root and cannot move into a directory),

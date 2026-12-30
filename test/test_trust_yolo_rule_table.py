@@ -1130,12 +1130,19 @@ async def test_a_held_rule_allowed_for_the_session_in_normal_asks_again_under_a_
 # ── A Bot's job wake: a card no mode answered has nobody to answer it ──
 
 BOT_JOB_WAKE = Kind("bot_job_wake", _JOB_WAKE, key="member-alice", restored=True)
+BOT_WORKER_JOB_WAKE = Kind(
+    "bot_worker_job_wake", _JOB_WAKE, key="chat-3", restored=True, crewmate_worker=True
+)
+every_bot_wake = pytest.mark.parametrize(
+    "kind", [BOT_JOB_WAKE, BOT_WORKER_JOB_WAKE], ids=lambda kind: kind.name
+)
 
 
+@every_bot_wake
 @both_modes
 @pytest.mark.asyncio
-async def test_a_bots_job_wake_declines_unasked_only_what_no_mode_answered(chat_of, mode):
-    chat = chat_of(BOT_JOB_WAKE, mode)
+async def test_a_bots_job_wake_declines_unasked_only_what_no_mode_answered(chat_of, kind, mode):
+    chat = chat_of(kind, mode)
     await chat.turn(_edit(1), shell(2, CHMOD))
     if mode == "yolo":
         assert chat.cards == {}
@@ -1151,10 +1158,11 @@ async def test_a_bots_job_wake_declines_unasked_only_what_no_mode_answered(chat_
     assert chat.approved == ["req-1", "req-3", "req-4"]
 
 
+@every_bot_wake
 @both_modes
 @pytest.mark.asyncio
-async def test_a_bots_job_wake_still_asks_nobody_for_a_held_rule(chat_of, mode):
-    chat = chat_of(BOT_JOB_WAKE, mode)
+async def test_a_bots_job_wake_still_asks_nobody_for_a_held_rule(chat_of, kind, mode):
+    chat = chat_of(kind, mode)
     await chat.turn(shell(1, MKFS))
     assert chat.cards["req-1"]["resolved"] == "rejected"
     assert chat.approved == []
