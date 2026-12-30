@@ -327,8 +327,8 @@ async def _apply_deferred_stubs(request: web.Request) -> web.Response:
 
     Writes nothing: each write it covers was recorded by its own request. It
     brings the broker to the saved set (``_apply_mcp_stub`` with no
-    ``launch_approved``), so it restarts only when that set differs from what
-    the broker serves. Under ``_MCP_GATEWAY_APPLY_LOCK``, so it queues behind a
+    ``launch_approved``), so it changes something only when that set differs from
+    what the broker serves. Under ``_MCP_GATEWAY_APPLY_LOCK``, so it queues behind a
     write still in flight.
     """
     state: DashboardState = request.app["state"]
@@ -446,10 +446,11 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
     ``{"names": ["a-mcp", "b-mcp"], "stub": true}`` for several.  Adds or
     removes those names from ``mcp_gateway.stub_servers`` in config.json
     (same config lock + atomic write as the enable toggle).  The change is
-    applied at once by restarting the broker, never the gateway
-    (``mcp_broker._apply_mcp_stub``); a chat already open picks a newly routed
-    server up when it restarts, because its MCP toolset is fixed at
-    ``session/new``.  With no gateway wired into this process the allowlist is
+    applied at once to the running broker, which is restarted only when it cannot
+    take the change in place; the gateway never is
+    (``mcp_broker._apply_mcp_stub``). A chat already open picks a newly routed
+    server up at its next turn, or when it is reset after its turn, by its
+    backend.  With no gateway wired into this process the allowlist is
     persisted only and the answer carries ``restart_required``.
 
     The batch form exists because the UI's "toggle all" would otherwise issue
@@ -485,9 +486,9 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
     its plan; ``expected_launch`` still independently checks freshness.
 
     ``defer_apply: true`` (single form, ``stub: true``) records the write and
-    skips the broker restart and chat reset, answering ``apply_deferred``. A
+    skips the broker change and chat reset, answering ``apply_deferred``. A
     later ``{"apply": true}``, sent alone, applies every write deferred before
-    it at once, so one gesture that shares N servers restarts the broker once.
+    it at once, so one gesture that shares N servers changes the broker once.
     """
     # Body-scope import, like the sibling gates in this package
     # (``connections.py``, ``mcp_apps.py``, ``files.py``): ``source_providers``
@@ -1311,10 +1312,12 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             applied = {"applied": False, "restart_required": False, "apply_deferred": True}
         elif apply is not None and not nothing_written:
             try:
-                # An answer that adds a routed name restarts the broker even when
-                # the configured set is unchanged: only roots kept it per chat.
+                # An answer that adds a routed name is applied even when the
+                # configured set is unchanged: only roots kept it per chat.
+                approved_now = stub is True or bool(resolved.get("routing_added"))
                 applied = await apply(
-                    launch_approved=stub is True or bool(resolved.get("routing_added"))
+                    launch_approved=approved_now,
+                    servers=(decided or names) if approved_now else (),
                 )
             except Exception as exc:
                 sel().log_api_access(

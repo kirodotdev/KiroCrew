@@ -35,8 +35,13 @@ def hold_mcp_events(
     orch: Any, manager: Any, stubs: frozenset[str], owned: frozenset[str] = frozenset()
 ) -> None:
     """Start *orch*'s MCP event source in the background, for the servers in *stubs* and
-    the servers the gateway owns and offers (*owned*, ``mcp_gateway.owned_targets``)."""
-    servers = frozenset(stubs) | frozenset(owned)
+    the servers the gateway owns and offers (*owned*, ``mcp_gateway.owned_targets``).
+
+    The routed set is read from *orch* at each question: it changes while the broker runs
+    (``mcp_broker._replace_mcp_targets``)."""
+
+    def servers() -> frozenset[str]:
+        return frozenset(getattr(orch, "_mcp_stub_servers_started", stubs)) | frozenset(owned)
 
     async def run() -> None:
         from kiro_crew.config.paths import data_home
@@ -53,7 +58,7 @@ def hold_mcp_events(
                     found = await start_mcp_events(
                         orch,
                         lambda: manager.socket_path,
-                        lambda: servers,
+                        servers,
                         home=data_home(),
                         **({"owned": frozenset(owned)} if owned else {}),
                     )
