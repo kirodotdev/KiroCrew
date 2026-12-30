@@ -48,13 +48,12 @@ _ALERT_AFTER_DESCRIPTION = (
 #: there posts nothing in the chat app. A built-in channel's conversation is not named here:
 #: its job already posts there.
 _WAKE_THIS_CHAT_HINT = (
-    "In a dashboard chat, or when a [Channel message] asks for it, anything to do later in this "
-    "chat, once or repeating, asked in any "
+    "In a dashboard chat, anything to do later in this chat, once or repeating, in any "
     "language (wake yourself, 'remind me here', 'check this again here tomorrow at 9 am', "
     "'look here again every morning'), goes to the `schedule` tool of kirocrew-core if you have "
     "it, not this one: it starts your next turn in this chat. "
-    "For a [Channel message], the schedule's text names the conversation, and the thread if any, "
-    "to send the reminder to: a notify_only job only rings the dashboard's bell. "
+    "So does any reminder a [Channel message] asks for, never notify_only: put its conversation "
+    "and thread in the text. "
     "An agent job's results go to the bell or its own tab, not to this chat. "
 )
 
