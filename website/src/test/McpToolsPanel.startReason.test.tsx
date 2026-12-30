@@ -1,5 +1,5 @@
 /**
- * #62458: a failed row whose cause Kiro Crew named says only "Select Ask the agent";
+ * A failed row whose cause Kiro Crew named says only "Select Ask the agent";
  * that button's prompt must carry the case, the command as written and the real
  * step (`failure_details`), so the agent it opens can do the step.
  */
@@ -16,6 +16,7 @@ vi.mock('../utils/errorReport', async importOriginal => ({
   },
 }))
 
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from '../components/ui/dropdown-menu'
 import McpToolsPanel from '../pages/chat/McpToolsPanel'
 
 const ABS = '/Users/me/tools/my-server'
@@ -43,16 +44,10 @@ const CASES: Array<[string, string, string, string]> = [
     'Set its executable bit (chmod +x), then start a new chat.',
   ],
   [
-    'launch-file-unreadable',
-    'Kiro Crew could not read its launch file. Start a new chat.',
-    '(none)',
-    'Kiro Crew could not read its launch file. Start a new chat.',
-  ],
-  [
     'stopped-before-answer',
     'the server stopped before it answered. Select Ask the agent to find out why.',
     'my-server',
-    'Run my-server in a terminal to read its error.',
+    "Run the server's configured command, with its arguments, in a terminal to read its error.",
   ],
 ]
 
@@ -79,7 +74,7 @@ function renderRow(row: string, failureDetail?: string) {
   return sent[0]
 }
 
-describe('McpToolsPanel: a named start failure hands its step to the agent (#62458)', () => {
+describe('McpToolsPanel: a named start failure hands its step to the agent', () => {
   beforeEach(() => {
     sent.length = 0
   })
@@ -91,6 +86,40 @@ describe('McpToolsPanel: a named start failure hands its step to the agent (#624
     expect(prompt).toContain(`Case: ${id}.`)
     expect(prompt).toContain(`Command as written: ${command}.`)
     expect(prompt).toContain(step)
+  })
+
+  it('in a menu the hand-off is its own menu item, after a passive notice', () => {
+    const [id, row, command, step] = CASES[0]
+    render(
+      <DropdownMenu open>
+        <DropdownMenuContent>
+          <McpToolsPanel
+            servers={[{ name: 'my-server', enabled: true }]}
+            toolsByServer={{}}
+            loaded={new Set()}
+            toolSearchOn={false}
+            loading={false}
+            menuItem={DropdownMenuItem}
+            sessionReport={{
+              configured: ['my-server'],
+              ready: [],
+              failed: ['my-server'],
+              awaiting_auth: [],
+              failures: { 'my-server': row },
+              failure_details: { 'my-server': detail(id, command, step) },
+            }}
+          />
+        </DropdownMenuContent>
+      </DropdownMenu>,
+    )
+    expect(screen.queryByRole('button', { name: 'Ask the agent' })).toBeNull()
+    const item = screen.getByRole('menuitem', { name: /Ask the agent/ })
+    const notice = document.getElementById(item.getAttribute('aria-describedby') ?? '')
+    expect(notice?.textContent).toContain(row)
+    fireEvent.click(item)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain(`Case: ${id}.`)
+    expect(sent[0]).toContain(step)
   })
 
   it('a row with no detail keeps the plain prompt of its message', () => {

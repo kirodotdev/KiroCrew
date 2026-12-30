@@ -3428,38 +3428,51 @@ session, in the chat's MCP panel and for every other reader.
   chat's loading display. Not zero means the report is partial; it totals what
   each list left out, so it is not a number of servers. Names only: a
   failure reason stays in `failures`.
-- **A failed start says why (#62458).** On KAS, a stdio server that Crew's
-  launcher could not start reaches the status snapshot as `MCP error -32000:
-  Connection closed`, because the engine logs a server's stderr only as a byte
-  count. So the create and load paths give the report every entry the session
-  sent (`acp/mcp_start_reason.record_sent_entries`: the active agent's batch
-  block, then the session array). The first time a server fails with a given
-  host error, and only when that error says the pipe closed, `StartReasons`
-  checks its launch: the command the launcher runs
-  (`kas_env_launch.launched_from`), resolved on the PATH the launcher gets (the
-  snapshot's own `PATH`, else `env.mcp_search_path`) the way the launcher
-  searches it. A Connection bridge, a launch Crew never wrote (version
-  `unwritten`) and a command written with spaces keep the host's text, and past
-  256 failures a session checks no more. It runs for the status snapshot and
-  the per-server failure frame and event alike, but not for a drop Crew records
-  itself (`record_event(..., from_host=False)`). It names one of
-  five cases: the command not found on the
-  PATH, an absolute file that does not exist, one that is not executable, a
-  launch file Crew can no longer read, or a found command whose pipe closed
-  before it answered. Any other case keeps the host's text. Each case has two
-  texts (`Case.row`, `Case.hint`). The row text is the `failures` value, shown
-  in the chat's MCP panel next to the row's "Ask the agent" button, so its step
-  is "Select Ask the agent" (the launch-file case says "Start a new chat"). The
-  hint is the technical step (`mcp.extra_path_dirs` in `config.json` and a
-  restart, the executable bit, running the command in a terminal). It is
-  logged once per server and host error at WARNING, and the report's
-  `failure_details` (server to block) gives it to the button's prompt as the
-  error's detail, with the case id and the command as written. A detail is
-  sent only while that server's `failures` text is still the row this check
-  named. Both texts name the command as written, never an argument or an env
-  value, and go through `sanitize_sink_text`. Limit: a server that starts and
-  then exits still loses its own stderr. Capturing it needs the launcher to
-  stay the server's parent on POSIX.
+- **A failed start says why.** On KAS, a stdio server that Crew's launcher
+  could not start reaches the status snapshot as `MCP error -32000: Connection
+  closed`, because the engine logs a server's stderr only as a byte count. So
+  the create and load paths give the report each entry the session sent that
+  starts through the launcher from a snapshot Crew wrote
+  (`acp/mcp_start_reason.record_sent_entries`; bounded: the command, the
+  launcher arguments and the data home), and the `PATH` the runtime's engine
+  was started with (`AcpRuntime._child_search_env`, kept by the spawn's last
+  env step, `env_after_scratch`). Each attempt (`begin_session`) clears the
+  previous one's. When such a server fails and the host error says the pipe
+  closed, `StartReasons` keeps the host's text in `failures` at once and runs
+  the launcher's own lookup (`kas_env_shim.child_lookup`, the one
+  `_spawn_child` uses on Windows and the `os.get_exec_path` list `execvpe`
+  searches elsewhere) on that launch's snapshot (`kas_env_launch.launched_from`)
+  on a daemon thread of its own, for at most 5 seconds and at most 8 such
+  threads at once across sessions (a stuck one keeps its slot; with none free
+  the answer is "stopped before it answered"). With no running loop it looks
+  nothing up. The answer replaces the text only while it is still that failure
+  of that attempt, and the change is announced. Every
+  failure is looked up anew, up to 256 a session, so a retry never shows an
+  earlier answer. It names one of three causes: a bare command the lookup does
+  not find, an absolute file that does not exist, or one that is not
+  executable (no execute bit at all). A command the lookup finds (a file only
+  the sandbox hides among them), a relative `PATH` folder, a file of that name
+  the lookup skipped, a folder on the way that cannot be read, an unreadable
+  snapshot, no recorded `PATH`, a command written with spaces, a failed or slow
+  lookup, and a file, link target or nearest existing folder that changed at or
+  after the snapshot was written all give "stopped before it answered". A
+  Connection bridge, a launch Crew never wrote (version `unwritten`), an entry
+  that does not start through the launcher, and a drop Crew records itself
+  (`record_event(..., from_host=False)`) keep the host's text. Each case has
+  two texts (`Case.row`, `Case.hint`). The hint, the technical step
+  (`mcp.extra_path_dirs` in `config.json` and a restart, the executable bit,
+  running the configured command with its arguments in a terminal), is the
+  `failures` text the report keeps, so step notices, sub-agent summaries, hook
+  warnings and `/mcp` say it, and it is logged once per server and hint at
+  WARNING. Only the payload the MCP panel reads swaps in the row text
+  (`StartReasons.shape`), whose step is "Select Ask the agent", and adds
+  `failure_details` (server to block: the case id, the command as written and
+  the hint) for the button's prompt. In the chat header's menu that button is a
+  sibling `ErrorNoticeMenuItem` after a passive notice, so the keyboard reaches
+  it. Both texts name the command as written, cut to 160 characters, never an
+  argument or an env value, and go through `sanitize_sink_text`. Limit: a server
+  that starts and then exits still loses its own stderr. Capturing it needs the
+  launcher to stay the server's parent on POSIX.
 - **A change is announced, not polled for.** `fold_frame` calls the report's
   `on_change` when the fold changed it, `forget_reported` when it dropped
   something, and `record_not_mounted` when the mount check recorded a server.

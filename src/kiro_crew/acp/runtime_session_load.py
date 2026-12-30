@@ -877,7 +877,7 @@ async def load_session(
         withheld,
         wait_for_host=mirrored is None or registry_record_waits(self.acp_backend, session_key),
     )
-    record_sent_entries(report, kas_agents, active_agent, wire_servers)
+    record_sent_entries(report, kas_agents, active_agent, wire_servers, self)
     # A host with per-session state (claude) can start a turn on its own; its
     # queue tells the handle (``session_handle_agent_turns``). One flag read.
     # A KAS chat with background jobs on reads the turn a job's end starts, too.

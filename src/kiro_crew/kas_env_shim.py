@@ -292,6 +292,16 @@ def windows_child_resolution(command: str, env: Mapping[str, str]) -> tuple[str 
     return None, VIA_NOT_FOUND
 
 
+def child_lookup(command: str, env: Mapping[str, str]) -> str | None:
+    """The file :func:`main` would start for *command* with *env*, or ``None``. Only looks:
+    on Windows through :func:`windows_child_resolution`, as :func:`_spawn_child` does,
+    elsewhere in the ``os.get_exec_path`` folders that ``os.execvpe`` searches."""
+    if os.name == "nt":
+        found, via = windows_child_resolution(command, env)
+        return found if via != VIA_GIVEN or shutil.which(command) else None
+    return shutil.which(command, path=os.pathsep.join(os.get_exec_path(dict(env))))
+
+
 def _on_windows() -> bool:
     return os.name == "nt"
 

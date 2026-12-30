@@ -1,7 +1,7 @@
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { Zap, ChevronRight, TriangleAlert } from 'lucide-react'
 import { askAgentPrompt as errorPrompt } from '../../components/AskAgentButton'
-import ErrorNotice from '../../components/ErrorNotice'
+import ErrorNotice, { ErrorNoticeMenuItem, type ErrorNoticeMenuItemComponent } from '../../components/ErrorNotice'
 import { fmtList } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { mcpToolStatus, type McpToolStatus } from '../../lib/mcpLoadedTools'
@@ -97,6 +97,7 @@ export default function McpToolsPanel({
   loading,
   sessionReport,
   renderSignIn,
+  menuItem,
 }: {
   servers: McpServerLite[]
   toolsByServer: Record<string, McpToolsInfo>
@@ -109,7 +110,10 @@ export default function McpToolsPanel({
    *  keyboard reaches it). Drawn only where the report says a message naming the
    *  server starts it (`sign_in_by_name`). */
   renderSignIn?: (name: string) => ReactNode
+  /** A menu's item: the hand-off becomes a sibling item the keyboard reaches. */
+  menuItem?: ErrorNoticeMenuItemComponent
 }) {
+  const noticeId = useId()
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const toggle = (name: string) =>
     setExpanded(prev => {
@@ -197,7 +201,7 @@ export default function McpToolsPanel({
       {loading ? (
         <div className="text-muted text-[12px] italic">{i18nT('pages.chatPage.loading')}</div>
       ) : (
-        servers.map(s => {
+        servers.map((s, index) => {
           const info = toolsByServer[s.name] || {}
           const tools = info.tools || []
           const isOpen = expanded.has(s.name)
@@ -292,12 +296,24 @@ export default function McpToolsPanel({
                   not the report carried a reason. Dropdown, no draft → hand-off on. */}
               {hasSessionReport && sessionState === 'failed' && (
                 <div className="ml-3.5 mb-1">
-                  <ErrorNotice
-                    variant="inline"
-                    message={failureMessage}
-                    askAgent
-                    askAgentPrompt={failureDetail ? errorPrompt(failureReport) : undefined}
-                  />
+                  {menuItem ? (
+                    <>
+                      <ErrorNotice id={`${noticeId}-${index}`} variant="inline" message={failureMessage} />
+                      <ErrorNoticeMenuItem
+                        Item={menuItem}
+                        message={failureMessage}
+                        describedBy={`${noticeId}-${index}`}
+                        report={failureDetail ? failureReport : undefined}
+                      />
+                    </>
+                  ) : (
+                    <ErrorNotice
+                      variant="inline"
+                      message={failureMessage}
+                      askAgent
+                      askAgentPrompt={failureDetail ? errorPrompt(failureReport) : undefined}
+                    />
+                  )}
                   {/* A credential-shaped failure is not final: a new session loads
                       the server once the credential works. Say so in body text,
                       not muted text: it is the row's one actionable line. */}

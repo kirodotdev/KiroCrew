@@ -1,11 +1,11 @@
 /**
- * Screenshot runner for capture/mcp-start-reason-62458.html (#62458).
+ * Screenshot runner for capture/mcp-start-reason-62458.html.
  *
  * From website/:
  *   npx vite --host 127.0.0.1 --port 6862 --strictPort
  *   node scripts/capture-mcp-start-reason-62458.mjs http://127.0.0.1:6862 <outdir>
  *
- * Asserts the panel renders six failed rows, each with the reason after the panel's
+ * Asserts the panel renders five failed rows, each with the reason after the panel's
  * own "Failed to start in this session" label and its "Ask the agent" button, then
  * saves one frame per theme.
  */
@@ -36,7 +36,7 @@ for (const theme of ['dark', 'light']) {
     await page.waitForSelector('[data-capture-root]')
     const rows = await page.getByText(/^Failed to start in this session: /).count()
     const buttons = await page.getByRole('button', { name: 'Ask the agent', exact: true }).count()
-    if (rows !== 6 || buttons !== 6) throw new Error(`expected 6 failed rows, got ${rows} (${buttons} buttons)`)
+    if (rows !== 5 || buttons !== 5) throw new Error(`expected 5 failed rows, got ${rows} (${buttons} buttons)`)
     if (errors.length) throw new Error(`page errors: ${errors.join(' | ')}`)
     await page.locator('[data-capture-root]').screenshot({ path: `${OUT}/after-${theme}.png` })
     console.log(`${theme}: ${rows} rows — OK`)

@@ -957,7 +957,7 @@ class McpSessionReport:
     #: ``JsonRpcMessage.received_at`` of the frame that first reported each server up
     #: or failed in this attempt, for the start's MCP timing line: marked names only.
     settled_at: dict[str, float] = field(default_factory=dict)
-    start_failure_reason: Any = None  #: ``mcp_start_reason.StartReasons``: a call and ``details``
+    start_failure_reason: Any = None  #: ``mcp_start_reason.StartReasons``, one per attempt
 
     def begin_session(self, servers: Any) -> None:
         """Start a report for a new session attempt, discarding any prior one.
@@ -985,7 +985,7 @@ class McpSessionReport:
         self.no_tools_omitted = 0
         self.pruned_omitted = 0
         self.crew_left_out = ()
-        self.generation += 1
+        self.generation, self.start_failure_reason = self.generation + 1, None
         self.declared = ()
         self.declared_omitted = 0
         self.switched_off = ()
@@ -1995,6 +1995,6 @@ class McpSessionReport:
                 out["client_credentials"] = cc
         if self._identity_provider:
             out["identity_provider"] = self._identity_provider
-        if self.start_failure_reason and (d := self.start_failure_reason.details(self._failures)):
-            out["failure_details"] = d
+        if self.start_failure_reason:  # The panel's row text and detail for a named cause.
+            self.start_failure_reason.shape(out)
         return out
