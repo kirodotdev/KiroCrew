@@ -36,3 +36,6 @@ jobs:
       - name: Install dependencies
         run: uv pip install --system -e "." --group dev
       - uses: ./.github/actions/kas-real-engine
+        with:
+          # No cache: tonight's install must come from the published bundle.
+          fresh: "true"

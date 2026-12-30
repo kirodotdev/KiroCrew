@@ -50,6 +50,7 @@ DEFAULT_TURN: list[tuple[str, dict[str, Any]]] = [
 ]
 
 PROMPT_OPERATION = "GenerateAssistantResponse"
+STREAM_CONTENT_TYPE = "application/octet-stream"
 
 #: Plain JSON answers, by operation. Only what one plain turn needs; everything
 #: else is a 404 the record names.
@@ -102,7 +103,9 @@ class FakeService:
     def answer(self, operation: str) -> tuple[int, str, bytes]:
         """``(status, content type, body)`` for *operation*."""
         if operation == PROMPT_OPERATION:
-            return 200, "application/vnd.amazon.eventstream", eventstream.stream(self._next_turn())
+            # The engine decodes this answer as frames whatever its content type
+            # says (it reads the type only on its MCP stream), so a neutral one.
+            return 200, STREAM_CONTENT_TYPE, eventstream.stream(self._next_turn())
         known = JSON_ANSWERS.get(operation)
         if known is None:
             body = {"__type": "UnknownOperationException", "message": operation}
@@ -121,7 +124,8 @@ class FakeService:
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                if self.command != "HEAD":
+                    self.wfile.write(body)
 
             def _handle(self) -> None:
                 length = int(self.headers.get("Content-Length") or 0)
@@ -148,7 +152,9 @@ class FakeService:
                 service._record(entry)
                 self._reply(status, content_type, reply)
 
-            do_GET = do_POST = do_PUT = do_DELETE = _handle
+            # Every method the engine could send is recorded, so none can reach
+            # the fake without the unexpected-call and bearer checks seeing it.
+            do_GET = do_POST = do_PUT = do_DELETE = do_HEAD = do_PATCH = do_OPTIONS = _handle
 
         self._server = _LoopbackServer(("127.0.0.1", 0), Handler)
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
@@ -169,7 +175,11 @@ class FakeService:
         """Every recorded call this fake answered 404, in order."""
         with self._lock:
             return [
-                c["operation"] or f"{c['method']} {c['path']}"
+                (
+                    c["operation"]
+                    if c["method"] == "POST" and c["operation"]
+                    else f"{c['method']} {c['path']}"
+                )
                 for c in self.calls
                 if c["status"] == 404
             ]

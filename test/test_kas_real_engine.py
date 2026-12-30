@@ -45,7 +45,11 @@ import fake_service  # noqa: E402
 #: The driver's own bounds add up to about 570 s (spawn, session, turn, kill), and
 #: its process deadline is half this file's timeout.
 DRIVER_DEADLINE_SECS = 600.0
-pytestmark = pytest.mark.timeout(2 * DRIVER_DEADLINE_SECS)
+#: One worker holds the file, so every check reads the same single engine run.
+pytestmark = [
+    pytest.mark.timeout(2 * DRIVER_DEADLINE_SECS),
+    pytest.mark.xdist_group("kas-real-engine"),
+]
 
 _RUN: dict = {}
 
@@ -66,7 +70,10 @@ def _run(tmp_path_factory: pytest.TempPathFactory) -> dict:
 
 
 def _drive(tmp_path_factory: pytest.TempPathFactory) -> dict:
+    # Absolute, because the driver runs in the scratch directory, not the checkout.
     configured = os.environ.get(engine_root.ENGINE_ROOT_ENV, "")
+    if configured:
+        configured = str(Path(configured).resolve())
     engine = engine_root.installed(Path(configured)) if configured else None
     require_real_adapter(
         engine,
@@ -135,6 +142,7 @@ def test_one_plain_turn_answers_from_the_fake(tmp_path_factory):
     assert run["ok"], run.get("traceback") or run.get("error")
     assert run["stop_reason"] == "end_turn", run
     assert run["text"].strip() == "Hello from the loopback fake.", run
+    assert "shutdown_error" not in run, run["shutdown_error"]
 
 
 @pytest.mark.real_adapter

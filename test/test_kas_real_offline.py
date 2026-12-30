@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,8 +71,8 @@ def _post(url: str, target: str, body: dict) -> tuple[int, bytes]:
         method="POST",
     )
     try:
-        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected -- the fake's own http://127.0.0.1 url
-        with urllib.request.urlopen(request, timeout=FALLBACK_TIMEOUT_SECS) as response:
+        # No proxy, the system's included: the fake is on 127.0.0.1.
+        with loopback_urlopen(request, timeout=FALLBACK_TIMEOUT_SECS) as response:
             return response.status, response.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()
@@ -93,13 +94,20 @@ def test_the_fake_answers_records_and_names_what_it_does_not_know(tmp_path):
         assert [h[":event-type"] for h, _ in _decode(body)][-1] == "metadataEvent"
         status, _ = _post(url, "Svc.SomethingNew", {})
         assert status == 404
+        # A method the engine is not expected to send is still recorded and named.
+        head = urllib.request.Request(url + "/probe", method="HEAD")
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            loopback_urlopen(head, timeout=FALLBACK_TIMEOUT_SECS)
+        assert refused.value.code == 404
     finally:
         service.stop()
-    assert service.unknown() == ["SomethingNew"]
+    assert service.unknown() == ["SomethingNew", "HEAD /probe"]
+    assert service.unexpected() == ["SomethingNew", "HEAD /probe"]
     assert service.operations()[0] == "ListAvailableModels"
-    assert all(call["placeholder_bearer"] for call in service.calls)
+    assert all(call["placeholder_bearer"] for call in service.calls[:-1])
+    assert not service.calls[-1]["placeholder_bearer"]
     lines = (tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 4
+    assert len(lines) == 5
     assert "Bearer" not in "".join(lines)
 
 
@@ -148,6 +156,12 @@ def _stub_engine(tmp_path: Path) -> tuple[_Engine, Path]:
     return _Engine(root, node, server), argv_log
 
 
+#: The tests that cold-start a node or Python child share one worker, so their
+#: starts never land together on a loaded shard.
+_CHILDREN = pytest.mark.xdist_group("kas-real-offline-children")
+
+
+@_CHILDREN
 @pytest.mark.skipif(sys.platform == "win32", reason="the wrapper launcher is POSIX shell")
 def test_crew_resolves_the_wrapper_root_and_the_wrapper_adds_only_loopback(tmp_path):
     from kiro_crew.acp import kas_bundle
@@ -192,12 +206,20 @@ s.on("error", (e) => { results.tcp = e.code;
 """
 
 
+@_CHILDREN
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 def test_the_node_guard_refuses_an_outside_address_before_any_packet(tmp_path):
+    node = shutil.which("node")
+    has_fetch = subprocess.run(
+        [node, "-e", "process.exit(typeof fetch === 'function' ? 0 : 3)"],
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    if has_fetch.returncode == 3:
+        pytest.skip(f"{node} has no global fetch (Node 18 or later has it)")
     log = tmp_path / "net.jsonl"
     completed = subprocess.run(
         [
-            shutil.which("node"),
+            node,
             "--require",
             str(engine_root.GUARD),
             "-e",
@@ -217,6 +239,7 @@ def test_the_node_guard_refuses_an_outside_address_before_any_packet(tmp_path):
     assert kinds[1:3] == ["tcp", "dns"] and len(kinds) >= 4
 
 
+@_CHILDREN
 def test_the_python_guard_refuses_an_outside_address_before_any_packet(tmp_path):
     log = tmp_path / "net.jsonl"
     probe = (

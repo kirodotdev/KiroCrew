@@ -6,13 +6,23 @@ description: >-
   run in kas-real-engine-nightly.yml. Needs a hosted Linux VM: the CodeBuild
   container refuses the user namespace the network block is made from. Expects the
   checkout and the Python install (with the dev group) to have run.
+inputs:
+  fresh:
+    description: >-
+      "true" installs into an empty root with no cache, so the run proves the
+      published bundle still installs (the nightly run sets it).
+    required: false
+    default: "false"
 runs:
   using: composite
   steps:
     # The pin's own digest is the key, so a pin bump is always a fresh install and
-    # an unchanged pin never downloads twice. The install re-checks the manifest
-    # against the pin and every artifact against the manifest either way.
+    # an unchanged pin never downloads twice. A fresh install checks the manifest
+    # against the pin and every artifact against the manifest; a cache hit checks
+    # only the install record and the file sizes, which is why the nightly run
+    # skips the cache.
     - name: Cache the pinned engine
+      if: inputs.fresh != 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/kas-engines

@@ -77,7 +77,7 @@ async def one_turn() -> dict:
             await asyncio.wait_for(
                 runtime.kill(expected=True, reason="kas e2e done"), timeout=60
             )  # flake-ok: bounds an engine process, not a test wait
-        except BaseException as exc:  # noqa: BLE001 - recorded, the test reads it
+        except BaseException as exc:  # noqa: BLE001 - recorded; a plain turn fails on it
             seen["shutdown_error"] = repr(exc)[:300]
     return seen
 
