@@ -3,7 +3,8 @@
  *
  * Keeping is the default and sends no erase. Deleting asks the crew, step by
  * step, before the row is removed; a step that stops keeps the row, says which deletions
- * were confirmed, and leaves Remove for the owner to press again.
+ * were confirmed, and leaves deleting chosen, so pressing Remove again asks the crew again.
+ * Removing without deleting takes the owner's own move to the keep option.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/react'
@@ -175,18 +176,51 @@ describe('Remove asks what to do with the crew’s memory in the Kiro account', 
     expect(screen.getByText(NO_ACK)).toBeInTheDocument()
     expect(api.removeInstance).not.toHaveBeenCalled()
     expect(api.disconnectInstance).not.toHaveBeenCalled()
-    // Back to keeping: Remove is still offered and waits for another click.
-    expect(within(group).getByRole('radio', { name: KEEP })).toBeChecked()
+    // Deleting stays chosen: Remove is still offered, and another click asks the crew again.
+    expect(within(group).getByRole('radio', { name: DELETE })).toBeChecked()
+    expect(within(group).getByRole('radio', { name: KEEP })).toBeEnabled()
     expect(screen.getByRole('button', { name: /Remove dev-box-1/ })).toBeEnabled()
   })
 
-  it('removes the crew without another erase when the owner confirms after a failure', async () => {
+  it('asks the crew again when the owner presses Remove after a failure', async () => {
+    vi.mocked(api.eraseInstanceMemory)
+      .mockResolvedValueOnce(answer('stopped', 0, 0, 'unreachable'))
+      .mockResolvedValueOnce(answer('done', 7, 0))
+    const { u, group } = await openRemove()
+    await u.click(within(group).getByRole('radio', { name: DELETE }))
+    await confirm(u)
+    await screen.findByText(NO_ACK)
+    expect(api.removeInstance).not.toHaveBeenCalled()
+
+    await confirm(u)
+
+    await waitFor(() => expect(api.removeInstance).toHaveBeenCalledWith('m1'))
+    expect(api.eraseInstanceMemory).toHaveBeenCalledTimes(2)
+  })
+
+  it('never removes the crew on a retry that stops again', async () => {
     vi.mocked(api.eraseInstanceMemory).mockResolvedValue(answer('stopped', 0, 0, 'unreachable'))
     const { u, group } = await openRemove()
     await u.click(within(group).getByRole('radio', { name: DELETE }))
     await confirm(u)
     await screen.findByText(NO_ACK)
 
+    await confirm(u)
+
+    await waitFor(() => expect(api.eraseInstanceMemory).toHaveBeenCalledTimes(2))
+    await screen.findByText(NO_ACK)
+    expect(api.removeInstance).not.toHaveBeenCalled()
+    expect(api.disconnectInstance).not.toHaveBeenCalled()
+  })
+
+  it('removes the crew without another erase only once the owner chooses keeping', async () => {
+    vi.mocked(api.eraseInstanceMemory).mockResolvedValue(answer('stopped', 0, 0, 'unreachable'))
+    const { u, group } = await openRemove()
+    await u.click(within(group).getByRole('radio', { name: DELETE }))
+    await confirm(u)
+    await screen.findByText(NO_ACK)
+
+    await u.click(within(group).getByRole('radio', { name: KEEP }))
     await confirm(u)
 
     await waitFor(() => expect(api.removeInstance).toHaveBeenCalledWith('m1'))
@@ -221,7 +255,7 @@ describe('Remove asks what to do with the crew’s memory in the Kiro account', 
     await confirm(u)
 
     expect(await screen.findByText(prior ? ACK : NO_ACK)).toBeInTheDocument()
-    expect(within(group).getByRole('radio', { name: KEEP })).toBeChecked()
+    expect(within(group).getByRole('radio', { name: DELETE })).toBeChecked()
     expect(api.disconnectInstance).not.toHaveBeenCalled()
     expect(api.removeInstance).not.toHaveBeenCalled()
   })

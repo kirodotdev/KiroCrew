@@ -4,8 +4,9 @@
  * Keeping is the default and is what Remove always did. Deleting asks the crew,
  * through this gateway, to delete its own memory from the account one bounded
  * step at a time (`eraseCrewMemory`), before the row is removed. A step that
- * stops leaves the row where it is: the failure is shown here, the choice goes
- * back to keeping, and Remove waits for another click.
+ * stops leaves the row where it is: the failure is shown here and the choice
+ * stays on deleting, so another Remove click asks the crew again. Removing
+ * without deleting is the owner's own move to the keep option.
  *
  * Deleting is the Crew owner's (`account_memory.manage`). A Shared Crew
  * teammate sees the choice held at keeping with the reason, and no erase is
@@ -104,10 +105,9 @@ export function useRemoveMemory() {
     },
     stopped: (error: unknown): boolean => {
       if (!(error instanceof EraseStopped)) return false
-      // Back to keeping: the next Remove click takes the crew off the list and
-      // sends no further erase request.
+      // The choice stays on deleting: the next click asks the crew again and
+      // never does less than was chosen. Keeping is for the owner to pick.
       setFailure(error.failure)
-      setChoice('keep')
       return true
     },
   }
