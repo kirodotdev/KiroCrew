@@ -1002,6 +1002,45 @@ def test_a_cancel_during_the_summary_leaves_the_history_even_when_it_finishes(
     assert agent._session_manager.saved == []
 
 
+def test_a_cancel_while_the_size_is_counted_saves_nothing(gated, monkeypatch) -> None:
+    """The size after the cut is counted on the summarizer's list, before the
+    history is replaced and saved. A cancel that lands in that count ends the turn
+    with no receipt, so nothing is saved by then and the history is as it was."""
+    _summarizer(monkeypatch)
+    agent = _served(gated)
+    before = list(agent.messages)
+    counted: list[int] = []
+
+    async def drive() -> None:
+        parked = asyncio.Event()
+
+        async def count(messages: list, **_kwargs: Any) -> int:
+            counted.append(len(messages))
+            if len(counted) == 2:
+                parked.set()
+                # Only the cancel ends this call.
+                await asyncio.Event().wait()
+            return 100 * len(messages)
+
+        agent.model.count_tokens = count
+
+        async def turn() -> None:
+            async for _event in agent.stream_async("/compact"):
+                pass
+
+        task = asyncio.create_task(turn())
+        await async_wait_until(parked.is_set)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(drive())
+
+    assert counted == [6, 3]
+    assert agent._session_manager.saved == []
+    assert [id(m) for m in agent.messages] == [id(m) for m in before]
+
+
 # ── the memberships, and what the rest of Crew reads off them ────────────────
 
 

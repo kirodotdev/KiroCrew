@@ -1132,6 +1132,10 @@ async def _compact(agent: Agent, context: str) -> Any:
         await asyncio.to_thread(manager.reduce_context, view)
         if [id(message) for message in view.messages] == [id(message) for message in before]:
             raise RuntimeError(_COMPACT_FAILED)
+        # Counted on the view, before the history is replaced and saved: a cancel
+        # that lands in this count leaves nothing saved, and nothing is awaited
+        # between the save and the turn's receipt.
+        tokens = _compacted_tokens(reported, estimated_before, await _context_tokens(view))
         agent.messages[:] = view.messages
         try:
             manager_ = getattr(agent, "_session_manager", None)
@@ -1142,7 +1146,6 @@ async def _compact(agent: Agent, context: str) -> Any:
         except BaseException:
             agent.messages[:] = before
             raise
-        tokens = _compacted_tokens(reported, estimated_before, await _context_tokens(agent))
         # Kept also when no size could be worked out: this history is the newest.
         _keep_size(agent, len(agent.messages), _history_marks(agent), tokens)
         text = f"Conversation compacted: {len(before)} messages are now {len(agent.messages)}."
