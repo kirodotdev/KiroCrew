@@ -1132,6 +1132,24 @@ one (`test/test_mcp_probe_stale_error.py`).
   value (`""`, `[]`, `null`) declares no headers and probes like an entry without
   any. A stdio server's `env` follows the same rule (`_ENV_NOT_A_MAP_ERROR`).
   Pinned by `test/test_mcp_discovery_probe_headers_shape.py`.
+- `kirocrew doctor`'s MCP Tools probe reads a managed server's `env` before that
+  rule (`cli_doctor_parts.mcp_sections._probe_env`): a list whose every item is a
+  pair (`"KEY=VALUE"` with a variable-name key, or `["KEY", "VALUE"]`, two strings
+  with a key holding no `=` or NUL) is probed as those keys and values, with a
+  warn line giving only their count, because a spec rewrite drops a list `env` and
+  a name read out of a list item can be a credential; any other non-object value
+  reaches the probe as written and gets its row, so the report never stops there.
+  Doctor never prints an env value, escapes surrogates and terminal controls in a
+  probe error, and probes a `disabled` entry as disabled, so it starts nothing; a
+  non-boolean `disabled` (read as a mute) gets a failing row naming its type and a
+  `disabled` issue, and the rebuild's withheld mute (`is_withheld_mute`) gets a
+  failing row naming the gateway routing fix, no key, and a `probe` issue. A
+  server the running gateway serves (probe status `routed`) gets an info row and
+  no issue when its `env` is an object; with a list `env` it gets a failing row
+  and an `env` issue, because the gateway rewriter reads only an object `env`, so
+  the server never gets its `secret://` value; with the gateway stopped, a list
+  `env` holding a `secret://` value gets that same row instead of the refusal that
+  names keys. Pinned by `test/test_doctor_mcp_env_not_a_map.py`.
 - On Windows a placeholder name matches its variable in any letter case, as the
   platform's environment does: `${SystemRoot}`, `${env:Path}` and `${SYSTEMROOT}`
   all resolve. Every lookup against `_placeholder_source_env()` goes through
