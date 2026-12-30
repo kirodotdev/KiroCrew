@@ -20,7 +20,6 @@ import ChatInput from '../src/components/ChatInput'
 import { initI18n } from '../src/i18n/all'
 import { store } from '../src/store'
 import { setActiveSlot, sseChatMessage } from '../src/store/chatSlice'
-import { registerToolPill } from '../src/store/toolPillRegistry'
 import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
@@ -67,7 +66,6 @@ function Harness() {
             its inline (non-ghost) form. */}
         <div
           className="self-start text-[13px] font-mono text-muted"
-          ref={el => { if (el) registerToolPill('tc-capture-1', el) }}
         >
           ▶ Running: npm run build
         </div>

@@ -28,6 +28,9 @@ import { OfflineInert } from '../OfflineInert'
 import { CONFIRM_DANGER_CLASS, ConfirmLabel } from '../approval-reading/ConfirmLabel'
 import { ReadingView } from '../approval-reading/ReadingView'
 
+/** A chat's name as the way to that chat: a button that reads as the text around it. */
+const NAME_LINK = 'p-0 border-0 rounded-none text-left hover:bg-transparent hover:underline underline-offset-2 active:scale-100'
+
 /** One request's identity: its worker, origin, request id and delivery
  *  (`request_mid` for a native request, `request_instance` for a coordinator
  *  record). A request id can recur, so a replacement under the same id is a new
@@ -227,7 +230,7 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
         <div className="flex items-center gap-2 min-w-0">
           <ShieldCheck size={14} aria-hidden="true" className={`shrink-0 ${tone.icon}`} />
           <h3 id={headingId} className="flex-1 min-w-0 text-[13px] truncate" title={`${title}: ${call}`}>
-            <button type="button" className="font-semibold hover:underline underline-offset-2" onClick={openWorker}>{title}</button><span className="text-muted">: </span><span>{call}</span>
+            <Btn className={`${NAME_LINK} inline font-semibold`} onClick={openWorker}>{title}</Btn><span className="text-muted">: </span><span>{call}</span>
           </h3>
           <button type="button" className={`${small} ${irreversible ? 'border-border-strong hover:bg-bg-hover' : 'bg-accent text-accent-fg border-accent'} ${CONFIRM_DANGER_CLASS}`} disabled={busy} onClick={() => decide('approve')}><ConfirmLabel clip id={approval.reading_id} scoped={irreversible || !!sessionAllowLabel(approval.session_allow)}>{allow}</ConfirmLabel></button>
           <button type="button" className={`${small} border-border hover:bg-bg-hover`} disabled={busy} onClick={() => decide('reject')}>{i18nT('components.crewMode.approval_reject')}</button>
@@ -275,7 +278,7 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
     >
       <h3 id={headingId} className="flex items-center gap-1.5 text-[13px] font-semibold min-w-0">
         <ShieldCheck size={15} aria-hidden="true" className={`shrink-0 ${tone.icon}`} />
-        <button type="button" className="truncate text-left hover:underline underline-offset-2" onClick={openWorker}>{gone ? title : i18nT('components.crewMode.approval_title', { name: title })}</button>
+        <Btn className={`${NAME_LINK} min-w-0 font-semibold`} onClick={openWorker}><span className="truncate">{gone ? title : i18nT('components.crewMode.approval_title', { name: title })}</span></Btn>
       </h3>
       {taskLine && <p className="text-[12px] text-muted break-words line-clamp-2">{showInvisible(taskLine)}</p>}
       {(toolLine || purpose) && (

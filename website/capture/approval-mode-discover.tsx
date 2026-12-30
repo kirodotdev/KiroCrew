@@ -25,7 +25,6 @@ import ChatInput from '../src/components/ChatInput'
 import { initI18n } from '../src/i18n/all'
 import { store } from '../src/store'
 import { setActiveSlot, sseChatMessage } from '../src/store/chatSlice'
-import { registerToolPill } from '../src/store/toolPillRegistry'
 import '../src/index.css'
 
 const params = new URLSearchParams(location.search)
@@ -70,7 +69,6 @@ function Harness() {
             form, where the picker and the A1 hint both exist. */}
         <div
           className="self-start text-[13px] font-mono text-muted"
-          ref={el => { if (el) registerToolPill('tc-capture-1', el) }}
         >
           ▶ Running: npm run build
         </div>
@@ -105,10 +103,6 @@ createRoot(document.getElementById('root')!).render(
 declare global { interface Window { __capture?: { nextApproval: (n: number) => void } } }
 window.__capture = {
   nextApproval: (n: number) => {
-    // Keep the next approval in the inline (non-ghost) form too.
-    const el = document.createElement('div')
-    document.querySelector('[data-capture-root]')?.firstElementChild?.appendChild(el)
-    registerToolPill(`tc-capture-${n}`, el)
     store.dispatch(sseChatMessage({
       slot: 'capture-slot',
       role: 'permission',
