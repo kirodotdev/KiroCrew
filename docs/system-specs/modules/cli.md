@@ -770,7 +770,9 @@ A hook in the staged `hooks.json` that has a `command` is restored with `enabled
 `portability_vetting._disable_imported_script_hooks`, which parses the file's bytes the
 way the hook store does, keeps every other top-level key (webhook resume contexts) and
 leaves skill-only hooks alone; the dashboard import
-calls it too and lists the names in `disabled_hooks`. A server in the staged data-home
+calls it too and lists the names in `disabled_hooks`. The dashboard import leaves out a
+`hooks.json` that the hook store cannot load and names it in `refused_merges`, so this
+install's file stays. A server in the staged data-home
 `mcp.json` that is not already muted and carries any key but `timeout` and `timeoutMs` (an
 entry with no launch of its own is merged over a same-named server another file declares,
 so its `args`, `env`, `autoApprove`, `disabled` or `disabledTools` would change that server) gets `disabled` true from
