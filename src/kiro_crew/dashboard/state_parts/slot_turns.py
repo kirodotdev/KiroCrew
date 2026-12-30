@@ -20,7 +20,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_hook_continuation_depth``, ``_last_enqueue_ts``, ``_last_turn_auth_required``,
 ``_last_turn_awaiting_permission``, ``_last_turn_children_announced``,
 ``_linked_session_busy``, ``_linked_session_provider``, ``_lock``,
-``_member_approval_seeded``, ``_on_card_event``, ``_on_message``,
+``_member_approval_seeded``, ``_member_approval_from``, ``_on_card_event``, ``_on_message``,
 ``_on_question_retired``, ``_on_row``, ``_pending``, ``_preparing_count``, ``_preparing_texts``, ``_pending_consumers``,
 ``_pending_context``, ``_pending_release_deferred``, ``_pending_variants``,
 ``_question_pending``, ``_queue``, ``_queue_persist_inflight``, ``_queue_persist_owed``,
@@ -422,6 +422,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._posture_inherited = False
     # A crewmate thread took its profile's approval mode (members handler).
     self._member_approval_seeded = False
+    # The newest profile value it was compared with or put on (``crewmate_approval``);
+    # None: it takes none from the file.
+    self._member_approval_from = None
     self._trusted_patterns = set()  # session-scoped fnmatch globs
     # Timed command-scoped grants, kept apart from ``_trusted_patterns`` so
     # no other writer of that set can end or extend one. Each maps a pattern

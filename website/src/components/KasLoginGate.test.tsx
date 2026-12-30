@@ -825,6 +825,7 @@ describe('KasLoginGate', () => {
       "AWS found no Identity Center for this URL in this Region. Check the URL for a typo; if it is right, set Region to the Region your company's Identity Center is in.",
       [START_URL, REGION],
     ],
+    [400, 'organization_blocked', '', 'Sign-in failed', "Your organization's security settings are blocking Kiro. If you're not on your organization's network or VPN, connect and try again. If that doesn't help, ask your admin to allow Kiro.", []],
     [502, 'auth_service_unreachable', '', 'Check your connection', 'gateway detail (AWS: Invalid request)', []],
   ])('company SSO: a %i %s (%s) begin error names the field to fix, in the catalog\'s words', async (status, code, reason, headline, message, fields) => {
     const detail = 'gateway detail (AWS: Invalid request)'
@@ -844,7 +845,7 @@ describe('KasLoginGate', () => {
     if (code === 'region_not_served') expect(alert).not.toHaveTextContent('looks like us-east-1')
     // A sentence from the catalog replaces the gateway's English and AWS's raw answer.
     if (message !== detail) expect(alert).not.toHaveTextContent('(AWS:')
-    if (fields.length) expect(alert).not.toHaveTextContent('Check your connection')
+    if (code !== 'auth_service_unreachable') expect(alert).not.toHaveTextContent('Check your connection')
     // Only the named fields are invalid, and they point at the error that says why.
     for (const label of [START_URL, REGION]) {
       const input = screen.getByLabelText(label)
@@ -1072,13 +1073,30 @@ describe('KasLoginGate', () => {
     expect(kasLoginBeginDevice).not.toHaveBeenCalled()
   })
 
-  it('loopback shape: Builder ID still uses the device flow', async () => {
+  it('loopback shape: Builder ID opens the AWS page and waits for the browser', async () => {
     loopbackShape()
     renderWithProviders(<KasLoginGate />)
     fireEvent.click(await screen.findByRole('button', { name: 'Continue with AWS Builder ID' }))
+    expect(await screen.findByRole('heading', { name: 'Waiting for your browser' })).toBeInTheDocument()
+    expect(screen.getByText('Signing in with AWS Builder ID')).toBeInTheDocument()
+    expect(kasLoginBeginLoopback).toHaveBeenCalledWith('builder_id')
+    expect(openSpy).toHaveBeenCalledTimes(1)
+    // The person's own way to the code.
+    fireEvent.click(screen.getByRole('button', { name: 'Use a code instead' }))
     expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
-    expect(kasLoginBeginLoopback).not.toHaveBeenCalled()
     expect(kasLoginBeginDevice).toHaveBeenCalledWith('builder_id', undefined)
+  })
+
+  it.each(['Google', 'GitHub', 'AWS Builder ID'])('a sign-out while %s was starting stops it: no code, and it is said', async name => {
+    loopbackShape()
+    kasLoginBeginLoopback.mockRejectedValueOnce(
+      new ApiError(409, 'Signed out while the sign-in was starting.', JSON.stringify({ error: 'x', code: 'signed_out_during_login' })),
+    )
+    renderWithProviders(<KasLoginGate />)
+    fireEvent.click(await screen.findByRole('button', { name: `Continue with ${name}` }))
+    expect(await screen.findByText('Signed out while the sign-in was starting.')).toBeInTheDocument()
+    expect(kasLoginBeginDevice).not.toHaveBeenCalled()
+    expect(openSpy).not.toHaveBeenCalled()
   })
 
   it('loopback begin answering loopback_unavailable falls straight back to the device flow', async () => {
@@ -1097,13 +1115,13 @@ describe('KasLoginGate', () => {
     expect(screen.queryByText(/loopback_unavailable/)).not.toBeInTheDocument()
   })
 
-  it.each(['Google', 'GitHub'])('%s on a browser that cannot reach the gateway gets the code at once: no tab, no extra line', async name => {
+  it.each([['Google', 'google'], ['GitHub', 'github'], ['AWS Builder ID', 'builder_id']])('%s on a browser that cannot reach the gateway gets the code at once: no tab, no extra line', async (name, provider) => {
     loopbackShape()
     vi.mocked(browserReaches).mockResolvedValueOnce(false)
     renderWithProviders(<KasLoginGate />)
     fireEvent.click(await screen.findByRole('button', { name: `Continue with ${name}` }))
     expect(await screen.findByTestId('kas-login-user-code')).toHaveTextContent('ABCD-EFGH')
-    expect(kasLoginBeginDevice).toHaveBeenCalledWith(name.toLowerCase(), undefined)
+    expect(kasLoginBeginDevice).toHaveBeenCalledWith(provider, undefined)
     expect(kasLoginCancel).toHaveBeenCalledWith('lb-1')
     expect(openSpy).not.toHaveBeenCalled()
     expect(screen.queryByTestId('kas-login-fell-back')).toBeNull()
@@ -1296,6 +1314,11 @@ describe('KasLoginGate', () => {
     expect(
       await screen.findByRole('button', { name: 'Company SSO — I have an …awsapps.com/start URL' }),
     ).toBeInTheDocument()
+  })
+
+  it('tells a company sign-in its organization blocks to ask the admin to allow Kiro', async () => {
+    await companySsoPollAnswers('organization_blocked')
+    await expectCodedProblem("Your organization's security settings are blocking Kiro. If you're not on your organization's network or VPN, connect and try again. If that doesn't help, ask your admin to allow Kiro.")
   })
 
   it('a failed profile lookup offers Start over and never says there is no profile', async () => {
@@ -1585,7 +1608,7 @@ describe('KasLoginGate', () => {
     expect(kasLoginBeginDevice).not.toHaveBeenCalled()
   })
 
-  it('organization sign-in on a browser that cannot reach the gateway says where to open it, and opens no tab', async () => {
+  it('organization sign-in on a browser that cannot reach the gateway names another way to sign in, and opens no tab', async () => {
     loopbackShape()
     vi.mocked(browserReaches).mockResolvedValueOnce(false)
     renderWithProviders(<KasLoginGate />)
@@ -1594,8 +1617,9 @@ describe('KasLoginGate', () => {
     )
     fireEvent.submit(await screen.findByTestId('kas-login-org-form', {}, { timeout: CHUNK_SETTLE_TIMEOUT_MS }))
     const notice = await screen.findByTestId('kas-login-begin-error')
-    expect(notice).toHaveTextContent('Sign-in failed')
-    expect(notice).toHaveTextContent('Open this Crew from a browser on the machine that runs this Crew.')
+    expect(notice.textContent).toBe(
+      "You can't use a Work account here because Kiro Crew is running on a different computer. Choose another way to sign in.",
+    )
     expect(kasLoginCancel).toHaveBeenCalledWith('lb-1')
     expect(openSpy).not.toHaveBeenCalled()
     expect(kasLoginBeginDevice).not.toHaveBeenCalled()

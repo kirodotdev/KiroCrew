@@ -17,11 +17,11 @@ class HandFiredResizeObserver {
 
 function Host({ card }: { card: boolean }) {
   const scrollerRef = useRef<HTMLDivElement>(null)
-  const { dockRef } = useComposerDockMetrics(scrollerRef)
+  const { dockRef, dockH, dockGutter } = useComposerDockMetrics(scrollerRef)
   return (
     <>
-      <div ref={scrollerRef} data-testid="scroller" />
-      <div ref={dockRef} data-testid="dock">
+      <div ref={scrollerRef} data-testid="scroller" style={{ paddingBottom: dockH }} />
+      <div ref={dockRef} data-testid="dock" style={{ right: dockGutter }}>
         {card && <div {...{ [DOCK_CARD_ATTR]: '' }} data-testid="card" />}
       </div>
     </>
@@ -30,11 +30,16 @@ function Host({ card }: { card: boolean }) {
 
 const setHeight = (testId: string, prop: 'clientHeight' | 'offsetHeight', px: number) =>
   Object.defineProperty(screen.getByTestId(testId), prop, { configurable: true, value: px })
+const size = (testId: string, sizes: Partial<Record<'clientWidth' | 'offsetWidth' | 'clientHeight' | 'offsetHeight', number>>) => {
+  for (const [prop, value] of Object.entries(sizes)) Object.defineProperty(screen.getByTestId(testId), prop, { configurable: true, value })
+}
 const mount = (card: boolean) => {
   vi.stubGlobal('ResizeObserver', HandFiredResizeObserver)
   vi.stubGlobal('requestAnimationFrame', (cb: () => void) => frames.push(cb))
   vi.stubGlobal('cancelAnimationFrame', (id: number) => { frames[id - 1] = () => {} })
   render(<Host card={card} />)
+  // On screen: a dock without a width is a hidden one.
+  size('dock', { clientWidth: 800 })
 }
 const nextFrame = () => { for (const cb of frames.splice(0)) cb() }
 const measure = () => { act(() => deliver()); nextFrame() }
@@ -103,6 +108,29 @@ describe('useComposerDockMetrics pane and dock variables', () => {
     setHeight('dock', 'offsetHeight', 90)
     measure()
     expect(dockVar(CHAT_DOCK_REST_VAR)).toBe('90px')
+  })
+
+  it('keeps every size while the page is hidden: the strip, the scrollbar inset and what caps a card', () => {
+    mount(true)
+    const shown = () => [
+      screen.getByTestId('scroller').style.paddingBottom, screen.getByTestId('dock').style.right, dockVar(CHAT_PANE_HEIGHT_VAR), dockVar(CHAT_DOCK_REST_VAR),
+    ]
+    size('scroller', { clientWidth: 800, offsetWidth: 806, clientHeight: 360, offsetHeight: 360 })
+    size('dock', { offsetHeight: 240 })
+    size('card', { offsetHeight: 150 })
+    measure()
+    expect(shown()).toEqual(['240px', '6px', '360px', '90px'])
+    // A `display: none` around the page leaves none of them a box, and the observer says so.
+    size('scroller', { clientWidth: 0, offsetWidth: 0, clientHeight: 0, offsetHeight: 0 })
+    size('dock', { clientWidth: 0, offsetHeight: 0 })
+    size('card', { offsetHeight: 0 })
+    measure()
+    expect(shown()).toEqual(['240px', '6px', '360px', '90px'])
+    // On screen, a dock that holds nothing covers nothing.
+    size('scroller', { clientWidth: 800, offsetWidth: 800, clientHeight: 360, offsetHeight: 360 })
+    size('dock', { clientWidth: 800, offsetHeight: 0 })
+    measure()
+    expect(shown().slice(0, 2)).toEqual(['0px', '0px'])
   })
 
   it('caps a card at half the window or at what the pane has left, whichever is smaller, never at nothing', () => {

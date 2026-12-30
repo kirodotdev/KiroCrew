@@ -104,19 +104,12 @@ function browserOnLoopback(): boolean {
   )
 }
 
-/** The begin-loopback 409: "take the device flow", not an error to display.
- *  Reads the structured error (status + JSON body `code`); the message text is
- *  only a fallback for a transport that lost the body. */
+/** The begin-loopback `loopback_unavailable`: "take the device flow", not an error to
+ *  display. Any other refusal is one, a sign-out during the begin (also a 409) included.
+ *  The message text is only a fallback for a transport that lost the body. */
 export function isLoopbackUnavailable(err: unknown): boolean {
-  if (err instanceof ApiError) {
-    if (err.status === 409) return true
-    try {
-      const parsed = JSON.parse(err.body || '{}') as { code?: unknown }
-      if (parsed.code === 'loopback_unavailable') return true
-    } catch {
-      /* non-JSON body: fall through to the message check */
-    }
-  }
+  const code = apiErrorCode(err)
+  if (code) return code === 'loopback_unavailable'
   return /loopback_unavailable/.test(String((err as { message?: string })?.message ?? err))
 }
 
@@ -551,15 +544,14 @@ export function useKasLoginFlow({ startInReauth = false }: { startInReauth?: boo
     beginLoopback.reset()
     setFellBack(false)
     setReplaceWarning(false)
-    // The portal-brokered providers have a loopback flow: Google and GitHub
-    // (with the device flow as fallback) and the organization sign-in (loopback
-    // only; the chooser offers it only when `loopbackOk`). Builder ID / IdC run
-    // the SSO-OIDC device flow on every shape (as in kiro-cli).
+    // Google, GitHub and Builder ID have a loopback flow with the device flow as
+    // fallback. The organization sign-in is loopback only; the chooser offers it
+    // only when `loopbackOk`. IdC runs the SSO-OIDC device flow on every shape.
     if (provider === 'external_idp') {
       beginLoopback.mutate({ provider, extra })
       return
     }
-    if (loopbackOk && (provider === 'google' || provider === 'github')) {
+    if (loopbackOk && (provider === 'google' || provider === 'github' || provider === 'builder_id')) {
       beginLoopback.mutate({ provider })
       return
     }

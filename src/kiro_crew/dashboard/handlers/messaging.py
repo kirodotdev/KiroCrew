@@ -579,8 +579,8 @@ def _run_belongs_to_caller(caller: str, run_id: str, parent: object) -> bool:
 def parent_work_supported(state: Any, parent_session: str) -> bool:
     """Only dashboard-owned turns have the verified busy-turn completion queue.
 
-    The spawn receipt tells the parent whether it may do a short, bounded step
-    of its own non-overlapping work before ending its turn, or must yield at
+    The spawn receipt tells the parent whether it may go on with its own
+    non-overlapping work that is ready before ending its turn, or must yield at
     once. Channel-only, nested and background callers retain their yield
     boundary. A channel linked to a dashboard slot uses the same queue as
     dashboard chat.

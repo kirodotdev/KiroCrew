@@ -784,7 +784,8 @@ config, where Kiro Crew writes its discovered servers
 (`mcp_discovery.register_servers_for_cc`). The chat then
 raises one `mcp.project_server` card per held server
 (`dashboard.project_mcp_cards`, a gateway-resolved kind no agent can propose). It
-shows the file, the launch and, for a changed server, the change; Apply posts
+shows the file, the launch and, for a changed server, the change; in a Bot's worker's chat on
+Claude Code its reason adds that the worker doesn't use the file (`strictMcpConfig`). Apply posts
 `/api/mcp/project-servers/approve` (owner only, a change-card hooked route), which
 records the launch only while the file still holds the one the card showed (409
 otherwise), then restarts every open chat (`reset_sessions`). The approve and the
@@ -10150,6 +10151,12 @@ dashboard owner. The owner's own delivery surfaces do not scan content:
 not scan, and `GET /api/outbox/{filename}` serves the bytes as-is when
 `is_owner_dashboard_request` holds. The MIME allowlist and the filename check
 apply on every surface.
+
+For a chat whose engine starts its `kirocrew-core`, `file_send` reads the file as that
+chat, through `mcp_sent_file.read_chat_file`. A process of the chat's own opens the
+path with `safe_read_file_bytes`. A shared one reads the sealed copy that the chat's
+stub made ([mcp.md](../../architecture/mcp.md), "Files a call names") and refuses when
+there is none.
 
 `_gate_upload_file` reads through `safe_read_file_bytes_nolink` and asks the OPENED descriptor's own path to lie under the outbox or the workspace root, so a file swapped for a link after the containment check is judged where it really is and refused. A hardlinked file is admitted as before (`admit_hardlinked` answers yes): its bytes get the same content scans.
 

@@ -1156,6 +1156,10 @@ async def _on_permission_prompt(
                 _autonudge.notify_approval_stalled(slot.key)
         except Exception:
             logger.debug("autonudge.notify_approval_stalled failed", exc_info=True)
+        # A pull request watch on MCP events has no loop here; its wake turn is told.
+        from kiro_crew.dashboard.mcp_watch_turns import approval_stalled
+
+        approval_stalled(slot.key)
         # The card above reaches only someone looking at this session.
         # The bell note reaches the rest of the dashboard. It carries no
         # publisher session, so muting this session does not hide it:

@@ -205,6 +205,7 @@ async def api_pod_host_sign_in_token(request: web.Request) -> web.Response:
     from kiro_crew.agent_sdk.kas_vault_answer import (
         HostAuthCallbackError,
         HostNotSignedIn,
+        HostSignInNotRenewed,
         answer_from_vault,
     )
     from kiro_crew.auth.login.endpoints import LOCAL_AGENT_UNAVAILABLE, stored_sign_in_registered
@@ -226,7 +227,9 @@ async def api_pod_host_sign_in_token(request: web.Request) -> web.Response:
     except HostNotSignedIn:
         return _refuse("token", name, 409, "host_not_signed_in", _NOT_SIGNED_IN)
     except HostAuthCallbackError as exc:
-        return _refuse("token", name, 503, "host_sign_in_failed", str(exc))
+        blocked = isinstance(exc, HostSignInNotRenewed) and exc.organization_blocked
+        code = "organization_blocked" if blocked else "host_sign_in_failed"
+        return _refuse("token", name, 503, code, str(exc))
     # Asked again once the answer is in hand: a sign-in switched to a company one
     # while the vault answered is refused, not lent.
     # shortcut: two reads, not one snapshot; a switch to a company sign-in and back
@@ -248,12 +251,18 @@ async def api_pod_host_sign_in_token(request: web.Request) -> web.Response:
 
 async def api_pod_host_sign_in_refused(request: web.Request) -> web.Response:
     """POST /api/pods/host-sign-in/refused: whether the lent sign-in is refused."""
-    from kiro_crew.agent_sdk.kas_vault_answer import vault_sign_in_refused
+    from kiro_crew.agent_sdk.kas_vault_answer import HostSignInNotRenewed, vault_sign_in_refused
 
     name, body, refusal = await _admit(request, "refused")
     if refusal is not None:
         return refusal
     served = body.get("servedDigest")
-    refused = await vault_sign_in_refused(served if phs.is_digest(served) else None)
+    try:
+        refused = await vault_sign_in_refused(served if phs.is_digest(served) else None)
+    except HostSignInNotRenewed as exc:
+        _audit("refused", name, "granted", f"organization_blocked={exc.organization_blocked}")
+        return web.json_response(
+            {"refused": False, "organization_blocked": exc.organization_blocked}
+        )
     _audit("refused", name, "granted", f"refused={refused}")
     return web.json_response({"refused": refused})
