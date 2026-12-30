@@ -22,10 +22,11 @@ from aiohttp import WSServerHandshakeError, web
 from aiohttp.test_utils import TestClient, TestServer
 from teammate_caller import enable_teammates, publish_teammate
 
-from kiro_crew import speech_providers
+from kiro_crew import aws_consent, speech_providers
 from kiro_crew.computer_use.desktop_agent import voice_choice
 from kiro_crew.config import loader_locations
 from kiro_crew.dashboard import duplex_voice
+from kiro_crew.dashboard.handlers import aws_consent as consent
 from kiro_crew.dashboard.handlers import computer_use_desktop_agent as panel
 from kiro_crew.dashboard.handlers import desktop_agent_voice as mod
 from kiro_crew.platform.context import PlatformCompositionError
@@ -203,6 +204,8 @@ class _Gw:
 def provider(monkeypatch: Patch, tmp_path: Any) -> _Acme:
     acme = _Acme()
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    # Alone: core's own provider has its tests in ``test_duplex_nova.py``.
+    monkeypatch.setattr(speech_providers, "duplex_providers", lambda: speech_providers._duplex)
     monkeypatch.setattr(speech_providers, "_duplex", (acme,))
     monkeypatch.setattr(panel, "preview_on", lambda _cfg=None: True)
 
@@ -1334,3 +1337,64 @@ async def test_a_malformed_frame_ends_the_session(
     await (ws.send_bytes(frame) if isinstance(frame, bytes) else ws.send_str(frame))
     assert await _closed(ws)
     assert provider.sessions[0].said == [] and provider.sessions[0].closed == 1
+
+
+@pytest.mark.parametrize("how", ["withdrawn", "confirmed again"])
+@pytest.mark.asyncio
+async def test_a_changed_aws_confirmation_ends_cores_own_provider_alone(
+    monkeypatch: Patch, tmp_path: Any, how: str
+) -> None:
+    """The microphone goes to the account confirmed before, until the session ends."""
+
+    async def probe(_profile: str, _region: str, **_more: Any) -> aws_consent.Identity:
+        return aws_consent.Identity(ok=True, account="123456789012")
+
+    monkeypatch.setattr(aws_consent, "aws_consent_path", lambda: tmp_path / "consent.json")
+    monkeypatch.setattr(aws_consent, "probe_identity", probe)
+    monkeypatch.setattr(consent, "is_owner_dashboard_request", lambda _request: True)
+    body = {"service": aws_consent.SERVICE_BEDROCK_VOICE, "expectedAccount": "123456789012"}
+    for side in ("expected", "target"):
+        body |= {f"{side}Profile": "voice", f"{side}Region": "us-east-1"}
+    app = web.Application()
+    app.router.add_get("/consent", consent.api_aws_consent_get)
+    app.router.add_post("/consent", consent.api_aws_consent_post)
+    app.router.add_delete("/consent", consent.api_aws_consent_delete)
+    loop = asyncio.get_running_loop()
+    own, other = loop.create_future(), loop.create_future()
+    monkeypatch.setattr(mod, "_open", {own: speech_providers.DUPLEX_BUILTIN, other: "acme-live"})
+    async with TestClient(TestServer(app)) as client:
+        # It needs the account's name, and a region that has the model.
+        for bad in ({"targetProfile": ""}, {"targetRegion": "eu-west-1"}):
+            assert (await client.post("/consent", json={**body, **bad})).status == 400
+        assert not own.done()
+        # With no profile named there is no account to show, so AWS is not asked for one.
+        probe_was, asked = aws_consent.probe_identity, []
+        monkeypatch.setattr(aws_consent, "probe_identity", lambda *a, **_k: asked.append(a))
+        nothing = await client.get("/consent", params={"service": body["service"]})
+        assert (await nothing.json())["identityResolved"] is False and asked == []
+        monkeypatch.setattr(aws_consent, "probe_identity", probe_was)
+        if how == "withdrawn":
+            answer = await client.delete("/consent", params={"service": body["service"]})
+        else:
+            answer = await client.post("/consent", json=body)
+        assert answer.status == 200, await answer.text()
+    # The owner's own change: the page asks the same provider again the next time.
+    assert own.done() and own.result() == duplex_voice.CODE_REVOKED and not other.done()
+
+
+@pytest.mark.asyncio
+async def test_a_confirmation_replaced_by_hand_ends_cores_own_session(
+    provider: _Acme, monkeypatch: Patch
+) -> None:
+    """The watch compares the record with the one the session was let in with."""
+    provider.name = speech_providers.DUPLEX_BUILTIN  # type: ignore[misc]
+    voice_choice.choose(provider.name)
+    _write_stt({"enabled": True})
+    agent: Any = SimpleNamespace(read_facts=panel.read_facts)
+    session = SimpleNamespace(still_confirmed=lambda: stands)
+    ended: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    stands = True
+    assert mod._withdrawn(agent, provider.name, [], session) == ""
+    stands = False
+    await mod._end_with_grants(agent, provider.name, ended, session)
+    assert ended.result() == duplex_voice.CODE_REVOKED

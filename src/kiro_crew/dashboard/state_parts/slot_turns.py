@@ -20,7 +20,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_hook_continuation_depth``, ``_last_enqueue_ts``, ``_last_turn_auth_required``,
 ``_last_turn_awaiting_permission``, ``_last_turn_children_announced``,
 ``_linked_session_busy``, ``_linked_session_provider``, ``_lock``,
-``_member_approval_seeded``, ``_on_card_event``, ``_on_message``,
+``_member_approval_seeded``, ``_member_approval_from``, ``_on_card_event``, ``_on_message``,
 ``_on_question_retired``, ``_on_row``, ``_pending``, ``_preparing_count``, ``_preparing_texts``, ``_pending_consumers``,
 ``_pending_context``, ``_pending_release_deferred``, ``_pending_variants``,
 ``_question_pending``, ``_queue``, ``_queue_persist_inflight``, ``_queue_persist_owed``,
@@ -60,6 +60,7 @@ from collections.abc import Coroutine, Iterator
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple
 
+from kiro_crew.cron_service import run_mode
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
 from kiro_crew.dashboard.slot_queue_repository import EMPTY_QUEUE_SIGNATURE, SlotQueueRepository
 from kiro_crew.dashboard.state_parts.transcript_rows import append_and_surface, row_mid
@@ -421,6 +422,9 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._posture_inherited = False
     # A crewmate thread took its profile's approval mode (members handler).
     self._member_approval_seeded = False
+    # The newest profile value it was compared with or put on (``crewmate_approval``);
+    # None: it takes none from the file.
+    self._member_approval_from = None
     self._trusted_patterns = set()  # session-scoped fnmatch globs
     # Timed command-scoped grants, kept apart from ``_trusted_patterns`` so
     # no other writer of that set can end or extend one. Each maps a pattern
@@ -759,7 +763,9 @@ def has_pending_context_seat(self: _ChatSlot) -> bool:
     return seats + 1 <= _MAX_PENDING_CONTEXT
 
 
-def append_pending_context(self: _ChatSlot, entry: dict[str, Any]) -> bool:
+def append_pending_context(
+    self: _ChatSlot, entry: dict[str, Any], *, own_note: bool = False
+) -> bool:
     """Append one built context entry, pruning expired ones and refusing overflow.
 
     Returns whether the entry was seated. Shared by /context, /note and the
@@ -771,6 +777,9 @@ def append_pending_context(self: _ChatSlot, entry: dict[str, Any]) -> bool:
     Every caller must branch on the return: seating is the only thing that makes
     the entry reachable by the drain, so ignoring a ``False`` acknowledges content
     the turn will never see.
+
+    *own_note*: the caller is Kiro Crew and wrote the text itself, with no person there. The
+    caller says so; the entry's ``source`` is any sender's to choose.
     """
     now = time.time()
     # A held note's maxAge can elapse while its turn runs, so an entry can
@@ -785,6 +794,10 @@ def append_pending_context(self: _ChatSlot, entry: dict[str, Any]) -> bool:
     if not self.has_pending_context_seat():
         return False
     self._pending_context.append(entry)
+    # Text for the chat: what a routine lent it is over. The routine's own request is queued
+    # before it lends anything.
+    if not own_note:
+        run_mode.take_back(self.key)
     return True
 
 
@@ -1125,6 +1138,10 @@ def queue_append(
     source_channels: tuple[str, ...] = (),
 ) -> str:
     meta = _retry_meta(self, kind, meta)
+    if directive_user_origin or directive_owner_origin or directive_teammate_origin:
+        # A person's words, from the composer or a channel: what a routine lent the chat ends
+        # as they are queued, not when their turn comes.
+        run_mode.take_back(self.key)
     return self._queue_repository.queue_append(
         self,
         content,

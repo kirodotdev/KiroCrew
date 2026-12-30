@@ -50,6 +50,7 @@ from kiro_crew.auth.login.endpoints import (
     portal_url,
     social_service_url,
 )
+from kiro_crew.auth.login.reach import REACH_PATH, ReachCheck
 from kiro_crew.auth.store import KasToken, SocialProvider
 from kiro_crew.cloud import ssm
 from kiro_crew.http_proxy import resolve_proxy
@@ -84,10 +85,13 @@ NO_PROFILE_PAGE = (
     "Sign-in not finished. Ask your administrator to give this sign-in a Kiro profile, "
     "then sign in again from the Kiro Crew dashboard."
 )
-_EXCHANGE_FAILED_PAGE = (
-    "Sign-in could not finish: the sign-in service did not complete it. Go back to "
-    "the Kiro Crew dashboard and finish signing in with the code shown there."
+_EXCHANGE_FAILED = "Sign-in could not finish: the sign-in service did not complete it."
+# What to do after a failure: Google and GitHub fall back to a code, the organization
+# sign-in has none.
+_USE_THE_CODE = (
+    "Go back to the Kiro Crew dashboard and finish signing in with the code shown there."
 )
+_RETRY = "You can close this window and retry from the Kiro Crew dashboard."
 #: Where Kiro sends a person whose account it refused.
 SUPPORT_URL = "https://support.aws.amazon.com/#/contacts/kiro"
 _REFUSED_PAGE = (
@@ -314,6 +318,16 @@ def _page(text: str, status: int = 200) -> web.Response:
     return web.Response(status=status, text=body, content_type="text/html")
 
 
+def _failed_page(reason: str) -> web.Response:
+    failed = f"Login failed: {reason}." if reason else "Login failed."
+    return _page(f"{failed} {_RETRY}")
+
+
+def _stray() -> web.Response:
+    """The answer to a hit that carries no sign-in's state."""
+    return web.Response(status=404, text="Not found.", content_type="text/plain")
+
+
 def rebuild_redirect_uri(port: int, callback_path: str, login_option: str) -> str:
     """Reproduce the redirect_uri kiro-cli sends to /oauth/token (must match exactly)."""
     return (
@@ -413,6 +427,7 @@ async def wait_for_callback(
     *,
     on_idp_handoff: IdpHandoff | None = None,
     signed_in_page: Callable[[_T], str] | None = None,
+    reach: ReachCheck | None = None,
 ) -> _T:
     """Serve the pre-bound loopback socket until the portal redirects back, then finish.
 
@@ -428,10 +443,10 @@ async def wait_for_callback(
     failure when it raises. ``finish`` runs as its own task, so a tab closed early
     does not stop it. Any other GET path carrying this sign-in's state fails the
     sign-in at once. Raises PortalAuthError on a portal-reported error, a callback
-    with no state or no code, or timeout, and whatever ``finish`` raises. A
-    callback carrying another sign-in's state (the CSRF check) is answered and
-    changes nothing. ``timeout_secs`` bounds the wait for the callback; ``finish``
-    brings its own bound. The socket is taken over by aiohttp and closed with the
+    with no code, or timeout, and whatever ``finish`` raises. A callback carrying
+    no state or another sign-in's (the CSRF check) is answered and changes nothing:
+    any page in the browser can send one. ``timeout_secs`` bounds the wait for the
+    callback; ``finish`` brings its own bound. The socket is taken over by aiohttp and closed with the
     listener: at once on a failure, timeout or cancel; after a sign-in at the
     deadline, or sooner by :func:`close_finished_listeners`, so a second tab of
     this sign-in still gets a page.
@@ -445,11 +460,13 @@ async def wait_for_callback(
     :data:`IDP_CALLBACK_PATH`. A code before the hand-off fails the sign-in. The
     hand-off leg again with this sign-in's own state (the dashboard's "open the
     sign-in page again" replays the first portal URL) gets the same 302 and
-    changes nothing; any other hit with that state after the hand-off fails it.
+    changes nothing, nor does any other hit with that state after the hand-off.
 
     *signed_in_page* picks the tab's words from what ``finish`` returned, for a
     sign-in that still has a step left in the dashboard; without it, or when it
     answers ``""``, they are "Login complete".
+
+    *reach* answers the dashboard's question whether the browser gets here.
     """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_secs
@@ -463,6 +480,7 @@ async def wait_for_callback(
     # Serialises the callback decision: the hand-off awaits discovery, and a second
     # hit must not read the state or the hand-off while the first is still deciding.
     serial = asyncio.Lock()
+    after_failure = _USE_THE_CODE if on_idp_handoff is None else _RETRY
 
     async def _exchange_page(exchange: asyncio.Future[_T]) -> web.Response:
         try:
@@ -470,11 +488,11 @@ async def wait_for_callback(
         except asyncio.CancelledError:
             if not exchange.cancelled():
                 raise
-            text = _EXCHANGE_FAILED_PAGE
+            text = f"{_EXCHANGE_FAILED} {after_failure}"
         except AccountRefusedError:
             text = _REFUSED_PAGE
         except Exception:  # noqa: BLE001 - the caller reports the error itself
-            text = _EXCHANGE_FAILED_PAGE
+            text = f"{_EXCHANGE_FAILED} {after_failure}"
         else:
             chosen = signed_in_page(exchange.result()) if signed_in_page else ""
             text = chosen or _SIGNED_IN_PAGE
@@ -505,14 +523,14 @@ async def wait_for_callback(
             and query.get("login_option") == EXTERNAL_IDP_LOGIN_OPTION
         ):
             raise web.HTTPFound(handoff_redirect)
-        if handed_off and portal_state and _matches(portal_state, expected_state):
-            # This sign-in's portal state on the IdP leg: only the IdP's state may finish.
-            result.set_exception(PortalAuthError("state mismatch on portal callback"))
-            return None
         # After the hand-off only the IdP's own state completes, and it is matched
         # whole: the suffix is the portal's, and the IdP never adds one.
         state = raw_state if handed_off else portal_state
-        if state and not _matches(state, expected):
+        if not state:
+            # Not proven to be this sign-in's: a refusal is only said in the tab.
+            told = _PORTAL_ERROR_REASONS.get(query.get("error", ""), "")
+            return _failed_page(told) if query.get("error") else _stray()
+        if not _matches(state, expected):
             # An older sign-in's tab, back on this reused port: its code is never
             # exchanged, and this sign-in keeps waiting for its own tab.
             return _page(_REPLACED_PAGE)
@@ -520,8 +538,6 @@ async def wait_for_callback(
         if error:
             reason = _PORTAL_ERROR_REASONS.get(error, "")
             result.set_exception(PortalAuthError(f"portal returned error: {error[:200]}"))
-        elif not state:
-            result.set_exception(PortalAuthError("portal callback carried no state"))
         elif on_idp_handoff is not None and not handed_off:
             if query.get("code") or query.get("login_option") != EXTERNAL_IDP_LOGIN_OPTION:
                 result.set_exception(
@@ -570,8 +586,7 @@ async def wait_for_callback(
             return page
         if result.exception() is None:
             return await _exchange_page(result.result())
-        failed = f"Login failed: {reason}." if reason else "Login failed."
-        return _page(f"{failed} You can close this window and retry from the Kiro Crew dashboard.")
+        return _failed_page(reason)
 
     async def _unexpected_path(request: web.Request) -> web.Response:
         # The token exchange must echo the exact redirect path, so a near-miss
@@ -581,7 +596,7 @@ async def wait_for_callback(
         # state (favicon, a port probe) only get the page and change nothing.
         state, _ = split_callback_state(request.query.get("state", ""))
         if not hmac.compare_digest(state.encode(), expected_state.encode()):
-            return web.Response(status=404, text="Not found.", content_type="text/plain")
+            return _stray()
         if not result.done():
             result.set_exception(
                 PortalAddressError(
@@ -591,14 +606,15 @@ async def wait_for_callback(
             )
         return _page(
             "Sign-in could not finish here: the browser came back to an address this "
-            "computer does not handle. Go back to the Kiro Crew dashboard and finish "
-            "signing in with the code shown there.",
+            f"computer does not handle. {after_failure}",
             status=404,
         )
 
     app = web.Application()
     app.router.add_get("/oauth/callback", _handle)
     app.router.add_get("/signin/callback", _handle)
+    if reach is not None:
+        app.router.add_get(REACH_PATH, reach.handle)
     app.router.add_get("/{tail:.*}", _unexpected_path)
     # No access log: a callback's query carries the code, the state and the
     # portal's device ID, none of which may reach a log file.

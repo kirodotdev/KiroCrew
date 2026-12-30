@@ -366,7 +366,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         kill_process_tree_async _signal_pinned_pid signal_pid_pinned terminate_popen_tree_pinned
         REAP_TIMEOUT_SECS _shares_own_process_group kill_popen_tree kill_and_reap
         _run_cleanup_shielded _isolated_group_of_live_child _discard_output_until_exit
-        terminate_and_reap terminate_and_reap_sync _end_windows_tree_survivors
+        _taskkill_encoding terminate_and_reap terminate_and_reap_sync _end_windows_tree_survivors
         _POST_KILL_DRAIN_SECS _STDLIB_RUN run_killing_tree_on_timeout
         stdlib_run_killing_tree_on_timeout run_stopping_own_tree_on_timeout
         _STOP_POLL_SECS _communicate_until_stopped _TREE_JOBS _TREE_JOBS_LOCK

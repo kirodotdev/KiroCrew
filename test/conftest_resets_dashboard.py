@@ -124,6 +124,32 @@ def _forget_chat_list_event_books():
 
 
 @per_test_guard
+def _forget_pr_watch_turns():
+    """Start and end each test with no watch turn, kept turn fact, stalled slot or bound
+    source (``dashboard.mcp_watch_turns``), and no awake-time anchor
+    (``events.pr_watch``). Read from ``sys.modules``, so the floor does not import them.
+    """
+
+    def clear():
+        for name, attribute in (
+            ("kiro_crew.dashboard.mcp_watch_turns", "_RUNNING"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_KEPT"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_STALLED"),
+            ("kiro_crew.dashboard.mcp_watch_turns", "_SOURCE"),
+            ("kiro_crew.events.pr_watch", "_ANCHORS"),
+        ):
+            module = _if_loaded(name)
+            if module is not None:
+                getattr(module, attribute).clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
 def _forget_chat_event_streams():
     """Start and end each test with no gateway chat-stream log and no chat-stream
     state (``crew_api_chat_event_records``, ``crew_api_chat_events``).

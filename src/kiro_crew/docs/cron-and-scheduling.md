@@ -89,6 +89,8 @@ With `mcp_gateway.event_subscriptions.enabled` on and an inbox named in `channel
 
 `cron_expr` uses five fields: `min hour dom month dow`; the MCP schema documents numeric day-of-week values `0=Sun` through `6=Sat`.
 
+**Run now** on a one-shot before its time is an extra run: the job stays and still runs at its set time, unless the job's script ends it with `Done` or the failed run reaches the job's auto-pause limit.
+
 Once a one-shot has run, its dashboard notification offers **Done** instead of Acknowledge: the job is not run again, and Done dismisses the notification. With [Smart notification](configuration.md) on, that notification waits in the bell, and so does the result of a one-shot that is kept after its run, such as an imported one; the result of a recurring job is stored and not shown. A one-shot whose run had already failed when its notification was raised is kept and paused, and its notification keeps Acknowledge. A run that fails after its notification, such as a reminder only (`notify_only`) whose Slack message then fails, is kept and paused too, but its notification already offers Done; Done only clears the notification, and the paused job stays on the Schedule page.
 
 A job's `timezone` (CLI `--timezone`) is the zone its wall clock is read in: a `cron_expr`'s hour and minute fields, and a clock time given as `at_time` / `--at` such as `"9am"` or `"tomorrow 17:30"`. Without one, both are read in the global config timezone, and with no config timezone in `local`. `cron_add(at_time="9am", timezone="America/Los_Angeles")` therefore fires at 9am in Los Angeles even on a gateway whose config timezone is UTC.
@@ -167,6 +169,8 @@ A command cron runs under `sh -c` and is vetted when it is added and again each 
 - a `$` followed by a quote, a backslash or another character that is not an expansion: allowed only at the end of the command or before whitespace or one of `/ | . , : )`, so `sed 's/x$/y/'` passes and `grep "x$" f` does not; `$!`, `$-`, `$?` and `$$` are refused too, because `$!` is empty before a background job and no other rule owns them.
 
 The `command` field is capped at 5000 characters. A command cron needs a working POSIX `/bin/sh` that passes the gateway's probe, so it never runs on Windows. For any of these, use a script cron instead: its body is scanned in full.
+
+When the command's first word is a path to a script that starts with a UTF-8 byte-order mark or has a CR before its first line feed (a file saved by a Windows editor), the run fails without starting it and the error names the cause; convert the file with `dos2unix`. A script started any other way (`bash job.sh`, `cd dir && ./job.sh`, `$HOME/job.sh`; only `~` is expanded) is not checked.
 
 A command cron runs in the same sandbox as a script body, which hides credential directories such as `~/.aws`, `~/.kube` and an SSO cookie directory from the command and from every process it starts. So a command that reads its credential from a file there fails in a command cron even though it works in your terminal, and a script cron fails the same way. Run that job as an agent cron instead, whose commands run at the `agent.sandbox` [tier](configuration.md#sandbox), or [outside Kiro Crew](#a-long-job-that-must-outlive-the-chat).
 
@@ -449,7 +453,7 @@ A running agent job's panel on the Schedule page lists the Kiro Agent background
 
 `kirocrew cron trigger <id>` exits 0 when the run starts, 75 when the job is already running (try again later), and 1 on any other failure.
 
-`kirocrew cron history <id>` prints the job's latest runs, newest first: start time, status, duration, run id and the first line of the error or result. `-n 50` sets how many (default 20), `--status error` keeps the runs that did not succeed, `--all` reads every job's runs, `--run <run-id>` prints one full record with its trace, and `--json` prints `{"runs": [...], "total": N}`. It is read-only and hides the same credentials the Schedule page hides. Inside an agent's sandbox the run store is not readable, so the command exits 1 there instead of reporting no runs.
+`kirocrew cron history <id>` prints the job's latest runs, newest first: start time, status, duration, run id and the first line of the error or result. `-n 50` sets how many (default 20), `--status error` keeps the runs that went wrong, `--status skipped` those that did not start, `--all` reads every job's runs, `--run <run-id>` prints one full record with its trace, and `--json` prints `{"runs": [...], "total": N}`. It is read-only and hides the same credentials the Schedule page hides. Inside an agent's sandbox the run store is not readable, so the command exits 1 there instead of reporting no runs.
 
 `kirocrew cron list --json` prints `{"jobs": [...]}`, one object per job with its `id`, `name`, `enabled`, `schedule`, `last_run_ts` (epoch seconds) and `last_status` (`ok` or `error`); the last two are `null` for a job that has not run. It reads the job store, which a script cron can read inside the sandbox, so a watchdog job can use it to see when each job last ran.
 

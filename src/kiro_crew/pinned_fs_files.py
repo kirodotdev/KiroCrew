@@ -17,7 +17,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Callable
 
-from kiro_crew.atomic_write import atomic_write, atomic_write_at
+from kiro_crew.atomic_write import atomic_write, atomic_write_at, fsync_open_dir
 from kiro_crew.pinned_fs_dirs import create_and_open_dir_pinned
 from kiro_crew.pinned_fs_primitives import (
     _REPLACED_OPENS,
@@ -482,10 +482,11 @@ def write_new_file_pinned(
        after the rollback was skipped and strand the partial body under an
        ``O_EXCL`` name -- the permanent ``exists`` the rollback exists to prevent.
        Clearing ``fd`` first keeps the rollback's own close from double-closing.
-    5. ``os.fsync(dir_fd)`` when *fsync* is set, still inside the guard: the
+    5. ``fsync_open_dir(dir_fd)`` when *fsync* is set, still inside the guard: the
        create made the ENTRY, and a caller whose success claims the file is on
        disk needs the entry flushed too; a failure here withdraws the publication
-       through the same rollback.
+       through the same rollback. A filesystem that cannot sync a directory at all
+       is not a failure.
 
     The rollback: the identity is re-asked THROUGH the descriptor when the first
     probe failed and the descriptor is still open (a transient EIO usually answers
@@ -522,7 +523,7 @@ def write_new_file_pinned(
         fd, open_fd = -1, fd
         os.close(open_fd)
         if fsync:
-            os.fsync(dir_fd)
+            fsync_open_dir(dir_fd, name)
     except BaseException:
         identity = leaf
         if fd >= 0:

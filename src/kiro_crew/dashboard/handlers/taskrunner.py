@@ -997,6 +997,10 @@ async def api_taskrunner_retry(request: web.Request) -> web.Response:
     task_id = _canonical_task_reference(state.task_runner, request.match_info["task_id"])
     if (foreign := await _foreign_run_refusal(request, task_id)) is not None:
         return foreign
+    # Retry takes no agent: an app's retry of a run that keeps none is refused.
+    run = (state.task_runner, task_id)
+    if (foreign := await _foreign_agent_refusal(request, "", "retry", None, run)) is not None:
+        return foreign
     body, body_err = await read_bounded_json(request, allow_absent=True)
     if body_err is not None:
         return body_err
@@ -1475,7 +1479,8 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
     assert body is not None  # read_bounded_json returns (dict, None) on success
     agent = body.get("agent", "")
     kept = _kept_agent(state.task_runner, task_id) if request.get("app") and agent else None
-    if (foreign := await _foreign_agent_refusal(request, agent, "execute", kept)) is not None:
+    run = (state.task_runner, task_id)
+    if (foreign := await _foreign_agent_refusal(request, agent, "execute", kept, run)) is not None:
         return foreign
     from kiro_crew.apps.agent_turn_sdk import AgentTurnRefused
 

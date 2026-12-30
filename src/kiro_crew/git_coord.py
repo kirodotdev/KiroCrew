@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ctypes
 import hashlib
 import logging
@@ -13,7 +14,7 @@ import uuid
 import weakref
 from ctypes import wintypes
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 try:  # Windows-only module; absent on POSIX.
     import msvcrt
@@ -188,6 +189,140 @@ def _commit_lock(run: Project) -> asyncio.Lock:
     return lock
 
 
+async def mark_step_start(
+    run: Project, step: Task, stopping: Callable[[], bool] | None = None
+) -> bool:
+    """Record where the run's branch (``start_sha``) and files (``start_tree``) are.
+
+    False, with *run* failed, when the worktree is not on the run's branch: *step* must not
+    start there. An earlier step, or its review, left it so. While the gateway is *stopping*
+    the run is not failed: the stop can end git too, and the restart runs the step.
+    """
+    step.start_sha = step.start_tree = ""
+    if not run.branch_name or not _git_runs_in_own_worktree(run):
+        return True
+    if not await on_run_branch(run):
+        if stopping is None or not stopping():
+            run.status = "failed"
+            run.error = f"Task {step.index} did not start. {_keep_off_branch(run)}"
+        return False
+    step.start_tree = await snapshot(run)
+    try:
+        step.start_sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
+    except Exception:
+        logger.debug("could not read HEAD of %s", run.work_dir, exc_info=True)
+    return True
+
+
+async def on_run_branch(run: Project) -> bool:
+    """True only when git says that ``HEAD`` is the run's branch.
+
+    False for a detached or unreadable ``HEAD``: a commit made there would be on no branch
+    of the run. True outside the run's own worktree, where no commit is ever made.
+    """
+    if not _git_runs_in_own_worktree(run):
+        return True
+    try:
+        head = await _git(run.work_dir, "symbolic-ref", "--quiet", "HEAD")
+    except Exception:
+        logger.debug("HEAD of %s is detached or unreadable", run.work_dir, exc_info=True)
+        return False
+    return head.strip() == f"refs/heads/{run.branch_name}"
+
+
+def _keep_off_branch(run: Project) -> str:
+    """What to say about a folder off the run's branch, and the mark that it is kept.
+
+    One git call that failed looks the same, and works again when :func:`finalize` asks. The
+    mark keeps the folder that this text names.
+    """
+    run.keep_worktree = True
+    return (
+        "The run's folder is not on the run's git branch, or git could not tell, so what was "
+        f"made there is not in the result. It is in {run.worktree_path}"
+    )
+
+
+async def left_run_branch(
+    run: Project, step: Task, stopping: Callable[[], bool] | None = None
+) -> bool:
+    """True, with *step* and *run* failed, when *step* left the run's branch.
+
+    Asked before each commit and each reset. The run ends, so no later step works there.
+    While the gateway is *stopping* only the step fails (see :func:`mark_step_start`).
+    """
+    if not run.branch_name or await on_run_branch(run):
+        return False
+    step.status = TaskStatus.FAILED
+    if stopping is not None and stopping():
+        return True
+    run.status = "failed"
+    step.error = _keep_off_branch(run)
+    run.error = f"Task {step.index} failed: {step.error}"
+    return True
+
+
+async def step_changed_nothing(run: Project, step: Task) -> bool:
+    """True when *step* provably left the run's branch and worktree as it found them.
+
+    False when that cannot be told (no recorded start, a lost worktree, a failing git).
+    """
+    if not step.start_sha or step.commit_sha or not _git_runs_in_own_worktree(run):
+        return False
+    try:
+        head = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
+    except Exception:
+        logger.debug("could not read HEAD of %s", run.work_dir, exc_info=True)
+        return False
+    return head == step.start_sha and not await _worktree_has_changes(run)
+
+
+async def snapshot(run: Project) -> str:
+    """The id of all files in the run's worktree, committed or not, "" when unknown.
+
+    What git ignores is left out. The files are staged in a copy of the index: staging
+    them in the real one would mark a merge conflict in it as resolved.
+    """
+    if not _git_runs_in_own_worktree(run):
+        return ""
+    copy = ""
+    try:
+        name = git_path_output(await _git(run.work_dir, "rev-parse", "--git-path", "index"))
+        index = os.path.join(run.work_dir, name)
+        copy = f"{index}.kirocrew-{uuid.uuid4().hex[:12]}"
+        # A git alias, so that the copy runs in git's own sandbox: the step can make its
+        # index a link to a file that only the gateway may read.
+        await _git(run.work_dir, "-c", "alias.copy-index=!cp", "copy-index", index, copy)
+        await _git(run.work_dir, "add", "-A", errors="replace", partial=True, index=copy)
+        return (await _git(run.work_dir, "write-tree", index=copy)).strip()
+    except Exception:
+        logger.debug("could not take a snapshot of %s", run.work_dir, exc_info=True)
+        return ""
+    finally:
+        for left in (copy, f"{copy}.lock") if copy else ():
+            with contextlib.suppress(OSError):
+                os.unlink(left)
+
+
+async def re_run_needs_review(run: Project, step: Task, before: str) -> bool:
+    """True when a re-run of *step* that began at the snapshot *before* may lack its work.
+
+    That is when it left no other files than it found, or those the first attempt began
+    with, when any of the three snapshots is unknown, and when git ignores something in the
+    worktree: the file the task asked for may be there and go away with it. Files are
+    compared, not commits: who committed them, and whether a commit went through, does not
+    count. False outside the run's own worktree, where a step has no diff, so its first
+    review already fails closed.
+    """
+    if not _git_runs_in_own_worktree(run):
+        return False
+    if not before or not step.start_tree:
+        return True
+    if await snapshot(run) in ("", before, step.start_tree):
+        return True
+    return await ignored_paths(run) != []
+
+
 async def commit_step(run: Project, step: Task) -> str:
     """Stage all changes and commit. Returns sha or empty string.
 
@@ -195,7 +330,8 @@ async def commit_step(run: Project, step: Task) -> str:
     is not the run's own worktree (see :func:`_git_runs_in_own_worktree`).
     A commit that raises sets ``step.uncommitted_work`` while the worktree
     holds changes. ``git add -A`` stages all that git does not ignore, so a
-    commit that succeeds, or finds nothing to commit, clears every mark.
+    commit that succeeds, or finds nothing to commit, clears every mark, the run's
+    ``keep_worktree`` too.
     One commit of a run runs at a time (:data:`_COMMIT_LOCKS`).
     """
     if not _git_runs_in_own_worktree(run):
@@ -207,6 +343,9 @@ async def commit_step(run: Project, step: Task) -> str:
 async def _commit_in_turn(run: Project, step: Task) -> str:
     """Stage, commit and settle the marks, with the run's commit lock held."""
     step.commit_sha = ""
+    step.commit_carries_passed_work = any(
+        t.uncommitted_work and t.status is TaskStatus.PASSED for t in run.tasks if t is not step
+    )
     try:
         await _git_effect(run.work_dir, "add", "-A")
         head_tree = (await _git(run.work_dir, "rev-parse", "HEAD^{tree}")).strip()
@@ -218,6 +357,7 @@ async def _commit_in_turn(run: Project, step: Task) -> str:
         raise
     for task in run.tasks:
         task.uncommitted_work = False
+    run.keep_worktree = False
     if head_tree == idx_tree:
         return ""
     sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
@@ -268,16 +408,19 @@ def _is_sharing_violation(exc: Exception) -> bool:
     return any(sign in text for sign in _SHARING_VIOLATION_SIGNS)
 
 
-async def revert_step(run: Project, step: Task | None = None) -> None:
+async def revert_step(run: Project, step: Task | None = None) -> bool:
     """Revert the last commit (failed step). No-op if git-disabled or nothing to revert.
+
+    Returns whether the commit was undone. When it was not, what the step did is still
+    in the worktree.
 
     *step* names the failed step, whose own commit (``Task.commit_sha``) is the one to
     take back. Steps of one parallel group share the worktree, so a sibling may have
     committed on top of it meanwhile; then only that commit is undone, with
     ``git revert``, and every later commit stays. A step commit that is off the
-    ledger is left alone. With a step commit, the ledger check, the ``HEAD`` check
-    and the reset or revert run under the run's commit lock, so no sibling commit
-    lands between the check and the reset.
+    ledger is left alone, and so is one that also holds a passed step's work. With a
+    step commit, the ledger check, the ``HEAD`` check and the reset or revert run under
+    the run's commit lock, so no sibling commit lands between the check and the reset.
 
     The ledger entry goes ONLY after the reset actually succeeds, so the
     recorded history never diverges from the worktree. A reset blocked by a
@@ -288,11 +431,17 @@ async def revert_step(run: Project, step: Task | None = None) -> None:
     from "revert refused" instead of silently proceeding on an un-reverted tree.
     """
     if not run.commit_hashes or not _git_runs_in_own_worktree(run):
-        return
+        return False
+    if step is not None and step.commit_carries_passed_work:
+        logger.warning(
+            "not taking back step %d's commit in %s: it also holds a passed step's work",
+            step.index,
+            run.work_dir,
+        )
+        return False
     sha = step.commit_sha if step is not None else ""
     if not sha:
-        await _reset_last_commit(run)
-        return
+        return await _reset_last_commit(run)
     async with _commit_lock(run):
         if sha not in run.commit_hashes:
             logger.debug(
@@ -300,7 +449,7 @@ async def revert_step(run: Project, step: Task | None = None) -> None:
                 sha,
                 run.work_dir,
             )
-            return
+            return False
         try:
             head = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
         except Exception:
@@ -310,15 +459,16 @@ async def revert_step(run: Project, step: Task | None = None) -> None:
                 run.work_dir,
                 exc_info=True,
             )
-            return
+            return False
         if head == sha:
-            await _reset_last_commit(run, sha)
-        else:
-            await _revert_commit(run, sha)
+            return await _reset_last_commit(run, sha)
+        return await _revert_commit(run, sha)
 
 
-async def _reset_last_commit(run: Project, sha: str = "") -> None:
-    """``reset --hard HEAD~1``, then drop *sha* (or the newest entry) from the ledger."""
+async def _reset_last_commit(run: Project, sha: str = "") -> bool:
+    """``reset --hard HEAD~1``, then drop *sha* (or the newest entry) from the ledger.
+
+    Returns whether the reset took effect."""
     for attempt in range(_REVERT_MAX_ATTEMPTS):
         try:
             await _git_effect(run.work_dir, "reset", "--hard", "HEAD~1", "--")
@@ -326,7 +476,7 @@ async def _reset_last_commit(run: Project, sha: str = "") -> None:
                 run.commit_hashes.remove(sha)
             else:
                 run.commit_hashes.pop()
-            return
+            return True
         except Exception as exc:
             if _is_sharing_violation(exc) and attempt < _REVERT_MAX_ATTEMPTS - 1:
                 logger.debug(
@@ -347,15 +497,17 @@ async def _reset_last_commit(run: Project, sha: str = "") -> None:
                 run.work_dir,
                 exc_info=True,
             )
-            return
+            return False
+    return False
 
 
-async def _revert_commit(run: Project, sha: str) -> None:
+async def _revert_commit(run: Project, sha: str) -> bool:
     """Undo step commit *sha*, which is below ``HEAD``, with ``git revert``.
 
     The caller holds the run's commit lock: the revert commits in the index the
     parallel group's steps share. A revert that fails is aborted and logged, and
-    the ledger is left unchanged, as a failed reset leaves it.
+    the ledger is left unchanged, as a failed reset leaves it. Returns whether the
+    commit was undone.
     """
     try:
         # A commit that raised after its ``git add -A`` leaves the index staged, and
@@ -370,7 +522,7 @@ async def _revert_commit(run: Project, sha: str) -> None:
             sha,
             exc_info=True,
         )
-        return
+        return False
     try:
         # Like any ``git revert``, this commit does not run the pre-commit hook.
         await _git_effect(run.work_dir, "revert", "--no-edit", sha)
@@ -385,8 +537,9 @@ async def _revert_commit(run: Project, sha: str) -> None:
             await _git_effect(run.work_dir, "revert", "--abort")
         except Exception:
             logger.debug("git revert --abort failed for %s", run.work_dir, exc_info=True)
-        return
+        return False
     run.commit_hashes.remove(sha)
+    return True
 
 
 async def _changed_names(run: Project, revision: str) -> set[str]:
@@ -470,25 +623,51 @@ async def get_state_summary(run: Project) -> str:
 
 
 async def get_step_diff(run: Project, step: Task | None = None) -> str:
-    """The step's own commit for review, else ``HEAD~1`` against the worktree.
+    """What *step* changed since it began, for review; without a *step*, since ``HEAD~1``.
 
-    Empty when git-disabled.
-
-    For a *step* with a commit of its own the diff is that commit alone: steps of
-    one parallel group share the worktree, so a sibling may have committed on top
-    of it since.
+    Empty when git-disabled, and for a step with neither a recorded start nor a commit:
+    an earlier step's change is not shown as its own. The diff of a step with a commit
+    ends at that commit, and holds that commit alone when the start is not recorded.
     """
     if not _git_runs_in_own_worktree(run):
         return ""
-    sha = step.commit_sha if step is not None else ""
+    revs = ["HEAD~1"]
+    if step is not None:
+        since = step.start_sha or (f"{step.commit_sha}~1" if step.commit_sha else "")
+        if not since:
+            return ""
+        revs = [since, step.commit_sha] if step.commit_sha else [since]
     try:
-        if sha:
-            return await _git(
-                run.work_dir, "diff", f"{sha}~1", sha, "--", errors="replace", partial=True
-            )
-        return await _git(run.work_dir, "diff", "HEAD~1", "--", errors="replace", partial=True)
+        return await _git(run.work_dir, "diff", *revs, "--", errors="replace", partial=True)
     except Exception:
         return ""
+
+
+async def ignored_paths(run: Project) -> list[str] | None:
+    """What git ignores in the run's own worktree, single files first; None when unknown.
+
+    A folder is one path, with a "/" at its end. All of it was made during the run: a new
+    worktree holds tracked files only.
+    """
+    if not _git_runs_in_own_worktree(run):
+        return []
+    try:
+        # --untracked-files=normal: a status.showUntrackedFiles=no config hides them all.
+        status = await _git(
+            run.work_dir,
+            "status",
+            "--porcelain",
+            "-z",
+            "--ignored",
+            "--untracked-files=normal",
+            errors="replace",
+            partial=True,
+        )
+    except Exception:
+        logger.debug("could not list ignored files of %s", run.work_dir, exc_info=True)
+        return None
+    paths = [entry[3:] for entry in status.split("\0") if entry.startswith("!! ")]
+    return sorted(paths, key=lambda path: path.endswith("/"))
 
 
 async def _worktree_has_changes(run: Project) -> bool:
@@ -527,13 +706,25 @@ def keeps_worktree(run: Project) -> bool:
 
 
 async def finalize(run: Project) -> str:
-    """Clean up worktree if used, unless :func:`keeps_worktree`. Return branch name."""
+    """Clean up worktree if used. Return branch name.
+
+    Kept: one that :func:`keeps_worktree` names, and one that is not on the run's branch or
+    was found so before (``run.keep_worktree``), whatever ended the run, since what was made
+    there may be nowhere else.
+    """
     if keeps_worktree(run):
         logger.warning(
             "run %s: keeping its worktree %s, which holds a passed step's uncommitted work",
             run.task_id,
             run.worktree_path,
         )
+    elif await asyncio.to_thread(_is_folder, run.worktree_path) and (
+        run.keep_worktree or not await on_run_branch(run)
+    ):
+        said = _keep_off_branch(run)
+        logger.warning("run %s: keeping its worktree. %s", run.task_id, said)
+        if run.status != "completed" and run.worktree_path not in run.error:
+            run.error = f"{run.error} {said}".strip()
     elif run.worktree_path:
         try:
             await _git_effect(run.repo_root, "worktree", "remove", run.worktree_path, "--force")
@@ -546,6 +737,10 @@ async def finalize(run: Project) -> str:
                 reason.partition("\n")[0],
             )
     return run.branch_name
+
+
+def _is_folder(path: str) -> bool:
+    return bool(path) and os.path.isdir(path)
 
 
 def _same_dir(a: str, b: str) -> bool:
@@ -920,6 +1115,40 @@ async def _leftover_dir_is_ours(run: Project, path: str | None = None) -> bool:
     return branch == run.branch_name
 
 
+async def _is_off_branch_worktree(run: Project) -> bool:
+    """True when a working checkout of the run's repository, not on its branch, is there."""
+    path = run.worktree_path
+    if not await asyncio.to_thread(_is_folder, path) or not run.repo_root:
+        return False
+    try:
+        top = git_path_output(await _git(path, "rev-parse", "--show-toplevel"))
+        here = git_path_output(await _git(path, "rev-parse", "--git-common-dir"))
+        theirs = git_path_output(await _git(run.repo_root, "rev-parse", "--git-common-dir"))
+        branch = (await _git(path, "branch", "--show-current")).strip()
+    except (RuntimeError, OSError):
+        return False
+    return (
+        branch != run.branch_name
+        and await asyncio.to_thread(_same_dir, top, path)
+        and await asyncio.to_thread(
+            _same_dir, str(Path(path) / here), str(Path(run.repo_root) / theirs)
+        )
+    )
+
+
+async def _folder_with_branch(run: Project) -> str:
+    """The folder that has the run's branch checked out, or ""."""
+    try:
+        listed = await _git(run.repo_root, "worktree", "list", "--porcelain", errors="replace")
+    except (RuntimeError, OSError):
+        return ""
+    for entry in listed.split("\n\n"):
+        folder, *facts = entry.splitlines() or [""]
+        if f"branch refs/heads/{run.branch_name}" in facts:
+            return folder.removeprefix("worktree ")
+    return ""
+
+
 async def reinit_workspace_for_retry(run: Project) -> bool:
     """Recreate a lost worktree before resuming a retried run.
 
@@ -932,6 +1161,9 @@ async def reinit_workspace_for_retry(run: Project) -> bool:
     run's EXISTING branch: ``finalize()`` only ever removes the worktree,
     never the branch, so creating a fresh branch of the same name would fail
     with "already exists".
+
+    A worktree of the run that is not on the run's branch is left alone, and the run gets
+    a new one at another path.
 
     Returns True if the workspace is valid to resume against afterward;
     False means the caller must not resume and should fail the run instead
@@ -953,7 +1185,12 @@ async def reinit_workspace_for_retry(run: Project) -> bool:
             run.branch_name,
         )
         return False
-    if run.worktree_path:
+    wt_dir = run.worktree_path or _worktree_dir(run.repo_root, run.task_id)
+    if await _is_off_branch_worktree(run):
+        # Its files, its HEAD and its registration stay as they are: work somewhere else.
+        wt_dir = f"{wt_dir}-{uuid.uuid4().hex[:6]}"
+        logger.warning("run %s goes on in %s. %s", run.task_id, wt_dir, _keep_off_branch(run))
+    elif run.worktree_path:
         path_exists = await asyncio.to_thread(os.path.exists, run.worktree_path)
         if path_exists and not await _leftover_dir_is_ours(run):
             logger.warning(
@@ -1075,15 +1312,23 @@ async def reinit_workspace_for_retry(run: Project) -> bool:
                 run.worktree_path,
                 doomed,
             )
-    wt_dir = run.worktree_path or _worktree_dir(run.repo_root, run.task_id)
     try:
         await _git_effect(run.repo_root, "worktree", "add", wt_dir, run.branch_name)
     except Exception:
-        logger.debug("worktree re-add on retry failed", exc_info=True)
+        # git's own text goes nowhere, not even to the log: a checkout filter or a hook can
+        # put a secret in it.
+        if folder := await _folder_with_branch(run):
+            run.error = f"its branch {run.branch_name} is checked out in {folder}"
+        logger.warning(
+            "run %s: its worktree could not be added on retry%s",
+            run.task_id,
+            f": {run.error}" if folder else "",
+        )
         return False
     run.work_dir = wt_dir
     run.worktree_path = wt_dir
     run.git_enabled = True
+    run.keep_worktree = False
     # Validate the worktree that ``worktree add`` actually produced, not the
     # one the prechecks reasoned about. Every check so far ran BEFORE the add,
     # so a branch force-updated inside that window would be checked out here
@@ -1201,14 +1446,17 @@ async def _is_git_repo(path: str) -> bool:
             Path(cleanup).unlink(missing_ok=True)
 
 
-async def _git(work_dir: str, *args: str, errors: str = "strict", partial: bool = False) -> str:
+async def _git(
+    work_dir: str, *args: str, errors: str = "strict", partial: bool = False, index: str = ""
+) -> str:
     # Agent-influenced git invocation: sandbox + scrubbed env.
     # ``errors`` decodes stdout only. Output that is compared or reused as a path
     # keeps "strict"; a read that only feeds a prompt passes "replace".
     # A read whose head is enough (one that only feeds a prompt) also passes
     # ``partial``: a stdout past ``git_coord_output.MAX_KEPT_BYTES`` comes back cut
     # there. Any other read raises rather than act on part of a value. A call that
-    # uses no stdout at all goes through ``_git_effect``.
+    # uses no stdout at all goes through ``_git_effect``. ``index``: used in place of the
+    # worktree's own index file.
     # Without core.longpaths Git for Windows refuses a path past 260 characters, so a
     # run's worktree holding a deep tracked path could be neither added nor removed.
     long_paths = ("-c", "core.longpaths=true") if platform_compat.IS_WINDOWS else ()
@@ -1216,6 +1464,8 @@ async def _git(work_dir: str, *args: str, errors: str = "strict", partial: bool 
     argv, env, cleanup = await sandboxed_spawn_argv_async(
         ["git", *long_paths, *args], mode=tier, _prepare=sandboxed_spawn_argv
     )
+    if index:
+        env = {**(os.environ if env is None else env), "GIT_INDEX_FILE": index}
     try:
         proc = await create_subprocess_limited(
             *argv,

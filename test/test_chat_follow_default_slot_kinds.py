@@ -84,7 +84,10 @@ SLOT_CREATORS: dict[tuple[str, str], str] = {
         "excluded: origin=SlotOrigin.DESKTOP_AGENT at birth; the owner is also stamped as "
         "created_by"
     ),
-    ("dashboard/handlers/members_thread.py", "open_member_thread"): (
+    ("dashboard/desktop_routine.py", "_new_chat"): (
+        "excluded: origin=SlotOrigin.DESKTOP_AGENT at birth, as the desktop agent's own chats"
+    ),
+    ("dashboard/handlers/members_thread.py", "_open_thread"): (
         "excluded: mode=members_mod.DM_SLOT_MODE ('member') at birth"
     ),
     ("dashboard/handlers/taskrunner.py", "_open_result_slot"): (

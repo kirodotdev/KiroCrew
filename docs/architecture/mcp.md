@@ -1783,7 +1783,27 @@ reads a raw slash key's list under the alias it mounts as
 with it, or the Kiro Crew store or a provider global holds the alias as its own key.
 When the store or a provider global holds the row's name itself, that entry is the mount
 and the raw key mounts beside it as `playwright-mcp-2`, so the route writes the list
-under the row's name instead.
+under the row's name instead. `POST /api/mcp/toggle` leaves such a raw key as it was
+too: a name the store installs (a launch or a registry pointer) is switched in the store, and a name a
+provider global declares beside the raw key is refused with `409`
+`mcp_server_name_ambiguous`, since a Kiro global stub under the name would sit in front
+of the provider's declaration. A store entry that only modifies (`disabledTools` alone)
+launches nothing, so the switch goes to the raw key, the server mounted under the name.
+The spec sync on an enable copies no raw key into the mount of a name the store
+declares. A switch-on of such a name lifts the store's mute and a mute on the one raw
+key whose alias it is, since one muted key keeps every server with that alias off; when
+several raw keys share the alias and one is muted, it is refused with `409`
+`mcp_server_name_ambiguous`. A switch-off mutes a raw key that launches the same server
+as the store's entry too: the two mount once, and a mute on one alone would make the
+rebuild mount the raw key again as `playwright-mcp-2`. "The same server" is judged in
+the form the rebuild compares, each entry emitted as the rebuild emits it (full command
+path, `~` and `${HOME}` expanded) and then normalized, so `npx` and `/usr/bin/npx` are
+one server. Two entries whose launch (the `STORE_LAUNCH_KEYS` fields) is the same but
+whose other fields differ, `disabledTools` aside, are refused with `409`
+`mcp_server_name_ambiguous`: the rebuild may carry such fields over (sign-in `scopes`,
+`autoApprove`) and mount them once. When such a raw key shares the alias with another raw key, the switch-off is
+refused with `409` `mcp_server_name_ambiguous`, since the switch-on of the muted pair
+would be refused too.
 
 Per-tool overrides edit that raw key only while it is the server mounted under the
 row's name. When the Kiro global or a provider global declares the alias itself
@@ -3853,7 +3873,7 @@ It advertises `io.modelcontextprotocol/events` in `server/discover` and serves
 
 | Event | Arguments | One occurrence when |
 |---|---|---|
-| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `max_extra_read_errors` (1 to 20, optional), `interval_secs` | the pull request's facts fingerprint or the keys of its conditions change; an extra is merged, closed or retired as unreadable (once each) |
+| `pull_request.changed` | `url`, `also_wake_on` (at most 3 GitHub pull requests, as `normalize_also_wake_on` allows), `max_extra_read_errors` (1 to 20, optional), `start` (`"current"`, optional), `interval_secs` | the pull request's facts fingerprint or the keys of its conditions change; an extra is merged, closed or retired as unreadable (once each) |
 | `pull_request.ended` | `url`, `interval_secs` | the pull request is merged or closed |
 | `workflow_run.completed` | `url`, `interval_secs` | the GitHub Actions run's status is `completed` |
 
@@ -3863,6 +3883,24 @@ the run has already ended, it answers JSON-RPC `-32001` with `data: {reason:
 an empty page, so a subscriber learns at once that nothing will come. A reset (below)
 is not a first poll: an end found then is passed over and the page says
 `truncated`, so a subscriber already watching can go on.
+
+`pull_request.changed` with `start: "current"` is an explicit opt-in to the state
+now, not a replay: nothing that happened before the first poll is sent. Its first
+poll (a null cursor, or a reset, which still says `truncated`) compares the read with
+a cursor that has seen nothing, so it returns one facts change carrying the current
+`observation` and facts (`previous_fingerprint` empty), and the cursor of that same
+read, so no change can fall between them. A pull request already merged or closed
+comes back as its end instead of `already_ended`, in the shape and with the
+`eventId` and `timestamp` a later merge or close has, and the subscription is then
+finished: later polls read nothing and send nothing. Extras are treated as on any
+later read, as `monitoring.also_wake` treats a watch's first tick: one already merged
+or closed fires its end, and a failed read counts one toward `max_extra_read_errors`
+(so a limit of 1 retires it at once) or, without the limit, fails the poll. The
+current state is sent whatever `maxAgeMs`, and `maxEvents` pages the extras after
+it. Its `eventId` hashes the subscription's key, count 1, the fingerprint and
+`current`, so a retried first poll that reads the same facts gives the same id, and
+no later change shares it. Provider errors are the same errors as without it. `start`
+is not part of the subscription's key, so a cursor stays valid with it set or not.
 
 What holds:
 
@@ -3920,7 +3958,8 @@ What holds:
   server could have made, the empty string included, is `InvalidParams`. `maxAgeMs`
   passes over an occurrence older than the limit: it is not sent, the cursor moves
   past it and `truncated` is true; `truncated` is also set when the floor passed the
-  cursor's last read. It does not apply to a null cursor. `maxEvents` and `maxAgeMs`
+  cursor's last read. It does not apply to a null cursor, nor to the current state
+  `start: "current"` sends. `maxEvents` and `maxAgeMs`
   take any JSON integer, `60000.0` included. `maxEvents` pages with `hasMore`.
   For `pull_request.changed` the cursor also keeps `q`, a digest of the condition keys
   the shared read names, and `p`, the previous view below. A version 2 cursor from
@@ -4042,10 +4081,14 @@ is in no agent spec:
   retained as evidence, and the critical audit before anything is created
   (`autonudge_authz.audit_arm`). It subscribes the chat to `pull_request.changed` with the
   pull request's `url` and its `interval_secs` (the default spelled out, so one watch is
-  one row), and `wake_instructions` as the wake text. No monitor loop is armed. Its
-  answer says whether the row is live, waiting for its first read, or paused. The tool
-  refuses the budgets, `wake_on_terminal` and `also_wake_on`, which a row does not use,
-  and refuses while the switch is off. Without `deliver` the tool and the applier are as
+  one row, and `start: "current"`, so its first poll carries the current state) as a
+  watch row (`SOURCE_WATCH`, one live per session), which the Event
+  service runs as the structured monitor
+  ([monitor-architecture](../system-specs/modules/monitor-architecture.md), "Opt-in
+  terminal wake"). No monitor loop is armed. A watch row is outside the 48 wakes a day
+  of an event row: its budgets bound it. Its answer says whether the row is live or
+  waiting for its first read. The tool refuses `also_wake_on`, and refuses while the
+  switch is off. A build that polls only `mcp` rows never loads a watch row. Without `deliver` the tool and the applier are as
   before. The generic `subscribe` and `list(kind=event)` refuse the name, and
   `list(kind=sources)` leaves it out (`mcp_event_sink.gateway_owned`), for every chat. A
   user's own server of that name keeps its own answer.

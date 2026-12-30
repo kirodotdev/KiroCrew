@@ -39,7 +39,7 @@ from kiro_crew.dashboard.chat_utils import (
     build_recovery_requeue,
     payload_for_replay,
 )
-from kiro_crew.dashboard.recovery_replays import replays_of
+from kiro_crew.dashboard.recovery_replays import SHARED_DEATH, replays_of
 from kiro_crew.dashboard.state import _TURN_CONTINUING_INJECT_KINDS, retry_wait
 from kiro_crew.dashboard.steer_wire_origin import person_pending_steers
 from kiro_crew.llm_helpers import (
@@ -98,6 +98,7 @@ if TYPE_CHECKING:
         _queue_recovery,
         _replay_owes_delivery,
         _requeue_owed_completion,
+        _work_landed,
     )
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import _persist_partial_reply
@@ -417,7 +418,6 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
     slot = turn.slot
     _is_synthetic = turn._is_synthetic
     _message_without_merge_cards = turn._message_without_merge_cards
-    _turn_emitted = turn._turn_emitted
     client = turn.client
 
     logger.warning("ACP process died in slot %s: %s — resetting session", slot.key, exc)
@@ -452,7 +452,7 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
     # sub-agent on it, takes the first branch.
     _own_fault = runtime_death.caused_by_this_session(client)
     # A Stop that already resolved to idle is invisible to the suppress
-    # check, and `_queue_recovery` takes no Stop snapshot of its own, so
+    # check, and the record `_queue_recovery` arms sees only a later Stop, so
     # only this gate can see it (the same pairing as _on_acp_session_not_found).
     _stopped = _should_suppress_requeue(slot) or _stop_pressed(turn)
     if _own_fault:
@@ -499,7 +499,7 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
         )
         _requeue_text, _requeue_payload = build_recovery_requeue(
             _message_without_merge_cards,
-            _turn_emitted,
+            _work_landed(turn),
             cause=ResetCause.CONNECTION_LOST,
             message_is_synthetic=_is_synthetic,
             # A request-frame drain stall may have delivered the buffered
@@ -513,7 +513,8 @@ async def _on_process_died(turn: _ChatTurn, exc) -> None:
             _requeue_text,
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=_requeue_payload,
-            provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
+            provenance=(turn._current_recovery_provenance if not _work_landed(turn) else None),
+            charged="_acp_pipe_death_retries" if _own_fault else SHARED_DEATH,
         )
     elif _death_attempts > SESSION_RECOVERY_MAX_ATTEMPTS:
         # Two verdicts, because the user's next move differs. A session whose
@@ -557,7 +558,6 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
     _message_without_merge_cards = turn._message_without_merge_cards
     _msg = turn._msg
     _prompt_depth = turn._prompt_depth
-    _turn_emitted = turn._turn_emitted
     client = turn.client
     slot = turn.slot
 
@@ -673,7 +673,7 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
         )
         _requeue_text, _requeue_payload = build_recovery_requeue(
             _message_without_merge_cards,
-            _turn_emitted,
+            _work_landed(turn),
             # Shared branch: `_status` above already told the user
             # which of the two happened, so the continuation must
             # agree with it rather than pick one.
@@ -686,7 +686,12 @@ async def _on_acp_retryable(turn: _ChatTurn, exc) -> None:
             _requeue_text,
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=_requeue_payload,
-            provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
+            provenance=(turn._current_recovery_provenance if not _work_landed(turn) else None),
+            charged=(
+                "_prompt_busy_retries"
+                if not _is_pipe_death
+                else "_acp_pipe_death_retries" if _own_fault else SHARED_DEATH
+            ),
         )
     else:
         # depth>0 with budget remaining: session already reset + failure
@@ -793,12 +798,12 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
         # A sub-agent completion the model never read is still owed to the
         # parent: as in the binding and image-history arms, it is queued as the
         # completion it is, with no replay record a newer message could revoke.
-        if not _turn_emitted and _replay_owes_delivery(turn):
+        if _replay_owes_delivery(turn):
             _requeue_owed_completion(turn)
             return
         _requeue_text, _requeue_payload = build_recovery_requeue(
             _message_without_merge_cards,
-            _turn_emitted,
+            _work_landed(turn),
             cause=ResetCause.CONNECTION_LOST,
             message_is_synthetic=_is_synthetic,
         )
@@ -812,7 +817,7 @@ async def _on_acp_session_not_found(turn: _ChatTurn, exc) -> None:
             _requeue_text,
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=_requeue_payload,
-            provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
+            provenance=(turn._current_recovery_provenance if not _work_landed(turn) else None),
         )
         replays_of(slot).arm(
             ReplayFamily.SESSION_NOT_FOUND,
@@ -934,10 +939,10 @@ async def _on_acp_context_overflow(turn: _ChatTurn, exc) -> None:
     from kiro_crew.dashboard.chat_utils_injected_rows import POSTTOKEN_RECOVERY_PREFIX
 
     slot = turn.slot
-    if not turn._turn_emitted and _replay_owes_delivery(turn):
+    if _replay_owes_delivery(turn):
         _requeue_owed_completion(turn)
         return
-    if turn._turn_emitted or turn._turn_thought or turn._turn_tool_calls:
+    if _work_landed(turn) or turn._turn_thought or turn._turn_tool_calls:
         # Work already landed, so the request is not sent again.
         text = (
             f"{POSTTOKEN_RECOVERY_PREFIX}\n"
@@ -983,7 +988,6 @@ async def _on_acp_image_unsupported(turn: _ChatTurn, exc, _image_replay_owed) ->
     _escalation = turn._escalation
     _is_synthetic = turn._is_synthetic
     _message_without_merge_cards = turn._message_without_merge_cards
-    _turn_emitted = turn._turn_emitted
     session_key = turn.session_key
     slot = turn.slot
     # Kiro accepted this turn with no new attachment, then rejected an
@@ -1013,7 +1017,7 @@ async def _on_acp_image_unsupported(turn: _ChatTurn, exc, _image_replay_owed) ->
         # As in _on_acp_binding_mismatch: discarded, and not sent again.
         await _on_acp_error_card(turn, exc)
         return
-    if _turn_emitted:
+    if _work_landed(turn):
         # A tool or assistant output already landed. Continue from the
         # persisted transcript rather than replaying the original user
         # request and potentially repeating a completed side effect.
@@ -1059,7 +1063,7 @@ async def _on_acp_image_unsupported(turn: _ChatTurn, exc, _image_replay_owed) ->
             _image_recovery_text,
             kind=SYNTHETIC_RECOVERY_KIND,
             payload=_image_recovery_payload,
-            provenance=(turn._current_recovery_provenance if not turn._turn_emitted else None),
+            provenance=(turn._current_recovery_provenance if not _work_landed(turn) else None),
         )
         replays_of(slot).arm(
             ReplayFamily.IMAGE_HISTORY,

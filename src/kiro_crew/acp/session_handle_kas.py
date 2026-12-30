@@ -91,7 +91,9 @@ async def discard_unanswered_prompt(self: AcpSessionHandle) -> bool:
     For a caller about to re-send a prompt that failed before any output:
     without it KAS keeps the failed copy and the model reads both. Raises
     :class:`AcpError` when that prompt's recorded row stays: the engine refused
-    the rewind, did not announce checkpoints, or still runs the turn. Sends
+    the rewind, did not announce checkpoints, or still runs the turn, or it started
+    a turn of its own since (a background job ended), which a rewind to before the
+    prompt would take out of the history too. Sends
     nothing (False) when no row was recorded (only the KAS update branch
     records one, so every other harness stops here), when a later turn started
     on this handle since that prompt, so another prompt's row is never the one
@@ -108,6 +110,7 @@ async def discard_unanswered_prompt(self: AcpSessionHandle) -> bool:
         return False
     if not (
         self._turn_done.is_set()
+        and self._agent_turn_start is None
         and isinstance(kiro, dict)
         and kiro.get(kas_wire.CAPABILITY_CHECKPOINTS) is True
     ):

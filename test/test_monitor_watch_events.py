@@ -1,8 +1,8 @@
 """``monitor_watch`` with ``deliver: "events"``: the one way a chat gets a ``kirocrew-watch`` row.
 
 The tool (``mcp_tools.control_parts.monitor``) keeps today's directive byte for byte without
-``deliver``, refuses the arguments a watch on events has no use for, and refuses while MCP
-event subscriptions are off. The applier
+``deliver``, carries the same arguments and defaults with it, refuses ``also_wake_on`` and
+refuses while MCP event subscriptions are off. The applier
 (``session_directive_apply_monitor._monitor_watch_events``) passes the arm authorization of a
 monitor loop (``autonudge_authz.authorize_arm``) before it subscribes, so each refusal that
 authorization gives a loop leaves no row either.
@@ -62,35 +62,33 @@ def test_without_deliver_the_directive_is_todays(gateway_posts: Any) -> None:
     ]
 
 
-def test_deliver_events_carries_what_the_watch_uses(gateway_posts: Any) -> None:
-    out = _watch({**BASE, "deliver": "events", "interval_secs": 60, "wake_instructions": "go"})
-    args = session_directive.decode(out, "monitor_watch")
-    assert args == {
-        "kind": "github_pull_request",
-        "target": PR,
-        "objective": "review_ready",
-        "deliver": "events",
-        "wake_instructions": "go",
+def test_deliver_events_carries_todays_arguments_and_defaults(gateway_posts: Any) -> None:
+    today = session_directive.decode(_watch(dict(BASE)), "monitor_watch")
+    out = _watch({**BASE, "deliver": "events"})
+    assert session_directive.decode(out, "monitor_watch") == {**today, "deliver": "events"}
+    given = {
         "interval_secs": 60,
+        "wake_instructions": "go",
+        "max_runtime_secs": 600,
+        "max_agent_turns": 2,
+        "max_tokens": 1000,
+        "max_provider_errors": 4,
+        "wake_on_terminal": True,
     }
+    args = session_directive.decode(_watch({**BASE, "deliver": "events", **given}), "monitor_watch")
+    assert args is not None
+    assert args["cadence_secs"] == 60 and args["wake_on_terminal"] is True
+    assert (args["max_agent_turns"], args["max_tokens"], args["max_provider_errors"]) == (
+        2,
+        1000,
+        4,
+    )
 
 
-@pytest.mark.parametrize(
-    "extra",
-    [
-        {"max_runtime_secs": 60},
-        {"max_agent_turns": 1},
-        {"max_tokens": 10},
-        {"max_provider_errors": 1},
-        {"wake_on_terminal": True},
-        {"also_wake_on": ["https://github.com/acme/widgets/pull/8"]},
-    ],
-)
-def test_an_argument_events_would_ignore_is_refused(
-    extra: dict[str, Any], gateway_posts: Any
-) -> None:
+def test_also_wake_on_is_refused_with_why(gateway_posts: Any) -> None:
+    extra = {"also_wake_on": ["https://github.com/acme/widgets/pull/8"]}
     out = _watch({**BASE, "deliver": "events", **extra})
-    assert out.startswith("Error:") and next(iter(extra)) in out
+    assert out.startswith("Error:") and "also_wake_on" in out and "without deliver" in out
     assert session_directive.decode(out, "monitor_watch") is None
     assert gateway_posts == []
 
@@ -185,16 +183,33 @@ def test_the_call_subscribes_the_chat_on_the_gateways_server(wired: None) -> Non
         "kirocrew-watch",
         "pull_request.changed",
     )
-    assert arguments == {"url": PR, "interval_secs": 60}
-    assert PR in text
+    # The first poll asks for the current state; the gateway reads nothing itself.
+    assert arguments == {"url": PR, "interval_secs": 60, "start": "current"}
+    assert text == ""
+    # A watch row, holding the watch's own state and the slot it reports to.
+    kw = state._mcp_events.source.kw[0]
+    assert kw["kind"] == "watch"
+    assert "observed" not in kw["state"]
+    assert kw["state"]["slot"] == SLOT
+    assert kw["state"]["watch"]["cadence_secs"] == 60
     # The arm's admission check goes with the row, asked again as it is saved.
     assert callable(state._mcp_events.source.kw[0]["admit"])
+
+
+def test_the_directives_cadence_is_the_servers_interval(wired: None) -> None:
+    state = _state(_slot())
+    _apply(state, {**EVENTS, "cadence_secs": 45})
+    assert state._mcp_events.source.calls[0][4]["interval_secs"] == 45
 
 
 def test_the_default_interval_is_spelled_out(wired: None) -> None:
     state = _state(_slot())
     _apply(state, EVENTS)
-    assert state._mcp_events.source.calls[0][4] == {"url": PR, "interval_secs": 300}
+    assert state._mcp_events.source.calls[0][4] == {
+        "url": PR,
+        "interval_secs": 300,
+        "start": "current",
+    }
 
 
 @pytest.mark.parametrize(
@@ -202,13 +217,17 @@ def test_the_default_interval_is_spelled_out(wired: None) -> None:
     [
         ({"id": "evs_1", "started": False}, "waiting for its first read"),
         ({"id": "evs_1", "started": True, "paused": "until tomorrow"}, "paused until tomorrow"),
+        (
+            {"id": "evs_1", "started": True, "finished": "review_ready"},
+            "stopped on its first reading: review_ready",
+        ),
     ],
 )
 def test_a_row_not_yet_live_says_so(wired: None, answer: dict[str, Any], says: str) -> None:
     state = _state(_slot())
     state._mcp_events.source.answer = answer
     said = _apply(state, EVENTS)
-    assert says in said and "wakes this chat once." not in said
+    assert says in said
 
 
 def test_a_stop_kept_as_evidence_leaves_no_row(

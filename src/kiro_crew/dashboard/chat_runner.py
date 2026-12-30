@@ -169,6 +169,7 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
     _close_event_stream,
+    _keep_retry_past_pause,
     _note_kas_wake,
     _send_owed_agent_cancel,
     agent_origin_meta,
@@ -299,6 +300,7 @@ from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
 from kiro_crew.dashboard.chat_turn.recovery import (  # noqa: F401
     _answer_text_only,
     _current_turn_carries_image_ref,
+    _drop_revoked_replays,
     _shared_dependency_delay,
     _should_suppress_requeue,
 )
@@ -1788,7 +1790,7 @@ async def _run_chat(
             and not _escalation.one_shot_spent
             and _prompt_depth == 0
             and (
-                (_image_replay_owed := not turn._turn_emitted and _replay_owes_delivery(turn))
+                (_image_replay_owed := _replay_owes_delivery(turn))
                 or (
                     not _should_suppress_requeue(slot)
                     # Resolved Stop: the `_image_stop_gen` snapshot in

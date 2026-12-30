@@ -177,6 +177,7 @@ from kiro_crew.dashboard.crew_api_owner_bot_config import (
 )
 from kiro_crew.dashboard.crew_api_owner_bot_health import health_route
 from kiro_crew.dashboard.crew_api_owner_bot_register import register_route
+from kiro_crew.dashboard.crew_api_owner_bot_restart import restart_route
 from kiro_crew.dashboard.crew_api_owner_bot_wake import api_owner_bot_wake, lose_owner_wakes
 from kiro_crew.dashboard.crew_api_owner_cards import (
     DECIDE_OPERATION,
@@ -308,6 +309,8 @@ def register(app: web.Application) -> None:
     app.router.add_post("/v1/crew/owner/bots/{slug}/wake", api_owner_bot_wake)
     # Whether the Bot's own chat moves, for the machine owner alone (crew_api_owner_bot_health).
     app.router.add_get("/v1/crew/owner/bots/{slug}/health", health_route())
+    # Stop, then Reload session, on the Bot's own chat (crew_api_owner_bot_restart).
+    app.router.add_post("/v1/crew/owner/bots/{slug}/restart", restart_route())
     # Twins of the Goals tab's /api/members/{slug}/goals routes, for the machine owner
     # alone (crew_api_owner_goals).
     app.router.add_get(

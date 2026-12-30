@@ -1015,9 +1015,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   place of **Retry** and opens the page that downloads it. You can also just type.
   With Computer Use or **Streaming** off, the microphone records one request at a
   time.
-- **Live conversation.** Kiro Crew ships no service for this, so you see the row only
-  when your edition adds one. Such a service both listens and speaks in the hands-free
-  session. Under **Live conversation** on the Computer Use page, press **Use** with its
+- **Live conversation.** One service both listens and speaks in the hands-free session.
+  Kiro Crew comes with **Amazon Nova Sonic** (next point), and your edition may add others.
+  None is on until you turn it on. Under **Live conversation** on the Computer Use page, press **Use** with its
   name to turn it on; a check mark and "is on" beside its name say that it is. It hears you
   from the moment you start a voice conversation with Ask Kiro Crew until you press **Stop
   listening** or listening ends in another way above, also during replies, and other people
@@ -1035,6 +1035,32 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   your disk does not answer. A
   service that is gone shows as **Not available** and hears nothing; it turns back on if it
   returns. **Turn off** takes it off the list.
+- **Amazon Nova Sonic.** It runs in your own AWS account. You need an AWS profile on this
+  Mac, the AWS CLI, and the voice libraries, which the desktop app has already (otherwise
+  the row shows how to install them). The profile needs the permission `bedrock:InvokeModel`
+  for the model `amazon.nova-2-sonic-v1:0`; [here is how to get one](#an-aws-profile-for-amazon-nova-sonic).
+  If the profile gets its keys from a program (`credential_process`), give the program's
+  full path there. Each conversation runs it once as it starts, so a slow program makes the start
+  slow, and one that takes more than about 7 seconds stops it.
+  1. Under **Live conversation**, type the name of the profile and pick a region. The model
+     is in us-east-1, us-west-2, eu-north-1 and ap-northeast-1.
+  2. The row shows which AWS account that is. If your sign-in ran out, sign in again and press
+     **Retry**.
+  3. Press **Confirm and enable**. That confirms the account and turns it on.
+
+  AWS bills your account for it: about one cent for a minute with a lot of talk, and next to
+  nothing while nobody speaks (prices of December 28, 2026, in us-east-1). Amazon lists
+  English, French, German, Hindi, Italian, Portuguese and Spanish. Chinese worked in our
+  tests, but Amazon does not promise it. In English, begin with "Hey Kiro": the service often
+  writes "Kiro" alone at the start as another word, such as "hero", and in Chinese it did so every
+  time in our tests. With some voices it does so after "Hey" too. The panel then does not take the sentence by itself: the icon pulses, and for
+  8 seconds you can move the pointer onto it and press **Send**. The recognizer on your Mac has the same trouble with the name. When you change from Chinese to English before a reply
+  came, it can miss that sentence: say it again. If it does not understand your language, press
+  **Turn off**: the speech-to-text and the voice in Settings > Voice take over again.
+  **Turn off** also ends an open conversation; **Use Amazon Nova Sonic** turns it on again. To have
+  Kiro Crew forget the AWS account too, press **Withdraw confirmation** after **Turn off**. If it
+  could not start, the panel says why, with **Open settings** when a step is missing, and your next
+  conversation tries it again.
 - **Your sessions.** Ask the panel about your Kiro Crew sessions, such as "report on
   all my sessions", or to take you to one, such as "take me to the session that was
   fixing the login page". The agent reads the sessions your sidebar lists, with the
@@ -1139,6 +1165,22 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   left mouse button. Right clicks and drags are not held back like that. Reading the
   screen goes on while it is paused. If the panel closes or crashes during a run, Kiro
   Crew stops the run, and the menu bar's Stop stays until it has.
+- **Routines.** Ask for work at a time, such as "Every weekday at 9, open the dashboards and
+  write my summary in Notes." The agent makes it as it makes any scheduled job, with no extra
+  card, and tells you its name, its time and the app it works in. Only your own request in the
+  panel can make one, for once a day at most. When it is due it runs in a new chat of the panel,
+  with the same Stop and pause as a request of yours, and says which routine it is. It works in the app itself. Every
+  click and keystroke asks you first, so somebody must be there; a step that nobody
+  allows within two minutes ends that run, and you are told so. To let it work alone, open it on the Schedule page and set its **Approval** to
+  **Trust**. That covers everything it does while it runs, commands and connectors too, not only the
+  one app, and ends when you change its words or its time. For the run that is going it also ends as soon as
+  you write in its chat, also from a chat app, or to one of its helpers. On a shared Crew only you can set Trust on it, start it or resume it. It is skipped while a request of yours is
+  going, while the Mac is locked and while Kiro Crew is closed. The panel comes up by itself
+  when the routine starts, also when it was hidden, and stays there. Before you start one yourself, open the panel once after you
+  start Kiro Crew. The Schedule page lists it, says why it did not run, and is where you pause or
+  remove it; Stop ends one run and not the schedule. If you change its words or its time there,
+  it is paused: ask for it again in the panel. Resumed, it is an ordinary job, which works in apps
+  with nothing on screen to stop it.
 - **The menu bar icon.** It shows what you should not miss: a small bell when the panel
   waits for your answer, a small microphone while it listens, and how a run ended that you did
   not look at yet, a small check for done or a small triangle for not done. Each badge has its own
@@ -1153,6 +1195,28 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   arrives; when Kiro Crew cannot make the speech, the panel's built-in speech reads
   it instead. Stop, the shortcut, the switch to voice and talking over it end the
   reading.
+
+### An AWS profile for Amazon Nova Sonic
+
+A profile is the name under which the AWS CLI keeps an AWS sign-in on your Mac. You need an AWS account.
+
+1. If you have no profile yet, run one of these in Terminal and answer its questions:
+   `aws configure sso` if you sign in to AWS through your company, or `aws configure` if you
+   have an access key. The second one makes a profile with the name `default`.
+2. Its user or role needs the permission `bedrock:InvokeModel`. Add this policy to it in the IAM
+   console, or send it to the person who manages your AWS account:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Action": "bedrock:InvokeModel",
+       "Resource": "arn:aws:bedrock:*::foundation-model/amazon.nova-2-sonic-v1:0"
+     }]
+   }
+   ```
+3. Type the name of the profile into **AWS profile** under **Live conversation**.
 
 ## Troubleshooting
 

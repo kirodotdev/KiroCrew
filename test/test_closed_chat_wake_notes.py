@@ -269,7 +269,11 @@ async def test_a_deleted_bots_reminder_reaches_the_person_and_nothing_waits(
     forgotten = AsyncMock()
     monkeypatch.setattr(wakes, "_forget", forgotten)
     ended: list[str] = []
-    monkeypatch.setattr(wakes, "_end", lambda event_id, _outcome: ended.append(event_id))
+
+    async def settle(_chat: Any, row_id: str, _event: Any, **_kw: Any) -> None:
+        ended.append(row_id)  # the end the Receiver owes Scheduling
+
+    monkeypatch.setattr(wakes.reader, "_settle", settle)
     event = {"id": "sch_a_1", "type": "kiro.schedule.due", "data": {"text": "Pay", "due": DUE}}
     message = Message("d1", "crew", event)
 
@@ -336,7 +340,7 @@ async def test_a_bot_deleted_after_the_note_that_it_waits_gets_the_other_note(
     assert waits["key"] == deleted["key"], "the bell shows the second in place of the first"
 
 
-@pytest.mark.parametrize("due", [DUE * 1000, -1, float("nan"), True, "soon"])
+@pytest.mark.parametrize("due", [DUE * 1000, 202612282000, -1, float("nan"), True, "soon"])
 def test_a_due_time_no_clock_shows_is_now(due: Any) -> None:
     assert chat_wakes.due_of({"data": {"due": due}}, 5.0) == 5.0
 

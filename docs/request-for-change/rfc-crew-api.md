@@ -1232,12 +1232,20 @@ sign-off, and can be withdrawn.
    person stopped runs them after the next turn in its chat. The Bot, its approval mode
    and its chat are checked again before the turn starts and when a Bot's settings change. A ref whose
    Bot, approval mode or chat is gone by then ends `cancelled` and runs nothing. While the Bot is
-   busy, that end comes when its running turn is over. A turn that has started runs to its end: an
+   busy, a ref whose Bot or approval mode is gone ends when the gateway reads that, and a mode set
+   back later does not run it; one whose chat is closed ends at once (amendment, 2026-12-28,
+   accepted by maintainer Bolin Chen on 2026-12-29, as recorded in
+   https://github.com/kirodotdev/KiroCrew/pull/61900#issuecomment-8197125343). A turn that has started runs to its end: an
    approval mode cleared meanwhile does not stop it, and the next wake is 409. A Bot with no approval
    mode runs its tools without asking, so clearing the mode does not hold the rest of that turn back.
    To stop it at once, the owner presses Stop in the chat. The turn uses the approval mode its chat
    has now. A mode set with `PATCH /v1/crew/owner/bots/{slug}` reaches an open chat at once; one
-   written into `config.json` by hand does not reach a chat that is already open.
+   written into `config.json` by hand (or into `config.local.json`, which wins where it names the
+   mode) reaches it by its next turn when it is stricter than the mode the chat runs on, counted from
+   the owner's Apply on a machine that holds hand edits. A looser one, or a mode cleared by hand,
+   leaves an open chat on the mode it has (amendment, 2026-12-28, accepted by maintainer
+   Bolin Chen on 2026-12-29, as recorded in
+   https://github.com/kirodotdev/KiroCrew/pull/61900#issuecomment-8197125343).
 3. The refs wait where an App's wakes wait, under a name no App can have, and the same delivery
    takes them. An App's refs and the owner's never share a turn; what has waited longer goes first.
 4. Each ref ends with one `bot.turn.completed` on the owner's instance stream. The turn's end is not
@@ -1594,6 +1602,61 @@ turn ran.
 
 It is the machine owner's alone; an app reads the feature `bot_health` of `GET /v1/crew/capabilities`
 as `false`.
+
+#### 8.2 Restarting a stuck Bot (amendment, 2026-12-24)
+
+Accepted by maintainer rayrayxu and by maintainer Bolin Chen on 2026-12-28, as recorded in
+https://github.com/kirodotdev/KiroCrew/issues/61669#issuecomment-8168234728.
+
+`POST /v1/crew/owner/bots/{slug}/restart` does for the owner what Stop and then Reload session do on
+the dashboard. It keeps the same conversation and gives it another engine process; the Bot remembers
+what was said.
+
+1. A running turn is stopped the way the dashboard's Stop stops it: its approvals are rejected and
+   its questions withdrawn. An engine that does not answer the cancel in time is ended hard, and the
+   chat's queue is kept. A file the engine was writing when it was ended can be left half written;
+   the restart does not undo or finish it. Then the old engine is ended right away. The new one
+   starts right away too when it can, or else with the chat's next turn, as it always does when the
+   Bot has its own memory. An engine that other chats share keeps running for them; the Bot gets
+   another one. The answer is `200` with `stopped`, `replaced: true` and `queued`.
+2. Messages that arrive during the restart wait in the chat's queue and run after it, once each. A
+   message, schedule or wake that arrives after the stop and before the reload can start its own
+   turn; then the answer is `409 turn_started` with `replaced: false`, and `stopped: true` when the
+   restart stopped a turn (`false` when none was running): the engine was not replaced. The client
+   then calls restart again; that call stops the new turn. After the restart stops a turn, a wake
+   waits and runs after the restart. After the owner's own Stop, before or during the restart, a
+   wake waits until the chat's next turn has ended.
+3. Background work does not hold a restart back:
+   - Everything the Bot runs inside its engine stops. A background job is not started again; it is
+     listed as ended with an unknown outcome. A command that the engine no longer controls, such as
+     one put in the background with `&`, can go on. An engine workflow goes on at the chat's next
+     turn, or can go on without a break when other chats share the engine.
+   - Kiro Crew sub-agents of the chat, running or waiting to start, are stopped. What each one wrote
+     is kept, and the Bot gets its report.
+   - The Bot's worker chats, Kiro Crew workflows and schedules go on.
+
+   The sub-agents are stopped before the engine is replaced, so they can be stopped even when the
+   answer is an error with `replaced: false`.
+4. In every answer, `stopped` says whether this restart stopped a turn: with no turn running when it
+   was called, it is `false`. Nothing is replaced, and the answer says so with `stopped` and
+   `replaced: false`, when:
+   - the chat is compacting its context: `409 compacting`, and the client tries again after it;
+   - the Stop is refused: `409 stop_refused`, with the Stop's own code in `stop_code`;
+   - the turn the restart stopped has not ended by the time a Stop waits for it:
+     `409 turn_not_stopped` with `stopped: false`;
+   - the engine is busy with work that is not a turn: `409 engine_busy`, and the client tries again
+     later;
+   - the Reload fails for another reason: `restart_failed`, with the Reload's own status (`500` when
+     the new engine could not start). The client reads `health` and tries the restart again later;
+     if it keeps failing, the owner looks at the chat on the dashboard.
+5. A second restart while one runs is `409 restart_in_progress`. A Bot with no chat yet is
+   `409 no_chat`. A chat that cannot be read yet, such as one the gateway has not brought back after it
+   started again, is `409 bot_state_unknown`: the client tries again later. A paused Bot stays
+   paused, and its queue stays held.
+6. However the restart ends, failed or cancelled, the queue goes on afterwards unless the owner
+   paused the Bot.
+
+It is the machine owner's alone.
 
 ### 9. Versioning and compatibility
 

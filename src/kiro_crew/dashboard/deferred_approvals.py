@@ -528,9 +528,14 @@ def outlives_wait(slot: Any, turn: Any, event: Any, key: str = "") -> bool:
     Only the chat agent's own call, as the engine marks it (an engine that does not mark a
     sub-agent's call gets no key: the answer would go to the wrong agent), on a turn whose
     authority can be named (``approval_opener.opener_of``, which the key starts with). Not
-    in the chat of one API request, which is gone once its turn returned.
+    in the chat of one API request, which is gone once its turn returned, nor in a
+    routine's run, which ends at a card nobody answers.
     """
+    from kiro_crew.cron_service import run_mode
+
     if not call_is_agents_own(event) or getattr(slot, "_dashboard_card_exempt", False) is True:
+        return False
+    if run_mode.routine_runs(getattr(slot, "key", "")):
         return False
     opener = opener_of(slot, turn)
     return opener is not None and (not key or opener == opener_in(key))

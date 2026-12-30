@@ -2029,7 +2029,10 @@ Until that turn is handed back, whatever starts or queues without a person (a lo
 finished terminal command, another chat's or an app's message, a job's or a sub-agent's
 report) waits behind it and then runs once, in order. All of them ask one question,
 `crew_pause.holds_automatic` (`holds_queue` for a queue). A person's own words run first,
-and carry the thread on in place of a Continue. A person's Stop ends what is owed, before,
+and carry the thread on in place of a Continue. The pause also cancels a retry the stopped
+turn had queued for itself, so the turn is continued in its place, by Resume all and by the
+member's own Continue (`handlers/crew_pause.py::continues_first`), which runs it before what
+queued without a person, as Resume all does. A person's Stop ends what is owed, before,
 during or after the pause (`crew_pause.stop_for_person`, `note_idle_stop` for a session
 already idle; in memory only). It names that one turn: Pause all still records a later one it
 stops. The debt ends with the
@@ -3036,8 +3039,28 @@ every tool. A session that belongs to a local grant
 (`crew_api_app_turn.grant_of`) is not seeded. A worker opened by the conductor takes the record's mode at birth,
 not the thread's live grant, read once its own record is on disk
 (`crewmate_approval.seed_new_worker`), so a Profile change saved while the
-worker was being created still reaches it. The governance ceiling still decides each call
-(`test/test_crewmate_worker_approval.py`). The profile locks its pickers while the
+worker was being created still reaches it. A mode written into `config.json` by hand reaches
+the open chat and workers only when it is stricter than what they run on
+(`test/test_crewmate_mode_follow.py`): when the settings watcher reads it
+(`crewmate_approval.follow_changed_profiles`), or as a turn starts before the watcher looked
+(`crewmate_approval.settle_for_turn`, from the config the turn loads anyway). A looser one
+reaches no open chat: the owner uses the Profile page, `PATCH /v1/crew/owner/bots/{slug}` or
+the chat's own picker. While a time-limited grant (`_trust_scope`) is still live, a stricter mode
+written by hand ends that grant at once, and the chat lands on the stricter of its own mode and the
+new value, so it can end up stricter than the value written: on its own Normal, not on Trust
+Reads, which would outlast the grant. Each slot keeps the newest value it was compared with
+(`_member_approval_from`), so a mode the owner picked in the chat stands while the file's value
+stays the same. One picked before the first turn after a restart is compared from what the watcher read
+last (`crewmate_approval.value_at_seed`). The value is the one the two files give together, so after a Profile save the
+slot keeps the mode `config.local.json` names, where it names one (`crewmate_approval.taken_by_save`).
+A mode cleared or misspelt changes no open chat, nor does a file that cannot be
+read; a chat opened again, or restored after a restart, starts from the record as before. A mode the owner picked in a chat that a
+restart gives back (`chat_trust_restart.py`) is not compared with an edit made while the gateway was
+down (#61951).
+A YOLO turned on in one chat stays on whatever the mode becomes. A hand edit does not end YOLO for
+the whole gateway, which a Profile save of Normal does, and sessions a chat created are lowered with it, never
+raised. Where hand edits wait for the owner's Apply, all this starts once it is applied. The
+governance ceiling still decides each call (`test/test_crewmate_worker_approval.py`). The profile locks its pickers while the
 thread is opening or refused.
 
 The DM's composer is `CrewComposer`, handed to `ChatPane` as `composerInput`.
