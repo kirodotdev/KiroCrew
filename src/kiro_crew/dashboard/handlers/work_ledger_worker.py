@@ -587,9 +587,14 @@ async def _work_report(request: web.Request) -> web.Response:
                 # it to rebuild the board, so a failure here is logged and the report
                 # stands.
                 if runtime_fabric_on():
-                    from kiro_crew.dashboard.handlers.work_report_turns_fabric import copy_later
+                    from kiro_crew.dashboard.handlers.work_report_turns_fabric import file_copy
 
-                    copy_later(own_unit, {**entry, "mirror": True}, item.item_id)
+                    await file_copy(
+                        own_unit,
+                        {**entry, "mirror": True},
+                        item.item_id,
+                        cited=bool(_crew_store(conductor_key)),
+                    )
                 else:
                     mirrored = await asyncio.to_thread(
                         crew_log_emit.on_work_recorded, own_unit, {**entry, "mirror": True}

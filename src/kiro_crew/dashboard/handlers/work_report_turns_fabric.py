@@ -13,8 +13,9 @@ non-report callers ahead of it. The turn is taken outside the lock and nothing h
 the lock waits for a turn, so the two cannot deadlock.
 
 The worker's own copy of a report is written after the lock is released
-(:func:`copy_later`): the board is never rebuilt from it, and a report whose copy fails
-stands, so it needs no hold.
+(:func:`file_copy`): the board is never rebuilt from it, and a report whose copy fails
+stands, so it needs no hold. On a crew's board it is written at once, because the crew's
+log cites the worker's log up to and including that copy.
 
 Loaded only with the runtime fabric on: ``work_ledger_worker._work_report`` reads the
 switch and imports this module in its on branches.
@@ -45,9 +46,14 @@ _COPIES: contextvars.ContextVar[list[tuple[str, dict[str, Any], str]]] = context
 )
 
 
-def copy_later(unit: str, entry: dict[str, Any], item_id: str) -> None:
-    """Have :func:`in_turn` write *entry* to the worker's own log once the lock is free."""
-    _COPIES.get().append((unit, entry, item_id))
+async def file_copy(unit: str, entry: dict[str, Any], item_id: str, *, cited: bool) -> None:
+    """Write *entry* to the worker's own log: now when the caller goes on to cite it
+    (*cited*), else once :func:`in_turn` has let the board's lock go."""
+    copy = (unit, entry, item_id)
+    if cited:
+        await _write_copies([copy])
+    else:
+        _COPIES.get().append(copy)
 
 
 async def _write_copies(copies: list[tuple[str, dict[str, Any], str]]) -> None:
@@ -65,7 +71,7 @@ async def in_turn(
 ) -> web.Response:
     """Run *file_report* under *slot*'s board *lock*, after the reports that came first.
 
-    The copies it asked for (:func:`copy_later`) are written before the answer goes out,
+    The copies it left for later (:func:`file_copy`) are written before the answer goes out,
     also when the caller was cancelled after the report landed.
     """
     copies: list[tuple[str, dict[str, Any], str]] = []

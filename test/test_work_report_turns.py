@@ -99,6 +99,29 @@ async def test_the_workers_own_copy_is_written_once_the_board_is_free(
 
 
 @pytest.mark.asyncio
+async def test_a_crews_log_cites_the_worker_log_with_the_report_in_it(
+    recorded, monkeypatch
+) -> None:
+    """The citation ends at the worker log's last entry, so the copy is there first."""
+    await _board()
+    copies_when_cited: list[int] = []
+    monkeypatch.setattr(routes, "_crew_store", lambda slot: "crew-x")
+    monkeypatch.setattr(
+        routes.crew_log_emit,
+        "on_crew_report",
+        lambda store, data, *, cite_unit: copies_when_cited.append(
+            sum(unit == cite_unit for unit, _entry in recorded)
+        ),
+    )
+
+    status, body = await _report(WORKER, dict(PROGRESS))
+
+    assert status == 200, body
+    assert copies_when_cited == [1]
+    assert [unit for unit, _entry in recorded].count(f"unit:{WORKER}") == 1
+
+
+@pytest.mark.asyncio
 async def test_a_report_cancelled_after_it_landed_still_writes_the_workers_copy(
     monkeypatch,
 ) -> None:
@@ -109,7 +132,7 @@ async def test_a_report_cancelled_after_it_landed_still_writes_the_workers_copy(
     landed = asyncio.Event()
 
     async def _file() -> Any:
-        turns.copy_later("unit:w", {"mirror": True}, "it_1")
+        await turns.file_copy("unit:w", {"mirror": True}, "it_1", cited=False)
         landed.set()
         await asyncio.Event().wait()
 
