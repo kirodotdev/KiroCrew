@@ -274,12 +274,12 @@ def test_app_remove_all_async_deletes_only_that_apps_history(service, tmp_path, 
 
 
 def test_app_boot_disarm_deletes_only_that_apps_history(service, tmp_path, monkeypatch):
-    from kiro_crew.apps import bridges_crons
+    import kiro_crew.apps.bridges as bridges
 
-    monkeypatch.setattr(bridges_crons, "sel", lambda: MagicMock())
+    monkeypatch.setattr(bridges, "sel", lambda: MagicMock())
     mine, mine_paths, others, other_paths = _app_jobs_with_history(service, tmp_path)
 
-    assert asyncio.run(bridges_crons.disarm_app_crons_for_execution("upd-app", service)) == 2
+    assert asyncio.run(bridges.disarm_app_crons_for_execution("upd-app", service)) == 2
 
     _assert_only_the_app_history_went(tmp_path, mine, mine_paths, others, other_paths)
 
