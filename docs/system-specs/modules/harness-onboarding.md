@@ -290,7 +290,7 @@ cell with its reason. If it declines because the harness cannot, leave the cross
 telling those two apart is the entire reason the third level exists.
 
 The one genuinely graded fact is Stage 4's routing, rendered from `Routing`'s own six
-mechanisms. It sits first inside the card's About fold with the security notes; the fold's always-visible summary counts the safety lines (not on Claude Code, whose warning says it), and an `unverified` mechanism or Claude's own pre-approved tools also set the written warning **Some tools may run without asking**, so a closed fold still says a safety fact is there.
+mechanisms. It sits first inside the card's About fold with the security notes; the fold's always-visible summary counts the safety lines (on Claude Code, all but its ignored preToolUse hooks, which the fold lists), and an `unverified` mechanism or Claude's own pre-approved tools also set the written warning **Some tools may run without asking**, so a closed fold still says a safety fact is there.
 
 **Some lines are gated on an advertised field, not membership alone.** The runtime refuses claude's steer without `_meta.steering.supported`, KAS's `/compact` without `_kiro/session/compact` in its extension methods, and an effort or model picker with no advertised option. `ADVERTISED_FIELD_BY_LINE` in `backend_cards.py` names those lines and their fields. `test_backend_cards_advertised.py` counts the runtime sites that gate one of them on a deciding `ACP_BACKENDS_*` set, against a shrink-only allowlist: if your harness gates such a line, read the advertised field rather than adding a set test.
 

@@ -137,3 +137,12 @@ it('shows Experimental on closed rows without a probe and only once when opened'
     expect(within(row(name)).getByText('Experimental')).toBeInTheDocument()
   }
 })
+
+it.each([
+  ['a security note', { security_notes: ['host_credential_to_child'] }],
+  ['another limit it ignores', { mcp: { per_tool_deny: 'settings-file', ineffective: ['auto_approve', 'hooks_pre_tool_use', 'denied_tools'] } }],
+])('counts %s in the closed summary of Claude Code', async (_what, sent) => {
+  mockApi.acpBackends.mockResolvedValue(backends(sent))
+  await open('Claude Code')
+  expect(screen.getByTestId('agent-harness-about-summary').textContent).toContain('1 safety note')
+})

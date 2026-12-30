@@ -887,12 +887,12 @@ export function AgentBackendTab() {
    * the server's security notes, the whole-server MCP deny rule, an approval mechanism nothing establishes, and each agent-file
    * setting that limits tools but will not take effect here (a hook or tool list
    * the person wrote to block something, which this harness ignores). The plain
-   * approval sentence is not one of them -- every harness has one. None on Claude,
-   * whose warning beside the count already says it.
+   * approval sentence is not one of them -- every harness has one. Claude's ignored
+   * preToolUse hooks are listed in the fold, not counted: they apply to every session.
    */
   const safetyCount = (value: string): number =>
-    value === CLAUDE ? 0 : securityNotes(value).length +
-    mcpIneffective(value).filter(id => FAIL_OPEN_CONCERNS.has(id)).length +
+    securityNotes(value).length +
+    mcpIneffective(value).filter(id => FAIL_OPEN_CONCERNS.has(id) && !(value === CLAUDE && id === 'hooks_pre_tool_use')).length +
     (mcpDenyRule(value) ? 1 : 0) +
     (probe(value)?.tool_approval === APPROVAL_UNVERIFIED ? 1 : 0)
 
