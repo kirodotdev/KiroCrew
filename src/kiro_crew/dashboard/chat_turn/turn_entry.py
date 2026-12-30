@@ -1451,11 +1451,6 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     # ends with the turn for the same reason -- on the client the turn
     # ENDS with, which a recovery phase may have replaced.
     try:
-        setattr(turn.client, "answers_call_folder_round", False)
-    except Exception:
-        # Release must finish even when the client refuses the write.
-        pass
-    try:
         setattr(turn.client, "accepts_elicitation", False)
     except Exception:
         # Release must finish even when the client refuses the write.

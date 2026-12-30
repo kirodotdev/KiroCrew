@@ -1654,20 +1654,26 @@ links followed and, inside its workspace, relative to `consent.workspaceRoot`
 (`.` for the root); outside its workspace it is absolute and `workspaceRoot` is
 left out. The builder reads that request with the command's cached arguments,
 so the consumer would ask about the same command again. `AcpSessionHandle`
-answers it itself (`acp/kas_folder_round.py`) when every one of these holds:
-the consumer opted in for the turn (`answers_call_folder_round`, set by a
-dashboard chat turn that is not a card's reply); this handle sent a yes to the
-same call's own request in this turn; `workspaceRoot` is the session's folder;
-the folder the engine names and the call's own `cwd`, each resolved the
-engine's way, are the same folder inside it (a `cwd` with `~`, `$` or `%` is not
-resolved); no Bot's held rule covers a listing of it; and the gate, judging a
-plain KAS listing of that folder, approves it unasked. The answer still passes
-the security floor in `approve_tool`. Every other folder round reaches the
-consumer as before, with its card: a folder outside the session's folder, a
-protected one, a confirm rule for List Directory, `kirocrew chat`, a Crew
-sub-agent's own session and a channel. A KAS child of the chat's session is
-answered the same way, keyed on its own `sub_session_id`. Pinned by
-`test_kas_folder_round.py`.
+never answers it; it corrects what the request says (`acp/kas_folder_round.py`)
+and yields it as a plain KAS listing of the folder, under the same request id,
+when every one of these holds: the request is under a shell call of the
+session itself (not a KAS sub-session's) whose own request this handle answered
+with a yes in this turn; `workspaceRoot` is the session's folder; and the folder
+the engine names and the call's own `cwd`, each resolved the engine's way, are
+the same folder inside it (a `cwd` with `~`, `$` or `%` is not resolved). The
+listing keeps every field the engine wrote (options, the consent rule, so
+`kas_managed_ask`, provenance) and drops `is_shell` and `shell_classified`: no
+`tool_call` frame describes it, so it is not eligible for a path grant. It is
+also the event the security floor in `approve_tool` judges. Every consumer then
+decides it as any listing, with its own gate, held rules, organisation ask and
+hooks: a read in the project runs unasked; an organisation's ask reaches a person
+where the surface has one and is refused where it has none. The record of yeses
+is cleared when a turn starts and on a Stop, and a new handle starts with none;
+a Stop that lands during the check answers the request as any late one. Every
+other folder round reaches the consumer as before: a folder outside the
+session's folder, a protected one, a link out, or a request under a call this
+turn did not approve. Pinned by `test_kas_folder_round.py`,
+`test_kas_folder_round_dashboard.py` and `test_kas_folder_round_surfaces.py`.
 
 **Crew-answered built-ins on KAS.** `kas_agents.to_client_custom_agent` records the
 shell/filesystem built-ins the spec grants (which the KAS policy keeps at `ask`), `code` aside, under

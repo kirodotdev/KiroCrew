@@ -13,7 +13,7 @@ Instance fields written: ``_client``,
 ``_defer_replay_sid_promotion``, ``_history_replay_needed``, ``_resume_refused_sid``,
 ``_shared_scratch``, ``kas_memory_mode``, ``start_phases``.
 
-Instance fields read: ``_accepts_elicitation``, ``_answers_call_folder_round``, ``_child_fidelity_aware``, ``_crew_agent``,
+Instance fields read: ``_accepts_elicitation``, ``_child_fidelity_aware``, ``_crew_agent``,
 ``background_qos``,
 ``_harness_pin``, ``_keepalive_routed``, ``_on_gate_acquired``, ``_on_gate_queued``,
 ``_tool_search``, ``focus_resume``, ``kas_memory_new_mode``, ``member_context``, ``memory_mode``,
@@ -1533,8 +1533,6 @@ async def _start_kiro_runtime_impl(
         # The elicitation opt-in travels the same way, for the same reason.
         if self._accepts_elicitation:
             provider.accepts_elicitation = True
-        if self._answers_call_folder_round:
-            provider.answers_call_folder_round = True
         # So does the keepalive route's mark: without it the fresh handle would
         # not time this session's calls on Kiro Crew's own servers.
         if getattr(self, "_keepalive_routed", False) is True:

@@ -304,8 +304,6 @@ class AcpProvider(LLMProvider):
         self._child_fidelity_aware: bool = False
         # Same shape for the MCP elicitation opt-in (see accepts_elicitation).
         self._accepts_elicitation: bool = False
-        # And for KAS's folder-round opt-in (see answers_call_folder_round).
-        self._answers_call_folder_round: bool = False
         # And for the mark the keepalive route's registry sets (mark_keepalive_routed).
         self._keepalive_routed: bool = False
         # Canonical Kiro Crew identity (a cfg.agents key), resolved by the
@@ -451,21 +449,6 @@ class AcpProvider(LLMProvider):
         if inner is not None and hasattr(inner, "accepts_elicitation"):
             try:
                 inner.accepts_elicitation = bool(value)
-            except Exception:  # pragma: no cover - read-only shapes
-                pass
-
-    @property
-    def answers_call_folder_round(self) -> bool:
-        """See AcpSessionHandle.answers_call_folder_round; stored and forwarded as above."""
-        return self._answers_call_folder_round
-
-    @answers_call_folder_round.setter
-    def answers_call_folder_round(self, value: bool) -> None:
-        self._answers_call_folder_round = bool(value)
-        inner = getattr(self, "_client", None)
-        if inner is not None and hasattr(inner, "answers_call_folder_round"):
-            try:
-                inner.answers_call_folder_round = bool(value)
             except Exception:  # pragma: no cover - read-only shapes
                 pass
 

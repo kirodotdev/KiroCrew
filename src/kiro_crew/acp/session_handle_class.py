@@ -762,11 +762,9 @@ class AcpSessionHandle:
         # not read EVENT_ELICITATION_REQUEST can never leave the tool call
         # waiting on an answer nobody will give.
         self.accepts_elicitation: bool = False
-        # Consumers whose reads run unasked and whose person answered the command
-        # (a dashboard chat turn that is not a card's reply) opt IN, so KAS's folder
-        # round of a shell call they approved is answered here (``kas_folder_round``).
-        self.answers_call_folder_round: bool = False
-        # (sub-session id, toolCallId) of every shell call this turn approved.
+        # (sub-session id, toolCallId) of every shell call this turn approved: KAS's
+        # folder round of one of them is yielded as the listing it is
+        # (``kas_folder_round``).
         self._approved_shell_calls: set[tuple[str, str]] = set()
         # Request id -> the parsed ask, for every elicitation yielded and not
         # yet answered. answer_elicitation validates against it; the per-turn

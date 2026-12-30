@@ -1,27 +1,25 @@
-"""KAS's folder question for a shell command, answered from the person's yes when it adds nothing.
+"""KAS's folder question for a shell command, read as the folder listing it is.
 
 KAS asks about a shell call that states its own ``cwd`` twice, under the call's one
 ``toolCallId``: first the command, then, once that is allowed, ``list_directory`` of
 the folder (``acp-client.md``, consent rounds). The second request carries no
-arguments of its own, so the permission builder reads it with the command's, and the
-person was asked about the same command a second time.
+arguments of its own, so the permission builder reads it with the command's, and
+every consumer judged the same command a second time.
 
-This module answers that second request with the yes the first one got, but only
-when it can be shown to ask about nothing new:
+This module corrects what that second request says; it never answers it. When the
+request can be shown to be the folder round of the command, it is handed on as a
+listing of that folder, and the consumer decides it as it decides any listing:
 
-* the session opted in (:attr:`AcpSessionHandle.answers_call_folder_round`: a
-  dashboard chat turn that is not a card's reply);
 * the request is KAS's folder round: ``toolId`` ``list_directory``, consent
-  capability ``fs_read``, no ``command``, and the call is a shell call whose own
-  request this session approved in this turn (:func:`note_approved_shell_call`);
+  capability ``fs_read``, no ``command``, and the call is a shell call of the
+  session itself (not a sub-agent's sub-session) whose own request this session
+  approved in this turn (:func:`note_approved_shell_call`);
 * the engine says the folder is in its workspace (``consent.workspaceRoot``), that
   root is the session's own folder, and the folder the engine names and the
   command's own ``cwd``, each resolved the engine's way (relative to the root,
-  ``.`` and ``..`` collapsed, links followed), are the same folder;
-* the gate, judging a plain listing of that folder for this session, approves it
-  on its own, and no Bot's held rule covers it.
+  ``.`` and ``..`` collapsed, links followed), are the same folder.
 
-Anything else goes to the consumer as before, with its card.
+Anything else goes to the consumer as before.
 """
 
 from __future__ import annotations
@@ -44,19 +42,6 @@ _FOLDER_TOOL = "list_directory"
 _FOLDER_CAPABILITY = "fs_read"
 
 
-def handle_flag(name: str) -> property:
-    """A session provider's property that reads and sets its handle's opt-in *name*."""
-
-    def _get(provider: Any) -> bool:
-        return bool(getattr(provider._handle, name, False))
-
-    def _set(provider: Any, value: bool) -> None:
-        if hasattr(provider._handle, name):
-            setattr(provider._handle, name, bool(value))
-
-    return property(_get, _set, doc=f"See AcpSessionHandle.{name}.")
-
-
 def _call_key(event: Any) -> tuple[str, str]:
     return (str(getattr(event, "sub_session_id", "") or ""), str(event.tool_call_id or ""))
 
@@ -65,10 +50,13 @@ def _asks_for_a_folder_round(event: AcpEvent | None) -> bool:
     """Whether *event* is a shell call's own request that KAS follows with a folder round.
 
     KAS asks about the folder only for a call that states ``cwd``. A request that is
-    itself a folder round is not one.
+    itself a folder round is not one. A sub-agent's request (``sub_session_id``) is
+    left as it is: its listing would be judged under the child-fidelity rules, which
+    read a request with no cached classification as low fidelity.
     """
     return bool(
         event is not None
+        and not event.sub_session_id
         and event.is_shell
         and event.tool_call_id
         and event.harness_tool_id not in ("", _FOLDER_TOOL)
@@ -158,80 +146,60 @@ def folder_round_target(event: AcpEvent, params: object, session_folder: str) ->
 
 
 def listing_event(event: AcpEvent, folder: str) -> AcpEvent:
-    """The event of a plain KAS listing of *folder*, built from the folder round's own."""
+    """The event of a plain KAS listing of *folder*, built from the folder round's own.
+
+    ``shell_classified`` is cleared because it vouches for a classification read
+    from a ``tool_call`` frame, and no frame describes this listing: its path is the
+    command's ``cwd`` matched with the engine's consent block. Left set, with
+    ``is_shell`` cleared, the request would be eligible for a path grant
+    (``AcpEvent.path_grant_eligible``); cleared, it is judged as a read whose
+    arguments no frame vouches for.
+    """
     return dataclasses.replace(
         event,
         is_shell=False,
+        shell_classified=False,
         raw_tool_params={"path": folder},
         tool_input=json.dumps({"path": folder}, indent=2),
     )
 
 
-def _gate_config() -> Any:
-    """The gate's config, built from the live config as ``permission_floor`` builds it."""
-    from kiro_crew import hooks as hooks_mod
-    from kiro_crew.config import KiroCrewConfig, load_memo
-
-    cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
-    return hooks_mod.hooks_config_from_config_dict(cfg.hooks)
-
-
-def _listing_runs_unasked(
-    listing: AcpEvent, *, session_key: str, agent: str, session_folder: str
-) -> bool:
-    """Whether the gate approves *listing* on its own for this session, with no held rule."""
-    from kiro_crew import hooks as hooks_mod
-    from kiro_crew import mate_held_rules
-
+def _target(event: AcpEvent, params: object, session_folder: str) -> str:
     try:
-        if mate_held_rules.held_for(listing, session_key=session_key, agent=agent):
-            return False
-        manager = hooks_mod.HookManager(_gate_config())
-        decision = manager.on_tool_call(
-            listing.title or "",
-            session_key=session_key,
-            agent=agent,
-            **hooks_mod.hook_gate_kwargs(listing, session_cwd=session_folder),
-        )
+        return folder_round_target(event, params, session_folder)
     except Exception:
-        logger.warning("folder round: the gate could not be consulted; asking", exc_info=True)
-        return False
-    # The answer itself still passes the security floor in ``approve_tool``.
-    return decision.action == hooks_mod.TOOL_AUTO_APPROVE
+        logger.warning("folder round: the folder could not be resolved", exc_info=True)
+        return ""
 
 
-def _answerable(
-    event: AcpEvent, params: object, *, session_key: str, agent: str, session_folder: str
-) -> bool:
-    """Off the loop: the folder check follows links, and the gate reads config."""
-    folder = folder_round_target(event, params, session_folder)
-    return bool(folder) and _listing_runs_unasked(
-        listing_event(event, folder),
-        session_key=session_key,
-        agent=agent,
-        session_folder=session_folder,
-    )
+def follows_a_yes(handle: AcpSessionHandle, event: AcpEvent) -> bool:
+    """Whether *event* is under a call this turn approved (:func:`note_approved_shell_call`).
+
+    Only such a request can be a folder round, so only it is checked by
+    :func:`corrected`; every other request goes on without a wait.
+    """
+    return _call_key(event) in handle._approved_shell_calls
 
 
-async def answer_folder_round(handle: AcpSessionHandle, params: object, event: AcpEvent) -> bool:
-    """Answer KAS's folder round from the command's yes when it adds nothing; True when answered."""
-    if not handle.answers_call_folder_round:
-        return False
+async def corrected(handle: AcpSessionHandle, params: object, event: AcpEvent) -> AcpEvent:
+    """*event* as the listing it is when it is the folder round of a shell call this
+    turn approved, else *event* unchanged.
+
+    The listing keeps the request's id, options and every field the engine wrote
+    (its consent rule, provenance); only the shell reading built from the command's
+    cached arguments is replaced. It is also what the floor judges at the answer.
+    """
     key = _call_key(event)
     if key not in handle._approved_shell_calls:
-        return False
-    if not await asyncio.to_thread(
-        _answerable,
-        event,
-        params,
-        session_key=handle._session_key or "",
-        agent=handle._crew_agent or "",
-        session_folder=handle._bound_cwd or "",
-    ):
-        return False
-    # One folder round per yes.
+        return event
+    # One request per yes: the first request under the call takes the record,
+    # whether or not it is a folder round this module corrects.
     handle._approved_shell_calls.discard(key)
-    logger.info(
-        "folder round answered from the command's yes [session=%s]", handle._session_key or ""
-    )
-    return bool(await handle.approve_tool(event.request_id))
+    # Off the loop: the check follows links.
+    folder = await asyncio.to_thread(_target, event, params, handle._bound_cwd or "")
+    if not folder:
+        return event
+    listing = listing_event(event, folder)
+    if event.request_id != "":
+        handle._permission_gate_events[event.request_id] = listing
+    return listing

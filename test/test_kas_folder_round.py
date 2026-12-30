@@ -1,13 +1,13 @@
-"""KAS's folder round of a shell command a person just approved, through a real session handle.
+"""KAS's folder round of a shell command this turn approved, through a real session handle.
 
 KAS asks about a shell call that states ``cwd`` twice under the call's one id: the
 command, then (once the command is allowed) ``list_directory`` of the folder. The
 second request has the engine's shape: no arguments of its own, consent capability
 ``fs_read``, the folder written relative to the workspace root (``"."`` for the root
 itself) with ``workspaceRoot`` beside it, and no ``workspaceRoot`` for a folder
-outside the workspace. A dashboard chat turn answers it from the person's yes when
-it is the command's own folder in the session's folder and a plain listing of it
-would run unasked; every other case reaches the consumer as before.
+outside the workspace. The handle hands it on as a listing of the command's folder
+when it can show it is one, and as before otherwise; it never answers it. How the
+dashboard decides the listing is ``test_kas_folder_round_dashboard.py``.
 """
 
 from __future__ import annotations
@@ -23,11 +23,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import kas_folder_round
 from kiro_crew.acp.session_handle import AcpSessionHandle
-from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, JsonRpcMessage
+from kiro_crew.acp.types import EVENT_PERMISSION_REQUEST, AcpEvent, JsonRpcMessage
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-from kiro_crew.hooks import HooksConfig
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _SID = "sess_folder_round"
@@ -41,7 +41,7 @@ _OPTIONS = [
 ]
 
 
-def _tool_call(arguments: dict[str, Any]) -> JsonRpcMessage:
+def _tool_call(arguments: dict[str, Any], call: str = _CALL) -> JsonRpcMessage:
     return JsonRpcMessage.from_dict(
         {
             "jsonrpc": "2.0",
@@ -50,7 +50,7 @@ def _tool_call(arguments: dict[str, Any]) -> JsonRpcMessage:
                 "sessionId": _SID,
                 "update": {
                     "sessionUpdate": "tool_call",
-                    "toolCallId": _CALL,
+                    "toolCallId": call,
                     "title": _COMMAND,
                     "kind": "execute",
                     "status": "pending",
@@ -87,7 +87,9 @@ def _command_round() -> JsonRpcMessage:
     )
 
 
-def _folder_round(resource: str, root: str | None, call: str = _CALL) -> JsonRpcMessage:
+def _folder_round(
+    resource: str, root: str | None, call: str = _CALL, *, rule: dict | None = None
+) -> JsonRpcMessage:
     consent: dict[str, Any] = {
         "capability": "fs_read",
         "resource": resource,
@@ -96,6 +98,8 @@ def _folder_round(resource: str, root: str | None, call: str = _CALL) -> JsonRpc
     }
     if root is not None:
         consent["workspaceRoot"] = root
+    if rule is not None:
+        consent.update(rule)
     kiro = {"toolId": "list_directory", "consent": consent, "consentRound": 2}
     return _ask(2, "List Directory", kiro, call)
 
@@ -138,28 +142,32 @@ class _Runtime:
 
 
 async def _turn(
-    tmp_path: Path,
-    arguments: dict[str, Any],
-    folder: JsonRpcMessage,
-    *,
-    opted_in: bool = True,
-    answer_command: str = "approve",
-) -> tuple[list[str], _Runtime]:
-    """One turn; the person approves every card. Returns the cards' titles and the wire."""
+    tmp_path: Path, arguments: dict[str, Any], folder: JsonRpcMessage
+) -> tuple[list[AcpEvent], _Runtime]:
+    """One turn; every request is approved. Returns the requests yielded and the wire."""
     queue: asyncio.Queue = asyncio.Queue()
     runtime = _Runtime(queue, _tool_call(arguments), folder)
     handle = AcpSessionHandle(_SID, queue, runtime, bound_cwd=str(tmp_path))
-    handle.answers_call_folder_round = opted_in
-    cards: list[str] = []
+    asked: list[AcpEvent] = []
     async for event in handle.prompt("run it", timeout=FALLBACK_TIMEOUT_SECS):
         if event.kind != EVENT_PERMISSION_REQUEST:
             continue
-        cards.append(event.title)
-        if answer_command == "reject" and event.request_id == 1:
-            await handle.reject_tool(event.request_id)
-        else:
-            await handle.approve_tool(event.request_id)
-    return cards, runtime
+        asked.append(event)
+        await handle.approve_tool(event.request_id)
+    return asked, runtime
+
+
+def _is_listing_of(event: AcpEvent, folder: Path) -> bool:
+    return (
+        event.title == "List Directory"
+        and not event.is_shell
+        and not event.shell_classified
+        and event.raw_tool_params == {"path": os.path.normcase(os.path.realpath(folder))}
+    )
+
+
+def _is_the_command_again(event: AcpEvent) -> bool:
+    return event.is_shell and (event.raw_tool_params or {}).get("command") == _COMMAND
 
 
 @pytest.fixture
@@ -169,54 +177,64 @@ def project(tmp_path: Path) -> Path:
     return folder
 
 
-@pytest.fixture(autouse=True)
-def _plain_gate(monkeypatch):
-    """The gate as a fresh install builds it: no confirm list, no deny rules of the user's."""
-    monkeypatch.setattr(kas_folder_round, "_gate_config", lambda: HooksConfig())
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("named", ["project", "dot", "relative-src"])
-async def test_one_yes_runs_a_command_in_the_project_folder(project, named):
-    cwd, resource = {
-        "project": (str(project), "."),
-        "dot": (".", "."),
-        "relative-src": ("src", "src"),
+async def test_the_folder_round_of_an_approved_command_is_a_listing_of_its_folder(project, named):
+    cwd, resource, folder = {
+        "project": (str(project), ".", project),
+        "dot": (".", ".", project),
+        "relative-src": ("src", "src", project / "src"),
     }[named]
-    cards, runtime = await _turn(
+    asked, runtime = await _turn(
         project, {"command": _COMMAND, "cwd": cwd}, _folder_round(resource, str(project))
     )
-    assert cards == [_COMMAND]
+    assert [e.request_id for e in asked] == [1, 2]
+    assert _is_listing_of(asked[1], folder)
+    # The engine's own fields ride along: the same options and provenance.
+    assert asked[1].options == asked[0].options
+    assert asked[1].kas_builtin_ids and asked[1].raw_params_trusted
     assert runtime.answers == [(1, "accept"), (2, "accept")]
 
 
 @pytest.mark.asyncio
-async def test_a_folder_outside_the_project_still_asks(project, tmp_path):
+async def test_the_listing_keeps_an_organisations_ask(project):
+    rule = {"matchedRule": {"effect": "ask"}, "scope": "organization"}
+    asked, _ = await _turn(
+        project,
+        {"command": _COMMAND, "cwd": str(project)},
+        _folder_round(".", str(project), rule=rule),
+    )
+    assert _is_listing_of(asked[1], project)
+    assert asked[1].kas_managed_ask is True
+
+
+@pytest.mark.asyncio
+async def test_a_folder_outside_the_project_stays_the_command(project, tmp_path):
     outside = tmp_path / "elsewhere"
     outside.mkdir()
-    cards, _ = await _turn(
+    asked, _ = await _turn(
         project, {"command": _COMMAND, "cwd": str(outside)}, _folder_round(str(outside), None)
     )
-    assert cards == [_COMMAND, "List Directory"]
+    assert _is_the_command_again(asked[1])
 
 
 @pytest.mark.asyncio
-async def test_a_protected_folder_still_asks(project):
+async def test_a_protected_folder_stays_the_command(project):
     ssh = str(Path.home() / ".ssh")
-    cards, _ = await _turn(project, {"command": _COMMAND, "cwd": ssh}, _folder_round(ssh, None))
-    assert cards == [_COMMAND, "List Directory"]
+    asked, _ = await _turn(project, {"command": _COMMAND, "cwd": ssh}, _folder_round(ssh, None))
+    assert _is_the_command_again(asked[1])
 
 
 @pytest.mark.asyncio
-async def test_a_link_out_of_the_project_still_asks(project, tmp_path):
+async def test_a_link_out_of_the_project_stays_the_command(project, tmp_path):
     outside = tmp_path / "elsewhere"
     outside.mkdir()
-    os.symlink(outside, project / "link")
+    platform_compat.symlink_or_junction(outside, project / "link")
     # The engine follows the link and names the real folder, outside the workspace.
-    cards, _ = await _turn(
+    asked, _ = await _turn(
         project, {"command": _COMMAND, "cwd": "link"}, _folder_round(str(outside), None)
     )
-    assert cards == [_COMMAND, "List Directory"]
+    assert _is_the_command_again(asked[1])
 
 
 @pytest.mark.asyncio
@@ -229,74 +247,117 @@ async def test_a_link_out_of_the_project_still_asks(project, tmp_path):
         ("%USERPROFILE%", "."),
     ],
 )
-async def test_a_folder_that_cannot_be_tied_to_the_command_still_asks(project, cwd, resource):
-    cards, _ = await _turn(
+async def test_a_folder_that_cannot_be_tied_to_the_command_stays_the_command(
+    project, cwd, resource
+):
+    asked, _ = await _turn(
         project, {"command": _COMMAND, "cwd": cwd}, _folder_round(resource, str(project))
     )
-    assert cards == [_COMMAND, "List Directory"]
+    assert _is_the_command_again(asked[1])
 
 
 @pytest.mark.asyncio
-async def test_a_workspace_root_other_than_the_session_folder_still_asks(project, tmp_path):
+async def test_a_workspace_root_other_than_the_session_folder_stays_the_command(project, tmp_path):
     other = tmp_path / "other"
     other.mkdir()
-    cards, _ = await _turn(
+    asked, _ = await _turn(
         project, {"command": _COMMAND, "cwd": str(other)}, _folder_round(".", str(other))
     )
-    assert cards == [_COMMAND, "List Directory"]
+    assert _is_the_command_again(asked[1])
+
+
+class _TwoCalls(_Runtime):
+    """A second shell call with the same arguments, which this turn did not approve."""
+
+    def __init__(self, queue: asyncio.Queue, arguments: dict[str, Any], folder: JsonRpcMessage):
+        super().__init__(queue, _tool_call(arguments), folder)
+        self._other = _tool_call(arguments, "another_call")
+
+    async def send_request(self, method: str, params: dict, **_kwargs: Any) -> int:
+        self._queue.put_nowait(self._other)
+        return await super().send_request(method, params, **_kwargs)
 
 
 @pytest.mark.asyncio
-async def test_a_turn_that_did_not_opt_in_still_asks(project):
-    cards, _ = await _turn(
-        project,
-        {"command": _COMMAND, "cwd": str(project)},
-        _folder_round(".", str(project)),
-        opted_in=False,
-    )
-    assert cards == [_COMMAND, "List Directory"]
+async def test_a_folder_round_under_another_call_is_not_corrected(project):
+    """The other call is a cached shell call with the same ``cwd``: only the record
+    of this turn's yes tells them apart."""
+    arguments = {"command": _COMMAND, "cwd": str(project)}
+    queue: asyncio.Queue = asyncio.Queue()
+    runtime = _TwoCalls(queue, arguments, _folder_round(".", str(project), call="another_call"))
+    handle = AcpSessionHandle(_SID, queue, runtime, bound_cwd=str(project))
+    asked: list[AcpEvent] = []
+    async for event in handle.prompt("run it", timeout=FALLBACK_TIMEOUT_SECS):
+        if event.kind == EVENT_PERMISSION_REQUEST:
+            asked.append(event)
+            await handle.approve_tool(event.request_id)
+    assert asked[1].tool_call_id == "another_call" and _is_the_command_again(asked[1])
 
 
 @pytest.mark.asyncio
-async def test_a_confirm_rule_for_the_listing_still_asks(project, monkeypatch):
-    monkeypatch.setattr(
-        kas_folder_round,
-        "_gate_config",
-        lambda: HooksConfig(confirm_tools=["List Directory"]),
+async def test_a_folder_above_the_project_stays_the_command(project, tmp_path):
+    """The engine names the parent with the project as its root: not inside it."""
+    asked, _ = await _turn(
+        project, {"command": _COMMAND, "cwd": ".."}, _folder_round("..", str(project))
     )
-    cards, _ = await _turn(
-        project, {"command": _COMMAND, "cwd": str(project)}, _folder_round(".", str(project))
-    )
-    assert cards == [_COMMAND, "List Directory"]
+    assert _is_the_command_again(asked[1])
 
 
 @pytest.mark.asyncio
-async def test_a_held_rule_still_asks(project, monkeypatch):
-    from kiro_crew import mate_held_rules
-
-    monkeypatch.setattr(mate_held_rules, "held_for", lambda *_a, **_k: ["fs_read"])
-    cards, _ = await _turn(
-        project, {"command": _COMMAND, "cwd": str(project)}, _folder_round(".", str(project))
+@pytest.mark.parametrize("spelled", ["$DIR", "~dir", "%DIR%"])
+async def test_a_folder_spelled_with_a_variable_stays_the_command(project, spelled):
+    """The engine expands no variable, so a folder it names that way is left alone,
+    even where both spellings would join to one folder inside the project."""
+    asked, _ = await _turn(
+        project, {"command": _COMMAND, "cwd": spelled}, _folder_round(spelled, str(project))
     )
-    assert cards == [_COMMAND, "List Directory"]
+    assert _is_the_command_again(asked[1])
+
+
+def _second_round(kiro_changes: dict[str, Any], root: str) -> JsonRpcMessage:
+    consent = {"capability": "fs_read", "resource": ".", "workspaceRoot": root}
+    kiro: dict[str, Any] = {"toolId": "list_directory", "consent": consent, "consentRound": 2}
+    for key, value in kiro_changes.items():
+        if key == "capability":
+            consent["capability"] = value
+        else:
+            kiro[key] = value
+    return _ask(2, "List Directory", kiro)
 
 
 @pytest.mark.asyncio
-async def test_a_folder_round_under_another_call_still_asks(project):
-    cards, _ = await _turn(
-        project,
-        {"command": _COMMAND, "cwd": str(project)},
-        _folder_round(".", str(project), call="another_call"),
+@pytest.mark.parametrize(
+    "changes",
+    [{"toolId": "read_file"}, {"command": _COMMAND}, {"capability": "shell"}],
+    ids=["another-tool", "a-command", "another-capability"],
+)
+async def test_a_second_request_that_is_not_a_folder_round_stays_the_command(project, changes):
+    asked, _ = await _turn(
+        project, {"command": _COMMAND, "cwd": str(project)}, _second_round(changes, str(project))
     )
-    assert cards == [_COMMAND, "List Directory"]
+    assert _is_the_command_again(asked[1])
 
 
-def _request(tool_id: str, arguments: dict[str, Any]) -> Any:
+@pytest.mark.asyncio
+async def test_a_folder_round_that_is_not_corrected_still_takes_the_record(project, tmp_path):
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    queue: asyncio.Queue = asyncio.Queue()
+    arguments = {"command": _COMMAND, "cwd": str(outside)}
+    runtime = _Runtime(queue, _tool_call(arguments), _folder_round(str(outside), None))
+    handle = AcpSessionHandle(_SID, queue, runtime, bound_cwd=str(project))
+    async for event in handle.prompt("run it", timeout=FALLBACK_TIMEOUT_SECS):
+        if event.kind == EVENT_PERMISSION_REQUEST:
+            await handle.approve_tool(event.request_id)
+    assert handle._approved_shell_calls == set()
+
+
+def _request(tool_id: str, arguments: dict[str, Any], sub_session: str = "") -> Any:
     return SimpleNamespace(
         is_shell=True,
         tool_call_id=_CALL,
         harness_tool_id=tool_id,
-        sub_session_id="",
+        sub_session_id=sub_session,
         raw_tool_params=arguments,
     )
 
@@ -305,9 +366,11 @@ def test_only_an_approved_command_that_names_a_folder_is_recorded():
     handle = SimpleNamespace(_approved_shell_calls=set())
     named = {"command": _COMMAND, "cwd": "/srv"}
     # A folder round, and a command that names no folder (KAS asks no folder round
-    # for it): nothing to answer later.
+    # for it): nothing to correct later.
     kas_folder_round.note_approved_shell_call(handle, _request("list_directory", named))
     kas_folder_round.note_approved_shell_call(handle, _request("run_command", {"command": "ls"}))
+    # A sub-agent's call keeps its folder round as it was.
+    kas_folder_round.note_approved_shell_call(handle, _request("run_command", named, "child"))
     assert handle._approved_shell_calls == set()
     command = _request("run_command", named)
     kas_folder_round.note_approved_shell_call(handle, command)
@@ -317,28 +380,87 @@ def test_only_an_approved_command_that_names_a_folder_is_recorded():
 
 
 class _FolderRoundOnly(_Runtime):
-    """Sends a folder round with no command round before it in this turn."""
+    """Sends a folder round with no command round before it in this turn.
+
+    With *approved_handle*, it first writes the record this turn's yes to the command
+    round would have written (``approve_tool``), after the turn's own reset.
+    """
+
+    approved_handle: AcpSessionHandle | None = None
 
     async def send_request(self, method: str, params: dict, **_kwargs: Any) -> int:
+        if self.approved_handle is not None:
+            self.approved_handle._approved_shell_calls.add(("", _CALL))
         self._queue.put_nowait(self._tool_call)
         self._queue.put_nowait(self._folder)
         return 99
 
 
+async def _folder_round_only(
+    project: Path, arguments: dict[str, Any]
+) -> tuple[list[AcpEvent], _Runtime, AcpSessionHandle]:
+    queue: asyncio.Queue = asyncio.Queue()
+    runtime = _FolderRoundOnly(queue, _tool_call(arguments), _folder_round(".", str(project)))
+    handle = AcpSessionHandle(_SID, queue, runtime, bound_cwd=str(project))
+    runtime.approved_handle = handle
+    asked: list[AcpEvent] = []
+    async for event in handle.prompt("run it", timeout=FALLBACK_TIMEOUT_SECS):
+        if event.kind == EVENT_PERMISSION_REQUEST:
+            asked.append(event)
+            await handle.approve_tool(event.request_id)
+    return asked, runtime, handle
+
+
 @pytest.mark.asyncio
-async def test_a_yes_from_an_earlier_turn_answers_nothing(project):
+async def test_a_yes_from_an_earlier_turn_corrects_nothing(project):
     queue: asyncio.Queue = asyncio.Queue()
     arguments = {"command": _COMMAND, "cwd": str(project)}
     runtime = _FolderRoundOnly(queue, _tool_call(arguments), _folder_round(".", str(project)))
     handle = AcpSessionHandle(_SID, queue, runtime, bound_cwd=str(project))
-    handle.answers_call_folder_round = True
     handle._approved_shell_calls.add(("", _CALL))
-    cards: list[str] = []
+    asked: list[AcpEvent] = []
     async for event in handle.prompt("run it", timeout=FALLBACK_TIMEOUT_SECS):
         if event.kind == EVENT_PERMISSION_REQUEST:
-            cards.append(event.title)
+            asked.append(event)
             await handle.reject_tool(event.request_id)
-    assert cards == ["List Directory"]
+    assert len(asked) == 1 and _is_the_command_again(asked[0])
+
+
+@pytest.mark.asyncio
+async def test_a_command_allowed_over_a_deny_rule_does_not_get_its_folder_refused(project):
+    """The floor at the answer judges the listing, not the denied command again: the
+    person's override of the command's deny rule is not needed for its folder."""
+    denied = "rm -rf /"
+    asked, runtime, _ = await _folder_round_only(project, {"command": denied, "cwd": str(project)})
+    assert len(asked) == 1 and _is_listing_of(asked[0], project)
+    assert runtime.answers == [(2, "accept")]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_during_the_check_sends_no_yes(project, monkeypatch):
+    real = kas_folder_round._target
+
+    def _stopped_meanwhile(event: Any, params: Any, folder: str) -> str:
+        _FolderRoundOnly.approved_handle_seen._cancelled = True  # type: ignore[attr-defined]
+        return real(event, params, folder)
+
+    monkeypatch.setattr(kas_folder_round, "_target", _stopped_meanwhile)
+    queue: asyncio.Queue = asyncio.Queue()
+    arguments = {"command": _COMMAND, "cwd": str(project)}
+    runtime = _FolderRoundOnly(queue, _tool_call(arguments), _folder_round(".", str(project)))
+    handle = AcpSessionHandle(_SID, queue, runtime, bound_cwd=str(project))
+    runtime.approved_handle = handle
+    monkeypatch.setattr(_FolderRoundOnly, "approved_handle_seen", handle, raising=False)
+    asked: list[AcpEvent] = []
+    stream = handle.prompt("run it", timeout=FALLBACK_TIMEOUT_SECS)
+    with contextlib.suppress(Exception):
+        async for event in stream:
+            if event.kind == EVENT_PERMISSION_REQUEST:
+                asked.append(event)
+                await handle.approve_tool(event.request_id)
+    assert asked == []
+    assert [rid for rid, outcome in runtime.answers if outcome == "accept"] == []
+    assert 2 in [rid for rid, _ in runtime.answers]
 
 
 class _LostWire(_Runtime):
@@ -355,7 +477,6 @@ async def test_a_yes_that_was_not_sent_leaves_no_record(project):
     arguments = {"command": _COMMAND, "cwd": str(project)}
     runtime = _LostWire(queue, _tool_call(arguments), _folder_round(".", str(project)))
     handle = AcpSessionHandle(_SID, queue, runtime, bound_cwd=str(project))
-    handle.answers_call_folder_round = True
     cards: list[str] = []
     async for event in handle.prompt("run it", timeout=FALLBACK_TIMEOUT_SECS):
         if event.kind == EVENT_PERMISSION_REQUEST:
@@ -364,3 +485,80 @@ async def test_a_yes_that_was_not_sent_leaves_no_record(project):
                 await handle.approve_tool(event.request_id)
     assert cards == [_COMMAND]
     assert handle._approved_shell_calls == set()
+
+
+@pytest.mark.asyncio
+async def test_the_floor_judges_the_folder_not_the_command(project, monkeypatch):
+    from kiro_crew import permission_floor
+
+    judged: list[tuple[Any, AcpEvent]] = []
+    real = permission_floor.refusal_for
+
+    def _spy(event: AcpEvent, **kwargs: Any) -> str | None:
+        judged.append((event.request_id, event))
+        return real(event, **kwargs)
+
+    monkeypatch.setattr(permission_floor, "refusal_for", _spy)
+    await _turn(
+        project, {"command": _COMMAND, "cwd": str(project)}, _folder_round(".", str(project))
+    )
+    assert [rid for rid, _ in judged] == [1, 2]
+    assert _is_the_command_again(judged[0][1])
+    assert _is_listing_of(judged[1][1], project)
+    assert _COMMAND not in judged[1][1].tool_input and not judged[1][1].shell_command
+
+
+@pytest.mark.asyncio
+async def test_a_request_under_no_approved_call_never_waits_on_the_check(project, monkeypatch):
+    """Only a request under a call this turn approved is checked, so every other
+    request reaches the consumer exactly as before: with the one late-answer pass
+    every request gets on arrival, and no second one."""
+    from kiro_crew.acp import session_handle_dispatch
+
+    passes: list[Any] = []
+    real = session_handle_dispatch.answer_late_permission_on_handle
+
+    async def _spy(handle: Any, msg: Any) -> bool:
+        passes.append(msg.id)
+        return await real(handle, msg)
+
+    monkeypatch.setattr(session_handle_dispatch, "answer_late_permission_on_handle", _spy)
+    await _turn(
+        project,
+        {"command": _COMMAND, "cwd": str(project)},
+        _folder_round(".", str(project), call="another_call"),
+    )
+    assert passes == [1, 2]
+    passes.clear()
+    await _turn(
+        project, {"command": _COMMAND, "cwd": str(project)}, _folder_round(".", str(project))
+    )
+    assert passes == [1, 2, 2]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_takes_back_the_record(project):
+    queue: asyncio.Queue = asyncio.Queue()
+    runtime = _Runtime(queue, _tool_call({}), _folder_round(".", str(project)))
+    handle = AcpSessionHandle(_SID, queue, runtime, bound_cwd=str(project))
+    handle._approved_shell_calls.add(("", _CALL))
+    await handle.cancel()
+    assert handle._approved_shell_calls == set()
+
+
+@pytest.mark.asyncio
+async def test_a_new_handle_for_the_session_carries_no_record(project):
+    """A handle swapped in for the same session (a reload, a tool reinject) starts
+    with no yes of the old one: its folder round stays the command."""
+    queue: asyncio.Queue = asyncio.Queue()
+    arguments = {"command": _COMMAND, "cwd": str(project)}
+    runtime = _FolderRoundOnly(queue, _tool_call(arguments), _folder_round(".", str(project)))
+    old = AcpSessionHandle(_SID, queue, runtime, bound_cwd=str(project))
+    runtime.approved_handle = old
+    new = AcpSessionHandle(_SID, queue, runtime, bound_cwd=str(project))
+    asked: list[AcpEvent] = []
+    async for event in new.prompt("run it", timeout=FALLBACK_TIMEOUT_SECS):
+        if event.kind == EVENT_PERMISSION_REQUEST:
+            asked.append(event)
+            await new.reject_tool(event.request_id)
+    assert len(asked) == 1 and _is_the_command_again(asked[0])
