@@ -765,10 +765,40 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         None,
     ),
+    "create_owner_bot_mcp_server": Operation(
+        "createOwnerBotMcpServer",
+        "post_v1_crew_owner_bots_slug_mcp_servers",
+        "POST",
+        "/v1/crew/owner/bots/{slug}/mcp-servers",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
     "get_owner_bot_mcp_server": Operation(
         "getOwnerBotMcpServer",
         "get_v1_crew_owner_bots_slug_mcp_servers_server",
         "GET",
+        "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
+    "update_owner_bot_mcp_server": Operation(
+        "updateOwnerBotMcpServer",
+        "patch_v1_crew_owner_bots_slug_mcp_servers_server",
+        "PATCH",
+        "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
+        "owner",
+        "1b",
+        "available",
+        None,
+    ),
+    "delete_owner_bot_mcp_server": Operation(
+        "deleteOwnerBotMcpServer",
+        "delete_v1_crew_owner_bots_slug_mcp_servers_server",
+        "DELETE",
         "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
         "owner",
         "1b",
@@ -3738,6 +3768,51 @@ def list_owner_bot_mcp_servers(
     return result
 
 
+def create_owner_bot_mcp_server(
+    t: Transport,
+    slug: str,
+    body: m.OwnerBotMcpServerCreate | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+    member: str | None = None,
+) -> m.OwnerBotMcpServerWritten:
+    """Add an MCP server to a Bot (Owner view)
+
+    Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. Adds a server to the Bot's own agent file and selects it, through the save behind the Capabilities page. The server is a command this machine then runs, or a URL. The Bot's idle workers are reloaded before the answer, and pending_workers counts the busy ones. 409 name_taken when the Bot, the workers' own agent or an enabled app has a server of that name. 409 stale_revision when the file changed since the read. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerBotMcpServerWritten = t.call(
+        "POST",
+        "/v1/crew/owner/bots/{slug}/mcp-servers",
+        path_params={"slug": slug},
+        query={"member": member},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={201: m.OwnerBotMcpServerWritten},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            415: m.Error,
+            422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 def get_owner_bot_mcp_server(
     t: Transport,
     slug: str,
@@ -3762,6 +3837,83 @@ def get_owner_bot_mcp_server(
         auth=["bearer"],
         ok={200: m.OwnerBotMcpServer},
         errors={401: m.Error, 403: m.Error, 404: m.Error, 409: m.Error, 500: m.Error, 503: m.Error},
+    )
+    return result
+
+
+def update_owner_bot_mcp_server(
+    t: Transport,
+    slug: str,
+    server: str,
+    body: m.OwnerBotMcpServerUpdate | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    member: str | None = None,
+) -> m.OwnerBotMcpServerWritten:
+    """Change one of a Bot's MCP servers (Owner view)
+
+    Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. An absent field stays and null removes it; env and headers merge by name, and null removes that name. autoApprove replaces every approval of this server; a pattern that can cover other servers too stays. A server cannot be renamed. Of a server an enabled app starts, only disabled, disabledTools and autoApprove can be changed. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerBotMcpServerWritten = t.call(
+        "PATCH",
+        "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
+        path_params={"slug": slug, "server": server},
+        query={"member": member},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: m.OwnerBotMcpServerWritten},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            415: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
+def delete_owner_bot_mcp_server(
+    t: Transport,
+    slug: str,
+    server: str,
+    revision: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    member: str | None = None,
+) -> m.OwnerBotMcpServerDeleted:
+    """Remove one of a Bot's MCP servers (Owner view)
+
+    Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. Removes the server and what selects or approves its tools. 200 when every worker that ran at the removal is known to have ended. 202 when it has left the file and may still be running: in a busy worker, until its turn ends, in a worker that is starting or closing, or in the shared MCP gateway, until it has been unused for mcp_gateway.idle_timeout_secs. The answer can take 20 seconds or more while idle workers close. A removal is made also while the audit log cannot be written. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    """
+    result: m.OwnerBotMcpServerDeleted = t.call(
+        "DELETE",
+        "/v1/crew/owner/bots/{slug}/mcp-servers/{server}",
+        path_params={"slug": slug, "server": server},
+        query={"member": member, "revision": revision},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={200: m.OwnerBotMcpServerDeleted, 202: m.OwnerBotMcpServerDeleted},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
     )
     return result
 

@@ -26,6 +26,7 @@ OWNER_SERVED = SERVED | {
     "inbound_webhooks",
     "mid_turn_question",
     "owner_bot_mcp_servers",
+    "owner_bot_mcp_servers_change",
 }
 
 

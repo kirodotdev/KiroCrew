@@ -2143,9 +2143,23 @@ own spec. One record keyed by template name.
 ### A Bot's servers over the Crew API
 
 `/v1/crew/owner/bots/{slug}/mcp-servers` (`dashboard/crew_api_owner_bot_mcp.py`) lets the
-machine owner list and read the servers of a Bot's own agent file
+machine owner list, read, add, change and remove the servers of a Bot's own agent file
 (`mates/agents/<id>.json`) with no dashboard. It reads through the service behind the
-Bot's Capabilities page and writes nothing.
+Bot's Capabilities page and writes through that page's save.
+
+- **A write** (`dashboard/crew_api_owner_bot_mcp_write.py`) is turned into the page's own
+  operations and saved by `handlers.agent_capabilities.save_capabilities`, which the page's
+  `PUT` calls too. It writes the Bot's agent file and the record of approvals taken back,
+  never `mcp.json`. An add or a change writes its `requested` audit row first and is not
+  made when that row cannot be written. A removal is made either way, also while the log
+  cannot start (`audit_gated(required=False)`). The two reads answer then too, because a
+  removal sends the `revision` they give. So a broken log never keeps a program running.
+- **When it takes effect.** The answer waits for the reload of the Bot's idle workers
+  (`crewmate_worker_running.still_on_old_file`, at most `RELOAD_WAIT_SECS`) and counts in
+  `pending_workers` those that still hold the session they had at the save. A removal
+  says `stopped` only when the process tree of every worker that ran at the save is confirmed
+  dead (`crewmate_worker_running.all_ended`) and the gateway does not share the server, whose
+  own process ends after `mcp_gateway.idle_timeout_secs`; otherwise it is a 202.
 
 - **Who gets the server.** The Bot's worker sessions (`kirocrew-mate-worker`). The Bot's
   own chat runs `kirocrew-mate-conductor` and does not get it, and neither does a

@@ -34,7 +34,7 @@ from kiro_crew.testing.wait import default_timeout
 
 BASE = "/v1/crew/owner/bots/{slug}/mcp-servers"
 ONE = BASE + "/{server}"
-SERVED = {("GET", BASE), ("GET", ONE)}
+SERVED = {("GET", BASE), ("GET", ONE), ("POST", BASE), ("PATCH", ONE), ("DELETE", ONE)}
 #: Shapeless on purpose: no redaction rule can know it, so only the design keeps it in.
 SECRET = "plum-harbor-ninety-two"
 COMMAND = {"command": "/opt/tools/tickets", "args": ["--stdio"]}
@@ -164,11 +164,14 @@ def _code(served: Any) -> str:
 CALLS = [
     ("GET", BASE, None),
     ("GET", ONE, None),
+    ("POST", BASE, {"revision": "x", "name": "other", "command": "/bin/true"}),
+    ("PATCH", ONE, {"revision": "x", "disabled": True}),
+    ("DELETE", ONE, None),
 ]
 
 
 def test_no_route_tries_a_server_and_no_text_says_one_does() -> None:
-    """The two reads are all there is, in every table and in the published contract."""
+    """The reads and writes are all there is, in every table and in the published contract."""
     root = Path(__file__).resolve().parents[1]
     spec = json.loads(
         (root / "packages/crew-sdk/spec/crew-api.openapi.json").read_text(encoding="utf-8")
@@ -354,9 +357,10 @@ def test_head_is_refused_to_a_caller_that_is_not_the_owner(bot, who, path) -> No
 @pytest.mark.parametrize(
     "method,path",
     [
-        (m, p)
-        for p in (BASE, ONE)
-        for m in ("OPTIONS", "PUT", "DELETE", "PATCH", "POST", "PROPFIND")
+        *((m, p) for p in (BASE, ONE) for m in ("OPTIONS", "PUT", "PROPFIND")),
+        ("DELETE", BASE),
+        ("PATCH", BASE),
+        ("POST", ONE),
     ],
 )
 def test_a_method_no_route_serves_is_405_and_changes_nothing(bot, audit, method, path) -> None:
@@ -396,6 +400,15 @@ FAULT_STATUS = {
     "other file's hardlink put in after the checks": (409, "invalid_spec"),
     "nested too deep": (409, "invalid_spec"),
 }
+#: The faults made with a symlink, and those made with a mode that root and Windows ignore.
+LINK_FAULTS = [
+    "symlink",
+    "broken symlink",
+    "link to itself",
+    "link into a locked folder",
+    "link put in after the checks",
+]
+MODE_FAULTS = {"link into a locked folder", "locked parent folder", "no permission"}
 ENTRIES = [(m, p) for p in (BASE, ONE) for m in ("GET", "HEAD")]
 
 
@@ -477,13 +490,27 @@ def _unlock(path: Path, fault: str) -> None:
         path.parent.chmod(0o700)
 
 
-@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX modes, not root")
-@pytest.mark.parametrize("fault", list(FAULT_STATUS))
+@pytest.mark.parametrize("fault", [f for f in FAULT_STATUS if f not in LINK_FAULTS])
 @pytest.mark.parametrize("method,path", ENTRIES, ids=[f"{m}-{p.count('/')}" for m, p in ENTRIES])
 def test_each_failure_of_the_file_answers_its_code(bot, monkeypatch, fault, method, path) -> None:
+    _assert_answers_its_code(bot, monkeypatch, fault, method, path)
+
+
+# Makes a real symlink: listed in test/requires-real-symlinks.txt.
+@pytest.mark.parametrize("fault", LINK_FAULTS)
+@pytest.mark.parametrize("method,path", ENTRIES, ids=[f"{m}-{p.count('/')}" for m, p in ENTRIES])
+def test_each_link_in_the_files_place_answers_its_code(
+    bot, monkeypatch, fault, method, path
+) -> None:
+    _assert_answers_its_code(bot, monkeypatch, fault, method, path)
+
+
+def _assert_answers_its_code(bot, monkeypatch, fault, method, path) -> None:
     """The answer comes from the protected read alone: nothing opens the file again."""
     import builtins
 
+    if fault in MODE_FAULTS and (os.name == "nt" or os.geteuid() == 0):
+        pytest.skip("POSIX modes, not root")
     bot.store(**EXISTING)
     _break(bot, monkeypatch, fault)
     opened: list[str] = []
@@ -510,6 +537,15 @@ def test_each_failure_of_the_file_answers_its_code(bot, monkeypatch, fault, meth
         if want == 503:
             assert served["error"]["message"] == bot_mcp._UNREAD_BOT_FILE
     assert opened.count(str(bot.path)) <= 1, opened
+
+
+def test_a_deeply_nested_resource_beside_the_servers_is_no_fault(bot) -> None:
+    """The parser takes this depth, so copying the entry must take it too."""
+    nested: Any = "end"
+    for _ in range(600):
+        nested = [nested]
+    bot.store(**EXISTING, resources=[{"type": "knowledgeBase", "source": nested}])
+    assert bot.send("GET")[0] == 200
 
 
 @pytest.mark.parametrize("read_failed", [True, False], ids=["link not read", "link refused"])
@@ -1126,7 +1162,6 @@ def test_each_error_table_names_the_codes_the_route_answers(path) -> None:
     assert said["503"] == own["503"] | {
         "instance_unavailable",
         "prune_in_progress",
-        "audit_unavailable",
     }
 
 

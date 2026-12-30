@@ -906,6 +906,80 @@ paths:
         of its own. 409 invalid_spec when
         that file is not a valid agent, the safe read refuses it (a link, broken or not, a hard link, over the size limit), or a server''s autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read of that file, or of the agent file every Bot''s workers share; the message says which. The host owner''s credential is required; authenticated remote access is allowed. Shared Crew teammates,
         app tokens and loopback internal callers receive 403 owner_only.'
+    post:
+      operationId: post_v1_crew_owner_bots_slug_mcp_servers
+      summary: Add an MCP server to a Bot (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: false
+        description: The Bot's exact name. Needed only when several Bots share the slug.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerBotMcpServerCreate'
+      responses:
+        '201':
+          description: The server as written
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotMcpServerWritten'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundOwnerBotMcpWrite
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictOwnerBotMcpCreate
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '415':
+          $ref: ./components.yaml#/components/responses/UnsupportedMediaTypeNoQuota
+        '422':
+          $ref: ./components.yaml#/components/responses/UnprocessableNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerBotMcpWriteUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: PUT /api/agents/{name}/capabilities
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/agent_capabilities.py (save_capabilities)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. Adds a server to the Bot''s own agent file and selects it, through the save behind the Capabilities page. The server is a command this machine then runs, or a URL. The Bot''s idle workers are reloaded before the answer, and pending_workers counts the busy ones. 409 name_taken when the Bot, the workers'' own agent or an enabled app has a server of that name. 409 stale_revision when the file changed since the read. The host owner''s credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.'
   /v1/crew/owner/bots/{slug}/mcp-servers/{server}:
     get:
       operationId: get_v1_crew_owner_bots_slug_mcp_servers_server
@@ -975,6 +1049,165 @@ paths:
         and has no agent file of its own. 409 invalid_spec when
         that file is not a valid agent, the safe read refuses it (a link, broken or not, a hard link, over the size limit), or a server's autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read of that file, or of the agent file every Bot's workers share; the message says which. The host owner's credential is required; authenticated remote access is allowed.
         Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+    patch:
+      operationId: patch_v1_crew_owner_bots_slug_mcp_servers_server
+      summary: Change one of a Bot's MCP servers (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: server
+        in: path
+        required: true
+        description: The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: false
+        description: The Bot's exact name. Needed only when several Bots share the slug.
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerBotMcpServerUpdate'
+      responses:
+        '200':
+          description: The server as written
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotMcpServerWritten'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundOwnerBotMcpWrite
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictOwnerBotMcpWrite
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '415':
+          $ref: ./components.yaml#/components/responses/UnsupportedMediaTypeNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerBotMcpWriteUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: PUT /api/agents/{name}/capabilities
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/agent_capabilities.py (save_capabilities)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. An absent field stays and null removes it; env and headers merge by name, and null removes that name. autoApprove replaces every approval of this server; a pattern that can cover other servers too stays. A server cannot be renamed. Of a server an enabled app starts, only disabled, disabledTools and autoApprove can be changed. The host owner''s credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.'
+    delete:
+      operationId: delete_v1_crew_owner_bots_slug_mcp_servers_server
+      summary: Remove one of a Bot's MCP servers (Owner view)
+      tags:
+      - bots
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - name: slug
+        in: path
+        required: true
+        description: The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.
+        schema:
+          type: string
+      - name: server
+        in: path
+        required: true
+        description: The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers.
+        schema:
+          type: string
+      - name: member
+        in: query
+        required: false
+        description: The Bot's exact name. Needed only when several Bots share the slug.
+        schema:
+          type: string
+      - name: revision
+        in: query
+        required: true
+        description: The revision the last read gave.
+        schema:
+          type: string
+      responses:
+        '200':
+          description: The server was removed
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotMcpServerDeleted'
+        '202':
+          description: The server has left the file and may still be running
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OwnerBotMcpServerDeleted'
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/OwnerUnauthorized
+        '403':
+          $ref: ./components.yaml#/components/responses/OwnerForbidden
+        '404':
+          $ref: ./components.yaml#/components/responses/NotFoundOwnerBotMcpWrite
+        '409':
+          $ref: ./components.yaml#/components/responses/ConflictOwnerBotMcpWrite
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerBotMcpWriteUnavailable
+      x-crew-tier: owner
+      x-crew-scope: bots:manage
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-wraps: PUT /api/agents/{name}/capabilities
+      x-crew-reuses:
+      - src/kiro_crew/dashboard/handlers/agent_capabilities.py (save_capabilities)
+      x-crew-coverage: done
+      x-crew-stability: experimental
+      description: 'Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. Removes the server and what selects or approves its tools. 200 when every worker that ran at the removal is known to have ended. 202 when it has left the file and may still be running: in a busy worker, until its turn ends, in a worker that is starting or closing, or in the shared MCP gateway, until it has been unused for mcp_gateway.idle_timeout_secs. The answer can take 20 seconds or more while idle workers close. A removal is made also while the audit log cannot be written. The host owner''s credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.'
   /v1/crew/owner/bots/{slug}/goals:
     get:
       operationId: get_v1_crew_owner_bots_slug_goals
@@ -5756,6 +5989,143 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/OwnerBotMcpServer'
+    OwnerBotMcpServerCreate:
+      type: object
+      additionalProperties: false
+      required:
+      - name
+      - revision
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox.
+          pattern: '^(\.{0,2}[^/@*?\[\]{}.]|\.{3})[^/@*?\[\]{}]*$'
+        revision:
+          type: string
+        command:
+          type: [string, 'null']
+        args:
+          type: [array, 'null']
+          items:
+            type: string
+        env:
+          type: [object, 'null']
+          description: Write only. No answer carries a value.
+          additionalProperties:
+            type: [string, 'null']
+        url:
+          type: [string, 'null']
+        headers:
+          type: [object, 'null']
+          description: Write only. No answer carries a value.
+          additionalProperties:
+            type: [string, 'null']
+        disabled:
+          type: [boolean, 'null']
+        disabledTools:
+          type: [array, 'null']
+          items:
+            type: string
+        timeout:
+          type: [number, 'null']
+        autoApprove:
+          type: [array, 'null']
+          description: The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.
+          items:
+            type: string
+    OwnerBotMcpServerUpdate:
+      type: object
+      additionalProperties: false
+      required:
+      - revision
+      properties:
+        revision:
+          type: string
+        command:
+          type: [string, 'null']
+        args:
+          type: [array, 'null']
+          items:
+            type: string
+        env:
+          type: [object, 'null']
+          description: Write only. No answer carries a value.
+          additionalProperties:
+            type: [string, 'null']
+        url:
+          type: [string, 'null']
+        headers:
+          type: [object, 'null']
+          description: Write only. No answer carries a value.
+          additionalProperties:
+            type: [string, 'null']
+        disabled:
+          type: [boolean, 'null']
+        disabledTools:
+          type: [array, 'null']
+          items:
+            type: string
+        timeout:
+          type: [number, 'null']
+        autoApprove:
+          type: [array, 'null']
+          description: The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.
+          items:
+            type: string
+    OwnerBotMcpServerWritten:
+      allOf:
+      - $ref: '#/components/schemas/OwnerBotMcpServer'
+      - type: object
+        required:
+        - newly_auto_approved
+        - withheld_approvals
+        - pending_workers
+        - gateway_restart_required
+        properties:
+          newly_auto_approved:
+            type: array
+            description: Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it.
+            items:
+              type: string
+          withheld_approvals:
+            type: array
+            description: Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one.
+            items:
+              type: string
+          pending_workers:
+            $ref: '#/components/schemas/OwnerBotMcpPendingWorkers'
+          gateway_restart_required:
+            type: boolean
+            description: Whether a server the MCP gateway shares changes only when the gateway restarts.
+    OwnerBotMcpPendingWorkers:
+      type: integer
+      minimum: 0
+      description: The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends.
+    OwnerBotMcpServerDeleted:
+      type: object
+      required:
+      - object
+      - name
+      - deleted
+      - revision
+      - stopped
+      - pending_workers
+      properties:
+        object:
+          const: crew.bot_mcp_server
+        name:
+          type: string
+        deleted:
+          const: true
+        revision:
+          type: string
+        stopped:
+          type: boolean
+          description: Whether nothing runs the server any more. True exactly when the status is 200.
+        pending_workers:
+          $ref: '#/components/schemas/OwnerBotMcpPendingWorkers'
     OwnerBotGoals:
       type: object
       required:
