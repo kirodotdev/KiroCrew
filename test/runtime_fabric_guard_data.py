@@ -11,7 +11,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "036c8b44b28f"
+MAIN_BASE = "55a491f3ae39"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
