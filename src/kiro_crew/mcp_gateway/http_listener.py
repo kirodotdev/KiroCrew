@@ -20,7 +20,8 @@ socket with ``SO_REUSEADDR`` take the port, so there the socket carries
 accepts, the kernel completes up to ``listen()``'s backlog of handshakes on it and
 holds them; past that, new connection attempts wait in the client's SYN retries. The
 new daemon accepts what was held. When none is to follow (sharing was switched off),
-the gateway takes each connection itself and closes it (:func:`refuse`).
+the gateway takes each connection itself and closes it, after the one answer the client of
+a call already running asks for (:func:`refuse`).
 
 A gatewayd whose hand-over failed (Windows: no data on its stdin) is one handed no socket.
 It says so in its pong, and the gateway sends it another duplicate (:func:`duplicate_for`).
@@ -31,6 +32,8 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import errno
+import http.client
+import io
 import logging
 import selectors
 import socket
@@ -72,37 +75,106 @@ class _Held:
 class _Refusal(threading.Thread):
     """Takes each connection to *sock* and closes it, until :meth:`end`.
 
+    A call the stopped daemon was running is ended first: its client comes back for the
+    rest of the answer (``http_front_stream``) and, told nothing, would wait for good. No
+    other request is answered, so each fails at once. That one answer needs no token: it
+    holds nothing but the id the request itself named.
+
     A thread that waits in ``select``, as the front has on Windows
     (``http_front_accept``): the event loop would tie the listener to this process there.
     """
 
     #: The pause after an accept the system refused for want of resources.
     RETRY_SECS = 1.0
+    #: How long a client has to send its request's head, and the longest head read.
+    HEAD_SECS = 2.0
+    HEAD_BYTES = 64 * 1024
 
     def __init__(self, sock: socket.socket) -> None:
         super().__init__(name="mc-mcp-refuse", daemon=True)
         sock.setblocking(False)  # its client may have left by the accept
         self._sock = sock
         self._wake, self._woken = socket.socketpair()
+        #: Each connection whose head is still read: what came, and until when it may.
+        self._heads: dict[socket.socket, tuple[bytearray, float]] = {}
 
     def run(self) -> None:
+        retry_at = 0.0  # when the listener is waited on again; 0 while it is
         with selectors.DefaultSelector() as waits, self._woken:
             waits.register(self._woken, selectors.EVENT_READ)
             waits.register(self._sock, selectors.EVENT_READ)
-            while self._woken not in {key.fileobj for key, _events in waits.select()}:
-                try:
-                    self._sock.accept()[0].close()
-                except (BlockingIOError, ConnectionError):
-                    continue
-                except OSError:
-                    waits.unregister(self._sock)
-                    if waits.select(self.RETRY_SECS):
+            try:
+                while True:
+                    due = [until for _head, until in self._heads.values()]
+                    due += [retry_at] if retry_at else []
+                    left = max(0.0, min(due) - time.monotonic()) if due else None
+                    ready = {key.fileobj for key, _events in waits.select(left)}
+                    if self._woken in ready:
                         return
-                    waits.register(self._sock, selectors.EVENT_READ)
+                    if self._sock in ready and not self._take(waits):
+                        waits.unregister(self._sock)
+                        retry_at = time.monotonic() + self.RETRY_SECS
+                    elif retry_at and time.monotonic() >= retry_at:
+                        waits.register(self._sock, selectors.EVENT_READ)
+                        retry_at = 0.0
+                    for conn in [c for c in self._heads if self._over(c, c in ready)]:
+                        waits.unregister(conn)
+                        del self._heads[conn]
+                        conn.close()
+            finally:
+                for conn in self._heads:
+                    conn.close()
+
+    def _take(self, waits: selectors.BaseSelector) -> bool:
+        """Accept one connection; ``False`` when the system has no room for one."""
+        try:
+            conn = self._sock.accept()[0]
+        except (BlockingIOError, ConnectionError):
+            return True
+        except OSError:
+            return False
+        conn.setblocking(False)
+        waits.register(conn, selectors.EVENT_READ)
+        self._heads[conn] = (bytearray(), time.monotonic() + self.HEAD_SECS)
+        return True
+
+    def _over(self, conn: socket.socket, readable: bool) -> bool:
+        """Whether *conn* is to be closed now, answered first where a call waits on it."""
+        head, until = self._heads[conn]
+        if not readable:
+            return time.monotonic() >= until
+        try:
+            data = conn.recv(self.HEAD_BYTES)
+            head += data
+            if data and b"\r\n\r\n" not in head:
+                return len(head) >= self.HEAD_BYTES
+            conn.sendall(_cut_call_answer(bytes(head)))
+        except BlockingIOError:
+            return False
+        except (OSError, http.client.HTTPException):
+            pass
+        return True
 
     def end(self) -> None:
         self._wake.close()  # the thread's end of the pair turns readable
         self.join()
+
+
+def _cut_call_answer(head: bytes) -> bytes:
+    """The whole HTTP answer to a request with *head* that resumes a cut call, else none."""
+    from kiro_crew.mcp_gateway.http_front_stream import answer_event, cut_answer
+
+    line, _, fields = head.partition(b"\r\n")
+    if not line.startswith(b"GET "):
+        return b""
+    answer = cut_answer(http.client.parse_headers(io.BytesIO(fields)).get("Last-Event-ID", ""))
+    if answer is None:
+        return b""
+    body = answer_event(answer)
+    return (
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n"
+        b"Connection: close\r\nContent-Length: %d\r\n\r\n%b" % (len(body), body)
+    )
 
 
 #: gatewayd socket path -> the listener this gateway holds for it.
@@ -234,7 +306,7 @@ def refuse(socket_path: str) -> None:
     """The daemon on *socket_path* stops now and none follows: a call to it fails at once.
 
     An engine whose turn still runs would otherwise wait on a connection the kernel holds
-    until its own limit (300 s on KAS). Ends when a daemon is spawned (:func:`spawn_args`).
+    until its own limit (300 s on KAS), and one whose call was cut has none. Ends when a daemon is spawned (:func:`spawn_args`).
     """
     held = _HELD.get(socket_path)
     if held is not None and held.refusal is None:

@@ -3,7 +3,8 @@
 A held call's stream opens with an event id naming the call (:func:`call_event`). When
 gatewayd dies under it, the engine's MCP client asks for the rest of that stream with a
 GET carrying the id (``Last-Event-ID``), which waits on the gateway's held listener for
-the next daemon; that daemon answers the call's error (:func:`_answer_cut_call`). With no
+the next daemon; that daemon answers the call's error (:func:`_answer_cut_call`), and
+where none is to come the gateway does (``http_listener.refuse``). With no
 id the client asks for nothing and the call hangs to the engine's own idle limit.
 
 Split out of :mod:`kiro_crew.mcp_gateway.http_front`, which stays the import path
@@ -49,7 +50,11 @@ def call_event(req_id: Any) -> bytes:
 
 def _cut_call(request: Any) -> Optional[dict[str, Any]]:
     """The answer to the held call whose cut stream *request* resumes, or ``None``."""
-    event_id = request.headers.get("Last-Event-ID", "")
+    return cut_answer(request.headers.get("Last-Event-ID", ""))
+
+
+def cut_answer(event_id: str) -> Optional[dict[str, Any]]:
+    """The answer to the held call *event_id* names (:func:`call_event`), or ``None``."""
     if not event_id.startswith(_CALL_EVENT):
         return None
     try:
@@ -60,6 +65,11 @@ def _cut_call(request: Any) -> Optional[dict[str, Any]]:
         return None
     message = f"the MCP connection was cut during this call, so {OUTCOME_UNKNOWN}"
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": message}}
+
+
+def answer_event(answer: dict[str, Any]) -> bytes:
+    """*answer* as the one event of a cut call's stream."""
+    return b"event: message\ndata: " + json.dumps(answer).encode() + b"\n\n"
 
 
 async def _sent(step: Awaitable[Any]) -> bool:
@@ -87,9 +97,7 @@ async def _answer_cut_call(request: Any, answer: dict[str, Any]) -> Any:
     headers = {"Content-Type": "text/event-stream", "Cache-Control": "no-cache"}
     response = web.StreamResponse(headers=headers)
     if await _sent(response.prepare(request)):
-        await _sent(
-            response.write(b"event: message\ndata: " + json.dumps(answer).encode() + b"\n\n")
-        )
+        await _sent(response.write(answer_event(answer)))
     return response
 
 
