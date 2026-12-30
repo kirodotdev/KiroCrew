@@ -119,6 +119,7 @@ REST_OF_A_TURN = (
     "kiro_crew.apps.crew_api_grant",
     "kiro_crew.computer_use.desktop_agent",
     "kiro_crew.dashboard.crewmate_worker_reload",
+    "kiro_crew.dashboard.decision_cards_busy",
     "kiro_crew.dashboard.desktop_run_end",
     "kiro_crew.dashboard.engine_subagent_record",
     "kiro_crew.dashboard.handlers.work_ledger",

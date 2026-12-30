@@ -3349,8 +3349,8 @@ is not text, among them), `"write_not_allowed"` (any method but exactly one of t
 above, no case folding; or a write that does not only drive the pod's chats),
 `"credential_route"` (the route mints, returns or manages a credential, or reads a file,
 a stored credential or the config's env maps, or lists or searches the files of the pod's
-computer, or reads the audit rows, the memory history, a chat's export, the knowledge
-export or a prompt as it was sent, or reads the prompts, the steering files, the agent
+computer, or reads the audit rows, the memory history, a chat's export, a picture
+an answered decision card left in its chat, the knowledge export or a prompt as it was sent, or reads the prompts, the steering files, the agent
 catalog, a project folder's tree or git state or anything under `/api/skills`, or a
 cloud launch job or the decision model presets, or looks something up outside the pod
 (an app store, MCP server or update check, a Discord or Slack app's status), which only

@@ -173,6 +173,7 @@ const NOTICE_FAMILIES = {
   webhook_message_waiting: { role: 'notice', card: 'notice', tone: 'warn' },
   queue_removal_unsaved: { role: 'notice', card: 'notice', tone: 'warn' },
   program_wake_failed: { role: 'error', card: 'error' },
+  decision_card_save_failed: { role: 'error', card: 'error' },
   background_job_memory_stopped: { role: 'notice', card: 'notice', tone: 'warn' },
   chat_not_saved: { role: 'notice', card: 'notice', tone: 'warn' },
   bot_chat_not_saved: { role: 'notice', card: 'notice', tone: 'warn' },
@@ -308,6 +309,7 @@ const COPY_KEY = {
   webhook_message_waiting: 'pages.chat.gatewayNotice.webhook_message_waiting',
   queue_removal_unsaved: 'pages.chat.gatewayNotice.queue_removal_unsaved',
   program_wake_failed: 'pages.chat.gatewayNotice.program_wake_failed',
+  decision_card_save_failed: 'pages.chat.gatewayNotice.decision_card_save_failed',
   background_job_memory_stopped: 'pages.chat.gatewayNotice.background_job_memory_stopped',
   chat_not_saved: 'pages.chat.gatewayNotice.chat_not_saved',
   bot_chat_not_saved: 'pages.chat.gatewayNotice.bot_chat_not_saved',
@@ -799,6 +801,10 @@ const LEGACY: readonly Legacy[] = [
   {
     re: /^This bot failed your program's request \(ref: (?<ref>[^)]*)\) and won't retry\. Check what it already did, then have your program send it again\.$/u,
     token: 'program_wake_failed',
+  },
+  {
+    re: /^Your answer to “(?<title>.+)” did not reach this bot, and this chat could not be saved\. Check free disk space in Settings > Developer > System, then answer again when the card is back\.$/u,
+    token: 'decision_card_save_failed',
   },
 ]
 

@@ -139,6 +139,7 @@ _CARVED_OWNERS: tuple[str, ...] = (
     "kiro_crew.sandbox_tiers",
     "kiro_crew.sandbox_precreate",
     "kiro_crew.sandbox_seals",
+    "kiro_crew.sandbox_use_checks",
     "kiro_crew.sandbox_aliases",
     "kiro_crew.sandbox_staging",
     "kiro_crew.sandbox_workspace",
@@ -597,7 +598,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _broken_hook_link_seals,
         _configured_kiro_hooks_dirs,
         _default_kiro_hooks_dirs,
-        _delete_file_command,
         _is_link_or_junction,
         _linked_kiro_hook_files,
         _materialize_configured_kiro_hooks_dir,
@@ -627,9 +627,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _warn_unsealed_ceiling,
         _warn_unsealed_ceiling_parent_missing,
         require_real_model_path,
-        require_unaliased_cloud_config,
-        require_unaliased_launch_state,
-        require_unaliased_model_file,
     )
     from kiro_crew.sandbox_seatbelt import _SEATBELT_PROFILE  # noqa: F401
     from kiro_crew.sandbox_session_services import (  # noqa: F401
@@ -889,6 +886,12 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         refused_by_config_save,
         ssh_auth_sock_consent_notice,
         unsandboxed_exec_permitted_by,
+    )
+    from kiro_crew.sandbox_use_checks import (  # noqa: F401
+        _delete_file_command,
+        require_unaliased_cloud_config,
+        require_unaliased_launch_state,
+        require_unaliased_model_file,
     )
     from kiro_crew.sandbox_workspace import (  # noqa: F401
         _MAX_LINK_HOPS,

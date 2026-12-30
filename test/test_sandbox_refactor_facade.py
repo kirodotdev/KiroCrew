@@ -83,6 +83,7 @@ from kiro_crew import (
     sandbox_staging,
     sandbox_tiers,
     sandbox_unavailable,
+    sandbox_use_checks,
     sandbox_workspace,
     sandbox_wrap,
 )
@@ -105,6 +106,7 @@ _CARVED: dict[str, ModuleType] = {
         sandbox_tiers,
         sandbox_precreate,
         sandbox_seals,
+        sandbox_use_checks,
         sandbox_aliases,
         sandbox_staging,
         sandbox_workspace,
@@ -208,14 +210,16 @@ _MOVED: dict[str, tuple[str, ...]] = {
         require_real_model_path _require_real_dir_nofollow _require_real_file_nofollow
         _publish_empty_ceiling _materialize_sealable_parent_dirs _note_established
         _mint_gateway_id_before_seal _materialize_sealable_ceilings _warn_aliased_strict_leaves
-        require_unaliased_cloud_config _delete_file_command require_unaliased_launch_state
-        require_unaliased_model_file _resolved_kiro_mcp_registry_targets
-        _resolved_kiro_internal_settings_targets
+        _resolved_kiro_mcp_registry_targets _resolved_kiro_internal_settings_targets
         _EMPTY_KIRO_MCP_REGISTRY _materialize_kiro_mcp_registry _materialize_mate_ledger
         _MAX_REGISTRY_LINK_HOPS _registry_chain_end
         _default_kiro_hooks_dirs _resolved_kiro_hooks_targets _materialize_kiro_hooks_dirs
         _linked_kiro_hook_files _LINK_WARNED _LINK_WARNED_MAX _warn_link_once
         _broken_hook_link_seals _configured_kiro_hooks_dirs _materialize_configured_kiro_hooks_dir
+        """.split()),
+    "kiro_crew.sandbox_use_checks": tuple("""
+        require_unaliased_cloud_config _delete_file_command require_unaliased_launch_state
+        require_unaliased_model_file
         """.split()),
     "kiro_crew.sandbox_aliases": tuple("""
         _CREW_ALIAS_TOLERATED_LEAVES _CREW_ALIAS_CHAIN_DEGRADE_LEAVES _CREW_HARDLINK_REFUSED_LEAVES
@@ -435,6 +439,9 @@ _CARVED_IMPORTS: dict[str, frozenset[str]] = {
     "kiro_crew.sandbox_precreate": frozenset({"kiro_crew.sandbox_leaves"}),
     "kiro_crew.sandbox_seals": frozenset(
         {"kiro_crew.sandbox_precreate", "kiro_crew.sandbox_tiers"}
+    ),
+    "kiro_crew.sandbox_use_checks": frozenset(
+        {"kiro_crew.sandbox_precreate", "kiro_crew.sandbox_seals"}
     ),
     "kiro_crew.sandbox_aliases": frozenset({"kiro_crew.sandbox_leaves", "kiro_crew.sandbox_seals"}),
     "kiro_crew.sandbox_staging": frozenset(

@@ -285,6 +285,10 @@ GATEWAY_NOTICE_TERMINAL_OUTPUT_WAITING = "terminal_output_waiting"
 # continuation was dropped because its turn failed. Args: ``ref``, the program's own refs, shortened.
 GATEWAY_NOTICE_PROGRAM_WAKE_FAILED = "program_wake_failed"
 
+# A decision card that is not back yet, because its old answer is still in the chat's
+# saved file (``dashboard/decision_cards_busy``). Args: ``title``, the card's question.
+GATEWAY_NOTICE_DECISION_CARD_SAVE_FAILED = "decision_card_save_failed"
+
 # The background job the memory guard stopped at critical memory on a host where it
 # reads no tool tree (``dashboard/background_job_relief``). Args: ``description``, the
 # job's own text, and ``mb``, what it held (int).
@@ -335,6 +339,7 @@ GATEWAY_BOT_CHAT_NOT_SAVED_TEXT = (
     "New messages in this chat are not saved. Copy what you want to keep."
 )
 GATEWAY_PROGRAM_WAKE_FAILED_TEXT = "This bot failed your program's request (ref: {ref}) and won't retry. Check what it already did, then have your program send it again."
+GATEWAY_DECISION_CARD_SAVE_FAILED_TEXT = "Your answer to “{title}” did not reach this bot, and this chat could not be saved. Check free disk space in Settings > Developer > System, then answer again when the card is back."
 
 
 def gateway_notice_meta(token: str, **args: str | int | float) -> dict[str, object]:
