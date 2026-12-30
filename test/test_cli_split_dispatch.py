@@ -301,6 +301,17 @@ def test_chat_json_needs_a_message(booted, monkeypatch, capsys, argv, error) -> 
     assert calls == ([] if error else sent) and (error or "") in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("flag", ["--timeout", "--budget", "--idle-grace"])
+def test_chat_refuses_a_zero_headless_flag_without_headless(
+    booted, monkeypatch, capsys, flag
+) -> None:
+    calls: list[Call] = []
+    monkeypatch.setattr(cli, "_run_chat", _recorder(calls))
+    with pytest.raises(SystemExit, match="2"):
+        _run(monkeypatch, "chat", "-m", "hi", flag, "0")
+    assert calls == [] and f"{flag} needs --headless" in capsys.readouterr().err
+
+
 def test_doctor_runs_even_when_the_platform_cannot_compose(
     booted: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
