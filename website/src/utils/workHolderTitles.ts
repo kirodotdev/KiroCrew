@@ -24,7 +24,7 @@ export interface BotRow {
 /** Kinds whose name is not a chat's: a scheduled job's own name, a source's label. */
 const NOT_A_CHAT = new Set(['script', 'unreadable'])
 
-/** The question waits this long for a list, then asks with the kinds alone. */
+/** The question waits this long for the lists together, then asks with what it has. */
 const LIST_WAIT_MS = 3000
 
 /** What the gateway ends a name with when it had to shorten it (`work_holders.NAME_MAX_CHARS`). */
@@ -50,13 +50,6 @@ function botName(chat: ChatRow, bots: readonly BotRow[]): string {
     || (isAssistantMember({ name }) ? i18nT('components.assistantWelcome.default_name') : name)
 }
 
-/** What *list* answers, or null when it fails or takes too long. */
-async function soon<T>(list: Promise<T>): Promise<T | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), LIST_WAIT_MS) })
-  return Promise.race([list.catch(() => null), late]).finally(() => clearTimeout(timer))
-}
-
 /**
  * *holders* with each chat's slot key replaced by what the chat is called. A chat no
  * list answers for keeps its kind alone ("chat turn"), never the key.
@@ -66,12 +59,16 @@ export async function withChatTitles(
   read: { chats: () => Promise<unknown>; bots: () => Promise<{ members?: BotRow[] }> },
 ): Promise<WorkHolder[]> {
   if (!holders.some(namesAChat)) return holders
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), LIST_WAIT_MS) })
+  const soon = <T>(list: Promise<T>): Promise<T | null> => Promise.race([list.catch(() => null), late])
   const answer = await soon(read.chats())
   const chats: ChatRow[] = Array.isArray(answer) ? answer : []
   const found = new Map(holders.filter(namesAChat).map(h => [h.name, chatOf(h.name, chats)]))
   const bots = [...found.values()].some(c => c?.mode === 'member')
     ? (await soon(read.bots()))?.members ?? []
     : []
+  clearTimeout(timer)
   return holders.map(h => {
     if (!namesAChat(h)) return h
     const chat = found.get(h.name)

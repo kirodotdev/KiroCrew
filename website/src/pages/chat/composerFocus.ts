@@ -332,12 +332,14 @@ export function focusComposerAfter(created: Promise<unknown>): void {
  * Call it right after dispatching the `createSlot`: the page notes the draft as it
  * stood before the next key can arrive, and moves only what was added after it. The
  * caret goes to the end for the same reason: text typed inside an old draft stays there.
- * With split panes mounted no composer is the create's, so nothing is focused.
+ * With split panes mounted no composer is the create's, so nothing is focused. Nor is
+ * one with a file or a session staged (`data-composer-staged`, ChatInput): that draft
+ * stays whole in the old chat, and letters typed into it would stay there too.
  */
 export function focusComposerDuringCreate(): void {
   if (isTouchDevice() || activeElementIsEditable()) return
   const el = queryComposerForSlot(undefined)
-  if (!el) return
+  if (!el || el.closest('[data-composer-staged]')) return
   focusComposerElement(el)
   if (el instanceof HTMLTextAreaElement) el.setSelectionRange(el.value.length, el.value.length)
 }

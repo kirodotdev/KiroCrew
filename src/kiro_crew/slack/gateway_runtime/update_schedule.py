@@ -75,8 +75,11 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
         held.append(Holder(work_holders.UNREADABLE, source))
 
     # A chat's turn shows at its provider, at its slot's task and at its session's
-    # task: the first one counts it. A turn with no session key always counts.
+    # task: the first one counts it. A turn with no session key always counts. A wake's
+    # task is its slot's and, under the bare slot key, its session's too, so a task is
+    # known by itself as well.
     counted: set[str] = set()
+    seen_tasks: set[int] = set()
 
     def turn(session_key: str, name: str) -> None:
         if session_key in counted:
@@ -115,15 +118,14 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
 
         slots = getattr(state, "_slots", None)
         if isinstance(slots, dict):
-            seen_slot_tasks: set[int] = set()
             session_of = {name: key for key, name in slot_names.items()}
             for slot_key, slot in list(slots.items()):
                 task = getattr(slot, "task", None)
                 if task is not None:
                     marker = id(task)
-                    if marker in seen_slot_tasks:
+                    if marker in seen_tasks:
                         continue
-                    seen_slot_tasks.add(marker)
+                    seen_tasks.add(marker)
                     try:
                         if not task.done():
                             turn(session_of.get(str(slot_key), ""), str(slot_key))
@@ -162,7 +164,7 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
             unreadable("kas workflows")
 
     for session_key, task in list(self._session_tasks.items()):
-        if not task.done():
+        if id(task) not in seen_tasks and not task.done():
             turn(str(session_key), work_holders.session_name(session_key, slot_names))
 
     sessions = self.sessions

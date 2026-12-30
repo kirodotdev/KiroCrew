@@ -270,6 +270,22 @@ def test_a_channel_born_slot_and_its_channel_turn_are_one_entry(orch, monkeypatc
     assert _said(census) == "slack-1700 turn"
 
 
+def test_a_wake_filed_under_its_slot_and_its_bare_key_is_one_entry(orch, monkeypatch):
+    monkeypatch.setattr(slot_retention, "has_pending_approval", lambda _state, _slot: False)
+    provider = SimpleNamespace(has_active_turn=lambda: True)
+    # ``_start_dashboard_wake_turn`` files one task in both places, under the slot key.
+    wake = _Task()
+    slot = SimpleNamespace(key="chat-95", task=wake, _task_started_at=100.0, _queue=[])
+    orch.dashboard_state = _chat_state(provider, slot)
+    orch.sessions = orch.dashboard_state.sessions
+    orch._session_tasks = {"chat-95": wake}
+
+    census = quiescence.assess(orch, quiet_window_secs=0.0, now=0.0)
+
+    assert census.turns == 1
+    assert _said(census) == "chat-95 turn"
+
+
 def test_a_channel_turn_with_no_slot_is_counted_unnamed(orch):
     provider = SimpleNamespace(has_active_turn=lambda: True)
     table = {"slack:1700.5": SimpleNamespace(provider=provider, queue=[])}

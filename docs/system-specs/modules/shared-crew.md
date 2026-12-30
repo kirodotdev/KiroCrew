@@ -2322,7 +2322,8 @@ socket's status tick sweeps stale entries.
 In the browser, typing is reported from the composer's user-edit handler
 (`typingSignal.useComposerEditWithTyping`, which ChatInput calls only for the
 user's own edits), not from the draft store: the store keeps one identity and a
-session switch writes it too. The collab strip's `usePresenceReporter` listens to
+session switch writes it too. While a plain New is being created, the text typed is for
+the new chat and is not reported for the one still shown. The collab strip's `usePresenceReporter` listens to
 that content-free signal and sends `typing`, then `viewing` after
 `TYPING_HOLD_MS` without a keystroke.
 

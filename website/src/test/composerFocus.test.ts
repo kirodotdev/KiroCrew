@@ -60,6 +60,15 @@ describe('focusComposerDuringCreate', () => {
     expect(composer.selectionStart).toBe('an old draft'.length)
   })
 
+  it('leaves a draft with something staged alone: it stays in the old chat, and so would the letters', () => {
+    const box = document.body.appendChild(document.createElement('div'))
+    onTestFinished(() => box.remove())
+    box.setAttribute('data-composer-staged', '')
+    box.appendChild(composer)
+    focusComposerDuringCreate()
+    expect(document.activeElement).not.toBe(composer)
+  })
+
   it('leaves a field the person types in, a touch device and split panes alone', () => {
     const field = document.body.appendChild(document.createElement('input'))
     onTestFinished(() => field.remove())

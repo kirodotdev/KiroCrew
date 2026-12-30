@@ -35,7 +35,9 @@ export function noteComposerSent(sessionKey: string | null): void {
  *  ChatInput calls its `onChange` only for the user's own edits (typing, paste,
  *  undo, picker inserts), never for a draft a session switch restores, so that
  *  handler is the one signal that means "someone is typing". The draft store
- *  itself is not: its identity never changes, and a restore writes it too. */
-export function useComposerEditWithTyping(edit: (value: string) => void): (value: string) => void {
-  return useCallback((value: string) => { noteComposerInput(value.trim() === ''); edit(value) }, [edit])
+ *  itself is not: its identity never changes, and a restore writes it too.
+ *  While a plain New is *creating*, the text is for the chat to come and the composer
+ *  still shows the old one, whose teammates must not be told someone types there. */
+export function useComposerEditWithTyping(edit: (value: string) => void, creating = false): (value: string) => void {
+  return useCallback((value: string) => { if (!creating) noteComposerInput(value.trim() === ''); edit(value) }, [edit, creating])
 }

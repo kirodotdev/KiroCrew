@@ -62,4 +62,15 @@ describe('withChatTitles', () => {
     await vi.advanceTimersByTimeAsync(3000)
     expect(await asked).toEqual([''])
   })
+
+  it('waits for both lists together no longer than for one', async () => {
+    vi.useFakeTimers()
+    const read = {
+      chats: () => new Promise<unknown>(resolve => { setTimeout(() => resolve(CHATS), 2900) }),
+      bots: () => new Promise<never>(() => undefined),
+    }
+    const asked = names([holder('turn', BOT_KEY)], read)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(await asked).toEqual(['gardener'])
+  })
 })

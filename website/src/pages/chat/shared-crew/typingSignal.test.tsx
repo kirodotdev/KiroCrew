@@ -21,11 +21,11 @@ afterEach(() => {
 })
 
 /** The page's composer edit handler wired to the collab strip's reporter. */
-function useComposerWithPresence(edit: (v: string) => void, sessionKey = 's1') {
+function useComposerWithPresence(edit: (v: string) => void, sessionKey = 's1', creating = false) {
   const { noteTyping, noteSent } = usePresenceReporter(sessionKey, true)
   useEffect(() => composerTypingSignal.subscribe(noteTyping), [noteTyping])
   useEffect(() => composerTypingSignal.subscribeSent(noteSent), [noteSent])
-  return useComposerEditWithTyping(edit)
+  return useComposerEditWithTyping(edit, creating)
 }
 
 describe('composer typing signal', () => {
@@ -37,6 +37,19 @@ describe('composer typing signal', () => {
     expect(edit).toHaveBeenCalledWith('secret draft')
     expect(sent.map(f => f.activity)).toEqual(['viewing', 'typing'])
     expect(JSON.stringify(sent)).not.toContain('secret draft')
+  })
+
+  it('text for a chat that is being created is not typing in the one still shown', () => {
+    const edit = vi.fn()
+    const { result, rerender } = renderHook(({ creating }) => useComposerWithPresence(edit, 's1', creating), { initialProps: { creating: true } })
+    act(() => { vi.advanceTimersByTime(MIN_SPACING_MS) })
+    act(() => { result.current('for the new chat') })
+    act(() => { vi.advanceTimersByTime(MIN_SPACING_MS) })
+    expect(edit).toHaveBeenCalledWith('for the new chat')
+    expect(sent.map(f => f.activity)).toEqual(['viewing'])
+    rerender({ creating: false })
+    act(() => { result.current('here again') })
+    expect(sent.map(f => f.activity)).toEqual(['viewing', 'typing'])
   })
 
   it('a draft written straight to the store is not typing', () => {
