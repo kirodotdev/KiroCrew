@@ -64,6 +64,7 @@ vi.mock('../components/AppIcon', () => ({ default: () => <div data-testid="app-i
 
 import AppDetailPage from '../pages/AppDetailPage'
 import { i18next } from '../i18n/all'
+import { i18nT } from '../i18n/t'
 import { stubAppConfirm } from './appConfirmStub'
 
 /** Not one of the first-party names in APP_MANIFEST_KEY, so display name,
@@ -665,6 +666,29 @@ describe('AppDetailPage — uncovered surfaces', () => {
     await waitFor(() => expect(enableApp).toHaveBeenCalledWith(NAME, true, undefined, false))
   })
 
+  it.each([
+    [['/api/channels/*/agents/*/approve'], true],
+    [['/api/chat'], false],
+  ])('names Channels on the page and in the consent dialog only when a declared path admits the approve route: %j', async (api, shown) => {
+    getApp.mockResolvedValue(installedApp({
+      enabled: false,
+      sessionApprovalConsentPending: true,
+      manifest: { displayName: 'Ledger Lens', permissions: { sessionApproval: true, api } },
+    }))
+    renderDetail()
+    await loaded()
+
+    const what = /Where its paths reach Channels, it can approve or deny agents' tool prompts/
+    const lasting = /That trust stays after the app is turned off or removed/
+    expect(screen.queryAllByText(what)).toHaveLength(shown ? 1 : 0)
+    expect(screen.queryAllByText(lasting)).toHaveLength(shown ? 1 : 0)
+    fireEvent.click(screen.getByRole('button', { name: 'Enable and allow chat control' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(/Can send messages and choose response options/)).toBeInTheDocument()
+    expect(within(dialog).queryAllByText(what)).toHaveLength(shown ? 1 : 0)
+    expect(within(dialog).queryAllByText(lasting)).toHaveLength(shown ? 1 : 0)
+  })
+
   it('names the member threads in the consent dialog when the manifest widens to them', async () => {
     // An update that only adds `memberThreads` to a held grant leaves the app
     // disabled pending re-consent; on a trusted repository this dialog is the
@@ -929,6 +953,133 @@ describe('AppDetailPage — uncovered surfaces', () => {
     }))
     expect(await screen.findByText('Approved: /api/memory, log. The app can use them now.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve new permissions' })).not.toBeInTheDocument()
+  })
+
+  // An update's added path asks for no consent dialog, so the box that holds it is where
+  // the owner reads the two sentences the install and enable dialogs show. One row per
+  // input of that box: the app, then how many times each sentence shows in the box and on
+  // the whole page (the Permissions card shows them for a declared path, held or not).
+  const CH = '/api/channels'
+  const ROUTE = '/api/channels/*/agents/*/approve'
+  type HeldOptions = { approved?: string[]; grant?: unknown; events?: string[]; approvedEvents?: string[]; perms?: Dict; app?: Dict }
+  /** An installed app with the grant (JSON true unless `grant` says otherwise; `undefined` leaves the key out) and `/api/chat` approved. */
+  const heldApp = (api: string[], { approved = ['/api/chat'], events, approvedEvents = [], perms, app, ...o }: HeldOptions = {}): Dict => ({
+    manifest: { displayName: 'Ledger Lens', permissions: { api, ...('grant' in o ? (o.grant === undefined ? {} : { sessionApproval: o.grant }) : { sessionApproval: true }), ...(events ? { events } : {}), ...perms } },
+    approvedGrants: { api: approved, events: approvedEvents },
+    ...app,
+  })
+  const HELD_BOX_ROWS: [string, Dict | null, number, number][] = [
+    ['A grant, held approve route', heldApp(['/api/chat', ROUTE]), 1, 2],
+    ['B grant, held /api/channels', heldApp(['/api/chat', CH]), 1, 2],
+    ['C grant, held one-channel entry', heldApp(['/api/chat', '/api/channels/0a1b2c3d/agents/*/approve']), 1, 2],
+    ['D grant, held exact entry', heldApp(['/api/chat', '=/api/channels/0a1b2c3d/agents/4e5f6a7b/approve']), 1, 2],
+    ['E grant, held catch-all /api/*', heldApp(['/api/chat', '/api/*']), 1, 2],
+    ['F grant, Channels approved before, /api/memory held', heldApp(['/api/chat', CH, '/api/memory'], { approved: ['/api/chat', CH] }), 0, 1],
+    ['G no grant, held /api/channels', heldApp(['/api/chat', CH], { grant: undefined }), 0, 0],
+    ['H grant, held presets path', heldApp(['/api/chat', '/api/channels/presets']), 0, 0],
+    ['I grant, held path outside Channels', heldApp(['/api/chat', '/api/memory']), 0, 0],
+    ['J grant and Channels, nothing held', heldApp(['/api/chat', CH], { approved: ['/api/chat', CH] }), 0, 1],
+    ['K not installed (registry row only)', null, 0, 1],
+    ['L disabled app, grant, held /api/channels', heldApp(['/api/chat', CH], { app: { enabled: false } }), 1, 2],
+    ['M disabled, consent pending, held /api/channels', heldApp(['/api/chat', CH], { app: { enabled: false, sessionApprovalConsentPending: true } }), 1, 2],
+    ['N grant, held Channels + attach + inner star + event', heldApp(['/api/chat', CH, '=/api/hosts/attached', '/api/crons/*/enable'], { events: ['slots:own', 'log'], approvedEvents: ['slots:own'] }), 1, 2],
+    ['O grant, Channels approved, only an event held', heldApp(['/api/chat', CH], { approved: ['/api/chat', CH], events: ['log'] }), 0, 1],
+    ['P grant written as the text true, held /api/channels', heldApp(['/api/chat', CH], { grant: 'true' }), 0, 1],
+    ['Q grant, Channels declared, no stored approvals at all', heldApp(['/api/chat', CH], { app: { approvedGrants: undefined } }), 0, 1],
+    ['R grant, held agent id of another form', heldApp(['/api/chat', '/api/channels/*/agents/main/approve']), 0, 0],
+    ['S grant false, held /api/channels', heldApp(['/api/chat', CH], { grant: false }), 0, 0],
+    ['T grant, memberThreads, held /api/channels', heldApp(['/api/chat', CH], { perms: { memberThreads: true } }), 1, 2],
+    ['c01 trailing slash /api/channels/', heldApp(['/api/chat', '/api/channels/']), 0, 0],
+    ['c02 upper case /API/Channels', heldApp(['/api/chat', '/API/Channels']), 0, 0],
+    ['c03 /api/channels*', heldApp(['/api/chat', '/api/channels*']), 1, 2],
+    ['c04 /api/channel*', heldApp(['/api/chat', '/api/channel*']), 1, 2],
+    ['c05 /api/c*', heldApp(['/api/chat', '/api/c*']), 1, 2],
+    ['c06 /api', heldApp(['/api/chat', '/api']), 1, 2],
+    ['c07 /*', heldApp(['/api/chat', '/*']), 1, 2],
+    ['c08 bare *', heldApp(['/api/chat', '*']), 1, 2],
+    ['c09 /api/channels/*', heldApp(['/api/chat', '/api/channels/*']), 1, 2],
+    ['c10 /api/channels/*/agents', heldApp(['/api/chat', '/api/channels/*/agents']), 1, 2],
+    ['c11 /api/channels/*/agents/*', heldApp(['/api/chat', '/api/channels/*/agents/*']), 1, 2],
+    ['c12 route + trailing slash', heldApp(['/api/chat', `${ROUTE}/`]), 0, 0],
+    ['c13 route + /*', heldApp(['/api/chat', `${ROUTE}/*`]), 1, 2],
+    ['c14 route cut with star: .../approv*', heldApp(['/api/chat', '/api/channels/*/agents/*/approv*']), 1, 2],
+    ['c15 longer: route/extra', heldApp(['/api/chat', `${ROUTE}/extra`]), 0, 0],
+    ['c16 shorter sibling: /api/channel', heldApp(['/api/chat', '/api/channel']), 0, 0],
+    ['c17 sibling route: .../agents/*/steer', heldApp(['/api/chat', '/api/channels/*/agents/*/steer']), 0, 0],
+    ['c18 encoded star %2A', heldApp(['/api/chat', '/api/channels/%2A/agents/%2A/approve']), 0, 0],
+    ['c19 encoded slash', heldApp(['/api/chat', '/api%2Fchannels']), 0, 0],
+    ['c20 query on the entry', heldApp(['/api/chat', '/api/channels?x=1']), 0, 0],
+    ['c21 route with a query', heldApp(['/api/chat', `${ROUTE}?x=1`]), 0, 0],
+    ['c22 spaces around the entry', heldApp(['/api/chat', '  /api/channels  ']), 1, 2],
+    ['c23 tab and newline around the route', heldApp(['/api/chat', '\t/api/channels/*/agents/*/approve\n']), 1, 2],
+    ['c24 exact =/api/channels', heldApp(['/api/chat', '=/api/channels']), 0, 0],
+    ['c25 exact with stars (read literally)', heldApp(['/api/chat', '=/api/channels/*/agents/*/approve']), 0, 0],
+    ['c26 upper-case hex id', heldApp(['/api/chat', '/api/channels/0A1B2C3D/agents/*/approve']), 0, 0],
+    ['c27 double star /api/channels/**', heldApp(['/api/chat', '/api/channels/**']), 0, 0],
+    ['c28 double slash //api/channels', heldApp(['/api/chat', '//api/channels']), 0, 0],
+    ['c29 id stem: /api/channels/0a1b*', heldApp(['/api/chat', '/api/channels/0a1b*']), 1, 2],
+    ['c30 id stem not hex: /api/channels/pre*', heldApp(['/api/chat', '/api/channels/pre*']), 0, 0],
+    ['c31 no leading slash: api/channels', heldApp(['/api/chat', 'api/channels']), 0, 0],
+    ['c32 three held, only the last reaches', heldApp(['/api/chat', '/api/memory', '/api/channels/presets', ROUTE]), 1, 2],
+    ['c33 three held, none reaches', heldApp(['/api/chat', '/api/memory', '/api/channels/presets', '/api/channels/*/agents/*/steer']), 0, 0],
+    ['c34 no path approved before (an empty stored api list)', heldApp([CH], { approved: [] }), 1, 2],
+    ['c35 approvedGrants without an api list', heldApp(['/api/chat', CH], { app: { approvedGrants: { events: [] } } }), 1, 2],
+    ['c36 route approved before, wider /api/channels held', heldApp(['/api/chat', ROUTE, CH], { approved: ['/api/chat', ROUTE] }), 1, 2],
+    ['c37 /api/channels approved before, the route held', heldApp(['/api/chat', CH, ROUTE], { approved: ['/api/chat', CH] }), 1, 2],
+    ['c38 /api/channels approved, /api/channels/ held', heldApp(['/api/chat', CH, '/api/channels/'], { approved: ['/api/chat', CH] }), 0, 1],
+    ['c39 /api/* approved before, presets held', heldApp(['/api/chat', '/api/*', '/api/channels/presets'], { approved: ['/api/chat', '/api/*'] }), 0, 1],
+    ['c40 grant 1', heldApp(['/api/chat', CH], { grant: 1 }), 0, 1],
+    ['c41 grant text yes', heldApp(['/api/chat', CH], { grant: 'yes' }), 0, 1],
+    ['c42 grant empty object', heldApp(['/api/chat', CH], { grant: {} }), 0, 1],
+    ['c43 grant null', heldApp(['/api/chat', CH], { grant: null }), 0, 0],
+    ['c44 grant text True', heldApp(['/api/chat', CH], { grant: 'True' }), 0, 1],
+    ['c45 grant list [true]', heldApp(['/api/chat', CH], { grant: [true] }), 0, 1],
+    ['c46 only memberThreads, no grant', heldApp(['/api/chat', CH], { grant: undefined, perms: { memberThreads: true } }), 0, 0],
+    ['c47 app off, no grant, held /api/channels', heldApp(['/api/chat', CH], { grant: undefined, app: { enabled: false } }), 0, 0],
+    ['c48 app off, grant, held presets', heldApp(['/api/chat', '/api/channels/presets'], { app: { enabled: false } }), 0, 0],
+    ['c49 enabled, consent pending, held /api/channels', heldApp(['/api/chat', CH], { app: { sessionApprovalConsentPending: true } }), 1, 2],
+    ['c50 update holds only events, no Channels path', heldApp(['/api/chat'], { events: ['log', 'slots:own'] }), 0, 0],
+    ['c51 update holds only events, Channels never approved (not declared)', heldApp(['/api/chat'], { events: ['log'] }), 0, 0],
+    ['c52 no grant, held route + attach + inner star + events', heldApp(['/api/chat', CH, '=/api/hosts/attached', '/api/crons/*/enable'], { grant: undefined, events: ['slots:own', 'log'], approvedEvents: ['slots:own'] }), 0, 0],
+    ['c53 builtin origin, grant, held /api/channels', heldApp(['/api/chat', CH], { app: { origin: 'builtin' } }), 1, 2],
+    ['c54 tallest: 7 held paths, 4 held events, grant', heldApp(['/api/chat', CH, '=/api/hosts/attached', '/api/crons/*/enable', '/api/memory', '/api/sessions', '/api/artifacts', '/api/knowledge'], { events: ['log', 'slots:own', 'cron', 'apps'] }), 1, 2],
+    // No row above reaches the box's other plain-words rule, the hosts-attach path, on its own.
+    ['x01 grant, held hosts-attach path, no Channels path', heldApp(['/api/chat', '=/api/hosts/attached']), 0, 0],
+  ]
+  it.each(HELD_BOX_ROWS)('names Channels in the held-paths box as the row says: %s', async (_row, app, inBox, onPage) => {
+    if (app === null) {
+      listRegistry.mockResolvedValue({ apps: [registryRow({ manifest: { permissions: { sessionApproval: true, api: ['/api/chat', CH] } } })], serverPlatform: { os: 'linux', arch: 'arm64' } })
+    } else getApp.mockResolvedValue(installedApp(app))
+    renderDetail()
+    await loaded()
+
+    // Each sentence by its whole text, as the catalog has it: an element whose own text holds more or less is not one.
+    const what = i18nT('components.appstore.trustAppModal.session_approval_channels')
+    const lasting = i18nT('components.appstore.trustAppModal.session_approval_channels_lasting')
+    expect(`${what} ${lasting}`).toMatch(/^Where its paths reach Channels, .* for that channel\. That trust stays after .* Kiro Crew restarts, .* across restarts\.$/)
+    // The held-paths box is the status box that lists what waits as chips.
+    const box = [...document.querySelectorAll<HTMLElement>('[role="status"]')].find(el => el.querySelector('code')) ?? null
+    const inside = (text: string) => (box ? within(box).queryAllByText(text) : [])
+    expect(inside(what)).toHaveLength(inBox)
+    expect(inside(lasting)).toHaveLength(inBox)
+    expect(screen.queryAllByText(what)).toHaveLength(onPage)
+    expect(screen.queryAllByText(lasting)).toHaveLength(onPage)
+    if (box && app?.enabled !== false) expect(within(box).getByRole('button', { name: 'Approve new permissions' })).toBeEnabled()
+    if (!inBox) return
+    // Place: under every held path and the block's two older plain-words lines, above the
+    // held events and the box's closing note. A part the row does not show is left out.
+    const text = box!.textContent!
+    const permissions = (app!.manifest as { permissions: { api: string[] } }).permissions
+    const approved = (app!.approvedGrants as { api?: string[] } | undefined)?.api ?? []
+    const parts = [
+      'API access: lets the app call', ...permissions.api.filter(path => !approved.includes(path)),
+      'attach a machine you already have over SSH', 'A * in the middle of a path',
+      what, lasting,
+      'WebSocket events: lets the app receive or send', 'you can stop Ledger Lens using them by disabling it',
+    ].filter(part => text.includes(part))
+    expect(parts).toEqual(expect.arrayContaining(['API access: lets the app call', what, lasting]))
+    const at = parts.map(part => text.indexOf(part))
+    expect(at).toEqual([...at].sort((x, y) => x - y))
   })
 
   it('lists a held-back composer button and approves its grant entry', async () => {
@@ -1631,9 +1782,9 @@ describe('AppDetailPage — uncovered surfaces', () => {
     expect(screen.getByText('ledger.updated')).toBeInTheDocument()
     expect(screen.getByText('MCP Tools')).toBeInTheDocument()
     expect(screen.getByText('ledger_query')).toBeInTheDocument()
-    expect(screen.getByText('Storage: yes')).toBeInTheDocument()
-    expect(screen.getByText('Cron: yes')).toBeInTheDocument()
-    expect(screen.getByText('Network: yes')).toBeInTheDocument()
+    expect(screen.getByText('Keep data of its own')).toBeInTheDocument()
+    expect(screen.getByText('Run on a schedule')).toBeInTheDocument()
+    expect(screen.getByText('Use the network')).toBeInTheDocument()
     expect(screen.getByText(/Memory:/)).toBeInTheDocument()
     expect(screen.getByText(/Can send messages and choose response options in your chats/)).toBeInTheDocument()
     expect(screen.getByText('Chat approval modes it can set')).toBeInTheDocument()

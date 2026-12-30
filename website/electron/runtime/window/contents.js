@@ -374,12 +374,28 @@ function setupWindowContents(deps, win, windowBackendUrl) {
       getAppOrigin: () => windowBackendUrl,
       log: deps.glog,
     });
+    // An allowed same-origin pop-out on a route runs the dashboard, so its
+    // unsaved edit has to count at Quit too (#59548). Electron gives a
+    // window.open child no preload, so it gets one of ONE setter
+    // (popout-preload.js). A blob: window (a widget's own page) gets none.
+    const popoutPreload = deps.path.join(deps.dirname, "popout-preload.js");
+    const withPopoutPreload = (result, details) => {
+      const url = details && details.url;
+      if (!result || result.action !== "allow" || typeof url !== "string" || !/^https?:/i.test(url)) return result;
+      return { ...result, overrideBrowserWindowOptions: { webPreferences: { preload: popoutPreload } } };
+    };
     const armWindowOpen = (contents, guard) => {
-      contents.setWindowOpenHandler((details) => windowOpenHandler(details, contents));
+      contents.setWindowOpenHandler((details) => withPopoutPreload(windowOpenHandler(details, contents), details));
       contents.on("will-navigate", guard);
       contents.on("will-redirect", redirectGuard);
       contents.on("did-create-window", (child, details) => {
         const openedOnBlob = typeof details?.url === "string" && details.url.startsWith("blob:");
+        // A /popout/ window runs the dashboard, composer snip included, so it is
+        // a capture surface bound to this window's origin, granted only while it
+        // shows a pop-out page. Any other child (blob:, a preview) is not.
+        if ((0, deps.isPopoutUrl)(details?.url, windowBackendUrl)) {
+          (0, deps.registerCaptureSurface)(child.webContents, windowBackendUrl, { popout: true });
+        }
         armWindowOpen(child.webContents, openedOnBlob ? blobPopoutNavigationGuard : navigationGuard);
       });
     };

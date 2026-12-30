@@ -66,7 +66,8 @@ class Ask:
     seen: "tuple[int, int]"
     #: When, on the gateway loop's clock. The time a fast run may take counts from here.
     at: float
-    #: The app the person had in front (a ``FrontApp``). It says what the words are about, and
+    #: The app the person had in front (a ``FrontApp``, and once their turn starts what may be
+    #: said of it, a ``PromptFront``). It says what the words are about, and
     #: decides nothing: each call checks its target as it is then.
     front: Any = None
     #: A fast run may do it: the person said or typed the words, and did not click an answer.
@@ -156,6 +157,9 @@ async def begin(turn: Any) -> bool:
     ask = _asked(turn)
     if ask is None and not _is_new_request(turn):
         return False
+    if ask is not None:
+        # From here on the ask names its app as judged now, for the prompt and a fast run.
+        ask = await ask.agent.judged(ask)
     run = ask and await ask.agent.begin(turn.slot, ask)
     if run is not None:
         turn._desktop_began = (ask, run)
@@ -202,8 +206,7 @@ async def _run(turn: Any, ask: Ask, began: Any) -> Any:
         return None
     if turn.is_slash or not ask.fast or not _person_asked(turn):
         return None
-    app = ask.front
-    front = app and moves.AppName(app.name, app.bundle_id, True, app.pid, app.window_id)
+    front = ask.front.target
     from kiro_crew.decisions import gate
 
     caps = gate.capabilities()
@@ -276,10 +279,9 @@ async def _settle(turn: Any, outcome: Any) -> bool:
 
 def _request_is_over(slot: Any) -> None:
     """Drop the entry the panel's ask queued: no later message is that request."""
-    from kiro_crew.dashboard.handlers.computer_use_desktop_agent import CONTEXT_SOURCE as SOURCE
+    from kiro_crew.dashboard.handlers.computer_use_desktop_agent import drop_request
 
-    queue = slot._pending_context
-    queue[:] = [entry for entry in queue if entry.get("source") != SOURCE]
+    drop_request(slot)
 
 
 def summary(request: str, outcome: Any) -> str:

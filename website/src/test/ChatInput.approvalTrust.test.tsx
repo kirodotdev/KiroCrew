@@ -172,6 +172,23 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(await screen.findByTestId('approval-receipt')).toHaveTextContent('ApprovedTrusted all tools until this chat ends')
   })
 
+  it('a command only its base grant covers is shown whole and offers no exact row', async () => {
+    // `./build.sh` refuses the exact grant every time; `git` still takes its own.
+    const state = stateWithApproval()
+    const meta = state.chat!.messages[1].meta!
+    delete meta.full_command
+    delete meta.trust_command_grantable
+    Object.assign(meta, { tool_input: '{"command":"git status && ./build.sh"}', shown_command: 'git status && ./build.sh', base_command: 'git,./build.sh', trust_base_grantable: '1' })
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
+    expect(screen.getByTestId('approval-command')).toHaveTextContent('git status && ./build.sh')
+    openTrust()
+    const rows = screen.getAllByRole('menuitem').map(rowLabel)
+    expect(rows).not.toContain('This exact command')
+    const base = rows.find(row => row?.startsWith('Any git'))
+    clickTrustRow(base!)
+    await waitFor(() => expect(api.approveChatSlot).toHaveBeenCalledWith('slot-1', 'trust_base', expect.objectContaining({ request_id: 'ap-123', pattern: 'git *,./build.sh *' })))
+  })
+
   it('choosing a lifetime disarms the all-tools row', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
     openTrust()
@@ -210,8 +227,8 @@ describe('ChatInput approval Trust menu and receipts', () => {
   })
 
   it.each([
-    ['This exact command', 'ApprovedTrusted ls /tmp until this chat ends'],
-    ['Any ls command', 'ApprovedTrusted any ls command until this chat ends'],
+    ['This exact command', 'ApprovedTrusted ls /tmp until this chat ends, or until Kiro Crew restarts'],
+    ['Any ls command', 'ApprovedTrusted any ls command until this chat ends, or until Kiro Crew restarts'],
     ['Read-only commands', 'ApprovedTrusted read-only commands until this chat ends'],
   ])('after %s, one line says what was granted and that it ends with the session', async (row, line) => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
@@ -698,14 +715,14 @@ describe('ChatInput approval Trust menu and receipts', () => {
   })
 
   it('a one-shot receipt does not show under the next request when the resolve frame lands first', async () => {
-    // Two requests in the slot; the card shows the last. This tab's own
+    // Two requests in the slot; the card shows the first. This tab's own
     // approval_resolved frame moves the card to the other one before the
     // HTTP reply, so "Allowed once" would sit under a card still waiting.
     const state = stateWithApproval()
     const msgs = state.chat!.messages as unknown as { role: string; content: string; meta: Record<string, unknown> }[]
     const r1 = msgs[1]
     const r0 = { ...r1, content: 'Running: ls /var', meta: { ...r1.meta, approval_id: 'ap-100', mid: 'mid-100', request_id: 'req-100', tool_call_id: 'tc-0', tool_input: '{"command":"ls /var"}', full_command: 'ls /var' } }
-    msgs.splice(1, 0, r0)
+    msgs.push(r0)
     const store = createTestStore(state)
     vi.mocked(api.decideApproval).mockImplementationOnce(async () => {
       act(() => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' })) })
@@ -747,8 +764,8 @@ describe('ChatInput approval Trust menu and receipts', () => {
     const state = stateWithApproval()
     const rows = state.chat!.messages as unknown as { role: string; content: string; meta: Record<string, unknown> }[]
     const native = rows[1]
-    // Earlier in the slot: the card shows the newest pending row, the native one.
-    rows.splice(1, 0, {
+    // Later in the slot: the card shows the oldest pending row, the native one.
+    rows.push({
       role: 'permission', content: 'Running: ls /var',
       meta: { ...native.meta, mid: undefined, tool_call_id: 'tc-2', tool_input: '{"command":"ls /var"}', full_command: 'ls /var', registry: 'coordinator', approval_target: { origin: 'coordinator', id: native.meta.approval_id, slot: 'slot-1', instance: 'inst-b' } },
     })
@@ -772,7 +789,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
   })
 
   it('an armed all-tools row does not carry over to the next request in the same session', () => {
-    // The card stays mounted when the next request arrives in the same slot, so
+    // The card stays mounted when the next request takes it in the same slot, so
     // the menu's first-click consent must belong to the request it was given on.
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
@@ -781,6 +798,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(screen.getByText('Click again to confirm — every tool runs without asking')).toBeInTheDocument()
     act(() => {
       store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: 'Running: ls /var', meta: { approval_id: 'ap-456', mid: 'mid-456', tool_input: '{"command":"ls /var"}', is_shell: '1', full_command: 'ls /var', base_command: 'ls', trust_command_grantable: '1', trust_base_grantable: '1', trust_grantable: '1', tool_call_id: 'tc-2' } }))
+      store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' }))
     })
     expect(screen.getByTestId('approval-command')).toHaveTextContent('ls /var')
     expect(screen.queryByText('Click again to confirm — every tool runs without asking')).not.toBeInTheDocument()
@@ -944,6 +962,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     act(() => { first.scrollTop = 400; fireEvent.scroll(first) })
     act(() => {
       store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: 'Running: ls /var', meta: { approval_id: 'ap-456', mid: 'mid-456', tool_input: '{"command":"ls /var"}', is_shell: '1', full_command: 'ls /var', base_command: 'ls', trust_command_grantable: '1', trust_base_grantable: '1', trust_grantable: '1', tool_call_id: 'tc-2' } }))
+      store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' }))
     })
     const next = screen.getByTestId('approval-command')
     expect(next).toHaveTextContent('ls /var')
@@ -1068,6 +1087,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(first).toHaveAttribute('data-more-above')
     act(() => {
       store.dispatch(sseChatMessage({ slot: 'slot-1', role: 'permission', content: 'Running: ls /var', meta: { approval_id: 'ap-456', mid: 'mid-456', tool_input: '{"command":"ls /var"}', is_shell: '1', full_command: 'ls /var', base_command: 'ls', trust_command_grantable: '1', trust_base_grantable: '1', trust_grantable: '1', tool_call_id: 'tc-2' } }))
+      store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' }))
     })
     const next = screen.getByTestId('approval-request-region')
     expect(next).not.toBe(first)
@@ -1132,10 +1152,10 @@ describe('ChatInput approval Trust menu and receipts', () => {
     const store = createTestStore(state)
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     await waitFor(() => expect(screen.getByTestId('approval-card-motion')).not.toHaveAttribute('data-settling'), CARD_FADE_SETTLED)
-    // The newest request holds the card; the older one waits behind it.
-    expect(screen.getByTestId('approval-command')).toHaveTextContent('ls /var')
-    act(() => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-456', slot: 'slot-1', mid: 'mid-456' }, decision: 'approved' })) })
+    // The oldest request holds the card; the newer one waits behind it.
     expect(screen.getByTestId('approval-command')).toHaveTextContent('ls /tmp')
+    act(() => { store.dispatch(resolveApprovalRow({ target: { origin: 'native', id: 'ap-123', slot: 'slot-1', mid: 'mid-123' }, decision: 'approved' })) })
+    expect(screen.getByTestId('approval-command')).toHaveTextContent('ls /var')
     const next = screen.getByTestId('approval-card-motion')
     expect(next).toHaveAttribute('data-settling')
     expect(next.inert).toBe(true)

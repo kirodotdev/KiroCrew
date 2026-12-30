@@ -194,6 +194,23 @@ def resolve_bridge(server: str, doc: dict[str, Any]) -> tuple[str, dict[str, str
     return url, headers
 
 
+def resolve_headers_helper(server: str, doc: dict[str, Any]) -> list[str] | None:
+    """The snapshot's ``headers_helper`` argv, ``None`` when it names none, or a refusal."""
+    helper = doc.get("headers_helper")
+    if helper is None:
+        return None
+    # The rule of ``remote_sign_in.helper_argv`` (inline: the shim stays import-light): a
+    # program, then string arguments; an empty one is real (``sh -c '..' "" account``).
+    if not (
+        isinstance(helper, list)
+        and helper
+        and helper[0]
+        and all(isinstance(a, str) for a in helper)
+    ):
+        _refuse(server, "its launch snapshot has a malformed headers helper")
+    return list(helper)
+
+
 def _resolve_snapshot(
     argv: list[str], environ: dict[str, str]
 ) -> tuple[str, dict[str, Any], dict[str, str]]:
@@ -446,8 +463,14 @@ def _spawn_child(argv: list[str], env: dict[str, str]) -> NoReturn:
     if resolved is None:
         _unstartable(argv[0], FileNotFoundError(errno.ENOENT, "not found on its PATH"))
     windows_bind_children_to_self()
+    # Imported here: only this Windows hand-off needs it. A ``wsl.exe -- <server>``
+    # starts with ``-e``, so its args reach Linux as given, as the gateway starts it.
+    from kiro_crew.deploy.engine import wsl_exec_argv
+
     try:
-        proc = subprocess.Popen([resolved, *argv[1:]], env=env, stdin=0, stdout=1, stderr=2)
+        proc = subprocess.Popen(
+            wsl_exec_argv([resolved, *argv[1:]]), env=env, stdin=0, stdout=1, stderr=2
+        )
     except OSError as exc:
         _unstartable(argv[0], exc)
     try:
@@ -471,6 +494,26 @@ def main(argv: list[str] | None = None) -> NoReturn:
         from kiro_crew.kas_connection_bridge import run_connection_bridge
 
         raise SystemExit(run_connection_bridge(doc, server=server))
+    if "share" in doc:
+        # A remote server the gateway shares across runtimes: this process relays to
+        # the gateway, which holds the one upstream session (kas_share_bridge).
+        port, share, token = doc.get("port"), doc.get("share"), doc.get("share_token")
+        if not (
+            isinstance(port, int)
+            and isinstance(share, str)
+            and share
+            and isinstance(token, str)
+            and token
+        ):
+            _refuse(server, "its launch snapshot names no shared session")
+        resolve_bridge(server, {"url": doc.get("url"), "headers": {}})
+        resolve_headers_helper(server, doc)
+        from kiro_crew._ssl_compat import _ensure_ssl_certs
+        from kiro_crew.kas_share_bridge import run_share_bridge
+
+        _ensure_ssl_certs()
+        windows_bind_children_to_self()
+        raise SystemExit(run_share_bridge(doc, server=server))
     if "url" in doc:
         # A remote server whose headers stayed local: this process becomes the
         # stdio server the engine talks to, and adds them to every request.
@@ -480,8 +523,14 @@ def main(argv: list[str] | None = None) -> NoReturn:
         from kiro_crew.kas_http_bridge import run_bridge
 
         url, headers = resolve_bridge(server, doc)
+        helper = resolve_headers_helper(server, doc)
         _ensure_ssl_certs()
-        raise SystemExit(run_bridge(url, headers, server=server))
+        if helper is None:
+            raise SystemExit(run_bridge(url, headers, server=server))
+        # The helpers this bridge starts die with it on Windows, as a stdio
+        # launcher's child does (a no-op elsewhere); each run keeps its tree Job.
+        windows_bind_children_to_self()
+        raise SystemExit(run_bridge(url, headers, server=server, headers_helper=helper))
     launch, env = _stdio_launch(server, doc, environ)
     if os.name == "nt":
         _spawn_child(launch, env)

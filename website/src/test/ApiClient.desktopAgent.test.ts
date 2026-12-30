@@ -40,7 +40,22 @@ const lastCall = () => {
   return { url, method: init?.method, body: init?.body ? JSON.parse(String(init.body)) : undefined }
 }
 
+describe('api.forgetDesktopAgentContext', () => {
+  it('names the context alone, on the summon route', async () => {
+    fetchMock.mockResolvedValue(res(200, { front_app: null }))
+    await api.forgetDesktopAgentContext(7)
+    expect(lastCall()).toMatchObject({ method: 'POST', body: { forget: 7 } })
+    expect(lastCall().url).toContain('/api/computer-use/desktop-agent/summon')
+  })
+})
+
 describe('api.askDesktopAgent', () => {
+  it('names what the panel showed of the front app, and never its name', async () => {
+    fetchMock.mockResolvedValue(res(200, { slot: 'desktop-1', session_key: 'session-1' }))
+    await api.askDesktopAgent(false, 'send-1', undefined, { id: 'c1', selection: false, document: 'budget.xlsx', read: 1 })
+    expect(lastCall().body).toEqual({ new: false, send_id: 'send-1', clicked: false, context: { id: 'c1', selection: false, document: true } })
+  })
+
   it('posts the new flag and answers the slot', async () => {
     fetchMock.mockResolvedValue(res(200, { slot: 'desktop-1', session_key: 'session-1' }))
     await expect(api.askDesktopAgent(true, 'send-1')).resolves.toEqual({ ok: true, slot: 'desktop-1', session_key: 'session-1', stops: 0 })
@@ -123,6 +138,20 @@ describe('desktopAgentAddressed', () => {
     fetchMock.mockResolvedValueOnce(res(200, { answer: 'reply' }))
     expect(await api.desktopAgentAddressed('what time is it', 'Done.', false)).toBe('reply')
     expect(lastCall().body).toEqual({ text: 'what time is it', last_line: 'Done.', spoke_recently: false })
+  })
+})
+
+describe('desktopAgentAddressed with no decision model', () => {
+  it('tells that nobody judged the words apart from every failure, which is a none', async () => {
+    fetchMock.mockResolvedValueOnce(res(200, { answer: 'unjudged' }))
+    expect(await api.desktopAgentAddressed('open Notes', '', false)).toBe('unjudged')
+    for (const failed of [res(500, { answer: 'unjudged' }), res(200, { answer: 'later' }), res(200, null)]) {
+      fetchMock.mockResolvedValueOnce(failed)
+      expect(await api.desktopAgentAddressed('open Notes', '', false)).toBe('none')
+    }
+    const { ADDRESSED_TEXT_MAX_CHARS } = await import('../api/client/browserAndComputerUse')
+    fetchMock.mockResolvedValueOnce(res(200, { answer: 'unjudged' }))
+    expect(await api.desktopAgentAddressed('x'.repeat(ADDRESSED_TEXT_MAX_CHARS + 1), '', false)).toBe('none')
   })
 })
 

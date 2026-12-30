@@ -1146,11 +1146,13 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     if not turn._agent_cancel_owed:
         # A stopped agent-started turn opens only to send its cancel: not a turn.
         if not _rerun:
+            from kiro_crew import worker_ended
             from kiro_crew.dashboard import mate_thread_wakes
 
             # The thread is active again, a saved prompt's depth-1 turn included,
             # so a Stop's hold ends: this turn's end delivers what was held.
             mate_thread_wakes.release_stop_hold(turn.state, slot.key)
+            worker_ended.forget(slot.key)
             from kiro_crew.dashboard import stop_report_hold
 
             # The sub-agent reports a Stop held follow this turn, as above. A /clear
@@ -1216,6 +1218,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         _crew_log_turn_no,
         _turn_start_mid or "",
         crew_api_chat_stream.sent_ids(turn),
+        getattr(slot, "_active_turn_session_key", ""),
     )
     crew_api_chat_list_events.publish_turn_started(turn.state, slot, _crew_log_turn_no)
     # The chat goes on, so the bell's note that it had stopped waits for nothing.

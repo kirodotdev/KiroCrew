@@ -28,7 +28,7 @@ import kiro_crew
 from kiro_crew import platform_compat
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir, data_home
-from kiro_crew.dashboard import entry_gate, system_windows_probes
+from kiro_crew.dashboard import dev_switches_at_start, entry_gate, system_windows_probes
 from kiro_crew.dashboard.state import (
     DashboardState,
 )
@@ -332,6 +332,11 @@ async def api_status(request: web.Request) -> web.Response:
             "mcp_events_at_start": _mcp_events_at_start(),
             # Whether this gateway runs bot messaging, which it starts at start only.
             "bot_messaging_at_start": _bot_messaging_at_start(),
+            # The Developer page's start-only config switches as this gateway read
+            # them at start (``dev_switches_at_start``); null before boot read them.
+            "dev_switches_at_start": dev_switches_at_start.at_start(),
+            # Whether those switches have a chat wake inbox on this running gateway.
+            "dev_switches_wake_inbox": dev_switches_at_start.wake_inbox_set(),
             # Whether config names a Slack v2 server: until it does, a restart starts none.
             "slack_v2_configured": slack_v2_configured,
             # Why the entry port was closed while the gateway runs; "" when it was not.

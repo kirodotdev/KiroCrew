@@ -31,18 +31,27 @@ round_comments() {
 # round_delta DIR RANGE: what the author changed since the last review, which read RANGE.
 # Git merges the change of RANGE onto the base of this run. What then differs from the code
 # of this run is the author's: a rebase, or a base that moved, leaves nothing. A conflict
-# leaves its markers on the old side, because how it was resolved is the author's too. Only
-# a conflict in the text leaves markers. In another one, such as a file the base deleted, git
-# keeps one side and nothing shows what the author chose, so that fails.
+# leaves its markers on the old side, because how it was resolved is the author's too. When
+# one side deleted a file that the other modified, the old side takes what the base has: its
+# file, or no file, so that a file only the author still has shows in full. In any other
+# conflict, such as a rename, nothing shows what the author chose, so that fails.
 round_delta() (
   . "$1/review-merge-base.sh"
   need "${2%%..*}"
   need "${2##*..}"
   need "$BASE_SHA"
-  merged="$(LC_ALL=C git --attr-source="$BASE_SHA" merge-tree --write-tree --messages \
+  export LC_ALL=C GIT_INDEX_FILE="$1/merged.index"
+  merged="$(git --attr-source="$BASE_SHA" merge-tree --write-tree --messages \
     --merge-base="${2%%..*}" "${RANGE%%..*}" "${2##*..}")" || [ "$?" -eq 1 ] || exit 1
-  ! grep '^CONFLICT (' <<< "$merged" | grep -qvE '^CONFLICT \((content|add/add)\)' || exit 1
-  round_patch "$(head -n 1 <<< "$merged")" "${RANGE##*..}" > "$1/delta.patch"
+  [ -z "$(grep '^CONFLICT (' <<< "$merged" | grep -vE '^CONFLICT \((content|add/add|modify/delete)\)')" ] || exit 1
+  git read-tree "$(head -n 1 <<< "$merged")" || exit 1
+  # `<mode> <object> <stage>TAB<path>`: stage 2 is the base's file, stage 3 the author's. Git
+  # left the author's file in the tree when there is no stage 2. It quotes an odd path on both
+  # ends of this pipe.
+  awk -F '\t' '/^$/ { exit } $1 ~ / 2$/ { base[$2] } $1 ~ / 3$/ && !($2 in base) { print $2 }' \
+    <<< "$merged" | git update-index --force-remove --stdin || exit 1
+  tree="$(git write-tree)" || exit 1
+  round_patch "$tree" "${RANGE##*..}" > "$1/delta.patch"
 )
 
 # round_fork DIR: where the pull request's own patch starts. RANGE starts there too, except

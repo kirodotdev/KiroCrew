@@ -84,6 +84,7 @@ def held(monkeypatch: pytest.MonkeyPatch, idle: "dict[str, float]") -> Iterator[
     monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
     monkeypatch.setattr(hold, "_HOLD", fresh)
     monkeypatch.setattr(panel, "preview_on", lambda: True)
+    monkeypatch.setattr(panel, "_allowed_now", lambda _front: True)
     yield fresh
     fresh.reset()
     identity.clear_lookups()
@@ -188,6 +189,17 @@ async def test_the_persons_ask_runs_and_no_agent_session_starts(held, armed, run
     assert not [row for row in record.window if "ending" in (row.get("meta") or {})]
     assert record.provider_calls == ()
     assert (held.snapshot().state, held.snapshot().reason) == (hold.RUN_IDLE, hold.REASON_DONE)
+
+
+@pytest.mark.asyncio
+async def test_an_app_the_settings_refuse_by_now_goes_to_no_fast_run_and_no_prompt(
+    held, armed, runs, monkeypatch
+) -> None:
+    monkeypatch.setattr(panel, "_allowed_now", lambda _front: False)
+    record = await _turn(setup=_asked(also=_builds_prompts))
+    assert runs.given == []
+    prompt = str(record.provider_calls)
+    assert panel.DESKTOP_AGENT_NO_LONGER_ALLOWED in prompt and "Mail" not in prompt
 
 
 @pytest.mark.asyncio

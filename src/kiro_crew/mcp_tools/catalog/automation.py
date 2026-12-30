@@ -40,7 +40,7 @@ _IDLE_SECONDS = {
     "type": "integer",
     "minimum": 15,
     "maximum": 86400,
-    "description": "Or repeat after N s quiet (24 wakes/4 h max).",
+    "description": "Or repeat N s after each wake (24 wakes/4 h).",
 }
 
 _SCHEDULE_DESCRIPTION = (
@@ -113,6 +113,11 @@ def schemas() -> list[dict[str, Any]]:
                         "type": "string",
                         "maxLength": 128,
                         "description": "Page cursor: the last id seen.",
+                    },
+                    "to": {
+                        "type": "string",
+                        "enum": ["self", "bot"],
+                        "description": "With kind=subscriptions: bot lists this Bot's.",
                     },
                 },
             },

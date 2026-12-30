@@ -170,6 +170,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _darwin_libproc_fd_bound _darwin_libproc_fd_handle _darwin_peer_is_loopback
         darwin_established_tcp_count _darwin_libc_sysctl _darwin_libc_sysctl_loaded
         _darwin_libc_sysctl_lock _darwin_sysctl_handle darwin_process_argv
+        _DARWIN_PROCARGS_ALIGN _darwin_procargs_tokens
         _darwin_tb_frequency _DARWIN_PTI_RESIDENT_SIZE_OFFSET darwin_resident_bytes_for_pid
         _DARWIN_PROC_PIDT_SHORTBSDINFO _DARWIN_PROC_BSDSHORTINFO_SIZE _DARWIN_PBSI_UID_OFFSET
         darwin_uid_for_pid
@@ -255,7 +256,9 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.platform_compat_trust": tuple("""
         _folded_env_allowlist env_key_allowed _TRUSTED_SYSTEM_BIN_DIRS _WINDOWS_BIN_SUFFIXES
-        _windows_system_dirs _FOLDERID_DOCUMENTS _POWERSHELL_USER_PROFILES windows_documents_dir
+        _windows_system_dirs _FOLDERID_DOCUMENTS _FOLDERID_DESKTOP _FOLDERID_DOWNLOADS _KF_FLAG_DONT_VERIFY
+        _POWERSHELL_USER_PROFILES
+        windows_documents_dir windows_known_folder
         windows_powershell_profile_paths windows_powershell_env _UNPINNED_TOOL_PROBED _log_tool_outside_trusted_dirs
         _WINDOWS_GIT_DIRS trusted_git_bin trusted_system_bin _trusted_bin_search
         trusted_system_bin_quiet _LOCAL_SYSTEM_BIN_DIR POSIX_DEFAULT_BIN_DIRS _UNTRUSTED_AWS_BIN_LOGGED
@@ -364,7 +367,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         kill_process_tree_async _signal_pinned_pid signal_pid_pinned terminate_popen_tree_pinned
         REAP_TIMEOUT_SECS _shares_own_process_group kill_popen_tree kill_and_reap
         _run_cleanup_shielded _isolated_group_of_live_child _discard_output_until_exit
-        terminate_and_reap terminate_and_reap_sync _end_windows_tree_survivors
+        _taskkill_encoding terminate_and_reap terminate_and_reap_sync _end_windows_tree_survivors
         _POST_KILL_DRAIN_SECS _STDLIB_RUN run_killing_tree_on_timeout
         stdlib_run_killing_tree_on_timeout run_stopping_own_tree_on_timeout
         _STOP_POLL_SECS _communicate_until_stopped _TREE_JOBS _TREE_JOBS_LOCK

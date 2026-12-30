@@ -16,7 +16,18 @@ import os
 import shutil
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.publish_provider import PublishProvider
@@ -409,6 +420,9 @@ class DefaultMcpToolingProvider:
     ) -> Dict[str, Optional[str]]:
         return {}
 
+    def mcp_share_now(self, server: str) -> str:
+        return "share"
+
     def folder_free_mcp_servers(self) -> FrozenSet[str]:
         return frozenset()
 
@@ -743,6 +757,20 @@ class DefaultDashboardContributor:
         # The public edition sends replies unchanged (no expiry footer / window
         # refresh — there is no challenge window in OSS).
         return text
+
+
+class DefaultFrontVerifier:
+    """Verifies nothing: ``signed`` mode on the trusted-front port admits no caller.
+
+    No header is declared and ``verify`` names nobody, so a ``safe_context_call``
+    fallback that degrades to the same answers cannot open the port.
+    """
+
+    def credential_headers(self) -> Tuple[str, ...]:
+        return ()
+
+    async def verify(self, headers: Mapping[str, str], *, entry: str) -> None:
+        return None
 
 
 class DefaultJailProvider:

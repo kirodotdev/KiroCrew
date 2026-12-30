@@ -36,7 +36,7 @@ settings; see [Where the layers stop](#where-the-layers-stop).
 
 | Layer | What it does | What it protects against |
 |---|---|---|
-| Interactive approval | Asks you before a tool call runs (opt-in; the default `auto` approves automatically) | A surprising or destructive action you did not intend |
+| Interactive approval | Asks you before a tool call runs (on in a dashboard chat and a Slack Code channel, opt-in on other messaging channels) | A surprising or destructive action you did not intend |
 | Denied-command rules | Refuses known-dangerous command shapes at Kiro Crew's own gate; the built-in rules ship off and you turn on the ones you want | Credential exfiltration, destructive and self-protection commands |
 | Filesystem gate | Refuses file-tool reads and writes of credential and settings paths | A tool reading `~/.aws` or rewriting your config |
 | Input validation | Checks every Kiro Crew tool call against a schema | Malformed or oversized tool input, hidden-character tricks |
@@ -64,12 +64,23 @@ around every capability the chosen harness has.
 
 ### Interactive approval
 
-Kiro Crew can pause before a tool call and ask you to approve it. Be clear about
-the **default**, because it is the opposite of what a security-minded reader
-expects: `agent.approval_mode` ships as `auto`, which **auto-approves** tool
-calls rather than prompting. Set `agent.approval_mode="interactive"` to make a
-tool call that is not already trusted pause and ask you first. The setting is
+Kiro Crew can pause before a tool call and ask you to approve it. The default
+depends on where the turn runs. A dashboard chat starts in **Normal**: file reads,
+searches, shell commands the gate recognizes as safe look-ups and the tools its agent
+pre-approves run without asking, and any other call shows an approval card and waits.
+A Git command asks even when it only reads, such as `git log`. The picker in the
+message box changes that chat, and **Settings › Chat › Sessions › Default Approval
+Mode** the mode new chats start in.
+
+A messaging channel does **not** ask by default: it follows `agent.approval_mode`,
+which ships as `auto` and **auto-approves** tool calls. With
+`agent.approval_mode="interactive"`, a tool call that is not already trusted asks you
+first on a channel that can show the question. Feishu, iMessage, WeCom and Weixin
+cannot, so there the call is denied. A Slack Code channel is the exception: it
+follows its own chat's mode, which starts at
+`slack.code_channel_defaults.approval_mode` (default `ask`). `agent.approval_mode` is
 read once when Kiro Crew starts, so a change takes effect at the next restart.
+
 A Bot's chat and its workers follow the Bot's own **Permissions** mode instead,
 and a Bot with none set opens in Trust, which approves every call but the few in
 [What Trust and YOLO ask](#what-trust-and-yolo-ask).
@@ -111,7 +122,18 @@ in **MCP Servers** ([Tool approvals](tool-approvals.md)). A separate ad-hoc
 The YOLO card at the bottom of **Settings → Security** turns it on, for the whole
 gateway or per chat (each local chat's approval picker then offers a red YOLO
 item, with a timer of its own), and its Turn off ends it while each chat keeps its
-own Normal, Reads, Approve for me or Trust. YOLO also passes the denied-command
+own Normal, Reads, Approve for me or Trust. A chat's own YOLO also reaches the
+chats its own agent creates or forks (`session_create`, `session_fork`) and the
+chats those create, a Bot's own workers included over their Profile mode, and answers
+the cards already waiting there. Nothing is copied: a created chat reads its
+creator's live grant, so turning YOLO off, its timer ending, or closing the
+creator chat ends the reach at once. A created chat takes nothing when it is an
+app's, a cron's, unattended or bound to a channel, when a Shared Crew teammate may
+steer it, or when you picked a mode in it. A restart forgets which chat created
+which, so those chats ask again. Only the creator chat's own agent, in a turn
+that follows that chat's mode, makes the link: a chat created by a sub-agent, a
+workflow step, a card, an app, a channel or a turn carrying a Shared Crew
+teammate's words takes nothing and keeps its own mode. YOLO also passes the denied-command
 rules you turned on, except the few held for you ([What Trust and YOLO
 ask](#what-trust-and-yolo-ask)); the always-on floors, the credential and
 self-protection rules, and the rules a governance policy pins still refuse. A YOLO grant is kept across a restart, an
@@ -376,8 +398,9 @@ paths each tier hides — live in one place,
 [Configuration → Sandbox](configuration.md); this page describes what the choice
 *means* rather than repeating the table:
 
-- **`auto`** (the default) runs the sandbox at its **standard** tier. Standard
-  hides a set of credential and Kiro Crew directories, but it deliberately leaves
+- **`auto`** (the default) selects the **standard** tier. Where Kiro Crew's own
+  sandbox runs (a Linux host with user namespaces, macOS under Kiro Crew's
+  Seatbelt profile), standard hides a set of credential and Kiro Crew directories, but it deliberately leaves
   `~/.aws`, `~/.ssh`, `~/.kube` and `~/.config/gh`, plus the credential files
   `~/.npmrc`, `~/.pypirc`, `~/.netrc` and `~/.git-credentials`, **visible**,
   because the `aws` CLI, boto3, `credential_process`, git-over-SSH, `gh`,
@@ -389,7 +412,7 @@ paths each tier hides — live in one place,
   still refuse every one of those paths but `~/.config/gh` (in `~/.kube`, its
   `config` file), and the credential-shaped commands are still denied, but a
   direct shell read of them is not fenced at this tier.
-- **`strict`** additionally masks every path in that list (`~/.ssh` keeps only
+- **`strict`**, where that sandbox runs, additionally masks every path in that list (`~/.ssh` keeps only
   `known_hosts` readable), at the cost of those same tools inside the agent. Set
   it when the host holds credentials the agent must never read and you accept
   that trade.
@@ -425,9 +448,9 @@ Two further properties:
   it, and
   `agent.sandbox="strict"` changes nothing on Windows. The
   [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)
-  covers this posture in full. On macOS, a
-  spawn is delegated the same way when kiro-cli's internal sandbox is enabled,
-  because the two seatbelt sandboxes cannot nest. On any delegated path — Windows
+  covers this posture in full. On macOS, only a launch of kiro-cli itself can
+  use its internal sandbox. Kiro chats run on KAS, even for a saved `kiro`
+  selection. At an effective tier of `off`, they run without a sandbox. On any delegated path — Windows
   or macOS — Kiro Crew's own credential-directory masks do **not** apply; the
   delegated sandbox's confinement is what holds. The
   [limits](#where-the-layers-stop) section returns to this.
@@ -584,8 +607,8 @@ that should drive the host-versus-container decision at the end.
   files like `~/.bashrc` or `~/.zshrc` are not, because people ask an agent to add
   a line to them. A write there is a genuine persistence vector, held back only by
   the approval gate and the destructive-command rules. At `cc` and `strict`, the
-  shell start files and global git files that already exist are read-only (Linux
-  and macOS); a new one can still be created. On Linux, the folders whose files a
+  shell start files and global git files that already exist are read-only where Kiro Crew's own
+  sandbox runs; a new one can still be created. On a Linux host with user namespaces, the folders whose files a
   program outside the sandbox runs later (systemd user units, session-bus
   services, autostart) are read-only at every tier. The one exception is a Linux
   spawn that keeps the session services (the pod tools): it writes its own user
@@ -686,7 +709,7 @@ Putting the layers and their limits together:
   reasonable fit. The host holds little worth stealing, so the default sandbox
   leaving `~/.aws` and the other credential stores shell-readable costs little,
   and the absence of an egress
-  boundary matters less. The `auto` approval default (which approves tool calls
+  boundary matters less. The channels' `auto` approval default (which approves tool calls
   without asking) is more comfortable here than anywhere else.
 
 - **A corporate or shared machine with live credentials.** Treat the defaults as
@@ -700,8 +723,10 @@ Putting the layers and their limits together:
   KAS chat included, are refused, or running Kiro Crew in a VM (see the
   [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)).
   Everywhere, set
-  `agent.approval_mode="interactive"` so tool calls prompt you instead of
-  auto-approving (restart Kiro Crew for it to take effect), and set each Bot's
+  `agent.approval_mode="interactive"` so messaging channels ask before a tool call, or
+  deny it where they cannot ask, instead of auto-approving (restart Kiro Crew for it
+  to take effect), keep dashboard chats on Normal and Slack Code channels on `ask`,
+  and set each Bot's
   **Permissions** to Normal, since a Bot with none set opens in Trust; and if
   outbound data is a concern, put the agent behind a network namespace or host
   firewall, because Kiro Crew ships no egress boundary for shell or subprocess
@@ -717,6 +742,13 @@ Putting the layers and their limits together:
   with `hidepid=2` (see the note below). A gateway that `kirocrew service install`
   set up already starts with `--no-open`. The desktop app's sign-in screen still opens the
   browser when the app window cannot sign in by itself.
+  On Windows, auto-open by default asks Windows to open the sign-in link. In
+  the one test of this, Windows started Chrome, the registered browser, with
+  the link on the browser's command line, and the test that started the browser
+  read it there. A read from another account was not tested. Whoever reads the
+  link can use it to sign in within 5 minutes of its creation. On a Windows
+  host other people log in to, turn off auto-open with the same settings as
+  above. The `/proc` mount option is for Linux.
   On a managed host, the governance ceiling is what makes these
   non-optional for the agent — see your administrator.
   With `hidepid`, Kiro Crew can answer a command you run with 403

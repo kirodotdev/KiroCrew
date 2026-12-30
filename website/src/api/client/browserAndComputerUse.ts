@@ -134,7 +134,8 @@ export interface DesktopAgentRun {
   state: 'idle' | 'running' | 'paused' | 'stopped'
   reason: '' | 'person' | 'takeover' | 'computer_use_off' | 'done' | 'activity_unreadable'
   target_app: string
-  /** The chat's turn is over and sub-agents of the run, or their report, still work. */
+  /** The chat's turn is over and sub-agents of the run, or their report, still work, or an
+   *  approval card of it is still open. */
   helpers?: boolean
   /** How many Stops the gateway has taken since it started. */
   stops?: number
@@ -159,6 +160,20 @@ export interface DesktopAgentState {
   run: DesktopAgentRun
 }
 
+/** What "this" can mean in the app a summon named: whether text is selected there, and
+ *  the name of the document or site, or ''. The texts stay with the gateway, under `id`. */
+export interface DesktopAgentContext {
+  id: string
+  selection: boolean
+  /** Only the start of the selected text fits. */
+  cut?: boolean
+  /** The text selected, or the one it lies in, is larger than goes along. */
+  too_long?: boolean
+  document: string
+  /** Which summon read it. */
+  read: number
+}
+
 /** The duplex voice providers this edition has (none in core), and the one the owner picked. */
 export interface DuplexVoiceChoice {
   chosen: string
@@ -168,7 +183,7 @@ export interface DuplexVoiceChoice {
 }
 
 /** The answer to `POST /api/computer-use/desktop-agent/addressed`. */
-export type DesktopAgentAddressee = 'act' | 'reply' | 'none'
+export type DesktopAgentAddressee = 'act' | 'reply' | 'none' | 'unjudged'
 
 /** The answer to `POST /api/computer-use/desktop-agent/ask`: the slot the panel
  *  sends to, or the 409 `error` code (`desktop_agent_busy`, `computer_use_off`,
@@ -305,11 +320,14 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     // send every composer uses. Its 409 is an answer, not a failure.
     getDesktopAgentState: () => get('/api/computer-use/desktop-agent').then(j) as Promise<DesktopAgentState>,
     summonDesktopAgent: (fresh = false) =>
-      post('/api/computer-use/desktop-agent/summon', { new: fresh }).then(j) as Promise<{ front_app: { name: string; bundle_id: string } | null }>,
+      post('/api/computer-use/desktop-agent/summon', { new: fresh }).then(j) as Promise<{ front_app: { name: string; bundle_id: string; context?: DesktopAgentContext } | null }>,
+    /** Drop what a summon found selected or open: the panel closed with no words. */
+    forgetDesktopAgentContext: (read: number) => post('/api/computer-use/desktop-agent/summon', { forget: read }).then(j) as Promise<unknown>,
     /** `sendId`: the id the words go out under next. Their own turn starts the run. `clicked`:
-     *  the person did not say them, such as a card's answer, so no fast run takes them. */
-    askDesktopAgent: async (fresh: boolean, sendId: string, clicked?: boolean): Promise<DesktopAgentAskResult> => {
-      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true, send_id: sendId, clicked: clicked === true })
+     *  the person did not say them, such as a card's answer, so no fast run takes them.
+     *  *context*: what the panel showed of the front app and the person left in. */
+    askDesktopAgent: async (fresh: boolean, sendId: string, clicked?: boolean, context?: DesktopAgentContext): Promise<DesktopAgentAskResult> => {
+      const r = await post('/api/computer-use/desktop-agent/ask', { new: fresh === true, send_id: sendId, clicked: clicked === true, ...(context && { context: { id: context.id, selection: context.selection, document: context.document !== '' } }) })
       if (r.status === 409) {
         const body: unknown = await r.json().catch(() => null)
         const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined
@@ -331,9 +349,10 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
     getDuplexVoiceChoice: () => get('/api/computer-use/desktop-agent/voice-provider').then(j) as Promise<DuplexVoiceChoice>,
     setDuplexVoiceChoice: (provider: string) =>
       put('/api/computer-use/desktop-agent/voice-provider', { provider }).then(j) as Promise<{ chosen: string }>,
-    /** Whether an utterance the voice session heard was meant for the agent. Every
-     *  failure reads as `none`, a check past `ADDRESSED_DEADLINE_MS` included: an
-     *  utterance nobody judged is not taken. */
+    /** Whether an utterance the voice session heard was meant for the agent, or
+     *  `unjudged` when the gateway says that no decision model answered. Every
+     *  failure of the request reads as `none`, a check past `ADDRESSED_DEADLINE_MS`
+     *  included. */
     desktopAgentAddressed: async (text: string, lastLine: string, spokeRecently: boolean): Promise<DesktopAgentAddressee> => {
       try {
         return await withDeadline(ADDRESSED_DEADLINE_MS, undefined, async (signal): Promise<DesktopAgentAddressee> => {
@@ -350,6 +369,8 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j, jfetch
           if (!r.ok) return 'none'
           const body: unknown = await r.json().catch(() => null)
           const answer = body && typeof body === 'object' ? (body as { answer?: unknown }).answer : undefined
+          // The gateway read only the clip: the rest may hold what it would refuse.
+          if (answer === 'unjudged') return clipForAddressee(text) === text ? answer : 'none'
           return answer === 'act' || answer === 'reply' ? answer : 'none'
         })
       } catch {

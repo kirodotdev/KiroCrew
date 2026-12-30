@@ -25,7 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import platform_compat
+from kiro_crew import history_line_writes, platform_compat
 from kiro_crew.atomic_write import (
     TRANSCRIPT_REPLACE_BUDGET_SECONDS,
     atomic_write,
@@ -35,6 +35,7 @@ from kiro_crew.atomic_write import (
     stage_replacement,
 )
 from kiro_crew.history_files import _start_cleanup
+from kiro_crew.history_late_results import settled
 from kiro_crew.history_metadata_line import ROWS_BEFORE_WINDOW_KEY
 from kiro_crew.owner_only_files import (
     OWNER_ONLY_FILE_MODE,
@@ -697,19 +698,41 @@ _COMMIT_CHECK: contextvars.ContextVar[Callable[[], None] | None] = contextvars.C
 )
 
 
+#: The metadata keys :func:`commit_check` has those rewrites leave out.
+_COMMIT_DROPS: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+    "kiro_crew_history_commit_drops", default=()
+)
+
+
 @contextlib.contextmanager
-def commit_check(validate: Callable[[], None]) -> Iterator[None]:
+def commit_check(validate: Callable[[], None], *, drop: tuple[str, ...] = ()) -> Iterator[None]:
     """Run *validate* under the session lock before each metadata rewrite in this block commits.
 
     For a caller whose claim (a consolidation lease) must still hold at the moment
     of the rename: the replacement is staged and synced with no lock held, and
     *validate* runs first inside the commit lock, so a raise there commits nothing.
+    The new line leaves out the *drop* keys: a last write can end the claim itself.
     """
     token = _COMMIT_CHECK.set(validate)
+    dropped = _COMMIT_DROPS.set(drop)
     try:
         yield
     finally:
+        _COMMIT_DROPS.reset(dropped)
         _COMMIT_CHECK.reset(token)
+
+
+def _leaving_out(build: MetadataLineBuild, drop: tuple[str, ...]) -> MetadataLineBuild:
+    """*build*, with the *drop* keys taken out of the line it gives."""
+
+    def without(path: Path, head: str | None, rows: Callable[[], int]) -> bytes | None:
+        line = build(path, head, rows)
+        if line is None:
+            return None
+        meta = {key: value for key, value in json.loads(line).items() if key not in drop}
+        return (json.dumps(meta) + "\n").encode("utf-8")
+
+    return without
 
 
 def rewrite_metadata_line(
@@ -738,6 +761,8 @@ def rewrite_metadata_line(
     """
     if validate is None:
         validate = _COMMIT_CHECK.get()
+    if drop := _COMMIT_DROPS.get():
+        build = _leaving_out(build, drop)
     path = log._path(key)
     seen: object = _UNREAD
     staged: str | None = None
@@ -775,6 +800,7 @@ def rewrite_metadata_line(
                 and _file_digest(current_path) == seen
             ):
                 prev_mtime = facade._safe_mtime(path)
+                before = history_line_writes.file_identity(path)
                 published = True  # publish_replacement owns the file from here
                 publish_replacement(staged, path, budget_s=TRANSCRIPT_REPLACE_BUDGET_SECONDS)
             else:
@@ -790,6 +816,11 @@ def rewrite_metadata_line(
                 prev_mtime = facade._safe_mtime(path)
                 rewrite_transcript(path, content)
             facade._restore_mtime(path, prev_mtime)
+            if published and streamed is not None:
+                # The rows were copied byte for byte, so the chat's next save can
+                # still append to them. A file built from text may differ in its rows.
+                after = history_line_writes.file_identity(path)
+                history_line_writes.note(path, before, after)
             # Inside the lock, so no reader publishes the old line under the new
             # generation.
             log._invalidate_cache(key)
@@ -1153,6 +1184,10 @@ class HistoryRewriteCoordinator:
             # Rewriting would drop nothing, so leave the transcript intact.
             return 0
 
+        # The archive gets each row as a whole save would write it: a tool's result that a
+        # later row carries goes on its own row first, and a row compares equal to its
+        # archived copy.
+        message_lines = settled(message_lines)
         kept = message_lines[-keep_count:]
         dropped = message_lines[:-keep_count]
         before = _file_identity(path)

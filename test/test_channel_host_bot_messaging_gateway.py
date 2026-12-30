@@ -157,7 +157,9 @@ async def test_a_closed_channel_session_is_replaced_and_the_message_still_arrive
 
     async def resolve(state: Any, session_key: str) -> Any:
         # The owner closed it: the dashboard finds it neither now nor after a restart.
-        return None if session_key in closed else SimpleNamespace(key=session_key)
+        if session_key in closed:
+            return None
+        return SimpleNamespace(key=session_key, _member_approval_from="")
 
     monkeypatch.setattr(deliver_mod, "deliver_to_session", harness)
     monkeypatch.setattr(deliver_mod, "_resolve_slot", resolve)

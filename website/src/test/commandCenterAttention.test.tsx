@@ -83,6 +83,12 @@ describe('task dashboard input routing', () => {
     await waitFor(() => expect(decide).toHaveBeenCalledWith(expect.objectContaining({ scope: 'session' }), 'approve'))
   })
 
+  it('warns on a cloud command that cannot be undone outside Trust too', () => {
+    renderWithProviders(<AttentionCard item={{ ...approval, approval: { ...approval.approval!, soft_confirm: 'aws-s3-rb' } }} title="Worker" />)
+    expect(screen.getByRole('button', { name: 'Allow once' })).not.toHaveClass('bg-accent')
+    expect(screen.getByTestId('high-risk-line')).toBeInTheDocument()
+  })
+
   it.each([true, false])('rejects only this request without changing permission mode (native=%s)', async (native) => {
     const decide = vi.spyOn(api, 'decideApproval').mockResolvedValue({ ok: true })
     renderWithProviders(<AttentionCard item={{ ...approval, native }} title="Worker" />)
@@ -284,7 +290,7 @@ describe('task dashboard input routing', () => {
     // The submission was rejected, so it surfaces as an error (ErrorNotice), with
     // no agent hand-off: the restored answer now sits in that session's composer.
     // Names the session (the card's title) and the question, so it reads as its own ask.
-    expect(screen.getByRole('alert')).toHaveTextContent('The agent in "Worker" stopped waiting for "Which scope?", so your answers weren\'t sent. They\'re in that session\'s composer')
+    expect(screen.getByRole('alert')).toHaveTextContent('The agent in "Worker" stopped waiting for "Which scope?". Your answers are in that session\'s composer')
     expect(screen.queryByRole('button', { name: /Ask the agent/i })).toBeNull()
     expect(store.getState().chat.slotMessages?.child?.some(m => m.role === 'notice')).not.toBe(true)
     expect(store.getState().chat.slotMessages?.child?.some(m => m.role === 'error' && /^The agent in "Worker" stopped waiting for "Which scope\?"/.test(m.content))).toBe(true)

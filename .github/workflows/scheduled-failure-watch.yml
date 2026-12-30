@@ -113,6 +113,7 @@ on:
       - "Ship Report"
       - "Test Map"
       - "Test Selection Ledger"
+      - "Tool Concurrency (nightly)"
     types: [completed]
     # MUST equal the repository default branch, and a rename that misses this
     # line silences the watcher rather than breaking it: every `schedule:` run

@@ -21,6 +21,10 @@ from kiro_crew import history, history_search
 from kiro_crew.history import ConversationLog
 from kiro_crew.testing.clock import ManualClock
 
+#: Hand-set stamps count from this moment in 2023. A volume that stores no date before
+#: 1980 keeps every earlier stamp as that first date, so stamps set in 1970 all tie there.
+_EPOCH = 1_700_000_000
+
 
 class TestSearchSessions:
     """Tests for content search over session JSONL files."""
@@ -130,8 +134,8 @@ class TestSearchSessions:
         )
         import os
 
-        os.utime(tmp_path / "title-match.jsonl", (1000, 1000))
-        os.utime(tmp_path / "content-only.jsonl", (2000, 2000))
+        os.utime(tmp_path / "title-match.jsonl", (_EPOCH + 1000, _EPOCH + 1000))
+        os.utime(tmp_path / "content-only.jsonl", (_EPOCH + 2000, _EPOCH + 2000))
         log = ConversationLog(base_dir=tmp_path)
         results = log.search_sessions("apollo")
         assert [s["key"] for s in results] == ["title-match", "content-only"]
@@ -155,8 +159,8 @@ class TestSearchSessions:
         )
         import os
 
-        os.utime(tmp_path / "many.jsonl", (1000, 1000))
-        os.utime(tmp_path / "few.jsonl", (2000, 2000))
+        os.utime(tmp_path / "many.jsonl", (_EPOCH + 1000, _EPOCH + 1000))
+        os.utime(tmp_path / "few.jsonl", (_EPOCH + 2000, _EPOCH + 2000))
         log = ConversationLog(base_dir=tmp_path)
         results = log.search_sessions("apollo")
         assert [s["key"] for s in results] == ["many", "few"]
@@ -179,8 +183,8 @@ class TestSearchSessions:
         )
         import os
 
-        os.utime(tmp_path / "short.jsonl", (1000, 1000))
-        os.utime(tmp_path / "long.jsonl", (2000, 2000))
+        os.utime(tmp_path / "short.jsonl", (_EPOCH + 1000, _EPOCH + 1000))
+        os.utime(tmp_path / "long.jsonl", (_EPOCH + 2000, _EPOCH + 2000))
         log = ConversationLog(base_dir=tmp_path)
         results = log.search_sessions("apollo")
         assert [s["key"] for s in results] == ["short", "long"]
@@ -192,7 +196,7 @@ class TestSearchSessions:
         log.append("miss", "user", "unrelated")
         assert [s["key"] for s in log.search_sessions("apollo")] == ["hit"]
 
-    def test_recency_tiebreaker_when_scores_equal(self, tmp_path):
+    def test_recency_tiebreaker_when_scores_equal(self, tmp_path, monkeypatch):
         """Equal-score sessions preserve recency order (newer first).
 
         Uses three sessions: a title-match (highest score) plus two
@@ -214,9 +218,13 @@ class TestSearchSessions:
         )
         import os
 
-        os.utime(tmp_path / "older.jsonl", (1000, 1000))
-        os.utime(tmp_path / "middle-title.jsonl", (1500, 1500))
-        os.utime(tmp_path / "newer.jsonl", (2000, 2000))
+        os.utime(tmp_path / "older.jsonl", (_EPOCH + 1000, _EPOCH + 1000))
+        os.utime(tmp_path / "middle-title.jsonl", (_EPOCH + 1500, _EPOCH + 1500))
+        os.utime(tmp_path / "newer.jsonl", (_EPOCH + 2000, _EPOCH + 2000))
+        # The ranking ages each session against the clock. Held at the moment the stamps
+        # count from, it gives every session an age of zero, so the two content-only
+        # matches score exactly alike and the rank alone orders them.
+        ManualClock(start=_EPOCH).install(monkeypatch, history_search)
         log = ConversationLog(base_dir=tmp_path)
         results = log.search_sessions("apollo")
         assert [s["key"] for s in results] == ["middle-title", "newer", "older"]
@@ -240,8 +248,8 @@ class TestSearchSessions:
         )
         import os
 
-        os.utime(tmp_path / "strong.jsonl", (1000, 1000))
-        os.utime(tmp_path / "weak.jsonl", (2000, 2000))
+        os.utime(tmp_path / "strong.jsonl", (_EPOCH + 1000, _EPOCH + 1000))
+        os.utime(tmp_path / "weak.jsonl", (_EPOCH + 2000, _EPOCH + 2000))
         log = ConversationLog(base_dir=tmp_path)
         results = log.search_sessions("apollo", limit=1)
         assert [s["key"] for s in results] == ["strong"]
@@ -270,8 +278,8 @@ class TestSearchSessions:
         )
         import os
 
-        os.utime(tmp_path / "title-only.jsonl", (1000, 1000))
-        os.utime(tmp_path / "heavy-content.jsonl", (2000, 2000))
+        os.utime(tmp_path / "title-only.jsonl", (_EPOCH + 1000, _EPOCH + 1000))
+        os.utime(tmp_path / "heavy-content.jsonl", (_EPOCH + 2000, _EPOCH + 2000))
         log = ConversationLog(base_dir=tmp_path)
         results = log.search_sessions("apollo")
         assert results[0]["key"] == "title-only", (
@@ -314,8 +322,8 @@ class TestSearchSessions:
             '{"role": "user", "content": "unrelated text"}\n',
             encoding="utf-8",
         )
-        os.utime(tmp_path / "titled.jsonl", (1000, 1000))
-        os.utime(tmp_path / "noisy.jsonl", (2000, 2000))
+        os.utime(tmp_path / "titled.jsonl", (_EPOCH + 1000, _EPOCH + 1000))
+        os.utime(tmp_path / "noisy.jsonl", (_EPOCH + 2000, _EPOCH + 2000))
         log = ConversationLog(base_dir=tmp_path)
 
         results = log.search_sessions("case 5")
@@ -352,8 +360,8 @@ class TestSearchSessions:
             '{"role": "user", "content": "unrelated text"}\n',
             encoding="utf-8",
         )
-        os.utime(tmp_path / "titled.jsonl", (1000, 1000))
-        os.utime(tmp_path / "noisy.jsonl", (2000, 2000))
+        os.utime(tmp_path / "titled.jsonl", (_EPOCH + 1000, _EPOCH + 1000))
+        os.utime(tmp_path / "noisy.jsonl", (_EPOCH + 2000, _EPOCH + 2000))
         log = ConversationLog(base_dir=tmp_path)
 
         results = log.search_sessions("issue 5")
@@ -382,8 +390,8 @@ class TestSearchSessions:
             '{"role": "user", "content": "copied it from s3 once, unrelated otherwise"}\n',
             encoding="utf-8",
         )
-        os.utime(tmp_path / "long-substantive.jsonl", (1000, 1000))
-        os.utime(tmp_path / "short-incidental.jsonl", (2000, 2000))
+        os.utime(tmp_path / "long-substantive.jsonl", (_EPOCH + 1000, _EPOCH + 1000))
+        os.utime(tmp_path / "short-incidental.jsonl", (_EPOCH + 2000, _EPOCH + 2000))
         log = ConversationLog(base_dir=tmp_path)
 
         results = log.search_sessions("s3")
@@ -431,9 +439,9 @@ class TestSearchSessions:
         # list_sessions() order non-deterministic without this.
         import os
 
-        os.utime(tmp_path / "old-strong.jsonl", (1000, 1000))
-        os.utime(tmp_path / "new-weak-1.jsonl", (2000, 2000))
-        os.utime(tmp_path / "new-weak-2.jsonl", (3000, 3000))
+        os.utime(tmp_path / "old-strong.jsonl", (_EPOCH + 1000, _EPOCH + 1000))
+        os.utime(tmp_path / "new-weak-1.jsonl", (_EPOCH + 2000, _EPOCH + 2000))
+        os.utime(tmp_path / "new-weak-2.jsonl", (_EPOCH + 3000, _EPOCH + 3000))
         result_keys = [s["key"] for s in log.search_sessions("apollo")]
         assert "old-strong" not in result_keys
         assert "new-weak-1" in result_keys

@@ -14,6 +14,7 @@ import { noteUnsavedRowTs } from '../../lib/slotReadRelay'
 import { emitThemeSound } from '../themeSound'
 import { isWindowAway } from '../windowAway'
 import { nativeNotificationPermitted, postNativeNotification } from '../../lib/nativeNotify'
+import { approvalBannerKey } from '../../types/approvalTarget'
 import { i18nT } from '../../i18n/t'
 import { isReconcileNote } from '../../lib/noteContract'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
@@ -96,6 +97,9 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
             body: i18nT('hooks.useWebSocket.approval_waiting', { name: data.content || i18nT('hooks.useWebSocket.unknown') }),
             silent: true,
             tag: `kirocrew-approval:${data.slot}:${requestId}`,
+            closeKey: approvalBannerKey({ origin: 'native', slot: data.slot, id: requestId }),
+            // A new request can reuse a retired card's id (deferred_approvals.retire).
+            closeVersion: typeof data.meta?.mid === 'string' ? data.meta.mid : undefined,
           })
         }
       }
@@ -160,7 +164,10 @@ export function useChatStream({ dispatch, queryClient, buffers, voice, reconnect
       // A note breadcrumb starts no turn, so no chat_done arrives to undo either
       // effect: cutting speech would strand it and a thinking status would never clear.
       const isPassiveNote = data.role === 'inject' && isReconcileNote(data.cls)
-      if (!isPassiveNote && data.slot === storeFocusedSlot() && (data.role === 'user' || data.role === 'inject' || data.role === 'subagent')) {
+      // A sub-agent result steered into the running turn (`meta.steer`) joins that
+      // turn, so the reply being spoken goes on.
+      const joinsRunningTurn = data.role === 'subagent' && data.meta?.steer === true
+      if (!isPassiveNote && !joinsRunningTurn && data.slot === storeFocusedSlot() && (data.role === 'user' || data.role === 'inject' || data.role === 'subagent')) {
         voice.resetForNewTurn()
       }
       if (!isPassiveNote && data.slot && (data.role === 'user' || data.role === 'inject' || data.role === 'subagent')) {

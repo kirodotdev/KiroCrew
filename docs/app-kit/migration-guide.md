@@ -155,7 +155,7 @@ The package is not included in the main wheel. It is released to PyPI as
 `kirocrew-client`, as a pre-release:
 
 ```bash
-python -m pip install kirocrew-client==1.0.0a1
+python -m pip install kirocrew-client==1.0.0a2
 ```
 
 To use changes that are not released, install it from a Kiro Crew source

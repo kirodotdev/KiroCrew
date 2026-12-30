@@ -312,7 +312,7 @@ whose content only exists once its scripts have run.
 ## Local addresses are refused
 
 The agent cannot navigate to `localhost`, a loopback address, or a literal
-private-network or link-local IP address. Those are where your own control
+private-network, link-local or cloud metadata IP address. Those are where your own control
 planes live, this dashboard among them, so driving one would let the agent reach
 an interface it is not supposed to operate. Only public HTTP(S) targets open,
 plus the exact `host:port` origins you list under **Settings → Browser → Local

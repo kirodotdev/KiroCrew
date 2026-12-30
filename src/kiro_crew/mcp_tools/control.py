@@ -25,7 +25,6 @@ import sys as _sys
 import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
 
 from kiro_crew import _facade_mirror, mcp_core, platform_compat
 from kiro_crew.constants import WAIT_TOOL_MAX_SECS
@@ -104,6 +103,21 @@ def task_run(name: str, args: dict[str, Any]) -> str:
     return f"Task runner started: {safe_label}"
 
 
+#: What a ``wait`` that a job of the session ended says on waiting on. As in the tool's own
+#: description, a time the user set goes to ``schedule``: a message of the user ends a wait.
+_WAIT_AGAIN = (
+    "For a time the user set, call `schedule`, and `wait` again only if it is missing or "
+    "refuses. Otherwise call `wait` again only for something no job of yours watches and no "
+    "command can check. "
+)
+#: The same for a conductor, whose spec approves ``wait`` in advance and not ``schedule``
+#: (``agent_parts.spec_grants``): the call would put an approval card in a patrol nobody watches.
+_CONDUCTOR_WAIT_AGAIN = (
+    "Call `wait` again only for what is left of a time the user set, 60s at least, or for "
+    "something no job of yours watches and no command can check. "
+)
+
+
 def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
     """Sleep for ``seconds`` without holding the MCP worker thread.
 
@@ -144,7 +158,9 @@ def wait(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         seconds=seconds,
         reason_safe=reason_safe,
         identified=identified,
-        until_pid=int(until_pid) if until_pid is not None else None,
+        # 0 and 1 are what an agent with no process to watch sends. Neither names
+        # one (0 is the caller's group, 1 is init), so it waits the plain duration.
+        until_pid=int(until_pid) if until_pid is not None and until_pid >= 2 else None,
     )
 
 
@@ -266,6 +282,7 @@ class _WaitStep(DeferredTool):
                 ended_early=True,
                 ended_by=str(reply.get("end_wait_by") or "")[:128],
                 end_reason=str(reply.get("end_wait_reason") or ""),
+                conductor=reply.get("end_wait_conductor") is True,
             )
         self.next_ping = now + self.ping_secs
         return None
@@ -313,6 +330,7 @@ class _WaitStep(DeferredTool):
         ended_by: str,
         process_exited: bool = False,
         end_reason: str = "",
+        conductor: bool = False,
     ) -> str:
         # Measured on the same monotonic clock as the deadline, so the reply
         # states the time that really passed, even when a step ran late.
@@ -329,16 +347,37 @@ class _WaitStep(DeferredTool):
                 f"{elapsed}. Resuming: {self.reason_safe}"
             )
         if ended_early and end_reason == "queued":
+            left = round(self.seconds - waited)
+            set_time = (
+                f" and you have `schedule`, first schedule it in the {max(15, left)}s left: "
+                "else it is lost"
+            )
+            if conductor:
+                # ``WAIT_SCHEMA`` refuses less than 60 seconds.
+                set_time = f", `wait` {max(60, left)}s more in the turn that message starts"
             return (
                 f"Wait ended early after {elapsed}: a message is queued for this session. "
                 "It reaches you only after this turn ends, so end the turn instead of "
-                f"waiting again. Was waiting for: {self.reason_safe}"
+                f"waiting again. If the user asked for this at a set time{set_time}. "
+                f"Was waiting for: {self.reason_safe}"
             )
+        wait_again = _CONDUCTOR_WAIT_AGAIN if conductor else _WAIT_AGAIN
         if ended_early and end_reason == "job_end":
             return (
                 f"Wait ended early after {elapsed}: a background job of this session "
-                "ended, and you read its result next. Wait again only for something "
-                f"other than that job. Was waiting for: {self.reason_safe}"
+                f"ended, and you read its result next. {wait_again}"
+                f"Was waiting for: {self.reason_safe}"
+            )
+        if ended_early and end_reason == "job_running":
+            return (
+                f"Wait ended at once, after {elapsed}: a background job of this session still "
+                "runs, and its end reaches you by itself, in this turn or as a new one. Do not "
+                "wait for it, and do not end the turn yet. Few later steps of the request need "
+                "all of its result: a build, a test or a check also runs now, on what is there "
+                "already or on a candidate or a copy; a report or a note needs the result in a "
+                "line or two, so write the rest now. Do these first. With none left, end your "
+                f"turn and say what still runs. {wait_again}"
+                f"Was waiting for: {self.reason_safe}"
             )
         if ended_early:
             return f"Wait ended early by the user after {elapsed}. Resuming: {self.reason_safe}"
@@ -393,6 +432,13 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
         return "Error: the hook's execution identity is unavailable; Global was not used"
     if execution.memory_mode != "persistent":
         return "Error: hook registration is disabled for Incognito and Temporary sessions"
+    from kiro_crew.dashboard.crew_api_app_turn import is_grants
+
+    if is_grants(execution.app):
+        mcp_core.sel().log_tool_invocation(
+            session_key=caller, source="mcp", tool_name="register_hook", outcome="denied"
+        )
+        return "Error: a turn started by an app cannot register a hook"
     if execution.member_id is not None:
         hook_id = f"{execution.store.store_id}:{hook_id}"
     # After the member prefix: a member's id always holds a ":", so only a Global
@@ -456,12 +502,7 @@ def register_hook(name: str, args: dict[str, Any]) -> str:
                 # "Not saved", never "not registered": an id registered earlier
                 # keeps its previous entry.
                 return f"Error: the hook registration was not saved, hooks.json is unchanged: {exc}"
-    # Resolve webhook URL
-    parsed = urlparse(mcp_core._api_base())
-    base = f"{parsed.scheme}://{parsed.hostname}"
-    if parsed.port:
-        base += f":{parsed.port}"
-    url = f"{base}/api/hooks/agent"
+    url = f"{mcp_core._api_base()}/api/hooks/agent"
     hook_id_safe, _ = redact_exfiltration_urls(hook_id)
     hook_id_safe, _ = redact_credentials(hook_id_safe)
     session_key_safe = f"hook:{hook_id_safe}"
@@ -796,8 +837,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _registry_mode,
     )
     from kiro_crew.mcp_tools.control_parts.monitor import (  # noqa: F401
+        EVENTS_UNUSED_ARGS,
         _arming_preflight_refusal,
         _compact_monitor_inspection,
+        _events_watch,
         _finished_watch,
         _monitor_context_refusal,
         _parsed_also_wake_on,

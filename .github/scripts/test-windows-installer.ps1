@@ -338,6 +338,23 @@ if (-not (Test-Path -LiteralPath $bundledPython -PathType Leaf)) {
 $startupPycCount = @(
   Get-ChildItem -LiteralPath $backendRoot -Recurse -File -Filter "*.pyc"
 ).Count
+# Most modules lie in two archives, each .pyc beside its source (kiro_crew.packed_modules).
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$moduleArchives = @(
+  "Lib\site-packages\_kirocrew_packed", "Lib\site-packages\kiro_crew\_packed_modules" |
+    ForEach-Object { Join-Path $backendRoot $_ }
+)
+foreach ($archive in $moduleArchives) {
+  if (-not (Test-Path -LiteralPath "$archive.idx" -PathType Leaf)) {
+    throw "The archive of Python modules has no index: $archive.idx"
+  }
+  $zip = [IO.Compression.ZipFile]::OpenRead("$archive.zip")
+  try {
+    $startupPycCount += @($zip.Entries | Where-Object { $_.Name -like "*.pyc" }).Count
+  } finally {
+    $zip.Dispose()
+  }
+}
 if ($startupPycCount -lt $MinStartupPycs) {
   throw "Expected at least $MinStartupPycs precompiled startup modules; found $startupPycCount."
 }
@@ -476,12 +493,12 @@ if ($env:GITHUB_STEP_SUMMARY) {
 
 # The commands Settings shows for a file-only setting must run AS PASTED in each shell
 # a Windows user has, against the INSTALLED launcher. Three things are proved here, none
-# of them by a unit test: the gateway's own resolver names the bundle's `.cmd` shim, the
+# of them by a unit test: the gateway's own resolver names the bundle's `bin\kirocrew.exe`, the
 # production formatter turns that launcher into prefixes with the right quoting, and
 # Windows PowerShell 5.1, PowerShell 7 and cmd.exe each deliver a padded Unicode token to
 # the CLI as ONE argument (5.1 drops a separate empty argument before a `.cmd` shim, which
 # is why the value rides attached as `--value-base64=<token>`).
-$expectedLauncher = Join-Path $installLocation "resources\backend-dist\kirocrew-backend\bin\kirocrew.cmd"
+$expectedLauncher = Join-Path $installLocation "resources\backend-dist\kirocrew-backend\bin\kirocrew.exe"
 if (-not (Test-Path -LiteralPath $expectedLauncher -PathType Leaf)) {
   throw "The installed kirocrew launcher is missing: $expectedLauncher"
 }
@@ -515,7 +532,7 @@ try {
     throw "The bundled launcher resolver exited with code $LASTEXITCODE."
   }
   if ($resolvedLauncher -ine $expectedLauncher) {
-    throw "The gateway resolves the launcher '$resolvedLauncher'; expected the bundled shim '$expectedLauncher'."
+    throw "The gateway resolves the launcher '$resolvedLauncher'; expected the bundled launcher '$expectedLauncher'."
   }
 
   # Feed that same resolved value to the production formatter.
@@ -1148,6 +1165,17 @@ if (-not $uninstaller) {
   throw "The installed application does not contain an uninstaller."
 }
 
+# The link handler the app writes when it runs, which this script never starts.
+$linkHandler = "HKCU:\Software\Classes\kirocrew"
+function Set-LinkHandler([string]$Executable) {
+  $command = New-Item -Path "$linkHandler\shell\open\command" -Force
+  Set-Item -LiteralPath $command.PSPath -Value ('"{0}" "--" "%1"' -f $Executable)
+}
+if (Test-Path -LiteralPath $linkHandler) {
+  throw "This account already has a kirocrew:// handler, which this check would replace."
+}
+Set-LinkHandler (Join-Path $installLocation "$productFilename.exe")
+
 $runningAtUninstall = @(Get-InstallTreeProcesses)
 $uninstallProcess = Start-Process -FilePath $uninstaller.FullName -ArgumentList @("/S", "/currentuser") -PassThru
 if (-not $uninstallProcess.WaitForExit(60000)) {
@@ -1248,6 +1276,9 @@ if (Test-Path -LiteralPath $installLocation) {
     "($($files.Count) file(s): $summary)")
 }
 Assert-PreExistingTreeIntact "Silent uninstall"
+if (Test-Path -LiteralPath $linkHandler) {
+  throw "Silent uninstall left the kirocrew:// handler, which now starts a missing program."
+}
 
 # An install for all users takes the place of one person's own. The installer runs nothing
 # of that one with administrator rights, though, and this script runs with them. So the
@@ -1285,8 +1316,15 @@ if (Test-Path -LiteralPath $replacedFile) {
 Assert-InstallUnchanged "Update for all users beside one person's own" $before
 # With _?= the uninstaller works where it is and is done when it ends, but cannot delete itself.
 $allUsersUninstaller = @(Get-ChildItem -LiteralPath $allUsersInstall -File -Filter "Uninstall*.exe")[0].FullName
+Set-LinkHandler (Join-Path $installLocationFull "$productFilename.exe")
 $null = Invoke-Installer "Uninstall for all users" @("/S", "/allusers", "_?=$allUsersInstall") 0 60 $allUsersUninstaller
+if (-not (Test-Path -LiteralPath $linkHandler)) {
+  throw "Uninstall for all users removed the kirocrew:// handler of the person's own install."
+}
 $null = Invoke-Installer "Uninstall for one person" @("/S", "/currentuser", "_?=$installLocationFull") 0 60 $uninstaller.FullName
+if (Test-Path -LiteralPath $linkHandler) {
+  throw "Uninstall for one person left the kirocrew:// handler, which now starts a missing program."
+}
 Remove-Item -LiteralPath $allUsersRoot -Recurse -Force
 
 # The tree has proved ownership boundaries; leave only reusable evidence,

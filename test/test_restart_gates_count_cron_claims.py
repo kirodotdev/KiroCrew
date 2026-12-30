@@ -23,7 +23,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from kiro_crew import cli_restart_idle as idle_cli
-from kiro_crew import cli_server, cli_server_stop, quiescence, restart_admission
+from kiro_crew import cli_server, cli_server_stop, quiescence, restart_admission, work_holders
+from kiro_crew.agent_sdk import background_settle
+from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.dashboard import bind_refresh
 from kiro_crew.dashboard.handlers import restart_gate, updates_apply
 from kiro_crew.service import controller as service_controller
@@ -165,6 +167,63 @@ def test_the_restart_refusal_names_the_claimed_job():
     assert busy is not None
     body = json.loads(updates_apply._work_in_flight_response(busy, status=409).body)
     assert [h["name"] for h in body["holders"]] == ["nightly-digest"]
+
+
+@pytest.fixture
+def jobs(monkeypatch: pytest.MonkeyPatch) -> bt.BackgroundTaskStore:
+    """A job store of its own: one running job of an idle chat and one of a cron run."""
+    store = bt.BackgroundTaskStore()
+    monkeypatch.setattr(bt, "STORE", store)
+    for session_id, key in (("s-chat", "dashboard:chat-1"), ("s-cron", "cron:nightly")):
+        store.upsert(session_id, bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+        store.bind(session_id, key, None)
+    return store
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("idle_census")
+async def test_every_restart_gate_counts_a_chats_background_job(
+    jobs: bt.BackgroundTaskStore, monkeypatch: pytest.MonkeyPatch
+):
+    """The chat's turn ended, so the census reads idle, but the restart ends the job. The
+    cron run's job is not a second item: its run is what the gate counts."""
+    monkeypatch.setattr(work_holders, "slot_names", lambda _state: {"dashboard:chat-1": "chat-1"})
+    state = _state(claimed=0)
+
+    busy = updates_apply._busy_census(state)
+    assert busy is not None
+    body = json.loads(updates_apply._work_in_flight_response(busy, status=409).body)
+    assert [(h["kind"], h["name"], h["count"]) for h in body["holders"]] == [
+        ("background_job", "chat-1", 1)
+    ]
+    refused = await restart_admission.admit_restart(_orch(claimed=0))
+    assert refused.reason == restart_admission.REASON_BUSY
+    assert (await restart_admission.admit_restart(_orch(claimed=0), force=True)).admitted is True
+    assert bind_refresh._idle(state) is False
+
+    jobs.upsert("s-chat", bt.BACKEND_KAS, "job-1", status=bt.STATUS_COMPLETED)
+    assert updates_apply._busy_census(state) is None
+
+
+@pytest.mark.usefixtures("jobs")
+def test_claudes_commands_count_and_a_new_runs_first_job_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Claude's record says ``launched`` until the end; a run's key is bound after its job."""
+    monkeypatch.setattr(background_settle, "run_key", {"s-new": "cron:new"}.get)
+    bt.STORE.upsert("s-new", bt.BACKEND_KAS, "job-1", status=bt.STATUS_RUNNING)
+    for job in ("a", "b"):
+        bt.STORE.upsert("s-claude", bt.BACKEND_CLAUDE, job, status=bt.STATUS_LAUNCHED)
+    bt.STORE.bind("s-claude", "dashboard:chat-2", None)
+    monkeypatch.setattr(
+        work_holders, "slot_names", lambda _s: {f"dashboard:chat-{n}": f"chat-{n}" for n in (1, 2)}
+    )
+
+    holders = restart_admission.background_jobs(_orch(claimed=0))
+
+    assert sorted(h.name for h in holders) == ["chat-1", "chat-2", "chat-2"]
+    entries, more = work_holders.payload(work_holders.summarize(holders))
+    assert "chat-2 background job x2 (" in work_holders.describe(entries, more)
 
 
 def test_the_cron_registry_names_every_claimed_job():

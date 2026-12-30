@@ -1,4 +1,4 @@
-"""``POST /v1/crew/chats/{chat_id}/messages``: send a text message to one of the user's
+"""``POST /v1/crew/chats/{chat_id}/messages``: send a message to one of the user's
 dashboard chats, so another client of the owner's own continues a chat the owner opened
 in the dashboard.
 
@@ -10,9 +10,10 @@ lists to the machine owner now; any other is ``404 not_found``.
 The message takes the path a message typed in the dashboard takes, ``POST /api/chat``
 (``chat_send``), called in this process on a clone of the request that keeps the caller's
 identity, its peer address included. The chat's own agent, model and approval mode apply,
-and what that path refuses is refused here with its status and code. Only the text comes
-from the caller. As the dashboard's default does, a message sent while a turn runs joins
-that turn, which declines an approval the turn waits on
+and what that path refuses is refused here with its status and code. Only the text and the
+ids of the files that go with it (``crew_api_chat_files``) come from the caller. As the
+dashboard's default does, a message sent while a turn runs joins that turn, which declines
+an approval the turn waits on
 (``steer_supersedes_approval``); when it cannot join, it waits in the chat's queue. In a
 Bot's own chat (``responsive_chat``) it waits when the turn waits on an approval or a
 question, and one the running turn does not take stops that turn and starts the next.
@@ -66,7 +67,12 @@ from typing import Any, Final, cast
 from aiohttp import web
 
 from kiro_crew import history_archive_tail
-from kiro_crew.dashboard import crew_api_chat_stream, crew_api_idempotency, tab_waits
+from kiro_crew.dashboard import (
+    crew_api_chat_files,
+    crew_api_chat_stream,
+    crew_api_idempotency,
+    tab_waits,
+)
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_chat_names import MESSAGES_PATH
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
@@ -255,7 +261,11 @@ async def _stored(target: _Target, message_id: str) -> bool:
 
 
 async def _through_the_dashboard(
-    template: web.Request, target: _Target, text: str, message_id: str
+    template: web.Request,
+    target: _Target,
+    text: str,
+    message_id: str,
+    meta: dict[str, Any] | None = None,
 ) -> web.StreamResponse:
     """Send *text* as ``POST /api/chat?ws=1`` does, on a clone of the caller's request."""
     from kiro_crew.dashboard.chat_handlers import api_chat
@@ -267,7 +277,7 @@ async def _through_the_dashboard(
     sent: dict[str, Any] = {
         "message": text,
         "slot": slot.key,
-        "meta": {"sendId": message_id},
+        "meta": {**(meta or {}), "sendId": message_id},
         # As the composer sends it: in a Bot's own chat ``responsive`` alone, which leaves
         # an approval the turn waits on to the owner; else ``steer`` while a turn runs.
         **({"responsive": True} if bots else {"steer": bool(slot.turn_running)}),
@@ -377,7 +387,7 @@ def _refused(request: web.Request, response: web.StreamResponse) -> web.StreamRe
 
 
 async def _sent(
-    request: web.Request, template: web.Request, chat: str, text: str
+    request: web.Request, template: web.Request, chat: str, text: str, files: list[str]
 ) -> web.StreamResponse:
     from kiro_crew.dashboard.crew_api_chat_stream_route import _find
     from kiro_crew.dashboard.crew_api_conversations import audit
@@ -398,24 +408,40 @@ async def _sent(
         await audit(request, OPERATION, "found=no")
         return _not_found(request)
     row, slot, ctx = found
-    await audit(request, OPERATION, "found=yes")
+    await audit(request, OPERATION, "found=yes" + (f" files={len(files)}" if files else ""))
     # Before the send: a busy read-only chat would queue the message first.
     if (read_only := relay_archive_refusal(slot)) is not None:
         return _refused(request, read_only)
     try:
+        attached = await crew_api_chat_files.attach(request, files)
+    except crew_api_chat_files.FilesRefused as refusal:
+        return refusal.answer(request)
+    try:
         await crew_api_idempotency.keep_first(request, message_id)
     except Exception as exc:
         logger.warning("Crew API chat message not sent: %s", type(exc).__name__)
+        await attached.drop()
         return _unavailable(request)
+    except asyncio.CancelledError:
+        await attached.drop()
+        raise
     target = _Target(state, slot, row["history_key"], ctx)
     opened = crew_api_chat_stream.expect(state, slot.key, message_id)
     try:
-        response = await _through_the_dashboard(template, target, text, message_id)
+        try:
+            whole, meta = attached.message(text)
+            response = await _through_the_dashboard(template, target, whole, message_id, meta)
+        except BaseException:  # a cancelled send too
+            if not _holds(slot, message_id):
+                await attached.drop()
+            raise
         joined = crew_api_chat_stream.joined(state, message_id)
         if response.status >= 300:
             # A chat closed once it held the message: sent again, it would be there twice.
             if _holds(slot, message_id):
                 crew_api_idempotency.leave_unfinished(request)
+            else:
+                await attached.drop()
             return _refused(request, response)
         if not await _stored(target, message_id):
             return _not_stored(request, target)
@@ -494,16 +520,20 @@ async def _send(request: web.Request) -> web.StreamResponse:
         if error is not None and _receipt(error).get("code") == "body_not_object":
             return _bad(request, "the body must be a JSON object")
         return _bad(request, "the body is not JSON")
-    if set(body) != {"text"}:
-        return _bad(request, "the body must hold text and nothing else")
+    if not {"text"} <= set(body) <= {"text", "files"}:
+        return _bad(request, "the body must hold text, may hold files, and nothing else")
+    try:
+        files = crew_api_chat_files.named(body)
+    except ValueError as exc:
+        return _bad(request, str(exc))
     text = body["text"]
-    if not isinstance(text, str) or not text.strip():
-        return _bad(request, "text must be a string that is not empty")
+    if not isinstance(text, str) or not (text.strip() or files):
+        return _bad(request, "text must be a string, and not empty when no file goes with it")
     chat = request.match_info["chat_id"]
     return await crew_api_idempotency.run_once(
         request,
         body,
-        lambda: _sent(request, template, chat, text),
+        lambda: _sent(request, template, chat, text, files),
         replay=lambda again, message_id, _stream: _taken(again, chat, message_id),
     )
 

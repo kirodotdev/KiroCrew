@@ -132,8 +132,48 @@ class TestRemedyForStep:
         assert sb._remedy_for_step(sb._PROBE_STEP_NEWUSER, err) == sb.REMEDY_MAX_USER_NAMESPACES
 
     @pytest.mark.parametrize("err", [errno.EINVAL, errno.ENOSYS])
-    def test_newuser_rejection_means_no_config_user_ns(self, err: int) -> None:
+    def test_newuser_rejection_means_no_config_user_ns(
+        self, err: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("kiro_crew.sandbox_probe.is_wsl", lambda: False)
         assert sb._remedy_for_step(sb._PROBE_STEP_NEWUSER, err) == sb.REMEDY_NO_USER_NS
+
+    @pytest.mark.parametrize("err", [errno.EINVAL, errno.ENOSYS])
+    def test_newuser_rejection_on_wsl_names_wsl_and_the_switch(
+        self, err: int, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("kiro_crew.sandbox_probe.is_wsl", lambda: True)
+        monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+        remedy = sb._remedy_for_step(sb._PROBE_STEP_NEWUSER, err)
+        assert remedy == sb.REMEDY_WSL_NO_USER_NS
+        guidance = sb._linux_remedy_guidance(remedy)
+        assert "WSL 1" in guidance
+        assert "wsl --set-version <distribution name> 2" in guidance
+        # The placeholder must be filled in: name the command that lists it.
+        assert "`wsl -l -v`" in guidance
+        assert "different kernel" not in guidance
+
+    def test_a_known_wsl_distribution_fills_in_the_switch_command(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # PowerShell reserves `<`: the placeholder would not run as pasted.
+        monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu-22.04")
+        guidance = sb._linux_remedy_guidance(sb.REMEDY_WSL_NO_USER_NS)
+        assert "`wsl --set-version Ubuntu-22.04 2`" in guidance
+        assert "<distribution name>" not in guidance
+        assert "wsl -l -v" not in guidance
+
+    @pytest.mark.parametrize("name", ["", "My Distro", "x;rm -rf ~", "a" * 65])
+    def test_an_unusable_wsl_distribution_name_keeps_the_placeholder(
+        self, name: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("WSL_DISTRO_NAME", name)
+        from kiro_crew.sandbox_probe import wsl_distro_name
+
+        assert wsl_distro_name() == ""
+        guidance = sb._linux_remedy_guidance(sb.REMEDY_WSL_NO_USER_NS)
+        assert "`wsl --set-version <distribution name> 2`" in guidance
+        assert "`wsl -l -v`" in guidance
 
     @pytest.mark.parametrize("label", ["fork", "probe pipe", "probe handshake write"])
     def test_harness_failures_name_no_mechanism(self, label: str) -> None:
@@ -326,6 +366,7 @@ class TestGuidanceProse:
             sb.REMEDY_APPARMOR_USERNS,
             sb.REMEDY_MAX_USER_NAMESPACES,
             sb.REMEDY_NO_USER_NS,
+            sb.REMEDY_WSL_NO_USER_NS,
             sb.REMEDY_USERNS_DENIED,
             sb.REMEDY_MOUNT_DENIED,
             sb.REMEDY_USERNS_CAP_ZERO,
@@ -436,6 +477,40 @@ class TestCapExhaustionReachability:
 
         assert caught.value.kind == "transient"
         assert caught.value.remedy == ""
+
+
+@pytest.mark.parametrize("floor", ["", "strict"], ids=["ungoverned", "governed"])
+def test_wsl_no_backend_refusal_keeps_conversion_guidance(
+    monkeypatch: pytest.MonkeyPatch, floor: str
+) -> None:
+    monkeypatch.delenv("WSL_DISTRO_NAME", raising=False)
+    monkeypatch.setattr(sb.sys, "platform", "linux")
+    monkeypatch.setattr(sb, "detect_backend", lambda *_a, **_k: "none")
+    monkeypatch.setattr(sb, "_allow_unsandboxed_exec", lambda: False)
+    monkeypatch.setattr(sb, "_inside_macos_sandbox", lambda: False)
+    monkeypatch.setattr(sb, "is_docker_container", lambda: False)
+    monkeypatch.setattr(sb, "_apparmor_userns_restricted", lambda: False)
+    monkeypatch.setattr(sb, "_governance_sandbox_floor", lambda: floor)
+    _plant_failure(
+        False,
+        "unshare(CLONE_NEWUSER) failed with errno 22 (EINVAL)",
+        sb.REMEDY_WSL_NO_USER_NS,
+    )
+
+    with pytest.raises(sb.SandboxUnavailableError) as caught:
+        sb.wrap_argv(["/bin/true"])
+
+    message = str(caught.value)
+    assert caught.value.kind == "no_backend"
+    assert caught.value.remedy == sb.REMEDY_WSL_NO_USER_NS
+    assert "wsl --set-version <distribution name> 2" in message
+    assert (
+        sb._linux_remedy_guidance(sb.REMEDY_WSL_NO_USER_NS)
+        + sb._no_backend_guidance(include_optout=not floor)
+    ) in message
+    assert ("agent.sandbox_allow_unsandboxed_exec=true" in message) == (not floor)
+    if floor:
+        assert "This host is GOVERNED" in message
 
 
 class TestUsernsCapZeroWording:

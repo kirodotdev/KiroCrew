@@ -245,10 +245,12 @@ describe('CrewChatWindow', () => {
   // over the gutter would paint over the thumb.
   it("stops the dock short of the transcript's scrollbar gutter", async () => {
     // happy-dom lays nothing out: give the scroller (the box the dock follows)
-    // a 6px scrollbar column, and every other box the zero width it reports anyway.
+    // a 6px scrollbar column, the dock a width (it is on screen), and every other
+    // box the zero width it reports anyway.
     const isScroller = (el: Element) => el.nextElementSibling?.getAttribute('data-testid') === 'crew-window-dock'
+    const isDock = (el: Element) => el.getAttribute('data-testid') === 'crew-window-dock'
     const offsetWidth = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) { return isScroller(this) ? 806 : 0 })
-    const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return isScroller(this) ? 800 : 0 })
+    const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) { return isScroller(this) || isDock(this) ? 800 : 0 })
     onTestFinished(() => { offsetWidth.mockRestore(); clientWidth.mockRestore() })
     // The dock's first measurement comes from its observer's first delivery.
     installInitialResizeObserver()
@@ -1378,6 +1380,18 @@ describe('CrewChatWindow', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Approve' }, PEER_ROW_WAIT))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Approve' })).not.toBeDisabled(), PEER_ROW_WAIT)
     expect(mocks.crewPeerPost).not.toHaveBeenCalled()
+  })
+
+  it('answers the newest card while the peer reports several requests waiting', async () => {
+    // The peer names its first open request, 7; the card on screen is a later one, 8.
+    const first = { origin: 'native', request_id: '7', request_mid: 'm-7', tool: 'shell' }
+    slotRow = { ...slotRow, running: true, pending_approval_info: { ...first, more: [{ ...first, request_id: '8', request_mid: 'm-8' }] } }
+    detail = { running: true, messages: [{ role: 'user', content: 'hi', ts: 't1' }, permissionRow('7'), permissionRow('8')] }
+    renderWindow()
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve' }, PEER_ROW_WAIT))
+    await waitFor(() => expect(mocks.crewPeerPost).toHaveBeenCalled(), PEER_ROW_WAIT)
+    expect(JSON.stringify(posted())).toContain('m-8')
+    expect(JSON.stringify(posted())).not.toContain('m-7')
   })
 
   it('answers nothing for a row from an older peer that sends no mid', async () => {

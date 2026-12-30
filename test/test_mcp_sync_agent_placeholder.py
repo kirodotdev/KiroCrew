@@ -3,8 +3,9 @@
 Turning one tool off on the MCP page writes ``{"disabledTools": [...]}`` into
 ``~/.kiro/settings/mcp.json`` for a server another file supplies. Enabling that
 entry (one server, or Enable all) mounts a server the spec already holds and grants
-it nothing; a server the Kiro Crew store installs under the same name is granted as
-before, and a grant the spec already holds is left as it is.
+it nothing; a server the Kiro Crew store installs is granted only on the rules of
+``mcp_page_grant.row_maps_to_one_mount``, and a grant the spec already holds is left
+as it is.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from unittest.mock import patch
 import pytest
 
 import kiro_crew.dashboard.handlers.mcp as mcp_mod
+from kiro_crew.mcp_provenance import COPIED_KEY
 
 _GRANTED = {"command": "slack-mcp"}
 
@@ -70,8 +72,6 @@ def test_enabling_one_server_never_grants_a_placeholder(placeholder_env, mounted
 def test_enable_all_never_grants_a_placeholder_and_grants_an_installed_server(
     placeholder_env, mounted
 ):
-    from kiro_crew.mcp_provenance import COPIED_KEY
-
     if mounted:
         _mount_notes(placeholder_env)
 
@@ -83,9 +83,19 @@ def test_enable_all_never_grants_a_placeholder_and_grants_an_installed_server(
     assert "@slack-mcp" in cfg["allowedTools"]
 
 
-def test_enabling_grants_a_server_the_store_installs_beside_a_placeholder(
+def test_enabling_a_store_row_over_an_edition_mount_grants_nothing(
     placeholder_env, tmp_path, monkeypatch
 ):
+    """The mount is the edition's server, not a copy of the store's entry: it asks."""
+    from types import SimpleNamespace
+
+    import kiro_crew.agent as agent
+
+    tooling = SimpleNamespace(
+        extra_mcp_servers=lambda: {"notes-mcp": {"command": "notes-mcp"}},
+        extra_mcp_scopes=lambda: [],
+    )
+    monkeypatch.setattr(agent, "current_context", lambda: SimpleNamespace(mcp_tooling=tooling))
     _mount_notes(placeholder_env)
     store = tmp_path / "crew" / "mcp.json"
     store.parent.mkdir()
@@ -93,7 +103,7 @@ def test_enabling_grants_a_server_the_store_installs_beside_a_placeholder(
     monkeypatch.setattr(mcp_mod, "_KIROCREW_MCP_JSON", store)
 
     mcp_mod._sync_mcp_to_agent("notes-mcp", enabled=True)
-    assert "@notes-mcp" in _load(placeholder_env)["allowedTools"]
+    assert "@notes-mcp" not in _load(placeholder_env)["allowedTools"]
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
@@ -303,14 +313,14 @@ def test_a_row_that_may_stand_for_two_servers_is_granted_nothing(
 
 @pytest.mark.parametrize("batch", [False, True], ids=["one", "all"])
 def test_a_row_whose_command_the_rebuild_resolved_keeps_its_grant(tmp_path, monkeypatch, batch):
-    """The common case: one key, one mount, a resolved command. The grant is written."""
+    """The row's own copy, with the command the rebuild resolved, is granted again."""
     cfg = _enable_with(
         tmp_path,
         monkeypatch,
         batch,
         glob={"ns-notes": {"command": "npx"}},
         store={},
-        mounts={"ns-notes": {"command": "/usr/bin/npx", "disabled": True}},
+        mounts={"ns-notes": {"command": "/usr/bin/npx", "disabled": True, COPIED_KEY: True}},
     )
     assert "@ns-notes" in cfg["allowedTools"]
 

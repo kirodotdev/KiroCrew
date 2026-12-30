@@ -129,6 +129,21 @@ def test_token_auth_status_prints_version_without_age(monkeypatch, capsys, runni
     assert "for at least" not in out
 
 
+@pytest.mark.parametrize(
+    ("running", "selected"), [("0.18.0-rc.3", "0.18.0rc3"), ("0.18.0rc3", "0.18.0-rc.3")]
+)
+def test_the_desktop_and_wheel_spellings_of_one_release_are_aligned(running, selected) -> None:
+    line = cli_server._format_version_line({"version": running}, selected, None)
+
+    assert line == f"aligned ({running})"
+
+
+def test_two_candidates_of_one_release_are_skew_whatever_their_spelling() -> None:
+    line = cli_server._format_version_line({"version": "0.18.0-rc.2"}, "0.18.0rc3", None)
+
+    assert line.startswith("version_skew: the gateway runs 0.18.0-rc.2, 0.18.0rc3 is selected")
+
+
 def test_two_builds_of_one_release_are_skew_aged_from_the_selection() -> None:
     now = time.time()
     payload = {"version": "0.13.0.1", "start_time": now - 86400}

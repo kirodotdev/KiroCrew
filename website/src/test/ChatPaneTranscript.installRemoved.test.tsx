@@ -62,5 +62,7 @@ describe('a start on a removed install', () => {
     expect(newestErrorOwnsRecovery([user, installRemoved])).toBe(true)
     expect(newestErrorOwnsRecovery([user, installRemoved, reply])).toBe(false)
     expect(newestErrorOwnsRecovery([user, ordinary])).toBe(false)
+    const card = { role: 'assistant', cls: '', content: '[Subagent completion event]\nAgent `7c2e91ab` failed: lost to gateway restart' } as ChatMessage
+    expect(newestErrorOwnsRecovery([user, installRemoved, card])).toBe(true)
   })
 })

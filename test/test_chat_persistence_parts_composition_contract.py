@@ -83,7 +83,9 @@ _COMPOSED: dict[str, str] = {
     "_short_scalar": "restore_drivers",
     "_TabRun": "restore_drivers",
     "_TAIL_CLS_BOUND": "restore_drivers",
+    "_TAIL_LIST_BOUND": "restore_drivers",
     "_TAIL_META_KEYS": "restore_drivers",
+    "_tail_meta_value": "restore_drivers",
     "_TAIL_SCALAR_BOUND": "restore_drivers",
     "_window_can_wait": "restore_drivers",
     "EAGER_WINDOW_RESTORES": "restore_drivers",
@@ -603,7 +605,7 @@ class TestPatchReach:
             "_save_slot_to_history",
             lambda state, slot, **_kwargs: saved.append(slot),
         )
-        slot = SimpleNamespace(key="k")
+        slot = SimpleNamespace(key="k", _answers_kept={})
         state = SimpleNamespace(
             _slots={"k": slot},
             _persist_open_slots=lambda: None,

@@ -36,7 +36,7 @@ import secrets
 import time
 from dataclasses import replace
 from functools import partial
-from typing import Any, Final, NamedTuple
+from typing import Any, Callable, Final, NamedTuple
 
 from aiohttp import web
 
@@ -177,9 +177,9 @@ async def _roster(request: web.Request) -> tuple[Roster, web.Response | None]:
         return Roster([]), _refuse("roster_unavailable", 503, str(exc))
 
 
-async def _push(request: web.Request, event: str, data: dict[str, Any]) -> int:
+async def _push(state: Any, event: str, data: dict[str, Any]) -> int:
     """Send *event* to the host owner's sockets; the count reached. Never raises."""
-    deliver = getattr(request.app["state"], "deliver_ws_host_owners", None)
+    deliver = getattr(state, "deliver_ws_host_owners", None)
     if deliver is None:
         return 0
     try:
@@ -347,20 +347,38 @@ async def _open_on_panel(
     """Ask the panel to show *target*, for *caller*'s *run* (:func:`may_still_open`): its answer,
     ``False`` with no panel to ask, or ``None`` when no answer came, which leaves open
     whether the window moved."""
+    return await _ask_panel(
+        request.app["state"],
+        {"route": target.route},
+        lambda answer: _Open(answer, caller, run, target.entry),
+    )
+
+
+async def panel_takes_run(state: Any) -> bool:
+    """Whether the desktop agent's panel is there and the app took its report that a run
+    starts, so that the run has its Stop on screen."""
+    asked = await _ask_panel(state, {"run": True}, lambda answer: _Open(answer, "", 0, None))
+    return asked is True
+
+
+async def _ask_panel(
+    state: Any, what: dict[str, Any], waits: Callable[["asyncio.Future[bool]"], "_Open"]
+) -> bool | None:
+    """Put *what* to the panel: its answer, ``False`` with no panel to ask, or ``None``."""
     open_id = secrets.token_urlsafe(16)
     answer: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-    _pending[open_id] = _Open(answer, caller, run, target.entry)
+    _pending[open_id] = waits(answer)
     # One limit from the push on: a tab that is slow to take the frame holds up neither the
     # panel's answer nor the end of the wait.
     loop = asyncio.get_running_loop()
     end = loop.time() + OPEN_ANSWER_TIMEOUT_S
     delivery = asyncio.ensure_future(
         _push(
-            request,
+            state,
             OPEN_EVENT,
             {
                 "id": open_id,
-                "route": target.route,
+                **what,
                 "expires_at": int((time.time() + OPEN_SHOW_WITHIN_S) * 1000),
             },
         )

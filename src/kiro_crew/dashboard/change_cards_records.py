@@ -13,11 +13,11 @@ and this module never imports it.
 
 from __future__ import annotations
 
-import json
 import re
 from typing import Any
 
 from kiro_crew import change_card_catalog as catalog
+from kiro_crew.dashboard.signed_json_store import canonical
 
 CARD_TTL_SECONDS = 24 * 60 * 60
 FINISHED_RETAIN_SECONDS = 7 * 24 * 60 * 60
@@ -50,8 +50,6 @@ _PRE_APPLY_STATUSES = frozenset(
 
 #: The vault subkey purpose the persisted records are MACed under.
 STORE_MAC_PURPOSE = "change-card-store"
-_MAC_FIELD = "mac"
-_MAC_RE = re.compile(r"[0-9a-f]{64}")
 #: ``error.code`` of a card whose step was cut off before it reported back.
 CODE_INTERRUPTED = "interrupted"
 #: ``error.code`` of a card whose step ran but whose result could not be saved.
@@ -123,9 +121,16 @@ class CardError(Exception):
 CardError.__module__ = "kiro_crew.dashboard.change_cards"
 
 
-def canonical(value: Any) -> str:
-    """The one serialization two bodies or snapshots are compared through."""
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+def _proposal(kind: str, params: dict[str, Any]) -> Any:
+    """*params* as one proposal compares to another: a ``memory.send`` card's ``nonce`` and
+    an ``owner.action`` card's ``request_id`` are minted afresh for every proposal, so they
+    never tell two of them apart. An owner action's arguments are an app's own values, so
+    they compare as JSON, where ``true`` is not ``1``."""
+    if kind == catalog.KIND_MEMORY_SEND:
+        return {k: v for k, v in params.items() if k != "nonce"}
+    if kind == catalog.KIND_OWNER_ACTION:
+        return canonical({k: v for k, v in params.items() if k != "request_id"})
+    return params
 
 
 def clean_reason(reason: Any) -> str:
@@ -204,6 +209,27 @@ def _same(a: Any, b: Any) -> bool:
     return canonical(a) == canonical(b)
 
 
+def _legacy_preview(
+    kind: str,
+    rec: dict[str, Any],
+    params: dict[str, Any],
+    before: dict[str, Any],
+    context: dict[str, Any],
+) -> dict[str, Any] | None:
+    """The preview of a finished project-server card on the rows it was shown with.
+
+    ``None`` for any other card, one still awaiting its approval (it is shown the
+    current rows), or one whose stored rows are not those legacy rows.
+    """
+    if kind != catalog.KIND_PROJECT_MCP_SERVER or rec.get("status") not in FINISHED_STATUSES:
+        return None
+    try:
+        preview = catalog.build_preview(kind, params, before, context, legacy=True)
+    except Exception:
+        return None
+    return preview if _same(preview.get("changes"), rec.get("changes")) else None
+
+
 def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
     """*rec* with every displayed and executed field rebuilt, or ``None`` to drop it.
 
@@ -221,12 +247,30 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
         return None
     try:
         params = catalog.validate_params(kind, rec.get("params"))
-        preview = catalog.build_preview(kind, params, before, context)
     except Exception:
         return None
+    try:
+        preview = catalog.build_preview(kind, params, before, context)
+    except Exception:
+        # A finished project-server card that showed a redacted helper as an extra
+        # field makes the current preview refuse; it is kept on its exact legacy rows.
+        legacy = _legacy_preview(kind, rec, params, before, context)
+        if legacy is None:
+            return None
+        preview = legacy
     if not _same(params, rec.get("params")):
         return None
     fields = derived_fields(kind, preview, context)
+    if kind == catalog.KIND_PROJECT_MCP_SERVER and rec["status"] in FINISHED_STATUSES:
+        # A finished project-server card stored before its launch rows named a
+        # headersHelper shows it as an extra field: kept as it was shown. One still
+        # awaiting its approval is shown the current rows, so it is dropped.
+        from kiro_crew.change_card_project_mcp import legacy_changes
+
+        if not _same(fields["changes"], rec.get("changes")) and _same(
+            legacy_changes(params, before), rec.get("changes")
+        ):
+            fields["changes"] = rec["changes"]
     # ``risk`` is re-derived rather than compared: a build that reclassifies a
     # setting would otherwise drop every authentic card on it, with its history
     # and Undo, and the record then carries the risk this build derives.
@@ -291,8 +335,16 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
             )
         except Exception:
             return None
-        if rebuilt_undo is None or not _same(rebuilt_undo, undo):
+        if rebuilt_undo is None:
             return None
+        if not _same(rebuilt_undo, undo):
+            # A goal card stored while its Undo turned the Heartbeat off before it took
+            # the goal back: the same two steps. Not begun, it runs them in the current
+            # order; begun, its evidence counts the steps in the order they ran.
+            if kind != catalog.KIND_CREWMATE_GOAL or not _same(rebuilt_undo[::-1], undo):
+                return None
+            if rec.get("undo_evidence"):
+                rebuilt_undo = rebuilt_undo[::-1]
         undo = rebuilt_undo
     return {**rec, "params": params, **fields, "plan": {"apply": apply_plan, "undo": undo}}
 

@@ -158,6 +158,28 @@ class TestFindListeningPidsErrors:
 
         assert pc.process_owns_loopback_listener(4242, 7777, proc_root=proc_root) is True
 
+    def test_ipv4_only_leaves_out_an_ipv6_wildcard_listener(self, tmp_path, monkeypatch):
+        proc_root = tmp_path / "proc"
+        (proc_root / "net").mkdir(parents=True)
+        (proc_root / "4242" / "fd").mkdir(parents=True)
+        (proc_root / "4242" / "fd" / "7").touch()
+        (proc_root / "net" / "tcp").write_text("header\n", encoding="ascii")
+        (proc_root / "net" / "tcp6").write_text(
+            f"header\n0: {'0' * 32}:1E61 {'0' * 32}:0000 0A 00000000:00000000 "
+            "00:00000000 00000000 1000 0 12345\n",
+            encoding="ascii",
+        )
+        monkeypatch.setattr(pc, "IS_WINDOWS", False)
+        monkeypatch.setattr(pc, "IS_LINUX", True)
+        monkeypatch.setattr(pc, "IS_POSIX", True)
+        monkeypatch.setattr(pc.os, "readlink", lambda path: "socket:[12345]")
+
+        def owns(**kwargs):
+            return pc.process_owns_loopback_listener(4242, 7777, proc_root=proc_root, **kwargs)
+
+        assert owns() is True
+        assert owns(ipv4_only=True) is False
+
     def test_linux_process_listener_probe_rejects_an_inode_the_child_does_not_hold(
         self, tmp_path, monkeypatch
     ):

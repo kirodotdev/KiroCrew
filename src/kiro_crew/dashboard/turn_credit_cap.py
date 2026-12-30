@@ -53,6 +53,7 @@ def begin(slot: Any, cap: float | None) -> None:
     slot._request_credits = 0.0
     slot._credit_stopped = False
     slot._request_error = None
+    slot._request_unstarted_row = None
 
 
 def counts(slot: Any, started_by_request: bool, entries: tuple[dict[str, Any], ...]) -> bool:
@@ -178,13 +179,22 @@ def note_ended(slot: Any, turn_exit: Any) -> None:
 
 
 def note_not_started(slot: Any, turn_kwargs: Mapping[str, Any], note: str) -> None:
-    """Record *note* as the request's error when the turn admission refused is its own."""
-    own = counts(
-        slot,
-        turn_kwargs.get("_capped_request", False),
-        turn_kwargs.get("_queued_entries", ()),
+    """Record *note* as the request's error when the turn admission refused is its own.
+
+    With or without a cap: a turn the request started (``_capped_request``), or its own
+    continuation under a cap. The row *note* was written in is kept too: what the session
+    writes after it is another turn's, and no part of the answer.
+    """
+    own = turn_kwargs.get("_capped_request", False) or counts(
+        slot, False, turn_kwargs.get("_queued_entries", ())
     )
-    if own and not slot._request_error:
+    if not own:
+        return
+    # circular import: the dashboard state reaches back to the turn runner.
+    from kiro_crew.dashboard.state import row_mid
+
+    slot._request_unstarted_row = row_mid(slot.messages[-1]) if slot.messages else ""
+    if not slot._request_error:
         slot._request_error = note
 
 

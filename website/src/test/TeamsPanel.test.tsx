@@ -159,7 +159,7 @@ describe('TeamsPanel — the PyJWT dependency', () => {
     })
     render(ui())
     await screen.findByRole('heading', { name: 'Microsoft Teams' })
-    expect(screen.getByText(/cannot install extra packages, so PyJWT cannot be added here/)).toBeInTheDocument()
+    expect(screen.getByText(/where pip can install PyJWT/)).toBeInTheDocument()
     expect(screen.queryByTestId('sdk-install-command')).not.toBeInTheDocument()
     expect(document.body.textContent).not.toContain('pip install')
   })

@@ -47,7 +47,7 @@ import { Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
 import { CompactCommandBox, DenyOverrideWarning, denyOverrideFamilyLine, denyOverrideSessionLabel, denyOverrideSessionScope, type DenyOverrideAction } from '../../components/DenyOverrideDropdown'
 import { approvalBtnClass, callPayload, type useToolApproval } from '../../components/chat-input/approval'
-import { coversIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
+import { isIrreversible, sessionAllowLabel } from '../../components/chat-input/sessionAllow'
 import { HighRiskLine } from '../../components/HighRiskLine'
 import { cn } from '../../lib/utils'
 import { showInvisible } from '../../utils/invisibleText'
@@ -67,8 +67,34 @@ export type Approval = ReturnType<typeof useToolApproval>
  *  once, in its box. */
 function approvalTitle(approval: Approval): string {
   if (approval.approvalDenyRule) return denyOverrideFamilyLine(approval.approvalDenyFamily)
-  // A held sub-agent start: its task, over the line that says what it is.
-  return approval.approvalSpawnReason ? spawnApprovalParts(approval.approvalLabel).task : approval.approvalLabel
+  const task = helperTask(approval)
+  return task ? i18nT('desktopAgent.panel.start_helper', { task: task.short }) : approval.approvalLabel
+}
+
+/** How much of a sub-agent's task its card's one sentence names. */
+const HELPER_TASK_CHARS = 80
+/** What the gateway puts after the part of a task it shows, the number of characters
+ *  it leaves out between the two (`spawn_preview.py`). */
+const TASK_CUT = ['… [+', ' characters not shown]']
+
+/** Where the gateway cut *task*, or -1: the notice ends the text, and only a task longer
+ *  than the sentence has one, so the same words in a shorter task are the task's own. */
+function taskCut(task: string): number {
+  const [from, to] = TASK_CUT
+  const cut = task.endsWith(to) ? task.lastIndexOf(from) : -1
+  return cut >= 0 && cut + Number(task.slice(cut + from.length, -to.length)) > HELPER_TASK_CHARS ? cut : -1
+}
+
+/** The task of a sub-agent start: *short* for the card's sentence, and *whole*, all the
+ *  gateway shows of it, for the card's Details when that is more. Null for any other call. */
+function helperTask(approval: Approval): { short: string; whole: string } | null {
+  const id = approval.pendingApproval?.meta?.approval_id
+  if (!approval.approvalSpawnReason && !(typeof id === 'string' && id.startsWith('spawn:'))) return null
+  const { task } = spawnApprovalParts(approval.approvalLabel)
+  const cut = taskCut(task)
+  const line = [...task.slice(0, cut < 0 ? undefined : cut).split('\n').map(part => part.trim()).filter(Boolean).join(' ')]
+  const short = `${line.slice(0, HELPER_TASK_CHARS).join('').trimEnd()}${line.length > HELPER_TASK_CHARS || cut >= 0 ? '…' : ''}`
+  return { short, whole: short === task ? '' : task }
 }
 
 /** The call the card names under its title. On a security rule's card the
@@ -259,8 +285,9 @@ export function ApprovalCard({ approval, panel, lead }: ApprovalCardProps) {
   // A cloud command that cannot be undone: the gateway's word for this one call
   // (`soft_confirm`), or the scopes a yes covers under Trust. Its Allow is never
   // the filled button, as in the chat.
-  const risky = !denyRule && (!!approval.approvalSoftConfirm || coversIrreversible(sessionAllow))
+  const risky = !denyRule && isIrreversible(approval.approvalSoftConfirm, sessionAllow)
   const boxes = approvalBoxes(approval)
+  const helper = helperTask(approval)
   const locked = approval.approvalSubmitting || panel.stopping
   const waiting = !arm.armed
   const decide = (action: string) => { if (panel.cardsOpen()) approval.handleApprovalAction(action) }
@@ -301,6 +328,12 @@ export function ApprovalCard({ approval, panel, lead }: ApprovalCardProps) {
               <CompactCommandBox command={text} label={name} />
             </div>
           ))}
+          {helper?.whole && (
+            <details className="pt-1 pr-2.5 pl-18 text-[12px]" data-testid="desktop-agent-approval-details">
+              <summary className="w-fit cursor-pointer text-muted select-none">{i18nT('components.denyOverride.details')}</summary>
+              <CompactCommandBox command={helper.whole} label={i18nT('components.chatInput.approval_input_label')} />
+            </details>
+          )}
           {risky && <div role="alert" className="pt-1 pr-2.5 pl-18 text-[12px] leading-4 text-text" data-testid="desktop-agent-approval-risk"><HighRiskLine why={approval.approvalSoftConfirmWhy} session={!!covers} /></div>}
           {approval.approvalSpawnReason && <p className="m-0 pt-1 pr-2.5 pl-18 text-[12px] leading-4 break-words text-warn-text" data-testid="desktop-agent-approval-spawn">{approval.approvalSpawnReason}</p>}
           {denyRule && only ? (

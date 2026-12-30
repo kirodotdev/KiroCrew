@@ -338,14 +338,21 @@ class TestDispatcher:
         assert sess.released == []  # never acquired -> never released
         assert sess.failures == []  # not acquired -> not recorded as a failed turn
 
-    def test_permanent_acp_error_reason_reaches_user(self) -> None:
-        # A permanent AcpError (model entitlement) must surface its actionable
-        # message, not the generic retry advice.
-        msg = "Your account does not have access to model 'x'. Available: a, b."
+    @pytest.mark.parametrize(
+        ("msg", "transient"),
+        [
+            ("Your account does not have access to model 'x'. Available: a, b.", False),
+            ("The model provider is throttling requests. Try: (1) wait a few seconds.", True),
+        ],
+        ids=["permanent", "throttle"],
+    )
+    def test_worded_acp_error_reason_reaches_user(self, msg: str, transient: bool) -> None:
+        # An AcpError worded for a person (model entitlement, a throttle) must surface
+        # its actionable message, not the generic retry advice.
 
         class _FailingProvider(FakeProvider):
             async def stream(self, message: str) -> Any:
-                raise AcpError(msg, transient=False, user_worded=True)
+                raise AcpError(msg, transient=transient, user_worded=True)
                 yield  # pragma: no cover — makes this an async generator
 
         class _Sessions(FakeSessions):
