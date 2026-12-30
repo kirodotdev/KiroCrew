@@ -342,7 +342,16 @@ class TestOutOfMemory:
         request |= dict(max_chars=99, max_members=99, max_expanded_bytes=1 << 20)
         assert child.answer(request, _xlsx(["a"])).get("error") == "memory"
 
-    @pytest.mark.parametrize("body", [b"<side><broken", b"\x00\x01 a font, not XML"])
+    @pytest.mark.parametrize("body", [b"<x:h>unscreened</x:h>", b"<h x:k='unscreened'/>"])
+    def test_a_deck_part_with_an_unbound_prefix_fails_the_screen(self, child, body):
+        """expat says this too when it had no memory to note a prefix the part declares."""
+        reply = child.answer(self.DECK, self._docx_with("word/header1.xml", body))
+        assert reply.get("error") == "parse"
+        assert "unbound prefix" in reply["detail"]
+
+    @pytest.mark.parametrize(
+        "body", [b"<side><broken", b"<side></other>", b"\x00\x01 a font, not XML"]
+    )
     def test_a_part_that_is_not_xml_is_still_passed_over(self, child, body):
         data = self._docx_with("word/styles.xml", body)
         assert "drawn" in child.answer(self.DECK, data)["result"]
@@ -409,6 +418,13 @@ class TestRoutes:
         with patch("kiro_crew.dashboard.handlers.office_deck.deck_text", side_effect=stop):
             got, body = await _get(handlers.api_file_office_deck, path)
         assert (got, body["code"]) == (status, code)
+
+    @pytest.mark.asyncio
+    async def test_a_deck_with_a_part_the_screen_refuses_is_not_served(self, tmp_path, unscreened):
+        path = tmp_path / "a.docx"
+        path.write_bytes(TestOutOfMemory._docx_with("word/header1.xml", b"<x:h>unscreened</x:h>"))
+        status, body = await _get(handlers.api_file_office_deck, path)
+        assert (status, body["code"]) == (422, "unreadable_deck")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
