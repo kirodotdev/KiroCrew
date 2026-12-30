@@ -122,6 +122,7 @@ from kiro_crew.browser_harness.governance import (
 from kiro_crew.browser_harness.live_hub import (
     STATE_DONE,
     STATE_ERROR,
+    STATE_LIVE,
     STATE_WAITING_ALLOW,
     LiveHub,
     get_live_hub,
@@ -718,17 +719,31 @@ async def _supervisor(hub: LiveHub, key: str) -> Any:
                 headless=browser.get("headless"),
             )
         if asyncio.get_running_loop().time() >= deadline:
-            raise TimeoutError(str(status.get("detail") or "the browser did not come up in time"))
+            raise _StartWaitTimedOut(
+                str(status.get("detail") or "the browser did not come up in time")
+            )
 
 
 class _StartStopped(RuntimeError):
     """The background start this op waited on was cancelled by another caller."""
 
 
+class _StartWaitTimedOut(TimeoutError):
+    """This op's own wait bound ran out while the start is still parked (Allow sheet)."""
+
+
 def _end_allow_wait(hub: LiveHub, key: str) -> None:
     """A start parked on Chrome's Allow sheet put the card in waiting_allow: end it."""
     sess = hub.get(key)
     if sess is not None and STATE_WAITING_ALLOW in (sess.state, sess.queued_state):
+        hub.set_state(key, STATE_ERROR)
+
+
+def _end_failed_start(hub: LiveHub, key: str) -> None:
+    """A start that raised leaves no browser: a card on the Allow step or a live page
+    from an earlier op would otherwise keep showing it until the turn ends."""
+    sess = hub.get(key)
+    if sess is not None and {STATE_WAITING_ALLOW, STATE_LIVE} & {sess.state, sess.queued_state}:
         hub.set_state(key, STATE_ERROR)
 
 
@@ -1379,6 +1394,10 @@ async def run_browser_op(
         return {"ok": False, "code": "browser_error", "error": str(exc)}, 200
     except Exception as exc:  # noqa: BLE001 - the browser plane failed to come up
         logger.warning("browser op: supervisor unavailable: %s", exc)
+        # The wait bound leaves the start parked on the sheet, so the card keeps the
+        # Allow step; any other failure means no browser came up.
+        if not isinstance(exc, _StartWaitTimedOut):
+            _end_failed_start(hub, key)
         return {"ok": False, "code": "browser_error", "error": _safe(exc)}, 200
     if supervisor is None:
         from kiro_crew.dashboard.handlers.browser_harness_status import (
