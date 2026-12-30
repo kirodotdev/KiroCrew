@@ -769,6 +769,16 @@ async def test_the_guards_and_claims_go_over_as_they_are(tmp_path, monkeypatch) 
         at.stage.state._listener_guard = at.stage.state._secondary_listener_guard = None
 
 
+@pytest.mark.parametrize("overnight", [True, False])
+def test_a_relaunch_stop_asked_here_goes_over_with_whether_it_is_the_overnight_one(overnight):
+    """The whole application's exit path reads both: the overnight relaunch keeps the yeses."""
+    whole = SimpleNamespace(_shutdown_is_restart=False, _shutdown_is_overnight=False)
+    here = SimpleNamespace(_shutdown_is_restart=True, _shutdown_is_overnight=overnight)
+    first_stage.FirstStage._pass_the_stop_on(SimpleNamespace(_whole=whole, state=here))
+    assert whole._shutdown_is_restart is True
+    assert whole._shutdown_is_overnight is overnight
+
+
 @pytest.mark.asyncio
 async def test_a_lost_listener_is_the_exit_of_a_gateway_that_lost_it(tmp_path, monkeypatch) -> None:
     async with opened(tmp_path, monkeypatch) as at:

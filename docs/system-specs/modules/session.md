@@ -893,6 +893,43 @@ still addresses the same session. A running gateway keeps nothing of it on disk,
 crash, a stop the user chose, a write the disk refuses or a record it will not delete
 leaves the chats marked.
 
+**A chat's once-a-session answers are kept across a planned restart**
+(`dashboard/kept_session_yeses.py`,
+[2026-12-28](../../decisions/2026-12-28-a-planned-restart-keeps-a-sessions-yeses.md)).
+The planned restarts are a restart card's press and the overnight update
+(`keeps_yeses`). On a gateway the desktop app hosts, the overnight update is the app's
+own: `runtime/update/overnight.js` marks its relaunch (`noteOvernightRelaunch`), so the
+stop before it sends `POST /api/shutdown` with `{"restart": true, "overnight": true}`;
+that sets `_shutdown_is_overnight`, and the gateway's exit path copies the yeses right
+after it records the running chats (`_overnight_yeses`) and writes them right before
+the wake marks. The app's other relaunches and its Quit send no `overnight` and keep
+none. A chat whose engine session is resumed after one is the same session,
+so the kinds its Trust already asked about once (`session_approvals`) and the mode's
+AWS confirms (`aws_vend.state._mode_confirms`) come back with it; a person's own AWS yes
+does not. Settings' Restart, a bare `POST /api/restart`, a bind refresh and Slack's
+`/kirocrew restart` keep none.
+The restart copies them before it closes the sessions (`capture`) and writes the signed
+`kept_grants.SESSION_YESES_RECORD` only right before the wake marks
+(`save_before_restart`; every stop that keeps them writes the two through
+`save_with_wake_marks`), so a crash anywhere earlier writes nothing. The next boot ends
+the record before it reads it (`take`) and hands each restored chat its kinds only while
+it still addresses the session they were given in (`give_back`). A record older than
+30 minutes, a boot after a crash or a user stop, and a tampered record give back nothing.
+
+**A restart card's asking chats each get one turn after the restart**
+(`dashboard/pending_restart.py`, [learn-cron-dashboard](learn-cron-dashboard.md), "A
+change that needs a restart is one restart card"). The restart writes the card and the
+note each asking chat's agent left into the same signed
+`kept_grants.SESSION_YESES_RECORD` (`restart_card`), under the same guards; the next
+boot's `restart_resume.resume_after_restart` starts one hidden `card_result` turn naming
+the card in each asking chat, in a chat the restart cut once its resumed turn is over.
+A record over 30 minutes old, a user stop and a tampered record bring back no note: the
+boot reads the card's settings back (`code: restarted_later`) and each asking chat gets
+one turn naming which read as set and which need a restart from Settings. The record is on disk before the restart
+ends, so the turns follow on every launcher: an exec in place, the new process `execv`
+starts on Windows, and the desktop app's start after the gateway's exit code 80
+(`test/test_restart_card_launchers.py`).
+
 **A chat's Trust or Read mode is kept across an exit the user did not choose, and
 a chat that lost it says so** (`dashboard/chat_trust_restart.py`; the store and the user-stop
 mark are [security](security.md), "Grants kept across an exit the user did not

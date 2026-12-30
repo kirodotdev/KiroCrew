@@ -4410,6 +4410,8 @@
         "fallback_model_continuing": "switched to the fallback model · continuation sent automatically",
         "hook_loop_halted": "Hook loop halted",
         "output_sent_to_the_agent": "output sent to the agent",
+        "card_answered": "Card answered",
+        "result_sent_to_the_agent": "result sent to the agent",
         "sent_after_the_previous_turn_ended": "sent after the previous turn ended",
         "injected_by_the_gateway": "injected by the gateway",
         "n_patterns": "{{count}} patterns",

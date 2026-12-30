@@ -421,6 +421,183 @@ reaps what a cut close left running. `_restart_gateway` also logs each step at
 INFO as it starts, with the time since the first one, so a restart that stalls
 names its step.
 
+**A planned restart keeps a chat's once-a-session answers**
+(`dashboard/kept_session_yeses.py`, [session](session.md),
+[2026-12-28](../../decisions/2026-12-28-a-planned-restart-keeps-a-sessions-yeses.md)).
+The planned restarts are the press of a restart card (`pending_restart.pressed` holds
+it) and the overnight update (`capture(overnight=True)`); `kept_session_yeses.keeps_yeses`
+is the one test. They copy each open chat's Trust answers and the mode's AWS confirms
+before they close the sessions, and write them to a signed kept record as the step right
+before the wake marks, the last before the exec or exit. The next boot gives them back
+to each restored chat still on the same session; a crash earlier in the sequence writes
+nothing. Every other restart (Settings' Restart, a bare `POST /api/restart`, a bind
+refresh, Slack's `/kirocrew restart`) keeps none, so Trust asks once more after it, as
+[2026-12-21](../../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)
+says.
+
+**A change that needs a restart is one restart card** (`change_card_restart.py`,
+`dashboard/pending_restart.py`). A `setting.change` an
+agent proposes on a path the config schema marks `restart=True` writes nothing when it
+is asked for: it opens or joins the gateway's one pending `restart.gateway` card. The
+kind is the gateway's own, so `propose_change` naming it is refused 403
+`use_setting_change`. The card's record lives in the first chat that asked;
+`params.changes` holds the joined writes (a later change to the same setting replaces
+the earlier one and is the later chat's, and a write whose setting already has its
+value, made some other way while the card waited, leaves it at the next join or
+Refresh preview (`pending_restart.refresh`), so its "already has that value" does not
+refuse the rest), `params.asked_by[i]` names the chat that asked
+for `changes[i]`, and `params.asking` maps each asking chat to the note its agent left
+(`propose_change`'s `after_restart_note`, at most 1,000 characters). A join revises the
+card (`CardStore.revise(joined=True)`), so its revision moves and a press of the list as
+it was is refused 409, and each other asking chat gets a card row of its own. A chat
+that asks again while it already holds a row, the one that raised the card included,
+meets the card again at the end of its chat, below its ask, as a repeated proposal
+does (`chat_cards.record_change_asked_again`; the decision of 2026-11-14): its first
+place reads "shown again below", and a row it declined earlier stays declined in its
+record, never live again, since every later outcome folds into the newest row. One join
+runs at a time per store (`pending_restart._join_lock`, held from the read of the
+pending card to its save), so two chats that ask at once land on one card with both
+changes; the join passes the revision it read before its build, so a card a Decline or
+another write moved meanwhile is refused, not written over. The card keeps, per joined
+chat, whether that chat's ask came on a person's turn (`PERSON_ASKS_KEY`, private), so
+the gateway's turn that continues the card in that chat may raise the next card its
+request needs (`guide_turn_origin`, `change_card_restart.asked_on_persons_turn`). That
+flag is worked out once, in `change_cards_propose.propose_in_slot`, from
+`guide_turn_origin.turn_carries_a_persons_request` when the caller passes none, so a
+card raised from a reconnect (`connect_card_raise`) or any other site records it too. The card
+is each asking chat's (`change_card_restart.shown_in`): every one of them lists it, holds
+an open card while it waits, reads it with `get_change_status`, keeps it from being
+retired until all of them are closed, and hears its outcome once (`heard_in`, beside
+the first chat's `reported_status`). Every status the store publishes, and each join's
+new title, is folded into each asking chat's row and told once to that chat's crew log
+(`chat_cards`), so the row draws the live card (`ConversationCard` matches it through
+`cardSlots`) and reads applied, cancelled or expired with it. The browser files each
+update under every asking chat, so a press in one reaches them all. An agent reads the
+card as its own chat sees it (`change_card_restart.agent_view`): its own note only, no
+`asked_by`, and, when the card holds a change another chat asked for, `shared_card`, a
+sentence saying so and naming this chat's own lines, which `propose_change` puts first
+in its `next`. Any outcome but an applied one continues each asking chat
+(`card_continuation`). The dashboard words the title (`title_restart_setting`,
+`title_restart_settings`) and the Restart row (`restart_row_*`, keeping the gateway's
+reason) in the reader's language; the setting rows and the reasons the agents gave stay
+the gateway's text, as on every `setting.change` card. **Each row says which chat asked
+for it.** Every setting row carries `asked_in`, and `params.reasons` maps each asking
+chat to the first reason its agent gave (at most 500 characters). While one chat asks,
+its reason is the card's `reason`; once another joins, the card's `reason` is empty and
+the dashboard draws the rows per asking chat (`website/src/cards/RestartCardRows.tsx`):
+an "Asked in" row naming the chat ("This chat", or the other chat's title, which opens
+it), that chat's reason beside its own rows only, then its rows, and the Restart row
+last. Each chat's reason is labelled with whoever asked there: the Bot whose chat it is
+(`cardProposer(chat, roster)`), else the product name. Read in one of the asking chats, each other chat's "Asked in" row adds "Stays on
+the card if you decline here" (`asked_in_stays`), and Apply names every chat it answers
+for: "Apply for both chats and restart" (`primary_restart_both`) or, past two, "Apply
+for all chats and restart" (`primary_restart_all`). An agent's view drops `asked_in` and `reasons`, so no chat reads another's.
+**A Decline in one asking chat takes only that chat's lines off the card**
+(`pending_restart.leave`, from `POST /api/cards/{id}/cancel` with `slot`). Under
+`_join_lock`, the reverse of a join, it drops that chat's changes, note and reason,
+rebuilds the card (its revision moves, so a stale press is refused 409), hands the
+record to the next asking chat when the declining one held it, and keeps that chat's
+own title (`DECLINED_IN_KEY`, private). The declining chat hears "declined" once with
+its own title (`change_cards_records.outcome_of`), its row reads declined
+(`chat_cards.record_change_left`) and its agent continues (`card_continuation.after_leaving`);
+the other chats see the revised card redrawn, as on a join. The button reads
+"Decline this chat's changes" there (`decline_restart_own`). A Decline with no `slot`,
+or one that would leave no other chat's line still to make (a setting that already has its value, set by hand, is not, as at a join), cancels the whole card as before. A card already being applied is not joined: the next change opens a new one. The plan is each
+joined write, then `POST /api/restart {"force": true}`, so the press restarts under
+running work without the "Work is still running" dialog and the work it cuts resumes as
+below. When `_resolve_restart_target(probe=True)` refuses, the card names the reason in
+a row and has no Apply. Its risk and `widen` are the joined changes' (its
+`build_preview`), so a teammate presses it as the owner does unless a joined change
+widens or writes a setting the config route keeps for the owner (`change_cards_press_rules`,
+below), and it has no Undo. The card hook runs the restart
+step through `pending_restart.run_restart_step`, which holds the card and its asking
+chats' notes for the restart (`pending_restart.pressed`); the restart writes them into
+the same signed `kept_grants.SESSION_YESES_RECORD` as the session yeses
+(`restart_card`), read at that write, so nothing is written before the press. A restart
+that ends with the gateway still serving (refused, or called off) lets go of that hold
+(`pending_restart.restart_ended`, from `_restart_gateway`'s exit), so a later restart is
+no card's and keeps no yeses. The next
+boot's session restore takes that record (`kept_session_yeses.take`, the one guard of
+both), and `restart_resume.resume_after_restart` calls
+`pending_restart.continue_after_restart`, which reads each joined setting back, adds
+`result.restart` (`restarted: true` and those checks) to the card, and gives each asking
+chat exactly one hidden `card_result` gateway turn (`pending_restart.PROMPT`,
+`[Restart card]`) whose row names the card (`CARD_IDS_META_KEY`). Each chat's turn waits
+as a card answer's does (`gateway_wake.turn_when_idle`, "A card's outcome continues the
+asking chat"): it starts only once the chat is idle, so a message the person queued
+after the restart goes first, and a Stop pressed in the chat after the restart (the
+slot's or the session's Stop count moved) or a spent usage limit holds it. A chat being
+resumed after the restart cut it waits for that resumed turn too
+(`resume_comes_first`); every other one starts waiting once the boot apply is done. That
+turn says when the card also held another chat's change and which lines were this
+chat's, and names any setting that does not read back as the card set it.
+**A press that wrote the settings but did not restart says so.** The restart step is
+answered 200 before the restart runs, so `run_restart_step` watches the restart task:
+a refusal after the 200 (another restart's claim, the target, the admission's drain or
+fence, an app update still applying, an error; `state._gateway_restart_refusal`) writes
+`result.restart = {"restarted": false, "reason": …}`, and each asking chat gets one
+`card_result` turn, `pending_restart.NOT_RESTARTED_PROMPT` ("the settings were written
+but Kiro Crew did not restart: <reason>"). A refusal met while the press is still
+saving the card is told once the card is applied (`pending_restart.after_press`), from
+`card_continuation.after_outcome` once, and that press starts no turn of its own in any
+chat or Bot thread (no `[User action]` note either), so a card only Bot threads asked
+for is settled and each thread hears the reason in one turn. At boot, every applied restart card that still has no
+`result.restart` (no record came back: none was written, a user stop ended it, it was
+over 30 minutes old, or its seal failed) is read back as the kept card is: each joined
+setting's value is checked (`_checks`), and the card gets
+`result.restart = {"restarted": true, "checks": …, "code": "restarted_later"}`. Each
+asking chat gets one `card_result` turn, `pending_restart.LATER_PROMPT`, naming the
+settings that read as set and those that do not, which the user can apply by restarting
+from Settings; no chat's note comes back. The dashboard words the code through the
+catalog (`result_restarted_later*`): "… started again later, and … changed", and for
+each one not set, "Restart Kiro Crew from Settings to apply …". An exec the kernel refuses ends the record again
+(`kept_session_yeses.withdraw`).
+The overnight update's restart leaves a pending card pending and writes nothing for it.
+The chats and jobs a press would cut are not in the card's record, which is broadcast:
+`quiescence.Census.named_holders` leaves the gateway only through the owner-gated
+`GET /api/restart`, which the card (`website/src/cards/RestartCardBody.tsx`) reads while
+it is pending, every ten seconds, to show "Restarting stops: …" (`restart_stops`, at most
+five names, then a count) in body text just above the buttons, since the press's restart
+is forced and stops that work. A holder whose name is a slot key (kind `turn`, `queued`,
+`approval` or `background_job`) is named by its chat's title, and one with no chat in the
+list (a background job's own slot) by its kind alone; a scheduled job keeps its job name.
+The update dialog and a Remote Crew's update keep the gateway's names
+(`workInFlight.runningNowLine`). Apply waits for the census's first read
+(`useRestartCensus` in `RestartCardBody.tsx`, used by `ChangeCard`), and "Checking running
+work…" (`restart_census_checking`) stands where the line goes meanwhile. A read that fails
+(`cardsApi.restartCensus` throws rather than answering that nothing runs) shows
+"Couldn't check what the restart would stop." in an `ErrorNotice` with the gateway's own
+reason, such as the 409 of an unreadable policy file, and Retry (`restart_census_failed`,
+`restart_census_retry`; no hand-off, beside the chat's draft), and leaves Apply to the
+person, since the press checks again and reads "Didn't restart" with the reason when it
+cannot. The read runs while the browser calls itself offline too (`networkMode:
+'always'`): the gateway is on this computer. The press notes the restart for the reconnect before its first
+step (`noteGatewayRestart`, cleared again when the gateway refuses); the card then reads
+Restarting until `result.restart` arrives, then Restarted, or "Restarted, but these aren't as the card set them: …"
+(`result_restarted_unset`) for a setting that does not read back as set, or "Didn't restart" with the reason, with no spinner. The `card_result` turn's
+folded row reads "Card answered · result sent to the agent". Pinned
+by `test/test_restart_card.py`, `test/test_restart_card_chats.py`,
+`test/test_restart_card_chat_lines.py`, `test/test_restart_card_joined_asks.py`,
+`test/test_restart_card_refusals.py`, `test/test_kept_session_yeses.py`,
+`website/src/cards/RestartCardBody.test.tsx`, `website/src/cards/RestartCardRows.test.tsx`
+and `website/src/cards/ConversationCard.test.tsx`.
+
+**The restart card restarts through every way Kiro Crew runs**
+(`test/test_restart_card_launchers.py`). Its press is `POST /api/restart`, so it ends
+as `_restart_gateway` does on that launcher. A terminal, a systemd user service and a
+launchd agent replace the process in place (`os.execv`), so the pid a service manager
+tracks stays. So does the desktop app's own gateway on macOS and Linux; the app sets no
+`KIROCREW_DESKTOP_RESTARTS` there, its window waits for the gateway and reloads, and
+its liveness monitor starts the gateway again if the new image does not answer in
+time. On Windows `execv` starts a new process, and the desktop app's own child exits
+with `platform_compat.DESKTOP_RESTART_EXIT_CODE` for the app to start it again. Every
+ending comes after the record holding the notes and the session yeses is on disk, and
+only a user-stop mark or an exec the kernel refuses ends it, so whichever process
+starts next reads both. The card does not use the
+desktop app's own Restart (`gateway:restart`): that stop records the chats it cuts as
+a stop's, which a start on the same build does not resume, and writes no session
+yeses.
+
 **A stop during a restart wins.** Right before the exec `_restart_gateway` asks whether a
 stop came since: the shutdown event, or a `POST /api/shutdown` already answered 200, which
 marks the dashboard state at once (`_shutdown_accepted`) and sets the event a moment later.
@@ -517,6 +694,11 @@ restart too: it sends
 the dashboard state, and `_shutdown` then writes the planned restart's record
 (`stop=False`) instead, so the next start resumes those chats on any build, also when
 the relaunch comes back on the version it left (`test_shutdown_last_stop_record.py`).
+The overnight update's relaunch adds `"overnight": true` (`restartKind()` reads
+`"overnight"` after `noteOvernightRelaunch`), which sets `_shutdown_is_overnight`, and
+that stop also keeps the session yeses as the in-place overnight restart does
+([session](session.md), "A chat's once-a-session answers are kept across a planned
+restart"). The first stage passes both marks to the whole application.
 
 An update reaches its new code through such a stop: the desktop app stops the
 gateway before it installs, a service restart follows `kirocrew update`, and the
@@ -3698,6 +3880,7 @@ specified compatibility change.
 - `slot_retention.py` — keeps the live slot count under `MAX_LIVE_SLOTS` (500) without a click. The open-tab restore builds tabs newest first and stops building ordinary ones at `RESTORE_SLOT_BUDGET` (400); pinned tabs, tabs in a folder (the recent-sessions restore rebuilds those whatever their age), tabs an armed auto-nudge loop drives, crew worker tabs bound to an open work item (`crew_bound_on_disk`; `ledger_wake.worker_closed` reads a worker with no slot as ended) tabs a restart record names (`restart_resume.recorded_slot_names`, read without consuming it; the resume acts only on built tabs) and tabs someone asked for during the restore (`owed_tabs.ask`) are always built, and the rest stay in history, unrestored and undeleted. If the loop store cannot be read the restore applies no budget. `idle_slot_sweep_loop` runs hourly and, only while the count is at or above `SWEEP_HIGH_WATER` (450, above the restore budget so a fresh boot has headroom), archives slots idle longer than `dashboard.idle_slot_sweep_days` (default 7; 0 turns off this rule only) through `close_slot`, the tab-✕ path. A slot whose folder sets a Chat expiry time (`chat_expiry_hours`, whole hours 1-87600; a folder without one uses the nearest ancestor's, the walk `project_dir` inherits by) follows that instead, at any count, in either direction (`folder_expiry_cutoffs`); the loop starts whatever `idle_slot_sweep_days` says, a pass with no folder expiry in effect and the count below the mark returns before reading any store, and the re-check also keeps a slot filed in another folder since the selection, and every slot while a folder save is still being written. Those archives post no notification: the person set that expiry on the folder, as they would close the tab. Whenever the restore leaves tabs in history or the high-water rule archives some, one `agent` notification (`notify_left_in_history`) says how many and links to `/chat?history=1`. `select_idle_slot_keys` is the one idle selection, shared with the Clean up sessions button (`POST /api/chat/slots/cleanup`): pinned, loop-driven, other-app and unknown-activity slots are kept, and so is an app caller's own slot that runs on another session or transcript (`app_owns_slot_session`, the per-slot checkpoint's rule). So is a slot whose session holds an MCP resource subscription (`resource_subscribed_slot_keys`), and every slot while the subscription store cannot be read. The sweep also keeps running and app-owned slots (closing an app slot tells the app the person dismissed it), any slot holding a paused loop (a resume can land while `close_slot` waits to remove it), a slot a connected owner dashboard reports in the foreground (its `slot_focused` frame, cleared on blur and disconnect), a slot with a pending approval of its own or a coordinator approval routed to it (`pending_coordinator_approvals`, which writes no transcript row and does not set `running`), a slot with attached sub-agent work, and a crew worker tab bound to an open work item. The sub-agent check is the shared fail-closed probe the session spec's idle cleanup uses (see session.md "Idle cleanup"): a probe that cannot answer keeps the slot. The selection and the synchronous re-check ask its in-memory half (running children and deliveries in flight); the sweep asks the full `subagents_attached_async` probe, queued children included, right before that re-check. The re-check runs right before `close_slot`, whose first step retires the slot's loop, and again before the pop. The sweep archives nothing while the auto-nudge service is not running. Past the restore budget a tab whose local metadata is unreadable or absent takes the normal path, so an unreadable tab, or a remote-only one after a remote authority restore, stays in the reopen seed.
 - `chat_utils.py` + `chat_utils_<role>.py` — the shared chat helpers. `dashboard/chat_utils.py` is their only import path: a mirror facade (`kiro_crew._facade_mirror`) that serves every name its owners bind and sends a patch of `chat_utils.<name>` to every owner holding it; owners never import it. The facade keeps the stream chunks, tool and compaction events and slash commands a turn emits, the deprecated model aliases and the transient-notice tokens. **Where new code goes**: `chat_utils_slots.py` (a slot's session, history and transcript keys, and its memory mode across a handover and on its prompts), `chat_utils_display.py` (display redaction, and preparing stored rows for the wire), `chat_utils_turn_text.py` (promise-only closers, unfinished-progress claims, deferred follow-up promises, leaked tool-call markup), `chat_utils_injected_rows.py` (the rows the runner injects, their kinds, the queue's next message), `chat_utils_turn_recovery.py` (stop reasons, empty-turn causes, continuation decisions, reset causes and requeues), `chat_utils_awaits.py` (cancellation-safe awaits for handlers that must finish a write), `chat_utils_completion.py` (the end of a turn: attached sub-agent probes, whether background work will wake the session, the done payload) and `chat_utils_slack_options.py` (Slack option controls and paused mirrors).
 - `change_cards.py` + `change_cards_<role>.py` — the gateway-owned change cards. `dashboard/change_cards.py` is their only import path: a mirror facade (`kiro_crew._facade_mirror`) that serves every name its owners bind and sends a patch of `change_cards.<name>` to every owner holding it; owners never import it, and they log under its logger name. The facade keeps the persisted store: `CardStore`, its locked file write and `card_store_for`. **Where new code goes**: `change_cards_records.py` (a card record's statuses, limits and error codes, `CardError`, the reason and parameter text checks, the derived fields and `rebuild_record`), `change_cards_settings.py` (the settings a card targets: a setting's current value, the settings-registry lookup, `find_settings`, the settings diagnosis and the value checks) and `change_cards_readers.py` (the current-state readers `read_state` and `read_context`, the comparable snapshot and the undo checks, and `build`). `rebuild_record` also accepts a `crewmate.goal` card whose stored `editable` list is `["long_term"]` (stored before its Heartbeat checkbox), so those cards keep their history and Undo. A resumed Undo step is admitted only for kinds whose later steps carry their own compare-and-set (`resumed_undo_is_stale`): the crewmate-creating kinds, `crewmate.capabilities`, and `crewmate.goal`, whose Undo turns the Heartbeat the card turned on off before it takes the goal back (crew-mode.md, the goal card's Heartbeat checkbox).
+- `card_continuation.py` — the turn a change card's outcome starts in the chat that asked for it, and a Bot's own thread's `[User action]` note in its place ("A card's outcome continues the asking chat"). `gateway_wake.py` — the idle wait that turn, the one a finished terminal command starts and each restart card asking chat's turn after the restart share: one wake per kind and chat, started under the slot's lock once the chat is idle, still needed and not held, the Stop and limit hold the card answer and the restart turn take (`turn_when_idle`), and the gateway's turn itself (`start_turn`).
 - `chat_tags.py` + `chat_tags_<role>.py` — the session tags. `dashboard/chat_tags.py` is their only import path: a mirror facade (`kiro_crew._facade_mirror`) that serves every name its owners bind and sends a patch of `chat_tags.<name>` to every owner holding it; owners never import it, and they log under its logger name. The facade keeps slot tag assignment, the sidebar column routes and the column drop. **Where new code goes**: `chat_tags_policy.py` (the agent tag policy: a tag's grant and policy, the refusal an agent's tag change meets, the principal a slot tag write is attributed to, and a board's tags), `chat_tags_store.py` (the vocabulary's per-state write lock, the folder tag-id filter, the snapshot write and its reconciliation, and creating a tag definition) and `chat_tags_vocabulary.py` (the `/api/chat/tags` list, create, adopt, update and delete routes). A new or renamed tag is stored in its NFC spelling; older ones stay as they are. Create, rename and the auto-tagger look a name up with `_tag_by_name`: upper and lower case count as the same, and its own spelling goes first, else the same composed one. The agents' tag tools look it up in the same order. A column write's `order` that `int()` cannot read is ignored, and one that parses as infinity (`1e400`) is refused `invalid_column_payload`, leaving the column as stored.
 - `tag_vocabulary_read.py` — the one read of the tag vocabulary that every persisted-tag filter uses: the slot metadata restore (`slot_persistence/metadata_codec.py`), the folder and channel inheritance filter (`validate_folder_tag_ids`) and the sidebar-column boot read in `load_tags`. `known_tag_ids` returns `None` for an UNKNOWN vocabulary (fail open), an empty set for KNOWN-EMPTY; `prune_tag_ids` applies the shape guards in every state. The persisted reads (a chat's metadata line, read by the slot codec and by a channel chat's surface in `channel_slots.surface_channel_session`, and a sidebar column) do not prune: `split_tag_ids` splits the stored value into the ids shown and the well-shaped ids the vocabulary does not list, and the caller keeps the hidden ones (`ChatSlot._hidden_tag_ids`, a column's hidden list) and writes them back on every save, so a restored or stale `tags.json` hides a tag until the vocabulary lists it again instead of removing it. `prune_tag_ids` stays the filter for ids about to be applied, such as a folder's tags a new chat inherits. A rule change for a stale-but-readable store goes here, once. A leaf module, so `state_parts/` and `slot_persistence/` import it without a cycle.
 - `session_directive_apply.py` + `session_directive_apply_<role>.py` — applying a decoded session directive. `dashboard/session_directive_apply.py` is their only import path: a mirror facade (`kiro_crew._facade_mirror`) that serves every name its owners bind and sends a patch of `session_directive_apply.<name>` to every owner holding it; owners never import it, and they log under its logger name. The facade keeps the dispatcher, `apply_session_directive` and `apply_session_directive_outcome`, with its audit. **Where new code goes**: `session_directive_apply_outcome.py` (the outcome record, the directive families and the notices an arm refusal or success surfaces), `session_directive_apply_monitor.py` (the monitor and autonudge directives and their stale-wake refusals) and `session_directive_apply_slot.py` (the slot-targeted directives: project, conversation reset, chat tag, follow-up suggestion, and the quiet end).
@@ -11488,6 +11671,45 @@ approve; no auto-granted tool navigates or writes a configuration on its own.
 `guide_cancel` is auto-granted too, so cancelling needs no approval: it removes
 this conversation's pointer and undoes nothing the owner already saved.
 
+**Who may ask for a change card, and who presses it** (rfc-agent-self-change). A card
+(`propose_change`, the Bot's card-raising tools, `request_server`, `propose_hook`) is
+raised from a turn a person sent, or from the turn the gateway starts in the asking chat
+after a press (`card_continuation`, `injectKind: card_result`). That turn is not the
+person's (`_turn_user_sent` stays False, so no person-only grant reaches it), yet it
+carries their request: its row names the cards it continues (`cardIds`), and each card
+records, privately, whether the turn that raised it carried a person's request
+(`raised_on_person_turn`). A Bot thread's `[User action]` turn after a press carries
+the same ids, bound to that turn alone ("A card's outcome continues the asking chat").
+`guide_turn_origin.turn_carries_a_persons_request` admits it
+for the card-raising operations alone (`CARD_RAISING_OPERATIONS`); every other operation
+only a person's turn runs still refuses it, and so does any continuation another voice
+was steered into: `chat_delivery.steer_into_running_turn`, the one place every steer
+passes with its origin known, marks the running turn for any text that is not the
+person's (`guide_turn_origin.note_other_voice`: a peer chat's, a loop's, a script
+cron's, an app's), whichever kind of continuation it is. It does so with the Shared
+Crew preview off too, where such text leaves the chat's mode alone
+(`deny_override.note_steer`). The gateway's own notices (a refused call's correction, pinned memory) are not such text.
+A cron run, a workflow step, a job wake, a loop or nudge, a sub-agent,
+a conductor's worker, an MCP event or webhook wake, a Dashboard card's reply and an app
+are refused (`not_user_turn`, `unattended_caller`, `subagent_caller`, `app_caller`), and
+every card tool says one sentence for those four codes
+(`change_card_asks.NO_PERSON_ASKED`). A Bot's own thread keeps what it raised before from
+a turn the user did not send: its own-work cards and a capabilities card that only adds
+servers the gateway runs (`member_self.OWN_GOAL_PROPOSALS`, `_gateway_servers_only`).
+No approval mode presses a card: YOLO, Trust and Approve-for-me answer tool calls, and
+only the press (`handlers/change_cards.py`) and the owner's own `agents.<name>.self_apply`
+list (`member_self_apply.py`) admit a card step (`test_no_mode_presses_a_card.py`). A
+Shared Crew teammate presses a card as the owner does, except the Apply of a card that
+widens what an agent may do (risk `widen`, or the `widen` flag):
+`change_cards_press_rules.press_refusal` keeps it for the machine owner under the
+`OWNER_RULES` row `change_card.widen_press`, and the card reads that row through
+`useOwnerOnlyAction`. A card whose plan writes a setting the config route keeps for the
+owner (`owner_rule_for_config_key`, a joined restart card included) is refused the same
+way before its first step, with the route's own reason
+(`teammate_access.owner_only_config_key_refusal`): a teammate's press writes nothing and
+the card stays pending for the owner, where the route would have refused that step after
+the earlier ones were written. It adds no rule the config route does not hold.
+
 The owner browser reads `/api/guide/pending` and explicitly claims a guide before
 navigation or prefill. Claim, progress, heartbeat, cancel, dismiss, replay, refuse and
 observe are owner-only routes;
@@ -11807,3 +12029,56 @@ Only the non-interactive
 arrow and outline overlay a target. Missing controls stop the guide instead of
 falling back to another element. Existing form drafts and navigation guards remain
 in force.
+
+### A card's outcome continues the asking chat
+
+A change card's press starts no turn of its own, so the agent that asked heard how
+the card ended only with the person's next message (`[CHANGE CARD RESULTS]`, built
+by `chat_turn/turn_dispatch_gates` from `CardStore.take_unreported`). The card's
+outcome now continues that chat by itself (`dashboard/card_continuation.py`):
+
+- **Where it is told.** The two places that settle a card for the person, a card
+  step through the card hook (`handlers/change_cards._note_card_step`, read by
+  `mate_user_actions.step_outcome`) and a Decline (`api_cards_cancel`), each make one
+  call, `card_continuation.after_outcome`. An applied restart card's refusal met while
+  the press saved it is settled there first, once, before any chat or Bot thread
+  (`pending_restart.after_press`). A card raised in a Bot's own pinned
+  thread keeps its `[User action]` note exactly as before ([crew-mode](crew-mode.md), "The user's
+  answer reaches the Bot"), and that note's hidden turn carries the card's id as a
+  card-result turn's row does: `mate_user_actions.note_card` queues it
+  (`guide_turn_origin.queue_answered_card`), `mate_thread_wakes._flush` binds the ids to
+  the turn it dispatches (`note_card_answer_turn`, keyed on that turn's task), and
+  `turn_carries_a_persons_request` reads them for that turn alone, so the Bot may raise
+  the next card the person's request needs. Every other chat (a plain chat, a conductor chat, a chat
+  linked to a channel thread, a Bot's worker) gets the turn below.
+- **Which outcomes.** An Apply that applied, partly applied or failed, and an Undo
+  that undid. A Decline starts nothing: the person is there, and it reaches their
+  next turn. An apply whose route already woke the chat (`REQ_CARD_OWN_WAKE`) adds
+  no second turn. An applied restart card starts none either, as the restart would cut
+  it: each asking chat continues after the restart ("A change that needs a restart is
+  one restart card").
+- **One turn, once idle.** The wait is `dashboard/gateway_wake.py`, the one the turn a
+  finished terminal command starts uses too, through `turn_when_idle`, which each
+  restart card asking chat's turn after the restart takes as well: it looks a second after the outcome, so
+  cards answered together share the turn, and starts only once the chat is idle (no
+  turn, its linked channel's included, no queued message, no open approval or
+  question, no sub-agent holding messages, no Pause). One wake per kind and chat; a
+  second outcome joins the waiting one. It starts nothing when no outcome is left
+  unheard (`CardStore.unheard_ids`, the same test as `take_unreported`): a turn the
+  person or anything else started first took the results, and an Undo that failed or
+  an Apply that failed again leaves the block nothing new.
+- **Not after a Stop.** A Stop in the chat or its linked channel after the outcome
+  (the slot's or the session's Stop count moved), a spent usage limit, a closed or
+  replaced chat, a stopping gateway and a restart start none; the results wait for
+  the chat's next turn.
+- **The gateway's turn.** It is `card_continuation.PROMPT` (`[Change card result]`,
+  [injected-messages](../common/injected-messages.md)) through `gateway_wake.start_turn`: an `inject` row
+  (`injectKind: card_result`, drawn as a folded note), `_turn_actor="gateway"`, no
+  person's authority, and the chat's own Trust or YOLO, like every turn the gateway
+  starts ([2026-12-21](../../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)).
+  Regenerate on its answer refuses, as on a terminal run's: the results it answered
+  were told once and are not in its row.
+
+Pinned by `test/test_card_continuation.py` (the outcomes, the idle wait, the Stop
+and limit holds, the Bot thread, the linked thread and one real turn whose model
+message carries the block) and `test/test_gateway_wake.py` (the shared wait).

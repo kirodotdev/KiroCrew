@@ -293,6 +293,13 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         ("/api/members/{slug}/dashboard/summaries/on",),
         held_in="kiro_crew.dashboard.handlers.member_dashboard_refresh",
     ),
+    # Applies a change card that widens what an agent may do. The press rides the
+    # settings routes every card uses, so no path decides it; any other card stays open.
+    OwnerRule(
+        "change_card.widen_press",
+        Reason.SECURITY,
+        held_in="kiro_crew.dashboard.handlers.change_cards_press_rules",
+    ),
     OwnerRule(
         "yolo.acknowledge",
         Reason.SECURITY,

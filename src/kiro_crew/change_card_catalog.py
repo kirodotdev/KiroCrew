@@ -747,6 +747,8 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/owner-actions/grants/revoke"),
         ("POST", _memory_send_kind.START_ROUTE),
         ("POST", _memory_send_kind.UNDO_ROUTE),
+        # A restart card's last step (``change_card_restart``).
+        ("POST", "/api/restart"),
     }
 )
 #: The Crew API Owner twin of each hooked /api route, as registered. The change-card
@@ -787,6 +789,8 @@ MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
     ("GET", "/api/mcp-gateway/servers/launch"),
     ("POST", "/api/mcp-gateway/servers/stub"),
     ("POST", "/api/sessions/restart"),
+    # A restart changes no setting; the card's writes before it are their own lines.
+    ("POST", "/api/restart"),
     ("POST", "/api/agents/{name}/capabilities/preview"),
     # The hook reads a base64url twin as its path-form route
     # (``change_cards.route_key``), so only the path form is looked up here.
@@ -874,6 +878,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         KIND_OWNER_ACTION_GRANT,
         KIND_OWNER_ACTION_REVOKE,
         KIND_PROJECT_MCP_SERVER,
+        KIND_RESTART_GATEWAY,
         KIND_SCHEDULE_UPDATE,
         KIND_TRUST_APP,
         KIND_WORKFLOW_SAVE,
@@ -981,6 +986,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew import change_card_hook as _hook_kind  # noqa: F401
     from kiro_crew import change_card_owner_kinds as _owner_kinds  # noqa: F401
     from kiro_crew import change_card_project_mcp as _project_mcp_kind  # noqa: F401
+    from kiro_crew import change_card_restart as _restart_kind  # noqa: F401
     from kiro_crew import mate_capability_catalog as _mate_catalog  # noqa: F401
     from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES  # noqa: F401
     from kiro_crew.config.sections import (  # noqa: F401
