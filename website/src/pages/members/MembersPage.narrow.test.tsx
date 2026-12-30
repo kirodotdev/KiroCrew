@@ -494,7 +494,8 @@ describe('MembersPage default member, memory and URL', () => {
       const pane = await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
       // The row holding the thread: below md its own right padding would sit on
       // top of the chat column's px-4 and leave the right edge wider than the left.
-      const row = screen.getByTestId('member-main-column').parentElement!
+      // The thread sits in the Bot container, which sits in the card row.
+      const row = screen.getByTestId('member-main-column').parentElement!.parentElement!
       expect(row).toContainElement(pane)
       expect(row).toHaveClass('md:pr-2')
       expect(row).not.toHaveClass('pr-2')

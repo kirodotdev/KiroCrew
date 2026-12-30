@@ -22,6 +22,7 @@ import { PREVIEW_EXPAND_EVENT } from '../../../components/WebPreviewPanel'
 import { useHoverIntent } from '../../../hooks/useHoverIntent'
 import { shouldMountSidePanel, isSidePanelHidden } from '../sidePanelMount'
 import { foldersForListedKey, listedFoldersKey } from '../../../utils/mateFolders'
+import { usePreviewAutoCollapse } from '../../../hooks/usePreviewAutoCollapse'
 
 /**
  * Strip of screen the mobile sessions drawer deliberately leaves uncovered, so a
@@ -686,6 +687,9 @@ export function useSessionsDrawer({
   // preview collapses, and sharing it let a preview exit while a worker was open
   // reopen the list the worker had hidden (and lose the pin to restore on leaving).
   const workerAutoHidden = useRef<boolean | null>(null)
+  // Preview option "Auto-collapse lists": inert unless the preview panel arms it.
+  const getSidebarPinned = useCallback(() => sidebarPinnedRef.current, [sidebarPinnedRef])
+  usePreviewAutoCollapse({ active: !isMobile && !embedded && !previewExpanded, getPinned: getSidebarPinned, setPinned: setSidebarPinned, storageKey: 'mc-sidebar-pinned' })
   // Only a worker the person's list leaves out hides the list (`openingHidesSessionList`,
   // inert while the list rule is): a worker picked from the list never closes it.
   const viewingWorker = useAppSelector(state => openingHidesSessionList(activeSlot ? slotRowByKey(state.dashboard.slots, activeSlot) : undefined, state.dashboard.slots))

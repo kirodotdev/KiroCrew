@@ -909,6 +909,8 @@ export default function MembersPage() {
       />)}
 
       {/* DM thread */}
+      {/* The Bot: its thread (header tabs and chat) and its side panel are ONE container, the way a session chat and its panel are. */}
+      <div data-container="bot" className="flex flex-1 min-w-0 min-h-0 md:bg-card md:border md:border-border md:rounded-xl md:shadow-sm md:overflow-hidden">
       <MembersPageThreadColumn
         rosterRead={rosterRead} crewEditing={crewEditing} teamsRead={teamsRead} layout={layout}
         profileCard={profileCard} drawers={drawers} rosterView={rosterView} thread={thread}
@@ -937,7 +939,6 @@ export default function MembersPage() {
         onCreated={handleCreated}
         existingNames={existingNames}
       />
-      </div>
 
       {/* Desktop trackpad drag of a docked panel: the panel rides as a sheet, and
           this spacer holds the chat's right edge at the sheet's left edge, so the
@@ -986,6 +987,8 @@ export default function MembersPage() {
           />
         </HiddenWhileChannelOpen>
       </>)}
+      </div>
+      </div>
       </div>
       {/* Edit team (create is hidden for the phase). A saved team opens its
           team view; a deleted one that was open drops `?team=` and the bare

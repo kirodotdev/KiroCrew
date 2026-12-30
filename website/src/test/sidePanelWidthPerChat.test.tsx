@@ -233,12 +233,12 @@ describe('SidePanel size per chat', () => {
   })
 
   it('rests narrower on a laptop-sized window, beside the session sidebar', () => {
-    // A 1440 window, the expanded 236 rail and a 260 sidebar: the row is 944,
-    // 40% of it is 378, which leaves the chat 566.
+    // A 1440 window, the expanded 220 rail and a 260 sidebar: the row is 960,
+    // 40% of it is 384, which leaves the chat 576.
     window.innerWidth = 1440
     renderPanel({ extraReserveW: 260 })
     act(() => { ctl!.openView('git') })
-    expect(renderedWidth()).toBe('378px')
+    expect(renderedWidth()).toBe('384px')
   })
 
   it('opens a chat at the width last dragged, not the resting width', () => {

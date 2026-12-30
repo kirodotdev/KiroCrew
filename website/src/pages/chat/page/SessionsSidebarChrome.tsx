@@ -256,20 +256,12 @@ export default function SessionsSidebarChrome({
           // In split view the grid's top-left pane reserves this column
           // (SessionGridView `leading`); its title row is the same height as
           // the single-chat row, so the toggle keeps this rect there too.
-          data-sessions-toggle=""
-          data-open={sidebarOpen ? 'true' : 'false'}
           className="pi-morph absolute top-[9px] left-2 md:top-[17px] md:left-4 z-[61] w-7 h-7 rounded-md flex items-center justify-center cursor-pointer text-muted hover:text-text hover:bg-bg-hover transition-colors bg-transparent border-none"
           title={sidebarOpen ? i18nT('pages.chatPage.hide_sessions') : i18nT('pages.chatPage.show_sessions')}
           aria-label={sidebarOpen ? i18nT('pages.chatPage.hide_sessions_sidebar') : i18nT('pages.chatPage.show_sessions_sidebar')}
         >
           {sidebarOpen ? <PanelLeftLight size={16} /> : <PanelLeftSolid size={16} />}
         </button>
-      )}
-      {/* Preview option b (collapse button = a thin strip where the list was). Drawn
-          only while the list is collapsed AND html[data-pv-collapse="b"]; hidden
-          otherwise, so the default layout is unchanged. */}
-      {!isMobile && embedMode !== 'chat' && embedMode !== 'sessions' && filteredSlots.length > 0 && !sidebarOpen && (
-        <div data-pv-collapse-strip="" aria-hidden="true" className="hidden shrink-0 w-11 h-full rounded-xl border border-border bg-card" />
       )}
       <AnimatePresence>
         {flyoutEligible && flyout.open && (

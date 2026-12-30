@@ -254,3 +254,10 @@
   & [data-container-frame] { padding-right: 0; }
   & [data-container="chat"] { border-right-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; box-shadow: none; }
 }
+
+/* The Bot page: the thread and its side panel are one container (MembersPage). The panel docks
+   inside it with only its 1px left divider, no box of its own. */
+@media (min-width: 768px) {
+  [data-container="bot"] [data-testid="side-panel-root"] { margin: 0; border-width: 0 0 0 1px; border-radius: 0; }
+  [data-container="bot"] [data-testid="side-panel-strip"] { border-top-left-radius: 0; }
+}

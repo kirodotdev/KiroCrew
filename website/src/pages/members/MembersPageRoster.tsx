@@ -20,7 +20,9 @@
  */
 import { Fragment, useCallback, useMemo, useRef, useState } from 'react'
 import { SortableContext } from '@dnd-kit/sortable'
-import { Check, Circle, FileUp, MessageCircleQuestionMark, Plus, Radar, Star, X, Zap } from 'lucide-react'
+import { Check, Circle, FileUp, MessageCircleQuestionMark, Plus, Radar, Star, Zap } from 'lucide-react'
+import { motion } from 'framer-motion'
+import { PanelLeftLight } from '../../components/icons/panels'
 import { Btn } from '../../components/ui'
 import { CrewMemberMark } from '../../components/CrewMemberMark'
 import { useTranslation } from 'react-i18next'
@@ -570,7 +572,7 @@ export function MembersPageRosterColumn({
     if (sourceFilter !== 'all') out.push(`${t(SOURCE_LABEL_KEY[sourceFilter])} (${filterCounts.source[sourceFilter]})`)
     return out
   }, [t, starredOnly, statusFilter, sourceFilter, filterCounts])
-  return (
+  const aside = (
     <aside
             // Below md the roster is the whole width, so it yields whenever the
             // chat column must be seen: an open chat, or a ROSTER post-create
@@ -610,6 +612,21 @@ export function MembersPageRosterColumn({
                   for this page (`components/CrewMemberMark.tsx`), so the rail
                   row and the page it opens name the thing with one glyph. */}
               <div className="flex items-center gap-1.5 min-w-0 flex-1 pl-1.5">
+                {/* The pinned roster's own way out, beside a thread on desktop: the SAME collapse
+                    icon the Sessions list uses, at the same place. Not in a team view: the
+                    column stands there on its own, so lifting the pin would change nothing. */}
+                {rosterPinned && activeName && (
+                  <button
+                    type="button"
+                    onClick={() => setRosterPin(false)}
+                    className="hidden md:flex items-center justify-center w-7 h-7 -ml-1 rounded-md transition-colors bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
+                    aria-label={t('pages.membersPage.roster_hide')}
+                    title={t('pages.membersPage.roster_hide')}
+                    data-testid="member-roster-hide"
+                  >
+                    <PanelLeftLight size={16} aria-hidden="true" />
+                  </button>
+                )}
                 <CrewMemberMark size={15} className="inline-block text-muted shrink-0" />
                 <h1 className={LIST_TITLE_CLS}>{t('pages.membersPage.title')}</h1>
               </div>
@@ -696,23 +713,6 @@ export function MembersPageRosterColumn({
               </DropdownMenu>
               )}
               {importing && <CrewmateImportDialog open onOpenChange={setImporting} onCloseAutoFocus={importLayer.onDialogCloseAutoFocus} />}
-              {/* The pinned roster's own way out, beside a thread on desktop — a
-                  second close for the pin the switcher's footer action also lifts.
-                  Not in a team view: the column stands there on its own, so
-                  lifting the pin would change nothing on screen. md+ only, like
-                  the pin itself. */}
-              {rosterPinned && activeName && (
-                <button
-                  type="button"
-                  onClick={() => setRosterPin(false)}
-                  className="hidden md:flex items-center justify-center w-7 h-7 rounded-md transition-colors bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
-                  aria-label={t('pages.membersPage.roster_hide')}
-                  title={t('pages.membersPage.roster_hide')}
-                  data-testid="member-roster-hide"
-                >
-                  <X size={15} aria-hidden="true" />
-                </button>
-              )}
             </div>
             {/* The count reads the cached roster; after a create whose re-read
                 failed that cache is a list without the new crewmate, and "0
@@ -1117,5 +1117,21 @@ export function MembersPageRosterColumn({
               />
             </div>
           </aside>
+  )
+  // Desktop: the column opens and closes with the same width slide the Sessions list uses.
+  // A phone keeps its drawer, which animates on its own.
+  if (isMobile || rosterDrawerAvailable) return aside
+  // The slot slides its width on open and close (the column itself hides at once on a fold).
+  const asideShown = !(rosterFolded && !activeTeam)
+  return (
+    <motion.div
+      initial={false}
+      animate={{ width: asideShown ? 'auto' : 0, opacity: asideShown ? 1 : 0 }}
+      transition={{ duration: reduceMotion ? 0 : 0.24, ease: [0.32, 0.72, 0, 1] }}
+      className="h-full min-h-0 shrink-0 flex overflow-hidden"
+      data-testid="member-roster-slot"
+    >
+      {aside}
+    </motion.div>
   )
 }

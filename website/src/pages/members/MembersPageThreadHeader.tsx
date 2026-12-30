@@ -205,6 +205,19 @@ export function MembersPageThreadHeader({
             closes; reduced motion cuts instead of fading. Only the
             hide transitions `visibility`: on show it flips at once, or
             the chip would still be hidden on the frame focus moves to it. */}
+        {/* Reopen the roster from the place its collapse icon sits: the SAME glyph the Sessions list uses. */}
+        {!isMobile && !rosterPinned && (
+          <button
+            type="button"
+            onClick={() => setRosterPin(true)}
+            className="hidden md:flex items-center justify-center w-7 h-7 rounded-md transition-colors bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover cursor-pointer"
+            aria-label={t('pages.membersPage.roster_show')}
+            title={t('pages.membersPage.roster_show')}
+            data-testid="member-roster-show"
+          >
+            <PanelLeftSolid size={16} aria-hidden="true" />
+          </button>
+        )}
         <div
           ref={switcherSlotRef}
           className={`hidden md:flex duration-200 motion-reduce:transition-none ${rosterPinned ? 'opacity-0 invisible transition-[opacity,visibility]' : 'opacity-100 visible transition-opacity'}`}
