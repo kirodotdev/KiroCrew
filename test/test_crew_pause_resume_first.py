@@ -1150,3 +1150,22 @@ async def test_a_stop_with_nothing_paused_writes_nothing(desk, monkeypatch):
     monkeypatch.setattr(crew_pause, "_store_stops", store)
     await _stop(desk)
     assert not write.called and not store.called and _unsaved_notices(desk) == 0
+
+
+@pytest.mark.asyncio
+async def test_the_stop_route_stores_a_stop_before_the_file_was_ever_read(desk, monkeypatch):
+    """As in a new gateway: a Stop from the request's own task answers, and is stored."""
+    _pause(desk)
+    monkeypatch.setattr(crew_pause, "_records", {})
+    monkeypatch.setattr(crew_pause, "_stored", {})
+    monkeypatch.setattr(crew_pause, "_loaded_from", None)
+    desk.state.sessions.stop_turn = AsyncMock(return_value="idle")
+    desk.state.sessions.is_compacting = MagicMock(return_value=False)
+    turn = desk.slot.task = asyncio.ensure_future(asyncio.Event().wait())
+    app = web.Application()
+    app["state"] = desk.state
+    req = make_mocked_request("POST", "/x", app=app, match_info={"slot": desk.slot.key})
+    req["app"] = ""
+    assert (await asyncio.ensure_future(chat_handlers.api_chat_slot_stop(req))).status == 200
+    assert _owed_on_disk() == set() and _unsaved_notices(desk) == 0
+    turn.cancel()
