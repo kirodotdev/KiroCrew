@@ -671,6 +671,10 @@ def install_app(
         with contextlib.suppress(FileNotFoundError):  # an install may hold nothing back
             sync_record(protected_app_state._owner_held_path(name))
         _write_installed(name, meta, on_written=_record_landed, synced=True)
+        # This install stands: no start may put an older killed update's tree back over it,
+        # or bring the app back after its uninstall.
+        with contextlib.suppress(OSError):
+            protected_app_state.write_update_stem(name, None)
     except (OSError, ValueError) as exc:
         try:
             (dest / INSTALLED_META_FILENAME).unlink(missing_ok=True)
@@ -1224,6 +1228,15 @@ def update_app(
             error=f"could not read the approved permissions or startup approval of {name!r}: {exc}",
         )
     prior_owner_disabled = protected_app_state.owner_disabled(name)
+    # The same for a recovery after a hard kill, which has only what is on disk.
+    from kiro_crew.apps import interrupted_updates  # noqa: PLC0415 - the listing's import budget
+
+    try:
+        prior = interrupted_updates.before_update(
+            name, prior_grants_text, prior_startup_text, prior_owner_disabled
+        )
+    except (OSError, ValueError) as exc:
+        return AppResult(ok=False, name=name, error=f"could not read the UI scripts copy: {exc}")
 
     # BEFORE the transaction opens, too: the app directory is held for the whole
     # swap, so every listing and rename below names the directory checked here.
@@ -1276,7 +1289,7 @@ def update_app(
             ensure_update_staging_dir()
             # In gateway-protected state before anything moves: recovery after a hard
             # kill restores only the tree with this stem (``manager_adopt``).
-            protected_app_state.write_update_stem(name, stem)
+            protected_app_state.write_update_stem(name, stem, prior)
             if _adoption is not None and _adoption.keep_old is not None:
                 # Before anything moves: the leftover sweep then never removes them.
                 _keep_mark(staging.parent, name, stem).touch(mode=OWNER_ONLY_FILE_MODE)

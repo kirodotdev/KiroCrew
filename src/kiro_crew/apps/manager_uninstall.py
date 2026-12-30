@@ -715,6 +715,11 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         protected_app_state.forget_owner_browser_sites(name)
     except (OSError, ValueError):
         logger.warning("could not clear an uninstalled app's browser sites", exc_info=True)
+    # And the tree a killed update left, which a later start would bring back (``manager_adopt``).
+    try:
+        protected_app_state.write_update_stem(name, None)
+    except (OSError, ValueError):
+        logger.warning("could not clear an uninstalled app's update record", exc_info=True)
     # The transcripts the gateway recorded as its own turns go too, so a later app
     # under this name resumes none of them.
     from kiro_crew.apps import app_turn_transcripts
