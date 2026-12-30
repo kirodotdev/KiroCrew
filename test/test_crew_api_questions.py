@@ -71,6 +71,16 @@ def _hermetic_home(tmp_path, _floor_monkeypatch):
 
 @pytest_asyncio.fixture
 async def client(tmp_path, monkeypatch):
+    from kiro_crew.dashboard import crew_api_chat_events as events
+
+    gate, real = asyncio.Event(), events.stream_write
+
+    async def held(fn, *args, **kwargs):
+        if fn is events._load:
+            await gate.wait()
+        return await real(fn, *args, **kwargs)
+
+    monkeypatch.setattr(events, "stream_write", held)
     audit = Mock(spec=["log_api_access", "log_tool_invocation"])
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: audit)
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner.sel", lambda: MagicMock())
@@ -78,6 +88,7 @@ async def client(tmp_path, monkeypatch):
     state.get_or_create_slot(SLOT, origin=SlotOrigin.USER)
     async with _serve(state) as test_client:
         test_client.state = state
+        test_client.gate = gate
         test_client.audit = audit
         test_client.sent = AsyncMock()
         test_client.turns = []
@@ -687,6 +698,11 @@ async def test_a_list_reads_each_chat_once(client, monkeypatch):
     await _lines_written(client.state)
     read = MagicMock(side_effect=client.state.serialize_slot)
     monkeypatch.setattr(client.state, "serialize_slot", read)
+    from kiro_crew.dashboard import crew_api_chat_events as events
+
+    client.gate.set()
+    chats = events._chats(client.state)
+    await async_wait_until(lambda: chats.loaded and not chats.early)
     assert len(await _listed(client)) == 3
     assert read.call_count == 1
 
