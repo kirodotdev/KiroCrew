@@ -182,6 +182,132 @@ async def test_channel_origin_retarget_downgrades_dashboard_monitor_credentials(
     )
 
 
+_BITBUCKET_WATCH = {
+    "kind": "bitbucket_pull_request",
+    "target": "https://bitbucket.org/acme/widgets/pull-requests/10",
+    "objective": "review_ready",
+    "cadence_secs": 60,
+    "max_runtime_secs": 600,
+    "max_agent_turns": 4,
+    "max_tokens": 10_000,
+    "max_provider_errors": 2,
+    "wake_instructions": "Check CI.",
+}
+
+
+def _dashboard_state() -> SimpleNamespace:
+    return SimpleNamespace(
+        _slots={"chat-1": SimpleNamespace(workspace="default", is_closing=False)},
+        sessions=None,
+        channel_transports={},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("turn_direct_owner_sent", "recorded"),
+    [
+        pytest.param(True, True, id="owner_typed"),
+        pytest.param(False, False, id="owner_relayed"),
+    ],
+)
+async def test_an_owner_typed_watch_records_the_owner_credential_grant(
+    tmp_path, monkeypatch, turn_direct_owner_sent, recorded
+):
+    monkeypatch.setattr(trust, "data_home", lambda: tmp_path)
+    service = AutoNudgeService(base_dir=tmp_path)
+    try:
+        with (
+            patch("kiro_crew.autonudge.get_instance", return_value=service),
+            patch("kiro_crew.autonudge_authz.sel", return_value=MagicMock()),
+        ):
+            result = await apply_session_directive(
+                _dashboard_state(),
+                SimpleNamespace(
+                    key="chat-1",
+                    _app="",
+                    _turn_owner_sent=True,
+                    _turn_direct_owner_sent=turn_direct_owner_sent,
+                ),
+                "dashboard:chat-1",
+                "monitor_watch",
+                dict(_BITBUCKET_WATCH),
+                producer_is_user_facing=True,
+            )
+        loop = service.get_by_slot("chat-1")
+    finally:
+        service.stop()
+    assert "started" in result
+    assert loop is not None and loop.monitor is not None
+    assert loop.monitor.creation_surface is MonitorCreationSurface.DASHBOARD
+    assert (
+        trust.is_monitor_owner_credentials_recorded(
+            loop.id, loop.slot_key, loop.monitor.kind, loop.monitor.target
+        )
+        is recorded
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("turn_direct_owner_sent", "rebound"),
+    [
+        pytest.param(True, True, id="owner_typed"),
+        pytest.param(False, False, id="owner_relayed"),
+    ],
+)
+async def test_an_owner_typed_retarget_rebinds_the_owner_credential_grant(
+    tmp_path, monkeypatch, turn_direct_owner_sent, rebound
+):
+    monkeypatch.setattr(trust, "data_home", lambda: tmp_path)
+    service = AutoNudgeService(base_dir=tmp_path)
+    loop = await service.add_monitor(
+        slot_key="chat-1",
+        kind="bitbucket_pull_request",
+        target="https://bitbucket.org/acme/widgets/pull-requests/10",
+        objective="review_ready",
+        cadence_secs=60,
+        budgets=MonitorBudgets(),
+        creation_surface=MonitorCreationSurface.DASHBOARD,
+    )
+    assert loop.monitor is not None
+    old_target = loop.monitor.target
+    trust.record_monitor_owner_credentials(loop.id, loop.slot_key, loop.monitor.kind, old_target)
+    try:
+        with (
+            patch("kiro_crew.autonudge.get_instance", return_value=service),
+            patch("kiro_crew.autonudge_authz.sel", return_value=MagicMock()),
+        ):
+            result = await apply_session_directive(
+                _dashboard_state(),
+                SimpleNamespace(
+                    key="chat-1",
+                    _app="",
+                    _turn_owner_sent=True,
+                    _turn_direct_owner_sent=turn_direct_owner_sent,
+                ),
+                "dashboard:chat-1",
+                "monitor_update",
+                {"patch": {"target": "https://bitbucket.org/acme/widgets/pull-requests/11"}},
+                producer_is_user_facing=True,
+            )
+        monitor = loop.monitor
+    finally:
+        service.stop()
+    assert "updated" in result
+    assert monitor is not None
+    assert monitor.target == "https://bitbucket.org/acme/widgets/pull-requests/11"
+    assert (
+        trust.is_monitor_owner_credentials_recorded(
+            loop.id, loop.slot_key, monitor.kind, monitor.target
+        )
+        is rebound
+    )
+    assert not trust.is_monitor_owner_credentials_recorded(
+        loop.id, loop.slot_key, monitor.kind, old_target
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["monitor_watch", "monitor_update", "monitor_stop"])
 async def test_disabled_structured_monitor_directives_are_audited_as_denied(kind):
