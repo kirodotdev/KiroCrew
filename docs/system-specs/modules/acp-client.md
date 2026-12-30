@@ -4320,8 +4320,16 @@ spec the same way kiro-cli v2 does where the wire allows it:
   them is one the session agent's own user-level spec carries as the same entry
   (matcher and matcher mode, command, skills, timeout, output cap, and the kind
   of folder the spec came from, by which the hook runner vets a hook), in the
-  same order and each matched by an entry of its own, and the agent declares no
-  hook on another event. The policy's `hooks` list judges a hook by its agent's
+  same order and each matched by an entry of its own. A hook on another event
+  (`agentSpawn`, `userPromptSubmit`, `postToolUse`, `stop`) refuses no call and
+  keeps no agent out; the session-start notice names those a registered agent
+  starts without, less the bundled shell-audit hook
+  (`shell_audit_record.bundled_audit_hook_ids`), in an untagged row, and offers
+  a chat of the agent's own only where the hook policy lets those hooks run
+  (`declared_hooks`' third value); the default agent's own-agents mount logs
+  that line and does not show it (`_held_children`). A
+  refused listed target tags the row (`notice_names_refusal`) so the page keeps
+  it in view. The policy's `hooks` list judges a hook by its agent's
   name, so it must also let each of the agent's hooks run under the agent's own
   numbered or stable name (`hook_event_governance.hook_refusal_without_audit`),
   never one an entry's `_crewHookName` key holds: only a Bot's worker, as the
@@ -4354,7 +4362,12 @@ spec the same way kiro-cli v2 does where the wire allows it:
   "effect": "deny"}`); KAS applies the most restrictive matching rule, so the
   deny holds over the `availableAgents` exclude. Each such deny records one
   `kas_subagent_target_denied` security event (source `kas_agent_projection`)
-  naming the parent and the denied targets. The session-start notice names
+  naming the parent and each denied target in `resources`, and each target's
+  reason under `metadata.reasons` (`project_subagent_targets(refused_why=)`), so
+  the clipped `resources` keeps every name; a listed target refused for
+  what its own file holds also logs one warning line with its reason (the own-agents
+  mount logs it at info, except a file that could not be used or an
+  unexpected error, which warns on both mounts). The session-start notice names
   the targets past either limit and points to `spawn_run`, which runs an agent with
   its own limits. A target past either limit is denied the same way, since the
   engine's loader would run it just as it runs a refused one.

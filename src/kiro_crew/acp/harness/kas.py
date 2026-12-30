@@ -1080,6 +1080,7 @@ class KasHarness(MembershipHarness):
             # that enables that server keeps its own declaration of it.
             gated: set[str] = set()
             refused: set[str] = set()
+            refused_why: dict[str, str] = {}
             project_targets = partial(
                 project_subagent_targets,
                 agent,
@@ -1095,13 +1096,14 @@ class KasHarness(MembershipHarness):
                 scope_muted=scope_muted,
                 folder_gated_out=gated,
                 refused_out=refused,
+                refused_why=refused_why,
             )
             targets, targets_notice = project_targets()
             # A refused target the engine could still load from disk is denied, so
             # the refusal the notice names holds.
             listed = frozenset(refused)
             custom_agents = native_batch(
-                deny_refused_targets(custom_agents, agent, listed),
+                deny_refused_targets(custom_agents, agent, listed, refused_why),
                 targets,
                 agent=agent,
                 session_key=session_key,
@@ -1143,7 +1145,7 @@ class KasHarness(MembershipHarness):
             )
             # The own agents the mount left out, denied by name before its deny on
             # every name: the engine's refusal quotes the first deny that matches.
-            custom_agents = name_left_out(custom_agents, agent, refused - listed)
+            custom_agents = name_left_out(custom_agents, agent, refused - listed, refused_why)
             custom_agents = with_managed_stub(custom_agents, agent, spec, prompt_unread)
             custom_agents = with_rendered_prompt(
                 custom_agents, agent, session_key, PROVIDER_LABEL_KAS
@@ -1171,7 +1173,9 @@ class KasHarness(MembershipHarness):
                 if n
             )
             names_refusal = (
-                any(shell_refused)
+                # A listed sub-agent the tool is denied, which the notice names, stays in view.
+                bool(listed and targets_notice)
+                or any(shell_refused)
                 or "mcpServers" in keys_dropped
                 or names_withheld_server(
                     withheld, own_registry=not marks_pointers, from_file=registry_files
