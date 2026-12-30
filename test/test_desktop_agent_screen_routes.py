@@ -434,7 +434,7 @@ async def test_a_stop_goes_by_when_the_request_was_made_not_by_when_its_run_bega
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "how", ["pause", "taken back", "turn over", "another chat's ask", "a routine's time is over"]
+    "how", ["pause", "turn over", "another chat's ask", "a routine's time is over"]
 )
 async def test_what_only_moves_the_run_leaves_the_drawing(gateway, how) -> None:
     from kiro_crew.dashboard.chat_turn import queue_cycle
@@ -443,8 +443,6 @@ async def test_what_only_moves_the_run_leaves_the_drawing(gateway, how) -> None:
     await gateway.call(routes.DRAW_PATH, DRAW)
     if how == "pause":
         hold.pause()
-    elif how == "taken back":
-        hold.pause(hold_mod.REASON_TAKEOVER)
     elif how == "turn over":  # also one that failed: its end has one path
         await queue_cycle._end_desktop_agent_turn(gateway.state, slot)
         assert hold.snapshot().state == "idle"
@@ -489,7 +487,7 @@ def test_only_a_desktop_chat_on_a_mac_lists_them(monkeypatch, mac) -> None:
 
 
 def test_every_ask_says_that_the_agent_can_draw() -> None:
-    text = cuda.request_entry_text(cuda.PromptFront(), screenshots=False)
+    text = cuda.request_entry_text(cuda.PromptFront(), screen=cuda.SCREEN_TEXT_ONLY)
     assert text.count("You can write and draw on the whole screen with screen_draw") == 1
 
 

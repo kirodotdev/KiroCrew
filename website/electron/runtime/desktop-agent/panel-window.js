@@ -38,8 +38,8 @@
 //   tray's Ask also makes it the key window, so typing reaches it while the app
 //   in front stays in front. A click in the panel does activate the app: the
 //   window server lets a click pass without that only for a real NSPanel, and
-//   Electron's "panel" is an NSWindow. The gateway's takeover check allows for
-//   both, and the app that was in front has the front back once the panel hides
+//   Electron's "panel" is an NSWindow. The gateway tells input on the panel from
+//   input to the app by the page's marks, and the app that was in front has the front back once the panel hides
 //   (front-return.js).
 // - Kiro Crew keeps its Dock tile, and stays the active app, while the panel
 //   shows and after it hides. On macOS the call that puts the panel on every
@@ -323,7 +323,7 @@ function createPanelWindow({
     // the keys come, heard before them or right after; the next one goes on,
     // however soon, and keys the app gave itself (`show`) have none. The page is
     // told where that press went down and came up: it is input on the panel, which
-    // is no takeover of the run's app, and one button takes such a click.
+    // no run waits for, and one button takes such a click.
     //
     // The keys are told of by the contents and by the window, and either may stay
     // silent on macOS: the contents as another window of this app takes the keys,

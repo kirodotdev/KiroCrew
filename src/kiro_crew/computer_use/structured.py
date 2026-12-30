@@ -35,7 +35,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator, Mapping, NamedTuple, NoReturn
 
 from kiro_crew import credential_cut
-from kiro_crew.computer_use import effect, render
+from kiro_crew.computer_use import effect, render, served_call
 from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     AppRef,
@@ -172,12 +172,8 @@ class Leave:
     :meth:`close` or never.
     """
 
-    def __init__(
-        self, may_act: "Callable[[], bool]", settle: "Callable[[], None]" = lambda: None
-    ) -> None:
-        """*settle*: BLOCKING, for the driver's thread before it takes the leave: has input of
-        the person that just came decided."""
-        self._may_act, self.settle = may_act, settle
+    def __init__(self, may_act: "Callable[[], bool]") -> None:
+        self._may_act = may_act
         self._lock = threading.Lock()
         self._closed = self._taken = False
 
@@ -331,14 +327,17 @@ def gate(*, acts: bool = True) -> None:
     if call is None:
         return
     assert call.leave is not None
-    # First, since it can wait: a control can become another one meanwhile, as Pause does Play.
-    call.leave.settle()
+    # It can wait for the app's answer, and a player can end its song meanwhile, so the control
+    # is read after it.
+    served_call.check()
     if call.aimed is not None:
         was, now = call.aimed.judged, call.aimed.now()
         if now.secure:
             call.refuse(PASSWORD)
         if _what(now) != _what(was):
             call.refuse(OTHER_CONTROL)
+    # That read can take a moment too, and a yes to the leave counts as sent.
+    served_call.check_over()
     if not call.leave.take():
         call.refuse(OVER)
     if not acts:
@@ -363,15 +362,17 @@ def may_go_on() -> bool:
 
 
 def may_type() -> bool:
-    """For the driver, with nothing between this and the key-down of one character: whether the
-    app's focus is on the field, which a form moves by itself when a field is full, and then
-    whether the run may still act. A yes counts as sent."""
+    """For the driver, with nothing between this and the key-down of one character, once
+    :func:`served_call.current` refused nothing: whether the app's focus is on the field, which
+    a form moves by itself when a field is full, and then whether the run may still act. A yes
+    counts as sent."""
     call = _guarded_call()
     if call is None or call.leave is None:
         return True
-    # Costs nothing unless the person just gave input.
-    call.leave.settle()
-    return (call.aimed is None or call.aimed.focused()) and call.leave.take()
+    if call.aimed is not None and not call.aimed.focused():
+        return False
+    # A no here is told with the count of what was typed, as every stop of a text is.
+    return not served_call.why_over() and call.leave.take()
 
 
 def launch_refusal(name: str, bundle_id: str, asked: str) -> "str | None":

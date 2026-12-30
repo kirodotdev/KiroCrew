@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import type { ComputerUseConfigData, ComputerUsePermissions, ComputerUseSetupDoc } from '../../api/client'
+import { sseStatus } from '../../store/dashboardSlice'
 import { setupDoc } from '../../test/computerUseSetupFixtures'
 
 /* The grant poll, driven through the panel on a fake clock. Each config read is
@@ -78,9 +79,10 @@ async function mount(data: ComputerUseConfigData, doc: ComputerUseSetupDoc) {
   getConfig.mockResolvedValue(data)
   getSetup.mockResolvedValue(doc)
   // The shipped client never marks a read stale on its own, so only the poll reads.
-  renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use', queryDefaults: { staleTime: Infinity } })
+  const { store } = renderWithProviders(<ComputerUsePanel />, { route: '/settings/computer-use', queryDefaults: { staleTime: Infinity } })
   await tick()
   expect(getConfig).toHaveBeenCalledTimes(1)
+  return store
 }
 
 async function openMore() {
@@ -140,6 +142,26 @@ describe('ComputerUsePanel grant poll', () => {
     await mount(config('macos', { accessibility: 'granted', screen_recording: 'unsupported' }), MAC_NATIVE)
     await tick(POLL_MAX_MS)
     expect(getConfig).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads again while the gateway may not record the screen, and once more when it started again', async () => {
+    const store = await mount(config('macos', { may_record: false }), MAC_NATIVE)
+    await showLastRead()
+    expect(screen.getByText('Needs restart')).toBeInTheDocument()
+    await tick(POLL_MAX_MS)
+    const atBound = getConfig.mock.calls.length
+    expect(atBound).toBe(1 + POLL_MAX_MS / POLL_MS)
+    getConfig.mockResolvedValue(config('macos', { may_record: true }))
+    await tick(POLL_MAX_MS)
+    expect(getConfig).toHaveBeenCalledTimes(atBound)
+    // The person opened Kiro Crew again, with this page still up.
+    await act(async () => { store.dispatch(sseStatus({ start_time: 2000 } as never)) })
+    await tick(POLL_MS)
+    await showLastRead()
+    expect(getConfig).toHaveBeenCalledTimes(atBound + 1)
+    expect(screen.queryByText('Needs restart')).not.toBeInTheDocument()
+    await tick(POLL_MAX_MS)
+    expect(getConfig).toHaveBeenCalledTimes(atBound + 1)
   })
 
   it('restarts the bound on each Open click, without an extra read', async () => {

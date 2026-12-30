@@ -54,7 +54,7 @@ const STATE = {
   preview: true,
   slot: 'desktop-1',
   session_key: 'session-1',
-  run: { state: 'paused', reason: 'takeover', target_app: 'Notes' },
+  run: { state: 'paused', reason: 'person', target_app: 'Notes' },
 }
 
 describe('useWebSocket desktop_agent_state', () => {

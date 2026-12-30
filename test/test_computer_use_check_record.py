@@ -72,6 +72,20 @@ def test_a_new_check_replaces_the_one_for_the_same_desktop_and_version(tmp_path:
     assert entries[0].passed and entries[0].at == 2.0
 
 
+def test_a_pass_is_remembered_whatever_a_later_check_found(tmp_path: Path) -> None:
+    _record(tmp_path, passed=False)
+    assert check_record.ever_passed(tmp_path, DESKTOP) is False
+    _record(tmp_path)
+    for _again in range(2):
+        _record(tmp_path, passed=False, detail="no window")
+        found = check_record.lookup(tmp_path, DESKTOP, VERSION)
+        assert found is not None and not found.passed
+        assert check_record.ever_passed(tmp_path, DESKTOP) is True
+    assert check_record.ever_passed(tmp_path, OTHER_DESKTOP) is False
+    check_record.forget(tmp_path)
+    assert check_record.ever_passed(tmp_path, DESKTOP) is False
+
+
 def test_the_map_keeps_the_newest_entries_up_to_its_cap(tmp_path: Path) -> None:
     extra = 3
     desktops = [

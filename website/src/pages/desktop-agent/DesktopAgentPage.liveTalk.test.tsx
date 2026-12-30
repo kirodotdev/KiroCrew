@@ -127,6 +127,16 @@ it('the icon says who speaks, then what goes on', async () => {
   expect([ring(), mood()]).toEqual(['attention', 'waiting'])
 })
 
+it('a run that waits for the person looks like it, though the voice has its task at work', async () => {
+  const to = await talking()
+  await get({ type: 'tasks', tasks: [task('running')] })
+  await to('running', { run: { state: 'running', reason: '', target_app: 'Notes', waits_in: 'Notes' } })
+  await waitFor(() => expect(ring()).toBe('waiting'))
+  expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Waiting while you use Notes')
+  await to('running')
+  await waitFor(() => expect(ring()).toBe('working'))
+})
+
 it('a screen reader is told of a state only once the voice has ended', async () => {
   await talking()
   const status = screen.getByTestId('desktop-agent-status')

@@ -129,9 +129,7 @@ def _environment(_floor_monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
 @pytest.fixture(autouse=True)
 def hold(_floor_monkeypatch: pytest.MonkeyPatch) -> Any:
     """The person's hold on the run, on fakes: a run of the desktop chat, not held."""
-    fake = hold_mod.Hold(
-        idle_reader=lambda _type: 3600.0, frontmost=lambda _pid: False, interval=3600.0
-    )
+    fake = hold_mod.Hold(idle_reader=lambda _type: 3600.0, frontmost=lambda _pid: False)
     _floor_monkeypatch.setattr(hold_mod, "get_hold", lambda: fake)
     fake.start_run(DESK)
     yield fake
@@ -423,12 +421,11 @@ async def test_an_open_asks_the_panel_and_answers_once_it_is_shown() -> None:
     "act, said",
     [
         (lambda h: h.pause(), hold_mod.REFUSAL_PAUSED),
-        (lambda h: h.pause(hold_mod.REASON_TAKEOVER), hold_mod.REFUSAL_PAUSED),
         (lambda h: h.stop(), hold_mod.REFUSAL_STOPPED),
         (lambda h: h.turn_ended(DESK), hold_mod.REFUSAL_NOT_RUNNING),
         (lambda h: h.start_run("dashboard:other-desk"), hold_mod.REFUSAL_NOT_RUNNING),
     ],
-    ids=["paused", "took the app back", "stopped", "ended", "another request runs"],
+    ids=["paused", "stopped", "ended", "another request runs"],
 )
 async def test_an_open_waits_out_the_persons_hold_and_the_reads_still_answer(
     hold, act, said

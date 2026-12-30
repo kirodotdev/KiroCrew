@@ -510,7 +510,7 @@ class TestOnlyItsOwn:
 
         def last_look(*args):
             monkeypatch.setattr(
-                macos_driver.served_call, "check", lambda: stop_asked.append(len(posted))
+                macos_driver.served_call, "check_over", lambda: stop_asked.append(len(posted))
             )
             return covered(*args)
 

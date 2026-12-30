@@ -98,6 +98,7 @@ def desk(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     Over the fake frameworks: a list asks accessibility for the apps elsewhere."""
     staged = SimpleNamespace(shown=[], hidden=[], elsewhere=set(), nowhere=set())
+    monkeypatch.setattr(macos_ffi, "preflight_screen_capture", lambda: True)
     monkeypatch.setattr(macos_ffi, "window_list", lambda titles=True: list(staged.shown))
     monkeypatch.setattr(
         macos_ffi,

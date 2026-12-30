@@ -8,11 +8,12 @@ using. Its ``computer_*`` calls go through the same chokepoint as any other chat
   desktop chat that is (its root), the stricter answer for a caller nothing can place
   while a desktop turn is live, and :func:`desktop_caller`, the one reading every
   decision below makes from a session key and whether the transport attested it;
-* :mod:`.hold`: the latch the person's Stop, Pause and takeover move, whose run is
-  one desktop chat's alone, the pointer rule and the refused real click behind;
+* :mod:`.hold`: the latch the person's Stop and Pause move, whose run is one desktop
+  chat's alone, the wait while they work in the same app, the pointer rule and the refused real click behind;
 * :func:`screenshots_withheld`: the screenshot switch. Screenshots are withheld from a
-  desktop caller unless the keystone ``desktop_agent_screenshots`` leaf is a literal
-  ``true``;
+  desktop caller while the keystone ``desktop_agent_screenshots`` leaf is there and is
+  anything but ``true``, or is not there and the owner's Run check never passed
+  (:func:`screenshots_need_check`);
 * :func:`approval_declined`: a desktop session's approval request is declined at once
   when its run is not running, paused or set aside at a card;
 * :func:`calling` and :func:`call_attested`: whether the call running on this thread
@@ -29,7 +30,7 @@ import logging
 import sys
 import threading
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Callable, Final, Iterator
+from typing import TYPE_CHECKING, Callable, Final, Iterator, Sequence
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use.desktop_agent import hold, identity
@@ -43,6 +44,7 @@ from kiro_crew.session_directive import CORE_MCP_SERVER
 
 if TYPE_CHECKING:
     from kiro_crew.computer_use.desktop_agent.drawing import Drawings
+    from kiro_crew.computer_use.types import AppRef
 
 logger = logging.getLogger(__name__)
 
@@ -84,18 +86,33 @@ def screenshots_withheld(session_key: str, *, attested: bool) -> bool:
     """Whether screenshots are withheld from the caller naming *session_key*. Never raises.
 
     *attested* is whether the transport attested the key (:func:`desktop_caller`).
-    ``True`` for a desktop caller while the keystone leaf is anything but ``true``, and
-    when the answer cannot be read at all.
+    ``True`` for a desktop caller while the owner's switch is off or
+    :func:`screenshots_need_check`, and when the answer cannot be read at all.
     """
     try:
         if not desktop_caller(session_key, attested=attested).desktop:
             return False
         from kiro_crew.computer_use import enable_state
 
-        return not enable_state.desktop_agent_screenshots()
+        choice = enable_state.desktop_agent_screenshots_choice()
+        return choice is False or screenshots_need_check(choice)
     except Exception:
         logger.debug("desktop agent screenshot check failed", exc_info=True)
         return True
+
+
+def screenshots_need_check(choice: "bool | None") -> bool:
+    """Whether pictures wait for the owner's Run check in Settings, *choice* being the caller's
+    one read of the switch (``enable_state.desktop_agent_screenshots_choice``).
+
+    On a Mac, while the switch is on only by default and that check never passed here. A
+    first capture can make macOS ask the person whether Kiro Crew may capture the screen,
+    which nothing can read beforehand, and only their own click on a setup step may do that.
+    A switch the owner turned on by hand is their word and waits for nothing.
+    """
+    from kiro_crew.computer_use import setup
+
+    return choice is None and platform_compat.IS_MACOS and not setup.macos_check_passed()
 
 
 def hold_refusal(tool_name: str, caller: DesktopCaller) -> "str | None":
@@ -122,8 +139,66 @@ def admitted_refusal(tool_name: str, caller: DesktopCaller, run: int) -> "str | 
     return refusal or (None if run_generation() == run else hold.REFUSAL_NOT_RUNNING)
 
 
+def person_refusal(
+    target: "AppRef", held: "Callable[[], str | None]", beside: "Callable[[], bool]"
+) -> "str | None":
+    """Why a desktop session's verb does not reach *target* right now: *held*'s answer, that the
+    person's hands are there (:meth:`.hold.Hold.person_there`), or that nobody can tell."""
+    refusal = held()
+    if refusal:
+        return refusal
+    try:
+        there = hold.get_hold().person_there(target.pid, beside)
+    except Exception:
+        logger.debug("desktop agent input read failed", exc_info=True)
+        there = True
+    return hold.REFUSAL_PERSON_THERE if there else None
+
+
+def person_wait(
+    target: "AppRef",
+    held: "Callable[[], str | None]",
+    beside: "Callable[[], bool]",
+) -> "str | None":
+    """BLOCKING, for ``hold.HANDS_WAIT_SECS`` at most: a desktop session's verb on *target*
+    waits until the person is done there. ``None`` when it may go on, else why not: *held*'s
+    answer, that the run or Kiro Crew is ending, or that they are still there. Never
+    raises."""
+    from kiro_crew import shutdown_event
+    from kiro_crew.computer_use import structured
+
+    def over() -> "str | None":
+        if shutdown_event.is_set() or not structured.may_go_on():
+            return hold.REFUSAL_NOT_RUNNING
+        return held()
+
+    try:
+        return hold.get_hold().wait_for_person(target.name, target.pid, over, beside)
+    except Exception:
+        logger.debug("desktop agent wait failed", exc_info=True)
+        return hold.REFUSAL_PERSON_THERE
+
+
+def point_refusal(
+    target: "AppRef",
+    read_at: float,
+    *,
+    in_front: bool,
+    presses: "tuple[int, ...] | None" = None,
+    beside: "Callable[[], bool]" = lambda: False,
+) -> "str | None":
+    """Why a desktop session's point on *target*, or a number that can be another control's,
+    chosen from the read at *read_at*, is not acted on (:meth:`.hold.Hold.point_refusal`).
+    Never raises."""
+    try:
+        return hold.get_hold().point_refusal(target.pid, read_at, in_front, presses, beside)
+    except Exception:
+        logger.debug("desktop agent input read failed", exc_info=True)
+        return hold.REFUSAL_POINT_OLD
+
+
 def open_refusal(session_key: str, run: int) -> "str | None":
-    """BLOCKING (a takeover may still be settling). The hold's refusal for the desktop
+    """The hold's refusal for the desktop
     chat *session_key*'s ``open_in_app``, asked in *run* (:func:`run_generation`), or
     ``None``. Never raises.
 
@@ -213,10 +288,11 @@ def approval_declined_as_ended(session_key: str) -> bool:
         return True
 
 
-def pointer_refusal() -> "str | None":
-    """The pointer rule's refusal for a desktop session's pointer-moving verb, or ``None``."""
+def pointer_refusal(*, mine: bool = False) -> "str | None":
+    """The pointer rule's refusal for a desktop session's pointer-moving verb, or ``None``.
+    *mine*: asked by the driver, inside :func:`own_input`."""
     try:
-        return hold.get_hold().pointer_refusal()
+        return hold.get_hold().pointer_refusal(mine=mine)
     except Exception:
         logger.debug("desktop agent pointer rule failed", exc_info=True)
         return hold.REFUSAL_PERSON_ACTIVE
@@ -232,20 +308,22 @@ def click_behind_refusal(window: str, front: "Callable[[], bool | None]") -> "st
 
 
 @contextmanager
-def sky_clicking(window: str, run: int) -> Iterator[None]:
+def sky_clicking(window: str, run: int, kept_back: "Sequence[str]" = ()) -> Iterator[None]:
     """Held around a desktop session's ``sky_click`` on *window*, let through in *run*: one it
     has a form of, a single or double left click.
 
     It counts as tried once the driver has answered, with a refusal too: where macOS or the
     app takes no ``sky_click``, the real pointer is what is left. A call that never reached
-    the driver (the window moved, say) does not count.
+    the driver (the window moved, say) does not count, nor does one that the person or a Stop
+    kept back right before it was sent, which fills *kept_back*: it says nothing of the way.
     """
     from kiro_crew.computer_use.service import ActionRefused
 
     try:
         yield
     except ActionRefused:
-        hold.get_hold().note_sky_click(window, run)
+        if not kept_back:
+            hold.get_hold().note_sky_click(window, run)
         raise
     hold.get_hold().note_sky_click(window, run)
 
@@ -268,7 +346,7 @@ def end_drawings(reason: str, session_key: str = "", *, ago: float = 0.0) -> Non
         drawn.end(reason, session_key, ago=ago)
 
 
-def note_target(name: str, pid: int, *, since_ask: bool = False) -> None:
+def note_target(name: str, pid: int) -> None:
     """Record the app a desktop session's mutating verb acts on."""
     from kiro_crew.computer_use import structured
 
@@ -276,9 +354,7 @@ def note_target(name: str, pid: int, *, since_ask: bool = False) -> None:
         # A late call of a run that is over: the target is a newer run's.
         return
     try:
-        # A fast run's window counts from the ask, also one that it had to open first.
-        since_ask = since_ask or structured.guarded()
-        hold.get_hold().note_target(name, pid, since_ask=since_ask)
+        hold.get_hold().note_target(name, pid)
     except Exception:
         logger.debug("desktop agent target note failed", exc_info=True)
 
@@ -312,9 +388,13 @@ __all__ = [
     "is_desktop_session",
     "note_target",
     "open_refusal",
+    "person_refusal",
+    "person_wait",
+    "point_refusal",
     "run_generation",
     "own_input",
     "pointer_refusal",
+    "screenshots_need_check",
     "screenshots_withheld",
     "sky_clicking",
 ]

@@ -14,7 +14,7 @@ export const DUPLEX_VOICE_CHOICE_QUERY_KEY = ['duplex-voice-choice'] as const
 export const DESKTOP_AGENT_CONFIG_QUERY_KEY = ['desktop-agent-config'] as const
 
 const RUN_STATES: ReadonlySet<string> = new Set(['idle', 'running', 'paused', 'stopped'])
-const RUN_REASONS: ReadonlySet<string> = new Set(['', 'person', 'takeover', 'computer_use_off', 'done', 'activity_unreadable'])
+const RUN_REASONS: ReadonlySet<string> = new Set(['', 'person', 'computer_use_off', 'done', 'activity_unreadable'])
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
 
@@ -28,6 +28,7 @@ function readRun(value: unknown): DesktopAgentRun | null {
     state: state as DesktopAgentRun['state'],
     reason: reason as DesktopAgentRun['reason'],
     target_app: text(run.target_app),
+    ...(text(run.waits_in) ? { waits_in: text(run.waits_in) } : {}),
     ...(run.helpers === true ? { helpers: true } : {}),
     ...(typeof run.stops === 'number' ? { stops: run.stops } : {}),
   }

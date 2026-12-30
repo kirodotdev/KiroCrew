@@ -1,23 +1,22 @@
-"""The hold on the desktop agent's run: one latch, the takeover poll, the pointer rule.
+"""The hold on the desktop agent's run: one latch, the wait for the person, the pointer rule.
 
 **The latch.** One per gateway (the owner's), in one of four states. A desktop
 session's mutating verb runs only while it is ``running`` and the caller belongs to
-that run: a run the person started from the panel, with its Stop and its takeover
-pause in reach. The run is the one desktop chat the ask started it for
+that run: a run the person started from the panel, with its Stop and its Pause in
+reach. The run is the one desktop chat the ask started it for
 (:attr:`RunState.session_key`); a caller belongs to it when its desktop root (the
 desktop chat it is, or is a sub-agent of; see :mod:`.identity`) is that chat. Every
 other desktop session (an earlier desktop chat, its sub-agents, a caller whose root
 cannot be named) is refused with :data:`REFUSAL_NOT_RUNNING` in every state, as a
 request that has ended. Reads always answer.
 
-* ``running``: the person's ask started a run (:meth:`Hold.start_run`). Nothing is refused,
-  and the takeover poll runs. Nothing but an ask starts one.
+* ``running``: the person's ask started a run (:meth:`Hold.start_run`). Nothing is refused.
+  Nothing but an ask starts one.
 * ``idle``: no run: before the first ask, once the run's work ended, or after a Resume
   that came after it. Every mutating verb is refused with :data:`REFUSAL_NOT_RUNNING`:
-  it would act with no Stop on screen and no takeover pause.
-* ``paused``: the person paused it, or took an app it drove back (reason
-  ``takeover``). Every mutating verb is refused with :data:`REFUSAL_PAUSED` until
-  Resume.
+  it would act with no Stop on screen.
+* ``paused``: the person paused it, and nothing else does. Every mutating verb is refused
+  with :data:`REFUSAL_PAUSED` until Resume.
 * ``stopped``: the person stopped it, or Computer Use was turned off. Every mutating
   verb is refused with :data:`REFUSAL_STOPPED` until the next ask.
 
@@ -36,38 +35,30 @@ Who still works is the dashboard's to read (``dashboard.desktop_run_end``). Ever
 counts (``RunState.stops``), so an ask that started before a stop landed does not set
 the run going over it (``start_run(seen=...)``).
 
-**The takeover poll.** While the latch is ``running``, a daemon thread reads
-``CGEventSourceSecondsSinceLastEventType`` on the HID system state and the combined
-session state (a person who controls the Mac over Screen Sharing shows only there) every
-:data:`POLL_INTERVAL_SECS`, once per type in :data:`TAKEOVER_EVENT_TYPES` (key down,
-the three mouse-button downs, scroll wheel). It never reads the any-event type, and
-mouse moves never pause. Every app the run has driven is watched, not only the latest
-(:attr:`RunState.driven`). Input newer than the run's start, its last Resume, the
-moment the first of those apps was named and every input already decided is first
-noticed at a poll, and decided once
-:data:`PANEL_INPUT_SETTLE_SECS` have passed since then. It is the panel's when a panel
-mark (:meth:`Hold.note_panel_input`) arrived after it, or at most
-``PANEL_INPUT_SETTLE_SECS`` before it: it is passed over and nothing pauses. Otherwise,
-while an app the run drove, and named before that input, is frontmost, it pauses the
-whole run with reason ``takeover``, naming the app known to be in front before one nobody
-can tell about; the pause is sticky. Input decided while another app
-is frontmost is passed over too. A frontmost answer of ``None`` counts as
-frontmost unless the app has quit, and a read that fails counts as input made now. Before any mutating verb
-has named a target, nothing pauses. The thread stops when the latch leaves
-``running``, so nothing polls while idle.
+**The wait for the person.** Two hands in one window are a conflict, and nothing else is. So
+a mutating verb on an app that is in front waits while the person's newest key press, mouse
+button or drag (:data:`HANDS_EVENT_TYPES`) is under :data:`HANDS_QUIET_SECS` old, and then goes
+on by itself (:meth:`Hold.wait_for_person`). A scroll or a mouse move is no such input: it
+changes nothing that the verb is about, unless the verb names a point
+(:meth:`Hold.point_refusal`). A verb on an app behind never waits, nor does one that
+takes neither the keys nor the pointer on another window than the one with the app's keys
+(*beside*). One that has waited :data:`HANDS_WAIT_SECS` is refused
+(:data:`REFUSAL_PERSON_THERE`), and so is one whose driver finds the person there right before
+it acts, or between two characters. Nothing is remembered: no state but the person's Pause and
+Stop outlives the wait. ``RunState.waiting`` names the app meanwhile, for the panel.
 
-**Kiro Crew's own panel.** Showing the panel does not activate Kiro Crew, so the
-target stays frontmost and a key down typed into the panel shows in the same idle
-times as the person's own. A click in the panel does activate Kiro Crew, as a rule:
-the target is then not frontmost, so the click is passed over like any input
-made while another app is in front. For a key down, and a click that leaves the
-target frontmost (one on a panel that was not the key window), the panel posts a mark
-(``POST /api/computer-use/desktop-agent/panel-input``), and only a mark tells its
-input from the person's: no mark, or one that arrives too late, means a pause. A mutating verb
-never slips through while input is still settling: :meth:`Hold.refusal_for` notices
-new input itself, waits at most what is left of the settle time for the poll to
-decide it, and then decides it itself before it answers. A decision that breaks
-there pauses the run.
+The idle times are ``CGEventSourceSecondsSinceLastEventType`` on the HID system state and the
+combined session state (a person who controls the Mac over Screen Sharing shows only there),
+read once per type and never for any event. A read that fails counts as input made now, and an
+app that does not say whether it is in front counts as in front unless it has quit.
+
+**Kiro Crew's own panel.** Showing the panel does not activate Kiro Crew, so the target stays
+in front, and a key typed into the panel shows in the same idle times. The panel posts a mark
+for each click and key (``POST /api/computer-use/desktop-agent/panel-input``). The newest press
+as a mark arrives is the panel's (:meth:`Hold.note_panel_input`), and no other. It hides the
+press before it from the idle times. So for a point each read also counts the presses
+(:func:`count_presses`), and more since then than the panel marked and the gateway posted are
+the person's.
 
 **The pointer rule.** A desktop session's verb whose resolved method moves the
 pointer is refused while any of the person's input, mouse moves included
@@ -96,13 +87,13 @@ while it refreshes the window after posting, is the person's, and so is every cl
 after the call ended. Just before each post the hold also reads the newest event of
 that type: one that is not the gateway's is kept as the person's, since the post is
 about to hide it from the idle time. A key down, a scroll and a mouse move are never
-posted to the HID tap, so they always count as the person's. A post and a kept input
-stay while a read can still need them (:meth:`Hold._input_floor_locked`), however many
-calls came after, because an idle time names the last event of its type however old.
+posted to the HID tap, so they always count as the person's. A post stays for
+:data:`HANDS_QUIET_SECS`, and the newest post and kept input of each kind for good, since a
+point is judged by them however old its read is.
 
 Writes are lock-guarded; reads take a frozen :class:`RunState` swapped in one
 assignment, so they need no lock. Listeners are called outside the lock. No public
-method raises. The idle reader, the frontmost probe, the clock and the settle wait are
+method raises. The idle reader, the frontmost probe, the clock and the sleep are
 injected, so tests drive it without a Mac.
 """
 
@@ -111,6 +102,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Callable, Iterator
@@ -131,7 +123,6 @@ REASON_NONE = ""
 REASON_PERSON = "person"
 #: The live voice, for them: its "go on" ends only a pause of its own. The panel shows it as theirs.
 REASON_VOICE = "voice"
-REASON_TAKEOVER = "takeover"
 REASON_COMPUTER_USE_OFF = "computer_use_off"
 REASON_DONE = "done"
 #: The turn is over and whether its sub-agents still work could not be read.
@@ -141,7 +132,6 @@ LOST_KEPT = 16
 RUN_REASONS: tuple[str, ...] = (
     REASON_NONE,
     REASON_PERSON,
-    REASON_TAKEOVER,
     REASON_COMPUTER_USE_OFF,
     REASON_DONE,
     REASON_UNREADABLE,
@@ -159,6 +149,14 @@ REFUSAL_PERSON_ACTIVE = (
     "The person is using the mouse or keyboard, so this pointer-moving call was not "
     "sent. Use the accessibility or app_post method, or try again in a moment."
 )
+REFUSAL_PERSON_THERE = (
+    "The person is typing or clicking in this app, so nothing more was sent. Read the window "
+    "again and go on from what it shows: the next call waits until they stop."
+)
+POINT_OLD = (
+    "The person used this window since you read it, so what you chose may be something else now."
+)
+REFUSAL_POINT_OLD = f"{POINT_OLD} Nothing was sent. Read the window again and choose anew."
 REFUSAL_POINTER_BUSY = (
     "Another call is moving the pointer, so this pointer-moving call was not sent. "
     "Use the accessibility or app_post method, or try again in a moment."
@@ -176,18 +174,39 @@ REFUSAL_CLICK_UNSURE = REFUSAL_CLICK_BEHIND.replace(
 
 # ``CGEventType`` values (CoreGraphics ``CGEventTypes.h``).
 CG_EVENT_LEFT_MOUSE_DOWN = 1
+CG_EVENT_LEFT_MOUSE_UP = 2
 CG_EVENT_RIGHT_MOUSE_DOWN = 3
+CG_EVENT_RIGHT_MOUSE_UP = 4
 CG_EVENT_MOUSE_MOVED = 5
 CG_EVENT_LEFT_MOUSE_DRAGGED = 6
 CG_EVENT_RIGHT_MOUSE_DRAGGED = 7
 CG_EVENT_KEY_DOWN = 10
 CG_EVENT_SCROLL_WHEEL = 22
 CG_EVENT_OTHER_MOUSE_DOWN = 25
+CG_EVENT_OTHER_MOUSE_UP = 26
 CG_EVENT_OTHER_MOUSE_DRAGGED = 27
 
 #: A key such as Shift that goes down or up. It is no key-down.
 CG_EVENT_FLAGS_CHANGED = 12
 
+#: The button that went down for a drag, and for the release that ends a press.
+_DOWN_OF = {
+    CG_EVENT_LEFT_MOUSE_DRAGGED: CG_EVENT_LEFT_MOUSE_DOWN,
+    CG_EVENT_RIGHT_MOUSE_DRAGGED: CG_EVENT_RIGHT_MOUSE_DOWN,
+    CG_EVENT_OTHER_MOUSE_DRAGGED: CG_EVENT_OTHER_MOUSE_DOWN,
+    CG_EVENT_LEFT_MOUSE_UP: CG_EVENT_LEFT_MOUSE_DOWN,
+    CG_EVENT_RIGHT_MOUSE_UP: CG_EVENT_RIGHT_MOUSE_DOWN,
+    CG_EVENT_OTHER_MOUSE_UP: CG_EVENT_OTHER_MOUSE_DOWN,
+}
+#: A mouse button that goes down or up, or a drag that goes on. A control acts on the release.
+MOUSE_EVENT_TYPES: tuple[int, ...] = (
+    CG_EVENT_LEFT_MOUSE_DOWN,
+    CG_EVENT_RIGHT_MOUSE_DOWN,
+    CG_EVENT_OTHER_MOUSE_DOWN,
+    *_DOWN_OF,
+)
+#: The person's hands on an app: a key, or the mouse as above.
+HANDS_EVENT_TYPES: tuple[int, ...] = (CG_EVENT_KEY_DOWN, *MOUSE_EVENT_TYPES)
 #: A key or a mouse button that goes down.
 PRESS_EVENT_TYPES: tuple[int, ...] = (
     CG_EVENT_KEY_DOWN,
@@ -195,54 +214,47 @@ PRESS_EVENT_TYPES: tuple[int, ...] = (
     CG_EVENT_RIGHT_MOUSE_DOWN,
     CG_EVENT_OTHER_MOUSE_DOWN,
 )
-#: What pauses a run: the person pressing a key, a mouse button, or scrolling.
-TAKEOVER_EVENT_TYPES: tuple[int, ...] = PRESS_EVENT_TYPES + (CG_EVENT_SCROLL_WHEEL,)
-#: What refuses a pointer-moving verb: all of the above, and the mouse moving.
-POINTER_RULE_EVENT_TYPES: tuple[int, ...] = TAKEOVER_EVENT_TYPES + (
+#: What is counted for a point: each press, by its start and by its release.
+COUNTED_EVENT_TYPES: tuple[int, ...] = PRESS_EVENT_TYPES + (
+    CG_EVENT_LEFT_MOUSE_UP,
+    CG_EVENT_RIGHT_MOUSE_UP,
+    CG_EVENT_OTHER_MOUSE_UP,
+)
+#: What refuses a pointer-moving verb: all of the above, a scroll, and the mouse moving.
+POINTER_RULE_EVENT_TYPES: tuple[int, ...] = HANDS_EVENT_TYPES + (
+    CG_EVENT_SCROLL_WHEEL,
     CG_EVENT_MOUSE_MOVED,
-    CG_EVENT_LEFT_MOUSE_DRAGGED,
-    CG_EVENT_RIGHT_MOUSE_DRAGGED,
-    CG_EVENT_OTHER_MOUSE_DRAGGED,
 )
 #: What a ``global`` click or drag posts to the HID event tap, so the only types an
-#: own-input window can claim: the three button downs and the three drags.
-OWN_INPUT_EVENT_TYPES: frozenset[int] = frozenset(
-    {
-        CG_EVENT_LEFT_MOUSE_DOWN,
-        CG_EVENT_RIGHT_MOUSE_DOWN,
-        CG_EVENT_OTHER_MOUSE_DOWN,
-        CG_EVENT_LEFT_MOUSE_DRAGGED,
-        CG_EVENT_RIGHT_MOUSE_DRAGGED,
-        CG_EVENT_OTHER_MOUSE_DRAGGED,
-    }
-)
+#: own-input window can claim.
+OWN_INPUT_EVENT_TYPES: frozenset[int] = frozenset(MOUSE_EVENT_TYPES)
 
 POLL_INTERVAL_SECS = 0.075
 POINTER_IDLE_SECS = 1.0
+#: How long the person's hands must have been still before a verb acts where they were.
+HANDS_QUIET_SECS = 2.0
+#: How long a verb waits for that: well inside the 90 s a tool call has for its answer.
+HANDS_WAIT_SECS = 30.0
+#: How many verbs wait at once; one more is refused. Each holds one of the four workers that every
+#: chat's Computer Use calls share (``dispatch_pool``).
+HANDS_WAITERS = 2
 #: How far from a post's own moments the time its idle time names may sit: the HID
 #: system takes the event in just after ``CGEventPost`` returns (measured on macOS 26:
 #: 0.04 to 7 ms after the call began), and a read rounds.
 OWN_POST_TOLERANCE_SECS = 0.05
-#: How long new input waits, from when it is first noticed, for the panel's mark
-#: before it is decided; and how much older than the input a mark may be and still
-#: claim it. The panel posts its mark over loopback as the event fires, well inside it.
-PANEL_INPUT_SETTLE_SECS = 0.3
+#: How far apart two reads may place one press: an idle time and the clock are read in turn.
+PANEL_MARK_SECS = 0.05
+#: How long after its press a panel mark may arrive: less than a hand takes from the panel to the
+#: app, so that the newest press is still the panel's. A later one marks nothing: the press is the
+#: app's then, which costs a wait or a new read and never an act on something else.
+PANEL_MARK_LATE_SECS = 0.2
+#: How many are kept, and as many presses of the gateway. One that is gone counts as the app's.
+PANEL_MARKS_KEPT = 256
 
 IdleReader = Callable[[int], float]
 FrontmostProbe = Callable[[int], "bool | None"]
+PressCounter = Callable[[], "tuple[int, ...]"]
 Clock = Callable[[], float]
-#: Waits at most the given seconds for settling input to be decided.
-SettleWait = Callable[[float], None]
-
-
-@dataclass(frozen=True)
-class Driven:
-    """An app the run acted on, and when (the hold's clock) it first named it. Input from
-    before that was not made on the run's app, so it never pauses the run."""
-
-    app: str
-    pid: int
-    named_at: float
 
 
 @dataclass(frozen=True)
@@ -268,12 +280,9 @@ class RunState:
     #: that was set aside still has its own when it goes on.
     #: What outlives a call (the watch, a Stop's work) moves only the run it names.
     run_id: int = 0
-    started_at: float = 0.0
-    resumed_at: float = 0.0
-    #: Every app the run has driven, oldest first; the target is one of them.
-    driven: tuple[Driven, ...] = ()
-    #: Bumped by every ask and every Resume, so a poll that read an older run cannot
-    #: pause a newer one.
+    #: The verbs that wait for the person, oldest first: each one's own mark, and its app's name.
+    waiting: tuple[tuple[object, str], ...] = ()
+    #: Bumped by every ask and every Resume, so a call of an older run is told apart.
     generation: int = 0
     #: Bumped by every stop (the person's, or Computer Use turned off), also with no run, so an
     #: ask can tell that one landed before its words' turn started the run.
@@ -281,27 +290,23 @@ class RunState:
     #: When the newest Stop was pressed, by this computer's wall clock, also one that came in too
     #: late for the run of now: an ask that was made after it is not ended by it.
     pressed: float = 0.0
-    #: The same for every pause, the person's or a takeover.
+    #: The same for every pause.
     pauses: int = 0
     #: The windows (``AppRef.window_key``) this ask has tried a ``sky_click`` on.
     sky_clicked: frozenset[str] = frozenset()
 
     def as_payload(self) -> dict[str, str | bool | int]:
-        """The ``run`` object of the routes' ``State``; ``helpers`` is there while it is so."""
+        """The ``run`` object of the routes' ``State``; ``helpers`` and ``waiting``, an app's
+        name, are there while it is so."""
         reason = REASON_PERSON if self.reason == REASON_VOICE else self.reason
         run = {"state": self.state, "reason": reason, "target_app": self.target_app}
+        run |= {"waits_in": self.waiting[-1][1]} if self.waiting else {}
         return {**run, "stops": self.stops, **({"helpers": True} if self.helpers else {})}
 
 
 def _belongs(run: RunState, root_key: "str | None") -> bool:
     """Whether a caller whose desktop root is *root_key* belongs to *run*."""
     return bool(run.session_key) and isinstance(root_key, str) and root_key == run.session_key
-
-
-def _takeover_floor(run: RunState) -> float:
-    """Input at or before this time cannot be the person taking an app of the run back."""
-    first = min((app.named_at for app in run.driven), default=0.0)
-    return max(run.started_at, run.resumed_at, first)
 
 
 def _read_idle(event_type: int) -> float:
@@ -326,6 +331,33 @@ def presses_so_far() -> "int | None":
     except Exception:
         logger.debug("desktop agent press count failed", exc_info=True)
         return None
+
+
+def count_presses() -> "tuple[int, ...]":
+    """How often each of :data:`COUNTED_EVENT_TYPES` has been made so far, in each table of the
+    person's input, or ``()`` when that cannot be told. Never raises."""
+    from kiro_crew.computer_use import macos_ffi
+
+    try:
+        return tuple(
+            macos_ffi.inputs_so_far(kind, table)
+            for table in macos_ffi.INPUT_SOURCE_STATES
+            for kind in COUNTED_EVENT_TYPES
+        )
+    except Exception:
+        logger.debug("press count read failed", exc_info=True)
+        return ()
+
+
+def _holds_button() -> bool:
+    """Whether a mouse button is held down now. With no answer the idle times alone decide."""
+    from kiro_crew.computer_use import macos_ffi
+
+    try:
+        return macos_ffi.mouse_button_down()
+    except Exception:
+        logger.debug("mouse button read failed", exc_info=True)
+        return False
 
 
 def _probe_frontmost(pid: int) -> "bool | None":
@@ -354,25 +386,25 @@ class _OwnPosts:
 
 
 class Hold:
-    """The latch, its listeners, the takeover poller and the gateway's own posts."""
+    """The latch, its listener, the person's input and the gateway's own posts."""
 
     def __init__(
         self,
         *,
         idle_reader: "IdleReader | None" = None,
+        press_counter: "PressCounter | None" = None,
         frontmost: "FrontmostProbe | None" = None,
         clock: "Clock | None" = None,
-        interval: float = POLL_INTERVAL_SECS,
-        settle_wait: "SettleWait | None" = None,
+        wait: "Callable[[float], None]" = time.sleep,
     ) -> None:
         self._idle_reader: IdleReader = idle_reader or _read_idle
+        # One source of input: a hold on given idle times asks this Mac's mouse nothing.
+        self._holds_button = _holds_button if idle_reader is None else lambda: False
+        self.count_presses: PressCounter = press_counter or count_presses
         self._frontmost: FrontmostProbe = frontmost or _probe_frontmost
         self._clock: Clock = clock or time.monotonic
-        self._interval = interval
+        self._wait = wait
         self._lock = threading.Lock()
-        #: Notified whenever settling input is decided or the run leaves ``running``.
-        self._decided = threading.Condition(self._lock)
-        self._settle_wait: SettleWait = settle_wait or self._wait_for_decision
         self._state = RunState()
         #: The runs set aside at their open card (:meth:`start_run`), oldest first.
         self._aside: tuple[RunState, ...] = ()
@@ -382,8 +414,6 @@ class Hold:
         #: The number of the newest run.
         self._newest = 0
         self._listener: "Callable[[RunState], None] | None" = None
-        self._poll_stop: "threading.Event | None" = None
-        self._poll_thread: "threading.Thread | None" = None
         #: Each HID event the gateway posted: ``(event_type, from, to)``, the moments
         #: just before the post and when it returned, widened by
         #: :data:`OWN_POST_TOLERANCE_SECS` each way.
@@ -392,12 +422,10 @@ class Hold:
         self._seen_person: tuple[tuple[int, float], ...] = ()
         #: One token per pointer-moving call still in flight.
         self._own_open: frozenset[object] = frozenset()
-        #: When the newest panel mark arrived, or ``None`` for none.
-        self._panel_mark_at: "float | None" = None
-        #: Input at or before this time is decided: the panel's, or not on the target.
-        self._decided_until = 0.0
-        #: When undecided input was first noticed, or ``None`` while there is none.
-        self._pending_since: "float | None" = None
+        #: The presses that a panel mark came with, oldest first: ``(event_type, at)``.
+        self._marks: "tuple[tuple[int, float], ...]" = ()
+        #: The same of the presses the gateway posted, each by the moment before its post.
+        self._own_presses: "tuple[tuple[int, float], ...]" = ()
 
     # ── reads ──
 
@@ -439,18 +467,9 @@ class Hold:
         return self.run_refusal(root_key) if tool_name in MUTATING_TOOLS else None
 
     def run_refusal(self, root_key: "str | None") -> "str | None":
-        """The latch's refusal for an act of *root_key*'s run, or ``None``.
-
-        For the run's own root it first decides any input still settling, waiting at
-        most :data:`PANEL_INPUT_SETTLE_SECS`, so a takeover pauses the run before the
-        act is answered. Never raises.
-        """
-        if not _belongs(self._state, root_key):
-            return REFUSAL_NOT_RUNNING
-        self._settle_takeover()
+        """The latch's refusal for an act of *root_key*'s run, or ``None``. Never raises."""
         run = self._state
         if not _belongs(run, root_key):
-            # A newer ask started another chat's run while the input settled.
             return REFUSAL_NOT_RUNNING
         state = run.state
         if state == RUN_STOPPED:
@@ -462,22 +481,149 @@ class Hold:
         return None
 
     def input_readable(self) -> bool:
-        """Whether the person's input can be read, so that taking an app back would pause a
-        run. Never raises."""
+        """Whether the person's input can be read, so that a run would wait for them. Never
+        raises."""
         try:
-            idle = [float(self._idle_reader(event_type)) for event_type in TAKEOVER_EVENT_TYPES]
+            idle = [float(self._idle_reader(event_type)) for event_type in HANDS_EVENT_TYPES]
         except Exception:
             return False
         return all(0 <= seconds < float("inf") for seconds in idle)
 
-    def pointer_refusal(self) -> "str | None":
+    def _hands(self, now: float) -> "tuple[dict[int, float], set[int]]":
+        """When the person's newest input of each kind of :data:`HANDS_EVENT_TYPES` was, and the
+        kinds whose newest is the panel's."""
+        made, press = self._presses(now)
+        panels = dict(self._marks)  # the newest of each kind
+        marked = {
+            down
+            for down in set(press.values()) & panels.keys()
+            if abs(made[down] - panels[down]) <= PANEL_MARK_SECS
+        }
+        return made, {kind for kind, down in press.items() if down in marked}
+
+    def _presses(self, now: float) -> "tuple[dict[int, float], dict[int, int]]":
+        """When the person's newest input of each kind was, and the kind of the press it belongs
+        to: a drag goes with the button that went down before it."""
+        made: "dict[int, float]" = {}
+        for kind in HANDS_EVENT_TYPES:
+            at = self._newest_person_input((kind,), now)
+            if at is not None:
+                made[kind] = at
+        press = {kind: _DOWN_OF.get(kind, kind) for kind in made}
+        for kind, down in press.items():
+            if made.get(down, now + 1) > made[kind]:
+                press[kind] = kind  # its button went down again since
+        return made, press
+
+    def person_there(self, pid: int, beside: "Callable[[], bool]" = lambda: False) -> bool:
+        """Whether the person's hands were on the app *pid*, which is in front, under
+        :data:`HANDS_QUIET_SECS` ago, or still hold a mouse button, as in a selection. *beside*:
+        asked last, whether the verb is for another window than the one that has the keys and
+        needs neither the keys nor the pointer. It says nothing of the mouse, which can be in a
+        window that has not the keys, so it excuses typing alone."""
+        now = self._clock()
+        made, panels = self._hands(now)
+        lately = {
+            kind for kind, at in made.items() if kind not in panels and now - at < HANDS_QUIET_SECS
+        }
+        mouse = [kind for kind in MOUSE_EVENT_TYPES if kind in made]
+        # A button held down on the panel is no hand in the app.
+        holds = self._holds_button() and not (mouse and max(mouse, key=made.__getitem__) in panels)
+        if not lately and not holds:
+            return False  # most calls end here, with no word to the app
+        if self._app_frontmost(pid) is False:
+            return False
+        return holds or not lately.isdisjoint(MOUSE_EVENT_TYPES) or not beside()
+
+    def point_refusal(
+        self,
+        pid: int,
+        read_at: float,
+        in_front: bool = False,
+        presses: "tuple[int, ...] | None" = None,
+        beside: "Callable[[], bool]" = lambda: False,
+    ) -> "str | None":
+        """:data:`REFUSAL_POINT_OLD` when the person did anything in the app *pid* since
+        *read_at*, a scroll too: a point chosen from that read can be on something else now.
+        Input made while another app is in front counts too when *pid* was *in_front* as that
+        read began: they may have changed it before they went. *presses*: what that read
+        counted (:func:`count_presses`); with ``None`` the idle times alone say it. *beside*
+        excuses typing alone, as in :meth:`person_there`."""
+        now = self._clock()
+        made, panels = self._hands(now)
+        lately = {kind for kind, at in made.items() if kind not in panels and at > read_at}
+        scrolled = self._newest_person_input((CG_EVENT_SCROLL_WHEEL,), now)  # it has no mark
+        if scrolled is not None and scrolled > read_at:
+            lately.add(CG_EVENT_SCROLL_WHEEL)
+        lately |= self._pressed_since(presses, read_at)
+        if not lately or (not in_front and self._app_frontmost(pid) is False):
+            return None
+        return None if lately == {CG_EVENT_KEY_DOWN} and beside() else REFUSAL_POINT_OLD
+
+    def _pressed_since(self, presses: "tuple[int, ...] | None", read_at: float) -> "set[int]":
+        """The kinds of which there were more presses since a read that counted *presses* than
+        those on the panel and the gateway's own. A click on the panel hides the one before it
+        from the idle times, but not from the count. A count that is not there, and a press that
+        may be from before the read, are taken for the person's."""
+        if presses is None:
+            return set()
+        now = self.count_presses()
+        if not presses or len(now) != len(presses):
+            return set(COUNTED_EVENT_TYPES)
+        ours = Counter(kind for kind, at in self._marks if at > read_at + PANEL_MARK_SECS)
+        ours += Counter(kind for kind, at in self._own_presses if at > read_at)
+        kinds = [_DOWN_OF.get(kind, kind) for kind in COUNTED_EVENT_TYPES]
+        kinds *= len(presses) // len(kinds)
+        counts = zip(kinds, presses, now)
+        return {kind for kind, old, new in counts if new - old > ours[kind] or new < old}
+
+    def wait_for_person(
+        self,
+        app: str,
+        pid: int,
+        refusal: "Callable[[], str | None]",
+        beside: "Callable[[], bool]" = lambda: False,
+    ) -> "str | None":
+        """BLOCKING, for :data:`HANDS_WAIT_SECS` at most. ``None`` once the person's hands are
+        off the app (:meth:`person_there`), or why the verb may not act: *refusal*'s answer,
+        which is asked again all the while, or that they are still there."""
+        mine = (object(), app)
+        ends: "float | None" = None
+        try:
+            while (why := refusal()) is None and self.person_there(pid, beside):
+                if ends is None:
+                    if not self._add_waiting(mine):
+                        return REFUSAL_PERSON_THERE
+                    ends = self._clock() + HANDS_WAIT_SECS
+                elif self._clock() >= ends:
+                    return REFUSAL_PERSON_THERE
+                self._wait(POLL_INTERVAL_SECS)
+            return why
+        finally:
+            if ends is not None:
+                with self._lock:
+                    before = self._state
+                    left = tuple(one for one in before.waiting if one is not mine)
+                    after = self._state = replace(before, waiting=left)
+                self._changed(before, after)
+
+    def _add_waiting(self, mine: tuple[object, str]) -> bool:
+        with self._lock:
+            before = self._state
+            if len(before.waiting) >= HANDS_WAITERS:
+                return False
+            after = self._state = replace(before, waiting=(*before.waiting, mine))
+        self._changed(before, after)
+        return True
+
+    def pointer_refusal(self, *, mine: bool = False) -> "str | None":
         """:data:`REFUSAL_PERSON_ACTIVE` while the person's input is under a second old.
 
         :data:`REFUSAL_POINTER_BUSY` while another pointer-moving call is in flight:
-        two calls would move the one pointer at once.
+        two calls would move the one pointer at once. *mine*: the call that asks is in flight.
         """
         try:
-            if self._own_open:
+            if len(self._own_open) > mine:
                 return REFUSAL_POINTER_BUSY
             now = self._clock()
             newest = self._newest_person_input(POINTER_RULE_EVENT_TYPES, now)
@@ -507,10 +653,10 @@ class Hold:
         past: int = 0,
         asked: bool = True,
     ) -> RunState:
-        """An ask: the run is ``running`` for *session_key*, and the poll starts.
+        """An ask: the run is ``running`` for *session_key*.
 
         On the chat whose run still works, the ask joins that run: its sub-agents stay
-        known, the apps it has driven stay watched, and one the person had paused goes on.
+        known, and one the person had paused goes on.
 
         *seen*: :attr:`RunState.stops` and :attr:`RunState.pauses` when the ask arrived. One
         since then wins: nothing changes, and the latch is answered as it is. So does a run
@@ -520,7 +666,6 @@ class Hold:
         Not *asked*: the run that was set aside for this chat goes on under its own number, and
         a pause that is on stays on.
         """
-        now = self._now()
         with self._lock:
             before = self._state
             if seen is not None and (before.stops, before.pauses) != seen:
@@ -545,11 +690,8 @@ class Hold:
                 reason=before.reason if stays_paused else REASON_NONE,
                 session_key=str(session_key or ""),
                 turn_open=True,
-                driven=before.driven if joins else (),
                 helpers=before.helpers and joins,
                 run_id=number,
-                started_at=now,
-                resumed_at=now,
                 generation=before.generation + 1,
                 stops=before.stops,
                 pressed=before.pressed,
@@ -557,11 +699,6 @@ class Hold:
                 ends_with_turn=ends_with_turn,
             )
             after = self._state
-            self._prune_own_locked(now)
-            self._decided_until = 0.0
-            self._clear_pending_locked()
-            if not stays_paused:
-                self._start_poller_locked()
         return self._changed(before, after)
 
     def stop(
@@ -582,8 +719,6 @@ class Hold:
                 pressed=max(before.pressed, at),
             )
             after = self._state
-            self._clear_pending_locked()
-            self._stop_poller_locked()
         return self._changed(before, after)
 
     def stop_pressed(self, at: float) -> None:
@@ -602,14 +737,11 @@ class Hold:
             over = not (before.turn_open or before.helpers) and before.state != RUN_PAUSED
             if before.state == RUN_RUNNING or waits and over:
                 self._state = replace(self._state, state=RUN_PAUSED, reason=reason)
-                self._clear_pending_locked()
-                self._stop_poller_locked()
             after = self._state
         return self._changed(before, after)
 
     def resume(self) -> RunState:
         """Resume a paused run: running while its turn is open, else idle."""
-        now = self._now()
         with self._lock:
             before = self._state
             if before.state == RUN_PAUSED:
@@ -618,12 +750,8 @@ class Hold:
                         before,
                         state=RUN_RUNNING,
                         reason=REASON_NONE,
-                        resumed_at=now,
                         generation=before.generation + 1,
                     )
-                    self._prune_own_locked(now)
-                    self._clear_pending_locked()
-                    self._start_poller_locked()
                 else:
                     self._state = replace(before, state=RUN_IDLE, reason=REASON_NONE)
             after = self._state
@@ -675,8 +803,6 @@ class Hold:
                 before.state == RUN_PAUSED and reason == REASON_UNREADABLE
             ):
                 over = replace(over, state=RUN_IDLE, reason=reason)
-                self._clear_pending_locked()
-                self._stop_poller_locked()
             self._state = over
             after = self._state
         return self._changed(before, after)
@@ -696,28 +822,14 @@ class Hold:
                     reason=REASON_COMPUTER_USE_OFF,
                     helpers=False,
                 )
-                self._clear_pending_locked()
-                self._stop_poller_locked()
             after = self._state
         return self._changed(before, after)
 
-    def note_target(self, name: str, pid: int, *, since_ask: bool = False) -> RunState:
-        """Record the app a desktop session's mutating verb is about to act on.
-
-        An app the run had not driven yet is named now: only input newer than that can
-        take it back. Naming one again changes nothing, so input still settling on it is
-        decided as before. *since_ask*: for a run whose first window takes a moment to
-        read; input since the ask counts for its first target.
-        """
-        now = self._now()
-        target = (str(name or ""), int(pid or 0))
+    def note_target(self, name: str, pid: int) -> RunState:
+        """Record the app a desktop session's mutating verb is about to act on."""
         with self._lock:
             before = self._state
-            driven = before.driven
-            if any(target) and target not in ((app.app, app.pid) for app in driven):
-                first = since_ask and not (before.target_app or before.target_pid)
-                driven += (Driven(*target, before.started_at if first else now),)
-            self._state = replace(before, target_app=target[0], target_pid=target[1], driven=driven)
+            self._state = replace(before, target_app=str(name or ""), target_pid=int(pid or 0))
             after = self._state
         return self._changed(before, after)
 
@@ -728,23 +840,33 @@ class Hold:
             if run.generation == generation:
                 self._state = replace(run, sky_clicked=run.sky_clicked | {window})
 
-    def note_panel_input(self) -> None:
-        """A click or key down on Kiro Crew's own panel: keep when its mark arrived.
+    def now(self) -> float:
+        """The moment by the clock of the hold."""
+        return self._clock()
 
-        Input the takeover check decides while a mark this recent is on hand is the
-        panel's, not the person taking the target back. Never raises.
-        """
+    def note_panel_input(self, arrived: "float | None" = None) -> None:
+        """A click or key down on Kiro Crew's own panel: the newest press is that one. Keep it,
+        so that :meth:`person_there` tells it from input to the app. *arrived*: :meth:`now` as
+        its mark came in, where a thread asks macOS later; a press since is not the panel's.
+        Never raises."""
         try:
             now = self._clock()
-            with self._lock:
-                self._panel_mark_at = now
+            arrived = now if arrived is None else arrived
+            made, press = self._presses(now)
+            known = (kind for kind, at in made.items() if at <= arrived + PANEL_MARK_SECS)
+            newest = max(known, key=made.__getitem__, default=None)
+            if newest is not None and arrived - made[newest] <= PANEL_MARK_LATE_SECS:
+                kind = press[newest]
+                with self._lock:
+                    before = dict(self._marks).get(kind)
+                    if before is None or abs(made[kind] - before) > PANEL_MARK_SECS:
+                        self._marks = (*self._marks, (kind, made[kind]))[-PANEL_MARKS_KEPT:]
         except Exception:
             logger.debug("desktop agent panel mark failed", exc_info=True)
 
     def reset(self) -> None:
-        """Back to a fresh idle latch with no listener and no poller (tests, teardown)."""
+        """Back to a fresh idle latch with no listener (tests, teardown)."""
         with self._lock:
-            self._stop_poller_locked()
             self._state = RunState()
             self._aside = ()
             self._lost = ()
@@ -752,9 +874,7 @@ class Hold:
             self._own_posts = ()
             self._seen_person = ()
             self._own_open = frozenset()
-            self._panel_mark_at = None
-            self._decided_until = 0.0
-            self._clear_pending_locked()
+            self._marks = self._own_presses = ()
         self._listener = None
 
     # ── the gateway's own input ──
@@ -808,7 +928,6 @@ class Hold:
         """The gateway's post of *event_type*, begun at *before*, returned now."""
         now = self._clock()
         with self._lock:
-            self._prune_own_locked(now)
             self._own_posts = self._own_posts + (
                 (
                     int(event_type),
@@ -816,25 +935,22 @@ class Hold:
                     now + OWN_POST_TOLERANCE_SECS,
                 ),
             )
-
-    def _input_floor_locked(self, now: float) -> float:
-        """Input before this time is in no read: posts and kept inputs older than it go.
-
-        The pointer rule reads input under :data:`POINTER_IDLE_SECS` old, and the
-        takeover poll reads input newer than the running run's start and last Resume,
-        and every later run starts after *now*.
-        """
-        floor = now - POINTER_IDLE_SECS
-        run = self._state
-        if run.state == RUN_RUNNING:
-            floor = min(floor, _takeover_floor(run))
-        return floor
+            self._prune_own_locked(now)
+            if event_type in _DOWN_OF.values():
+                self._own_presses = (*self._own_presses, (event_type, before))[-PANEL_MARKS_KEPT:]
 
     def _prune_own_locked(self, now: float) -> tuple[tuple[int, float], ...]:
         """Drop the posts and kept inputs no read can need; answers the kept inputs."""
-        floor = self._input_floor_locked(now)
-        self._own_posts = tuple(post for post in self._own_posts if post[2] >= floor)
-        self._seen_person = tuple(seen for seen in self._seen_person if seen[1] >= floor)
+        floor = now - HANDS_QUIET_SECS
+        # The newest of each kind, however old: a point is judged by them (:meth:`point_refusal`).
+        last = {post[0]: post for post in self._own_posts}
+        self._own_posts = tuple(
+            post for post in self._own_posts if post[2] >= floor or last[post[0]] is post
+        )
+        newest: dict[int, float] = {}
+        for kind, at in self._seen_person:
+            newest[kind] = max(at, newest.get(kind, at))
+        self._seen_person = tuple(newest.items())
         return self._seen_person
 
     def _is_own(self, event_type: int, at: float) -> bool:
@@ -845,124 +961,6 @@ class Hold:
             posted == event_type and before <= at <= after
             for posted, before, after in self._own_posts
         )
-
-    # ── the takeover poll ──
-
-    def poll_once(self) -> bool:
-        """One takeover check. ``True`` when it paused the run. Never raises."""
-        try:
-            return self._poll_once()
-        except Exception:
-            logger.debug("desktop agent takeover poll failed", exc_info=True)
-            return False
-
-    def _poll_once(self) -> bool:
-        return self._takeover_check(force=False)
-
-    def _takeover_check(self, *, force: bool) -> bool:
-        """Notice new input and decide it once it has settled. ``True`` when it paused.
-
-        *force* decides input that is still settling: the caller already waited for it.
-        """
-        seen = self._state
-        if seen.state != RUN_RUNNING or not seen.driven:
-            return False
-        now = self._clock()
-        newest = self._newest_person_input(TAKEOVER_EVENT_TYPES, now)
-        with self._lock:
-            if not self._same_run_locked(seen):
-                return False
-            seen = self._state
-            floor = max(_takeover_floor(seen), self._decided_until)
-            if newest is None or newest <= floor:
-                self._clear_pending_locked()
-                return False
-            if self._pending_since is None:
-                self._pending_since = now
-            settled = now >= self._pending_since + PANEL_INPUT_SETTLE_SECS
-            mark = self._panel_mark_at
-        if not (settled or force):
-            return False
-        if mark is not None and mark >= newest - PANEL_INPUT_SETTLE_SECS:
-            # The panel's own click or key down.
-            return self._pass_over(seen, newest)
-        # The app known to be in front; else the first one nobody can tell about. A probe can
-        # take long, so the first yes is the last one asked.
-        taken = None
-        for app in (app for app in seen.driven if app.named_at < newest):
-            front = self._app_frontmost(app.pid)
-            if front or (front is None and taken is None):
-                taken = app
-            if front:
-                break
-        if taken is None:
-            # Made in another app: none of the run's taken back.
-            return self._pass_over(seen, newest)
-        with self._lock:
-            before = self._state
-            if not self._same_run_locked(seen) or newest <= max(
-                _takeover_floor(before), self._decided_until
-            ):
-                return False
-            # The app taken back is the one the pause names.
-            self._state = replace(
-                before,
-                state=RUN_PAUSED,
-                reason=REASON_TAKEOVER,
-                pauses=before.pauses + 1,
-                target_app=taken.app,
-                target_pid=taken.pid,
-            )
-            after = self._state
-            self._clear_pending_locked()
-            self._stop_poller_locked()
-        self._changed(before, after)
-        return True
-
-    def _pass_over(self, seen: RunState, newest: float) -> bool:
-        """Decide input up to *newest* as not a takeover. Always ``False``: nothing paused."""
-        with self._lock:
-            if self._same_run_locked(seen):
-                self._decided_until = max(self._decided_until, newest)
-                self._clear_pending_locked()
-        return False
-
-    def _same_run_locked(self, seen: RunState) -> bool:
-        current = self._state
-        return current.state == RUN_RUNNING and current.generation == seen.generation
-
-    def _clear_pending_locked(self) -> None:
-        self._pending_since = None
-        self._decided.notify_all()
-
-    def _settle_takeover(self) -> None:
-        """Decide input still settling before a mutating verb is answered. Never raises.
-
-        Input the poll has not noticed yet is noticed here. While it settles, this waits
-        at most what is left of :data:`PANEL_INPUT_SETTLE_SECS` for the poll to decide
-        it, then decides it itself. A check that breaks pauses the run.
-        """
-        try:
-            if self._takeover_check(force=False):
-                return
-            pending = self._pending_since
-            if pending is None or self._state.state != RUN_RUNNING:
-                return
-            remaining = pending + PANEL_INPUT_SETTLE_SECS - self._clock()
-            if remaining > 0:
-                self._settle_wait(min(remaining, PANEL_INPUT_SETTLE_SECS))
-            self._takeover_check(force=True)
-        except Exception:
-            logger.debug("desktop agent takeover check failed", exc_info=True)
-            try:
-                self.pause(REASON_TAKEOVER)
-            except Exception:
-                logger.debug("desktop agent takeover pause failed", exc_info=True)
-
-    def _wait_for_decision(self, timeout: float) -> None:
-        with self._decided:
-            if self._pending_since is not None:
-                self._decided.wait(timeout)
 
     def _app_frontmost(self, pid: int) -> "bool | None":
         if pid <= 0:
@@ -996,43 +994,7 @@ class Hold:
                 newest = at
         return newest
 
-    def _start_poller_locked(self) -> None:
-        self._stop_poller_locked()
-        stop = threading.Event()
-        thread = threading.Thread(
-            target=self._poll_loop,
-            args=(stop,),
-            name="desktop-agent-takeover",
-            daemon=True,
-        )
-        self._poll_stop, self._poll_thread = stop, thread
-        try:
-            thread.start()
-        except Exception:
-            logger.debug("desktop agent takeover poller did not start", exc_info=True)
-            self._poll_stop, self._poll_thread = None, None
-
-    def _stop_poller_locked(self) -> None:
-        if self._poll_stop is not None:
-            self._poll_stop.set()
-        self._poll_stop, self._poll_thread = None, None
-
-    def poller_thread(self) -> "threading.Thread | None":
-        """The running poll thread, or ``None`` when nothing polls."""
-        return self._poll_thread
-
-    def _poll_loop(self, stop: threading.Event) -> None:
-        while not stop.wait(self._interval):
-            if self.poll_once():
-                return
-
     # ── helpers ──
-
-    def _now(self) -> float:
-        try:
-            return self._clock()
-        except Exception:
-            return time.monotonic()
 
     def _changed(self, before: RunState, after: RunState) -> RunState:
         if after.as_payload() == before.as_payload() and after.session_key == before.session_key:
@@ -1055,9 +1017,14 @@ def get_hold() -> Hold:
 
 
 __all__ = [
+    "COUNTED_EVENT_TYPES",
+    "HANDS_EVENT_TYPES",
+    "HANDS_QUIET_SECS",
+    "HANDS_WAITERS",
+    "HANDS_WAIT_SECS",
     "OWN_INPUT_EVENT_TYPES",
     "OWN_POST_TOLERANCE_SECS",
-    "PANEL_INPUT_SETTLE_SECS",
+    "PANEL_MARK_SECS",
     "POINTER_IDLE_SECS",
     "POINTER_RULE_EVENT_TYPES",
     "POLL_INTERVAL_SECS",
@@ -1066,7 +1033,6 @@ __all__ = [
     "REASON_DONE",
     "REASON_NONE",
     "REASON_PERSON",
-    "REASON_TAKEOVER",
     "REASON_UNREADABLE",
     "REFUSAL_CLICK_BEHIND",
     "REFUSAL_CLICK_UNSURE",
@@ -1074,7 +1040,9 @@ __all__ = [
     "REFUSAL_NOT_RUNNING",
     "REFUSAL_PAUSED",
     "REFUSAL_PERSON_ACTIVE",
+    "REFUSAL_PERSON_THERE",
     "REFUSAL_POINTER_BUSY",
+    "REFUSAL_POINT_OLD",
     "REFUSAL_STOPPED",
     "RUN_IDLE",
     "RUN_PAUSED",
@@ -1082,8 +1050,6 @@ __all__ = [
     "RUN_RUNNING",
     "RUN_STATES",
     "RUN_STOPPED",
-    "TAKEOVER_EVENT_TYPES",
-    "Driven",
     "Hold",
     "RunState",
     "get_hold",

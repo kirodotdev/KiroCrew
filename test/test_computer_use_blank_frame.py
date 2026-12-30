@@ -418,6 +418,7 @@ class TestMacosSnapshotNamesTheBlankFrame:
             pid=self._APP.pid, layer=0, bounds=(0.0, 0.0, 400.0, 300.0)
         )
         _floor_monkeypatch.setattr(macos_ffi, "window_identity", lambda window_id: steady)
+        _floor_monkeypatch.setattr(macos_ffi, "preflight_screen_capture", lambda: True)
 
     def test_a_blank_frame_is_stamped_and_never_spooled(self, bf, spool, monkeypatch):
         def _blank(window_id, **kwargs):

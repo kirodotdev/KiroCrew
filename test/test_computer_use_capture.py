@@ -52,6 +52,7 @@ from kiro_crew.computer_use.types import (
     SCREENSHOT_KEEP,
     SECURE_SUBROLE,
     AppRef,
+    ComputerUseError,
     ElementRec,
     Snapshot,
 )
@@ -91,6 +92,7 @@ def _steady_window(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """
     steady = WindowIdentity(pid=_APP.pid, layer=0, bounds=(0.0, 0.0, 900.0, 600.0))
     _floor_monkeypatch.setattr(macos_ffi, "window_identity", lambda window_id: steady)
+    _floor_monkeypatch.setattr(macos_ffi, "preflight_screen_capture", lambda: True)
 
 
 @pytest.fixture
@@ -570,6 +572,25 @@ def test_non_secure_snapshot_is_captured_and_persisted(spool: Path, encoded):
     assert Path(result.image_path).read_bytes() == _JPEG
     assert (result.image_width, result.image_height) == (1280, 1008)
     assert len(encoded) == 1
+
+
+@pytest.mark.parametrize("then", ["the same", "a password field", "no window"])
+def test_a_picture_is_kept_only_when_the_window_read_after_it_allows_it(
+    spool: Path, encoded, then: str
+):
+    """A sign-in page can show its password field between the read and the picture."""
+
+    def again() -> Snapshot:
+        if then == "no window":
+            raise ComputerUseError("the window is gone")
+        return _snapshot(secure=then == "a password field")
+
+    result = capture_macos.capture_snapshot_image(_snapshot(), walk_again=again)
+    kept = then == "the same"
+    assert len(encoded) == 1
+    assert (bool(result.image_path), bool(result.image_jpeg), bool(_spooled(spool))) == (kept,) * 3
+    assert result.has_secure is (then == "a password field")
+    assert result.image_omitted == ("window_changed" if then == "no window" else "")
 
 
 def test_capture_is_skipped_without_a_window_id(spool: Path, encoded):

@@ -383,6 +383,15 @@ class ComputerUseBackend(abc.ABC):
         """
         return None
 
+    def may_capture(self) -> bool:
+        """Whether the system lets this process capture the screen now.
+
+        A read that captures nothing and asks the person nothing, so the live view may ask
+        it before the first picture. It must never raise. The default is True; the native
+        macOS driver reads the Screen Recording grant.
+        """
+        return True
+
     def session_refusal_for_call(self) -> "str | None":
         """:meth:`session_refusal` for the tool call about to run; it may start a desktop.
 
@@ -404,6 +413,11 @@ class ComputerUseBackend(abc.ABC):
         claims nothing.
         """
         return None
+
+    def keys_elsewhere(self, app: AppRef) -> bool:
+        """Whether *app*'s keys are known to go to another of its windows than this one.
+        Must never raise. The default is no: not known."""
+        return False
 
     #: True when the driver itself refuses a point another window owns, with an
     #: occlusion-aware OS hit test (the native macOS and Windows drivers), or by

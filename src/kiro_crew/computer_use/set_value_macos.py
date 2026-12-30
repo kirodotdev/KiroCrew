@@ -29,6 +29,7 @@ skipped. No value is logged or returned: the fact carries codes, not text.
 from __future__ import annotations
 
 import time
+from typing import Callable
 
 from kiro_crew.computer_use import effect, macos_ffi, served_call
 from kiro_crew.computer_use.snapshot_macos import AX_WEB_AREA
@@ -59,16 +60,22 @@ _OWN_STATE_SURFACES = (SURFACE_NATIVE, SURFACE_DOCUMENT)
 _INCONCLUSIVE = EffectFact(readback=READBACK_INCONCLUSIVE, same_handle=True)
 
 
-def write(element: object, value: str) -> "tuple[int, EffectFact]":
+def write(
+    element: object, value: str, *, unchanged: "Callable[[], bool]" = lambda: True
+) -> "tuple[int, EffectFact] | None":
     """Set *element*'s ``AXValue`` to *value* and read it back: ``(ax_error, fact)``.
 
     The fact means something only when the error is success; the caller refuses on
-    any other error as before.
+    any other error as before. ``None``, with nothing written, when the field is not
+    *unchanged*, which is asked last.
     """
     deadline = time.monotonic() + READBACK_BUDGET_SECS
     surface = surface_of(element, deadline)
     before = _value(element, deadline) if surface in _OWN_STATE_SURFACES else None
     served_call.check()
+    if not unchanged():
+        return None
+    served_call.check_over()
     err = macos_ffi.ax_set_str(element, AX_VALUE, value)
     if surface == SURFACE_WEB:
         return err, EffectFact(readback=READBACK_INCONCLUSIVE, same_handle=True, surface=surface)
