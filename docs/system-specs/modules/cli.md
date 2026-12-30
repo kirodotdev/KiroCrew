@@ -1578,7 +1578,10 @@ Once logging is set up, every record at the `kiro_crew` logger's level goes to
 admitted edition companion's records count as `kiro_crew` records here, for the
 file and for the console filters below: discovery makes the companion's
 top-level logger a child of `kiro_crew` before its entry point loads
-(`platform.discovery._log_through_kiro_crew`).
+(`platform.discovery._log_through_kiro_crew`). Records from an app's hook modules and its `ctx.logger`
+do too: the module loader makes the app's `_kirocrew_app_<name>` root logger a child of
+`kiro_crew` before a hook module runs, and the context builder does the same for
+`kirocrew.app`, the parent of `ctx.logger` (`apps.module_loader._log_through_kiro_crew`).
 `kirocrew chat`, `kirocrew doctor` and `kirocrew cloud` without `-v` are the
 exceptions, whatever `agent.log_level` says: chat's terminal is the conversation
 and doctor's and cloud's are their reports, so each echoes only `kiro_crew`
