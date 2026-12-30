@@ -43,6 +43,18 @@ def hold(socket_path: str, daemon_pid: int = 0) -> socket.socket:
     return sock
 
 
+async def front_serving(held: socket.socket) -> None:
+    """Wait until gatewayd's front serves *held*'s port.
+
+    Its own socket exists before the front starts, and a grant asked for in between is
+    answered ``no listener``: the session keeps its stubs.
+    """
+    port = held.getsockname()[1]
+    await async_wait_until(
+        lambda: http_front.http_port() == port, describe=lambda: "the front never served"
+    )
+
+
 async def start_front(
     serve: Any,
     socket_path: str = "/sock",

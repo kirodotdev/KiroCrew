@@ -23,14 +23,20 @@ from typing import Any
 import aiohttp
 import pytest
 from fake_pool_mcp_server import recorded
-from mcp_http_front_helpers import hold, name_no_rule, release, script_stands_for_crew
+from mcp_http_front_helpers import (
+    front_serving,
+    hold,
+    name_no_rule,
+    release,
+    script_stands_for_crew,
+)
 
 from kiro_crew import code_fingerprint as cf
 from kiro_crew import platform_compat as pc
 from kiro_crew.mcp_gateway import claim as claim_mod
 from kiro_crew.mcp_gateway import gatewayd as gw
-from kiro_crew.mcp_gateway import http_listener, http_session, transport
-from kiro_crew.testing.wait import async_wait_until, finished
+from kiro_crew.mcp_gateway import http_listener, http_session
+from kiro_crew.testing.wait import finished
 
 pytestmark = [
     pytest.mark.skipif(not http_listener.SUPPORTED, reason="the front is Linux/macOS only"),
@@ -98,9 +104,7 @@ async def _daemon(tmp_path: Path, monkeypatch, sock: Path) -> tuple[asyncio.Task
             http_listen_fd=held.dup().detach(),
         )
     )
-    await async_wait_until(
-        lambda: transport.endpoint_exists(sock), off_loop=True, describe=lambda: "no endpoint"
-    )
+    await front_serving(held)
     return task, stop
 
 

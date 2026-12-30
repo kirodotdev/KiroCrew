@@ -16,13 +16,20 @@ from typing import Any
 
 import aiohttp
 import pytest
-from mcp_http_front_helpers import hold, name_no_rule, release, rpc_answer, script_stands_for_crew
+from mcp_http_front_helpers import (
+    front_serving,
+    hold,
+    name_no_rule,
+    release,
+    rpc_answer,
+    script_stands_for_crew,
+)
 
 import kiro_crew
 from kiro_crew import code_fingerprint as cf
 from kiro_crew.mcp_gateway import gatewayd as gw
-from kiro_crew.mcp_gateway import http_listener, http_session, spill, transport
-from kiro_crew.testing.wait import async_wait_until, finished
+from kiro_crew.mcp_gateway import http_listener, http_session, spill
+from kiro_crew.testing.wait import finished
 
 pytestmark = [
     pytest.mark.skipif(not http_listener.SUPPORTED, reason="the front is Linux/macOS only"),
@@ -134,9 +141,7 @@ async def test_each_chat_sends_the_file_it_names(
         )
     )  # fmt: skip
     try:
-        await async_wait_until(
-            lambda: transport.endpoint_exists(sock), off_loop=True, describe=lambda: "no endpoint"
-        )
+        await front_serving(held)
         elements = [await _element(sock, name, folder) for name, folder in chats.items()]
         async with aiohttp.ClientSession() as http:
             read = await finished(

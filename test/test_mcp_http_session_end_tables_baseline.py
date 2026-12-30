@@ -20,12 +20,12 @@ from typing import Any
 
 import aiohttp
 import pytest
-from mcp_http_front_helpers import hold, release, script_stands_for_crew
+from mcp_http_front_helpers import front_serving, hold, release, script_stands_for_crew
 
 from kiro_crew import code_fingerprint as cf
 from kiro_crew.mcp_gateway import claim, folder_scope, folder_scope_fabric
 from kiro_crew.mcp_gateway import gatewayd as gw
-from kiro_crew.mcp_gateway import http_front, http_listener, http_per_chat, http_session, transport
+from kiro_crew.mcp_gateway import http_front, http_listener, http_per_chat, http_session
 from kiro_crew.mcp_gateway.daemon import identity, session_describe
 from kiro_crew.testing.wait import async_wait_until
 
@@ -105,10 +105,7 @@ async def _gateway(tmp_path: Path, sock: Path) -> tuple[asyncio.Task[Any], async
             http_listen_fd=held.dup().detach(),
         )
     )  # fmt: skip
-    await async_wait_until(
-        lambda: transport.endpoint_exists(sock), off_loop=True, describe=lambda: "no endpoint"
-    )
-    await async_wait_until(lambda: http_front.http_port() == held.getsockname()[1])
+    await front_serving(held)
     return task, stop
 
 
