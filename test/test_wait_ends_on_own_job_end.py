@@ -586,6 +586,17 @@ def test_a_queued_message_ends_a_conductors_sleep_as_a_conductors(session, agent
     assert reply["end_wait_conductor"] is True
 
 
+@pytest.mark.parametrize("agent, told", [("kirocrew-conductor", True), ("kirocrew", None)])
+def test_a_conductor_on_a_harness_that_projects_no_agent_is_one_too(session, agent_of, agent, told):
+    """Only a Kiro Agent session has ``kas_projected_agent``: the session's record names it."""
+    state = _state(_ChatSlot(SLOT))
+    state.sessions.get_agent.side_effect = {"dashboard:chat-7": agent}.get
+    with patch("kiro_crew.dashboard.chat_runner.turn_end_starts", return_value=frozenset({"m"})):
+        reply = _ping(state, {"wait_id": "w1", "remaining": 600}, session, key="dashboard:chat-7")
+    assert reply["end_wait_reason"] == "queued"
+    assert reply.get("end_wait_conductor") is told
+
+
 @pytest.mark.parametrize("waited, more", [(0, 600), (560, 60)])
 @pytest.mark.parametrize("reason", ["queued", "job_end", "job_running"])
 def test_a_conductor_is_sent_back_to_wait_and_to_no_card(monkeypatch, reason, waited, more):
@@ -599,10 +610,11 @@ def test_a_conductor_is_sent_back_to_wait_and_to_no_card(monkeypatch, reason, wa
         end = {"end_wait": body["wait_id"], "end_wait_reason": reason}
         return {"ok": True, **end, "end_wait_conductor": True}
 
+    now = [1000.0]
+    monkeypatch.setattr(control.mcp_core, "time", SimpleNamespace(monotonic=lambda: now[0]))
     monkeypatch.setattr(control.mcp_core, "_post", _reply)
     step = _WaitStep(seconds=600, reason_safe="CI run", identified=True)
-    step.started -= waited
-    step.deadline -= waited
+    now[0] += waited
     text = step.step()
     assert text is not None and "schedule" not in text
     assert text.endswith("Was waiting for: CI run")
