@@ -16,7 +16,7 @@ import logging
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from kiro_crew.acp._dispatch_parts.surfaced_text import redact_text
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import liveness_key
@@ -30,12 +30,12 @@ from kiro_crew.acp.types import (
 #: The facade's logger: this code logged under that name before the split.
 logger = logging.getLogger("kiro_crew.acp._dispatch")
 
-# claude-agent-acp has no out-of-band compaction notification: where kiro-cli
-# sends ``_kiro.dev/compaction/status`` and KAS sends its summarization kinds
-# under ``_meta.kiro``, the Claude adapter reports compaction as PLAIN
-# ``agent_message_chunk`` TEXT, indistinguishable from model prose to any
-# client.  Verbatim from the shipped adapter (``dist/acp-agent.js``, the
-# ``status`` case of its SDK-message switch):
+# claude-agent-acp below 0.75.0 has no out-of-band compaction notification:
+# where kiro-cli sends ``_kiro.dev/compaction/status`` and KAS sends its
+# summarization kinds under ``_meta.kiro``, the Claude adapter reports
+# compaction as PLAIN ``agent_message_chunk`` TEXT, indistinguishable from model
+# prose by its words.  Verbatim from the shipped adapter (``dist/acp-agent.js``,
+# the ``status`` case of its SDK-message switch, 0.24.0 to 0.74.0):
 #
 #   status === "compacting"          -> "Compacting..."
 #   compact_result === "success"     -> "\n\nCompacting completed."
@@ -45,13 +45,25 @@ logger = logging.getLogger("kiro_crew.acp._dispatch")
 # here makes the Claude backend the third producer of EVENT_COMPACTION_STATUS,
 # so every consumer that already handles the kiro-cli and KAS shapes (the
 # dashboard notice + context-meter reset, the messaging drivers, and
-# ``wait_for_compaction``) works on Claude with no per-surface change.
+# ``wait_for_compaction``) works on Claude with no per-surface change.  0.75.0
+# reports a compaction as a tool call instead, and 0.84.0 as the native
+# ``compaction_update`` (``parse_native_compaction_update``).
+#
+# The CLI can send its ``compacting`` status more than once for ONE compaction
+# (Claude Code in ``@anthropic-ai/claude-agent-sdk`` 0.3.232 sends it from
+# several steps of one compaction, and every 30 s while a remote-session
+# listener is attached), and the adapter writes each as another
+# ``Compacting...``; telling a repeat from a new compaction is
+# ``ClaudeAcpClient._harness_text_notice``.
 #
 # The notice TEXT is still forwarded on every path: classifying one of these
 # literals is a guess about bare prose, so a layer that dropped the chunk would
 # turn any wrong guess into deleted model output. Structured consumers get the
 # chunk flagged ``AcpEvent.control_notice`` instead, which lets them show it
-# without counting it as the turn's own answer.
+# without counting it as the turn's own answer. Where the frame itself proves
+# the adapter wrote the text (``AcpEvent.notice_proven``) it is no guess, and a
+# consumer that draws the compaction event may leave the text out once that
+# compaction reports its end.
 #
 # Only ``compact_result`` carries a terminal, and per the adapter's own comment
 # the SDK sends it for MANUAL ``/compact`` only: an AUTOMATIC mid-turn
@@ -99,6 +111,21 @@ def parse_claude_compaction_notice(chunk: str) -> tuple[str, str] | None:
     if text.startswith(reason_prefix):
         return "failed", text[len(reason_prefix) :].strip().rstrip(".")
     return None
+
+
+class TextNotice(NamedTuple):
+    """A backend notice read off a text chunk (``AcpClient._harness_text_notice``)."""
+
+    #: The compaction status to report, or None for a notice that repeats one in flight.
+    event: AcpEvent | None
+    #: Whether the frame proves the adapter wrote the text (``AcpEvent.notice_proven``): no
+    #: guess, a ``control_notice`` chunk or Claude Code's copy of a failure's reason
+    #: (``ClaudeAcpClient._harness_text_notice``). A consumer that draws the compaction
+    #: event may leave it out once that compaction ends.
+    proven: bool
+    #: Whether the text is a control notice (``AcpEvent.control_notice``). Claude Code's
+    #: copy of a failure's reason is not one: it is the command's own output.
+    control: bool = True
 
 
 # codex-acp writes a few notices of its own as unattributed message text for a
