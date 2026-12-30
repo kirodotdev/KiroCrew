@@ -3229,6 +3229,10 @@ note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it
 - A server the chat runs for itself is not shared, and `read_chat_file` opens the path
   directly.
 - This covers a chat whose engine starts its `kirocrew-core` stub.
+- With the runtime fabric on, a chat served on the shared HTTP front has no stub, and the
+  front makes the copy (`http_front_stream.naming_sent_file`) with the `sent_key` of that
+  chat's own daemon connection. A cancel that arrives during the copy stops the call before
+  the server gets it.
 
 **Wire.** The `registered` reply carries the daemon's `code_fingerprint`.
 A stub whose `--server` names one of Kiro Crew's own MCP servers and whose

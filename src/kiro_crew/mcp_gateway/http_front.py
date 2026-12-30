@@ -118,9 +118,7 @@ from kiro_crew.mcp_gateway.http_front_events import (
     OpenAsks,
     _not_delivered,
     _void,
-)
-from kiro_crew.mcp_gateway.http_front_events import id_key as _id_key
-from kiro_crew.mcp_gateway.http_front_events import (
+    id_key,
     is_ask,
     sized,
 )
@@ -158,6 +156,7 @@ from kiro_crew.mcp_gateway.http_front_stream import (  # noqa: F401
     _sent,
     call_event,
     naming_limit,
+    naming_sent_file,
 )
 from kiro_crew.mcp_gateway.pool import READ_BUFFER_LIMIT_BYTES
 from kiro_crew.mcp_gateway.stub_connect_fabric import CONNECT_METHODS
@@ -766,6 +765,7 @@ class _VirtualSession:
         first = await self._read_control(reader)
         if first.get("type") != "registered":
             raise ConnectionError(f"the daemon refused the register: {first.get('reason')}")
+        self.sent_key = str(first.get("sent_key") or "")  # :func:`naming_sent_file`
         ensure = {"type": "ensure_backend", "wait_budget_secs": _ENSURE_BUDGET_SECS}
         await self._write(ensure, self.grant)
         while True:
@@ -891,7 +891,7 @@ class _VirtualSession:
             _write_line(self.writer, refusal)
 
     async def request(self, msg: dict[str, Any], asker: Optional[_Grant] = None) -> dict[str, Any]:
-        key = _id_key(msg.get("id"))
+        key = id_key(msg.get("id"))
         if self.names.busy(key, self.waiters):  # each call keeps its own answer
             return {"jsonrpc": "2.0", "id": msg.get("id"), "error": dict(ID_IN_FLIGHT)}
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
@@ -924,7 +924,7 @@ class _VirtualSession:
         params = msg.get("params")
         if msg.get("method") == "notifications/cancelled" and isinstance(params, dict):
             # The server answers no cancelled call (``mcp_shared_dispatch``): its POST ends now.
-            waiter = self.waiters.pop(key := _id_key(params.get("requestId")), None)
+            waiter = self.waiters.pop(key := id_key(params.get("requestId")), None)
             if waiter is not None and not waiter.done():  # a close may have failed it
                 waiter.set_result(self.names.cancelled(key))
 
@@ -1218,7 +1218,7 @@ async def _handle_post(request: Any) -> Any:
     # numbers each 0), and a chat opens its servers at once, on this one grant.
     arriving = None
     if session_id and "id" in msg and msg.get("method", "initialize") != "initialize":
-        arriving = (server, session_id, _id_key(msg["id"]))
+        arriving = (server, session_id, id_key(msg["id"]))
     if arriving is not None:
         if arriving in grant.arriving:
             again = {"jsonrpc": "2.0", "id": msg["id"], "error": dict(ID_IN_FLIGHT)}
@@ -1240,7 +1240,7 @@ def _withdraw(grant: _Grant, server: str, session_id: str, msg: dict[str, Any]) 
     params = msg.get("params")
     if msg.get("method") != "notifications/cancelled" or not isinstance(params, dict):
         return False
-    key = (server, session_id, _id_key(params.get("requestId")))
+    key = (server, session_id, id_key(params.get("requestId")))
     if key not in grant.arriving:
         return False
     grant.arriving[key] = True
@@ -1456,7 +1456,7 @@ async def _answer_call(request: Any, grant: _Grant, session: Any, msg: dict[str,
     """The HTTP answer to one request on *session*: plain JSON, or an SSE stream if held."""
     from aiohttp import web
 
-    arriving = (session.server, request.headers.get("Mcp-Session-Id", ""), _id_key(msg.get("id")))
+    arriving = (session.server, request.headers.get("Mcp-Session-Id", ""), id_key(msg.get("id")))
     msg = naming_limit(msg, session.server in grant.own)
     call = asyncio.ensure_future(_answer(session, msg, grant.arriving, arriving))
     opens = http_front_handshakes.is_out(grant, session)
@@ -1508,6 +1508,7 @@ async def _answer(
     Here it stops arriving (``_Grant.arriving``): from the next line on the session holds
     it, and a cancel finds it there.
     """
+    msg = await naming_sent_file(session, msg)
     if arriving.pop(key, False):
         error = {"code": -32603, "message": "request cancelled"}
         return {"jsonrpc": "2.0", "id": msg.get("id"), "error": error}

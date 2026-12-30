@@ -10274,7 +10274,9 @@ For a chat whose engine starts its `kirocrew-core`, `file_send` reads the file a
 chat, through `mcp_sent_file.read_chat_file`. A process of the chat's own opens the
 path with `safe_read_file_bytes`. A shared one reads the sealed copy that the chat's
 stub made ([mcp.md](../../architecture/mcp.md), "Files a call names") and refuses when
-there is none.
+there is none. A chat served on the shared HTTP front has no stub, so the front makes the
+copy, reading with `safe_read_file_bytes` too; a session confined tighter than `standard`
+is never served there.
 
 `_gate_upload_file` reads through `safe_read_file_bytes_nolink` and asks the OPENED descriptor's own path to lie under the outbox or the workspace root, so a file swapped for a link after the containment check is judged where it really is and refused. A hardlinked file is admitted as before (`admit_hardlinked` answers yes): its bytes get the same content scans.
 

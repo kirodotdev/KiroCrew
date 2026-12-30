@@ -330,7 +330,7 @@ async def test_front_a_reply_read_after_a_failed_refusal_write_reaches_its_calle
     session = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "srv")  # type: ignore[arg-type]
     session.writer = writer  # type: ignore[assignment]
     waiter: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
-    session.waiters[http_front._id_key("call-1")] = waiter
+    session.waiters[http_front.id_key("call-1")] = waiter
     reply = {"jsonrpc": "2.0", "id": "call-1", "result": {"ok": True}}
     reader = asyncio.StreamReader()
     frames = [_ELICIT] + [_note(i) for i in range(_CAP)] + [reply]

@@ -28,7 +28,7 @@ def _planted_default(tmp_path, monkeypatch):
 def _recording_reads(monkeypatch) -> list[str]:
     """Record every path the tool reads, and stop it there with no file."""
     reads: list[str] = []
-    monkeypatch.setattr(messaging, "safe_read_file_bytes", lambda raw: reads.append(raw) or None)
+    monkeypatch.setattr(messaging, "read_chat_file", lambda raw: reads.append(raw) or None)
     return reads
 
 

@@ -314,7 +314,7 @@ def test_the_ended_server_prefixes_are_the_daemons_own_texts() -> None:
 async def _pump(per_chat: Any, frames: list[dict[str, Any]]) -> tuple[Any, Any]:
     session = http_front._VirtualSession(SimpleNamespace(sessions={}, opening=set()), "srv", per_chat)  # type: ignore[arg-type]
     waiter: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
-    session.waiters[http_front._id_key("kirocrew-per-chat-1")] = waiter
+    session.waiters[http_front.id_key("kirocrew-per-chat-1")] = waiter
     reader = asyncio.StreamReader()
     reader.feed_data(b"".join(json.dumps(f).encode() + b"\n" for f in frames))
     reader.feed_eof()

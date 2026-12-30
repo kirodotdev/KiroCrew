@@ -91,7 +91,7 @@ async def test_a_same_id_call_in_the_answer_step_keeps_its_own_waiter():
     second = asyncio.ensure_future(session.request(_call(7)))  # B's first step runs after it
     assert (await await_until(first, what="A's answer"))["result"] == {"tag": "A"}
     assert len(written) == 2  # B was let in once A's waiter left
-    assert http_front._id_key(7) in session.waiters  # B still waits for its own answer
+    assert http_front.id_key(7) in session.waiters  # B still waits for its own answer
     _answer(reader, 7, "B")
     assert (await await_until(second, what="B's answer"))["result"] == {"tag": "B"}
     assert session.waiters == {} and session.events.empty()

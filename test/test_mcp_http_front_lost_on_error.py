@@ -129,7 +129,7 @@ async def test_a_forwarded_cancel_settles_the_cancelled_calls_post(daemon):
         # A cancel naming no call in flight changes nothing.
         async with http.post(daemon.url, json=_cancel(99), headers=headers) as resp:
             assert resp.status == 202
-        assert not post.done() and list(session.waiters) == [http_front._id_key(7)]
+        assert not post.done() and list(session.waiters) == [http_front.id_key(7)]
         async with http.post(daemon.url, json=_cancel(7), headers=headers) as resp:
             assert resp.status == 202
         reply = await finished(post, "the cancelled call's answer")
