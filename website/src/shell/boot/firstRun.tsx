@@ -86,10 +86,10 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
   // the chapter by itself when nothing is found to import; a replay shows that
   // result, or the click that asked for it gets no answer.
   const [keepEmptyImport, setKeepEmptyImport] = useState(false)
-  // Never seeded while the host's state is unread or this tab is not yet
-  // confirmed as the owner: the derive below opens it once both answer.
+  // Never seeded while the host's state is unread, this tab is not yet confirmed
+  // as the owner or setup is undecided: the derive below opens it once all answer.
   const [showOnboarding, setShowOnboarding] = useState(
-    () => !leftForSettings && !hostStateUnread && locallyImportOnboarded && !safeGetItem('mc-onboarded'),
+    () => !leftForSettings && !setupUndecided && !hostStateUnread && locallyImportOnboarded && !safeGetItem('mc-onboarded'),
   )
   // Read by the derive effect without being one of its inputs: closing the
   // importer must not re-run the derive (its onComplete/onSkipAll already set
@@ -163,16 +163,16 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
     return () => window.removeEventListener('mc-start-import', replay)
   }, [])
   // Declared after the listener and the derive, so a held replay is heard and
-  // has the last word on which chapter is open.
+  // has the last word on which chapter is open. It waits for the gate as they do.
   useEffect(() => {
-    if (!themeBootReady) return
+    if (!themeBootReady || setupUndecided) return
     replayHostReady = true
     if (replayPending) {
       setReplayPending(false)
       requestOnboardingReplay()
     }
     return () => { replayHostReady = false }
-  }, [themeBootReady])
+  }, [themeBootReady, setupUndecided])
   return {
     showAgentImport, setShowAgentImport, keepEmptyImport, showOnboarding, setShowOnboarding,
     continueTourAfterImport, openTour, endFirstRun,

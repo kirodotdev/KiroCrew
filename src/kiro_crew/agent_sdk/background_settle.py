@@ -258,7 +258,8 @@ async def awake_bounded(aw: Any, secs: float) -> Any:
     return box[0]
 
 
-def _pending(provider: Any) -> bool:
+def turn_pending(provider: Any) -> bool:
+    """Whether a turn the engine started waits to be read."""
     probe = getattr(provider, "agent_turn_pending", None)
     try:
         return callable(probe) and probe() is True
@@ -330,7 +331,7 @@ async def next_wake(session_key: str, provider: Any, until: float) -> str:
         bt.STORE.bind(session_id, session_key, None)
     idle_since: float | None = None
     while True:
-        if _pending(provider):
+        if turn_pending(provider):
             return WAKE
         now = awake()
         if bt.STORE.running(session_id):
@@ -517,7 +518,7 @@ def has_work(session_key: str, provider: Any) -> bool:
         return False
     return (
         bool(bt.STORE.running(session_id))
-        or _pending(provider)
+        or turn_pending(provider)
         or _unread_end(session_key, session_id)
     )
 
@@ -710,4 +711,5 @@ __all__ = [
     "stop_after_run",
     "stopped_note",
     "track",
+    "turn_pending",
 ]
