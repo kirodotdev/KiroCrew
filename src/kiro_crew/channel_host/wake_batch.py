@@ -233,6 +233,8 @@ class Owner(Protocol):
 
     def quiet_state(self, chat: Any, event_id: object) -> str | None: ...
 
+    def pause_is_off(self, chat: Any, event_id: object) -> bool: ...
+
     def _created(self, job_id: str) -> float: ...
 
     def _retire(self, chat: Any, job_id: str) -> None: ...
@@ -262,6 +264,9 @@ class NoQuietTime:
     def quiet_state(self, chat: Any, event_id: object) -> str | None:
         return None
 
+    def pause_is_off(self, chat: Any, event_id: object) -> bool:
+        return False
+
     def _created(self, job_id: str) -> float:
         return 0.0
 
@@ -287,7 +292,11 @@ def admits(rows: list[Row], wakes: Owner | None = None, chat: Any = None) -> Any
     from kiro_crew.dashboard.chat_utils import effective_session_key
 
     def live(row: Row) -> bool:
-        if wakes is None or chat is None or row.signed is None:
+        if wakes is None or chat is None:
+            return True
+        if wakes.pause_is_off(chat, row.event.get("id")):
+            return False  # A person's Stop came between the look and the turn.
+        if row.signed is None:
             return True
         return wakes.quiet_state(chat, row.id) in (None, "live")
 
@@ -652,9 +661,26 @@ class Batcher:
         ended, held_quiet = self._ended_runs(rows, now)
         unknown |= held_quiet
         ran |= stale | {row.id for row in self._older_runs(rows)} | ended
-        repeats = [row for row in rows if row.signed is not None and row.id in ran]
+        off = {
+            row.delivery_id
+            for row in rows
+            if self._wakes.pause_is_off(self._chat, row.event.get("id"))
+        }
+        repeats = [
+            row
+            for row in rows
+            if row.delivery_id in off or (row.signed is not None and row.id in ran)
+        ]
         # A wake whose subscription cannot be judged yet stays set aside; the rest go on.
-        todo = plan([row for row in rows if row.signed is None or row.id not in ran | unknown], now)
+        todo = plan(
+            [
+                row
+                for row in rows
+                if row.delivery_id not in off
+                and (row.signed is None or row.id not in ran | unknown)
+            ],
+            now,
+        )
         left = False
         for row in repeats:
             if await self._drop(port, address, row):

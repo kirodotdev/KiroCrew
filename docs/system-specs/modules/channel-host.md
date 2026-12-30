@@ -1668,9 +1668,14 @@ it keeps; the time lives in cron instead of the inbox store.
 - **A kept pause.** The gateway sets one such one-time schedule itself: the rest of a
   conductor's `wait` that a queued message ended (`dashboard/kept_pause.py`,
   [learn-cron-dashboard](learn-cron-dashboard.md), "A conductor's kept pause"). Its job is
-  named `pause …`, it is signed, sent, listed and cancelled as any other, and it counts to the
-  chat's 20. `ChatWakes.call_off` ends it for good: `quiet_state` then answers `gone`
-  for its event, so one that waits in the inbox is dropped too.
+  named `pause …` and its event ids begin `schp_`; it is signed, sent, listed and cancelled as
+  any other, and it counts to the chat's 20. A person's Stop writes one time for the chat's
+  inbox to `pause-stops.json` beside the schedules' store (`scheduling/pause_stops.py`), and a
+  kept pause that began before it never starts a turn: the job's fire asks
+  (`PauseStops.cover`), and so does the reader for a row that waits in the inbox
+  (`ChatWakes.pause_is_off`), signed or not, both when it looks and once more as the turn is
+  taken. So neither a restart nor a busy store brings a stopped one back. A chat's time goes at
+  the next start once it has no schedule and nothing waiting.
 - **When.** `scheduling/chat_wakes.py` runs a second cron engine (`CronService`) on a store of
   its own, `<data home>/channel-host/scheduling-store/`. Today's `<data home>/cron-store/crons.json` and
   its jobs are not read or written, an older build never opens the new store, and its jobs are

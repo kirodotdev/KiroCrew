@@ -5795,20 +5795,23 @@ Contract:
   So does a `schedule` the conductor sets itself, and a pause whose step a later `wait` or an
   early request already did: its turn looks back at each step by itself, finds this one settled,
   and ends with a line when none is open. The text also has the turn `cancel` a one-time
-  `schedule` that asks only for one of its steps and is still to come.
+  `schedule` that asks only for one of its steps and is due within about a minute, as that one
+  stands for the same pause; one for another time stays.
   A `wait` with an `until_pid` is not kept, since it can end before its time. A person's Stop
-  of the chat calls all kept pauses off once it takes (`hold`, `drop`), one whose event already
-  waits for a running turn included; a Stop that a compaction declines leaves them (`undo`). A
-  turn that a Stop is still ending keeps nothing new (`crew_pause.stopping`). The Stop
-  answers once they are off the disk, or after 1 s (`dropped`). An event that waits in the inbox
-  already is held back from memory only: when Kiro Crew ends before the inbox takes it, the
-  wake-up can still come once after the restart.
+  of the chat calls off every kept pause that began before it, one whose event already waits
+  for a running turn included: from its first moment none starts a turn (`hold`), and once it
+  takes, its time is written down (`drop`, [channel-host](channel-host.md), "A kept pause"), so
+  that holds over a restart too. The Stop answers once that is on the disk, or after 1 s
+  (`dropped`). The jobs leave the schedules' store afterwards, and nothing waits for that. A
+  Stop that a compaction declines leaves the pauses (`undo`). A turn that a Stop is still ending
+  keeps nothing new (`crew_pause.stopping`), and one that is being stored counts from the
+  moment its `wait` ended.
   Pause all, a closed chat, a busy chat and a restart treat it as any wake-up. The text asks for
   one short line when the step is done or called off already. When it cannot be
   stored within 3.5 s (schedules are off, the chat has 20, the store refuses) the text sends
-  the conductor back to `wait`. Only a conductor's: any other chat is told to use `schedule`.
-  The agent is the one the provider runs, or the session's own record on a harness whose
-  provider names none.
+  the conductor back to `wait`. Only a chat in Conductor mode (`crew_mode.runs_crew_mode`):
+  any other is told to use `schedule`.
+  The agent, its kind, the mode and the Conductor mode stamp are the chat's own.
 - **`until_pid`** (optional int) ends the sleep when that process exits. The
   check is a local `platform_compat.pid_exists` call (a zombie counts as exited
   on Linux and macOS, `pid_is_zombie`) every `WAIT_PING_SECS` (5s), even on an
