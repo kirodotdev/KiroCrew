@@ -132,7 +132,8 @@ mounts: a Bot's own chat on it gets session control where the gateway serves an
 agent socket (`member_dispatch_backends()`), whose server is a stdio child inside the
 sandbox that authenticates on that socket, so the enforced credential mask stays as
 it is. Native Windows has no agent socket, and elsewhere the bind can fail; with no
-socket strands mounts nothing. It gets no crew
+socket strands mounts nothing. A gateway that is pid 1 (a container's first process)
+mounts nothing either: the server's pickup client drops a pickup that names pid 1. It gets no crew
 panel, because that set also mounts the goal server (`kirocrew-mate`), which has no
 credential under the mask; and a Bot with a saved agent and a Bot's worker are
 refused before spawn. Its mirror

@@ -579,14 +579,16 @@ def member_dispatch_backends() -> frozenset[str]:
     """The backends whose member DM sessions mount session control, asked of THIS process now.
 
     ``ACP_BACKENDS_MEMBER_DISPATCH``, and strands too while this process serves an
-    agent socket off native Windows (the comment above). The composer that mounts the
+    agent socket off native Windows (the comment above) and is not pid 1, whose
+    pickups the server's client drops. The composer that mounts the
     server (``AcpClient._append_member_dispatch_server``) and the context builder's
     answer for a member with no live session (``context._member_backend_can_dispatch``)
     ask this in place of the set; the card line asks the set, then this. Nothing is
-    kept: a reader before the bind, after a failed bind, or in a process that is not
-    the gateway gets the set's answer.
+    kept: a reader before the bind, after a failed bind, in a gateway that is pid 1,
+    or in a process that is not the gateway gets the set's answer.
     """
     # Inside the function: this module is a leaf (see its docstring).
+    import os
     import sys
 
     from kiro_crew import platform_compat
@@ -597,6 +599,13 @@ def member_dispatch_backends() -> frozenset[str]:
     # element whose env carries a value (``acp.harness.strands.windows_mcp_split``).
     agent_ipc = sys.modules.get("kiro_crew.dashboard.agent_ipc")
     if platform_compat.IS_WINDOWS or agent_ipc is None or not agent_ipc.agent_socket_bound():
+        return ACP_BACKENDS_MEMBER_DISPATCH
+    # The pickup step writes this process's pid beside the pickup
+    # (``acp.ipc_pickup.with_ipc_pickups``), and the server's pickup client keeps a
+    # pickup only when that pid is above 1 (``agent_ipc_client.take_pickup``). A gateway
+    # that is pid 1, a container's first process, serves a socket its sessions'
+    # servers never redeem on, so strands is outside there too.
+    if os.getpid() <= 1:
         return ACP_BACKENDS_MEMBER_DISPATCH
     return ACP_BACKENDS_MEMBER_DISPATCH | {ACP_BACKEND_STRANDS}
 

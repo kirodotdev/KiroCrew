@@ -92,13 +92,16 @@ MEMBER_FACING_SETS = {
 _REAL_SOCKET_BOUND = agent_ipc.agent_socket_bound
 
 
-def _host(monkeypatch, platform: str, *, socket: bool) -> None:
-    """Name the host a test runs on: its platform flags, and whether its gateway
-    serves an agent socket (with a capability store of the test's own)."""
+def _host(monkeypatch, platform: str, *, socket: bool, gateway_pid: int | None = None) -> None:
+    """Name the host a test runs on: its platform flags, whether its gateway serves
+    an agent socket (with a capability store of the test's own), and the pid its
+    gateway runs as when the test names one."""
     for flag in ("windows", "macos", "linux"):
         monkeypatch.setattr(platform_compat, f"IS_{flag.upper()}", flag == platform)
     monkeypatch.setattr(agent_ipc, "STORE", agent_ipc.CapabilityStore())
     monkeypatch.setattr(agent_ipc, "agent_socket_bound", lambda: socket)
+    if gateway_pid is not None:
+        monkeypatch.setattr(os, "getpid", lambda: gateway_pid)
 
 
 @pytest.fixture(autouse=True)
@@ -218,13 +221,18 @@ def _launch_to_the_cut(client, tmp_path) -> None:
         asyncio.run(_launch(client, tmp_path))
 
 
-#: The hosts whose gateway serves no agent socket a Strands launch could use. The last
-#: cannot exist (Windows binds none); it holds the Windows launch file's own reason.
+#: The hosts whose gateway serves no agent socket a Strands launch could use: their
+#: platform, whether a socket is bound, and the gateway's pid where the host names it.
+#: "windows-with-a-socket" cannot exist (Windows binds none); it holds the Windows
+#: launch file's own reason. A gateway that is pid 1 binds a socket, and the server's
+#: pickup client drops every pickup that names it.
 NO_SOCKET_HOSTS = {
-    "windows": ("windows", False),
-    "linux-bind-failed": ("linux", False),
-    "macos-bind-failed": ("macos", False),
-    "windows-with-a-socket": ("windows", True),
+    "windows": ("windows", False, None),
+    "linux-bind-failed": ("linux", False, None),
+    "macos-bind-failed": ("macos", False, None),
+    "windows-with-a-socket": ("windows", True, None),
+    "linux-gateway-is-pid-1": ("linux", True, 1),
+    "macos-gateway-is-pid-1": ("macos", True, 1),
 }
 
 
@@ -245,8 +253,27 @@ class TestTheSets:
 
     @pytest.mark.parametrize("host", sorted(NO_SOCKET_HOSTS))
     def test_with_no_usable_socket_it_is_the_set_itself(self, monkeypatch, host):
-        _host(monkeypatch, NO_SOCKET_HOSTS[host][0], socket=NO_SOCKET_HOSTS[host][1])
+        platform, socket, gateway_pid = NO_SOCKET_HOSTS[host]
+        _host(monkeypatch, platform, socket=socket, gateway_pid=gateway_pid)
         assert member_dispatch_backends() is ACP_BACKENDS_MEMBER_DISPATCH
+
+    @pytest.mark.parametrize("gateway_pid", [0, 1, 2, 4242])
+    def test_the_gateway_pid_it_accepts_is_the_one_the_pickup_client_keeps(
+        self, monkeypatch, gateway_pid
+    ):
+        """The server's own rule, asked beside the helper: a pickup is kept only when
+        the gateway pid written beside it is above 1 (``agent_ipc_client.take_pickup``)."""
+        from kiro_crew import agent_ipc_client
+
+        monkeypatch.setattr(agent_ipc_client, "_set_non_dumpable", lambda: None)
+        monkeypatch.setattr(agent_ipc_client, "_pickup", "")
+        monkeypatch.setattr(agent_ipc_client, "_gateway_pid", 0)
+        kept = agent_ipc_client.take_pickup(
+            {PICKUP_ENV: "p" * 64, GATEWAY_PID_ENV: str(gateway_pid)}
+        )
+        _host(monkeypatch, "linux", socket=True, gateway_pid=gateway_pid)
+        assert (ACP_BACKEND_STRANDS in member_dispatch_backends()) is kept
+        assert kept is (gateway_pid > 1)
 
     def test_it_follows_the_paths_the_gateway_really_bound(self, monkeypatch):
         """The fact itself, not a stand-in: what ``start_agent_site`` adds on a bind
@@ -417,8 +444,8 @@ class TestNoAgentSocket:
 
     @pytest.fixture(autouse=True, params=sorted(NO_SOCKET_HOSTS))
     def host(self, request, _floor_monkeypatch, _linux_with_an_agent_socket):
-        platform, socket = NO_SOCKET_HOSTS[request.param]
-        _host(_floor_monkeypatch, platform, socket=socket)
+        platform, socket, gateway_pid = NO_SOCKET_HOSTS[request.param]
+        _host(_floor_monkeypatch, platform, socket=socket, gateway_pid=gateway_pid)
         return platform
 
     @pytest.mark.parametrize("agent", ["kirocrew", "ar-tpm"])

@@ -2183,7 +2183,8 @@ strands mounts it too, where the gateway serves an agent socket
 alone, with no crew panel, and its server authenticates on that socket, as
 `kirocrew-core` does there. Native Windows has no agent socket, and elsewhere
 the bind can fail; with no socket strands is outside and its Bot chat is a
-plain chat. A Bot
+plain chat. The same holds on a gateway that is pid 1 (a container's first
+process), whose pickups the server's client drops. A Bot
 reaches strands only through a stored `agent.member_acp_backend`, since a Bot
 that inherits or is pinned to strands runs on KAS. A stored `kiro`
 there reads as KAS at config load (`_read_backend_choice`), because Bots
