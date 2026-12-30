@@ -203,7 +203,7 @@ async def mark_step_start(
     if not await on_run_branch(run):
         if stopping is None or not stopping():
             run.status = "failed"
-            run.error = f"Task {step.index} did not start. {_keep_off_branch(run)}"
+            run.error = f'{_RESTART} "{step.title}" did not start. {_keep_off_branch(run)}'
         return False
     step.start_tree = await snapshot(run)
     try:
@@ -229,6 +229,10 @@ async def on_run_branch(run: Project) -> bool:
     return head.strip() == f"refs/heads/{run.branch_name}"
 
 
+#: The next step a stopped run's error starts with: a restart runs every task again.
+_RESTART = "Restart this run to do its tasks again."
+
+
 def _keep_off_branch(run: Project) -> str:
     """What to say about a folder off the run's branch, and the mark that it is kept.
 
@@ -237,8 +241,8 @@ def _keep_off_branch(run: Project) -> str:
     """
     run.keep_worktree = True
     return (
-        "The run's folder is not on the run's git branch, or git could not tell, so what was "
-        f"made there is not in the result. It is in {run.worktree_path}"
+        f"Git did not find the run's folder on the branch {run.branch_name}. "
+        f"Work that is not on that branch is in {run.worktree_path}"
     )
 
 
@@ -257,7 +261,7 @@ async def left_run_branch(
         return True
     run.status = "failed"
     step.error = _keep_off_branch(run)
-    run.error = f"Task {step.index} failed: {step.error}"
+    run.error = f'{_RESTART} "{step.title}" failed. {step.error}'
     return True
 
 
