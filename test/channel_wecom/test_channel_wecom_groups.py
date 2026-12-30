@@ -156,3 +156,21 @@ def test_the_host_hands_a_wecom_server_its_bot_s_group_list(tmp_path: Path) -> N
     env = host.ServerProcess(replace(spec, bots=(bot,)), tmp_path, dict)._child_env()
     # The groups alone: a one-to-one id in the list is no group.
     assert json.loads(env["CHANNEL_GROUP_LISTS"]) == {"momo": ["wrA"]}
+
+
+def test_an_ai_assistant_s_or_a_wecom_channel_s_group_message_is_dropped(
+    tmp_path: Path, logged: list
+) -> None:
+    async def body(fake: FakeWeCom, mcp: Any) -> None:
+        # Both carry compat_info and a listed id in a listed group: neither is kept.
+        for msgid, source in (("ai1", "ai_assistant"), ("ch1", "channel")):
+            message = _group(msgid, "wrA")
+            message["compat_info"] = {"source": source}
+            await fake.callback(message)
+        await fake.callback(_group("m1", "wrA"))
+        events = await _queued(mcp, "m1")
+        assert [e["data"]["message_id"] for e in events] == ["m1"]
+        dropped = [f["source"] for e, f in logged if e == "dropped_compat"]
+        assert sorted(dropped) == ["ai_assistant", "channel"]
+
+    _run(tmp_path, body)

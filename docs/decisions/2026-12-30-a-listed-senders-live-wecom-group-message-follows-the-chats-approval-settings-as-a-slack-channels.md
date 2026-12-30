@@ -13,6 +13,7 @@ How the pull request applies it, which the maintainer was not asked about in det
 
 - Every WeCom group message goes into the Bot's own chat, the same chat its one-to-one messages reach, naming who wrote it and which group. Nothing routes a reply: the Bot answers where it chooses with its WeCom tools.
 - A group the Bot does not list is dropped in the server before anything in it is fetched or kept. A group delisted while a message waited starts nothing.
+- A group message that WeCom's AI assistant or a WeCom channel (频道) sends, which carries `compat_info`, is dropped before anything is kept, even in a listed group under a listed id: no person typed it.
 - `*` in `allow_senders` stands for everyone in a group the Bot lists, as it stands for everyone in a listed Slack channel, and follows the chat's Trust too. It never admits a one-to-one chat. WeCom sends no bot's post to a group, so no bot is heard under `*`.
 - What such a turn takes and what stays untrusted is the 2026-12-30 one-to-one entry's, unchanged.
 

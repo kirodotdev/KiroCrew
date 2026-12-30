@@ -52,9 +52,12 @@ channel's do. The built-in WeCom channel is unchanged.
   (`settings.GROUPS_NEED_LIST`, `BotSpec.listens_in`), and the host asks the list
   again at delivery (`boot.takes`), so a group delisted while a message waited
   starts nothing. A message of no known chat type is refused (`dropped_chat_type`).
-  WeCom hands the bot a group's message only when it @mentions the bot, and sends
-  its AI assistant's calls and its channels' (频道) posts as group messages too, so
-  they come in only from a listed `chatid`. A group's message reaches the Bot's own
+  WeCom hands the bot a group's message only when it @mentions the bot, and only
+  text or text with pictures. It sends its AI assistant's calls and its channels'
+  (频道) posts as group messages too, with `compat_info` (`source` `ai_assistant` or
+  `channel`): a group message that carries `compat_info` is dropped before anything
+  is kept, even from a listed group under a listed id (`dropped_compat`, with the
+  source; `WeComInbound.compat_source`). A group's message reaches the Bot's own
   chat naming its sender and group (`[<server>:<chatid>] <user id>: ...`); nothing
   routes a reply: the Bot answers where it chooses with `send_message`, which takes
   `u:<user id>` or a listed group (`chat_type` 2) and refuses anything else.

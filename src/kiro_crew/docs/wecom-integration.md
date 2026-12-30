@@ -187,7 +187,9 @@ How it behaves:
 - **Groups** are taken only when you list them. A listed group's message goes to the
   Bot's own chat too, naming who wrote it and which group, and the Bot decides
   whether and where to answer. Any other group's message is dropped before anything
-  in it is read. WeCom hands the Bot only the group messages that @mention it.
+  in it is read. In a group, WeCom hands the Bot only messages that @mention it, and
+  only text or text with pictures. Messages from WeCom's AI assistant and from
+  WeCom channels (频道) are dropped.
 - **Listing a group.** The Bots page has no field for it yet: add the group's chat ID
   to the Bot's WeCom entry in `config.json`, under
   `channel_servers.servers.<entry>.bots.<bot>.allow_conversations`, then restart. To

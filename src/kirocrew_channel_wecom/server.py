@@ -447,6 +447,12 @@ def create_server(env: Mapping[str, str], secret: bytes = b"") -> MCPServer[Any]
                 unlisted.add(m.chatid)
                 log("dropped_unlisted_group", group=m.chatid)
             return
+        if group and m.compat_source:
+            # WeCom's AI assistant and WeCom channels' posts arrive as group messages
+            # with ``compat_info``: no person typed them, so nothing of them is kept,
+            # even from a listed group under a listed id.
+            log("dropped_compat", source=m.compat_source)
+            return
         conversation = m.chatid if group else DM_PREFIX + m.userid
         # A callback with no msgid is still a message: its request id names it, as the
         # built-in channel's dispatcher takes it.

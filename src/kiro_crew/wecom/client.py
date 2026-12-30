@@ -165,6 +165,10 @@ class WeComInbound:
     #: Set by the transport's ``receive`` on a message a person sent, so its turn
     #: starts FOREGROUND (kiro_crew.start_priority); False on anything built elsewhere.
     person_origin: bool = False
+    #: ``compat_info.source`` when the callback carries ``compat_info`` (WeCom's AI
+    #: assistant, ``ai_assistant``, or a WeCom channel's post, ``channel``, which arrive
+    #: as group messages); ``""`` when it carries none, ``"unknown"`` for an unreadable one.
+    compat_source: str = ""
 
 
 class WeComClient:
@@ -1143,6 +1147,7 @@ class WeComClient:
             msgid=msgid if isinstance(msgid, str) else "",
             attachments=to_attachments(body),
             chattype=chattype,
+            compat_source=_compat_source(body),
         )
 
         task = asyncio.create_task(self._invoke_handler(inbound))
@@ -1179,6 +1184,16 @@ def _build_subscribe_frame(bot_id: str, secret: str) -> dict:
         "headers": {"req_id": _SUBSCRIBE_REQ_PREFIX + _req_id()},
         "body": {"bot_id": bot_id, "secret": secret},
     }
+
+
+def _compat_source(body: dict) -> str:
+    """``compat_info.source`` of *body*; ``""`` with no ``compat_info``, and ``"unknown"``
+    for one that is there but holds no readable source, so a caller can refuse it."""
+    if "compat_info" not in body:
+        return ""
+    info = body.get("compat_info")
+    source = info.get("source") if isinstance(info, dict) else None
+    return source if isinstance(source, str) and source else "unknown"
 
 
 def _normalize_chattype(body: dict) -> str:
