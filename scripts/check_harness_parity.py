@@ -547,6 +547,9 @@ HARNESS_EXEMPT_SETS: dict[str, str] = {
     "ACP_BACKENDS_MCP_FAILURE_ENDS_START": (
         "standard ACP: a session/new error when one mcpServers element does not connect"
     ),
+    "ACP_BACKENDS_MCP_FAILURE_ENDS_TURN": (
+        "standard ACP: an end_turn naming one mcpServers element that did not load"
+    ),
     "ACP_BACKENDS_MCP_SILENCE_HOLDS_START": (
         "standard ACP: session/new is not answered while one mcpServers element is silent"
     ),

@@ -449,6 +449,9 @@ with no row here.
    * - ``ACP_BACKENDS_MCP_FAILURE_ENDS_START``
      - driver-internal (whether every server starts through Crew's relay, because one
        that does not come up would refuse the whole session)
+   * - ``ACP_BACKENDS_MCP_FAILURE_ENDS_TURN``
+     - driver-internal (whether a server that failed its last status check starts
+       through Crew's relay, because one that does not load would end every turn)
    * - ``ACP_BACKENDS_MCP_SILENCE_HOLDS_START``
      - driver-internal (whether a server that failed its last status check starts
        through Crew's relay, because a silent one would hold the start of the chat)
@@ -1365,6 +1368,7 @@ from kiro_crew.agent_sdk.backends_mcp import (  # noqa: E402,F401 - re-exported 
     ACP_BACKENDS_MARKDOWN_AGENT_SPECS,
     ACP_BACKENDS_MCP_CONFIG_HOT_RELOAD,
     ACP_BACKENDS_MCP_FAILURE_ENDS_START,
+    ACP_BACKENDS_MCP_FAILURE_ENDS_TURN,
     ACP_BACKENDS_MCP_RELAUNCH_RELOAD,
     ACP_BACKENDS_MCP_SILENCE_HOLDS_START,
     ACP_BACKENDS_MCP_SSE_BY_TYPE,
