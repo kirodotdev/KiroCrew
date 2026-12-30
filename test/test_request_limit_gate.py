@@ -493,11 +493,11 @@ async def test_switched_off_the_gate_holds_nothing():
     assert ticket.counted
 
 
-def test_the_gate_is_off_unless_the_config_turns_it_on(monkeypatch):
+def test_the_gate_is_on_unless_the_config_turns_it_off(monkeypatch):
     from kiro_crew.config import live, load_memo
     from kiro_crew.config.sections_agent import AgentConfig
 
-    assert AgentConfig().request_limit_gate is False
+    assert AgentConfig().request_limit_gate is True
     # No config watcher in this process: the read goes through load_memo.
     monkeypatch.setattr(live, "snapshot", lambda: None)
 
@@ -511,8 +511,9 @@ def test_the_gate_is_off_unless_the_config_turns_it_on(monkeypatch):
         rlg._config_cache.clear()
         return rlg.gate_enabled()
 
-    assert read(OSError("config.json unreadable")) is False
+    assert read(OSError("config.json unreadable")) is True
     assert read("yes") is False
+    assert read(False) is False
     assert read(True) is True
 
 

@@ -6320,9 +6320,10 @@ gate for the gateway process, installed in `service_boot.run` just past
 `KIROCREW_READY`. With no gate installed, as in the CLI, a tool server or a test, every
 call there holds and records nothing, and a prompt sent before the install is neither
 held nor counted. Its two config keys are read as the switch read below describes.
-`agent.request_limit_gate` is off by default, and off when the config cannot be read
+`agent.request_limit_gate` is on by default, and on when the config cannot be read
 (`gate_enabled`), as the accepted RFC `rfc-provider-throttle-queue.md` §4.6 records.
-The rules below apply while it is on.
+Until Kiro sends the per-user limit, a gate that is on only counts the prompts in
+flight. The rules below apply while it is on.
 
 - **Admission.** `AcpSessionHandle.prompt` and the direct client's `stream_events`
   and `send_message` await `request_limit_gate.admit(owner, backend)` before the
@@ -6445,7 +6446,7 @@ The rules below apply while it is on.
   never answers costs one 5 s timeout. The block and the throttle log call the cap a
   soft cap, because typed turns and long-held prompts go over it. With the switch off the
   block still says how many throttles the gate has seen and how long ago the last one was.
-- `agent.request_limit_gate = false`, the default, admits every prompt at once, and the
+- `agent.request_limit_gate = false` admits every prompt at once, and the
   ladder, the sub-agent scope and its `retry_at`, and the chat rows are as they were
   without the gate. A throttle while it is off is only counted, so a gate turned on
   later starts with no cap and no cool-down. The gate is per process: a pod or a second gateway on the host has

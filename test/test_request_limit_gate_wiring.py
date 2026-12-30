@@ -52,7 +52,7 @@ class _Clock:
 
 @pytest.fixture
 def gate(monkeypatch):
-    # A gate that is on: ``agent.request_limit_gate`` is off by default.
+    # A gate that is on, whatever config this process reads.
     monkeypatch.setattr(rlg, "gate_enabled", lambda: True)
     clock = _Clock()
     installed = rlg.install(
@@ -997,6 +997,28 @@ async def test_a_throttle_in_the_backoff_that_outlasts_the_wait_ends_before_the_
     assert sent == ["hello"]
     assert _ends_on_the_throttle_card(slot)
     assert slot._transient_5xx_retries == 0, "the next turn starts a fresh ladder"
+
+
+@pytest.mark.asyncio
+async def test_a_re_send_goes_in_the_last_second_of_the_wait_once_the_cool_down_is_over(
+    gate, tmp_path, monkeypatch
+):
+    from test_chat_requeue_resolved_stop import _state
+
+    from kiro_crew.dashboard import chat_runner
+
+    state = _state(tmp_path, monkeypatch)
+    monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ())
+    slot = state.get_or_create_slot("s1")
+    slot._titled = True
+
+    def _the_cool_down_ends(_delay):
+        gate.test_clock.t = gate.cool_until
+        monkeypatch.setattr(rlg, "recovery_left", lambda *_a, **_k: 0.5)
+
+    sent = await _throttled_once(state, slot, during_backoff=_the_cool_down_ends)
+    assert sent == ["hello", "hello"]
+    assert not _ends_on_the_throttle_card(slot)
 
 
 @pytest.mark.asyncio

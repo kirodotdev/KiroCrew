@@ -128,7 +128,7 @@
         "dependency_wait_deadline_secs": 3600,
         "dependency_wake_per_tick": 0,
         "dependency_wake_spacing_secs": 1.0,
-        "request_limit_gate": false,
+        "request_limit_gate": true,
         "request_limit_wait_secs": 900.0,
         "interactive_command_policy": "cancel",
         "workflow_run_timeout_secs": 3600,
@@ -2119,7 +2119,7 @@
       "help": "Makes all your chats and agents wait together when Kiro limits how fast you send requests, so a chat waits and goes on instead of stopping on an error. Your own messages go first.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": false
+      "defaultValue": true
     },
     {
       "path": "agent.request_limit_wait_secs",

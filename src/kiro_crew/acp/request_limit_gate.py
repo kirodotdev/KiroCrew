@@ -301,8 +301,8 @@ def _config_value(name: str, default: Any) -> Any:
 
 
 def gate_enabled() -> bool:
-    """``agent.request_limit_gate``: off by default, and off when the config cannot be read."""
-    return _config_value("request_limit_gate", False) is True
+    """``agent.request_limit_gate``: on by default, and on when the config cannot be read."""
+    return _config_value("request_limit_gate", True) is True
 
 
 def wait_secs() -> float:
@@ -805,6 +805,12 @@ def recovery_open(
     return max(0.0, delay) < recovery_left(ladder_started_at, now=now)
 
 
+def cool_left() -> float:
+    """Seconds left of the open cool-down; ``0.0`` with none open or no active gate."""
+    current = _gate
+    return 0.0 if current is None or not gate_enabled() else current.cool_remaining()
+
+
 def retry_delay(fallback: float) -> float:
     """The chat ladder's pause before a re-send for the per-user limit.
 
@@ -812,10 +818,7 @@ def retry_delay(fallback: float) -> float:
     ladder waits only what is left of it, at least 1 s; else *fallback*, the ladder's
     own curve.
     """
-    current = _gate
-    if current is None or not gate_enabled():
-        return fallback
-    return max(1.0, current.cool_remaining())
+    return max(1.0, cool_left()) if active() else fallback
 
 
 __all__ = [
@@ -832,6 +835,7 @@ __all__ = [
     "admit",
     "admitted",
     "bind",
+    "cool_left",
     "cool_until_wall",
     "count_limited",
     "current_priority",

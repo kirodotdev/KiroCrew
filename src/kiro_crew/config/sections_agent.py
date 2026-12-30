@@ -1138,7 +1138,7 @@ class AgentConfig:
         metadata=CAPACITY_META["dependency_wake_spacing_secs"],
     )
     request_limit_gate: bool = field(
-        default=False, metadata=_meta("Kiro Request Limit Gate", REQUEST_LIMIT_GATE_HELP)
+        default=True, metadata=_meta("Kiro Request Limit Gate", REQUEST_LIMIT_GATE_HELP)
     )
     request_limit_wait_secs: float = field(
         default=900.0, metadata=_meta("Kiro Request Limit Wait (seconds)", REQUEST_LIMIT_WAIT_HELP)

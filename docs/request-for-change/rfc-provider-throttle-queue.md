@@ -26,8 +26,10 @@ superseded-by: []
 - Extended on 2026-11-30 by the product owner with §4.6. Kiro's per-user
   request limit gets one account-wide gate of its own, with its own key. §4.6
   departs from the 2026-11-05 narrowing in one way: it holds every Kiro prompt,
-  sub-agents and crons included. Its key ships off by default, as asked at
-  review on 2026-12-16. A maintainer
+  sub-agents and crons included. Its key was to ship off by default, as asked at
+  review on 2026-12-16. On 2026-12-30 bolichen97 changed that:
+  `agent.request_limit_gate` ships on by default
+  ([decision](https://github.com/kirodotdev/KiroCrew/pull/62753#issuecomment-8213767755)). A maintainer
   accepts §4.6 by approving this document's PR, and its merge records that
   acceptance. The review up to 2026-12-15 is on
   [#29430](https://github.com/kirodotdev/KiroCrew/pull/29430), which closed
@@ -151,7 +153,7 @@ Every re-send spent the same allowance that the other sessions waited for.
   (§4.6).
 - Turning the queue on by default in v1. The default is revisited once the §9
   evidence exists (open question 3). The per-user gate of §4.6 has its own key,
-  which also ships off by default.
+  which ships on.
 - Sharing the per-user gate between processes. A pod or a second gateway on the
   host has its own gate.
 - Changing provider credentials or regions.
@@ -470,12 +472,15 @@ counts every model and every session of the user, and Kiro publishes no number
 for it. A per-model scope cannot pace it, because each model opens its own
 cool-off and spends the same allowance. So this limit has one account-wide
 scope and a gate of its own, `RequestLimitGate` (`acp/request_limit_gate.py`).
-Its key is `agent.request_limit_gate`, and it ships off by default. The
+Its key is `agent.request_limit_gate`, and it ships on by default. The
 fake-backend run of §9 shows the gate removes the throttle failures, but the
 whole run took 147 s instead of 66 s, and the cool-down and cap numbers below
-are fixed guesses, because Kiro publishes no limit. The default turns on only
-after a live run on Kiro in which typed turns wait no longer than with the gate
-off and fewer turns end on the throttle row.
+are fixed guesses, because Kiro publishes no limit. The default first had to wait
+for a live run on Kiro in which typed turns wait no longer than with the gate
+off and fewer turns end on the throttle row. bolichen97 turned it on before that
+run ([decision](https://github.com/kirodotdev/KiroCrew/pull/62753#issuecomment-8213767755)).
+Until Kiro sends the limit, the gate holds nothing, and the key turns it off
+without a restart.
 
 1. Admission. Every Kiro `session/prompt` waits for the gate before it is
    written, on the shared handle (`AcpSessionHandle.prompt`) and on the direct
@@ -649,12 +654,12 @@ key is documented in `src/kiro_crew/docs/configuration.md`.
 | `agent.throttle_queue_give_up_secs` | `2700` | Longest wait for one turn. Then it ends on today's card with Resume. A lower whole-turn ceiling ends it sooner (§4.3 step 5). |
 | `agent.throttle_queue_ramp_ceiling` | `8` | Window at which the injected limit ends and a ramping scope with an empty queue opens again. |
 | `agent.throttle_queue_injected_starts_per_min` | `2` | Most injected chat turns per scope in any 60 s while the scope cools, probes or ramps below the ramp ceiling (§4.5). `0` turns the limit off. |
-| `agent.request_limit_gate` | `false` | Turns the per-user gate of §4.6 on. `false` sends every Kiro prompt at once, as on main. |
+| `agent.request_limit_gate` | `true` | The per-user gate of §4.6. `false` turns it off and sends every Kiro prompt at once. |
 | `agent.request_limit_wait_secs` | `900` | Longest time that a chat turn re-sends through the per-user gate before it ends on the throttle row with Resume. Clamped to 0..86400. |
 
 v1 ships `agent.throttle_queue_enabled` off. Its default is revisited once the
 §9 evidence is on the implementation PR (open question 3). `agent.request_limit_gate`
-also ships off; §4.6 names the live run that would justify turning it on.
+ships on (§4.6).
 
 The AIMD steps are +1 for each accepted turn and x0.5 for each throttle. They
 are part of the algorithm and are not config keys (open question 1).
