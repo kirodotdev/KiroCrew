@@ -26,6 +26,7 @@
     "env_added": {
       "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1",
       "CLAUDE_CODE_THINKING_DISPLAY": "summarized",
+      "KIROCREW_RUNTIME_AGENT": "kirocrew",
       "KIROCREW_RUNTIME_PYTHON": "<interpreter>",
       "KIROCREW_SESSION_KEY": "golden-session",
       "KIROCREW_SPAWNED": "1",

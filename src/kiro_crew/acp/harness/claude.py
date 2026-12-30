@@ -67,7 +67,7 @@ from kiro_crew.agent_sdk.backends import (
     claude_prompt_cache_lifetime,
     model_registry_namespace,
 )
-from kiro_crew.constants import MIN_NODE_VERSION, format_node_version
+from kiro_crew.constants import KIROCREW_RUNTIME_AGENT_ENV, MIN_NODE_VERSION, format_node_version
 from kiro_crew.env import describe_search_path
 
 # The client's logger name: these lines have always been filed under it.
@@ -620,6 +620,7 @@ class ClaudeProcessSession(ProcessSession, Protocol):
     handshake read back. ``ClaudeAcpClient`` is the production implementation.
     """
 
+    _agent: str
     _claude_adapter_argv: tuple[str, ...]
     _claude_adapter_disk_version: str
     _claude_config_dir: Path | None
@@ -799,8 +800,13 @@ class ClaudeLaunch(ProcessAdapter):
         Crew's sandbox wrap is already decided when this runs. Whether this environment
         lets Claude Code load the user's memory files, whether it names the CLI
         (``_claude_cli_named``) and the named CLI's file (``_claude_cli_identity``) are
-        recorded beside it.
+        recorded beside it, and the session's agent is named in
+        ``KIROCREW_RUNTIME_AGENT``.
         """
+        if self._session is not None and self._session._agent:
+            env[KIROCREW_RUNTIME_AGENT_ENV] = self._session._agent
+        else:
+            env.pop(KIROCREW_RUNTIME_AGENT_ENV, None)
         _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=self._serves_chat)
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
         loads_user_memory = _name_claude_code(env, self._pinned_claude_code)

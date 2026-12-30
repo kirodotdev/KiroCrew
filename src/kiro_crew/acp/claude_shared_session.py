@@ -40,6 +40,7 @@ from kiro_crew.acp.spec_tools_allowlists import (
 )
 from kiro_crew.acp.transport_errors import AcpError, AcpTimeoutError
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE, METHOD_SESSION_SET_TITLE, METHOD_SET_MODE
+from kiro_crew.constants import KIROCREW_RUNTIME_AGENT_ENV
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 
 
@@ -144,8 +145,8 @@ class ClaudeSharedSession(ClaudeAcpClient):
     def session_identity_env(self, stub_token: str) -> dict[str, str]:
         """This session's identity, as a per-chat client puts it on its process env
         (``AcpClient._apply_session_identity_env``): the stub token that names its
-        brokered servers, and its session key when it has one."""
-        env: dict[str, str] = {}
+        brokered servers, its session key when it has one, and the agent it runs."""
+        env: dict[str, str] = {KIROCREW_RUNTIME_AGENT_ENV: self._agent}
         if stub_token:
             env[STUB_SESSION_TOKEN_ENV] = stub_token
         if self._session_key:
