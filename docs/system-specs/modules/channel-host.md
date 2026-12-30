@@ -66,7 +66,7 @@ AI bot, delivered to the Bot's own chat. The built-in WeCom channel is unchanged
   saved with an empty list (`ChannelType.senders_optional`): it hears nobody and
   its row says so, which is how an owner who does not know their id finds it.
   Slack still needs at least one id.
-- **Trust.** As Slack's ([decision](../../decisions/2026-12-29-a-listed-senders-live-wecom-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md);
+- **Trust.** As Slack's ([decision](../../decisions/2026-12-30-a-listed-senders-live-wecom-message-to-a-channel-server-bot-follows-the-chats-approval-settings.md);
   `boot.TRUSTED_LIVE_MEMBERS`, by the entry's `channel_type`): a listed sender's message
   that is proven live starts a turn that follows the Bot chat's Trust, a live YOLO and
   the saved always-allow patterns, with the limits of "Whose message" below, and a
