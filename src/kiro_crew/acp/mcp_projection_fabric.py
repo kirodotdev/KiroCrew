@@ -122,7 +122,7 @@ def _compared(carried: dict[str, Any], served: dict[str, Any]) -> Any:
 
 
 def unless_grant_lost(composed: str, recorded: str, stub_token: str) -> str:
-    """*composed*, or when the resident session's front no longer answers it, equal to no digest.
+    """*composed*, or when no front answers the resident session, equal to no digest.
 
     Its grant was lost, or the front is at another address: such a session reloads to get
     one. None of its servers on the front answers till then, so it waits for no background
