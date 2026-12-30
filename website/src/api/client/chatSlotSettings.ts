@@ -211,8 +211,8 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
     /** Set this chat's "Use workflows" value (a value id the chat offers). Answers the
      *  option as it now reads, the agent's read-back for a live session; no
      *  `workflow_launch` when the agent's reply dropped the option. `not_saved: true`:
-     *  the live session took the value, but the pick could not be saved, so it does not
-     *  carry to later new sessions, this chat's included. */
+     *  the live session took the value and this chat keeps it, but it could not be saved
+     *  as the value new chats start on. */
     chatSlotWorkflowLaunch: (slot: string, value: string) =>
       post('/api/chat/slots/' + encodeURIComponent(slot) + '/workflow-launch', { value }).then(j) as Promise<{ ok: boolean; workflow_launch?: SlotWorkflowLaunch; not_saved?: boolean }>,
     /** Which Session Environment this slot's session runs on (`profile: null` =

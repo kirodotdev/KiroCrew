@@ -14,25 +14,30 @@ answers, the ``session/set_config_option`` answer and the agent's
 session yet reads the value its first session will be set to
 (:func:`capability`).
 
-Only the person's own pick is remembered. :func:`record_pick` is called by the
-dashboard's write route alone, and keeps the pick twice: for that chat, in memory,
-and as the value every new chat starts on, in ``pinned-order/workflow_launch_pick.json``,
-the gateway-only directory where the dashboard keeps the person's own choices,
-which the sandbox masks so an agent cannot rewrite it. A value the agent reports,
-or restores on a load, is never written to either.
+Only the person's own pick is remembered, twice, by the dashboard's write route
+alone. The chat's own pick is a setting of its chat slot, saved and restored with it as
+its model is (``_ChatSlot.workflow_launch``); a session start reads it through
+:func:`install_own_picks`. The value every new chat starts on is the last pick made in
+any chat (:func:`remember_pick`), in ``pinned-order/workflow_launch_pick.json``, the
+gateway-only directory where the dashboard keeps the person's own choices, which the
+sandbox masks so an agent cannot rewrite it. A value the agent reports, or restores on a
+load, is never written to either.
 
-:func:`apply_pick` runs inside every new session start of a dashboard chat with
-workflows on, before the session is handed to the turn, so the first prompt waits
-for it. It sets the chat's own pick, else the remembered one, when the session
-offers that value and runs another one.
+:func:`apply_pick` runs inside every session start of a dashboard chat with workflows
+on, before the session is handed to the turn, so the first prompt waits for it. It sets
+the chat's own pick when the session offers that value and runs another one. A new
+session of a chat with no pick of its own is set to the remembered one instead; a
+restored one keeps the value it was saved with.
 """
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeGuard
@@ -61,19 +66,21 @@ MAX_VALUE_CHARS = 64
 MAX_OPTIONS = 32
 MAX_NAME_CHARS = 200
 
-#: Chats whose own pick is held in memory, the oldest dropped first.
-MAX_CHAT_PICKS = 1024
-
 #: Byte ceiling for the pick file: one short value in a one-key object.
 _MAX_PICK_FILE_BYTES = 512
 
 _VALUE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
-#: Each chat's own pick, by chat id (insertion-ordered, bounded).
-_CHAT_PICKS: dict[str, str] = {}
+#: Reads a chat's own pick by its session key, ``""`` for none (:func:`install_own_picks`).
+_OWN_PICKS: Callable[[str], str] | None = None
 
-#: Held by :func:`record_pick` across the file write and the update of
-#: :data:`_CHAT_PICKS`, so two picks made at once are kept in the order they arrived.
+#: Hands each pick its place in the order the picks arrived (:func:`accept_pick`).
+_PICK_ORDER = itertools.count(1)
+
+#: The place of the pick the file holds, 0 for one an earlier gateway saved.
+_REMEMBERED_ORDER = 0
+
+#: Held by :func:`remember_pick` across the file write and :data:`_REMEMBERED_ORDER`.
 _PICK_LOCK = LoopBoundLock()
 
 
@@ -156,10 +163,10 @@ def live_session(provider: object) -> Any | None:
     return getattr(provider, "client", None)
 
 
-def _chat_key(session_key: str) -> str:
-    from kiro_crew.kas_workflows.chat import _chat_id
-
-    return _chat_id(session_key)
+def install_own_picks(reader: Callable[[str], str] | None) -> None:
+    """Install how a session start reads its chat's own pick (the dashboard's chat slots)."""
+    global _OWN_PICKS
+    _OWN_PICKS = reader
 
 
 def _pick_path() -> Path:
@@ -205,39 +212,37 @@ def _save_remembered(value: str) -> None:
     atomic_write(path, json.dumps({"value": value}), fsync=True, restrict_to_owner=True)
 
 
-async def record_pick(session_key: str, value: str) -> None:
-    """Keep the person's pick *value*: for *session_key*'s chat, and for every new chat.
+def accept_pick() -> int:
+    """The place of a pick that just arrived, for :func:`remember_pick`."""
+    return next(_PICK_ORDER)
 
-    The write route's alone. Picks are kept one at a time, in the order they arrive:
-    the file is written first and the chat's pick is set only once that write
-    succeeded, so the later successful pick is the one kept in both places. A failed
-    write raises the ``OSError`` and changes nothing.
+
+async def remember_pick(value: str, order: int) -> None:
+    """Keep the person's pick *value* as the value every new chat starts on.
+
+    The write route's alone. *order* is the pick's :func:`accept_pick`: one that arrived
+    before the pick the file holds writes nothing, however long its own session took. A
+    failed write raises the ``OSError`` and leaves the file as it was.
     """
-    key = _chat_key(session_key)
+    global _REMEMBERED_ORDER
     async with _PICK_LOCK:
+        if order < _REMEMBERED_ORDER:
+            return
         await asyncio.to_thread(_save_remembered, value)
-        _CHAT_PICKS.pop(key, None)
-        _CHAT_PICKS[key] = value
-        while len(_CHAT_PICKS) > MAX_CHAT_PICKS:
-            _CHAT_PICKS.pop(next(iter(_CHAT_PICKS)))
+        _REMEMBERED_ORDER = order
 
 
-async def pick_for(session_key: str) -> str | None:
-    """The pick a new session of *session_key*'s chat is set to: its own, else the remembered one."""
-    own = _CHAT_PICKS.get(_chat_key(session_key))
-    if own is not None:
-        return own
-    return await asyncio.to_thread(load_remembered)
-
-
-async def capability(provider: object, session_key: str, backend: str) -> dict[str, Any] | None:
+async def capability(
+    provider: object, session_key: str, backend: str, *, own_pick: str
+) -> dict[str, Any] | None:
     """The chat's ``workflow_launch`` field, or None when the chat offers no such option.
 
-    *provider* is the chat's registered provider (None when it has none) and
-    *backend* the harness it runs on or would start on. A live Kiro Agent session
+    *provider* is the chat's registered provider (None when it has none), *backend*
+    the harness it runs on or would start on and *own_pick* the chat's own pick (its
+    slot's ``workflow_launch``, ``""`` for none). A live Kiro Agent session
     answers with its own option, and with None when it offers none. A dashboard chat
-    with no session yet answers the value its first session will be set to (its own
-    pick, else the remembered one, else :data:`DEFAULT_VALUE`) over the known values,
+    with no session yet answers the value its next session will be set to (*own_pick*,
+    else the remembered one, else :data:`DEFAULT_VALUE`) over the known values,
     while Kiro Workflows is on for new chats; the agent's names for them are known
     only to a live session, so those entries carry no ``name``.
     """
@@ -254,7 +259,10 @@ async def capability(provider: object, session_key: str, backend: str) -> dict[s
         return None
     if not await asyncio.to_thread(chat_workflows_enabled):
         return None
-    value = await pick_for(session_key) or DEFAULT_VALUE
+    value = own_pick
+    if not value:
+        remembered = await asyncio.to_thread(load_remembered)
+        value = remembered or DEFAULT_VALUE
     values = KNOWN_VALUES if value in KNOWN_VALUES else (*KNOWN_VALUES, value)
     return {"value": value, "options": [{"value": v} for v in values]}
 
@@ -272,20 +280,25 @@ async def write_live(session: Any, value: str) -> LaunchOption | None:
     return offered_option(session.acp_config_options)
 
 
-async def apply_pick(session: Any, session_key: str) -> None:
-    """Set a new session of *session_key*'s chat to the person's pick, before its first prompt.
+async def apply_pick(session: Any, session_key: str, *, restored: bool = False) -> None:
+    """Set a session of *session_key*'s chat to the person's pick, before its first prompt.
 
     *session* is the session handle the start just built (``config_options``,
-    ``set_config_option``). Nothing is sent when the session offers no option, when
-    nobody picked, when the pick is the session's value already, or when the session
-    does not offer that value. A refused write is logged and the session keeps the
-    agent's value, which the dashboard then reads; it never fails the start.
+    ``set_config_option``). *restored*: a ``session/load`` brought it back with the
+    value it was saved with, which only the chat's own pick replaces, since the person
+    may have changed it while no session ran. Nothing is sent when the session offers no
+    option, when nobody picked, when the pick is the session's value already, or when
+    the session does not offer that value. A refused write is logged and the session
+    keeps the agent's value, which the dashboard then reads; it never fails the start.
     """
     option = offered_option(getattr(session, "config_options", None))
     if option is None:
         return
-    pick = await pick_for(session_key)
-    if pick is None or pick == option.value or pick not in option.values():
+    pick = _OWN_PICKS(session_key) if _OWN_PICKS is not None else ""
+    if not pick and not restored:
+        remembered = await asyncio.to_thread(load_remembered)
+        pick = remembered or ""
+    if not pick or pick == option.value or pick not in option.values():
         return
     try:
         await session.set_config_option(option.config_id, pick)
@@ -302,15 +315,15 @@ __all__ = [
     "DEFAULT_VALUE",
     "KNOWN_VALUES",
     "LaunchOption",
-    "MAX_CHAT_PICKS",
     "PICK_FILE",
+    "accept_pick",
     "apply_pick",
     "capability",
+    "install_own_picks",
     "live_session",
     "load_remembered",
     "offered_option",
-    "pick_for",
-    "record_pick",
+    "remember_pick",
     "valid_value",
     "write_live",
 ]

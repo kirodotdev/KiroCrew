@@ -264,7 +264,7 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
                     "" if slot.agent_kind == "template" else slot.agent or "",
                     model_answers=backend not in ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
                 ),
-                **await _workflow_launch_field(provider, session_key, backend),
+                **await _workflow_launch_field(slot, provider, session_key, backend),
             }
         )
     backend = provider.capabilities.backend
@@ -337,7 +337,7 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
             # Present only on a harness that offers approve-for-me.
             **_approve_for_me_field(state, slot, backend),
             **_pin_row_field(slot, backend, provider),
-            **await _workflow_launch_field(provider, session_key, backend),
+            **await _workflow_launch_field(slot, provider, session_key, backend),
         }
     )
 
@@ -415,12 +415,12 @@ async def _push_live_effort(
 
 
 async def _workflow_launch_field(
-    provider: object, session_key: str, backend: str
+    slot: _ChatSlot, provider: object, session_key: str, backend: str
 ) -> dict[str, dict[str, Any]]:
     """``{"workflow_launch": ...}`` while the chat offers that option, else ``{}``."""
     from kiro_crew.kas_workflows.launch_setting import capability
 
-    launch = await capability(provider, session_key, backend)
+    launch = await capability(provider, session_key, backend, own_pick=slot.workflow_launch)
     return {} if launch is None else {"workflow_launch": launch}
 
 

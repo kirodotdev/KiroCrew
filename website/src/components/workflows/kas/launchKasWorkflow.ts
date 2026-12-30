@@ -23,8 +23,9 @@ import { useCallback } from 'react'
 
 import { AcceptedBodyUnreadable } from '../../../api/apiError'
 import { api, type KasRecipe, type KasRunRow } from '../../../api/client'
-import { useAppDispatch } from '../../../store'
-import { createSlot, deleteSlot } from '../../../store/chatSlice'
+import { useAppDispatch, type RootState } from '../../../store'
+import { clearSlotState, createSlot, dropActiveSlot } from '../../../store/chatSlice'
+import { armConfirmedCloseHold, removeSlotOptimistic } from '../../../store/dashboardSlice'
 import { i18nT } from '../../../i18n/t'
 import { ensureChatFolder } from '../../../utils/ensureChatFolder'
 import { KAS_CHAT_TITLE_PREFIX, KAS_WORKFLOWS_FOLDER } from './wireNames'
@@ -51,8 +52,9 @@ export interface KasLaunchSteps {
     effort?: string
   }) => Promise<KasLaunchResult>
   /** Remove the new chat while it is still empty. The server refuses once a run belongs
-   *  to it, or a turn runs, waits or was written in it, which is how a launch that
-   *  created its run keeps its chat. */
+   *  or may belong to it, or a turn runs, waits or was written in it, which is how a
+   *  launch that created its run keeps its chat. A refusal leaves the chat, and the
+   *  person in it, as they are. */
   discardChat: (slot: string) => Promise<unknown>
 }
 
@@ -124,18 +126,35 @@ export async function launchKasWorkflow(steps: KasLaunchSteps, args: KasLaunchAr
     if (err instanceof AcceptedBodyUnreadable) throw err
     // A refused launch leaves the chat empty, and an empty "Workflow: …" chat
     // left behind would read as a run that started. But an error does not say
-    // there is no run: a reply can be lost, and Kiro Agent can create the run and
-    // then not answer its start (a 409 here). Only the server knows, so the
-    // discard is its empty-only one, which keeps a chat a run belongs to. A failed
-    // or refused cleanup must not mask the error the user needs to see.
+    // there is no run: a reply can be lost, and Kiro Agent can fail to answer the
+    // run's creation or its start (a 409 here). Only the server knows, so the
+    // discard is its empty-only one, which keeps a chat a run belongs to or may
+    // belong to. A failed or refused cleanup must not mask the error the user
+    // needs to see.
     await steps.discardChat(slot).catch(() => {})
     throw err
   }
 }
 
+/** Ask the server to discard the empty chat `slot`, then take its row, and the
+ *  selection when the person is in it, away. Not `deleteSlot`, which does both
+ *  before it asks: the person may have opened the new chat, and a refusal must
+ *  leave them in it. */
+function discardEmptyChat(slot: string) {
+  return async (dispatch: ReturnType<typeof useAppDispatch>, getState: () => RootState) => {
+    await api.discardChatSlot(slot)
+    if (getState().chat.activeSlot === slot) {
+      dispatch(dropActiveSlot())
+      dispatch(clearSlotState())
+    }
+    dispatch(armConfirmedCloseHold(slot))
+    dispatch(removeSlotOptimistic(slot))
+  }
+}
+
 /** The real steps: the shared folder helper, the `createSlot` thunk (which
  *  POSTs the slot and then its project, and deletes the slot itself if the
- *  project is refused), the KAS launch route, and `deleteSlot`'s empty-only
+ *  project is refused), the KAS launch route, and the server's empty-only
  *  discard for rollback. */
 export function kasLaunchSteps(dispatch: ReturnType<typeof useAppDispatch>): KasLaunchSteps {
   return {
@@ -155,7 +174,7 @@ export function kasLaunchSteps(dispatch: ReturnType<typeof useAppDispatch>): Kas
       return slot.key
     },
     launch: body => api.kasLaunchRun(body),
-    discardChat: slot => dispatch(deleteSlot({ key: slot, discard: true })).unwrap(),
+    discardChat: slot => dispatch(discardEmptyChat(slot)),
   }
 }
 
