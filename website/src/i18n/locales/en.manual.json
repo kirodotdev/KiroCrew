@@ -2645,6 +2645,9 @@
         "from_app": "From {{name}}"
       }
     },
+    "onboardingChapterShell": {
+      "end_not_saved": "Your setup choices are saved, but setup couldn't be marked as done. Reload the page to try again."
+    },
     "onboardingFlow": {
       "change_anything_later_in_settings": "Change anything later in Settings.",
       "customize_step": "Customize · {{n}} of {{total}}",

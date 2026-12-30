@@ -4536,6 +4536,7 @@
       }
     },
     "onboardingChapterShell": {
+      "end_not_saved": "Deine Auswahl ist gespeichert, aber die Einrichtung konnte nicht als abgeschlossen markiert werden. Lade die Seite neu, um es erneut zu versuchen.",
       "kiro_crew": "{{productName}}",
       "skip_all": "Alle überspringen",
       "skip_all_setup_and_onboarding": "Gesamte Einrichtung und Einführung überspringen",
