@@ -21,7 +21,6 @@ from typing import Any, Optional
 
 from kiro_crew.mcp_gateway.http_front_events import question_open
 from kiro_crew.mcp_reply_limit import KAS_ANSWER_LIMIT, with_reply_limit
-from kiro_crew.mcp_sent_file import copy_for_call
 
 #: What a call gets when its answer was lost with its session or its daemon: the model
 #: reads it as the tool's error. It never says to retry, since the call may have run.
@@ -40,18 +39,6 @@ def naming_limit(msg: dict[str, Any], own: bool) -> dict[str, Any]:
     the front serves (``ACP_BACKENDS_HTTP_CREW_MCP``).
     """
     return (with_reply_limit(msg, str(KAS_ANSWER_LIMIT)) if own else None) or msg
-
-
-async def naming_sent_file(session: Any, msg: dict[str, Any]) -> dict[str, Any]:
-    """*msg*; a call that sends a file names the copy the server takes in its place.
-
-    A shared server opens no path a call names (:mod:`kiro_crew.mcp_sent_file`): the chat's
-    stub copies the file for it, and here the front does. Its child reads with
-    ``safe_read_file_bytes``, which refuses what the ``standard`` sandbox hides from a chat,
-    and a session fenced tighter than that is never served here (``runtime_confinement``).
-    """
-    line = await copy_for_call(session.server, getattr(session, "sent_key", ""), msg)
-    return msg if line is None else json.loads(line)
 
 
 def call_event(req_id: Any) -> bytes:

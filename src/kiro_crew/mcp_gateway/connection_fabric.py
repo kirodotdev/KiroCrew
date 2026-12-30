@@ -13,6 +13,7 @@ import hashlib
 import json
 from typing import Any
 
+from kiro_crew.mcp_caller import new_tenant_nonce
 from kiro_crew.mcp_gateway import hazards
 from kiro_crew.mcp_gateway.pool import PoolKey
 
@@ -57,8 +58,10 @@ def virtual_conn(
     agents are the ones the owning gateway bound to that token for that runtime
     (``identity._token_agents``, and again on a late binding through
     ``_refresh_bound_agents``), as a stub of the same session gets: a
-    connection-private backend is then served its agent's declared env. *facade* is
-    the daemon's running facade, as its owners read it.
+    connection-private backend is then served its agent's declared env. Its tenant
+    nonce is its own too: the key of a file it sends comes from it
+    (:mod:`kiro_crew.mcp_sent_file`). *facade* is the daemon's running facade, as its
+    owners read it.
     """
     register.pop("stub_session_token", None)
     conn = facade._StubConn(
@@ -68,6 +71,7 @@ def virtual_conn(
         virtual.caller,
         pid_start_ids={virtual.pid: virtual.pid_start_id},
         stub_session_token=virtual.stub_session_token,
+        tenant_nonce=new_tenant_nonce(),
     )
     conn.attested_pids = (virtual.pid,)
     conn.per_chat = getattr(virtual, "per_chat", None)

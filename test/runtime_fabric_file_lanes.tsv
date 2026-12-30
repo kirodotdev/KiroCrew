@@ -308,6 +308,7 @@ src/kiro_crew/mcp_gateway/http_front_stream.py	L5a
 src/kiro_crew/mcp_gateway/http_listener.py	L5a
 src/kiro_crew/mcp_gateway/http_per_chat.py	L5a
 src/kiro_crew/mcp_gateway/http_rule.py	L5a
+src/kiro_crew/mcp_gateway/http_sent_file.py	L5a
 src/kiro_crew/mcp_gateway/http_session.py	L5a
 src/kiro_crew/mcp_gateway/live_bound.py	L5a
 src/kiro_crew/mcp_gateway/manager.py	L5a
@@ -330,7 +331,6 @@ src/kiro_crew/mcp_tools/browser.py	L5b-2
 src/kiro_crew/mcp_tools/catalog/workflows.py	L2
 src/kiro_crew/mcp_tools/control.py	L5b-2
 src/kiro_crew/mcp_tools/control_parts/schemas.py	L2
-src/kiro_crew/mcp_tools/messaging.py	L5b-2
 src/kiro_crew/mcp_tools/spawn.py	L4
 src/kiro_crew/mcp_tools/spawn_parts/schemas.py	L2
 src/kiro_crew/mcp_tools/spawn_parts/wave.py	L4

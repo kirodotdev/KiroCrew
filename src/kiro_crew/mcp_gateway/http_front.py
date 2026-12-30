@@ -156,8 +156,8 @@ from kiro_crew.mcp_gateway.http_front_stream import (  # noqa: F401
     _sent,
     call_event,
     naming_limit,
-    naming_sent_file,
 )
+from kiro_crew.mcp_gateway.http_sent_file import naming_sent_file
 from kiro_crew.mcp_gateway.pool import READ_BUFFER_LIMIT_BYTES
 from kiro_crew.mcp_gateway.stub_connect_fabric import CONNECT_METHODS
 
@@ -276,6 +276,7 @@ class _Grant:
         #: server -> (copy key, record key, launch) for each per-chat server this
         #: grant serves (``http_per_chat``); every other server is served shared.
         self.per_chat: dict[str, tuple[str, str, Any]] = {}
+        self.launch: Any = None  #: The engine's launch (:mod:`http_sent_file`).
         self.sessions: dict[str, Any] = {}
         #: Its sessions not kept yet, from the start of :meth:`_VirtualSession.open` until
         #: their handshake is answered (:mod:`http_front_handshakes`) or their close,
@@ -400,11 +401,11 @@ async def prepare_per_chat(
 ) -> dict[str, Any]:
     """What :func:`apply_grant` needs, read off the loop.
 
-    ``registers`` is each server's Register (:func:`_build_registers`), ``own`` the
-    servers among them that are Kiro Crew's own (:func:`_own_servers`). No
-    ``launch`` (no server is served per chat) unless the owning gateway sent a
-    launch this daemon can reproduce (``per_chat_copy.reproducible``). ``secret``
-    names the servers whose declared env keeps them on their stub (``keeps_its_stub``).
+    ``registers`` is each server's Register (:func:`_build_registers`), ``own`` those that
+    are Kiro Crew's own (:func:`_own_servers`), ``engine`` the launch the owning gateway
+    sent. No ``launch`` (no server is served per chat) unless this daemon can reproduce it
+    (``per_chat_copy.reproducible``). ``secret`` names the servers whose declared env keeps
+    them on their stub (``keeps_its_stub``).
     """
     from kiro_crew.mcp_gateway import per_chat_copy
 
@@ -419,7 +420,7 @@ async def prepare_per_chat(
         await _await_starts(out["registers"])
     if "launch" not in frame:
         return out
-    launch = per_chat_copy.parse_launch(frame.get("launch"))
+    launch = out["engine"] = per_chat_copy.parse_launch(frame.get("launch"))
     if launch is None or not await asyncio.to_thread(per_chat_copy.reproducible, launch):
         return out
     if per_chat_copy.secret_reference_names(launch.env):
@@ -581,7 +582,7 @@ def apply_grant(
         # Its first ``initialize`` would be refused; a stub holds one descriptor here.
         logger.warning("http grant refused: descriptors run short; the session keeps its stubs")
         return {"type": "http-refused", "reason": "full"}
-    grant.per_chat = per_chat
+    grant.per_chat, grant.launch = per_chat, (prepared or {}).get("engine")
     grant.own = own
     grant.rejoined = rejoin
     grant.key = digest

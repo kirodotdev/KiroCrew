@@ -1,7 +1,9 @@
 """Over the front, a call that sends a file hands the shared server a copy of it.
 
 A shared ``kirocrew-core`` opens no path a call names: it takes the sealed copy the chat's
-stub made (``mcp_sent_file``). A chat on the front has no stub, so the front makes it.
+stub made (``mcp_sent_file``). A chat on the front has no stub, so the front makes it, in a
+sandbox made from what the chat's engine was wrapped with: what the chat cannot open is not
+sent. The cases with a real sandbox need unprivileged user and mount namespaces.
 """
 
 from __future__ import annotations
@@ -9,16 +11,24 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 from pathlib import Path
 from typing import Any
 
 import aiohttp
 import pytest
-from mcp_http_front_helpers import grant_frame, registers_name_only, release, start_front
+from mcp_http_front_helpers import (
+    grant_frame,
+    registers_name_only,
+    release,
+    rpc_answer,
+    start_front,
+)
 
-from kiro_crew import mcp_caller, mcp_sent_file
+from kiro_crew import mcp_caller, mcp_sent_file, sandbox
+from kiro_crew.hooks import safe_read_file_bytes
 from kiro_crew.install_liveness import POOLED_BACKEND_ENV, POOLED_BACKEND_VALUE
-from kiro_crew.mcp_gateway import http_front, http_front_stream, http_rule, spill
+from kiro_crew.mcp_gateway import http_front, http_rule, http_sent_file, per_chat_copy, spill
 from kiro_crew.testing.wait import default_timeout
 
 TOKEN, NONCE = "c5" * 32, "7" * 32
@@ -35,7 +45,7 @@ class _Chat:
         async with self._http.post(self._url, json={"jsonrpc": "2.0", **body}) as resp:
             if sid := resp.headers.get("Mcp-Session-Id"):
                 self._http.headers["Mcp-Session-Id"] = sid
-            return await resp.json() if resp.status == 200 else None
+            return await rpc_answer(resp) if resp.status == 200 else None
 
     async def call(self, req_id: int, tool: str, **args: Any) -> Any:
         params = {"name": tool, "arguments": args}
@@ -78,10 +88,26 @@ def _daemon(calls: list[dict[str, Any]]) -> Any:
     return serve
 
 
-async def _with_chat(calls: list[dict[str, Any]], run: Any) -> None:
+def _engine(folder: Path, mode: str = "off", wrapped: bool = False, **wrap: Any) -> dict[str, Any]:
+    """The launch in a grant: an engine in *folder*, wrapped with *wrap* at tier *mode*."""
+    return {
+        "wrap": {"mode": mode, **wrap},
+        "background": False,
+        "scoped": False,
+        "wrapped": wrapped,
+        "rlimit": "session-host",
+        "env": {"HOME": os.environ["HOME"]},
+        "work_dir": str(folder),
+        "scope_owner": "c",
+    }
+
+
+async def _with_chat(calls: list[dict[str, Any]], run: Any, engine: Any) -> None:
     port = await start_front(_daemon(calls))
     try:
-        http_front.apply_grant(grant_frame(TOKEN, "stub-1", "c"), os.getpid(), os.getpid())
+        frame = grant_frame(TOKEN, "stub-1", "c", launch=engine)
+        prepared = {"engine": per_chat_copy.parse_launch(engine)}
+        http_front.apply_grant(frame, os.getpid(), os.getpid(), prepared)
         (grant,) = http_front._GRANTS.values()
         grant.rule = http_rule.NOT_IN_FORCE
         grant.rule_known.set()
@@ -116,7 +142,7 @@ async def test_the_server_gets_the_file_the_chat_sends(home, calls, tmp_path, mo
         await chat.call(3, "file_send", path=str(gone))
         await chat.call(4, "wait", seconds=1)
 
-    await _with_chat(calls, run)
+    await _with_chat(calls, run, _engine(tmp_path))
     sent, missing, other = calls
     assert sent["arguments"] == {"path": str(mine)}
     assert _server_reads(sent, mine, monkeypatch) == b"the report"
@@ -126,15 +152,90 @@ async def test_the_server_gets_the_file_the_chat_sends(home, calls, tmp_path, mo
 
 
 @pytest.mark.asyncio
+async def test_a_relative_path_is_a_file_in_the_chats_folder(calls, tmp_path, monkeypatch):
+    """The front and the server each run in another folder."""
+    assert list(mcp_sent_file.SENT_FILES) == ["file_send"], "a new tool names its paths elsewhere"
+    folder = tmp_path / "project"
+    (folder / "out").mkdir(parents=True)
+    (folder / "out" / "report.txt").write_bytes(b"the report")
+
+    async def run(chat: _Chat) -> None:
+        await chat.call(2, "file_send", path="out/report.txt")
+        await chat.call(3, "file_send", path="~/notes.txt")
+
+    await _with_chat(calls, run, _engine(folder))
+    sent, from_home = calls
+    named = Path(sent["arguments"]["path"])
+    assert named == folder / "out" / "report.txt"
+    assert _server_reads(sent, named, monkeypatch) == b"the report"
+    assert from_home["arguments"] == {"path": "~/notes.txt"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("engine", ["its sandbox cannot be applied", "none in the grant"])
+async def test_no_copy_is_made_outside_the_chats_sandbox(calls, tmp_path, monkeypatch, engine):
+    mine = tmp_path / "report.txt"
+    mine.write_bytes(b"the report")
+
+    async def run(chat: _Chat) -> None:
+        await chat.call(2, "file_send", path=str(mine))
+
+    unwrappable = _engine(tmp_path, wrapped=True) if engine.startswith("its") else None
+    await _with_chat(calls, run, unwrappable)
+    with pytest.raises(mcp_sent_file.NotCopiedError):
+        _server_reads(calls[0], mine, monkeypatch)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    sys.platform != "linux" or not sandbox.userns_available(),
+    reason="this host cannot build the Linux namespace sandbox",
+)
+@pytest.mark.parametrize("tier", ["standard", "strict"])
+async def test_only_what_the_chat_can_open_is_sent(home, calls, tmp_path, monkeypatch, tier):
+    monkeypatch.setenv("HOME", str(tmp_path / "person"))
+    monkeypatch.setenv("KIROCREW_ASSUME_GATEWAY_RUNNING", "0")
+    sandbox.reset_backend()
+    hidden = tmp_path / "scratch"
+    files = {
+        "a temp file of its own": hidden / "mine" / "chart.txt",
+        "a file of its owner": tmp_path / "person" / "notes.txt",
+        "another chat's temp file": hidden / "other" / "chart.txt",
+        "a credential folder": tmp_path / "person" / ".docker" / "context.txt",
+    }
+    for text, path in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        assert safe_read_file_bytes(str(path)) is not None, "gatewayd itself could open it"
+
+    async def run(chat: _Chat) -> None:
+        for req_id, path in enumerate(files.values(), 2):
+            await chat.call(req_id, "file_send", path=str(path))
+
+    engine = _engine(
+        hidden / "mine",
+        tier,
+        wrapped=True,
+        extra_hidden_dirs=[str(hidden)],
+        extra_private_dirs=[str(hidden / "mine")],
+    )
+    try:
+        await _with_chat(calls, run, engine)
+    finally:
+        sandbox.reset_backend()
+    got = [_server_reads(sent, path, monkeypatch) for sent, path in zip(calls, files.values())]
+    assert got == [b"a temp file of its own", b"a file of its owner", None, None]
+
+
+@pytest.mark.asyncio
 async def test_a_send_cancelled_while_its_file_is_copied_never_runs(calls, tmp_path, monkeypatch):
     copying, copied = asyncio.Event(), asyncio.Event()
 
-    async def held(server: str, key: str, msg: dict[str, Any]) -> None:
-        if msg.get("method") == "tools/call":
-            copying.set()
-            await asyncio.wait_for(copied.wait(), default_timeout())
+    async def held(launch: Any, order: bytes) -> None:
+        copying.set()
+        await asyncio.wait_for(copied.wait(), default_timeout())
 
-    monkeypatch.setattr(http_front_stream, "copy_for_call", held)
+    monkeypatch.setattr(http_sent_file, "_copy_in_sandbox", held)
 
     async def run(chat: _Chat) -> None:
         send = asyncio.ensure_future(chat.call(2, "file_send", path=str(tmp_path / "a.txt")))
@@ -144,5 +245,5 @@ async def test_a_send_cancelled_while_its_file_is_copied_never_runs(calls, tmp_p
         answer = await asyncio.wait_for(send, default_timeout())
         assert answer["error"]["message"] == "request cancelled"
 
-    await _with_chat(calls, run)
+    await _with_chat(calls, run, _engine(tmp_path))
     assert calls == []

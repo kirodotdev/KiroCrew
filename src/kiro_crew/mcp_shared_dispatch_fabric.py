@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from kiro_crew import mcp_shared_wire  # its ``respond`` read per call: the facade patches it
 from kiro_crew import mcp_shared_calls
+from kiro_crew.mcp_caller import CURRENT_CALL_META
 from kiro_crew.mcp_frame_bytes import WIRE_BYTES
 from kiro_crew.mcp_shared_calls import DeferredTool
 from kiro_crew.mcp_shared_calls_fabric import (
@@ -156,7 +157,16 @@ class LoopFabric:
             return inner
 
         def offloaded(name: str, args: dict[str, Any]) -> "str | DeferredTool":
-            return OnStepPool(lambda: inner(name, args), _size(getattr(args, "wire_bytes", 0)))
+            meta = CURRENT_CALL_META.get()  # the tool thread has it; a pool thread does not
+
+            def run() -> "str | DeferredTool":
+                held = CURRENT_CALL_META.set(meta)
+                try:
+                    return inner(name, args)
+                finally:
+                    CURRENT_CALL_META.reset(held)
+
+            return OnStepPool(run, _size(getattr(args, "wire_bytes", 0)))
 
         return offloaded
 

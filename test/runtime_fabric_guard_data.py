@@ -564,7 +564,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.mcp_tools.browser", "_card_wait"),
         ("kiro_crew.mcp_tools.control", "_await_ask_outcome"),
         ("kiro_crew.mcp_tools.control", "task_run"),
-        ("kiro_crew.mcp_tools.messaging", "file_send"),
         ("kiro_crew.mcp_tools.workflows", "_step_receipt"),
         ("kiro_crew.members_parts.member_sessions", "_member_session_element"),
         # L6a-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).

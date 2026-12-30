@@ -2501,10 +2501,10 @@ gateway start). With it off each is main's:
   - with `_record_spawn` reporting `True` for a creator with no session id, a withdrawn
     create or fork logs main's "withdrawn after its edge" warning although no edge was
     written (log only).
-- `file_send` and a `kind: file` accept bar read a relative path as main does: the
-  refusal of one (`mcp_tools/messaging.file_send`, `mcp_work._screen_file_item`) holds only
-  with the switch on, whose shared backends run in `<workspace>/_default`; off no Crew server
-  runs on such a backend. The sensitive-path checks behind both apply in both positions.
+- a `kind: file` accept bar reads a relative path as main does: its refusal
+  (`mcp_work._screen_file_item`) holds only with the switch on, whose shared backends run
+  in `<workspace>/_default`; off no Crew server runs on such a backend. The sensitive-path
+  check behind it applies in both positions.
 - every text a model reads is main's: the conductor, team-lead and worker spec
   prompts, a Bot conductor's rules, the crewmate pieces, the patrol message and the
   wake line. Each block the fabric changes keeps main's text in main's place and the
@@ -3230,9 +3230,15 @@ note that says why there is none, in `<data home>/mcp_spill/`. The tool takes it
   directly.
 - This covers a chat whose engine starts its `kirocrew-core` stub.
 - With the runtime fabric on, a chat served on the shared HTTP front has no stub, and the
-  front makes the copy (`http_front_stream.naming_sent_file`) with the `sent_key` of that
-  chat's own daemon connection. A cancel that arrives during the copy stops the call before
-  the server gets it.
+  front starts the child (`http_sent_file.naming_sent_file`) with the `sent_key` of that
+  chat's own daemon connection. It wraps the child with what the chat's engine was wrapped
+  with, which the grant's `launch` names, so the child opens what the chat can open. Where
+  Crew's sandbox was on the engine and cannot be put on the child, or the grant names no
+  launch, nothing is copied. A relative path is one in the chat's folder: the front makes it
+  absolute in the call too. A cancel that arrives during the copy stops the call before the
+  server gets it.
+- With it on, `kirocrew-core` runs each call on a step thread
+  (`mcp_shared_dispatch_fabric.LoopFabric.wrap_call`), which gets the call's `_meta` with it.
 
 **Wire.** The `registered` reply carries the daemon's `code_fingerprint`.
 A stub whose `--server` names one of Kiro Crew's own MCP servers and whose
