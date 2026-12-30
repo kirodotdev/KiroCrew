@@ -390,6 +390,12 @@ selectable on this gateway (so a governance lock removes one) and able to carry 
 Bot's saved spec and its worker-dispatch tools. A save accepts only those.
 Each choice says when the Bot's workers cannot start on it. A pin
 saved by hand to a harness not on that list still shows, marked unavailable.
+**Settings → Agent Harness** sets the same pin: below the default harness menu
+it lists your Bots, each with a harness menu that saves at once (**Use default**
+clears the pin). The list is not shown while you have no Bot or the gateway
+has not said which harness Bots get. A pick of a harness that can run some
+tools without asking, such as Claude Code, asks you to confirm first, there
+and on every other screen that picks a harness.
 
 ### Gemini with a Google AI Pro or Ultra subscription
 
