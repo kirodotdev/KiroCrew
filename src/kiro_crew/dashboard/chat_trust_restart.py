@@ -734,7 +734,10 @@ def _parse_chats(chats: Any, *, signed: bool) -> tuple[HeldMode, ...]:
         if "over" not in chat and mode != "trust" and chat.get("keep") is False:
             # A release from before that field kept no pick in a Bot's chat, and named no
             # Profile mode with it: the stricter of the two holds. A Trust is not taken.
-            over = UNREAD_PROFILE_MODE if chat.get("own_pick") is True else ""
+            # It wrote a worker that follows its creator the same way, own-pick mark and
+            # all: that mode is not the worker's own, and stays lost.
+            older_pick = chat.get("own_pick") is True and _bots_session(session) is True
+            over = UNREAD_PROFILE_MODE if older_pick else ""
         keep = signed and (chat.get("keep") is True or bool(over)) and bool(session)
         held[
             HeldMode(
@@ -756,12 +759,17 @@ def _recorded_wake_clean(chat: dict[str, Any], session: str) -> bool:
     such key: an owner's chat comes back clean, and a Bot's, where others write, marked."""
     if "wake_clean" in chat:
         return chat["wake_clean"] is True
+    return _bots_session(session) is False
+
+
+def _bots_session(session: str) -> bool | None:
+    """Whether *session* is a Bot's chat or its worker's; ``None``: not known."""
     try:
         from kiro_crew.dashboard.background_tasks import is_bot_session
 
-        return not is_bot_session(session)
-    except Exception:  # noqa: BLE001 -- unknown: marked
-        return False
+        return is_bot_session(session)
+    except Exception:  # noqa: BLE001 -- the callers take the stricter answer
+        return None
 
 
 def _take_legacy() -> tuple[HeldMode, ...]:

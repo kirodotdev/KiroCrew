@@ -550,14 +550,14 @@ async def test_a_profile_made_stricter_while_down_wins_over_the_pick(home, kind,
     assert await _runs_on(state, slot) == "normal"
 
 
-def _as_before_over(monkeypatch) -> None:
-    """Write the record as a release from before ``over`` does."""
+def _as_before_over(monkeypatch, *unkept: str) -> None:
+    """Write the record as a release from before ``over`` does, which keeps no mode in *unkept*."""
     body_of = chat_trust_restart._chats_body
 
     def _older(held):
         body = body_of(held)
         for chat in (body or {}).get("chats", ()):
-            if chat.pop("over"):
+            if chat.pop("over") or chat["key"] in unkept:
                 chat["keep"] = False
         return body
 
@@ -593,3 +593,31 @@ async def test_an_older_releases_record_gives_the_stricter_of_pick_and_profile(
     assert await _runs_on(state, slot) == expected
     state, slot = await _restart(state, slot, tmp_path)
     assert await _runs_on(state, slot) == expected
+
+
+@pytest.mark.parametrize("mark", ["_posture_inherited", "_trust_card_scoped"])
+@pytest.mark.parametrize("mode", ["normal", "trust_reads", "approve_for_me"])
+@pytest.mark.asyncio
+async def test_an_older_releases_record_gives_no_other_chat_a_mode_it_did_not_keep(
+    home, monkeypatch, mark, mode
+):
+    """A worker that a code channel's change reached follows its creator and holds the
+    own-pick mark; that release wrote it as it wrote a Bot's chat."""
+    state, _slot, _execution, tmp_path = home
+    await asyncio.to_thread(chat_trust_restart.arm, state)
+    worker = state.get_or_create_slot("chat-worker")
+    await _apply(state, worker, mode, True)
+    if mode == "approve_for_me":
+        approve_for_me_keys(state).add(effective_session_key(worker))
+    worker._mode_own_pick = True
+    setattr(worker, mark, True)
+    _as_before_over(monkeypatch, worker.key)
+    await asyncio.to_thread(chat_trust_restart.record, state)
+    path = kept_grants.kept_dir() / kept_grants.CHATS_RECORD
+    (written,) = json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8"))["body"][
+        "chats"
+    ]
+    assert (written["mode"], written["keep"], written["own_pick"]) == (mode, False, True)
+    state, back = await _start(worker, tmp_path)
+    assert _mode(back) == "normal" and not back._mode_own_pick and not back._own_mode
+    assert effective_session_key(back) not in approve_for_me_keys(state)
