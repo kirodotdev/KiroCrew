@@ -83,13 +83,13 @@ describe('a step that waits on a question', () => {
     expect(screen.getByTestId('kas-run-detail')).not.toHaveTextContent(OTHER_NAMES)
   })
 
-  it("the run's card names it the same way in its status and pause lines", () => {
+  it("the run's card says it once, in its pause line", () => {
     // Given: the same waiting run
     // When: its card is drawn in a project's run list
     renderWithProviders(<KasRunCard row={questionRow()} approvals={[]} />)
-    // Then: the card's lines say Needs you, and no other name is drawn
+    // Then: the pause line names the step, no second line repeats it, and no other name is drawn
     const card = screen.getByTestId('kas-run-card')
-    expect(card).toHaveTextContent('Needs you: Review')
+    expect(card).not.toHaveTextContent('Needs you: Review')
     expect(screen.getByTestId('kas-pause-reason')).toHaveTextContent('Review needs you.')
     expect(card).not.toHaveTextContent(OTHER_NAMES)
   })
