@@ -70,6 +70,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.handlers.knowledge_agent_context import _estimate_tokens  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_agent_context import (  # noqa: F401
+        _AGENT_SEARCH_FIELDS,
         KNOWLEDGE_FETCH_MAX_TOKENS,
         KNOWLEDGE_FETCH_TOP_N,
         _build_context_card,

@@ -457,7 +457,6 @@
    "kiro_crew.knowledge.chunker",
    "kiro_crew.knowledge.dedup",
    "kiro_crew.knowledge.embedder",
-   "kiro_crew.knowledge.retrieval",
    "kiro_crew.knowledge.store",
    "kiro_crew.knowledge.store_parts",
    "kiro_crew.knowledge.store_parts.bundle_ownership",
