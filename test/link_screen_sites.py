@@ -252,6 +252,7 @@ DECLARED_SITES = frozenset(
         ("pod/runtime_home.py", "write_pod_config"),
         ("portability.py", "_stage_workspace_dir_verdict"),
         ("portability.py", "apply_import_zip"),
+        ("portability_export.py", "_walk_pinned"),
         ("sandbox_aliases.py", "_establish_app_readonly_dirs"),
         ("sandbox_app_seal.py", "split_own_app_dirs"),
         ("sandbox_argv.py", "_live_plan_host"),
