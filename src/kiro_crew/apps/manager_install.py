@@ -348,37 +348,6 @@ def install_app(
     repairs = not _record_absent(dest / INSTALLED_META_FILENAME)
     earlier_install = install_id(name) if repairs else ""
 
-    # Ticked Bots that an earlier install under this name left behind go before
-    # this one exists; if they cannot be removed, nothing is installed.
-    # Deferred: an MCP server lists its tools without loading the Bot grant store.
-    from kiro_crew.apps.bot_grant_store import remove_granted_bots
-
-    try:
-        remove_granted_bots(name)
-    except (OSError, ValueError) as exc:
-        return AppResult(
-            ok=False, name=name, error=f"could not clear earlier Bot access for {name!r}: {exc}"
-        )
-    # Memory consent an earlier install under this name left behind goes too, before
-    # this one exists; if it cannot be removed, nothing is installed.
-    from kiro_crew.memory_provider.consent import revoke_app
-
-    try:
-        revoke_app(name)
-    except (OSError, ValueError) as exc:
-        return AppResult(
-            ok=False,
-            name=name,
-            error=f"could not clear earlier memory consent for {name!r}: {exc}",
-        )
-    # Browsing sites the owner added for an earlier install go too.
-    try:
-        protected_app_state.forget_owner_browser_sites(name)
-    except (OSError, ValueError) as exc:
-        return AppResult(
-            ok=False, name=name, error=f"could not clear earlier browsing sites for {name!r}: {exc}"
-        )
-
     source_repository = _effective_source_repository(source_repository)
     trust_denied = repository_bound_grant_denied(
         name, repository=market_coordinate or source_repository
@@ -458,12 +427,44 @@ def install_app(
             return AppResult(ok=False, name=name, error=refusal)
 
     # This install takes away files an older killed update left here, so no start may put
-    # back the rest of them any more. Before anything moves, and refused when it fails.
+    # back the rest of them any more. Before anything moves, and refused when it fails. The
+    # last refusal is above: a refused install leaves what the owner decided for that app.
     try:
         protected_app_state.write_update_stem(name, None)
     except (OSError, ValueError) as exc:
         return AppResult(
             ok=False, name=name, error=f"cannot clear an interrupted update of {name!r}: {exc}"
+        )
+
+    # Ticked Bots that an earlier install under this name left behind go before
+    # this one exists; if they cannot be removed, nothing is installed.
+    # Deferred: an MCP server lists its tools without loading the Bot grant store.
+    from kiro_crew.apps.bot_grant_store import remove_granted_bots
+
+    try:
+        remove_granted_bots(name)
+    except (OSError, ValueError) as exc:
+        return AppResult(
+            ok=False, name=name, error=f"could not clear earlier Bot access for {name!r}: {exc}"
+        )
+    # Memory consent an earlier install under this name left behind goes too, before
+    # this one exists; if it cannot be removed, nothing is installed.
+    from kiro_crew.memory_provider.consent import revoke_app
+
+    try:
+        revoke_app(name)
+    except (OSError, ValueError) as exc:
+        return AppResult(
+            ok=False,
+            name=name,
+            error=f"could not clear earlier memory consent for {name!r}: {exc}",
+        )
+    # Browsing sites the owner added for an earlier install go too.
+    try:
+        protected_app_state.forget_owner_browser_sites(name)
+    except (OSError, ValueError) as exc:
+        return AppResult(
+            ok=False, name=name, error=f"could not clear earlier browsing sites for {name!r}: {exc}"
         )
 
     # Kept data is set aside by a rename BEFORE the transaction: a rename Windows

@@ -17,6 +17,7 @@ from app_manager_helpers import app_home_fixture  # noqa: F401 - fixture
 from app_manager_helpers import _make_app_source
 
 from kiro_crew.apps import (
+    bot_grant_store,
     interrupted_updates,
     manager,
     manager_adopt,
@@ -25,6 +26,7 @@ from kiro_crew.apps import (
     protected_app_ui,
     startup_modules,
 )
+from kiro_crew.memory_provider import consent
 
 NAME = "test-app"
 STARTUP = '{"approved": "1.0.0"}'
@@ -361,6 +363,35 @@ def test_an_update_record_that_stays_stops_the_removal_before_any_file(
 
     assert not result.ok
     assert sorted(manager.app_dir(NAME).rglob("*")) == files
+
+
+@pytest.mark.asyncio
+async def test_a_refused_install_leaves_what_the_owner_decided_for_the_old_app(
+    app_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _installed(tmp_path)
+    record = manager._read_installed(NAME)
+    assert record is not None
+    since = record.installedAt
+    bot_grant_store.write_granted_bots(NAME, since, ["mate"])
+    consent.grant_egress(f"app:{NAME}/memory", "1.0.0", since)
+    with protected_app_state.owner_browser_sites_update(NAME, since) as sites:
+        sites["disabled"] = ["https://off.example.com"]
+    decided = protected_app_state.read_owner_browser_sites(NAME, since)
+    _kill_update(tmp_path, monkeypatch, "_write_installed")
+    # Refused by the last check but one: something else holds the temporary data name.
+    blocker = manager.app_dir(NAME).parent / f".{NAME}-data-tmp"
+    blocker.write_text("", encoding="utf-8")
+    assert not manager.install_app(_source(tmp_path / "again", "2.0.0")).ok
+    blocker.unlink()
+
+    await interrupted_updates.recover_all()
+
+    assert manager._read_installed(NAME) is not None
+    assert decided["disabled"] == ["https://off.example.com"]
+    assert protected_app_state.read_owner_browser_sites(NAME, since) == decided
+    assert bot_grant_store.read_granted_bots(NAME, since) == ["mate"]
+    assert [grant["provider_id"] for grant in consent.read_grants()] == [f"app:{NAME}/memory"]
 
 
 @pytest.mark.asyncio
