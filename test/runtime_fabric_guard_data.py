@@ -550,7 +550,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.subagent_persistence_state", "create_agent_folder"),
         ("kiro_crew.subagent_persistence_state", "read_run_execution"),
         ("kiro_crew.subagent_persistence_state", "update_execution_context"),
-        ("kiro_crew.hooks", "_tier_spec_parent_limits"),
+        ("kiro_crew.hook_runtime.hook_manager", "HookManager.judge"),
         ("kiro_crew.mate_capability_catalog", "_lookup_names"),
         ("kiro_crew.mate_capability_catalog", "lookup"),
         # An app's backend keeps main's soft memory ceiling on.
@@ -875,7 +875,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.create_rate_limit", "wait_for_create"),
         # The places the chat list keeps follow the list's length on (lifted live cap).
         ("kiro_crew.dashboard.crew_api_chats", "_list_chats"),
-        ("kiro_crew.dashboard.handlers.ask_question", "api_agent_ask_wait"),
         ("kiro_crew.dashboard.server", "start_dashboard"),
         ("kiro_crew.shared_crew.identity", "_derive_actor"),
         ("kiro_crew.turn_timing", "_line"),

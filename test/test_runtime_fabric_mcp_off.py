@@ -85,24 +85,31 @@ def test_a_narrowed_records_child_gets_no_note_with_the_fabric_off(monkeypatch, 
 
 def test_the_mcp_not_given_row_refuses_only_with_the_fabric_on(fabric, monkeypatch) -> None:
     monkeypatch.setattr(worker_mcp_selection, "gate_refusal", lambda key, server: "not given")
-    facts: Any = SimpleNamespace(
-        call=SimpleNamespace(mcp_server="slack", spec_parent_limits=()),
-        normalized="post",
-        session_key="dashboard:w",
-    )
+    call = hooks.ToolCall(title="post", mcp_server="slack", mcp_tool="post")
 
-    # Main's table has no such row: the refusal runs where ``spec-parent-limits``
-    # would answer nothing, on only, stamped with the row name the fabric gave it.
+    # Main's table has no such row: on only, the gate walks it with the fabric's row
+    # after the last refusal and before the first grant, main's rows in main's order.
     assert all(t.name != "mcp-not-given" for t in hooks.GATE_TIERS)
-    verdict = hooks._tier_spec_parent_limits(facts, None)
+    verdict = hooks.HookManager(hooks.HooksConfig()).judge(call, session_key="dashboard:w")
 
-    assert (verdict is not None) is fabric
+    assert (verdict.tier == "mcp-not-given") is fabric
     if fabric:
-        assert (verdict.action, verdict.reason, verdict.tier) == (
+        assert (verdict.action, verdict.reason) == (
             hooks.ToolHookResult.deny_policy("not given").action,
             "not given",
-            "mcp-not-given",
         )
+
+
+def test_the_fabrics_gate_row_keeps_mains_table_in_order_and_sound() -> None:
+    from kiro_crew.hook_runtime.gate_table import gate_tier_problems
+    from kiro_crew.hooks_fabric import with_fabric_tiers
+
+    tiers = with_fabric_tiers(hooks.GATE_TIERS)
+    at = [t.name for t in tiers].index("mcp-not-given")
+
+    assert (*tiers[:at], *tiers[at + 1 :]) == hooks.GATE_TIERS
+    assert (tiers[at - 1].name, tiers[at + 1].kind) == ("spec-parent-limits", "grant")
+    assert gate_tier_problems(tiers) == []
 
 
 # Row 15: Kiro Crew's own servers stubbed through the daemon.

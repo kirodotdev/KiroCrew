@@ -400,8 +400,12 @@ class HookManager:
             from kiro_crew.security.self_kill_scratch_var import bound_scratch
 
             scratch = bound_scratch(call.scratch_binding)
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            from kiro_crew.hooks_fabric import with_fabric_tiers
         with bounded_judgment(), scratch:
-            for tier in GATE_TIERS:
+            for tier in with_fabric_tiers(GATE_TIERS) if runtime_fabric_on() else GATE_TIERS:
                 verdict = tier.judge(facts, tier)
                 if verdict is not None:
                     if not verdict.tier:

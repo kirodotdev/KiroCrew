@@ -369,10 +369,10 @@ def test_a_stub_that_does_not_pool_is_served_per_chat(front) -> None:
         _frame({"time": [], "fetch": ["--poolable"]}), ME, ME, _prepared()
     )
     assert answer["per_chat"] == ["time"] and answer["served"] == ["time"]
-    secret = _prepared()
-    secret["secret"] = {"time"}
+    kept_on_stub = _prepared()
+    kept_on_stub["secret"] = {"time"}
     http_front._GRANTS.clear()
-    answer = http_front.apply_grant(_frame({"time": []}, token="v" * 64), ME, ME, secret)
+    answer = http_front.apply_grant(_frame({"time": []}, token="v" * 64), ME, ME, kept_on_stub)
     assert answer["per_chat"] == [] and answer["served"] == []
 
 

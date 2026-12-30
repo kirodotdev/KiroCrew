@@ -1,10 +1,8 @@
 """The Runtime Fabric's ``mcp-not-given`` refusal in the tool gate (on only).
 
 Main's gate table (``hooks.GATE_TIERS``) has no such row. With the switch on,
-``hooks._tier_spec_parent_limits`` calls :func:`mcp_not_given` where it would answer
-``None``, so the refusal runs at the same place in the order the fabric's own row had
-(after ``spec-parent-limits``, before every grant), with the same kind
-(``deny_policy``) and stamped with the same tier name.
+``HookManager.judge`` walks :func:`with_fabric_tiers` of it: main's rows in main's
+order, with this one after the last refusal and before the first grant.
 """
 
 from __future__ import annotations
@@ -12,13 +10,21 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from kiro_crew.hooks import GateFacts, ToolHookResult
+    from kiro_crew.hooks import GateFacts, GateTier, ToolHookResult
 
-#: The tier name a refusal here is stamped with (what the gate's own row was called).
+#: The row's name, which the gate stamps on a refusal here.
 TIER = "mcp-not-given"
 
 
-def mcp_not_given(facts: GateFacts) -> ToolHookResult | None:
+def with_fabric_tiers(tiers: tuple[GateTier, ...]) -> tuple[GateTier, ...]:
+    """*tiers* with the ``mcp-not-given`` row before its first grant."""
+    from kiro_crew.hooks import GateTier
+
+    at = next((i for i, tier in enumerate(tiers) if tier.kind == "grant"), len(tiers))
+    return (*tiers[:at], GateTier(TIER, "deny_policy", mcp_not_given), *tiers[at:])
+
+
+def mcp_not_given(facts: GateFacts, tier: GateTier) -> ToolHookResult | None:
     """A call to an MCP server the session's ``mcp_servers`` selection withholds.
 
     The conditions live in :func:`kiro_crew.worker_mcp_selection.gate_refusal`, which
@@ -36,8 +42,4 @@ def mcp_not_given(facts: GateFacts) -> ToolHookResult | None:
     else:
         return None
     reason = worker_mcp_selection.gate_refusal(facts.session_key, server)
-    if not reason:
-        return None
-    verdict = ToolHookResult.deny_policy(reason)
-    verdict.tier = TIER
-    return verdict
+    return ToolHookResult.deny_policy(reason) if reason else None

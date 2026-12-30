@@ -176,7 +176,6 @@ src/kiro_crew/dashboard/crew_api_chats.py	L9
 src/kiro_crew/dashboard/crew_api_responses.py	L9
 src/kiro_crew/dashboard/crew_api_schedule_runs.py	L9
 src/kiro_crew/dashboard/handlers/agent_ask_watch.py	L9
-src/kiro_crew/dashboard/handlers/ask_question.py	L9
 src/kiro_crew/dashboard/core_config_schema.py	L1
 src/kiro_crew/dashboard/handlers/crew_log.py	L8b
 src/kiro_crew/dashboard/handlers/gateway_footprint.py	L5a
@@ -259,8 +258,8 @@ src/kiro_crew/history_consolidation.py	L7a
 src/kiro_crew/history_listing_index.py	L7a
 src/kiro_crew/history_projection.py	L7a
 src/kiro_crew/history_projection_reads.py	L7a
+src/kiro_crew/hook_runtime/hook_manager.py	L5b-2
 src/kiro_crew/hook_runtime/tool_identity.py	L5b-2
-src/kiro_crew/hooks.py	L5b-2
 src/kiro_crew/kas_env_shim.py	L5b-1
 src/kiro_crew/kas_mcp_lazy.py	L5b-1
 src/kiro_crew/kas_mcp_lazy_records.py	L5b-1

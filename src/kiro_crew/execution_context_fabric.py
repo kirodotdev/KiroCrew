@@ -103,8 +103,7 @@ def note_lost_mcp_fields(session_key: str, record: Mapping[str, Any]) -> None:
             return
         _LOST_LOGGED.add(session_key)
     logger.warning(
-        "execution record of %s lost the MCP selection a Runtime Fabric run wrote (a "
-        "writer without the fabric rewrote it, such as main after a rollback): it keeps "
-        "every MCP server, as on main",
-        session_key,
+        "the execution record of a session lost the MCP selection a Runtime Fabric run "
+        "wrote (a writer without the fabric rewrote it, such as main after a rollback): "
+        "it keeps every MCP server, as on main"
     )

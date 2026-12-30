@@ -986,7 +986,13 @@ def _register_mcp_routes(app: web.Application) -> None:
         app.router.add_post(
             "/api/agent-ask/watch", _deferred("agent_ask_watch", "api_agent_ask_watch")
         )
-    app.router.add_post("/api/agent-ask/{ask_id}/wait", api_agent_ask_wait)
+        # A wait there may also peek (``{"peek": true}``) at a card the watch said ended.
+        app.router.add_post(
+            "/api/agent-ask/{ask_id}/wait",
+            _deferred("agent_ask_watch", "api_agent_ask_wait_or_peek"),
+        )
+    else:
+        app.router.add_post("/api/agent-ask/{ask_id}/wait", api_agent_ask_wait)
     app.router.add_post("/api/agent-ask/{ask_id}/withdraw", api_agent_ask_withdraw)
 
     # Artifacts — persistent, versioned LLM-generated UI

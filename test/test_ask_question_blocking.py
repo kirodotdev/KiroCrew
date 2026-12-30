@@ -838,22 +838,40 @@ def test_off_a_wait_with_peek_waits_mains_slice(attested, monkeypatch):
 @pytest.mark.usefixtures("runtime_fabric_on")  # the peek body is the runtime fabric's
 def test_wait_with_peek_reads_the_card_without_waiting(attested):
     """A watched call told its card ended reads it at once (``/api/agent-ask/watch``)."""
+    from kiro_crew.dashboard.handlers.agent_ask_watch import api_agent_ask_wait_or_peek
 
     async def go():
         st = _HandlerState()
         await QuestionCoordinator.open_agent_ask(st, "a1", "chat-1", SK, QUESTIONS)
-        seen: list[float] = []
+        ask = st._agent_asks["a1"]
+        ask["last_poll"] -= 1.0
+        before = ask["last_poll"]
+        waited: list[float] = []
         orig = st.wait_agent_ask
 
         async def spy(ask_id, session_key, slice_secs):
-            seen.append(slice_secs)
-            return await orig(ask_id, session_key, slice_secs)
+            waited.append(slice_secs)
+            return await orig(ask_id, session_key, 0.01)
 
         st.wait_agent_ask = spy
-        resp = await attested.api_agent_ask_wait(_request(st, {"peek": True}, ask_id="a1"))
-        return _json_body(resp), seen
 
-    assert _run(go()) == ((200, {"status": "pending"}), [0.0])
+        async def peek(body, **kw):
+            return _json_body(await api_agent_ask_wait_or_peek(_request(st, body, **kw)))
+
+        opened = await peek({"peek": True}, ask_id="a1")
+        assert (opened, waited) == ((200, {"status": "pending"}), [])
+        assert ask["last_poll"] > before  # a peek counts as a poll: the call is alive
+        # Without a peek, or for a card that is not the caller's, main's wait answers.
+        assert await peek({}, ask_id="a1") == (200, {"status": "pending"})
+        assert waited == [attested.ASK_WAIT_SLICE_SECS]
+        assert (await peek({"peek": True}, ask_id="gone"))[0] == 404
+        assert (await peek({"peek": True}, ask_id="a1", internal=False))[0] == 403
+        assert (await peek({"peek": True}, ask_id="a1", session="dashboard:forged"))[0] == 403
+        QuestionCoordinator.resolve(st, "a1", {"Which colour?": "Red"})
+        status, ended = await peek({"peek": True}, ask_id="a1")
+        return status, ended["status"]
+
+    assert _run(go()) == (200, "answered")
 
 
 def test_open_refuses_an_unattested_session_key(attested):

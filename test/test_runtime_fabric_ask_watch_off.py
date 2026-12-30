@@ -9,6 +9,8 @@ reaches the call.
 
 from __future__ import annotations
 
+import pytest
+from aiohttp import web
 from test_mcp_ask_watch import _Gateway, _park
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -41,3 +43,20 @@ def test_a_parked_ask_does_mains_per_call_wait_off(monkeypatch):
     waits = [peek for path, peek in posted if path.endswith("/wait")]
     assert not any(path == "/api/agent-ask/watch" for path, _peek in posted)
     assert waits and not any(waits)
+
+
+@pytest.mark.parametrize("fabric", ["1", "0"])
+def test_the_wait_route_is_mains_handler_off_and_reads_a_peek_on(monkeypatch, fabric) -> None:
+    from kiro_crew.dashboard.handlers.ask_question import api_agent_ask_wait
+    from kiro_crew.dashboard.server import _register_mcp_routes
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+    app = web.Application()
+    _register_mcp_routes(app)
+
+    routes = {(r.method, r.resource.canonical): r.handler for r in app.router.routes()}
+    handler = routes[("POST", "/api/agent-ask/{ask_id}/wait")]
+    if fabric == "0":
+        assert handler is api_agent_ask_wait
+    else:
+        assert handler.__name__ == "api_agent_ask_wait_or_peek"

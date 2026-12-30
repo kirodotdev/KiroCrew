@@ -130,3 +130,26 @@ async def api_agent_ask_watch(request: web.Request) -> web.Response:
         ready = _mark_polled(state, owned)
     gone = [a for a in owned if a not in state._agent_asks]
     return web.json_response({"ready": ready, "missing": missing + gone})
+
+
+async def api_agent_ask_wait_or_peek(request: web.Request) -> web.Response:
+    """POST /api/agent-ask/{ask_id}/wait, with ``{"peek": true}`` read (fabric on only).
+
+    A caller told by the watch that its card ended reads it with a peek. The caller's own
+    card, still open, answers ``pending`` at once; every other request, a peek of an ended
+    card included, is main's ``/wait``, which answers those without waiting.
+    """
+    from kiro_crew.dashboard.handlers import ask_question
+
+    try:
+        body = await request.json() if getattr(request, "can_read_body", False) else None
+    except (UnicodeDecodeError, ValueError):
+        body = None
+    if isinstance(body, dict) and body.get("peek") is True:
+        state = request.app["state"]
+        ask_id = request.match_info["ask_id"]
+        ask = state._agent_asks.get(ask_id)
+        if ask is not None and ask["session_key"] == await ask_question._attested_session(request):
+            if ask_id in state._agent_asks and not _mark_polled(state, [ask_id]):
+                return web.json_response({"status": "pending"})
+    return await ask_question.api_agent_ask_wait(request)

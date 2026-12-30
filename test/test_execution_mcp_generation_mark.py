@@ -99,7 +99,7 @@ def test_main_keeps_the_mark_and_the_return_logs_the_loss_once(on, monkeypatch, 
     # Main's answer: no selection, every server; nothing narrowed or refused.
     assert worker_mcp_selection.selection_of(execution) is None
     assert [r.levelno for r in _lost_lines(caplog)] == [logging.WARNING]
-    assert KEY in _lost_lines(caplog)[0].getMessage()
+    assert ecf._LOST_LOGGED == {KEY}
     read_session_execution(KEY)
     assert len(_lost_lines(caplog)) == 1
 
@@ -158,9 +158,7 @@ def test_a_sub_agent_run_keeps_the_mark_through_mains_rewrite(on, monkeypatch, c
     caplog.set_level(logging.WARNING, logger=ecf.__name__)
     execution = sp.read_run_execution("r5mark")
     assert worker_mcp_selection.selection_of(execution) is None
-    assert [r.getMessage() for r in _lost_lines(caplog)] == [
-        r.getMessage() for r in _lost_lines(caplog) if "subagent:r5mark" in r.getMessage()
-    ]
+    assert ecf._LOST_LOGGED == {"subagent:r5mark"}
     assert len(_lost_lines(caplog)) == 1
 
     sp.update_execution_context("r5mark", _plain())
