@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import (
+    engine_skill_folders_fabric,
     engine_start_load_fabric,
     fabric_session_verdict,
     runtime_ownership,
@@ -391,6 +392,7 @@ class ChatSharePlacement:
             )
         spawn_shared = _in_instance_slice(self._closed_below_the_floor(spawn))
         table = cast(FabricRuntimeOwnership, runtime_ownership.table())
+        skills = await self._leave_replaced_skills(table)
         for _ in range(_PLACEMENT_ATTEMPTS):
             with engine_start_load_fabric.arriving(self._servers):
                 placed = await table.acquire(
@@ -495,6 +497,7 @@ class ChatSharePlacement:
                     turn_timing.lap("place", "_admit_joiner")
                 if self._provider._client.backend == ACP_BACKEND_KAS:
                     engine_native_leave.hold_back(placed.runtime, self.session_key, back)
+                table.note_skill_folders(placed.lease, skills)
                 return self._accept(placed)
             logger.info(
                 "chat runtime sharing: a keyed input moved during placement "
@@ -527,6 +530,25 @@ class ChatSharePlacement:
         return await self._place_alone(
             spawn, f"keyed inputs kept moving across {_PLACEMENT_ATTEMPTS} placements"
         )
+
+    async def _leave_replaced_skills(
+        self, table: FabricRuntimeOwnership
+    ) -> dict[str, engine_skill_folders_fabric.FolderId | None]:
+        """Close the engines whose skill folders were replaced since they read them, and
+        return the folders this chat sees. Empty off KAS: no other engine keeps one skill
+        list for all its sessions."""
+        if self._provider._client.backend != ACP_BACKEND_KAS:
+            return {}
+        now = await asyncio.to_thread(
+            engine_skill_folders_fabric.read_skill_folders, self._work_dir
+        )
+        turn_timing.lap("place", "read_skill_folders")
+        if closed := table.close_where_skills_were_replaced(now):
+            logger.info(
+                "chat-runtime-sharing skill folder replaced: %d engines take no more chats",
+                closed,
+            )
+        return now
 
     def _resumes(self) -> str:
         """The native session this start loads, as the start reads it; empty for a new one."""

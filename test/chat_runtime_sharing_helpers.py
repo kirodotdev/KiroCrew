@@ -131,9 +131,10 @@ async def _native_never(*_args) -> bool:
 class PlacementGateway:
     """Starts chats through the real placement and lease table, on stand-in engines."""
 
-    def __init__(self) -> None:
+    def __init__(self, work_dir: str = "/w") -> None:
         self._pids = itertools.count(UNALLOCATABLE_PID + 1)
         self.refused = MagicMock()
+        self.work_dir = work_dir
 
     async def _spawn(self) -> StandInEngine:
         return StandInEngine(next(self._pids))
@@ -154,7 +155,7 @@ class PlacementGateway:
         ):
             return await chat_share_fabric.resolve_chat_share(
                 provider,
-                work_dir="/w",
+                work_dir=self.work_dir,
                 agent="kirocrew",
                 sandbox_mode="auto",
                 extra_env={},

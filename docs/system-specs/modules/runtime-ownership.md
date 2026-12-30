@@ -92,7 +92,7 @@ release only drops a reference.
 **A shared process is recycled by draining, never by a kill that takes its
 co-tenants down.** It is closed to joins, keeps its holders, and dies with the last
 of them. The one exception is an engine that answers nobody ("A stuck engine" below). With the switch off that happens in one case, as on main: its tree is over the scaled RSS
-ceiling (`session_cleanup_spare.rss_limit_for`). With the runtime fabric on there are seven cases:
+ceiling (`session_cleanup_spare.rss_limit_for`). With the runtime fabric on there are eight cases:
 a join's session start failed MCP init there
 (`chat_share_fabric._close_poisoned`: one failed init left an engine failing every later
 join, 213 and 192 in the 1000-worker run), unless the same server also failed on an
@@ -113,7 +113,13 @@ still be resident and its returned lease frees no real room; or a mid-session MC
 sign-in whose link a live session was shown ended without success
 (`kas_mcp_lazy_sign_in_fabric.close_after_failed_sign_in`, see acp-client.md), because
 that engine keeps the client the authorization server may have forgotten and only a
-new engine registers again. Each case counts once in `kirocrew.chat_runtime_share.reclaimed`
+new engine registers again; or a skill folder it has read was replaced
+(`engine_skill_folders_fabric`, checked at each KAS placement for `~/.kiro/skills`,
+`~/.agents/skills` and the chat folder's `.kiro/skills` and `.agents/skills`): KAS scans those
+folders once for all its sessions and its watcher loses a folder that is deleted and made
+again, so every later chat would keep the old list. A folder counts as replaced when its
+device, file number or creation time differs from the one the first chat found there; one
+that is missing, or appears later, does not. Each case but the last counts once in `kirocrew.chat_runtime_share.reclaimed`
 under its own `reason` ([metrics](metrics.md)); with the switch off only `rss` does. The subagent arm reads
 the same fact with the fabric on only: a host with a close that ENDED unanswered takes no new shared
 subagent (`_should_use_session_sharing_impl` reads

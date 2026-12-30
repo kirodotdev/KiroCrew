@@ -27,6 +27,7 @@ from kiro_crew import runtime_ownership_leases as _main
 from kiro_crew import runtime_recovery_fabric, runtime_spread, start_waits_fabric
 from kiro_crew.agent_budget_price import ENGINE_COST_MB
 from kiro_crew.engine_heap_fabric import EngineHeap
+from kiro_crew.engine_skill_folders_fabric import FolderId, SkillFolders
 from kiro_crew.engine_start_load_fabric import StartLoad
 from kiro_crew.runtime_ownership_leases import (
     CHAT_RUNTIME_CAP,
@@ -202,6 +203,8 @@ class _Entry(_main._Entry):
     unconfirmed: dict[str, str] = field(default_factory=dict)
     #: The MCP servers its starts are still connecting (``engine_start_load_fabric``).
     load: StartLoad = field(default_factory=StartLoad)
+    #: The skill folders it has read (``engine_skill_folders_fabric``).
+    skills: SkillFolders = field(default_factory=SkillFolders)
 
     def holds_unconfirmed(self, session_key: str) -> bool:
         """Whether this runtime may still hold *session_key*'s session: its close went
@@ -662,6 +665,18 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         if closed:
             self._wake_place_waiters()
         return closed
+
+    def close_where_skills_were_replaced(self, now: dict[str, FolderId | None]) -> int:
+        """Close to joins each engine that read another skill folder at one of *now*'s paths;
+        how many closed."""
+        stale = {id(e.runtime) for e in self._entries if e.skills.replaced(now)}
+        return self.close_runtimes_to_joins(lambda runtime: id(runtime) in stale) if stale else 0
+
+    def note_skill_folders(self, lease: str, now: dict[str, FolderId | None]) -> None:
+        """*lease*'s session reads its skills from the folders in *now*."""
+        entry = self._by_lease.get(lease)
+        if entry is not None:
+            entry.skills.note(now)
 
     def shared_with_others(self, session_key: str) -> OwnedRuntime | None:
         """Main's, or the warm spare *session_key* landed on last: its next start joins it."""
