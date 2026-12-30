@@ -319,7 +319,10 @@ def _walk_pinned(
         pin = platform_compat.pin_directory(here)
     except OSError:
         # not a real directory, or a reparse point: refused, not followed
-        if on_skip is not None and (listed or rel_dir.parts) and os.path.lexists(here):
+        # A listed child was there: its parent's listing named it, even when a parent
+        # that cannot be searched makes `lexists` fail too. Only an unlisted tree root
+        # needs `lexists`, so an absent optional tree stays silent.
+        if on_skip is not None and (listed or (rel_dir.parts and os.path.lexists(here))):
             # The name's own lstat, never a lookup through it.
             link = platform_compat.is_link_or_junction(here)
             on_skip(pinned_fs.SKIP_SYMLINK if link else pinned_fs.SKIP_UNREADABLE_ENTRY, rel_dir)

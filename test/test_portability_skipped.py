@@ -206,6 +206,26 @@ def test_export_records_a_linked_tree_and_a_linked_settings_file(home, tmp_path)
     assert not any(r["path"] in ("plan_memory", "memory_stores") for r in skipped)
 
 
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0,
+    reason="needs POSIX permission bits that this user cannot bypass",
+)
+def test_export_records_a_listed_folder_it_cannot_enter(home):
+    locked = home / "workspace" / "locked"
+    (locked / "sub").mkdir(parents=True)
+    (locked / "sub" / "deep.md").write_text("x", encoding="utf-8")
+    # Listable but not searchable: its children are named and cannot be opened.
+    locked.chmod(stat.S_IRUSR)
+    try:
+        _zip_bytes, manifest = create_export_zip()
+    finally:
+        locked.chmod(stat.S_IRWXU)
+
+    assert {"reason": "unreadable_entry", "path": "workspace/locked/sub"} in (
+        manifest.get("skipped") or []
+    )
+
+
 def test_export_counts_a_transcript_it_cannot_reopen_without_naming_it(home, monkeypatch):
     _chat(home, "dashboard_kept")
     _chat(home, "dashboard_secret")
