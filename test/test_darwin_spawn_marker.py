@@ -40,15 +40,16 @@ def _procargs(
     *,
     exe: bytes = b"/usr/bin/npx",
     argc: int | None = None,
-    padding: int = 8,
 ) -> bytes:
     """One ``KERN_PROCARGS2`` answer: argc, exec path, NUL padding, argv, environ.
 
-    *argc* overrides the count the kernel reports, which is how a record whose
-    argv runs past the strings actually present gets built.
+    The exec path's NUL is padded out to the next 8-byte boundary from the
+    path's start, as xnu's ``exec_extract_strings`` pads it. *argc* overrides
+    the count the kernel reports, which is how a record whose argv runs past
+    the strings actually present gets built.
     """
     count = len(argv) if argc is None else argc
-    body = exe + b"\0" * padding
+    body = exe + b"\0" * (8 - len(exe) % 8)
     for entry in argv + environ:
         body += entry + b"\0"
     return struct.pack("<i", count) + body
@@ -110,6 +111,25 @@ class TestDarwinProcessEnviron:
         """An empty argument is a real argv slot; miscounting it shifts the split."""
         libc({77: _procargs([b"npx", b"", b"--headless"], [_MARKER])})
         assert pc.darwin_process_environ(77) == [_MARKER]
+
+    @pytest.mark.parametrize("leading", [1, 2])
+    def test_leading_empty_argv_entries_are_not_read_as_padding(self, libc, leading: int) -> None:
+        """An empty argv[0] is a bare NUL, like the padding before it."""
+        argv = [b""] * leading + [b"server.js"]
+        libc({77: _procargs(argv, [_MARKER, b"PATH=/bin"], exe=b"/usr/local/bin/node")})
+        assert pc.darwin_process_environ(77) == [_MARKER, b"PATH=/bin"]
+        assert pc.darwin_process_argv(77) == [""] * leading + ["server.js"]
+
+    @pytest.mark.parametrize("exe", [b"/a", b"/bin/zs", b"/bin/zsh", b"/usr/bin/npx"])
+    def test_padding_of_every_length_is_skipped(self, libc, exe: bytes) -> None:
+        """No padding (a path filling its 8 bytes) through seven NULs of it."""
+        libc({77: _procargs([b"", b"x"], [_MARKER], exe=exe)})
+        assert pc.darwin_process_argv(77) == ["", "x"]
+        assert pc.darwin_process_environ(77) == [_MARKER]
+
+    def test_empty_middle_argument_is_kept_in_argv(self, libc) -> None:
+        libc({77: _procargs([b"npx", b"", b"--headless"], [_MARKER])})
+        assert pc.darwin_process_argv(77) == ["npx", "", "--headless"]
 
     def test_record_without_an_environment_is_unreadable(self, libc) -> None:
         """argv alone filling the record is not evidence of an empty environment."""
