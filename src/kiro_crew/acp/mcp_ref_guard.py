@@ -20,7 +20,7 @@ from typing import Any
 
 from kiro_crew.acp.mcp_relay_launch import relayed_headers
 from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text
-from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO, ACP_BACKENDS_SESSION_MCP_ARRAY
 from kiro_crew.agent_sdk.mcp_refs import unresolved_server_refs
 from kiro_crew.mcp_gateway.secret_uri import (
     REMOTE_HEADER_ALTERNATIVE,
@@ -332,6 +332,17 @@ def _stdio_envs(spec: Any, wire_servers: Any, *, backend: str) -> list[tuple[str
     return out
 
 
+def _env_values(env: Any) -> list[str]:
+    """The string values of a server's ``env``, as a spec map or an ACP pair list."""
+    if isinstance(env, Mapping):
+        values: list[Any] = list(env.values())
+    elif isinstance(env, (list, tuple)):
+        values = [item.get("value") for item in env if isinstance(item, Mapping)]
+    else:
+        values = []
+    return [v for v in values if isinstance(v, str)]
+
+
 def warn_unset_env_placeholders(
     spec: Any,
     wire_servers: Any,
@@ -355,7 +366,10 @@ def warn_unset_env_placeholders(
     session-array paths expand from. *session_env*, the session's own extra
     environment, is laid over that view for an element the array translates from
     the spec, as the array's expansion does; never for a broker stub, whose
-    backend's env comes from the shared sidecar. Both look a name up by the one rule of
+    backend's env comes from the shared sidecar. A reference that a session-array
+    element still carries on the wire is unset whatever the view holds, because the
+    harness hands it to the server as written (goose's mirror keeps it there).
+    Both views look a name up by the one rule of
     ``rewriter._placeholder_value``: exact, then in any letter case on Windows,
     as that platform's environment does. Names only, never a value: a
     reference that is not a plain identifier, such as ``${NAME:-default}``, is
@@ -373,10 +387,23 @@ def warn_unset_env_placeholders(
 
     routed_view = _placeholder_source_env()
     session_view = with_session_env(routed_view, session_env) if session_env else routed_view
-    stubs = {
-        e.get("name")
+    wire = [
+        e
         for e in (wire_servers if isinstance(wire_servers, (list, tuple)) else ())
-        if isinstance(e, dict) and stub_server(e)
+        if isinstance(e, dict)
+    ]
+    stubs = {e.get("name") for e in wire if stub_server(e)}
+    # A reference a session-array element still carries reaches the server as
+    # text, whatever the view holds: goose's mirror puts it back to keep the value
+    # off its disk (session_mcp_env_refs.keep_env_references).
+    sent_refs = {
+        e.get("name"): {
+            ref
+            for value in _env_values(e.get("env"))
+            for ref in _ENV_VAR_PLACEHOLDER.findall(value)
+        }
+        for e in wire
+        if backend in ACP_BACKENDS_SESSION_MCP_ARRAY and e.get("name") not in stubs
     }
     # The kiro-cli child's names, held the way the routed view holds them, so one
     # lookup rule answers as the child's own environment does: on Windows kiro-cli
@@ -387,22 +414,13 @@ def warn_unset_env_placeholders(
     seen: set[str] = set()
     omitted = 0
     for name, env, by_kiro_cli in _stdio_envs(spec, wire_servers, backend=backend):
-        if isinstance(env, Mapping):
-            values: list[Any] = list(env.values())
-        elif isinstance(env, (list, tuple)):
-            values = [item.get("value") for item in env if isinstance(item, Mapping)]
-        else:
-            values = []
+        view = child_view if by_kiro_cli else routed_view if name in stubs else session_view
         unset = dict.fromkeys(
             ref
-            for value in values
-            if isinstance(value, str)
+            for value in _env_values(env)
             for ref in _ENV_VAR_PLACEHOLDER.findall(value)
             if ref.isidentifier()
-            and _placeholder_value(
-                child_view if by_kiro_cli else routed_view if name in stubs else session_view, ref
-            )
-            is None
+            and (ref in sent_refs.get(name, ()) or _placeholder_value(view, ref) is None)
         )
         server = sanitize_sink_text(name, NAME_CAP)
         names = [n for n in (sanitize_sink_text(ref, NAME_CAP) for ref in unset) if n]

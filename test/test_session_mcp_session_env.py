@@ -36,6 +36,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_GOOSE,
     ACP_BACKEND_KAS,
     ACP_BACKEND_OPENCODE,
+    ACP_BACKENDS_SESSION_MCP_ARRAY,
 )
 from kiro_crew.providers.mirrors import mirror_for
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -257,6 +258,44 @@ def test_the_unset_reference_guard_keeps_warning_for_a_broker_stub():
         session_env={_NAME: "http://127.0.0.1:1/mcp"},
     )
     assert found and _NAME in found[0]
+
+
+@pytest.mark.parametrize("backend", sorted(ACP_BACKENDS_SESSION_MCP_ARRAY))
+@pytest.mark.parametrize("held_by", ["session", "gateway"])
+def test_the_guard_judges_the_element_the_harness_is_sent(backend, held_by, agents_dir):
+    """A reference the array still carries reaches the server as text, so it is unset.
+
+    goose's mirror puts the reference back to keep the value off its disk; every
+    other session-array harness is sent the value. pi has no mirror: the client
+    hands it the spec's translated servers (``_broker_only_spec_mounts``).
+    """
+    from kiro_crew.acp.session_mcp import session_mcp_projection
+
+    _write_probe(agents_dir)
+    own = {_NAME: "http://127.0.0.1:1/mcp"}
+    with patch.dict("os.environ", own if held_by == "gateway" else {}):
+        with session_env(own if held_by == "session" else None):
+            translated = session_mcp_projection("kirocrew")
+            mirror = mirror_for(backend)
+            wire = (
+                mirror.session_projection(
+                    "kirocrew", permission_surface_owned=True, session_key="dashboard:t"
+                ).params.get("mcpServers")
+                if mirror
+                else translated.servers
+            ) or []
+        sent = _by_name(wire)["probe"]["env"]
+        found, _ = warn_unset_env_placeholders(
+            translated.agent_spec,
+            wire,
+            backend=backend,
+            agent="kirocrew",
+            child_env=(),
+            session_env=own if held_by == "session" else None,
+        )
+    kept_reference = sent == [{"name": "PROBE_URL_KIRO", "value": "${" + _NAME + "}"}]
+    assert kept_reference == (backend == ACP_BACKEND_GOOSE)
+    assert bool(found) == kept_reference
 
 
 class _Stop(Exception):
