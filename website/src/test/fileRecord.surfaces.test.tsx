@@ -56,6 +56,7 @@ function drawWith(registry: Parameters<typeof resolveRenderer>[1], content: stri
 
 const VALID: Array<[string, string]> = [
   ['full record', JSON.stringify({ filename: 'report q3.pdf', size: 2048, content_type: 'application/pdf', description: 'Quarterly report' })],
+  ['UNC path', JSON.stringify({ filename: 'a.pdf', path: String.raw`\\server\share\outbox\a.pdf` })],
   ['filename only', JSON.stringify({ filename: 'report.pdf' })],
   ['empty optional strings and zero size', JSON.stringify({ filename: 'report.pdf', content_type: '', description: '', size: 0 })],
   ['extra server field (path)', JSON.stringify({ filename: 'report.pdf', path: '/tmp/outbox/report.pdf' })],
@@ -85,10 +86,23 @@ describe('parseFileRecord', () => {
     expect(file!.filename).toBe((JSON.parse(content) as { filename: string }).filename)
   })
 
-  it('keeps only the card fields', () => {
-    expect(parseFileRecord(JSON.stringify({ filename: 'a.pdf', path: '/x', size: 1 })))
-      .toEqual({ filename: 'a.pdf', size: 1, content_type: undefined, description: undefined })
+  it('keeps only the card fields, path included', () => {
+    expect(parseFileRecord(JSON.stringify({ filename: 'a.pdf', path: '/x', size: 1, extra: 'y' })))
+      .toEqual({ filename: 'a.pdf', size: 1, content_type: undefined, description: undefined, path: '/x' })
+    expect(parseFileRecord(JSON.stringify({ filename: 'a.pdf', path: 'C:\\o\\a.pdf' }))?.path).toBe('C:\\o\\a.pdf')
   })
+
+  it.each([String.raw`\\server\share\outbox\a.pdf`, String.raw`\\server\shared files\a.pdf`])(
+    'preserves the UNC path %s', path => {
+      expect(parseFileRecord(JSON.stringify({ filename: 'a.pdf', path }))?.path).toBe(path)
+    })
+
+  it.each([['root-relative Windows', String.raw`\outbox\a.pdf`], ['drive-relative Windows', 'C:a.pdf'], ['relative', 'outbox/a.pdf'], ['empty', ''], ['numeric', 7], ['null', null]])(
+    'drops a %s path but keeps the card', (_name, path) => {
+      const file = parseFileRecord(JSON.stringify({ filename: 'a.pdf', path }))
+      expect(file).not.toBeNull()
+      expect(file).not.toHaveProperty('path')
+    })
 
   it.each(INVALID)('rejects %s', (_name, content) => {
     expect(parseFileRecord(content)).toBeNull()

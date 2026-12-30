@@ -734,9 +734,19 @@ Transcribe bills per second of audio, so the socket is refused before the client
 is constructed and before any audio is read, and the refusal is reported over the
 same `error` frame as every other setup failure so the audit pair stays balanced.
 The grant is recorded per profile, per region and per resolved account in
-`aws_service_consent.json` under the data home, which sits on the read and write
-keystone floor, so the agent can neither read the record nor grant itself
-permission to spend. The authenticated dashboard is the only writer: there is
+`aws_service_consent.json` under the data home. The leaf is on the file tools'
+read and write floor (`security._CREW_SECRET_LEAVES`) and is a `READONLY` leaf of
+the OS sandbox (`sandbox._CREW_READONLY_LEAVES`), not a hidden one: a first-class
+harness's sandboxed shell can read the record and cannot write it through that
+mount, and the credential mask keeps it from an enforced harness's child
+(`sandbox._CREW_CHILD_WITHHELD_LEAVES`). The store has no endorsed copy
+(`loosening_provenance.PROTECTED_LEAVES` does not list it), and a shell command
+is not path-matched, so where no Kiro Crew sandbox wraps the shell (native
+Windows for a harness that runs unconfined there, KAS, the default, among them,
+and `agent.sandbox` `off`) the shell can write the file, and `is_granted` and
+`authorize` accept a row that names the profile, the region and the account the
+profile resolves to. There the tool approval of the writing command is what
+stands before the grant. The authenticated dashboard is the only writer: there is
 deliberately no CLI verb, because a terminal command that records a grant on
 request is a grant an automated caller can take.
 

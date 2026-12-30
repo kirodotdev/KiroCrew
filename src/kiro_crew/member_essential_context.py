@@ -28,6 +28,7 @@ from kiro_crew.frontmatter import STEERING_LOADER, split_frontmatter
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink, validate_file_path
 from kiro_crew.platform_compat import first_linked_ancestor, is_link_or_junction
 from kiro_crew.session_work_dir import DERIVED_NAME_RE
+from kiro_crew.steering_selection import file_match_selected, guide_mentions, selection_pointer
 from kiro_crew.validation import is_registered_agent_name
 
 logger = logging.getLogger(__name__)
@@ -1262,7 +1263,13 @@ def documents_for_member(
     # Source labels of steering documents in *documents*, in the order added: the
     # last one gives its slot to a member's own source when the cap is reached.
     steering_sources: list[str] = []
+    # For _finish: the bodies behind the pointers, and each path offered as steering.
+    pointed: dict[str, str] = {}
+    steering_paths: set[Path] = set()
     project_root = _admitted_project_root(project)
+    project_spellings = (
+        (os.path.abspath(project), str(project_root)) if project and project_root else ()
+    )
 
     def _mark_core(source: str) -> None:
         # A core source is never evicted: a steering file reused as the persona
@@ -1272,7 +1279,7 @@ def documents_for_member(
         # document's label is the one marked core.
         target = os.path.normcase(os.path.abspath(source))
         for label in list(steering_sources):
-            if os.path.normcase(os.path.abspath(label)) == target:
+            if os.path.normcase(os.path.abspath(label.removesuffix("#selection"))) == target:
                 steering_sources.remove(label)
                 if core_sources_out is not None:
                     core_sources_out.add(label)
@@ -1310,6 +1317,17 @@ def documents_for_member(
             raise MemberEssentialContextError(f"Essential source {path}: too many documents")
 
     def _finish() -> list[tuple[str, str]]:
+        guides = [Path(source.removesuffix("#selection")) for source, _ in documents]
+        stems = {guide.stem for guide in guides if Path(os.path.abspath(guide)) in steering_paths}
+        named = guide_mentions(trigger_text, stems) if pointed else set()
+        for index, (source, _) in enumerate(documents):
+            guide = source.removesuffix("#selection")
+            if guide in pointed and Path(guide).stem in named:
+                documents[index] = (guide, pointed[guide])
+                if source in steering_sources:
+                    steering_sources[steering_sources.index(source)] = guide
+                elif core_sources_out is not None and source in core_sources_out:
+                    core_sources_out.add(guide)
         # A native-only read lists what the host itself loads; the note is not
         # a host-native source, so it rides only in the essentials envelope.
         # Normalized the way ``add`` deduplicates (``abspath`` and ``normcase``),
@@ -1355,6 +1373,8 @@ def documents_for_member(
         body: str | None = None,
         outside_ok: bool = False,
     ) -> None:
+        if steering:
+            steering_paths.add(Path(os.path.abspath(path)))
         if Path(os.path.abspath(path)) in seen:
             return
 
@@ -1403,28 +1423,9 @@ def documents_for_member(
             inclusion = _steering_inclusion(fields, path)
             if inclusion in _CONDITIONAL_INCLUSIONS:
                 if conditional_index:
-                    import hashlib
-                    import re
-
-                    named = bool(
-                        re.search(
-                            r"(?<![\w-])#" + re.escape(path.stem) + r"(?![\w-])", trigger_text
-                        )
-                    )
-                    pattern = fields.get("fileMatchPattern", "").strip()
-                    file_selected = (
-                        inclusion == "filematch"
-                        and bool(pattern)
-                        and any(
-                            fnmatch.fnmatchcase(token, pattern)
-                            or (
-                                pattern.startswith("**/")
-                                and fnmatch.fnmatchcase(token, pattern[3:])
-                            )
-                            for token in re.findall(r"[\w./\\-]+", trigger_text)
-                        )
-                    )
-                    if named or file_selected:
+                    if inclusion == "filematch" and file_match_selected(
+                        fields.get("fileMatchPattern", "").strip(), trigger_text, project_spellings
+                    ):
                         if _full():
                             return
                         seen.add(Path(os.path.abspath(path)))
@@ -1432,26 +1433,14 @@ def documents_for_member(
                         steering_sources.append(str(path))
                         return
 
-                    condition = {
-                        "manual": f"Only when the user explicitly requests #{path.stem} or this guide.",
-                        "filematch": "Only before working on a file matching fileMatchPattern; an empty pattern never matches.",
-                        "auto": "Only when the description is relevant to the current task; an empty description requires an explicit request.",
-                    }[inclusion]
                     if _full():
                         return
                     documents.append(
-                        (
-                            f"{path}#selection",
-                            "CONDITIONAL GUIDE, NOT ACTIVE INSTRUCTIONS. "
-                            + condition
-                            + f"\nRead {path} with the file tool when that condition holds, then apply its full current contents."
-                            + f"\nDescription: {fields.get('description', '')}"
-                            + f"\nfileMatchPattern: {fields.get('fileMatchPattern', '')}"
-                            + f"\nContent version: {hashlib.sha256(body.encode('utf-8')).hexdigest()}",
-                        )
+                        (f"{path}#selection", selection_pointer(path, inclusion, fields, body))
                     )
                     steering_sources.append(f"{path}#selection")
                     seen.add(Path(os.path.abspath(path)))
+                    pointed[str(path)] = body
                 return
         if not steering:
             _make_room(path, refuse=True)

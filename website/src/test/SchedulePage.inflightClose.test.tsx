@@ -6,6 +6,7 @@ import SchedulePage from '../pages/SchedulePage'
 import { NavigationLeaveGuardProvider, useMayLeaveForNavigation, useNavigationStakeNow } from '../components/NavigationLeaveGuard'
 import { ApiError } from '../api/apiError'
 import { ERROR_HANDOFF_KEY, attachReport, buildErrorReport } from '../utils/errorReport'
+import { triggerCronRefresh } from '../store/dashboardSlice'
 import type { CronJob } from '../types'
 
 // The Schedule page's job dialog while a save is in flight (#10307). A POST
@@ -171,6 +172,18 @@ describe('SchedulePage job dialog while a save is in flight', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 
+  it('asks nothing when only somebody else changed the job under an untouched form', async () => {
+    const { api } = await import('../api/client')
+    const { store } = renderWithProviders(<SchedulePage />)
+    fireEvent.click(await screen.findByText('Nightly report'))
+    await screen.findByRole('dialog', { name: 'Nightly report' })
+    vi.mocked(api).crons.mockResolvedValue({ jobs: [mkJob({ name: 'Renamed', message: 'other words' })] })
+    act(() => { store.dispatch(triggerCronRefresh()) })
+    const dialog = await screen.findByRole('dialog', { name: 'Renamed' })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
   it('asks before an edit is dropped, and asks nothing while its save is in flight', async () => {
     const { api } = await import('../api/client')
     vi.mocked(api).updateCron.mockImplementationOnce(() => new Promise(() => {}))
@@ -180,7 +193,7 @@ describe('SchedulePage job dialog while a save is in flight', () => {
     const name = within(dialog).getByLabelText('Name', { selector: 'input' })
     fireEvent.change(name, { target: { value: 'Nightly digest' } })
     fireEvent.keyDown(name, { key: 'Escape' })
-    await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })
+    expect(await screen.findByRole('dialog', { name: 'Discard unsaved changes?' })).toHaveAccessibleDescription('Your changes to this schedule have not been saved and will be lost.')
     fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
 
     fireEvent.click(await within(dialog).findByRole('button', { name: 'Save' }))
