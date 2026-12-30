@@ -21980,6 +21980,7 @@
       "bot_channels_status_credentials_rejected": "Sin conectar: WeCom rechazó este Bot ID o Secret. Ábrelo, revisa el Bot ID y el Secret y guarda.",
       "bot_channels_status_same_bot_twice": "Sin conectar: {{name}} ya usa este Bot ID. Escribe aquí otro Bot ID.",
       "bot_channels_status_unreachable": "No se puede conectar con WeCom. Reintentando.",
+      "bot_channels_status_unreachable_slack": "No se puede conectar con Slack. Reintentando.",
       "bot_channels_wecom_hears_nobody": "Conectado, pero aún no escucha a nadie. Escribe a este Bot en WeCom: tu ID aparecerá aquí.",
       "bot_channels_wecom_refused": "No está en la lista: {{id}}, {{ago}}",
       "bot_channels_wecom_add": "Añadir",

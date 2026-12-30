@@ -216,6 +216,7 @@ class TestScenarioReviewRetrySuccessGetsReview:
             patch("kiro_crew.task_executor.self_review", side_effect=_mock_review),
             patch("kiro_crew.task_executor.git_coord") as mock_gc,
         ):
+            mock_gc.left_run_branch = AsyncMock(return_value=False)
             mock_gc.commit_step = AsyncMock(return_value="abc123")
             mock_gc.revert_step = AsyncMock()
             result = await runner._execute_single_task(run, run.tasks[0], "hist")
@@ -391,8 +392,11 @@ class TestScenarioGitCommitAfterReviewRetry:
             patch("kiro_crew.task_executor.self_review", side_effect=_review),
             patch("kiro_crew.task_executor.git_coord") as mock_gc,
         ):
+            mock_gc.left_run_branch = AsyncMock(return_value=False)
             mock_gc.commit_step = AsyncMock(side_effect=_mock_commit)
             mock_gc.revert_step = AsyncMock()
+            mock_gc.snapshot = AsyncMock(return_value="tip")
+            mock_gc.re_run_needs_review = AsyncMock(return_value=False)
             result = await runner._execute_single_task(run, run.tasks[0], "hist")
 
         assert result is True
@@ -572,7 +576,7 @@ class TestScenarioBuildStepPromptFallback:
         step = Step(index=1, title="Next", description="d")
         run.tasks = [step]
 
-        with patch("kiro_crew.task_executor.git_coord") as mock_gc:
+        with patch("kiro_crew.task_prompt.git_coord") as mock_gc:
             mock_gc.get_state_summary = AsyncMock(
                 return_value="## Git Log\n```\nabc1234 step 1: setup\n```"
             )

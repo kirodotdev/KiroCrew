@@ -219,6 +219,7 @@ class TaskRunner:
     cancel_paused = _run_lifecycle.cancel_paused
     pause = _run_lifecycle.pause
     _ensure_resumable_workspace = _run_lifecycle._ensure_resumable_workspace
+    _finalize_git = _run_lifecycle._finalize_git
 
     def __init__(
         self,
@@ -576,10 +577,7 @@ class TaskRunner:
                         await self._apersist_runs()
                         await self._taskq_end_run(run)
                         if run.branch_name and not workspace_lost:
-                            try:
-                                await git_coord.finalize(run)
-                            except Exception:
-                                logger.debug("Git finalize failed", exc_info=True)
+                            await self._finalize_git(run)
                         await self._workflow_finalize(run)
                         if self._consolidator:
                             self._consolidator.maybe_consolidate(history_key)
@@ -753,10 +751,7 @@ class TaskRunner:
                         await self._apersist_runs()
                         await self._taskq_end_run(run)
                         if run.branch_name and not workspace_lost:
-                            try:
-                                await git_coord.finalize(run)
-                            except Exception:
-                                logger.debug("Git finalize failed", exc_info=True)
+                            await self._finalize_git(run)
                         await self._workflow_finalize(run)
                         if self._consolidator:
                             self._consolidator.maybe_consolidate(history_key)

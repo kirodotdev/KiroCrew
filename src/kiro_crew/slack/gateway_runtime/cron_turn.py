@@ -196,6 +196,8 @@ async def _cron_run_single(
     _deny_hits: list[tuple[str, str, bool]] = []
     # KAS background jobs: this run reads its own (``agent_sdk.background_settle``).
     from kiro_crew.agent_sdk import background_settle as _jobs_settle
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.agent_sdk import held_job_notices
     from kiro_crew.cron_service import held_fires as _held_fires
 
     _jobs_admitted = False
@@ -653,13 +655,14 @@ async def _cron_run_single(
             settle_turn(self.sessions, session_key)
             await _hook_turn.stop(result_text)
             _stop_hook_fired = True
-            # The text a failed wake turn streamed: the run's verdict is the failure,
-            # and its text stays in the result.
-            _failed_wake: list[str] = []
+            # What each turn after the prompt streamed, in order. A failed one's text stays
+            # in the result too, also where the failure is the run's verdict.
+            _wake_said: list[str] = []
             # Each landed wake's reply, empty ones too: its Stop hook fires after the wait.
             _landed_wakes: list[str] = []
 
-            async def _read_wake() -> str:
+            async def _wake_turn(prompt: str = "") -> None:
+                """Read the pending turn a job's end started, or send *prompt* and read its."""
                 nonlocal _carried_credits, _jobs_usage, _jobs_stats
                 from kiro_crew.llm_helpers_parts.turn_usage import _billing_stats, _sum_usage
 
@@ -672,28 +675,44 @@ async def _cron_run_single(
                 _turn_stop["reason"] = _jobs_settle.WAKE_UNFINISHED
                 try:
                     text, more = await _cron_stream_with_posttoken_resume(
-                        client, "", agent_started=True, **_turn_kwargs
+                        client, prompt, agent_started=not prompt, in_wait=True, **_turn_kwargs
                     )
                 except (Exception, asyncio.CancelledError) as _wake_exc:
                     # What a timed-out or cut turn streamed first stays in the result,
                     # and a cut continuation's earlier prompts stay billed.
-                    _failed_wake.append(str(getattr(_wake_exc, "partial_output", "") or ""))
+                    _wake_said.append(str(getattr(_wake_exc, "partial_output", "") or ""))
                     _cut_credits = getattr(_wake_exc, "carried_credits", None)
                     if isinstance(_cut_credits, (int, float)) and _cut_credits:
                         _carried_credits = (_carried_credits or 0.0) + _cut_credits
                     raise
                 if more:
                     _carried_credits = (_carried_credits or 0.0) + more
+                _wake_said.append(text)
+                if stop_reason_landed(_turn_stop["reason"]):
+                    # A landed wake keeps what it received inline; the next is its own.
+                    # Its Stop hook fires once the wait is over, outside its cutoff.
+                    _landed_wakes.append(text)
+                    note_turn_landed(self.sessions, session_key)
+                    settle_turn(self.sessions, session_key)
+
+            async def _read_wake() -> str:
+                """One wake, gone on from when it failed; its text is in ``_wake_said``."""
+                await _wake_turn()
+                _ended = _turn_stop["reason"]
+                if held_job_notices.news_lost(
+                    bt.provider_session(client)[0], _ended, landed=stop_reason_landed(_ended)
+                ):
+                    # KAS starts nothing again for that end: a prompt in the same session
+                    # goes on from it, its failures retried as any cron prompt's.
+                    settle_turn(self.sessions, session_key)
+                    await asyncio.sleep(_jobs_settle.FAILED_WAKE_SETTLE_SECS)
+                    if _jobs_settle.turn_pending(client):
+                        return ""  # another job's turn came first: its end decides
+                    await _wake_turn(_jobs_settle.FAILED_WAKE_PROMPT)
                 if not stop_reason_landed(_turn_stop["reason"]):
                     # This failure is the run's verdict: no later turn reads over it.
-                    _failed_wake.append(text)
                     raise RuntimeError(f"the turn ended {_turn_stop['reason'] or 'early'}")
-                # A landed wake keeps what it received inline; the next is its own.
-                # Its Stop hook fires once the wait is over, outside its cutoff.
-                _landed_wakes.append(text)
-                note_turn_landed(self.sessions, session_key)
-                settle_turn(self.sessions, session_key)
-                return text
+                return ""
 
             def _unsettled() -> None:
                 # Jobs stopped or a turn left unread: the run did not finish. A wake's
@@ -706,7 +725,7 @@ async def _cron_run_single(
                     _turn_stop["reason"] = _jobs_settle.WAKE_UNFINISHED
 
             _until, _margin = _held_fires.background_jobs_until(job)
-            _wake_texts, _jobs_stopped = await _jobs_settle.read_wakes(
+            _, _jobs_stopped = await _jobs_settle.read_wakes(
                 session_key,
                 client,
                 _until,
@@ -730,9 +749,7 @@ async def _cron_run_single(
             except asyncio.TimeoutError:
                 logger.warning("Cron '%s': a wake turn's Stop hook ran out of time", job.name)
             _jobs_note = _jobs_stopped
-            result_text = "\n\n".join(
-                part for part in (result_text, *_wake_texts, *_failed_wake) if part
-            )
+            result_text = "\n\n".join(part for part in (result_text, *_wake_said) if part)
         elif _jobs_on:
             # Nothing to wait for; a job whose engine stopped is still named, and the
             # run, its outcome unknown, did not finish (a failure already known stays).

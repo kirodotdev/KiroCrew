@@ -590,7 +590,7 @@ The mechanism, when on:
   write (a recovery or Continue continuation, the synthesis prompt, an MCP
   App's message), which then matches and selects nothing. The headless callers
   that wrap a request in Kiro Crew's own text pass the request alone: a
-  task-runner step its own title and description (`task_executor.task_trigger_text`,
+  task-runner step its own title and description (`task_prompt.task_trigger_text`,
   not the role text, the plan's other steps, the spec or the instructions), a
   task decomposition the spec, a workflow authoring turn the intent (through
   `WorkflowScope.prompt`, not the authoring instructions or the reference

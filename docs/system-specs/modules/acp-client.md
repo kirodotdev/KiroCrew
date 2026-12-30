@@ -5282,7 +5282,10 @@ with background jobs on read such a turn. Design record:
   chat is paused, or `interrupted_job_turns.may_start` refuses it (a chat whose jobs someone
   other than its owner may have started, an app's chat). A `spawn_run` run goes on in the same
   session with the same prompt (`subagent_manager/turn_support.failed_wake`), and its error
-  goes to its parent as any prompt's does. A cron run ends as unfinished and says so. A
+  goes to its parent as any prompt's does. A cron run goes on in the same
+  session with the same prompt (`_read_wake` in `slack/gateway_runtime/cron_turn.py`), its
+  failures retried and its time bounded as those of the job's own prompt; when these are
+  spent, the run ends as unfinished and says so. A
   native Slack thread goes on in the same reply with the same prompt, its transient failures
   retried within a dashboard turn's bounds, and posts that the turn could not finish when
   these are spent (`slack/failed_wake.py`).
