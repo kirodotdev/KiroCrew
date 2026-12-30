@@ -148,7 +148,8 @@ export function KasRunCard({
         <div className="ml-auto">{controls}</div>
       </header>
 
-      {row.blocking ? (
+      {/* A run parked on its question says so in the pause line below. */}
+      {row.blocking && !(row.blocking.kind === 'question' && row.pause?.reason === 'awaiting_input') ? (
         <p className="m-0 text-[12px] text-warn flex items-center gap-1.5">
           <AlertTriangle className="lucide-inline" />
           {row.blocking.kind === 'question'

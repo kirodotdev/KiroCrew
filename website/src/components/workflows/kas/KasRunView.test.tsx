@@ -286,6 +286,14 @@ describe('KasRunCard — reconnect and chat', () => {
     noButton(/open chat/i)
     expect(screen.getByText(/needs you: review/i)).toBeInTheDocument()
   })
+
+  it('a run parked on its question says once that the step needs the person', () => {
+    const blocking = { nodeId: 'review', label: 'wf-coder', kind: 'question' as const, sessionId: 's', toolCallId: null }
+    const pause = { reason: 'awaiting_input', nodeId: 'review', message: null }
+    renderWithProviders(<KasRunCard row={kasRow({ status: 'paused', blocking, pause, controls: kasControls({ primary: 'open', needsAttention: true }) })} approvals={[]} />)
+    expect(screen.getByText(/review needs you\./i)).toBeInTheDocument()
+    expect(screen.queryByText(/needs you: review/i)).toBeNull()
+  })
 })
 
 describe('KasRunCard: each failure under the notice, titled', () => {
