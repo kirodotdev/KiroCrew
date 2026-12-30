@@ -10509,7 +10509,11 @@ steer also tells the engine it came from automation, not the person
 from `steer_retract` too): `agent_sdk/steer_origin.steer_params` adds `origin`
 to kiro's `_session/steer` params only when it is not `user`, KAS then frames
 the text as from the host application, and every other steer transport ignores
-it. A running turn whose
+it. Nor is the wake a person stepping in, unread
+(`steer_wire_origin.person_pending_steers`) or requeued
+(`steer_queue._queue_entry_is_orchestration`): when the turn is cut after output,
+its continue still runs, and the requeued wake runs behind it, as a script cron's or
+a resource wake does. A running turn whose
 `steering_consumed` echo settles that steer adopts the wake as its `_wake_cycle`
 (the newest, last-sent one when one echo settles several), replacing a cycle it
 already carries (the steer names the slot's live loop at its current
