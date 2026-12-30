@@ -1338,6 +1338,8 @@ class KasWorkflowRouter:
             # The parent names the run's chat (slot_of): the session it started under.
             state = {"parentSessionId": session_id, **state}
             self.mirror.apply_load({"workflowId": workflow_id, "state": state})
+            # Shown before the start answers: a refused or lost start leaves the run.
+            self.revision += 1
         await self._call(runtime, wire.METHOD_INVOKE, {"workflowId": workflow_id})
         self.revision += 1
         return self._row(workflow_id) or {"workflowId": workflow_id}
