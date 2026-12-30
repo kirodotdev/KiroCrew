@@ -60,3 +60,119 @@ async def test_an_uninstall_is_forgotten_after_the_lock_when_another_change_fail
     assert "gone" not in _read_global(sandbox)
     forget.assert_awaited_once_with(["gone"])
     assert under_lock == [False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (OSError("disk full"), 500),
+        (PermissionError("busy"), 503),
+        (mcp_mod.SharedAgentHomeRefused("claimed"), 409),
+    ],
+    ids=["write-failed", "busy", "not-owned"],
+)
+async def test_a_remove_whose_spec_sync_fails_still_forgets_the_removed_server(
+    sandbox: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, error: Exception, status: int
+) -> None:
+    """The entry is already gone from mcp.json when the kirocrew.json sync fails, so
+    the owner's sign-in record and grant are forgotten as on success."""
+    _write_global(sandbox, {"srv": {"command": "x"}})
+    monkeypatch.setattr(
+        _shared, "_capability_manager", lambda: MagicMock(**{"available.return_value": False})
+    )
+
+    def _fail(*a: object, **k: object) -> None:
+        raise error
+
+    monkeypatch.setattr(mcp_mod, "_sync_mcp_to_agent", _fail)
+    held: list[bool] = []
+
+    class _Lock:
+        async def __aenter__(self) -> None:
+            held.append(True)
+
+        async def __aexit__(self, *a: object) -> None:
+            held.pop()
+
+    monkeypatch.setattr(mcp_mod, "_get_mcp_lock", _Lock)
+    under_lock: list[bool] = []
+    forget = AsyncMock(side_effect=lambda names: under_lock.append(bool(held)))
+    monkeypatch.setattr(mcp_mod, "_forget_owner_servers", forget)
+
+    resp = await mcp_mod.api_mcp_remove(_request({"name": "srv"}))
+
+    assert resp.status == status
+    assert "srv" not in _read_global(sandbox)
+    forget.assert_awaited_once_with(["srv"])
+    assert under_lock == [False]
+
+
+@pytest.mark.asyncio
+async def test_a_remove_whose_store_write_fails_after_the_global_one_forgets_the_server(
+    sandbox: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_global(sandbox, {"srv": {"command": "x"}})
+    monkeypatch.setattr(
+        _shared, "_capability_manager", lambda: MagicMock(**{"available.return_value": False})
+    )
+
+    def _boom(*a: object, **k: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(mcp_mod, "_remove_kirocrew_entry", _boom)
+    forget = AsyncMock()
+    monkeypatch.setattr(mcp_mod, "_forget_owner_servers", forget)
+
+    with pytest.raises(mcp_mod.McpConfigWriteFailed):
+        await mcp_mod.api_mcp_remove(_request({"name": "srv"}))
+
+    assert "srv" not in _read_global(sandbox)
+    forget.assert_awaited_once_with(["srv"])
+
+
+@pytest.mark.asyncio
+async def test_a_failed_sync_for_a_server_no_file_held_forgets_nothing(
+    sandbox: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_global(sandbox, {})
+    monkeypatch.setattr(
+        _shared, "_capability_manager", lambda: MagicMock(**{"available.return_value": False})
+    )
+
+    def _fail(*a: object, **k: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(mcp_mod, "_sync_mcp_to_agent", _fail)
+    forget = AsyncMock()
+    monkeypatch.setattr(mcp_mod, "_forget_owner_servers", forget)
+
+    resp = await mcp_mod.api_mcp_remove(_request({"name": "ghost"}))
+
+    assert resp.status == 500
+    forget.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_uninstall_refused_at_the_spec_still_forgets_the_server(
+    sandbox: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The purge strips the sources before the rendered spec refuses, so the
+    cleanup forgets the server like any other uninstall."""
+    _write_global(sandbox, {"gone": {"command": "y"}})
+    monkeypatch.setattr(mcp_mod, "_get_mcp_lock_sync", contextlib.nullcontext)
+    monkeypatch.setattr(
+        _shared, "_capability_manager", lambda: MagicMock(**{"available.return_value": False})
+    )
+
+    def _refuse(*a: object, **k: object) -> None:
+        raise mcp_mod.SharedAgentHomeRefused("claimed")
+
+    monkeypatch.setattr(mcp_mod, "_purge_server_config", _refuse)
+    forget = AsyncMock()
+    monkeypatch.setattr(mcp_mod, "_forget_owner_servers", forget)
+
+    resp = await mcp_mod.api_mcp_apply(_request({"changes": [{"name": "gone", "uninstall": True}]}))
+
+    assert resp.status == 409
+    forget.assert_awaited_once_with(["gone"])
