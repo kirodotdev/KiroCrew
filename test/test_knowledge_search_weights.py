@@ -38,6 +38,13 @@ class TestKnowledgeSearchWeights(unittest.TestCase):
             self.store.add_item(f"Semantic Neighbour {n}", f"related prose {n}", "doc")
             for n in range(4)
         ]
+        # Give deterministic timestamps so equal-RRF ties do not depend on clock granularity.
+        for idx, item_id in enumerate([self.kw_id, self.gr_id, *self.vec_ids], start=1):
+            self.store.db.execute(
+                "UPDATE items SET updated_at = ? WHERE id = ?",
+                (f"2026-01-01T00:00:0{idx}Z", item_id),
+            )
+        self.store.db.commit()
         yield
         self.store.close()
 
