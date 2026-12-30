@@ -71,6 +71,7 @@ def _cron_defs_from_manifest(
                 "message": cron.message,
                 "command": cron.command,
                 "script": cron.script,
+                "hook": cron.hook,
                 "app": app_name,
                 "agent_sequence": cron.agent_sequence,
                 "env": cron.env,
@@ -242,6 +243,7 @@ _MANIFEST_OWNED_CRON_KEYS: tuple[str, ...] = (
     "strict_schedule",
     "auto_pause_after_failures",
     "alert_after_failures",
+    "hook",
 )
 
 
@@ -255,6 +257,7 @@ _LATE_KEY_DEFAULTS: dict[str, Any] = {
     "strict_schedule": False,
     "auto_pause_after_failures": None,
     "alert_after_failures": None,
+    "hook": "",
 }
 
 
@@ -338,7 +341,7 @@ def _manifest_job_fields(
     script, resolved) values, ``folder_id`` the resolved Schedule-page folder.
     ``enabled`` is not here: see ``_MANIFEST_OWNED_CRON_KEYS``.
     """
-    return dict(
+    fields = dict(
         message=cron_def.get("message", ""),
         every_secs=cron_def.get("every"),  # JSON "every" -> Python "every_secs"
         cron_expr=cron_def.get("cron_expr"),
@@ -365,6 +368,10 @@ def _manifest_job_fields(
         folder_id=folder_id,
         app_manifest_digest=digest,
     )
+    # Only when set, so every other job's create is called as before.
+    if cron_def.get("hook"):
+        fields["hook"] = cron_def["hook"]
+    return fields
 
 
 #: The definition keys ``CronService.update_job`` has no branch for. They are the
@@ -373,7 +380,7 @@ def _manifest_job_fields(
 #: job the way the app-kit manifest reference says it does, when the job is
 #: recreated: a disable and enable of the app, or a code reload of a hook app
 #: (``retire_app_crons_for_reload``).
-_CREATE_ONLY_CRON_KEYS: tuple[str, ...] = ("command", "script", "agent_sequence", "env")
+_CREATE_ONLY_CRON_KEYS: tuple[str, ...] = ("command", "script", "agent_sequence", "env", "hook")
 
 
 #: Manifest key -> the ``CronSDK.update_job_async`` keyword(s) it is applied
@@ -483,12 +490,14 @@ async def _resync_app_cron(
         "script": job.script or "",
         "agent_sequence": list(job.agent_sequence or []),
         "env": dict(job.env or {}),
+        "hook": job.hook or "",
     }
     vetted = {
         "command": command or "",
         "script": script or "",
         "agent_sequence": list(cron_def.get("agent_sequence") or []),
         "env": dict(cron_def.get("env") or {}),
+        "hook": cron_def.get("hook") or "",
     }
 
     current = _stamp_digests(cron_def)
@@ -527,8 +536,11 @@ async def _resync_app_cron(
     # build_job clamps it, with cron_expr winning over every as build_job has it
     # win.
     if "timeout_secs" in update_kwargs:
+        from kiro_crew.cron_service.model import HOOK_JOB_DEFAULT_TIMEOUT_SECS
+
         update_kwargs["timeout_secs"] = int(
-            update_kwargs["timeout_secs"] or cron_seams._JOB_TIMEOUT_SECS
+            update_kwargs["timeout_secs"]
+            or (HOOK_JOB_DEFAULT_TIMEOUT_SECS if job.hook else cron_seams._JOB_TIMEOUT_SECS)
         )
     # The update gate reads None as "leave it", so an entry that dropped one of
     # the two failure limits sends the default the create path would have stored.
@@ -814,7 +826,8 @@ async def register_app_crons_with_service(
         if existing is None and name in deleted:
             continue
         digest = app_cron_manifest_digest(d)
-        if existing is not None and existing.app_manifest_digest == digest:
+        replacing = existing is not None and (existing.hook or "") != (d.get("hook") or "")
+        if existing is not None and not replacing and existing.app_manifest_digest == digest:
             # Built from the manifest entry on disk now, so nothing in it is
             # news: whatever differs on the job is a hand edit, and it stays.
             continue
@@ -924,7 +937,20 @@ async def register_app_crons_with_service(
             fields = _manifest_job_fields(
                 d, command=command, script=script, folder_id=folder_id, digest=digest
             )
-            if existing is not None:
+            enabled = bool(d.get("enabled", True))
+            if replacing and existing is not None:
+                # A change of kind (hook <-> other) is a new job; a pause carries over.
+                # shortcut: the create's own vets run on the new fields first, in
+                # memory, so a refused entry raises here and keeps the old job; a
+                # store failure between the removal and the create still loses the
+                # pause; upgrade to one locked replace in the store if that is ever seen.
+                enabled = enabled and existing.enabled and not existing.user_paused
+                cron_service._build_job(
+                    **sdk._add_job_kwargs(name, approval_mode="", enabled=enabled, **fields)
+                )
+                if not await sdk.remove_job_async(existing.id):
+                    continue
+            elif existing is not None:
                 how = await _resync_app_cron(
                     sdk,
                     existing,
@@ -950,7 +976,7 @@ async def register_app_crons_with_service(
             # authority.
             job = await sdk.add_job_if_absent_async(
                 name=name,
-                enabled=bool(d.get("enabled", True)),
+                enabled=enabled,
                 **fields,
             )
             if job is None:
@@ -960,7 +986,7 @@ async def register_app_crons_with_service(
             newly_registered.append(name)
             sel().log_api_access(
                 caller="app_bridge",
-                operation="app_cron_add_job",
+                operation="app_cron_kind_replaced" if replacing else "app_cron_add_job",
                 outcome="allowed",
                 resources=f"app={app_name} cron={name}",
             )
@@ -975,7 +1001,7 @@ async def register_app_crons_with_service(
             left_out.append(_left_out_line(name, existing, str(exc) or type(exc).__name__))
             sel().log_api_access(
                 caller="app_bridge",
-                operation="app_cron_add_job",
+                operation="app_cron_kind_replaced" if replacing else "app_cron_add_job",
                 outcome="failed",
                 resources=f"app={app_name} cron={name}",
                 error=str(exc),
@@ -1131,7 +1157,9 @@ async def retire_app_crons_for_reload(
     a changed ``command``/``script``/``env``/``agent_sequence`` (or a cleared
     ``message``) at once. A job with no readable stamp counts every key as
     changed, so it is recreated as well. A runtime job carries no stamp, so one
-    sharing a declared job's name is removed rather than kept.
+    sharing a declared job's name is normally removed. A change to or from a
+    hook job is the exception, even without a stamp: registration needs the
+    old job to carry its pause to the replacement.
 
     ``dropped_only`` is for an app update, which re-runs no ``on_startup`` and
     recreates no job: it removes only the stamped manifest jobs the installed
@@ -1162,6 +1190,8 @@ async def retire_app_crons_for_reload(
             return cron_def is not None or not job.app_manifest_digest
         if cron_def is None:
             return False
+        if (job.hook or "") != (cron_def.get("hook") or ""):
+            return True  # Registration replaces it and carries its pause.
         changed = _changed_manifest_keys(job, _stamp_digests(cron_def))
         return not _unapplicable_in_place(job, cron_def, changed)
 

@@ -122,6 +122,17 @@ def _vet_allowance(job: CronJob | None) -> int:
     return _gate_budget_allowance(job)
 
 
+#: What a hook job's run spends outside its hook's own ``timeout_secs``: the wait for
+#: its app's lifecycle lock (10 s) and the hook's start, with 10 s to spare, so the
+#: hook's timeout ends the run, not the deadline.
+HOOK_RUN_ALLOWANCE_SECS = 20
+
+
+def _hook_run_allowance(job: CronJob | None) -> int:
+    """Seconds added to a hook job's run deadline (``HOOK_RUN_ALLOWANCE_SECS``); 0 otherwise."""
+    return HOOK_RUN_ALLOWANCE_SECS if job is not None and job.hook else 0
+
+
 def effective_wake_budget(job: CronJob) -> int:
     """Seconds :meth:`CronService._execute_with_timeout` will allow this run.
 

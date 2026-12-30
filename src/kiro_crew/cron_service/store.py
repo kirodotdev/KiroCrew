@@ -481,6 +481,7 @@ def _job_from_record(j: dict[str, Any], *, warn_on_coercion: bool = True) -> Cro
         wait_for_host_sign_in=j.get("wait_for_host_sign_in") is not False,
         script=_selector_str("script"),
         command=_selector_str("command"),
+        hook=_selector_str("hook"),
         timeout=_guard_num("timeout", 0),
         secret_env=j.get("secret_env", {}),
         secret_env_pin=_guard_str("secret_env_pin"),
@@ -720,6 +721,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
         # The pause it caused. An earlier build keeps this field, and a pause of its own after a
         # resume is another one.
         record["routine_ended"] = j.user_pause_generation
+    if j.hook:
+        record["hook"] = j.hook
     if j.released_app_origin:
         record["released_app_origin"] = j.released_app_origin
     if j.owner_member_id or j.owner_approval_mode:

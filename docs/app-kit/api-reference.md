@@ -2606,6 +2606,44 @@ record is what the other routes read: `GET /api/spawn` lists, and
 `release` reach, only the runs your app started. Any other run id answers 404
 `task_scope_denied`, the same answer a run id that does not exist gets.
 
+#### Calling your own backend on a schedule (`hook`, level 129)
+
+Level 129. A cron job with `hook="on_schedule"` calls your app's own `backend.hooks.on_schedule(ctx, event)` in the Gateway on its schedule, with no model turn, command or script. Gate on `getattr(ctx, "sdk_level", 0) >= 129`. Declare the hook in `app.json` (`"backend": {"hooks": {"on_schedule": "backend.watch:on_schedule"}}`) and `"cron": true` under `permissions`.
+
+Make one from `app.json` (a `crons` entry with `"hook": "on_schedule"`, see [manifest-reference.md](manifest-reference.md#crons--cron-job-definitions)) or at runtime:
+
+```python
+await ctx.cron.add_job_if_absent_async(  # None when the job already exists
+    "evening-mix", "", cron_expr="0 19 * * *", timezone="America/Los_Angeles",
+    strict_schedule=True, hook="on_schedule", timeout_secs=180, enabled=False,
+)
+jobs = await ctx.cron.list_jobs_async(include_disabled=True)  # enabled reads the pause back
+job = next(j for j in jobs if j.name == "evening-mix")
+await ctx.cron.set_enabled_async(job.id, True)  # only when the person turns it on
+await ctx.cron.update_job_async(job.id, cron_expr="30 19 * * *")
+await ctx.cron.remove_job_async(job.id)
+```
+
+`add_job`, `add_job_async` and `add_job_if_absent_async` take `hook`. Pass `message=""` and no `agent`, `agent_sequence`, `command`, `script`, `env`, `approval_mode` or `timeout`, and leave `persistent_session` at its default; each of those raises `ValueError`, and so does any hook other than `"on_schedule"`. The schedule is `every_secs` or `cron_expr` (no one-time `at`), with `timezone`, `skip_dates`, `strict_schedule`, `enabled`, the two failure limits and `timeout_secs` as on any job. An update cannot change `hook` or set one of the refused fields.
+
+Only an app makes a hook job, for itself: the job is stamped `created_by: app:<name>` and runs that app's hook. The owner's `kirocrew cron add`, the `cron_add` tool and `POST /api/crons` (with or without an app token, answering 400 `hook_job_app_only`) refuse one.
+
+Each run calls the hook with this event, times in ISO 8601 UTC:
+
+```json
+{"event": "schedule", "job_id": "3f2a9c1d", "job_name": "evening-mix",
+ "scheduled_at": "2026-12-30T03:00:00Z", "fired_at": "2026-12-30T03:00:00Z",
+ "run_id": "9b1e...", "trigger": "schedule"}
+```
+
+`scheduled_at` is when the scheduler took the run (at its slot, up to one timer pass late, or when Run was pressed), `fired_at` when the run asked for the hook after any start delay (the hook itself may start up to 10 seconds later, while the app is being changed); `trigger` is `"schedule"` or `"manual"`; `run_id` is the run's id in the job's history.
+
+- **Timeout.** The hook gets `timeout_secs`: 1 to 600 seconds, 60 when unset. Past it the hook is cancelled and the run fails. Other app events keep their 30 seconds.
+- **Keep `on_schedule` well under `timeout_secs`.** A hook that overruns is cancelled, and your app is then marked as possibly still running code, because work the hook handed to a thread cannot be proven stopped: until Kiro Crew restarts, the owner cannot turn the app off, update it or uninstall it. A sync hook runs in a worker thread; while that thread is still running, the job's next run fails without calling the hook.
+- **Success** is the hook returning. **Failure** is the hook raising, timing out, or the app not being enabled, trusted or loaded. Like every job, the run first passes the fire-time gate (the app enabled, `capabilities.cron` on); a denial is filed without calling the hook. On a failure the run is filed failed and counts toward `alert_after_failures` and `auto_pause_after_failures`; a disabled or untrusted app's hook is not called. Nothing is delivered on success: write what the run made into your own store and push a [bell note](#backend-environment-variables) if the person should hear of it.
+- **Gateway only.** A hook job runs in the Gateway's scheduler. Run it from the Schedule page, `ctx.cron.run_job_async` or `kirocrew cron trigger`, which goes through the Gateway; a run in any other process fails, saying it runs in the Gateway.
+- **The owner's pause wins.** A job your manifest ships with `"enabled": false` starts paused; once the owner pauses or resumes it on the Schedule page, an update of your app does not change that.
+
 #### Watching something without paying for a model call (`kiro_crew.irq`)
 
 > **Provisional surface.** `kiro_crew.irq` has two in-tree probes: `gh_pr`

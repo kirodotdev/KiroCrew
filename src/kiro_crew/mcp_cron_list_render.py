@@ -390,7 +390,9 @@ def _json_folder(folder_id: str, names: dict[str, str]) -> dict[str, Any] | None
 
 
 def _job_kind(job: Any) -> str:
-    """Return 'script' / 'command' / 'agent' for a cron job."""
+    """Return 'hook' / 'script' / 'command' / 'agent' for a cron job."""
+    if getattr(job, "hook", ""):
+        return "hook"
     if getattr(job, "script", ""):
         return "script"
     if getattr(job, "command", ""):
