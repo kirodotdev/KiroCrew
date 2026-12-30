@@ -587,7 +587,11 @@ work ledger:
   note: call `work_brief` first, report at milestones and before stopping.
 - On KAS the two tools are granted under the governance ceiling: an authored
   `allowedTools` list is widened, and a spec without one gets an `allow` rule
-  in its `permissions` block. On the other hosts that take the mount (Claude Code, Codex,
+  in its `permissions` block. Where that block cannot carry the rule (beside a
+  `policies` bundle, or a block KAS refuses whole), the spec gets an
+  `allowedTools` list of the two refs instead. When that list would drop grants
+  the spec already holds (its `toolsSettings`, or allows its block relays), no
+  grant is added: the tools are mounted and ask on each call. On the other hosts that take the mount (Claude Code, Codex,
   OpenCode, MiMo Code, Goose, DeepSeek, Pi) a call is asked as any mounted tool
   is, under the session's approval mode.
 - strands, Copilot and Antigravity take no session-level mount; a worker there

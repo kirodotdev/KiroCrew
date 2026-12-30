@@ -468,6 +468,15 @@ class TestKasProjection:
         assert "kirocrew-work" in out["mcpServers"]
         assert worker_tools.mounted_tools(CHAT_KEY) == BOTH
 
+    def test_a_global_per_tool_switch_off_withholds_it(self, on):
+        """A ``disabledTools`` entry on the server leaves the spec as written, unrecorded."""
+        self._patch(on, narrowed=frozenset({("kirocrew-work", "work_report")}))
+        worker_tools.note_conductor_created(CHAT_KEY)
+        worker_tools.record_mount(CHAT_KEY, BOTH)
+        spec = {"tools": ["*"], "allowedTools": [], "mcpServers": {}}
+        assert mount.with_worker_tools(spec, "specialist", CHAT_KEY) is spec
+        assert worker_tools.mounted_tools(CHAT_KEY) is None
+
     def test_a_spec_with_no_allowlist_still_gets_the_grant(self, on):
         """Decision 5 on KAS: with no ``allowedTools`` list, an ``allow`` rule in
         ``permissions`` (never an added list, which would drop the author's own grants)."""
