@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import zipfile
+import zlib
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -17,6 +18,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
+from defusedxml.ElementTree import ParseError
 
 import kiro_crew.dashboard.handlers as handlers
 import kiro_crew.dashboard.handlers.files as files
@@ -268,6 +270,87 @@ class TestAnswers:
         monkeypatch.setattr(child, "MAX_REPLY_BYTES", 40)
         child._send({"result": "x" * 100})
         assert json.loads(capsys.readouterr().out) == {"error": "too_large"}
+
+
+def _expat_error(text: str, code: int) -> ParseError:
+    error = ParseError(f"{text}: line 1, column 0")
+    error.code, error.position = code, (1, 0)
+    return error
+
+
+_NO_MEMORY = pytest.mark.parametrize(
+    "failure",
+    [
+        MemoryError(),
+        _expat_error("out of memory", 1),
+        RuntimeError("XML_ParserCreate failed"),
+        zlib.error("Error -4 while decompressing data"),
+    ],
+    ids=["python", "expat", "expat-create", "zlib"],
+)
+
+
+class TestOutOfMemory:
+    """A part there was no memory to read is never answered as a part with no text."""
+
+    DECK = {"op": "deck", "ext": ".docx", "slide_walk": False, "max_chars": 999}
+    TEXT = {"op": "text", "max_chars": None, "layout": False}
+    BLOCKS = {"op": "blocks", "layout": False}
+
+    @staticmethod
+    def _docx_with(name: str, body: bytes) -> bytes:
+        buf = io.BytesIO(_docx("drawn"))
+        with zipfile.ZipFile(buf, "a") as zf:
+            zf.writestr(name, body)
+        return buf.getvalue()
+
+    @staticmethod
+    def _fail_on(monkeypatch, parser: str, marker: bytes, failure: Exception) -> None:
+        from defusedxml.ElementTree import fromstring
+
+        def parse(data):
+            if marker in data:
+                raise failure
+            return fromstring(data)
+
+        monkeypatch.setattr(parser, parse)
+
+    @_NO_MEMORY
+    def test_a_deck_member_fails_the_screen(self, monkeypatch, child, failure):
+        data = self._docx_with("word/header1.xml", b"<h>unscreened</h>")
+        self._fail_on(monkeypatch, "defusedxml.ElementTree.fromstring", b"unscreened", failure)
+        assert child.answer(self.DECK, data).get("error") == "memory"
+
+    @_NO_MEMORY
+    @pytest.mark.parametrize("part", ["word/numbering.xml", "word/styles.xml"])
+    def test_a_word_side_part_fails_the_document(self, monkeypatch, child, part, failure):
+        data = self._docx_with(part, b"<side/>")
+        self._fail_on(monkeypatch, "kiro_crew.doc_blocks._xml_fromstring", b"<side/>", failure)
+        for request in (self.TEXT, self.BLOCKS):
+            assert child.answer(request, data).get("error") == "memory"
+
+    @_NO_MEMORY
+    def test_a_word_body_is_not_an_empty_document(self, monkeypatch, child, failure):
+        self._fail_on(monkeypatch, "kiro_crew.doc_blocks._xml_fromstring", b"drawn", failure)
+        for request in (self.TEXT, self.BLOCKS):
+            assert child.answer(request, _docx("drawn")).get("error") == "memory"
+
+    @_NO_MEMORY
+    def test_a_workbook_read_part_way_is_not_a_short_one(self, monkeypatch, child, failure):
+        monkeypatch.setattr("kiro_crew.workbook_rows._walk", MagicMock(side_effect=failure))
+        request = dict(op="rows", stop_at=time.monotonic() + FALLBACK_TIMEOUT_SECS, stride=1)
+        request |= dict(max_chars=99, max_members=99, max_expanded_bytes=1 << 20)
+        assert child.answer(request, _xlsx(["a"])).get("error") == "memory"
+
+    @pytest.mark.parametrize("body", [b"<side><broken", b"\x00\x01 a font, not XML"])
+    def test_a_part_that_is_not_xml_is_still_passed_over(self, child, body):
+        data = self._docx_with("word/styles.xml", body)
+        assert "drawn" in child.answer(self.DECK, data)["result"]
+        assert child.answer(self.TEXT, data) == {"result": "drawn"}
+        assert "drawn" in json.dumps(child.answer(self.BLOCKS, data)["result"])
+
+    def test_another_library_s_error_1_is_not_a_memory_failure(self, child):
+        assert not child._is_memory_failure(_expat_error("internal error", 1))
 
 
 @pytest.fixture
