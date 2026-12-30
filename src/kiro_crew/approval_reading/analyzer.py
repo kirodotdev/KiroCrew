@@ -927,6 +927,7 @@ class _Shell(_Destroys):
         elif base == "export":
             for value in values:
                 variable = value.partition("=")[0].rstrip("+")
+                reading.odd = reading.odd or not safe_variable(variable)
                 if RUNS_PROGRAM.fullmatch(variable):
                     reading.configured = True
                     reading.unread(step, "u.unknown", name=variable)
@@ -962,7 +963,7 @@ class _Shell(_Destroys):
             not doubted
             and self.command_calm
             # A word the shell rewrites, a variable or ``xargs`` may undo the dry run.
-            and not reading.configured
+            and not reading.odd
             and all(map(_as_written_word, args))
             and "xargs" not in [w.raw for w in command.words]
             and (look := looks_only(base, values))

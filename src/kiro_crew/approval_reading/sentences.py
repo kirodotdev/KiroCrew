@@ -249,6 +249,11 @@ def _simple(key: str) -> Callable[[list[str], Context], list[Say]]:
     return say
 
 
+def _sort(values: list[str], context: Context) -> list[Say]:
+    _, files = _split(values, ("-t", "-k", "-o", "-S", "-T", "--output", "--field-separator"))
+    return _source(files, context, "d.order")
+
+
 #: ``uniq`` options whose next word is a number, not a file.
 UNIQ_VALUED = ("-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars")
 
@@ -710,7 +715,7 @@ _BY_PROGRAM: dict[str, Callable[[list[str], Context], list[Say]]] = {
     "sed": _sed,
     "awk": _filter,
     "jq": _filter,
-    "sort": _simple("d.order"),
+    "sort": _sort,
     "uniq": _uniq,
     "echo": _echo,
     "mkdir": _mkdir,

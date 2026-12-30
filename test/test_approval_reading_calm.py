@@ -1,0 +1,85 @@
+"""A line that says a command only looks appears only when every part is proven."""
+
+from __future__ import annotations
+
+import pytest
+
+from kiro_crew.approval_reading import analyzer
+
+CALM = {"s.try_copy", "s.try_delete", "s.try_add", "s.try_push", "s.try_commit", "s.try_cloud",
+        "s.help_only", "d.check_id", "d.check_named", "d.cloud_read", "d.github_read",
+        "d.git_apply_check"}  # fmt: skip
+
+
+def _keys(command: str) -> list[str]:
+    reading = analyzer.analyze(command)
+    return [
+        message["k"]
+        for step in reading["steps"]
+        for message in (step["title"], *step.get("notes", ()))
+    ]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pkill -s 0 server",
+        "gh api graphql -F query=@q.graphql",
+        "gh api repos/o/r/actions/runs --input body.json",
+        "git clean -n | sed 'w f'",
+        "git clean -n | sed 's/^Would remove //w list'",
+        "rsync -an a/ b/ | tar --to-command=sh -xf -",
+        "aws s3 rm s3://b/x --dryrun | sed 'w out.txt'",
+        "git push --no-verify -n",
+        "git clean -n > list.txt",
+        "{ git clean -n; } | sh",
+        "(git clean -n) > list.txt",
+        "GH_PAGER=sh gh pr view 1",
+        "export GIT_DIR=/x; git clean -n",
+        "aws s3api get-object --bucket b --key k out.bin",
+        "git apply --check --build-fake-ancestor=f x.patch",
+        "P='-s 9 1'; kill -0 $P",
+        "kubectl delete -f x.yaml --dry-run=client",
+        "git clean -n | xargs rm",
+    ],
+)
+def test_one_doubt_takes_the_calm_line_away(command: str) -> None:
+    assert not CALM & set(_keys(command))
+
+
+@pytest.mark.parametrize(
+    "command, key",
+    [
+        ("git clean -n | head -5", "s.try_delete"),
+        ("x=1; rsync -n --delete a/ b/", "s.try_copy"),
+        ("AWS_PROFILE=dev aws s3 rm s3://b/x --dryrun", "s.try_cloud"),
+        ("kill -0 $PID 2>/dev/null", "d.check_named"),
+        ("gh api repos/{owner}/{repo}/pulls --jq '.[].number' | wc -l", "d.github_read"),
+        ("gh api graphql -f query='query { viewer { login } }'", "d.github_read"),
+        ("aws ec2 describe-instances --region us-east-1 2>&1 | grep -i state", "d.cloud_read"),
+    ],
+)
+def test_a_proven_look_keeps_its_line(command: str, key: str) -> None:
+    assert key in _keys(command)
+
+
+@pytest.mark.parametrize(
+    "command, key, path",
+    [
+        ("uniq -f 1 a", "d.unique", "a"),
+        ("sort -t o data.txt", "d.order", "data.txt"),
+    ],
+)
+def test_an_options_value_is_no_file(command: str, key: str, path: str) -> None:
+    reading = analyzer.analyze(command)
+    assert reading["steps"][0]["title"] == {"k": key, "a": {"path": path}}
+    assert "s.write_file" not in _keys(command)
+
+
+def test_a_wget_folder_is_no_address() -> None:
+    reading = analyzer.analyze("wget -P downloads https://example.com/a.tgz")
+    assert reading["steps"][0]["title"]["a"] == {"url": "https://example.com/a.tgz"}
+
+
+def test_a_remote_tracking_branch_is_deleted_without_a_merge_check() -> None:
+    assert "s.delete_branch" in _keys("git branch -dr origin/old")

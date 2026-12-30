@@ -338,6 +338,8 @@ class _Destroys:
         elif sub == "branch" and (
             "D" in (short := "".join(re.split("[ut]", f[1:])[0] for f in flags if f[1:2] != "-"))
             or (("d" in short or "--delete" in flags) and force)
+            # For a remote-tracking branch git never checks what was combined.
+            or (("d" in short or "--delete" in flags) and ("r" in short or "--remotes" in flags))
         ):
             step.say("s.delete_branch", _DELETE, "bad", name=said_name(_names(words[1:])))
             reading.lose(step, "branch", len(words) - 1)

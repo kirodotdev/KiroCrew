@@ -213,7 +213,7 @@ def wget_as_curl(values: Sequence[str]) -> list[str]:
             given = cluster[2] if cluster else value.partition("=")[2]
             skip = not given
             saved = given or "".join(values[index + 1 : index + 2])
-        elif value in ("-o", "-a"):
+        elif value in ("-o", "-a", "-P", "-t", "-T", "-U"):
             skip = True
         elif value.startswith("--") or not value.startswith("-"):
             out.append(value)
