@@ -4993,7 +4993,12 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   write, tens of milliseconds where the loop has to return from an IOCP wait, and
   `assert 1 == 0` when it loses. Wait on the CONJUNCTION the assertions then read
   (`test_runloop_integration._await_parked`: waiters, slot count and row state
-  together) with a generous ceiling, never on the first half to become true. That
+  together) with a generous ceiling, never on the first half to become true. A
+  multi-step removal is the same shape: `remove_job_async` drops the job from the
+  store before its history cleanup and the caller's `end_removed_runs` run off the
+  loop, so a barrier on `get_job(id) is None` reads a removal still in flight
+  (`test_a_deleted_chat_loses_its_repeating_schedule_a_closed_one_keeps_it` saw
+  `assert [] == [True]`). Wait on the LAST step the assertions read. That
   ceiling is a lost-run guard, so reaching it RAISES with the conjunction it last read:
   a barrier that returns anyway hands its caller a state nobody asked about, and the
   run then fails as whichever later assertion happens to touch it first — a park that
