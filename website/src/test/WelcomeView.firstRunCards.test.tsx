@@ -533,6 +533,19 @@ describe('WelcomeView with the first_run_cards preview on', () => {
       expect(cardNames()).toEqual(OLD)
     })
 
+    it('on Auto goes by the language the page shows', async () => {
+      await texts('de')
+      const read = vi.spyOn(api, 'suggestions').mockResolvedValue(answer('en', OLD))
+      const { unmount } = under({ language: '', resolved: 'de', detected: 'de' })
+      await flush(1000)
+      expect(cardNames()).toEqual(FIRST_RUN.map(text))
+      unmount()
+      read.mockResolvedValue(answer('de', NEW))
+      under({ language: '', resolved: 'de', detected: 'de' })
+      await flush(15_000)
+      expect(cardNames()).toEqual(NEW)
+    })
+
     it('with the preview off the suggestions show whatever language they were written for, read every 10 minutes', async () => {
       localStorage.removeItem(PREVIEW_FIRST_RUN_CARDS)
       choose('de')
