@@ -23442,7 +23442,7 @@
       "live_voice_missing": "不可用",
       "live_voice_on": "{{provider}} 已开启",
       "live_voice_returns": "{{provider}} 恢复可用后会重新开启。",
-      "live_voice_tip": "服务开启时，由它代替语音设置中的声音来朗读回复。关闭“{{speak}}”时，它只聆听，回复以文字显示。",
+      "live_voice_tip": "服务开启时，由它朗读回复。含有金额、时间、路径或括号等内容的句子，由语音设置中的声音朗读。关闭“{{speak}}”时，它只聆听。",
       "live_voice_turn_off": "关闭 {{provider}}",
       "live_voice_unread": "无法加载实时对话",
       "live_voice_use": "使用 {{provider}}",

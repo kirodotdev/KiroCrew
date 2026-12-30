@@ -843,7 +843,9 @@ default) makes the dashboard's auto-speak read aloud only a reply to a message y
 dictated; replies to typed messages stay silent, and Read aloud still works.
 `language_code` is a language tag such as `en-US` for spoken
 replies; empty, the default, lets each provider use its own default language, and
-the built-in providers speak the language of the selected voice.
+the built-in providers speak the language of the selected voice. A Chinese,
+Japanese or Korean text is read by a `system` voice of that language when the selected
+one does not speak it and the computer has one.
 The `piper` provider was removed; a saved `piper` value speaks with `system` and
 logs one warning, and its `piper_*` keys are ignored. A running gateway picks up a
 change to this block in `config.json` without a restart. When `config.json` has

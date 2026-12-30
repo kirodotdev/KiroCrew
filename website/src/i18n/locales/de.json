@@ -23978,7 +23978,7 @@
       "live_voice_missing": "Nicht verfügbar",
       "live_voice_on": "{{provider}} ist an",
       "live_voice_returns": "Geht wieder an, wenn {{provider}} zurückkommt.",
-      "live_voice_tip": "Ist ein Dienst an, spricht er die Antworten anstelle der Stimme aus deinen Spracheinstellungen. Ist „{{speak}}“ aus, hört er nur zu, und du liest die Antworten.",
+      "live_voice_tip": "Ist ein Dienst an, spricht er die Antworten. Einen Satz, der zum Beispiel einen Betrag, eine Uhrzeit, einen Pfad oder Klammern enthält, liest die Stimme aus deinen Spracheinstellungen. Ist „{{speak}}“ aus, hört er nur zu.",
       "live_voice_turn_off": "{{provider}} ausschalten",
       "live_voice_unread": "Live-Gespräch konnte nicht geladen werden",
       "live_voice_use": "{{provider}} verwenden",

@@ -10475,7 +10475,7 @@
       "live_voice_missing": "Not available",
       "live_voice_on": "{{provider}} is on",
       "live_voice_returns": "Turns back on if {{provider}} returns.",
-      "live_voice_tip": "When a service is on, it speaks the replies in place of the voice in your voice settings. With “{{speak}}” off, it only listens, and you read the replies.",
+      "live_voice_tip": "When a service is on, it speaks the replies. A sentence with, for example, an amount, a time, a path or brackets is read by the voice in your voice settings. With “{{speak}}” off, it only listens.",
       "live_voice_turn_off": "Turn off {{provider}}",
       "live_voice_unread": "Could not load Live conversation",
       "live_voice_use": "Use {{provider}}",
