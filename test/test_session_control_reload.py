@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
+from session_helpers import _mock_provider_factory, cfg_fixture  # noqa: F401
 
 from kiro_crew.dashboard import chat_handlers
 from kiro_crew.dashboard import session_control as sc
@@ -673,3 +675,69 @@ def test_tool_takes_no_agent_model_or_workspace():
 
     (tool,) = [t for t in _tool_definitions() if t["name"] == "session_reload"]
     assert set(tool["inputSchema"]["properties"]) == {"target"}
+
+
+def _worker_world(tmp_path, cfg, monkeypatch):
+    """The worker reload on the real reload, reset and registry, for ``chat-1``."""
+    from kiro_crew.agent_sdk import background_tasks as bt
+    from kiro_crew.dashboard import crewmate_worker_reload as reloads
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.session import SessionManager
+
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("chat-1")
+    mgr = state.sessions = SessionManager(cfg, provider_factory=_mock_provider_factory())
+    monkeypatch.setattr(bt, "provider_session", lambda provider: ("sid-a", bt.BACKEND_KAS))
+    w = SimpleNamespace(state=state, slot=slot, mgr=mgr, bt=bt, reloads=reloads)
+    w.key = effective_session_key(slot)
+
+    async def start() -> None:
+        w.provider, _, _ = await mgr.get_or_create(w.key)
+        w.provider.agent_turn_pending = lambda: False
+        w.provider.has_active_turn = lambda: False
+
+    w.start = start
+    return w
+
+
+@pytest.mark.parametrize("ends", [True, False], ids=["job ends", "job runs"])
+def test_a_reload_keeps_the_result_of_a_job_that_ends_while_it_waits_for_the_registry(
+    tmp_path, eager, cfg, monkeypatch, ends
+):
+    """The turn that reads the result is still to start, and goes with the session. A job
+    that still runs is stopped: its owner's change applies now."""
+    w = _worker_world(tmp_path, cfg, monkeypatch)
+
+    async def run():
+        await w.start()
+        w.bt.STORE.upsert("sid-a", w.bt.BACKEND_KAS, "job-1", status=w.bt.STATUS_RUNNING)
+        w.mgr.release(w.key)
+        await w.mgr._lock.acquire()
+        asked = asyncio.ensure_future(w.reloads.reload_if_idle(w.state, w.slot))
+        await _queued_on(w.mgr._lock)
+        if ends:
+            w.bt.STORE.upsert("sid-a", w.bt.BACKEND_KAS, "job-1", status=w.bt.STATUS_COMPLETED)
+        w.mgr._lock.release()
+        return await asked
+
+    assert asyncio.run(run()) == (w.reloads.BUSY if ends else w.reloads.RELOADED)
+    assert w.provider.shutdown.await_count == (0 if ends else 1)
+    assert w.reloads.is_owed(w.state, w.slot) is ends
+
+
+def test_only_the_worker_reload_asks_the_reload_for_a_refusal():
+    """Every other caller of ``reload_slot_session`` leaves ``refuse_if`` out: its
+    reset is called as before."""
+    import ast
+    from pathlib import Path
+
+    asks = sorted(
+        (path.name, any(k.arg == "refuse_if" for k in node.keywords))
+        for path in Path(chat_handlers.__file__).parents[1].rglob("*.py")
+        if "reload_slot_session(" in (text := path.read_text(encoding="utf-8"))
+        for node in ast.walk(ast.parse(text))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "reload_slot_session"
+    )
+    # crew update, tab menu, repair, session control, the worker reload
+    assert len(asks) == 5
+    assert [name for name, passed in asks if passed] == ["crewmate_worker_reload.py"]

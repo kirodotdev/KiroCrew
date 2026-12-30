@@ -5097,13 +5097,18 @@ with background jobs on read such a turn. Design record:
   `_meta.kiro.settings.universalBackgroundTool` on or off
   (`acp/kas_background_jobs.jobs_settings`). It is on only for a kind of chat in
   `JOB_CHAT_KINDS` (`agent_sdk/background_tasks.chat_kind`, `chat_gets_jobs`): a person's own plain dashboard
-  chat, a dispatched worker (`kirocrew-worker`) or a conductor, each on an owner-minted
-  `dashboard` key, or a model cron run or `spawn_run` sub-agent that admitted itself
+  chat, a dispatched worker (`kirocrew-worker`), a Bot's worker where Trust answers
+  (`kirocrew-mate-worker`) or a conductor, each on an owner-minted `dashboard` key, or a
+  model cron run or `spawn_run` sub-agent that admitted itself
   to read its own jobs (`run_reads_jobs`), or a Bot's own `member-<slug>` thread on its
   conductor agent, whose spec starts no sub-agent, task or workflow (`is_bot_thread`; the
   job list also reads the session start's own record). Any other Bot chat (an app's turn
-  for a Bot, a Bot's worker, a Bot on another agent), a messaging channel's session,
-  a chat that runs one API turn (`CHAT_ONE_TURN`: `POST /v1/responses`, `POST /v1/chat/completions`;
+  for a Bot, a Bot on another agent), a Bot's worker unless the Bot and the worker's own
+  chat are both in Trust, and any Bot's worker while the Shared Crew preview is on (its wake
+  would take no Trust, and a card it raises is declined unasked: `_bot_worker_without_trust`;
+  a worker's chat that leaves Trust, whoever changes it, is reloaded without jobs:
+  `dashboard/bot_worker_jobs`), a messaging channel's
+  session, a chat that runs one API turn (`CHAT_ONE_TURN`: `POST /v1/responses`, `POST /v1/chat/completions`;
   its command runs in the turn, so the answer carries its result), any other cron run or
   sub-agent and any other key shape are named kinds that stay off, and so
   does any session bound to another crew's item (a `hub:` mailbox copy, whatever its
@@ -5317,8 +5322,11 @@ with background jobs on read such a turn. Design record:
   description (the 20 newest, then how many more), as data, so it is complete also when
   the load fails and a fresh session takes over. It starts:
   - after a crash (`RuntimeDeath.expected` False), at once. An engine Kiro Crew stopped
-    itself (an idle expiry, a reset, a memory recycle) starts none, and a chat whose KAS
-    workflow run the engine drove gets the workflow reconnect's turn instead;
+    itself (an idle expiry, a reset, a memory recycle) starts none, apart from the reload
+    in the next item, and a chat whose KAS workflow run the engine drove gets the workflow reconnect's turn instead;
+  - after the reload of a Bot's chat or of its worker that a changed setting asked for
+    (`crewmate_worker_reload.reload_if_idle`), at once: that reload does not wait for a job
+    that runs, and stops it (`wake_after_reload`); it waits for the turn that reads an ended one;
   - after a planned restart, or a stop that an update followed, at the next start, once
     the open tabs are back (`startup_tabs_rebuilt`, and for each chat to wake
     `owed_tabs.until_settled`, which reads one that gave no answer once more; both bounded

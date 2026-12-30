@@ -8418,6 +8418,13 @@ provider not yet registered, spawning on the kit it already projected) stays owe
 too. One not running reads the new spec at its next spawn.
 The `[Capabilities added]` nudge tells the conductor to send the waiting work back
 to that same worker (`test/test_crewmate_worker_reload.py`).
+A background job that has ended keeps a worker busy until the turn that reads its result
+has run, and for at most `WAKE_GRACE_SECS` when none comes. One that still runs does not:
+the reload runs at once and stops the job, and the chat gets one turn that names it
+(`interrupted_job_turns.wake_after_reload`),
+also when only a notice for its next turn is queued, which starts none. The limits of the turn
+after a crash hold for it too ([acp-client](acp-client.md)): none while the chat is paused, and
+at most `CRASH_TURNS_MAX` in an hour. The same holds for a Bot's own chat reloaded this way.
 
 The user adds or removes worker capabilities by hand in the Bot's advanced
 settings (`/api/agents/{member}/capabilities` through `mate_capabilities.put`,

@@ -11,7 +11,10 @@ So Kiro Crew starts one hidden turn there instead, that names the jobs:
   that folder and the gateway signs the record, so only a gateway can name a chat to wake
   or a word of its turn. The next start reads it (:func:`take_wake`) and takes it off the
   disk once the event loop holds the turns, before it wakes anyone, so no chat is woken
-  twice and a stop in between keeps them.
+  twice and a stop in between keeps them;
+* after a reload of a Bot's chat or worker that a changed setting asked for
+  (:func:`wake_after_reload`), at once: that reload waits for no job and stops the ones
+  that run.
 
 Once a stop has begun (:func:`_stop_began`), the gateway starts no such turn and takes no
 wake record: the stop's record, or the one the start had not read, gives them to the next
@@ -170,11 +173,14 @@ def may_start(slot: Any, *, idle: bool = True) -> bool:
         from kiro_crew.dashboard.chat_resume_all import restart_can_resume
         from kiro_crew.dashboard.chat_utils_slots import effective_session_key
         from kiro_crew.dashboard.slot_projection import turn_in_flight
-        from kiro_crew.dashboard.slot_queue_repository import holds_sendable_entry
+        from kiro_crew.dashboard.slot_queue_repository import (
+            holds_sendable_entry,
+            without_notices,
+        )
 
         return (
             not (idle and turn_in_flight(slot))
-            and not holds_sendable_entry(getattr(slot, "_queue", None))
+            and not holds_sendable_entry(without_notices(getattr(slot, "_queue", None)))
             and getattr(slot, "is_closing", False) is not True
             and restart_can_resume(slot)
             and not remote_turn.is_turn(slot.key)
@@ -355,6 +361,22 @@ def wake_after_crash(
     # Each on its own: the wait for one chat's turn to fail holds back no other chat.
     for group in ([slot_keys] if slot_keys else []) + [[slot_key] for slot_key in failing]:
         dash_bt._spawn(state, wake(state, group))
+
+
+# ── after a Bot's reload ──
+
+
+def running_jobs(state: Any, slot_key: str) -> list[Job]:
+    """The KAS jobs that run now for the chat *slot_key*, as a turn names them."""
+    return _kas_jobs(bt.STORE.running(dash_bt.slot_session(state, slot_key)))
+
+
+def wake_after_reload(state: Any, slot: Any, jobs: list[Job]) -> None:
+    """A reload stopped *jobs*, read right before it (:func:`running_jobs`): wake *slot*,
+    whose agent ended its turn to wait for them. A message sent meanwhile goes first."""
+    if jobs and may_start(slot):
+        _owed(state)[slot.key] = _owe(jobs, slot._turns_started)
+        dash_bt._spawn(state, wake(state, [slot.key]))
 
 
 # ── across a restart ──
