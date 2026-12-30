@@ -480,11 +480,14 @@ async def test_the_first_turn_on_a_new_session_notes_its_opener(
 async def test_a_stop_hooks_continuation_leaves_the_owners_note(tmp_path, thread, tab, monkeypatch):
     """It goes on with the owner's Slack turn as channel text that names no sender."""
     from kiro_crew.dashboard import chat_runner
+    from kiro_crew.hooks import HOOK_EVENT_STOP
 
-    asked = [["run the tests"]]
-    monkeypatch.setattr(
-        chat_runner, "parse_hook_continuations", lambda _out: asked.pop() if asked else []
-    )
+    asked = [['{"decision": "block", "reason": "run the tests"}']]
+
+    async def _hooks(_turn: Any, event: str, *_a: Any, **_kw: Any) -> list[str]:
+        return asked.pop() if event == HOOK_EVENT_STOP and asked else []
+
+    monkeypatch.setattr(chat_runner, "_fire", _hooks)
     at_prompt = await _real_turn(tmp_path, monkeypatch, tab, _slack_text(_TAB_OWNER))
     assert at_prompt == [True, True]
     assert bt.STORE.owner_opened(_SID)
