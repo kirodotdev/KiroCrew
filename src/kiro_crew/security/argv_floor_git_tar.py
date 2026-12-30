@@ -288,8 +288,11 @@ def _command_value_dials_self(
         # A carried git or tar command is read even when it names no literal self
         # host: ``git -c url.<base>.insteadOf=`` can rewrite a remote to one.  So
         # is any value off Linux before the canonical name is known, so the ssh
-        # destination it dials gets the pending check (``_own_fqdn_window_open``).
-        if not (names_self or _value_runs_git_or_tar(candidate) or _own_fqdn_window_open()):
+        # destination it dials gets the pending check (``_own_fqdn_window_open``),
+        # and only a dial refusal counts: a value main never re-enters stays allowed
+        # for what else it holds (a ``git grep -e`` pattern read as a pager).
+        window_only = not (names_self or _value_runs_git_or_tar(candidate))
+        if window_only and not _own_fqdn_window_open():
             continue
         # The caller folds it into GIT_CONFIG_PARAMETERS; carried as numbered it re-supplies itself.
         kept = {
@@ -299,7 +302,9 @@ def _command_value_dials_self(
             and not name.startswith(("git_config_key_", "git_config_value_"))
         }
         inherited = _exported_environment(_env_for_reentry(kept, candidate))
-        if _reenter_floors(inherited + candidate, alias=alias, literal=not names_self):
+        if _reenter_floors(
+            inherited + candidate, alias=alias, literal=not names_self, dial_only=window_only
+        ):
             return True
     return False
 

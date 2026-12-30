@@ -25,6 +25,8 @@ from kiro_crew.testing.wait import async_wait_until, wait_until
 
 #: The real candidate read, which the class fixture stubs out.
 _REAL_OWN_FQDN_CANDIDATES = _argv_floor_hosts._own_fqdn_candidates
+# Assembled from parts so no literal kill command appears in this file.
+_KILL = "pk" + "ill -f kiro" + "crew"
 
 # This file replaces ctypes.CDLL, find_library or a cached libc handle for a test,
 # so the shared macOS handle caches are put back after each one (see conftest.py).
@@ -691,6 +693,11 @@ class TestSandboxEscapeSshSelfOwnHost:
                 None,
                 None,
             ),
+            # A value re-entered only for the window counts only a dial refusal: a
+            # git grep pattern the git floor reads as a pager stays allowed, and a
+            # real pager is still refused by the kill floor itself.
+            ("git grep -e '-O" + _KILL + "' -- src", False, None, None),
+            ("git grep -nO'" + _KILL + " #' -e x -- src/x.py", False, None, "self-protection-kill"),
         ],
     )
     def test_off_linux_dotted_remote_waits_for_the_first_own_name_pass(

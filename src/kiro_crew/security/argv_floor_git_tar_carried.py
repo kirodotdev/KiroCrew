@@ -163,7 +163,14 @@ _REENTRY_CHAIN: "ContextVar[tuple[int, frozenset[str], frozenset[str]]]" = Conte
 )
 
 
-def _reenter_floors(command: str, *, alias: "str | None" = None, literal: bool = False) -> bool:
+#: The floors a value re-entered only for the off-Linux own-name window may refuse it
+#: under: that re-entry is there for the host it dials, not for what else it runs.
+_DIAL_RULES = frozenset({"sandbox-escape-ssh-self", "sandbox-escape-git-tar-self"})
+
+
+def _reenter_floors(
+    command: str, *, alias: "str | None" = None, literal: bool = False, dial_only: bool = False
+) -> bool:
     """True if the argv-floor dispatcher refuses *command*, which this git/tar command runs.
 
     *command* is a whole command line a git or tar invocation hands to a shell or
@@ -183,7 +190,8 @@ def _reenter_floors(command: str, *, alias: "str | None" = None, literal: bool =
     (fail closed).  Only a refusal-free answer is kept: a refusal reports the
     inner row's hit (``_reentered_floor_hit``), so it is always read afresh.
     A *literal* read, and every read nested in it, reads hosts with no DNS
-    (``argv_floor_ssh._LITERAL_HOSTS``).
+    (``argv_floor_ssh._LITERAL_HOSTS``).  A *dial_only* read counts only a refusal
+    under ``_DIAL_RULES``.
     """
     state = _REENTRY_CHAIN.get()
     depth, aliases, commands = state
@@ -195,7 +203,7 @@ def _reenter_floors(command: str, *, alias: "str | None" = None, literal: bool =
             return True
         aliases = aliases | {alias}
     memo = _READ_MEMO.get()
-    key = ("reentry", command, alias, state, literal)
+    key = ("reentry", command, alias, state, literal, dial_only)
     if memo is not None:
         if key in memo:
             return False
@@ -208,7 +216,8 @@ def _reenter_floors(command: str, *, alias: "str | None" = None, literal: bool =
     chain = _REENTRY_CHAIN.set((depth + 1, aliases, commands | {command}))
     hosts = _LITERAL_HOSTS.set(literal)
     try:
-        refused = _reentered_floor_hit(command) is not None
+        rules = _DIAL_RULES if dial_only else None
+        refused = _reentered_floor_hit(command, rules=rules) is not None
     except Exception:  # incl. RecursionError: an unreadable carried command
         return True
     finally:
