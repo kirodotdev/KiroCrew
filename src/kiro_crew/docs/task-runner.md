@@ -67,6 +67,9 @@ task_run(spec="__inline__: Step 1: do X\nStep 2: do Y")
 `include_memory` (boolean) is optional too: left unset, `agent.subagent_memory`
 decides whether the run's steps get your memory.
 
+The chat gets no message when the run ends. The **Task Runner** page shows when and
+how it ended.
+
 ## Where the Work Lands
 
 A run is started for one folder. Files its steps write by a relative path go there, or, in

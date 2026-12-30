@@ -138,7 +138,7 @@ Browsing is not a `kirocrew` subcommand.
 
 | Command | Description |
 |---------|-------------|
-| `kirocrew run TASK.md` | Run a task spec file (auto-resumes from checkpoint) |
+| `kirocrew run TASK.md` | Run a task spec file (goes on after the passed steps when the last run of the same text did not complete; `--fresh` starts over) |
 | `kirocrew run TASK.md --fresh` | Start from scratch, ignore checkpoint |
 | `kirocrew run TASK.md --no-test` | Skip build/test verification after each step |
 | `kirocrew run TASK.md --timeout 3600` | Set global timeout in seconds |

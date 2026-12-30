@@ -1313,6 +1313,10 @@ the channel conversation behind the key through the same governed ladder. A Slac
 conversation has no ladder and gets the bell only. The startup restore rebuilds the
 open tabs before the adoption sweep runs, so a restart's notices find the tab.
 
+The end of a run, good or bad, is not one of them: no turn of the chat waits for the
+run. So the `task_run` reply tells the agent not to promise a message in the
+conversation and to name the Task Runner page as the place that shows the end.
+
 `task_reporter.NotifyCallback` is `Union[SessionAwareNotify, LegacyNotify]`, not
 one widened signature:
 
