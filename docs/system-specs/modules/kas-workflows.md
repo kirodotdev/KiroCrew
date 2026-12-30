@@ -1566,7 +1566,8 @@ the time the run began when another live run of the chat has the same title
 (`approvalAsker`); the line under it says what kind of request it is, "Shell
 command" where Kiro Agent titled the request with the command itself
 (`titleRepeatsCommand`), else Kiro Agent's own title, and a plan's run above the
-composer. While a request is drawn, its run's card or view leaves out its own
+composer. The card's accessible name keeps Kiro Agent's title and the file, so two
+requests of one step have a name each. While a request is drawn, its run's card or view leaves out its own
 "Needs your approval" line. An approval names what the step would act on: its
 command, or the file or folder a read or write asks for (the payload's `path`,
 from the consent Kiro Agent attaches, `policy.request_path`).

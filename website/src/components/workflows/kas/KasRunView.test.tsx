@@ -215,11 +215,22 @@ describe('KasRunCard — approvals', () => {
     renderWithProviders(<KasRunCard row={row} approvals={[shell, read]} />)
     // Then: each title names the step, and the line under it the kind of request, not the command again
     const step = stepName(row.nodes, 'review')
-    expect(screen.getByRole('region', { name: `Needs your approval: ${step} · Shell command` })).toHaveTextContent('npm test -- --run')
-    expect(screen.getByRole('region', { name: `Needs your approval: ${step} · Read File` })).toHaveTextContent('docs/note.txt')
+    const shellCard = screen.getByRole('region', { name: `Needs your approval: ${step} · npm test -- --run` })
+    expect(within(shellCard).getByTestId('kas-approval-detail')).toHaveTextContent('Shell command')
+    const readCard = screen.getByRole('region', { name: `Needs your approval: ${step} · Read File · docs/note.txt` })
+    expect(within(readCard).getByTestId('kas-approval-detail')).toHaveTextContent('Read File')
     expect(screen.getAllByText('npm test -- --run')).toHaveLength(1)
     // And: the run's own line does not say it a third time
     expect(screen.getAllByText(`Needs your approval: ${step}`)).toHaveLength(2)
+  })
+
+  it('gives two shell requests of one step a name each for a screen reader', () => {
+    // Given: two runs whose Review steps ask to run different commands
+    const ask = (key: string, command: string) => [kasApproval({ key, title: command, command })]
+    renderWithProviders(<><KasRunCard row={kasRow()} approvals={ask('ap-1', 'npm test')} /><KasRunCard row={kasRow({ workflowId: 'wf-2' })} approvals={ask('ap-2', 'npm publish')} /></>)
+    // Then: each region is named with its own command
+    expect(screen.getByRole('region', { name: /Needs your approval: .+ · npm test$/ })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: /Needs your approval: .+ · npm publish$/ })).toBeInTheDocument()
   })
 
   it('a plan approval lists its plan steps', () => {

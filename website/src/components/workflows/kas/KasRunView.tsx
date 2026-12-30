@@ -273,8 +273,8 @@ export function KasApprovalCard({
       className="rounded-md border border-warn/50 bg-warn-subtle px-3 py-2 flex flex-col gap-2"
       data-testid="kas-approval"
       data-plan={approval.isPlan ? 'true' : undefined}
-      // Two requests of one step differ only in their detail.
-      aria-label={[title, detail].filter(Boolean).join(' · ')}
+      // Kiro Agent's own title and the file, so a screen reader's list of regions tells two requests of one step apart.
+      aria-label={[title, ...(approval.isPlan ? [detail] : [asker && approval.title, approval.path])].filter(Boolean).join(' · ')}
     >
       <div className="flex items-start gap-1.5 text-[13px] font-semibold text-text-strong">
         <ShieldQuestion className="lucide-inline text-warn shrink-0 mt-0.5" />
