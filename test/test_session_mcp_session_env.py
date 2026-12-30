@@ -357,12 +357,12 @@ def test_goose_judges_each_value_on_what_it_was_sent():
     )
     assert found == ["app ('PROBE_MISS'; sent as written)"]
     # An element put in place of the spec's (Crew's control plane) is not sent the
-    # spec's values at all, so nothing of them is reported.
+    # spec's value at all, so its entry does not say it was sent as written.
     replaced = [{"name": "app", "command": "/bin/crew", "env": []}]
     found, _ = warn_unset_env_placeholders(
         spec, replaced, backend=ACP_BACKEND_GOOSE, agent="a", child_env=(), session_env=None
     )
-    assert found == []
+    assert found and "sent as written" not in found[0]
 
 
 def test_a_goose_element_only_the_wire_declares_is_not_a_spec_reference():

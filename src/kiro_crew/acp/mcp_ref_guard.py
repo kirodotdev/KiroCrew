@@ -20,11 +20,7 @@ from typing import Any
 
 from kiro_crew.acp.mcp_relay_launch import relayed_headers
 from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text
-from kiro_crew.agent_sdk.backends import (
-    ACP_BACKEND_GOOSE,
-    ACP_BACKEND_KIRO,
-    ACP_BACKENDS_SESSION_MCP_ARRAY,
-)
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_GOOSE, ACP_BACKEND_KIRO
 from kiro_crew.agent_sdk.mcp_refs import unresolved_server_refs
 from kiro_crew.mcp_gateway.secret_uri import (
     REMOTE_HEADER_ALTERNATIVE,
@@ -374,9 +370,7 @@ def warn_unset_env_placeholders(
     own env value that goose is sent unchanged is always reported, whoever holds
     the name: goose's mirror puts the reference back and goose hands it to the
     server as written. Its entry and log line say so, without the advice to set
-    it. On a session-array harness a spec key the server's own element does not
-    carry never reaches the server, so it is not judged. Both views look a name up
-    by the one rule of
+    it. Both views look a name up by the one rule of
     ``rewriter._placeholder_value``: exact, then in any letter case on Windows,
     as that platform's environment does. Names only, never a value: a
     reference that is not a plain identifier, such as ``${NAME:-default}``, is
@@ -401,22 +395,18 @@ def warn_unset_env_placeholders(
     ]
     stubs = {e.get("name") for e in wire if stub_server(e)}
     declared = spec.get("mcpServers") if isinstance(spec, Mapping) else None
-    # The env a session-array harness sends each spec server's own element with. A
-    # key the element does not carry never reaches the server, so its reference is
-    # not judged. KAS's projection withholds a spec server's env from its element.
-    sent_env = {
-        e.get("name"): _env_map(e.get("env"))
-        for e in wire
-        if backend in ACP_BACKENDS_SESSION_MCP_ARRAY
-        and e.get("name") not in stubs
-        and isinstance(declared, Mapping)
-        and e.get("name") in declared
-    }
     # goose hands a server its env as written. Its mirror puts a spec server's
     # reference back on the wire to keep the value off its disk
     # (session_mcp_env_refs.keep_env_references), so the server receives the
     # reference whatever environment holds the name.
-    goose = backend == ACP_BACKEND_GOOSE
+    goose_sent = {
+        e.get("name"): _env_map(e.get("env"))
+        for e in wire
+        if backend == ACP_BACKEND_GOOSE
+        and e.get("name") not in stubs
+        and isinstance(declared, Mapping)
+        and e.get("name") in declared
+    }
     # The kiro-cli child's names, held the way the routed view holds them, so one
     # lookup rule answers as the child's own environment does: on Windows kiro-cli
     # resolves ``${SystemRoot}`` against ``SYSTEMROOT`` in any case.
@@ -426,15 +416,13 @@ def warn_unset_env_placeholders(
     more: dict[bool, int] = {False: 0, True: 0}
     seen: set[str] = set()
     for name, env, by_kiro_cli in _stdio_envs(spec, wire_servers, backend=backend):
-        sent = sent_env.get(name)
+        sent = goose_sent.get(name, {})
         view = child_view if by_kiro_cli else routed_view if name in stubs else session_view
         # ``{ref: sent as written}``: a spec value goose is sent unchanged reaches
         # the server as the reference itself.
         unset: dict[str, bool] = {}
         for key, value in _env_map(env).items():
-            if sent is not None and key not in sent:
-                continue
-            kept = goose and sent is not None and sent[key] == value
+            kept = sent.get(key) == value
             for ref in _ENV_VAR_PLACEHOLDER.findall(value):
                 if ref.isidentifier() and (kept or _placeholder_value(view, ref) is None):
                     unset[ref] = unset.get(ref, False) or kept

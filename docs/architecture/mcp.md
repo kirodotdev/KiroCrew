@@ -1178,9 +1178,7 @@ one (`test/test_mcp_probe_stale_error.py`).
   whoever holds the name: goose's mirror puts the reference back to keep the value
   off its disk (`keep_env_references`), and goose hands it to the server as
   written. Its entry and log line say the reference is sent as written, and leave
-  out the advice to set the variable. On a session-array harness, a spec key that
-  the server's own element does not carry (an element Crew put in its place) never
-  reaches the server and is not judged. Both composition sites call it, beside the
+  out the advice to set the variable. Both composition sites call it, beside the
   remote-header `secret://` guard it mirrors.
 - KAS expands only `${VAR}` in the `mcp.json` files it reads itself (global,
   `KIRO_HOME` and workspace), never `${env:VAR}`. A server it starts from one
