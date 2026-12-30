@@ -9,6 +9,7 @@ import { AlertTriangle, ArrowLeft } from 'lucide-react'
 import type { KasApproval, KasQuestion, KasRunRow } from '../../../api/client'
 import { Btn, IconButton } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
+import { useIsMobile } from '../../../hooks/useIsMobile'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { requestSlotReveal, setActiveSlot } from '../../../store/chatSlice'
 import { fmtElapsed } from '../../../i18n/format'
@@ -70,6 +71,8 @@ export function KasRunDetail({
   const { controls, failure: controlFailure } = useKasRunControls(row, { withDelete: true })
   const parentSlot = row.slotKey || slotKey
   // A request on screen above the chat's composer is answered there, as the in-chat card has it.
+  // On a phone this view covers that composer, so the request is answered here.
+  const coversComposer = useIsMobile()
   const aboveComposer = useApprovalsAboveComposer(parentSlot)
   const chatTitle = useAppSelector(s => {
     const slot = s.dashboard.slots.find(x => x.key === parentSlot)
@@ -170,7 +173,7 @@ export function KasRunDetail({
         <KasQuestionCard key={q.key} question={q} stepLabel={findNode(row.nodes, q.nodeId)?.label ?? null} />
       ))}
 
-      {approvals.filter(approval => !aboveComposer.has(approval.key)).map(approval => (
+      {approvals.filter(approval => coversComposer || !aboveComposer.has(approval.key)).map(approval => (
         <KasRunApproval key={approval.key} approval={approval} />
       ))}
 
