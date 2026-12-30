@@ -368,6 +368,7 @@ def _holds_exactly(path: Path, data: bytes) -> bool:
 #: The version a refused launch carries. ``secrets.token_hex`` only yields hex, so
 #: no written snapshot can ever be named with it, and the launcher refuses it.
 _UNWRITTEN_VERSION = "unwritten"
+UNWRITTEN_VERSION = _UNWRITTEN_VERSION  #: Public name, for ``mcp_start_reason``.
 
 
 def _shim_entry(

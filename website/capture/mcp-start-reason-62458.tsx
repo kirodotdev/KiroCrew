@@ -32,24 +32,24 @@ window.fetch = () => Promise.reject(new TypeError('no gateway in this capture'))
 const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
 // mcp_start_reason row texts (Case.row) and the detail block StartReasons.details sends.
-const ABS = '/Users/me/.aim/mcp-servers/builder-mcp'
+const ABS = '/Users/me/tools/my-server'
 const detail = (id: string, server: string, command: string, step: string) =>
   `Case: ${id}. Server: ${server}. Command as written: ${command}. What to do: ${step}`
 const CASES: Array<[string, string, string]> = [
   ['before-engine-text', 'MCP error -32000: Connection closed', ''],
   [
     'not-on-path',
-    'Kiro Crew could not find the command builder-mcp. Select Ask the agent to locate it.',
-    detail('command-not-on-path', 'not-on-path', 'builder-mcp', "the command builder-mcp was not found on the PATH the server starts with. Add the folder that holds it to the mcp.extra_path_dirs setting in Kiro Crew's config.json, then restart Kiro Crew."),
+    'Kiro Crew could not find the command my-server. Select Ask the agent to locate it.',
+    detail('command-not-on-path', 'not-on-path', 'my-server', "the command my-server was not found on the PATH the server starts with. Add the folder that holds it to the mcp.extra_path_dirs setting in Kiro Crew's config.json, then restart Kiro Crew."),
   ],
   [
     'file-missing',
-    'the file /Users/me/.aim/mcp-servers/builder-mcp does not exist. Select Ask the agent to correct the path.',
+    'the file /Users/me/tools/my-server does not exist. Select Ask the agent to correct the path.',
     detail('file-missing', 'file-missing', ABS, `the file ${ABS} does not exist. Correct the command path in the agent file, then start a new chat.`),
   ],
   [
     'not-executable',
-    'the file /Users/me/.aim/mcp-servers/builder-mcp is not allowed to run. Select Ask the agent to fix it.',
+    'the file /Users/me/tools/my-server is not allowed to run. Select Ask the agent to fix it.',
     detail('file-not-executable', 'not-executable', ABS, `the file ${ABS} is not executable. Set its executable bit (chmod +x), then start a new chat.`),
   ],
   [
@@ -60,7 +60,7 @@ const CASES: Array<[string, string, string]> = [
   [
     'stopped-early',
     'the server stopped before it answered. Select Ask the agent to find out why.',
-    detail('stopped-before-answer', 'stopped-early', 'builder-mcp', 'the server stopped before it answered initialize, and its own error output was not kept. Run builder-mcp in a terminal to read its error.'),
+    detail('stopped-before-answer', 'stopped-early', 'my-server', 'the server stopped before it answered initialize, and its own error output was not kept. Run my-server in a terminal to read its error.'),
   ],
 ]
 const names = CASES.map(([name]) => name)

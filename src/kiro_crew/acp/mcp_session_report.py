@@ -1630,8 +1630,6 @@ class McpSessionReport:
                     changed = self._failures.pop(name, None) is not None or changed
                     self._mark_reported(name)
                     continue
-                if action == _ACTION_INIT_FAILURE and self.start_failure_reason is not None:
-                    error = self.start_failure_reason(name, error)
                 changed = self._record(action, name, error) or changed
                 self._mark_reported(name)
                 if action != _ACTION_OAUTH and name in self._reported:
@@ -1707,7 +1705,8 @@ class McpSessionReport:
         if not name:
             return False
         self._heard = self._heard or from_host
-        return self._record(action, name, sanitize_sink_text(str(error or ""), _ERROR_CAP))
+        error = sanitize_sink_text(str(error or ""), _ERROR_CAP)
+        return self._record(action, name, error, explain=from_host)
 
     def _refuse_report(self, name: str) -> bool:
         """Count a report of *name* that a full bucket kept out. True when it made the report partial.
@@ -1725,8 +1724,10 @@ class McpSessionReport:
         if name in self._sign_in_suspected:
             self._sign_in_suspected.remove(name)
 
-    def _record(self, action: str, name: str, error: str = "") -> bool:
-        """Move ``name`` into the bucket ``action`` implies, evicting the others."""
+    def _record(self, action: str, name: str, error: str = "", explain: bool = True) -> bool:
+        """Move ``name`` into ``action``'s bucket; a host's failed start (*explain*) is named."""
+        if explain and action == _ACTION_INIT_FAILURE and self.start_failure_reason:
+            error = self.start_failure_reason(name, error)
         self._forget_sign_in_suspected(name)
         target = {
             _ACTION_INITIALIZED: self._ready,
@@ -1994,7 +1995,6 @@ class McpSessionReport:
                 out["client_credentials"] = cc
         if self._identity_provider:
             out["identity_provider"] = self._identity_provider
-        # Each failed row's case, command and step, for its "Ask the agent" prompt.
         if self.start_failure_reason and (d := self.start_failure_reason.details(self._failures)):
             out["failure_details"] = d
         return out

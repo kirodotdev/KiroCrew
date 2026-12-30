@@ -3438,8 +3438,11 @@ session, in the chat's MCP panel and for every other reader.
   checks its launch: the command the launcher runs
   (`kas_env_launch.launched_from`), resolved on the PATH the launcher gets (the
   snapshot's own `PATH`, else `env.mcp_search_path`) the way the launcher
-  searches it. A Connection bridge and a command written with spaces keep the
-  host's text, and past 256 failures a session checks no more. It names one of
+  searches it. A Connection bridge, a launch Crew never wrote (version
+  `unwritten`) and a command written with spaces keep the host's text, and past
+  256 failures a session checks no more. It runs for the status snapshot and
+  the per-server failure frame and event alike, but not for a drop Crew records
+  itself (`record_event(..., from_host=False)`). It names one of
   five cases: the command not found on the
   PATH, an absolute file that does not exist, one that is not executable, a
   launch file Crew can no longer read, or a found command whose pipe closed

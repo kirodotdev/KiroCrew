@@ -18,16 +18,16 @@ vi.mock('../utils/errorReport', async importOriginal => ({
 
 import McpToolsPanel from '../pages/chat/McpToolsPanel'
 
-const ABS = '/Users/me/.aim/mcp-servers/builder-mcp'
+const ABS = '/Users/me/tools/my-server'
 const detail = (id: string, command: string, step: string) =>
-  `Case: ${id}. Server: builder-mcp. Command as written: ${command}. What to do: ${step}`
+  `Case: ${id}. Server: my-server. Command as written: ${command}. What to do: ${step}`
 
 // [case id, row text, command as written, the step the prompt must carry]
 const CASES: Array<[string, string, string, string]> = [
   [
     'command-not-on-path',
-    'Kiro Crew could not find the command builder-mcp. Select Ask the agent to locate it.',
-    'builder-mcp',
+    'Kiro Crew could not find the command my-server. Select Ask the agent to locate it.',
+    'my-server',
     "Add the folder that holds it to the mcp.extra_path_dirs setting in Kiro Crew's config.json, then restart Kiro Crew.",
   ],
   [
@@ -51,26 +51,26 @@ const CASES: Array<[string, string, string, string]> = [
   [
     'stopped-before-answer',
     'the server stopped before it answered. Select Ask the agent to find out why.',
-    'builder-mcp',
-    'Run builder-mcp in a terminal to read its error.',
+    'my-server',
+    'Run my-server in a terminal to read its error.',
   ],
 ]
 
 function renderRow(row: string, failureDetail?: string) {
   render(
     <McpToolsPanel
-      servers={[{ name: 'builder-mcp', enabled: true }]}
+      servers={[{ name: 'my-server', enabled: true }]}
       toolsByServer={{}}
       loaded={new Set()}
       toolSearchOn={false}
       loading={false}
       sessionReport={{
-        configured: ['builder-mcp'],
+        configured: ['my-server'],
         ready: [],
-        failed: ['builder-mcp'],
+        failed: ['my-server'],
         awaiting_auth: [],
-        failures: { 'builder-mcp': row },
-        ...(failureDetail ? { failure_details: { 'builder-mcp': failureDetail } } : {}),
+        failures: { 'my-server': row },
+        ...(failureDetail ? { failure_details: { 'my-server': failureDetail } } : {}),
       }}
     />,
   )

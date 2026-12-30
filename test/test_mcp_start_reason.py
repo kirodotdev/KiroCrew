@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 from kas_agents_helpers import _spec
 
-from kiro_crew.acp import mcp_start_reason
+from kiro_crew.acp import kas_env_launch, mcp_start_reason
 from kiro_crew.acp.kas_agents import to_client_custom_agent
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.mcp_start_reason import (
@@ -32,7 +32,11 @@ from kiro_crew.acp.mcp_start_reason import (
     sent_entries,
     start_failure,
 )
-from kiro_crew.acp.types import METHOD_KAS_MCP_STATUS, JsonRpcMessage
+from kiro_crew.acp.types import (
+    EVENT_MCP_SERVER_INIT_FAILURE,
+    METHOD_KAS_MCP_STATUS,
+    JsonRpcMessage,
+)
 from kiro_crew.kas_env_shim import BRIDGE_LEAF
 
 CLOSED = "MCP error -32000: Connection closed"
@@ -53,7 +57,7 @@ def home(tmp_path, monkeypatch):
 @pytest.fixture
 def bin_dir(tmp_path):
     """A folder holding one runnable server, ``tiny-mcp``, on no default PATH."""
-    folder = tmp_path / "aim-mcp-servers"
+    folder = tmp_path / "mcp-servers"
     folder.mkdir()
     server = folder / ("tiny-mcp.cmd" if os.name == "nt" else "tiny-mcp")
     server.write_text("@echo off\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n")
@@ -130,6 +134,17 @@ class TestCause:
             snapshot.rename(bridges / snapshot.name)
         assert start_failure(entry, CLOSED) is None
 
+    def test_a_launch_crew_never_wrote_keeps_the_host_error(self, home):
+        # A refused write (or a full bridge table) carries the "unwritten" version.
+        entry = _launcher_entry("tiny-mcp-62458-missing")
+        args = entry["args"]
+        args[args.index("--version") + 1] = kas_env_launch.UNWRITTEN_VERSION
+        assert start_failure(entry, CLOSED) is None
+
+    @pytest.mark.skipif(os.name == "nt", reason="the execute bit is POSIX")
+    def test_an_absolute_folder_keeps_the_host_error(self, home, tmp_path):
+        assert start_failure(_launcher_entry(str(tmp_path)), CLOSED) is None
+
     @pytest.mark.skipif(os.name == "nt", reason="the launcher's Windows search differs")
     def test_a_path_the_snapshot_sets_is_the_only_one_searched(self, home, tmp_path):
         # The launcher runs on exactly that PATH: no built-in folder is added to it.
@@ -158,11 +173,11 @@ class TestCause:
 
 class TestCopy:
     def test_the_row_texts_are_the_ruled_ones(self):
-        rows = [case.row.format(command="builder-mcp") for case in ALL_CASES]
+        rows = [case.row.format(command="my-server") for case in ALL_CASES]
         assert rows == [
-            "Kiro Crew could not find the command builder-mcp. Select Ask the agent to locate it.",
-            "the file builder-mcp does not exist. Select Ask the agent to correct the path.",
-            "the file builder-mcp is not allowed to run. Select Ask the agent to fix it.",
+            "Kiro Crew could not find the command my-server. Select Ask the agent to locate it.",
+            "the file my-server does not exist. Select Ask the agent to correct the path.",
+            "the file my-server is not allowed to run. Select Ask the agent to fix it.",
             "Kiro Crew could not read its launch file. Start a new chat.",
             "the server stopped before it answered. Select Ask the agent to find out why.",
         ]
@@ -324,6 +339,18 @@ class TestReport:
         assert calls == ["first"]
         assert len(caplog.records) == 1
 
+    def test_a_host_event_is_named_and_crews_own_drop_is_not(self, home):
+        report = McpSessionReport()
+        report.begin_session([])
+        batch = [{"id": "uno", "mcpServers": {"tiny": _launcher_entry("tiny-mcp-62458-missing")}}]
+        record_sent_entries(report, batch, "uno", [])
+        report.record_event(EVENT_MCP_SERVER_INIT_FAILURE, "tiny", CLOSED)
+        assert report.payload()["failures"]["tiny"] == NOT_ON_PATH.row.format(
+            command="tiny-mcp-62458-missing"
+        )
+        report.record_event(EVENT_MCP_SERVER_INIT_FAILURE, "tiny", CLOSED, from_host=False)
+        assert report.payload()["failures"]["tiny"] == CLOSED
+
     def test_a_report_without_entries_is_unchanged(self):
         report = McpSessionReport()
         report.begin_session([])
@@ -338,12 +365,12 @@ def test_the_capture_page_shows_the_lines_the_backend_sends():
     # must change the frames too.
     page = Path(__file__).resolve().parents[1] / "website/capture/mcp-start-reason-62458.tsx"
     text = page.read_text(encoding="utf-8")
-    absolute = "/Users/me/.aim/mcp-servers/builder-mcp"
+    absolute = "/Users/me/tools/my-server"
     for failure in (
-        StartFailure(NOT_ON_PATH, "builder-mcp"),
+        StartFailure(NOT_ON_PATH, "my-server"),
         StartFailure(NO_SUCH_FILE, absolute),
         StartFailure(CANNOT_RUN, absolute),
         StartFailure(LAUNCH_UNREADABLE, ""),
-        StartFailure(CLOSED_EARLY, "builder-mcp"),
+        StartFailure(CLOSED_EARLY, "my-server"),
     ):
         assert f"'{failure.row}'" in text, failure.row

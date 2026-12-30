@@ -22,8 +22,9 @@ log, which has no button, and in the button's prompt as the report's ``detail``
 the command as written, never an argument or an env value.
 
 The report calls :class:`StartReasons` from the frame fold, on the event loop. The
-check reads one small owner-only file and stats one command, once per server and
-host error, and none past :data:`_CACHE_CAP` failures, so the cost is bounded.
+check reads one small owner-only file and looks the command up on one PATH, which
+``mcp_search_path`` builds by probing known tool folders: some hundred stats at
+most, once per server and host error, and none past :data:`_CACHE_CAP` failures.
 """
 
 from __future__ import annotations
@@ -138,18 +139,34 @@ def _launch(entry: Mapping[str, Any]) -> tuple[str, str] | None:
     args = entry.get("args")
     if not (isinstance(args, list) and SHIM_MODULE in args):
         command, path = entry.get("command"), mcp_search_path(_env_path(entry.get("env")))
-    elif _is_bridge(entry):
-        # A Connection bridge: its failures are the Connection's, not a command's.
+    elif _is_bridge(entry) or _flag(args, "--version") == kas_env_launch.UNWRITTEN_VERSION:
+        # A Connection bridge's failures are the Connection's, not a command's. A
+        # launch Crew never wrote (a stdio env or a bridge, a full bridge table) was
+        # refused on purpose, and Crew's own warning already names why.
         return "", ""
     else:
         launch = kas_env_launch.launched_from(entry)
         if launch is None:
             return None
-        # The launcher runs the command on its snapshot's PATH when that sets one,
-        # else on the engine's, which Crew builds as ``mcp_search_path`` builds it.
         command = launch.get("command")
-        path = _env_path(launch.get("env")) or mcp_search_path("")
+        # The launcher runs the command on its snapshot's PATH when that sets one,
+        # else on the engine's: built from the gateway's PATH much as
+        # ``mcp_search_path`` builds it, so both are searched.
+        # shortcut: an ``agent.env`` PATH that the engine also gets is not read here
+        # (a config load); read it too if a user's row ever names the wrong cause.
+        path = _env_path(launch.get("env")) or os.pathsep.join(
+            (mcp_search_path(""), os.environ.get("PATH", ""))
+        )
     return (command if isinstance(command, str) else ""), path
+
+
+def _flag(args: list[Any], flag: str) -> str:
+    """The value after *flag* in *args*, or ``""``."""
+    try:
+        value = args[args.index(flag) + 1]
+    except (ValueError, IndexError):
+        return ""
+    return value if isinstance(value, str) else ""
 
 
 def _found(command: str, path: str) -> bool:
@@ -178,8 +195,10 @@ def start_failure(entry: Any, host_error: str) -> StartFailure | None:
         if not shutil.which(command):
             if not os.path.exists(command):
                 return StartFailure(NO_SUCH_FILE, command)
-            # The execute bit is POSIX; a Windows file that will not run keeps the host text.
-            return StartFailure(CANNOT_RUN, command) if os.name != "nt" else None
+            # The execute bit is POSIX: a Windows file, or a folder, keeps the host text.
+            if os.name == "nt" or os.path.isdir(command):
+                return None
+            return StartFailure(CANNOT_RUN, command)
     elif os.sep in command or (os.altsep and os.altsep in command):
         # Relative to a directory the engine chose: not this check's to judge.
         return None
