@@ -59,8 +59,9 @@ A spawn can name the kind of work it is with `task_kind`: `coding`, `research`,
 model and an effort (`agent.role_models.subagent_<kind>` and
 `agent.role_efforts.subagent_<kind>`). A pin applies only to a sub-agent started
 with that kind, and outranks the Subagent Model and Effort; a model or effort the
-call names still wins. A kind left on Same as Subagent uses the Subagent rows, so
-nothing changes until you pin one.
+call names still wins. A kind left on Same as Subagent sets no pin of its own: the run
+uses the Subagent rows, or on a light run the light helper pins below, so nothing
+changes until you pin one.
 
 #### Light helpers
 

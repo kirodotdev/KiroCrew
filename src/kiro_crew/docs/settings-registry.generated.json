@@ -863,7 +863,7 @@
       "label": "Coding Effort",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=key%3Aagent.role_efforts.subagent_coding",
-      "hint": "Applies only to a subagent started with the Coding task kind. Same as Subagent uses the Subagent Model or Effort above.",
+      "hint": "Applies only to a subagent started with the Coding task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
       "configKey": "agent.role_efforts.subagent_coding",
       "guidable": true
     },
@@ -872,7 +872,7 @@
       "label": "Coding Model",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=key%3Aagent.role_models.subagent_coding",
-      "hint": "Applies only to a subagent started with the Coding task kind. Same as Subagent uses the Subagent Model or Effort above.",
+      "hint": "Applies only to a subagent started with the Coding task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
       "configKey": "agent.role_models.subagent_coding",
       "guidable": true
     },
@@ -1426,7 +1426,7 @@
       "label": "Research Effort",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=key%3Aagent.role_efforts.subagent_research",
-      "hint": "Applies only to a subagent started with the Research task kind. Same as Subagent uses the Subagent Model or Effort above.",
+      "hint": "Applies only to a subagent started with the Research task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
       "configKey": "agent.role_efforts.subagent_research",
       "guidable": true
     },
@@ -1435,7 +1435,7 @@
       "label": "Research Model",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=key%3Aagent.role_models.subagent_research",
-      "hint": "Applies only to a subagent started with the Research task kind. Same as Subagent uses the Subagent Model or Effort above.",
+      "hint": "Applies only to a subagent started with the Research task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
       "configKey": "agent.role_models.subagent_research",
       "guidable": true
     },
@@ -1468,7 +1468,7 @@
       "label": "Review Effort",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=key%3Aagent.role_efforts.subagent_review",
-      "hint": "Applies only to a subagent started with the Review task kind. Same as Subagent uses the Subagent Model or Effort above.",
+      "hint": "Applies only to a subagent started with the Review task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
       "configKey": "agent.role_efforts.subagent_review",
       "guidable": true
     },
@@ -1477,7 +1477,7 @@
       "label": "Review Model",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=key%3Aagent.role_models.subagent_review",
-      "hint": "Applies only to a subagent started with the Review task kind. Same as Subagent uses the Subagent Model or Effort above.",
+      "hint": "Applies only to a subagent started with the Review task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
       "configKey": "agent.role_models.subagent_review",
       "guidable": true
     },
@@ -1821,7 +1821,7 @@
       "label": "Writing Effort",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=key%3Aagent.role_efforts.subagent_writing",
-      "hint": "Applies only to a subagent started with the Writing task kind. Same as Subagent uses the Subagent Model or Effort above.",
+      "hint": "Applies only to a subagent started with the Writing task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
       "configKey": "agent.role_efforts.subagent_writing",
       "guidable": true
     },
@@ -1830,7 +1830,7 @@
       "label": "Writing Model",
       "tab": "chat",
       "route": "/settings/chat/models?highlight=key%3Aagent.role_models.subagent_writing",
-      "hint": "Applies only to a subagent started with the Writing task kind. Same as Subagent uses the Subagent Model or Effort above.",
+      "hint": "Applies only to a subagent started with the Writing task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
       "configKey": "agent.role_models.subagent_writing",
       "guidable": true
     },
