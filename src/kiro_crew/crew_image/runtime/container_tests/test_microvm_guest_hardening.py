@@ -796,11 +796,11 @@ class TestEveryReplyIsAConstant:
         """A registration failure is a ``/run`` outcome, not a dropped socket.
 
         ``handle_run`` re-raises after clearing the marker so the guest stays
-        retryable. The route used to let that escape, so the one outcome that
-        differed on the wire was the failure: no status line, connection
-        closed, while success, repeat and refusal all answer the constant
-        200. The failure belongs in the log -- the exception type only, never
-        a payload value -- and the wire answer does not change.
+        retryable. An escaping exception closes the connection with no status
+        line, while success, repeat and refusal all answer the constant 200,
+        so the failure is the one outcome a caller can tell apart. The
+        failure belongs in the log -- the exception type only, never a
+        payload value -- and the wire answer does not change.
         """
 
         def _fail(body: bytes) -> dict:
