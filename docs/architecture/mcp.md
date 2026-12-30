@@ -1009,7 +1009,11 @@ one (`test/test_mcp_probe_stale_error.py`).
   its `fetch`, and each redirect, by these rules. The settings go to the engine in one variable
   that the preload deletes before the engine runs, so the agent's tools get the same
   environment as without it. `NODE_USE_ENV_PROXY` is not set, because every tool would
-  inherit it and a local server would go to the proxy. Where the operator sets
+  inherit it and a local server would go to the proxy. The engine's service client reads
+  the proxy variables itself and takes `host:port` for an `https` proxy, so `HTTP_PROXY`,
+  `HTTPS_PROXY` and `ALL_PROXY` (either case) written that way are handed to the engine
+  with `http://` in front (`http_proxy.with_proxy_scheme`); its tools inherit that, and
+  `NO_PROXY` is untouched. Where the operator sets
   `NODE_USE_ENV_PROXY=1`, Node's own proxy support stays in charge and there is no
   preload. A server with headers runs through Crew's bridge, which reads the proxy
   variables itself. Pinned by `test/test_mcp_remote_route.py` and
