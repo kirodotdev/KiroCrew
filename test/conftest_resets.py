@@ -178,10 +178,9 @@ def _approve_every_mcp_launch(request, _floor_monkeypatch):
     gatewayd refuses a target command or declared env the operator has not
     approved (``mcp_gateway.launch_approval``), and a hermetic home has no
     approval store, so every resolver and forwarding test would otherwise
-    exercise the refusal instead of the behaviour it pins. The stub toggle and
-    seeding resolve the launch they approve from the agent specs, which a
-    hermetic home does not carry either, so each name resolves to one stand-in
-    launch. A module that tests the approval itself sets
+    exercise the refusal instead of the behaviour it pins. The stub toggle and seeding
+    resolve what they approve from the agent specs, which it does not carry either, so
+    each name resolves to one stand-in launch. A module that tests the approval itself sets
     ``ENFORCE_LAUNCH_APPROVAL = True``.
     """
     if getattr(request.module, "ENFORCE_LAUNCH_APPROVAL", False):
@@ -191,7 +190,8 @@ def _approve_every_mcp_launch(request, _floor_monkeypatch):
     except ImportError:
         return
     monkeypatch = _floor_monkeypatch
-    monkeypatch.setattr(launch_approval, "launch_approved", lambda *_a, **_k: True)
+    for check in ("launch_approved", "edited_launch_has_no_env"):
+        monkeypatch.setattr(launch_approval, check, lambda *_a, **_k: True)
 
     def _stand_in_launches(names, **_kwargs):
         env_hash = launch_approval.env_fingerprint({})
