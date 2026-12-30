@@ -303,7 +303,7 @@ function TreeNode({
 
   if (isGroup) {
     const passes = loopIterationCount(node)
-    const maxPasses = node.maxIterations ?? node.loop?.max ?? null
+    const maxPasses = node.loop?.max ?? node.maxIterations ?? null
     // An included workflow is one collapsible row: "included workflow · N steps".
     const includeSummary = node.include
       ? i18nT('apps.workflows.kas.included_workflow_steps', { n: includeStepCount(node) })
