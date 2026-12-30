@@ -252,7 +252,11 @@ async def test_a_google_code_is_still_exchanged_at_kiro(tmp_path, loopback_shape
     assert (await _get(begin["port"], "/oauth/callback", leg))[0] == 200
     result = await _poll_until_terminal(service, begin["login_id"])
     assert result == {"status": "authorized", "provider": "Google"}
-    assert not any("amazonaws.com" in url for url, _ in aws.calls)
+    hosts = [(urllib.parse.urlsplit(url).hostname or "").rstrip(".") for url, _ in aws.calls]
+    aws_domains = ("amazonaws.com", "amazonaws.com.cn")
+    assert not any(
+        host in aws_domains or host.endswith(tuple(f".{d}" for d in aws_domains)) for host in hosts
+    )
 
 
 @pytest.mark.parametrize("listener", LISTENERS)
