@@ -359,6 +359,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # The idle window release leaves a slot a send has reserved alone:
                 # the turn it admits reads the window it would shorten.
                 ("slot_window_release.py", "release_idle_windows"),
+                # A slow tool's result waits for the next row only while a turn may
+                # still add one. The turn's last save, reserved or not, writes it.
+                ("late_results.py", "ride"),
                 ("state_parts/slot_turns.py", "enqueue_or_run_prompt"),
                 # A return brief must not start or publish after a send has
                 # reserved the slot, even before its model turn begins.

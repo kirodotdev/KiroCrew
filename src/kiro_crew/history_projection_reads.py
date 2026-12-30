@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import io
 import json
 import time as _time
 from collections.abc import Callable, Iterator
@@ -16,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet
 
+from kiro_crew import history_late_results as late
 from kiro_crew import history_patience
 from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.history_cache import (
@@ -336,7 +338,7 @@ class TranscriptReadProjection(TabChainReads):
                     if chained and keys != [key] and not any(i.row_count for _k, i in indexed):
                         # read_messages_chained's terminal fallback to *key*'s own file.
                         indexed = [(key, self._row_index(key))]
-                    result = consume(self._pages_newest_first(indexed))
+                    result = consume(late.newest_first(self._pages_newest_first(indexed)))
                     stable = (not chained or self._chain_keys(key) == keys) and all(
                         self._file_stamp(self._log._path(k)) == i.stamp
                         and self._log._cache_gen(k) == i.generation
@@ -387,15 +389,14 @@ class TranscriptReadProjection(TabChainReads):
         path = self._log._path(key)
         try:
             with history_patience.asked(path) as ask:
-                handle = open(path, encoding="utf-8", errors="replace")
+                handle = open(path, "rb")
                 ask.heard_from(handle)
         except FileNotFoundError:
             return
-        with handle:
-            for line in _iter_splitlines(handle):
-                data = message_row(line)
-                if data is not None:
-                    yield data
+        # One open file for the rows and the results: a save may replace it meanwhile.
+        with handle, io.TextIOWrapper(handle, encoding="utf-8", errors="replace") as text:
+            read = map(message_row, _iter_splitlines(text))
+            yield from late.oldest_first((row for row in read if row is not None), handle, path)
 
     def _too_big_to_cache(self, key: str, *, chained: bool) -> bool:
         """Whether a full read of *key* would parse a file the message cache cannot hold."""
@@ -413,7 +414,7 @@ class TranscriptReadProjection(TabChainReads):
     def _pages_newest_first(
         self, indexed: list[tuple[str, _TranscriptRowIndexEntry]]
     ) -> Iterator[dict]:
-        """The indexed files' rows, newest first, decoded one page at a time."""
+        """The indexed files' rows as saved, newest first, decoded one page at a time."""
         for k, index in reversed(indexed):
             # Each range read decodes from the checkpoint at or before its start,
             # so a page of several strides keeps that overhead a fraction of it.
@@ -423,7 +424,8 @@ class TranscriptReadProjection(TabChainReads):
             )
             page = stride * 4
             for end in range(index.row_count, 0, -page):
-                yield from reversed(self._read_message_range(k, max(0, end - page), end, index))
+                first = max(0, end - page)
+                yield from reversed(self._read_message_range(k, first, end, index, as_saved=True))
 
     def read_messages_chained_tail(self, key: str, limit: int) -> list[dict]:
         """The newest *limit* rows of :meth:`read_messages_chained`, read from the end.
@@ -913,8 +915,13 @@ class TranscriptReadProjection(TabChainReads):
         start: int,
         end: int,
         index: _TranscriptRowIndexEntry,
+        *,
+        as_saved: bool = False,
     ) -> list[dict]:
-        """Read ``[start, end)`` while decoding at most one extra index stride."""
+        """Read ``[start, end)`` while decoding at most one extra index stride.
+
+        A result that a later row of the file carries is on its tool row, unless *as_saved*.
+        """
         if start >= end or index.row_count == 0:
             return []
         checkpoint_row = 0
@@ -930,16 +937,16 @@ class TranscriptReadProjection(TabChainReads):
         with open(path, "rb") as handle:
             handle.seek(checkpoint_offset)
             records = strict_raw_records_with_offsets(handle, path)
-            for _record_start, _record_end, raw in records:
+            for after, _record_end, raw in records:
                 message = self._message_record(raw)
                 if message is None:
                     continue
                 if logical_row >= end:
-                    break
+                    return messages if as_saved else late.completed(messages, path, after)
                 if logical_row >= start:
                     messages.append(message)
                 logical_row += 1
-        return messages
+        return messages if as_saved else late.merged(messages)
 
     def read_rows_from(self, key: str, start: int) -> tuple[list[dict], int] | None:
         """``(rows[start:], row_count)`` of *key*'s own file, without parsing the rows before *start*.
@@ -1273,6 +1280,7 @@ class TranscriptReadProjection(TabChainReads):
                         data = message_row(line)
                         if data is not None:
                             messages.append(data)
+                messages = late.merged(messages)
             except history_patience.NoAnswer:
                 # Asking again at once would find the same silence.
                 raise
@@ -1407,9 +1415,12 @@ class TranscriptReadProjection(TabChainReads):
                     continue
                 if data.get("_type") == "metadata":
                     continue
-                if roles and (data.get("role") not in roles or is_steered_wake(data)):
-                    continue
                 messages.append(data)
+            messages = late.merged(messages)  # before the roles: any row can carry a result
+            if roles:
+                messages = [
+                    m for m in messages if m.get("role") in roles and not is_steered_wake(m)
+                ]
             if covered or len(messages) >= max_messages:
                 break
             window *= 4
@@ -1579,18 +1590,7 @@ class TranscriptReadProjection(TabChainReads):
                     tail = handle.read().decode("utf-8", errors="replace")
             except OSError:
                 return "", 0.0, False, False
-            for line in reversed(tail.splitlines()):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(data, dict):
-                    continue
-                if data.get("_type") == "metadata":
-                    continue
+            for data in late.newest_first(self._rows_backwards(tail)):
                 # A boot's row about the thread's Trust is nobody's: neither recency
                 # nor the newest real row, as the live roster writer treats it.
                 if is_restart_notice(data.get("role"), data.get("meta")):
@@ -1643,6 +1643,20 @@ class TranscriptReadProjection(TabChainReads):
                 return "", newest_epoch, bool(newest_is_stop), whole
         # Both windows spent, older rows unread: "" is not an answer.
         return "", newest_epoch, bool(newest_is_stop), False
+
+    @staticmethod
+    def _rows_backwards(tail: str) -> Iterator[dict]:
+        """The message rows of *tail*, the end of a transcript, last one first."""
+        for line in reversed(tail.splitlines()):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict) and data.get("_type") != "metadata":
+                yield data
 
     @staticmethod
     def _content_text(content: object) -> str:

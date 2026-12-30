@@ -42,7 +42,8 @@ logger = logging.getLogger("kiro_crew.dashboard.token_auth")
 # Short-TTL cache of each app's declared ``permissions.api`` allowlist so the
 # hot auth path doesn't read app.json on every request. Permissions change
 # rarely; a 30s TTL self-heals after enable/disable/update without any
-# invalidation wiring.
+# invalidation wiring. Entries are stamped on the monotonic clock, so a wall-clock
+# step can neither stretch nor cut that TTL.
 _APP_PERMS_TTL = 30.0
 _app_perms_cache: dict[str, tuple[float, tuple[str, ...]]] = {}
 _app_perms_lock = threading.Lock()
@@ -62,7 +63,7 @@ def _app_api_allowlist(app_name: str) -> tuple[str, ...]:
     On any failure (app not installed, manifest unreadable) returns an empty
     tuple — i.e. deny-by-default: the app is confined to its own namespace only.
     """
-    now = time.time()
+    now = time.monotonic()
     with _app_perms_lock:
         # A denial the prime recorded wins over any cached or in-flight grants.
         if app_name in _app_perms_denied:
@@ -180,14 +181,14 @@ async def _prime_app_api_allowlist(app_name: str) -> None:
     enabled = await asyncio.to_thread(host_exec_granted, app_name)
     with _app_perms_lock:
         if not enabled:
-            now = time.time()
+            now = time.monotonic()
             _app_grant_facts[app_name] = (now, _disabled_facts_locked(app_name))
             _app_perms_cache[app_name] = (now, ())
             _app_perms_denied.add(app_name)
             return
         entry = _app_perms_cache.get(app_name)
         if entry is not None:
-            fresh = time.time() - entry[0] < _APP_PERMS_TTL - _APP_PERMS_PRIME_MARGIN
+            fresh = time.monotonic() - entry[0] < _APP_PERMS_TTL - _APP_PERMS_PRIME_MARGIN
             if fresh and app_name not in _app_perms_denied:
                 return
             del _app_perms_cache[app_name]

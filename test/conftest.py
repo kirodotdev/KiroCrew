@@ -506,6 +506,7 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
     _reset_decision_burst_windows,
 )
 from conftest_resets_desktop_session import _no_desktop_session  # noqa: E402,F401
+from conftest_resets_dev_switches import _no_recorded_dev_switches  # noqa: E402,F401
 from conftest_resets_diag import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_diag_ondemand_baseline,
 )
@@ -761,6 +762,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _clean_slack_thread_state,
     _enterprise_bypass,
     _no_board_host_name_lookup,
+    _reset_board_short_home_memo,
     _reset_channel_handler_locks,
     _reset_channel_handler_threads,
     _reset_code_channel_audience,
