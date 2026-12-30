@@ -7,7 +7,7 @@ module stays under the file line cap.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_AUTOMATION
 from kiro_crew.dashboard.chat_utils_injected_rows import (
@@ -63,7 +63,7 @@ def person_took_over_cut_turn(slot: Any) -> bool:
     Every other reader still counts it. A turn that takes one after a quiet end owes it a
     reply, and a turn that ends with one waiting is not the last to run.
     """
-    from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
+    from kiro_crew.dashboard.chat_runner import _has_user_queued_followup
 
     wakes = getattr(slot, "_steer_automation", {}) or {}
     if any(not isinstance(m, str) or m not in wakes for m in person_pending_steers(slot)):
@@ -73,4 +73,4 @@ def person_took_over_cut_turn(slot: Any) -> bool:
         for item in getattr(slot, "_queue", None) or []
         if not isinstance((item.get("meta") or {}).get(AUTOMATION_STEER_META), dict)
     ]
-    return _has_user_queued_followup(SimpleNamespace(_queue=queued))
+    return _has_user_queued_followup(cast(Any, SimpleNamespace(_queue=queued)))
