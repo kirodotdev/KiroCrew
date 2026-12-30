@@ -738,6 +738,10 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.handlers.work_ledger_read", "_read_options"),
         ("kiro_crew.dashboard.handlers.work_ledger_read", "api_work_ledger_get"),
         ("kiro_crew.dashboard.handlers.work_ledger_worker", "_work_report"),
+        (
+            "kiro_crew.dashboard.handlers.work_ledger_worker",
+            "_work_report._under_board._commit_and_record",
+        ),
         ("kiro_crew.dashboard.ready_worker", "_prestarts_on"),
         ("kiro_crew.messaging.dispatch_admission", "end_person_window"),
         ("kiro_crew.messaging.dispatch_admission", "person_window"),
