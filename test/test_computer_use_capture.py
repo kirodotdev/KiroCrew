@@ -284,6 +284,34 @@ def test_with_no_private_fallback_a_held_spool_degrades_the_capture(
     assert list(elsewhere.iterdir()) == []
 
 
+@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="modes say this on POSIX only")
+def test_a_spool_under_a_shared_folder_with_no_sticky_bit_is_not_used(
+    spool: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Another account could swap the folder between the check and the write there."""
+    spool.parent.chmod(0o777)
+    user_temp = tmp_path / "user-temp"
+    user_temp.mkdir(mode=0o700)
+    monkeypatch.setattr(capture_macos.os, "confstr", lambda _n: str(user_temp))
+    try:
+        assert capture_macos.ensure_shots_dir() == str(user_temp / spool.name)
+    finally:
+        spool.parent.chmod(0o700)
+
+
+def test_with_no_confstr_a_failed_spool_degrades_the_capture(
+    spool: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """``os.confstr`` is POSIX only: its absence is no fallback, not an error."""
+
+    def _boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(capture_macos.os, "makedirs", _boom)
+    monkeypatch.delattr(capture_macos.os, "confstr", raising=False)
+    assert capture_macos.persist_jpeg(_JPEG) == ""
+
+
 # ── file persistence ──
 
 

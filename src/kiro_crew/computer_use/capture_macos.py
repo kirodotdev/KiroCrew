@@ -62,13 +62,12 @@ from __future__ import annotations
 import logging
 import math
 import os
-import stat
 import tempfile
 import time
 from dataclasses import replace
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import capture_identity, floors, macos_ffi, other_space_macos
+from kiro_crew.computer_use import capture_identity, floors, macos_ffi, other_space_macos, spool
 from kiro_crew.computer_use.blank_frame import BlankFrame
 from kiro_crew.computer_use.capture_identity import WindowIdentity
 from kiro_crew.computer_use.types import (
@@ -149,25 +148,31 @@ def ensure_shots_dir() -> str:
     when that fails too the raise degrades the capture to a tree-only result.
     """
     path = shots_dir()
-    if _owned_spool(path):
+    # A parent other accounts can write into, with no sticky bit, lets one of them swap
+    # the folder between this check and the write, so the default is not used there.
+    if spool.entries_held(os.path.dirname(path)) and _owned_spool(path):
         return path
     logger.warning(
-        "computer-use screenshot folder %s is not a folder this account owns; not using it",
+        "computer-use screenshot folder %s is not a folder this account alone controls;"
+        " not using it",
         path,
     )
+    # ``os.confstr`` is POSIX only: with none there is no fallback.
+    confstr = getattr(os, "confstr", None)
     try:
-        user_temp = os.confstr(_CS_DARWIN_USER_TEMP_DIR) or ""
+        user_temp = (confstr(_CS_DARWIN_USER_TEMP_DIR) if confstr else "") or ""
     except (ValueError, OSError):
         user_temp = ""
-    if user_temp and _owned_spool(user_temp, create=False):
+    if user_temp and spool.private_dir(user_temp):
         fallback = os.path.join(user_temp, os.path.basename(path))
         if _owned_spool(fallback):
             return fallback
     raise OSError(f"computer-use screenshot folder {path} is not a folder this account owns")
 
 
-def _owned_spool(path: str, *, create: bool = True) -> bool:
-    """Whether *path* is a real folder this user owns (created first, ``0o700``).
+def _owned_spool(path: str) -> bool:
+    """Whether *path* is a real folder this user owns (created first, ``0o700``), by the
+    rule the Linux spool uses (:func:`spool.owned_real_dir`).
 
     ``mode=`` on ``makedirs`` is applied by the OS through the umask, and skipped for a
     folder that exists, so the mode is re-asserted with
@@ -175,16 +180,13 @@ def _owned_spool(path: str, *, create: bool = True) -> bool:
     filesystem with no modes must not disable the feature.
     """
     try:
-        if create:
-            os.makedirs(path, mode=_SHOT_DIR_MODE, exist_ok=True)
+        os.makedirs(path, mode=_SHOT_DIR_MODE, exist_ok=True)
         st = os.lstat(path)
     except OSError:
         # A file or a dangling link holds the name, or the folder cannot be made or read.
         return False
-    if not stat.S_ISDIR(st.st_mode) or not platform_compat.stat_owned_by_current_user(st):
+    if not spool.owned_real_dir(st):
         return False
-    if not create:
-        return not st.st_mode & 0o022
     try:
         platform_compat.chmod_safe(path, _SHOT_DIR_MODE)
     except OSError:
