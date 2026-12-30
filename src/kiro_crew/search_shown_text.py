@@ -105,7 +105,7 @@ def _digest(text: str) -> int:
     return int.from_bytes(raw, "big")
 
 
-_epoch_modules: tuple[ModuleType, ...] | None = None  # process-cache-ok: module objects, no per-test data
+_epoch_modules: tuple[ModuleType, ...] | None = None  # process-cache-ok: module objects only
 
 
 def _epoch_sources() -> tuple[ModuleType, ...]:
