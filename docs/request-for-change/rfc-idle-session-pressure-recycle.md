@@ -1,12 +1,12 @@
 ---
 title: Idle session pressure recycle — free memory when many small idle chats fill it together
-status: draft
+status: accepted
 kind: change
 author: rnoack1 (drafted with an agent session)
 created: 2026-12-30
 last-audited: 2026-12-30
-audited-at: c988e835ca
-doc-pr: null
+audited-at: 7cce5a961d
+doc-pr: 62907
 implementation-prs: []
 tracking-issues: [62528]
 supersedes: []
@@ -15,7 +15,11 @@ superseded-by: []
 
 # RFC: Idle session pressure recycle
 
-Status: draft. Acceptance requested from a maintainer.
+Status: accepted. Maintainer bolichen97 accepted the design as it reads at
+`db93ed4d09`, off by default and opt-in, in
+[the decision on #62907](https://github.com/kirodotdev/KiroCrew/pull/62907#pullrequestreview-6564699685).
+The two open questions are answered under "Decided questions" (§7). Nothing
+built yet; tracks [#62528](https://github.com/kirodotdev/KiroCrew/issues/62528).
 
 This RFC **extends** [`rfc-host-memory-guard.md`](rfc-host-memory-guard.md). It does
 not replace or edit it. Where the two overlap, that document's decisions stand.
@@ -29,7 +33,8 @@ It goes RFC-first, as its own pull request, for two reasons:
    recycle that the earlier design kept out on purpose.
 
 Code paths without a leading directory are under `src/kiro_crew/`. Every symbol
-below was checked by grep at `c988e835ca` (origin/main, 2026-12-30).
+below was checked by grep at `c988e835ca` (origin/main, 2026-12-30); the symbols
+added for §7 were checked at `7cce5a961d`.
 
 ## 1. Summary
 
@@ -135,7 +140,10 @@ A session is a candidate only when:
 - it has no attached sub-agent work: `_has_attached_subagents(key)` answers
   false, asked as late as possible before the reset, as `_rss_threshold_check`
   does. A free semaphore only means the parent's own turn ended; sub-agents it
-  started keep running on that runtime, and `skip_if_busy` does not see them.
+  started keep running on that runtime, and `skip_if_busy` does not see them;
+- it is not a worker bound to an open work-ledger item:
+  `worker_holds_open_item(key)` (`work_ledger_writes.py`) answers false. That
+  check fails closed, so an unreadable binding skips the session (§7 question 2).
 
 ### 4.3 Which runtime
 
@@ -152,11 +160,9 @@ shared runtime frees little while the process lives.
 ### 4.4 Action
 
 One recycle per pass, through `reset(key, expect_session=..., skip_if_busy=True,
-skip_if_injecting=True)`, the same call the idle RSS recycle makes. Deferred notes
-live on the dashboard slot and are flushed by `flush_deferred_notes`
-(`dashboard/slot_buffers.py`) on the turn-end paths; the runtime reset does not
-call it. If §7 question 1 finds a note can still be pending on an idle slot, flush
-it before the reset, and skip a session whose flush fails.
+skip_if_injecting=True)`, the same call the idle RSS recycle makes. The pass does
+not flush deferred notes. A note held on an idle slot stays on that slot through
+the reset, for the normal flush seams to deliver (§7 question 1).
 
 Memory is re-read on the next sample before any further recycle.
 
@@ -182,25 +188,62 @@ Memory is re-read on the next sample before any further recycle.
    `skip_if_injecting` answer under the reset's own lock.
 2. A session with attached sub-agent work is never recycled:
    `_has_attached_subagents(key)` is asked just before the reset (§4.2).
-3. No pending note is lost: see §4.4 and §7 question 1.
-4. One recycle per pass, and at most one per runtime per pass, with memory
+3. No pending note is lost: the hold lives on the slot, not the runtime (§4.4,
+   §7 question 1).
+4. A worker bound to an open work-ledger item is never recycled (§4.2, §7
+   question 2).
+5. One recycle per pass, and at most one per runtime per pass, with memory
    re-read in between, bounds the damage of a bad reading.
-5. The layer never stops a process directly. A recycle is the same session reset
+6. The layer never stops a process directly. A recycle is the same session reset
    a user or the idle RSS recycle already triggers, so it adds no new kill path.
 
 ## 6. Rollout
 
 1. This RFC, as its own PR.
-2. One implementation PR: the trigger, candidate pick, flush-then-reset, log line,
-   chat notice and config keys, with tests for each safety rule, including one
-   that a session with attached sub-agent work is skipped, and one for the
-   episode end bar.
+2. One implementation PR: the trigger, candidate pick, reset (with no flush of
+   deferred notes), log line, chat notice and config keys, with tests for each
+   safety rule, including one that a session with attached sub-agent work is
+   skipped, one that a worker bound to an open work-ledger item is skipped, one
+   that a note held on an idle slot is still held after the reset, and one for
+   the episode end bar.
 3. After it ships, apps that run their own host timer for this case can drop it.
 
-## 7. Open questions
+## 7. Decided questions
 
-1. Can a deferred note still be pending on a slot whose session has been idle
-   past the floor? If every turn-end path flushes it, §4.4 needs no flush of its
-   own.
-2. Should a session a conductor dispatched be left to that conductor, so the
-   two do not both act on it?
+Both answers were checked at `7cce5a961d` (origin/main, 2026-12-30).
+
+1. **Can a deferred note still be pending on an idle slot past the floor?** Yes,
+   but the reset does not lose it, so §4.4 adds no flush. A note can stay held on
+   an idle slot in three ways:
+   - a restart restores the hold into an idle slot
+     (`_read_deferred_notes`, `dashboard/slot_persistence/metadata_codec.py`), and
+     `flush_restored_hold` (`dashboard/slot_buffers.py`) delivers it only when the
+     next turn starts;
+   - a flush that raises puts the unwritten notes back for the next flush
+     (`_flush_held_notes_if_idle`, `dashboard/chat_api/slot_note.py`, and the
+     cycle-end flush in `dashboard/chat_turn/queue_cycle.py`);
+   - a note still waiting for its durable write stays held with its suffix
+     (`AWAITING_DURABLE_WRITE` in `flush_deferred_notes`).
+
+   The hold is `slot._deferred_notes` plus the slot's metadata line. The runtime
+   reset (`session_lifecycle_parts/teardown.py`) never reads or clears it. Each
+   note is stamped with `effective_session_key(slot)`, which derives from the slot
+   key (`dashboard/chat_utils_slots.py`), so the stamp still matches after the
+   reset and the flush does not drop the note as rebound. The reset keeps the
+   hold, and the same seams that would deliver it without a reset deliver it to
+   the fresh session: a ready note at the next turn's start, and one still
+   waiting for its durable write, or whose flush raised, at a later flush. A
+   flush from the pass would add a new delivery path with no turn to receive the
+   note's context.
+
+2. **Should a session a conductor dispatched be left to that conductor?** Yes,
+   while its item is open: skip a worker for which `worker_holds_open_item(key)`
+   (`work_ledger_writes.py`) answers true (§4.2). The conductor has no recycle or
+   reset path of its own (none in `conductor_*.py`, `work_ledger*.py` or the
+   work-ledger handlers), so "leave it to the conductor" means "do not recycle
+   it", not "hand it over". The same check already keeps a bound worker's tab
+   through the idle sweep (`crew_bound_on_disk`, `dashboard/slot_retention.py`),
+   and it fails closed, so an unreadable binding also skips. Once the item is
+   terminal the worker is an ordinary candidate. The conductor's own session gets
+   no special rule: when it is idle past the floor with no attached sub-agent
+   work, it is a candidate like any other.
