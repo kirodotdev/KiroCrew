@@ -249,6 +249,23 @@ _ENTRY_ROWID_INDEX_SQL = (
     "CREATE INDEX IF NOT EXISTS session_entry_fts_rowid ON session_entry(fts_rowid)"
 )
 
+
+def _ensure_entry_rowid_index(conn: sqlite3.Connection) -> None:
+    """Build ``_ENTRY_ROWID_INDEX_SQL`` inside the caller's write transaction.
+
+    Built by ``sync``, under the write lock it takes anyway, never on open: an open
+    must not wait for the index worker's lock. Once it exists this costs a catalog
+    lookup; building it reads each entry once. A failed build is undone alone, so
+    the row the sync writes is still stored and the next sync tries again.
+    """
+    conn.execute("SAVEPOINT entry_rowid_index")
+    try:
+        conn.execute(_ENTRY_ROWID_INDEX_SQL)
+    except sqlite3.Error:
+        conn.execute("ROLLBACK TO entry_rowid_index")
+    conn.execute("RELEASE entry_rowid_index")
+
+
 #: Uncompressed characters a ``session_text`` chunk collects before it is closed.
 #: A message is never split, so one longer message forms its own chunk.
 _TEXT_CHUNK_CHARS = 32 * 1024
@@ -574,10 +591,7 @@ class SessionSearchIndex:
             conn = self._ensure_open()
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
-                # Built here, under the write lock this sync takes anyway, never on
-                # open: an open must not wait for the index worker's lock. Once it
-                # exists this costs a catalog lookup; building it reads each entry once.
-                conn.execute(_ENTRY_ROWID_INDEX_SQL)
+                _ensure_entry_rowid_index(conn)
                 old = conn.execute(
                     "SELECT fts_rowid FROM session_entry WHERE session_key=?", (key,)
                 ).fetchone()

@@ -154,6 +154,8 @@ index.close()
 
 
 def test_a_second_process_opens_and_searches_while_the_index_is_being_built(home):
+    """WAL lets the reader in; the test guards that an open never builds the index,
+    which would make it wait out ``busy_timeout`` behind this build and fail."""
     db = _db(home)
     _drop_index(db)
     builder = sqlite3.connect(str(db), isolation_level=None)
@@ -180,3 +182,66 @@ def test_a_second_process_opens_and_searches_while_the_index_is_being_built(home
         [f"dashboard_chat-{i:03d}" for i in range(5)] + ["dashboard_chat-hidden"]
     )
     assert _has_index(db)
+
+
+def test_a_failed_index_build_still_stores_the_row(tmp_path, opened, monkeypatch):
+    from kiro_crew import history_index
+
+    monkeypatch.setattr(
+        history_index, "_ENTRY_ROWID_INDEX_SQL", "CREATE INDEX broken ON nowhere(x)"
+    )
+    index = opened(SessionSearchIndex(tmp_path / "session_index.db"))
+    path = tmp_path / "chat-new.jsonl"
+    path.write_text("a walrus", encoding="utf-8")
+    st = path.stat()
+    index.sync(
+        "chat-new",
+        mtime_ns=st.st_mtime_ns,
+        size=st.st_size,
+        dev=st.st_dev,
+        ino=st.st_ino,
+        texts=["a walrus"],
+    )
+    assert index.fresh_keys({"chat-new": st}), "the sync stored no row"
+
+
+_JOINED = (
+    "SELECT e.session_key FROM {table} t"
+    " JOIN session_entry e ON e.fts_rowid = t.rowid"
+    " WHERE {table} MATCH ?"
+)
+
+
+@pytest.mark.parametrize("built", [False, True], ids=["old-file", "indexed"])
+def test_the_lookup_finds_what_the_join_found_in_both_tables(tmp_path, opened, built):
+    index = opened(SessionSearchIndex(tmp_path / "session_index.db"))
+    texts = {
+        "chat-latin": "the walrus reviews the deploy pipeline",
+        "chat-cjk": "\u5185\u5b58\u6cc4\u6f0f\u5bfc\u81f4\u5360\u7528\u4e00\u76f4\u6da8",
+        "chat-both": "walrus \u5185\u5b58 notes",
+        "chat-none": "nothing to see here",
+    }
+    for key, text in texts.items():
+        path = tmp_path / f"{key}.jsonl"
+        path.write_text(text, encoding="utf-8")
+        st = path.stat()
+        index.sync(
+            key,
+            mtime_ns=st.st_mtime_ns,
+            size=st.st_size,
+            dev=st.st_dev,
+            ino=st.st_ino,
+            texts=[text],
+        )
+    conn = index._ensure_open()
+    if not built:
+        conn.execute(f"DROP INDEX {INDEX_NAME}")
+    for query in ("walrus", "pipeline", "\u5185\u5b58", "\u6cc4\u6f0f"):
+        needles, _phrase, _floor = parse_search_query(query)
+        lookups = SessionSearchIndex._lookups(needles)
+        assert lookups, query
+        got = SessionSearchIndex._candidates_from(conn, lookups)
+        for pos, table, expr in lookups:
+            joined = {r[0] for r in conn.execute(_JOINED.format(table=table), (expr,))}
+            assert got[pos] == joined, (query, table)
+            assert joined, (query, table)
