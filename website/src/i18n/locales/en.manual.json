@@ -574,7 +574,7 @@
         "section_completed": "Completed",
         "nothing_running": "Nothing running.",
         "nothing_finished": "Nothing finished yet.",
-        "stop_body_warn": "The run ends now and cannot be resumed. A step that is mid-turn is interrupted and may leave partial changes behind. Steps that already finished keep their results.",
+        "stop_body_warn": "The run ends now. A step that is mid-turn is interrupted and may leave partial changes behind. Steps that already finished keep their results, and you can retry the stopped steps later.",
         "tool_validate": "Validated workflow",
         "tool_inspect": "Checked workflow",
         "tool_update": "Revised workflow plan",

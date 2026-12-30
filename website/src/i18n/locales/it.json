@@ -1366,7 +1366,7 @@
         "section_completed": "Completato",
         "nothing_running": "Niente in corso.",
         "nothing_finished": "Ancora niente di completato.",
-        "stop_body_warn": "L'esecuzione termina subito e non può essere ripresa. Un passaggio a metà turno viene interrotto e può lasciare modifiche parziali. I passaggi già completati conservano i loro risultati.",
+        "stop_body_warn": "L'esecuzione termina subito. Un passaggio a metà turno viene interrotto e può lasciare modifiche parziali. I passaggi già completati conservano i loro risultati, e puoi riprovare i passaggi interrotti più tardi.",
         "tool_validate": "Workflow convalidato",
         "tool_inspect": "Workflow controllato",
         "tool_update": "Piano del workflow rivisto",

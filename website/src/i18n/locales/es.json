@@ -1366,7 +1366,7 @@
         "section_completed": "Completado",
         "nothing_running": "No hay nada en ejecución.",
         "nothing_finished": "Todavía no ha terminado nada.",
-        "stop_body_warn": "La ejecución termina ahora y no se puede reanudar. Un paso que está a mitad de turno se interrumpe y puede dejar cambios parciales. Los pasos ya terminados conservan sus resultados.",
+        "stop_body_warn": "La ejecución termina ahora. Un paso que está a mitad de turno se interrumpe y puede dejar cambios parciales. Los pasos ya terminados conservan sus resultados, y puedes reintentar los pasos detenidos más tarde.",
         "tool_validate": "Flujo de trabajo validado",
         "tool_inspect": "Flujo de trabajo revisado",
         "tool_update": "Plan del flujo de trabajo revisado",

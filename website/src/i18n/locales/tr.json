@@ -1066,7 +1066,7 @@
         "section_completed": "Tamamlandı",
         "nothing_running": "Çalışan bir şey yok.",
         "nothing_finished": "Henüz tamamlanan bir şey yok.",
-        "stop_body_warn": "Çalıştırma hemen biter ve sürdürülemez. Turunun ortasındaki bir adım kesilir ve yarım kalmış değişiklikler bırakabilir. Önceden tamamlanan adımlar sonuçlarını korur.",
+        "stop_body_warn": "Çalıştırma hemen biter. Turunun ortasındaki bir adım kesilir ve yarım kalmış değişiklikler bırakabilir. Önceden tamamlanan adımlar sonuçlarını korur ve durdurulan adımları daha sonra yeniden deneyebilirsiniz.",
         "tool_validate": "İş akışı doğrulandı",
         "tool_inspect": "İş akışı denetlendi",
         "tool_update": "İş akışı planı güncellendi",

@@ -1414,7 +1414,7 @@
         "section_completed": "Abgeschlossen",
         "nothing_running": "Nichts läuft.",
         "nothing_finished": "Noch nichts abgeschlossen.",
-        "stop_body_warn": "Der Lauf endet sofort und kann nicht fortgesetzt werden. Ein Schritt, der mitten in einer Runde ist, wird unterbrochen und kann unvollständige Änderungen hinterlassen. Bereits fertige Schritte behalten ihre Ergebnisse.",
+        "stop_body_warn": "Der Lauf endet sofort. Ein Schritt, der mitten in einer Runde ist, wird unterbrochen und kann unvollständige Änderungen hinterlassen. Bereits fertige Schritte behalten ihre Ergebnisse, und du kannst die gestoppten Schritte später wiederholen.",
         "tool_validate": "Workflow validiert",
         "tool_inspect": "Workflow geprüft",
         "tool_update": "Workflow-Plan überarbeitet",

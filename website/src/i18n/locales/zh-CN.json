@@ -1296,7 +1296,7 @@
         "section_completed": "已完成",
         "nothing_running": "没有正在运行的内容。",
         "nothing_finished": "还没有完成的内容。",
-        "stop_body_warn": "运行会立即结束，且无法继续。正处于轮次中途的步骤会被中断，可能留下部分更改。已经完成的步骤会保留结果。",
+        "stop_body_warn": "运行会立即结束。正处于轮次中途的步骤会被中断，可能留下部分更改。已经完成的步骤会保留结果，你之后可以重试已停止的步骤。",
         "tool_validate": "已验证工作流",
         "tool_inspect": "已检查工作流",
         "tool_update": "已修订工作流计划",

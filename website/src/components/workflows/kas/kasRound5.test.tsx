@@ -152,6 +152,9 @@ describe("Stop's words", () => {
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('Stop this run?')).toBeInTheDocument()
     expect(within(dialog).getByText(i18nT('apps.workflows.kas.stop_body_warn'))).toBeInTheDocument()
+    // A stopped run's card offers Retry stopped steps, so the warning says so instead of calling the stop final.
+    expect(dialog).toHaveTextContent(/you can retry the stopped steps later/)
+    expect(dialog).not.toHaveTextContent(/cannot be resumed/)
     expect(within(dialog).getAllByRole('button').map(b => b.textContent?.trim())).toEqual(expect.arrayContaining(['Cancel', 'Stop run']))
     expect(control).not.toHaveBeenCalled()
   })

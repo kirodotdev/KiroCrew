@@ -1450,7 +1450,7 @@
         "section_completed": "Terminé",
         "nothing_running": "Rien en cours.",
         "nothing_finished": "Rien de terminé pour l'instant.",
-        "stop_body_warn": "L'exécution s'arrête maintenant et ne pourra pas reprendre. Une étape en plein tour est interrompue et peut laisser des modifications partielles. Les étapes déjà terminées gardent leurs résultats.",
+        "stop_body_warn": "L'exécution s'arrête maintenant. Une étape en plein tour est interrompue et peut laisser des modifications partielles. Les étapes déjà terminées gardent leurs résultats, et tu peux réessayer les étapes arrêtées plus tard.",
         "tool_validate": "Workflow validé",
         "tool_inspect": "Workflow vérifié",
         "tool_update": "Plan du workflow révisé",
