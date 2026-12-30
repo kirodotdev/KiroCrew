@@ -868,8 +868,8 @@ it can still wait in the chat, so the caller retries with the same key. The 5 se
 we chose and did not measure, so that a request does not hang while a save does. A message that has
 to wait in a queue already too long or too large to save whole gets the same 503 at once. When no
 answer was kept, after that 503 or because the gateway stopped, a retry with the same key is 202
-`accepted` with the first message's id when the saved chat holds it, and otherwise 404
-`idempotency_result_gone`: whether the message was sent is not known. It can still wait in the
+`accepted` with the first message's id when `GET /v1/crew/chats` still lists the chat and its
+saved copy holds it, and otherwise 404 `idempotency_result_gone`: whether the message was sent is not known. It can still wait in the
 chat's queue, which the chat's items do not show, so an item that is missing is no reason to send it
 with a new key. Within the 24 hours the caller retries with the same key, which looks again and
 sends nothing; after them that key is new, and a request with it sends the message. The caller sends
@@ -877,8 +877,13 @@ with a new key only once the owner has seen in the dashboard that the chat neith
 nor has it waiting; even then the agent can have read it just before the gateway stopped. A message
 still queued when the gateway stops does not run by itself after the restart: it waits in the chat
 until the owner sends it in the dashboard, as a message typed there does. The one exception is a
-message that waited for a free turn on a Shared Crew gateway: it runs after the restart (proposed
-amendment, 2026-12-23).
+Shared Crew gateway with Fair Admission on: there a message that waited in the queue, whatever it waited for, normally runs
+after the restart. On any
+gateway, when Pause all had stopped the chat's turn and nothing newer waits in the chat, Resume all,
+or Continue in that paused worker's chat, also sends the first of the waiting messages. Before a
+message that waited through a restart runs, the gateway checks the chat again. It removes the message,
+and says so in the chat, when it finds a limit on the chat, such as a chat that is mirrored to a
+channel (proposed amendment, 2026-12-23).
 
 `POST /v1/crew/chats/{chat_id}/cancel` does not read the key: `response_id` names the one turn it
 may stop. A client reads the feature `chat_cancel` of `GET /v1/crew/capabilities` to know that the
@@ -896,6 +901,10 @@ one caller keeps at most 10,000 keys at once. `POST /v1/responses/{response_id}/
 accepted amendment (5): it does not read the key, and a repeated cancel answers the turn's state.
 `POST /v1/crew/owner/bots/{slug}/wake` reads the key too (amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713), though it
 is an Owner route.
+
+Known limit (a note, not an accepted amendment): an older version of Kiro Crew may not know a
+key that a newer one kept. After going back to an older version, check whether the first request took
+effect before retrying with such a key.
 
 On `POST /v1/crew/chats`, a retry with the same key gets the same chat only within 24 hours of the first
 request's arrival and while the gateway has not stopped. After 24 hours the same key makes another chat. A
