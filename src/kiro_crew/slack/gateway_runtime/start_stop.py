@@ -101,13 +101,13 @@ def _take_starting_server(self: GatewayOrchestrator) -> None:
 
 
 async def _keep_mcp_handshakes(self: GatewayOrchestrator, *, restarting: bool) -> None:
-    """Before a stop the broker is started again after: keep each engine's handshake."""
+    """Before a stop of the broker: keep each engine's handshake for the next, if one comes."""
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    if restarting and runtime_fabric_on():
+    if runtime_fabric_on():
         from kiro_crew.slack import mcp_broker_fabric  # noqa: PLC0415 -- on only
 
-        await mcp_broker_fabric.keep_handshakes(self._mcp_gateway_manager)
+        await mcp_broker_fabric.keep_handshakes(self._mcp_gateway_manager, restarting=restarting)
 
 
 #: How long after a cut a start that still runs is cut again. Past every bounded wait

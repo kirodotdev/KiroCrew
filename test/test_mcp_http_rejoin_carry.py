@@ -32,7 +32,7 @@ from test_mcp_http_front_rejoin import ENGINE, OLD, TOKEN, VERSION, _Daemon, _he
 from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
 
 from kiro_crew import platform_compat
-from kiro_crew.mcp_gateway import http_front, http_session, transport
+from kiro_crew.mcp_gateway import http_front, http_listener, http_session, transport
 from kiro_crew.slack.gateway_runtime import start_stop
 from kiro_crew.testing.wait import async_wait_until, finished
 
@@ -256,15 +256,18 @@ async def test_a_daemon_that_is_gone_answers_at_once(tmp_path):
 @pytest.mark.parametrize("restarting", [True, False])
 async def test_the_broker_asks_only_before_a_stop_it_starts_again_after(monkeypatch, restarting):
     asked: list[str] = []
+    refused: list[str] = []
     monkeypatch.setattr(
         http_session, "keep_handshakes", AsyncMock(side_effect=lambda p: asked.append(p))
     )
+    monkeypatch.setattr(http_listener, "refuse", refused.append)
     orch = SimpleNamespace(_mcp_gateway_manager=MagicMock(socket_path="/sock"))
     await start_stop._keep_mcp_handshakes(orch, restarting=restarting)
-    assert asked == (["/sock"] if restarting else [])
+    assert (asked, refused) == ((["/sock"], []) if restarting else ([], ["/sock"]))
     orch._mcp_gateway_manager = None
-    await start_stop._keep_mcp_handshakes(orch, restarting=True)
-    assert asked == (["/sock"] if restarting else [])
+    for again in (True, False):
+        await start_stop._keep_mcp_handshakes(orch, restarting=again)
+    assert len(asked + refused) == 1
 
 
 @pytest.mark.asyncio

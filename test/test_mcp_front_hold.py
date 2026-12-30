@@ -197,5 +197,5 @@ async def test_the_stop_before_a_restart_is_noted_once_the_daemon_was_asked(held
         noted_at_ask.append(held.cut_at)
 
     monkeypatch.setattr(http_session, "keep_handshakes", ask)
-    await mcp_broker_fabric.keep_handshakes(SimpleNamespace(socket_path=_SOCK))
+    await mcp_broker_fabric.keep_handshakes(SimpleNamespace(socket_path=_SOCK), restarting=True)
     assert noted_at_ask == [None] and http_listener.cut_ago(_SOCK) < FALLBACK_TIMEOUT_SECS

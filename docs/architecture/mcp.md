@@ -3483,7 +3483,8 @@ gateway's whole life, and handed to each gatewayd it spawns (`--http-listen-fd`:
 descriptor from `pass_fds`, or on Windows `0`, the socket's duplicate written to the new
 process's stdin). So the port is never free while the gateway lives, even with no
 gatewayd running (the kernel holds up to the backlog of handshakes until the next one
-accepts), and a token is only ever honoured on a listener that has been ours since it
+accepts; where none is to come, sharing being switched off, the gateway takes each
+connection and closes it, so a call of a turn that still runs fails at once), and a token is only ever honoured on a listener that has been ours since it
 was minted. gatewayd adopts the handed socket only as an IPv4 TCP socket bound to
 `127.0.0.1` (`http_listener.adopt_handed`, the fence on every platform) and not
 inheritable once taken. Where the kernel answers, it must also report the socket

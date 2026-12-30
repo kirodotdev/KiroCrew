@@ -31,7 +31,7 @@ from kiro_crew.mcp_gateway import (
     manager_http_regrant,
 )
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import async_wait_until, finished
+from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
 
 pytestmark = [
     pytest.mark.usefixtures("runtime_fabric_on"),
@@ -202,6 +202,45 @@ async def test_a_client_that_leaves_and_a_refused_accept_do_not_end_the_thread(
         assert (await _status(await _asked(sock.getsockname()[1]))).startswith(b"HTTP/1.1 401")
     finally:
         await http_front.stop()
+
+
+def test_with_no_daemon_to_come_a_call_ends_at_once() -> None:
+    """Sharing was switched off while a turn runs: its engine calls the front once more."""
+    hold(SOCK)
+    where = ("127.0.0.1", http_listener.held_port(SOCK))
+    waited = socket.create_connection(where, default_timeout())
+    waited.settimeout(default_timeout())
+    http_listener.refuse(SOCK)
+    http_listener.refuse(SOCK)  # a second stop is nothing
+    refusal = http_listener._HELD[SOCK].refusal
+    with waited, socket.create_connection(where, default_timeout()) as new:
+        assert waited.recv(1) == b"" and new.recv(1) == b""
+    http_listener.spawn_args(SOCK)
+    assert refusal is not None and not refusal.is_alive()
+    with socket.create_connection(where, default_timeout()) as held:
+        held.setblocking(False)
+        with pytest.raises(BlockingIOError):
+            held.recv(1)  # the daemon being spawned takes this one
+    http_listener.refuse("/no-listener.sock")
+
+
+def test_a_refused_accept_does_not_end_the_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(http_listener._Refusal, "RETRY_SECS", 0.01)  # flake-ok: a skipped pause
+    refusals = [OSError(24, "no more sockets"), ConnectionResetError(), BlockingIOError()]
+
+    class _Refusing(socket.socket):
+        def accept(self) -> Any:  # type: ignore[override]
+            if refusals:
+                raise refusals.pop(0)
+            return super().accept()
+
+    sock = hold(SOCK)
+    with _Refusing(fileno=sock.dup().detach()) as refusing:
+        refusal = http_listener._Refusal(refusing)
+        refusal.start()
+        with socket.create_connection(sock.getsockname(), default_timeout()) as client:
+            assert client.recv(1) == b"" and refusals == []
+        refusal.end()
 
 
 @pytest.fixture

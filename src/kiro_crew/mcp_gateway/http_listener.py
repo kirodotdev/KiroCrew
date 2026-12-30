@@ -19,7 +19,8 @@ socket with ``SO_REUSEADDR`` take the port, so there the socket carries
 ``SO_EXCLUSIVEADDRUSE``, which refuses every other bind. While no daemon
 accepts, the kernel completes up to ``listen()``'s backlog of handshakes on it and
 holds them; past that, new connection attempts wait in the client's SYN retries. The
-new daemon accepts what was held.
+new daemon accepts what was held. When none is to follow (sharing was switched off),
+the gateway takes each connection itself and closes it (:func:`refuse`).
 
 A gatewayd whose hand-over failed (Windows: no data on its stdin) is one handed no socket.
 It says so in its pong, and the gateway sends it another duplicate (:func:`duplicate_for`).
@@ -31,9 +32,11 @@ import contextlib
 import ctypes
 import errno
 import logging
+import selectors
 import socket
 import subprocess
 import sys
+import threading
 import time
 from typing import Any, Optional
 
@@ -62,6 +65,44 @@ class _Held:
         self.daemon_pid = 0
         #: When that daemon was last stopped for a restart or replaced (:func:`note_cut`).
         self.cut_at: float | None = None
+        #: What closes its connections while no daemon is to come (:func:`refuse`).
+        self.refusal: _Refusal | None = None
+
+
+class _Refusal(threading.Thread):
+    """Takes each connection to *sock* and closes it, until :meth:`end`.
+
+    A thread that waits in ``select``, as the front has on Windows
+    (``http_front_accept``): the event loop would tie the listener to this process there.
+    """
+
+    #: The pause after an accept the system refused for want of resources.
+    RETRY_SECS = 1.0
+
+    def __init__(self, sock: socket.socket) -> None:
+        super().__init__(name="mc-mcp-refuse", daemon=True)
+        sock.setblocking(False)  # its client may have left by the accept
+        self._sock = sock
+        self._wake, self._woken = socket.socketpair()
+
+    def run(self) -> None:
+        with selectors.DefaultSelector() as waits, self._woken:
+            waits.register(self._woken, selectors.EVENT_READ)
+            waits.register(self._sock, selectors.EVENT_READ)
+            while self._woken not in {key.fileobj for key, _events in waits.select()}:
+                try:
+                    self._sock.accept()[0].close()
+                except (BlockingIOError, ConnectionError):
+                    continue
+                except OSError:
+                    waits.unregister(self._sock)
+                    if waits.select(self.RETRY_SECS):
+                        return
+                    waits.register(self._sock, selectors.EVENT_READ)
+
+    def end(self) -> None:
+        self._wake.close()  # the thread's end of the pair turns readable
+        self.join()
 
 
 #: gatewayd socket path -> the listener this gateway holds for it.
@@ -114,6 +155,9 @@ def spawn_args(socket_path: str) -> tuple[list[str], tuple[int, ...]]:
             held = _HELD[socket_path] = _Held(bind_listener())
         except OSError:
             return [], ()
+    if held.refusal is not None:
+        held.refusal.end()
+        held.refusal = None
     if IS_WINDOWS:
         return [FD_FLAG, str(_STDIN)], ()
     fd = held.sock.fileno()
@@ -184,6 +228,18 @@ def note_cut(socket_path: str) -> None:
     """Record that the daemon on *socket_path* stops now for a restart, or was replaced."""
     if (held := _HELD.get(socket_path)) is not None:
         held.cut_at = time.monotonic()
+
+
+def refuse(socket_path: str) -> None:
+    """The daemon on *socket_path* stops now and none follows: a call to it fails at once.
+
+    An engine whose turn still runs would otherwise wait on a connection the kernel holds
+    until its own limit (300 s on KAS). Ends when a daemon is spawned (:func:`spawn_args`).
+    """
+    held = _HELD.get(socket_path)
+    if held is not None and held.refusal is None:
+        held.refusal = _Refusal(held.sock)
+        held.refusal.start()
 
 
 def cut_ago(socket_path: str) -> float:

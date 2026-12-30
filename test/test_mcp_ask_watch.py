@@ -339,6 +339,6 @@ def test_the_card_of_an_upload_is_watched_too():
         ask_id="a" * 32,
         body_key="k",
         session_header="k",
-        timeout_s=1.0,
+        timeout_s=1.0,  # flake-ok: the op's own, never waited on here
     )
     assert browser._Uploading(card, "b" * 32).watch() is card
