@@ -603,11 +603,15 @@ async def test_a_turn_the_stop_lands_on_before_its_dispatch_keeps_the_hold():
     ends the turn before the gate that ends the hold, so the hold is the Stop's."""
     from turn_harness import TurnScript, run_turn
 
+    from kiro_crew import crew_pause
     from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, STOP_REASON_END_TURN, AcpEvent
 
     seen: dict[str, Any] = {}
 
     def _stop_while_it_prepares(ctx: Any) -> None:
+        # The Stop below runs in the turn's own task, which it cancels. With the pause file
+        # read, it stores nothing and awaits nothing after that, so its answer comes back.
+        crew_pause.load()
         acquire = ctx.state.sessions.get_or_create.side_effect
         ctx.state.sessions.stop_turn = AsyncMock(return_value="idle")
         ctx.state.sessions.is_compacting = MagicMock(return_value=False)

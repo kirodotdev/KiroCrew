@@ -2034,10 +2034,16 @@ turn had queued for itself, so the turn is continued in its place, by Resume all
 member's own Continue (`handlers/crew_pause.py::continues_first`), which runs it before what
 queued without a person, as Resume all does. A person's Stop ends what is owed, before,
 during or after the pause (`crew_pause.stop_for_person`, `note_idle_stop` for a session
-already idle; in memory only). It names that one turn: Pause all still records a later one it
-stops. The debt ends with the
-Resume however that ends; a session whose Continue is refused (live sub-agents, say) stays
-paused with its queue kept.
+already idle). It names that one turn: Pause all still records a later one it stops. An
+accepted Stop is stored before it answers (`crew_pause.save_stops`, the record's `ended`,
+which a version without it ignores), after everything the Stop cancels is cancelled, so a
+restart does not bring the turn back. The session stays held and among the stopped ones, so
+the Board and the chat still offer its own Continue, which runs that turn. Every write of the
+pause file reads the Stops accepted so far (`crew_pause._with_stops`), so none under way
+undoes one. When the disk or the size cap refuses it, or the file cannot be read, the Stop
+still holds until a restart, the chat says that it is not saved, and another Stop tries
+again. The debt ends with the Resume however that ends; a session whose Continue is refused
+(live sub-agents, say) stays paused with its queue kept.
 
 **Pause.** A Bot's pause IS conductor mode's Pause all with the Bot's own pinned
 thread as the root: one record in `crew_pause.py`, no store of its own
