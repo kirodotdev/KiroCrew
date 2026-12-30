@@ -844,6 +844,7 @@ async def stop_session(
         return
     if not slot.running:
         crew_pause.note_idle_stop(slot)
+        await crew_pause.save_stops(slot)
         return
     # Not escalated: a repeated press is one decision, never a hard kill.
     # A person's Stop: Resume all does not continue this turn.

@@ -116,6 +116,7 @@ class _ChatSlot:
         "_stopped_generation",
         "_stopped_turn_ended",
         "_stopped_on",
+        "_stop_check",
         "_background_waits",
         "_handoff_generation",
         "_handoff_mark",
@@ -711,6 +712,7 @@ class _ChatSlot:
     _stopped_generation: int
     _stopped_turn_ended: bool
     _stopped_on: Callable[[], object | None] | None
+    _stop_check: Callable[[], bool] | None
     _background_waits: int
     _handoff_generation: int
     _handoff_mark: asyncio.Future[None] | None
