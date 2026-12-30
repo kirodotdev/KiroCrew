@@ -646,6 +646,8 @@ def project(req: ProjectionRequest) -> ProjectionResult:
         agent,
         custom_agents,
         ({} if remote_workspace else {n: refused_why[n] for n in refused if n in refused_why}),
+        # The shared gateway's stubs, which the entry does not declare again.
+        session_servers=frozenset(stubbed - withdrawn),
     )
     custom_agents = with_managed_stub(custom_agents, agent, spec, prompt_unread)
     custom_agents = with_rendered_prompt(custom_agents, agent, session_key, PROVIDER_LABEL_KAS)
