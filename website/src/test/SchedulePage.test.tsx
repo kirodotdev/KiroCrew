@@ -504,6 +504,7 @@ describe('SchedulePage write-capable preset indicator', () => {
     // Dismiss the create dialog, then re-open the gallery and pick the SAME
     // preset again.
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Discard schedule' }))
     await waitFor(() => expect(screen.getByLabelText('Browse schedule templates')).toBeInTheDocument())
     await openGallery()
     await screen.findByRole('dialog')
