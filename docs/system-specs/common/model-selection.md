@@ -1487,8 +1487,9 @@ a model and an effort row per kind, built like the Subagent Model and Effort row
 the advertised-model list (a pin the backend stopped listing stays selectable), the
 optimistic PATCH through the write gate above, and an effort row that is live only
 when the model it would run on takes effort (the kind's model, else the Subagent
-row's, else the chat default). An unset kind defers to the plain `subagent` pin, so
-its unset value reads "Same as Subagent" and is written as `auto` / `""`.
+row's, else the chat default). An unset kind sets no pin of its own: it defers to the plain `subagent`
+pin, or on a light run first to `subagent_light` (the table above), and its unset
+value reads "Same as Subagent" and is written as `auto` / `""`.
 
 **Placement.** A kind's pins are placed like the plain role pins: a model shares
 the parent's runtime only where that runtime can put one session on it, and an

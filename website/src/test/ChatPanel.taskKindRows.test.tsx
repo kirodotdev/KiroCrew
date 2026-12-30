@@ -74,13 +74,23 @@ function wrap() {
   )
 }
 
+/** The open dropdown's listbox: the settings rail is also a listbox. */
+const dropdown = () => screen.getAllByRole('listbox').find(l => !l.closest('nav'))!
+/** The open dropdown's option labels, read fresh each call. */
+const optionTexts = () => within(dropdown()).getAllByRole('option').map(o => o.textContent)
+
 /** Open a SettingsSelect by label once it is interactive; returns its options. */
 async function openSelect(label: string) {
   const trigger = await screen.findByRole('combobox', { name: label })
   await waitFor(() => expect(trigger).not.toHaveAttribute('data-disabled'))
   fireEvent.click(trigger)
-  // The settings rail is also a listbox; pick the dropdown's.
-  return within(screen.getAllByRole('listbox').find(l => !l.closest('nav'))!).getAllByRole('option')
+  return within(dropdown()).getAllByRole('option')
+}
+
+/** Open *label* and click option *name* once the model list has drawn it. */
+async function pickOption(label: string, name: string) {
+  await openSelect(label)
+  fireEvent.click(await within(dropdown()).findByRole('option', { name }))
 }
 
 beforeEach(() => {
@@ -105,9 +115,7 @@ describe('ChatPanel — task-kind model and effort rows', () => {
 
   it.each(KINDS)('%s Model PATCHes agent.role_models.subagent_%s', async (label, kind) => {
     wrap()
-    await waitFor(() => expect(modelsMock).toHaveBeenCalled())
-    await openSelect(`${label} Model`)
-    fireEvent.click(screen.getByRole('option', { name: 'claude-opus-4.8' }))
+    await pickOption(`${label} Model`, 'claude-opus-4.8')
     await waitFor(() =>
       expect(patchConfigMock).toHaveBeenCalledWith(`agent.role_models.subagent_${kind}`, 'claude-opus-4.8')
     )
@@ -129,10 +137,10 @@ describe('ChatPanel — task-kind model and effort rows', () => {
     await waitFor(() => expect(modelsMock).toHaveBeenCalled())
     const research = await screen.findByRole('combobox', { name: 'Research Model' })
     await waitFor(() => expect(research).toHaveTextContent('Same as Subagent'))
-    const opts = await openSelect('Research Model')
-    expect(opts.map(o => o.textContent)).toEqual(['Same as Subagent', 'claude-opus-4.8', 'claude-haiku-4.5'])
-    expect(opts.map(o => o.textContent)).not.toContain('Auto (provider picks)')
-    fireEvent.click(opts[1])
+    await openSelect('Research Model')
+    await waitFor(() => expect(optionTexts()).toEqual(['Same as Subagent', 'claude-opus-4.8', 'claude-haiku-4.5']))
+    expect(optionTexts()).not.toContain('Auto (provider picks)')
+    fireEvent.click(within(dropdown()).getAllByRole('option')[1])
     fireEvent.click(screen.getByRole('combobox', { name: 'Coding Effort' }))
     const levels = within(screen.getAllByRole('listbox').find(l => !l.closest('nav'))!).getAllByRole('option')
     expect(levels[0].textContent).toBe('Same as Subagent')
@@ -146,12 +154,12 @@ describe('ChatPanel — task-kind model and effort rows', () => {
       role_efforts: { subagent_review: 'high' },
     })
     wrap()
-    await waitFor(() => expect(modelsMock).toHaveBeenCalled())
-    let opts = await openSelect('Review Effort')
-    fireEvent.click(opts[0])
+    await pickOption('Review Effort', 'Same as Subagent')
     await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('agent.role_efforts.subagent_review', ''))
-    opts = await openSelect('Review Model')
-    fireEvent.click(opts[0])
+    // Before the model list arrives the picker lists only the pinned id, so the reset is picked by name.
+    await openSelect('Review Model')
+    await waitFor(() => expect(optionTexts()[0]).toBe('Same as Subagent'))
+    fireEvent.click(within(dropdown()).getByRole('option', { name: 'Same as Subagent' }))
     await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('agent.role_models.subagent_review', 'auto'))
   })
 
@@ -174,9 +182,7 @@ describe('ChatPanel — task-kind model and effort rows', () => {
   it('surfaces a failed kind model write', async () => {
     patchConfigMock.mockImplementationOnce(() => Promise.reject(new Error('boom')))
     wrap()
-    await waitFor(() => expect(modelsMock).toHaveBeenCalled())
-    await openSelect('Coding Model')
-    fireEvent.click(screen.getByRole('option', { name: 'claude-haiku-4.5' }))
+    await pickOption('Coding Model', 'claude-haiku-4.5')
     expect(await screen.findByText(/Failed to save role model/)).toBeInTheDocument()
   })
 
@@ -184,8 +190,8 @@ describe('ChatPanel — task-kind model and effort rows', () => {
     seedAgent({ role_models: { subagent_research: 'claude-opus-4.7-retired' } })
     wrap()
     await waitFor(() => expect(modelsMock).toHaveBeenCalled())
-    const opts = await openSelect('Research Model')
-    expect(opts.map(o => o.textContent)).toContain('claude-opus-4.7-retired')
+    await openSelect('Research Model')
+    await waitFor(() => expect(optionTexts()).toContain('claude-opus-4.7-retired'))
     expect(patchConfigMock).not.toHaveBeenCalled()
   })
 })
@@ -201,8 +207,10 @@ describe('Settings search — task-kind rows', () => {
         params: { sub: 'models' },
         configKey: `agent.${root}.subagent_${kind}`,
       })
-      // The tip says a pin reaches only a subagent started with that kind.
+      // The tip says a pin reaches only a subagent started with that kind, and
+      // that an unset kind on a light run takes the light helper pins first.
       expect(entry?.hint).toContain(`started with the ${label} task kind`)
+      expect(entry?.hint).toContain('or the light helper pins on a light run')
     }
   })
 })
