@@ -904,6 +904,7 @@ async def test_an_idle_workers_stop_is_stored_when_its_sweep_is_cut_short(
     from kiro_crew import crew_pause
     from kiro_crew.slack.code_channels import stop_helpers
 
+    stop_world.slots["chat-w2"]._turn_generation = 3
     saved: list[str] = []
 
     async def save_stops(*slots: Any) -> None:
