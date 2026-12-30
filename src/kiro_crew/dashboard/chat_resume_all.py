@@ -151,6 +151,9 @@ _RUN_ATTR = "_resume_all_run"
 #: The ``DashboardState`` attribute holding the names the latest run has not yet
 #: dispatched or refused.
 _WAITING_ATTR = "_resume_all_waiting"
+#: The ``DashboardState`` attribute saying the run in flight is the wake after an
+#: unclean exit (``start_resume_all``'s *wakes*), not a press.
+_RUN_WAKE_ATTR = "_resume_all_run_is_wake"
 
 
 def waiting_names(state: object) -> frozenset[str]:
@@ -291,8 +294,8 @@ def _track(state: DashboardState, task: asyncio.Task[Any]) -> None:
     task.add_done_callback(background.discard)
 
 
-def _new_outcome(total: int, run_id: str) -> dict[str, Any]:
-    return {
+def _new_outcome(total: int, run_id: str, *, wake: bool = False) -> dict[str, Any]:
+    outcome: dict[str, Any] = {
         "ok": True,
         "total": total,
         "run_id": run_id,
@@ -300,6 +303,9 @@ def _new_outcome(total: int, run_id: str) -> dict[str, Any]:
         "skipped": [],
         "failed": [],
     }
+    if wake:  # the sidebar reads it: a press's outcome is not this one
+        outcome["wake"] = True
+    return outcome
 
 
 async def _resume_candidates(
@@ -309,6 +315,7 @@ async def _resume_candidates(
     outcome: dict[str, Any],
     *,
     user_origin: bool = True,
+    wake: bool = False,
 ) -> None:
     """Continue every candidate, at most ``RESUME_ALL_MAX_RUNNING`` turns at once.
 
@@ -331,8 +338,12 @@ async def _resume_candidates(
     anything else; the other slots are unaffected. *claims* is the caller's
     ``app`` claim, passed to the same replaced-while-queued probe the
     single-slot route uses. *user_origin* is whether each resumed turn counts
-    as one the person sent: a press does, being the owner's.
+    as one the person sent: a press does, being the owner's. *wake* dispatches each
+    candidate through ``crash_wake.wake_for_notices`` instead, and one it starts no
+    turn on is skipped as ``not_woken``.
     """
+    from kiro_crew.dashboard import crash_wake
+
     resumed: list[str] = outcome["resumed"]
     skipped: list[dict[str, str]] = outcome["skipped"]
     failed: list[dict[str, str]] = outcome["failed"]
@@ -380,6 +391,12 @@ async def _resume_candidates(
             await load_window_off_loop(slot)
             if index:
                 await dispatched[index - 1].wait()
+            if wake:
+                if not await crash_wake.wake_for_notices(state, slot):
+                    raise SlotContinueRefusal("not woken", crash_wake.NOT_WOKEN_CODE)
+                _release_after(slot)
+                resumed.append(name)
+                return
             # require_interrupted: a candidate whose turn ended cleanly between
             # the collect and its dispatch is refused as ``turn_not_failed``, so
             # a finished session never gets the carry-on body nobody asked for.
@@ -417,9 +434,11 @@ async def _resume_candidates(
         resumed.append(name)
 
     # The candidates not yet dispatched, which a restart's record must still name
-    # (``waiting_names``): they run no turn yet, so no turn marker names them.
+    # (``waiting_names``): they run no turn yet, so no turn marker names them. A
+    # wake's are not cut turns, so nothing records them.
     waiting = {name for name, _slot in candidates}
-    setattr(state, _WAITING_ATTR, waiting)
+    if not wake:
+        setattr(state, _WAITING_ATTR, waiting)
 
     async def _one_then_done(index: int, name: str, slot: _ChatSlot) -> None:
         try:
@@ -488,6 +507,7 @@ async def _run_in_background(
     outcome: dict[str, Any],
     *,
     user_origin: bool = True,
+    wake: bool = False,
 ) -> None:
     """The run the handler starts: every candidate, then one outcome frame.
 
@@ -504,7 +524,9 @@ async def _run_in_background(
     A tab waiting on the run is never left pending.
     """
     try:
-        await _resume_candidates(state, candidates, claims, outcome, user_origin=user_origin)
+        await _resume_candidates(
+            state, candidates, claims, outcome, user_origin=user_origin, wake=wake
+        )
     except asyncio.CancelledError:
         outcome["cancelled"] = True
         raise
@@ -540,6 +562,7 @@ def start_resume_all(
     order: Sequence[str] | None = None,
     modes: frozenset[str] = CHAT_PAGE_MODES,
     user_origin: bool = True,
+    wakes: frozenset[str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Start a run, or refuse when one is in flight. ``(status, body)`` for the route.
 
@@ -553,6 +576,14 @@ def start_resume_all(
     turns count as ones the person sent: the route's press does; a caller that
     resumes on its own passes False.
 
+    *wakes*, when given, makes this the wake entry after an unclean exit: the
+    candidates are the idle dashboard parents among those session keys that hold
+    boot notices (``crash_wake.collect_wake_candidates``), not interrupted chats,
+    and each is dispatched through ``crash_wake.wake_for_notices``, not
+    ``continue_slot_turn``, under the same bound and the same 409. Its outcome
+    frame and the 409 a press gets while it runs carry ``wake: true``, so the
+    sidebar never takes that run for the press's own.
+
     Synchronous end to end: the in-flight check, the collect and the task
     registration happen with no await between them, so of two presses landing
     together exactly one starts a run and the other gets the 409.
@@ -564,12 +595,18 @@ def start_resume_all(
             "code": RESUME_ALL_RUNNING_CODE,
             "run_id": current[1],
             "total": current[2],
+            "wake": getattr(state, _RUN_WAKE_ATTR, False) is True,
         }
-    # The gateway's own resume goes on with the turn the restart cut, never with an older
-    # one that waits for the person.
-    candidates = collect_interrupted_idle(
-        state, crew_mode=crew_mode, modes=modes, below_wakes=user_origin
-    )
+    if wakes is not None:
+        from kiro_crew.dashboard.crash_wake import collect_wake_candidates
+
+        candidates = collect_wake_candidates(state, wakes)
+    else:
+        # The gateway's own resume goes on with the turn the restart cut, never with an
+        # older one that waits for the person.
+        candidates = collect_interrupted_idle(
+            state, crew_mode=crew_mode, modes=modes, below_wakes=user_origin
+        )
     if only is not None:
         candidates = [(name, slot) for name, slot in candidates if name in only]
     if order is not None:
@@ -579,15 +616,19 @@ def start_resume_all(
     if not candidates:
         return 200, {"ok": True, "total": 0, "run_id": ""}
     run_id = uuid.uuid4().hex[:12]
-    outcome = _new_outcome(len(candidates), run_id)
+    outcome = _new_outcome(len(candidates), run_id, wake=wakes is not None)
     # Held from the answer on, not from the task's first step: a slots frame in
     # between (the restart's handoff pushes one) must already mark them waiting.
-    setattr(state, _WAITING_ATTR, {name for name, _slot in candidates})
+    if wakes is None:
+        setattr(state, _WAITING_ATTR, {name for name, _slot in candidates})
     task = asyncio.ensure_future(
-        _run_in_background(state, candidates, claims, outcome, user_origin=user_origin)
+        _run_in_background(
+            state, candidates, claims, outcome, user_origin=user_origin, wake=wakes is not None
+        )
     )
     _track(state, task)
     setattr(state, _RUN_ATTR, (task, run_id, len(candidates)))
+    setattr(state, _RUN_WAKE_ATTR, wakes is not None)
     task.add_done_callback(lambda t: _clear_run(state, t))
     return 202, {"ok": True, "total": len(candidates), "run_id": run_id}
 
@@ -643,7 +684,8 @@ async def api_chat_slots_resume_all(request: web.Request) -> web.Response:
     ``{ok, run_id, total, resumed: [key], skipped: [{slot, code}], failed: [{slot, error}]}``
     follows as a ``resume_all_done`` owner frame. Nothing to resume answers
     ``200 {ok, total: 0, run_id: ""}`` and starts nothing. A press while a run is
-    in flight answers ``409 resume_all_running`` with that run's id and total.
+    in flight answers ``409 resume_all_running`` with that run's id and total,
+    and ``wake: true`` when that run is the wake after an unclean exit.
     """
     denied = await require_owner_dashboard_request(request, "chat.slots_resume_all")
     if denied is not None:
@@ -670,6 +712,7 @@ async def api_chat_slots_resume_all(request: web.Request) -> web.Response:
                 "code": RESUME_ALL_RUNNING_CODE,
                 "run_id": body["run_id"],
                 "total": body["total"],
+                "wake": body["wake"],
             },
             status=409,
         )

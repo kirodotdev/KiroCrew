@@ -159,3 +159,26 @@ def _reset_kept_tree_warnings():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _forget_scratch_moved_notes():
+    """Start and end each test with no ``[SCRATCH MOVED]`` note waiting.
+
+    ``context_assembly.scratch_moved`` keeps, for the life of the process, the note a
+    resume queued for a session key's next turn. Tests reuse session keys, so a note
+    one test queued would ride the next test's prompt.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.context_assembly.scratch_moved")
+        for name in ("_PENDING", "_BUILT"):
+            held = getattr(module, name, None)
+            if held is not None:
+                held.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

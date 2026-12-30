@@ -218,7 +218,10 @@ def _record_unowned_file(mate_id: str) -> bool:
                 return owner == _this_home()
             owners[mate_id] = _this_home()
             atomic_write(
-                _owners_path(), json.dumps(owners, indent=2, sort_keys=True) + "\n", mode=0o600
+                _owners_path(),
+                json.dumps(owners, indent=2, sort_keys=True) + "\n",
+                fsync=True,
+                mode=0o600,
             )
     except OSError as exc:
         logger.warning("could not record Bot file %r as this instance's: %s", mate_id, exc)
@@ -510,7 +513,10 @@ def restore_mate_config(mate_id: str, prior: dict[str, Any]) -> None:
                 else:
                     owners[mate_id] = prior["owner"]
                 atomic_write(
-                    _owners_path(), json.dumps(owners, indent=2, sort_keys=True) + "\n", mode=0o600
+                    _owners_path(),
+                    json.dumps(owners, indent=2, sort_keys=True) + "\n",
+                    fsync=True,
+                    mode=0o600,
                 )
             published = mate_id in loader_snapshots._MATERIALIZED_MATE_ONLY
             if published and not prior["published"]:
@@ -553,7 +559,10 @@ def write_mate_spec(mate_id: str, spec: dict[str, Any], *, unbound: bool = False
             if owners.get(mate_id) != _this_home():
                 owners[mate_id] = _this_home()
                 atomic_write(
-                    _owners_path(), json.dumps(owners, indent=2, sort_keys=True) + "\n", mode=0o600
+                    _owners_path(),
+                    json.dumps(owners, indent=2, sort_keys=True) + "\n",
+                    fsync=True,
+                    mode=0o600,
                 )
     except OSError as exc:
         raise MateConfigError(

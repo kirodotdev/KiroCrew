@@ -350,9 +350,10 @@ describe('desktop agent panel: the hands-free session', () => {
   })
 
   it.each([
-    ['its provider has no sign-in', 'stt_provider_unavailable', 'Not signed in to Acme. Sign in with your Acme account to use it.'],
-    ['the own model file is unusable', 'stt_custom_model_unusable', 'Your own speech model file could not be used.'],
-  ])('the voice failed because %s: the words sent are the line, and Open settings stands in Retry\'s place', async (_why, code, reason) => {
+    ['its provider has no sign-in', 'stt_provider_unavailable', 'Not signed in to Acme. Sign in with your Acme account to use it.', '/settings/voice'],
+    ['the own model file is unusable', 'stt_custom_model_unusable', 'Your own speech model file could not be used.', '/settings/voice'],
+    ['Live conversation lacks a step', 'duplex_not_ready', 'Live conversation isn’t set up.', '/settings/computer-use'],
+  ])('the voice failed because %s: the words sent are the line, and Open settings stands in Retry\'s place', async (_why, code, reason, path) => {
     await openSession()
     act(() => {
       fx.voiceError = reason
@@ -363,7 +364,7 @@ describe('desktop agent panel: the hands-free session', () => {
     expect(within(face).getAllByRole('button').map(b => b.textContent)).toEqual([i18nT('components.voiceDisabledModal.open_settings'), i18nT('components.chatInput.type_label'), ''])
     expect(screen.getByTestId('desktop-agent-voice-error')).toHaveTextContent(reason)
     fireEvent.click(within(face).getByTestId('desktop-agent-voice-download'))
-    expect(fx.forwardToMain).toHaveBeenCalledExactlyOnceWith({ path: expect.stringContaining('voice') })
+    expect(fx.forwardToMain).toHaveBeenCalledExactlyOnceWith({ path })
     expect(fx.startVoice).toHaveBeenCalledTimes(1)
   })
 

@@ -61,11 +61,24 @@ class KnowledgeSignInNotRenewed(_pool.KnowledgeHarnessUnavailable):
         # Skip the parent's LTS text: this is not a build refusal.
         RuntimeError.__init__(
             self,
-            "Knowledge Library extraction couldn't renew your Kiro sign-in, so nothing "
-            "was added. You don't need to sign in again. Add the document again in a "
-            "minute (a watched-folder file is read again on its own). Documents already "
-            "in the library stay searchable.",
+            "Couldn't add the document because Kiro couldn't confirm your sign-in. Try again "
+            "in a minute. If it keeps happening, check your network.",
         )
+
+
+class KnowledgeOrganizationBlocked(_pool.KnowledgeHarnessUnavailable):
+    """The pool's KAS call failed because the organization's own rule blocks Kiro.
+
+    Stops the batch like :class:`KnowledgeKasSignedOut`, without asking for a sign-in.
+    """
+
+    code = "knowledge_organization_blocked"
+
+    def __init__(self) -> None:
+        from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT as why
+
+        # Skip the parent's LTS text: this is not a build refusal.
+        RuntimeError.__init__(self, f"Couldn't add the document because {why[0].lower()}{why[1:]}")
 
 
 class KnowledgeHostMemoryCritical(_pool.KnowledgeHarnessUnavailable):
@@ -321,6 +334,8 @@ class SessionWorker(_pool.Worker):
                 raise
             if isinstance(exc, BackgroundAdmissionRefused):
                 raise KnowledgeHostMemoryCritical() from exc
+            if getattr(exc, "organization_blocked", False) is True:
+                raise KnowledgeOrganizationBlocked() from exc
             if getattr(exc, "sign_in_not_renewed", False) is True:
                 raise KnowledgeSignInNotRenewed() from exc
             if _kas_signed_out(exc):

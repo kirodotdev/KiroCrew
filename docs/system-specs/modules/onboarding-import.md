@@ -769,7 +769,14 @@ skipped: [...], secret_count, unsupported_count, ledger}`. `item_outcomes` is
 authoritative; the aggregate counts MUST be derived from it and MUST NOT be
 reported independently. `embedding_backfill_pending` is **backend-only** — it
 tells the handler to schedule the embedding sweep and MUST NOT cross into the
-browser (the HTTP `summary` does not carry it).
+browser (the HTTP `summary` does not carry it). The HTTP answer's `came_over` is
+derived from `item_outcomes` too: the number of `accepted` `skills`, and the ids of
+the sources with an `accepted` item of `instructions`.
+
+With the `first_run_cards` preview on, the results screen counts Came over, Already known to
+Kiro Crew and Not brought over, with Keep both or Replace mine added to the run before, and
+says which skills and instructions came. Where neither was picked, or after a run that
+failed, its line is the one of the preview off.
 
 ## No session import
 

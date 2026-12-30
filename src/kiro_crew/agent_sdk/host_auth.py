@@ -447,6 +447,21 @@ KAS_SIGN_IN_NOT_RENEWED = (
     "Couldn't renew your Kiro sign-in. You don't need to sign in again. Try again in a "
     "minute. If it keeps happening, check your network."
 )
+
+
+def renewal_failure(organization_blocked: bool) -> tuple[str, str]:
+    """The text and the error tag of a renewal that failed without a refusal.
+
+    *organization_blocked* is that renewal's own answer, never an older one's: the rule
+    wins over "try again in a minute", since waiting changes nothing.
+    """
+    from kiro_crew.auth.organization_block import ORGANIZATION_BLOCKED_TEXT
+
+    if organization_blocked:
+        return ORGANIZATION_BLOCKED_TEXT, "organization_blocked"
+    return KAS_SIGN_IN_NOT_RENEWED, "sign_in_not_renewed"
+
+
 #: The same sign-in as a terminal names it: the command first, because a host
 #: reached by ssh may have no browser to open the dashboard in.
 KAS_TERMINAL_SIGN_IN = f"Sign in with `kirocrew kas login` (or in the dashboard: {_KAS_CARD})"

@@ -916,6 +916,8 @@ async def _handle_connection(
                                 on_queued=_on_queued if queue_aware else None,
                                 priority=start_priority,
                                 queue_session=_queue_session,
+                                new_attach=register.get("reconnect") is not True
+                                and register.get(RESOURCE_HOLDER_FIELD) is not True,
                             ),
                             stub_uuid=stub_uuid,
                         )

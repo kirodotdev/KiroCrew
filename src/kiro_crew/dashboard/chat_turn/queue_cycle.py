@@ -46,15 +46,17 @@ if TYPE_CHECKING:
         title_then_refresh,
         turn_credit_cap,
     )
-    from kiro_crew.dashboard.chat_turn.agent_started import AGENT_STARTED_ACTOR
+    from kiro_crew.dashboard.chat_turn.agent_started import (
+        AGENT_STARTED_ACTOR,
+        _goes_on_after_job_turn,
+        _waiting_job_wake,
+    )
     from kiro_crew.dashboard.chat_turn.eager_spawn import schedule_eager_spawn
     from kiro_crew.dashboard.chat_turn.queue_drain import (
         _arm_parked_queue_drain,
         _is_own_recovery,
-        _mark_turn_end,
         _next_queued_is_recovery_continuation,
         _start_next_queued_turn,
-        _tell_turn_end,
         idle_slot_admits_drain,
     )
     from kiro_crew.dashboard.chat_turn.regenerate_swap import settle_regenerate
@@ -65,6 +67,7 @@ if TYPE_CHECKING:
         _restore_consumed_merge_contexts,
         _stamp_and_reconcile_consumed_merge_contexts,
     )
+    from kiro_crew.dashboard.chat_turn.turn_end_row import _mark_turn_end, _tell_turn_end
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
@@ -406,6 +409,9 @@ async def _finish_queue_cycle(
             and not crew_pause.holds_automatic(slot)
             # A closing chat starts nothing, as in the queue drain.
             and not slot.is_closing
+            # A background job's turn waits unread, and a prompt would cancel it: it runs
+            # once this turn lets go of the slot, and its end fires the synthesis.
+            and _waiting_job_wake(state, slot) is None
         )
         if verdict == SYNTHESIS_UNKNOWN:
             _arm_synthesis_recheck(state, slot)
@@ -682,6 +688,9 @@ async def _hand_off_queue(
             and await synthesis_fire_verdict(state, slot) == SYNTHESIS_CLEAR
         )
         state.push_slots_update()
+        predecessor_actor, predecessor_turn_id = _goes_on_after_job_turn(
+            slot, (predecessor_actor, predecessor_turn_id)
+        )
         if await _start_next_queued_turn(
             state,
             slot,

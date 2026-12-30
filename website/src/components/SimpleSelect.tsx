@@ -84,8 +84,9 @@ export interface SimpleSelectProps {
    *  label (a short name where the list row spells out more). Pointer path only:
    *  a native select always shows its option text. */
   triggerContent?: React.ReactNode
-  /** `title`: a borderless control that reads as a page title. */
-  variant?: 'title'
+  /** `title`: a borderless control that reads as a page title. `dense`: no vertical
+   *  padding, for a caller whose `className` sets a small height. */
+  variant?: 'title' | 'dense'
   /** Keep every plain-text row of the open list on one line: a label that does
    *  not fit is cut with an ellipsis and shows in full on hover (`title`). The
    *  full text stays in the DOM, so a screen reader still reads all of it. Radix

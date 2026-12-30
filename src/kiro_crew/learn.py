@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from kiro_crew import context_omissions
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, on_event_loop
 from kiro_crew.lesson_validation import (
     LESSON_APPLIES_ALWAYS,
     LESSON_APPLIES_ON_TOPIC,
@@ -455,6 +455,7 @@ class LessonStore:
             "".join(json.dumps(_serializable(le)) + "\n" for le in lessons),
             mode=mode,
             newline="",
+            fsync=not on_event_loop(),
         )
         # After the rename, so ``load_all`` can read the generation before it reads the
         # file. The caller holds the path's lock, so two bumps of one path never race.

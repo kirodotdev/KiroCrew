@@ -1232,12 +1232,20 @@ sign-off, and can be withdrawn.
    person stopped runs them after the next turn in its chat. The Bot, its approval mode
    and its chat are checked again before the turn starts and when a Bot's settings change. A ref whose
    Bot, approval mode or chat is gone by then ends `cancelled` and runs nothing. While the Bot is
-   busy, that end comes when its running turn is over. A turn that has started runs to its end: an
+   busy, a ref whose Bot or approval mode is gone ends when the gateway reads that, and a mode set
+   back later does not run it; one whose chat is closed ends at once (amendment, 2026-12-28,
+   accepted by maintainer Bolin Chen on 2026-12-29, as recorded in
+   https://github.com/kirodotdev/KiroCrew/pull/61900#issuecomment-8197125343). A turn that has started runs to its end: an
    approval mode cleared meanwhile does not stop it, and the next wake is 409. A Bot with no approval
    mode runs its tools without asking, so clearing the mode does not hold the rest of that turn back.
    To stop it at once, the owner presses Stop in the chat. The turn uses the approval mode its chat
    has now. A mode set with `PATCH /v1/crew/owner/bots/{slug}` reaches an open chat at once; one
-   written into `config.json` by hand does not reach a chat that is already open.
+   written into `config.json` by hand (or into `config.local.json`, which wins where it names the
+   mode) reaches it by its next turn when it is stricter than the mode the chat runs on, counted from
+   the owner's Apply on a machine that holds hand edits. A looser one, or a mode cleared by hand,
+   leaves an open chat on the mode it has (amendment, 2026-12-28, accepted by maintainer
+   Bolin Chen on 2026-12-29, as recorded in
+   https://github.com/kirodotdev/KiroCrew/pull/61900#issuecomment-8197125343).
 3. The refs wait where an App's wakes wait, under a name no App can have, and the same delivery
    takes them. An App's refs and the owner's never share a turn; what has waited longer goes first.
 4. Each ref ends with one `bot.turn.completed` on the owner's instance stream. The turn's end is not

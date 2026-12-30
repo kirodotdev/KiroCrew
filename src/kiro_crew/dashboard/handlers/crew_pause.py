@@ -218,6 +218,8 @@ async def _pause(request: web.Request) -> web.Response:
     #: Typed turns whose early write failed: written again once the stops settled.
     unwritten: list[str] = []
 
+    from kiro_crew.dashboard.chat_runner import _keep_retry_past_pause
+
     async def _stop_and_record(key: str) -> tuple[bool, bool]:
         # Read again with no await before the stop: the turn a person's Stop was ending
         # may have made way for a queued one, which that Stop did not name.
@@ -238,6 +240,8 @@ async def _pause(request: web.Request) -> web.Response:
             except OSError:
                 # Tried again below, once ``settle_stopped`` may have freed room.
                 unwritten.append(key)
+        elif ok and wake and not named and not crew_pause.stop_pressed(slot):
+            _keep_retry_past_pause(state, slot)
         return ok, wake
 
     results = await asyncio.gather(*(_stop_and_record(key) for key in asked))
@@ -340,6 +344,19 @@ async def memory_ready_for_drain(state: Any) -> bool:
     except MemoryStartupUnavailable:
         return False
     return True
+
+
+async def continues_first(state: Any, slot: Any) -> bool:
+    """Whether the turn a pause stopped on *slot* is continued before its queue runs.
+
+    A pause that lands while that turn's retry waits for the old session's teardown
+    revokes the retry as any Stop does, so the retry is dropped here: left at the head,
+    the drain would drop it and start what queued behind it instead of the stopped turn.
+    """
+    from kiro_crew.dashboard import chat_runner
+
+    await chat_runner._drop_revoked_replays(state, slot)
+    return not _queue_is_restored(slot) and crew_pause.only_automatic_queued(slot)
 
 
 async def drain_held_queue(state: Any, slot: Any, *, send_restored: bool = False) -> str:
@@ -477,8 +494,8 @@ async def _hand_back(
     if state.get_slot(key) is not slot:
         return "closed"
     try:
+        continue_first = stopped and await continues_first(state, slot)
         restored = _queue_is_restored(slot)
-        continue_first = stopped and not restored and crew_pause.only_automatic_queued(slot)
         if slot.queue_depth and (stopped or not restored) and not continue_first:
             # What the person queued while paused runs first; it carries the thread on.
             # A member the pause stopped sends its first restored card too.
