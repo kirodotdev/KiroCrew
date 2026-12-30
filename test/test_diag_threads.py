@@ -324,6 +324,39 @@ def test_status_without_the_counters_is_empty() -> None:
 # ── layer 2: the ledger ──────────────────────────────────────────────────────
 
 
+def test_a_thread_inside_the_security_package_names_its_caller(probe) -> None:
+    # A function whose code reads as a file of the security package, called from here.
+    # It sleeps in C, so its own frame stays the innermost one while the ledger reads.
+    space: dict = {"time": time}
+    source = (
+        "def mask(entered, done):\n"
+        "    entered.append(True)\n"
+        "    while not done:\n"
+        "        time.sleep(0.001)\n"
+    )
+    exec(compile(source, str(Path(dt._SECURITY_DIR) / "fake_mask.py"), "exec"), space)
+    entered: list[bool] = []
+    done: list[bool] = []
+
+    def asks_for_masking() -> None:
+        space["mask"](entered, done)
+
+    worker = threading.Thread(target=asks_for_masking, name="diag-test-masker", daemon=True)
+    worker.start()
+    wait_until(lambda: bool(entered), timeout=5.0)
+    try:
+        ledger = dt.ledger_now()
+        entry = next(t for t in ledger["threads"] if t["name"] == "diag-test-masker")
+        assert entry["top_frame"].endswith(":mask")
+        assert entry["caller_frame"].endswith(":asks_for_masking")
+        assert "/home/" not in entry["caller_frame"]
+        main = next(t for t in ledger["threads"] if t["name"] == "MainThread")
+        assert main["caller_frame"] is None
+    finally:
+        done.append(True)
+        worker.join(5.0)
+
+
 def test_the_ledger_lists_every_live_thread_with_its_top_frame(probe) -> None:
     started = threading.Event()
     release = threading.Event()
