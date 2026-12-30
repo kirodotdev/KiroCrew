@@ -57,10 +57,55 @@ def _window():
         # A sha256 digest is one token, not a miss.
         ("image sha256:" + "ab12" * 16, {"ab12" * 16}),
         ("gh pr merge 1155 --squash", {"1155"}),
+        # Options before the number are skipped, with a valued option's value.
+        ("gh pr merge --squash 1155", {"1155"}),
+        ("gh pr review -R octo/demo --approve 1155", {"1155"}),
+        ("gh pr comment --repo=octo/demo 1155 --body ok", {"1155"}),
+        ("gh pr close -c done 1155", {"1155"}),
+        ("gh pr edit -m v1 1155", {"1155"}),
+        # The REST paths of a pull request or an issue.
+        ("gh api -X PUT repos/octo/demo/pulls/1155/merge", {"1155"}),
+        ("gh api repos/octo/demo/issues/1155/comments -f body=ok", {"1155"}),
     ],
 )
 def test_a_token_is_an_id_a_write_could_quote(text, expected):
     assert _guard().tokens_of(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A valued option's value is not the PR number.
+        "gh pr merge --subject 1155 --squash",
+        "gh pr view --json 1155",
+        # A value-less option glued to the next word by a shell operator.
+        "gh pr checks --watch && echo 1155",
+    ],
+)
+def test_a_gh_pr_option_value_is_not_a_pr_number(text):
+    assert _guard().tokens_of(text) == set()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr merge 4512 --squash",
+        "gh pr merge --squash 4512",
+        "gh pr review -R octo/demo --approve 4512",
+        "gh pr comment -R octo/demo 4512 --body ok",
+        "gh api -X PUT repos/octo/demo/pulls/4512/merge",
+        "gh api repos/octo/demo/issues/4512/comments -f body=ok",
+    ],
+)
+def test_a_guessed_pr_number_is_refused_in_every_word_order(command):
+    guard = _guard()
+    kind = guard.classify_command(command)
+    window = guard.BatchWindow()
+    window.note_prompt("merge the ready one")
+    window.dispatched("r", guard.READ, "gh pr list", text="")
+    window.dispatched("w", kind, command, text="")
+    assert kind == guard.WRITE
+    assert window.refusal_for("w", kind) is not None
 
 
 @pytest.mark.parametrize(

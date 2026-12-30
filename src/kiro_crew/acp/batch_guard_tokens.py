@@ -3,8 +3,9 @@ call's result or an earlier message could supply.
 
 A token is a sha or another hex id, a Kiro Crew item, session or artifact id, a
 long run, review or job id, or a PR number written as one (a hash and digits,
-or a ``pull/`` path). A clock time is not a token, since a model stamps its own
-reports with one; a time to the second counts only as proof (:func:`times_of`).
+a ``pull/``, ``pulls/`` or ``issues/`` path, or ``gh pr <verb>``). A clock
+time is not a token, since a model stamps its own reports with one; a time to
+the second counts only as proof (:func:`times_of`).
 
 Read with plain string checks, not regular expressions: the text is split on the
 characters that cannot be part of a token, and each piece is tested with
@@ -53,6 +54,52 @@ _SPLIT = str.maketrans(
 )
 #: ``gh pr <verb> <n>``: the verbs whose operand is a PR number.
 _GH_PR_VERBS = frozenset({"merge", "edit", "comment", "ready", "close", "review", "view", "checks"})
+#: ``gh pr <verb>`` options that take a value, skipped with it before the PR
+#: number (``gh pr review -R o/r --approve 7``). A value-less option is skipped
+#: alone, so a valued one missing here only hides the number, never adds one.
+_GH_PR_VALUED_OPTIONS = frozenset(
+    {
+        "-R",
+        "--repo",
+        "-b",
+        "--body",
+        "-F",
+        "--body-file",
+        "-t",
+        "--title",
+        "--subject",
+        "-A",
+        "--author-email",
+        "--match-head-commit",
+        "--comment",
+        "-B",
+        "--base",
+        "--add-assignee",
+        "--remove-assignee",
+        "--add-label",
+        "--remove-label",
+        "--add-project",
+        "--remove-project",
+        "--add-reviewer",
+        "--remove-reviewer",
+        "--milestone",
+        "--json",
+        "-q",
+        "--jq",
+        "--template",
+        "-i",
+        "--interval",
+    }
+)
+#: Short options that take a value for one verb only: ``-c`` is ``close
+#: --comment`` but ``view --comments``; ``-m`` is ``edit --milestone`` but
+#: ``merge --merge``.
+_GH_PR_VERB_VALUED_OPTIONS = {"close": frozenset({"-c"}), "edit": frozenset({"-m"})}
+#: Characters of a ``gh pr <verb> ...`` command read for its PR number.
+_GH_PR_WINDOW_CHARS = 256
+#: REST path words a bare PR or issue number follows (``pull/7``,
+#: ``repos/o/r/pulls/7``, ``repos/o/r/issues/7``).
+_PR_PATH_WORDS = frozenset({"pull", "pulls", "issues"})
 
 
 def _is_word_char(char: str) -> bool:
@@ -137,7 +184,7 @@ def _piece_tokens(piece: str, out: set[str], hash_numbers: bool = True) -> None:
         # PR and issue numbers where they are named as such.
         if hash_numbers and before == "#" and 2 <= len(word) <= 6:
             out.add(word)
-        if before == "/" and words[k - 1] == "pull" and len(word) <= 7:
+        if before == "/" and words[k - 1] in _PR_PATH_WORDS and len(word) <= 7:
             out.add(word)
         if before == "/" and words[k - 1] == "runs" and len(word) <= 20:
             out.add(word)
@@ -150,15 +197,32 @@ def _leading_word(text: str) -> str:
     return text[:end]
 
 
+def _gh_pr_operand(verb: str, rest: str) -> str:
+    """The first word of *rest* (single-space separated) that is not an option or
+    a valued option's value: the operand of ``gh pr <verb>``."""
+    valued = _GH_PR_VALUED_OPTIONS | _GH_PR_VERB_VALUED_OPTIONS.get(verb, frozenset())
+    skip = False
+    for word in rest.split(" "):
+        if skip:
+            skip = False
+        elif word.startswith("-") and len(word) > 1:
+            skip = "=" not in word and word in valued
+        elif word:
+            return word
+    return ""
+
+
 def _gh_pr_numbers(text: str, out: set[str]) -> None:
-    """``gh pr <verb> <n>``, with single spaces and ``gh`` starting a word."""
+    """``gh pr <verb> <n>``, with single spaces and ``gh`` starting a word;
+    options before the number are skipped (:func:`_gh_pr_operand`)."""
     at = text.find("gh pr ")
     while at >= 0:
         if at == 0 or not _is_word_char(text[at - 1]):
-            verb, space, rest = text[at + 6 : at + 6 + 64].partition(" ")
-            number = _leading_word(rest)
-            if space and verb in _GH_PR_VERBS and _ascii_digits(number, 1, 7):
-                out.add(number)
+            verb, space, rest = text[at + 6 : at + 6 + _GH_PR_WINDOW_CHARS].partition(" ")
+            if space and verb in _GH_PR_VERBS:
+                number = _leading_word(_gh_pr_operand(verb, rest))
+                if _ascii_digits(number, 1, 7):
+                    out.add(number)
         at = text.find("gh pr ", at + 1)
 
 
