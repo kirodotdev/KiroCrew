@@ -2949,7 +2949,9 @@
       "timeout": "টাইমআউট",
       "timestamp": "টাইমস্ট্যাম্প",
       "trigger": "ট্রিগার",
-      "held": "ব্যবহারের সীমা"
+      "held": "ব্যবহারের সীমা",
+      "not_run": "চালানো হয়নি",
+      "stopped": "থামানো হয়েছে"
     },
     "exportSessionItem": {
       "export_json": "ইমপোর্টের জন্য এক্সপোর্ট করো (JSON)",
@@ -6255,7 +6257,8 @@
       "status_failed": "নিশ্চিতকরণের অবস্থা পড়া যায়নি।",
       "confirm_failed": "নিশ্চিতকরণ রেকর্ড করা হয়নি।",
       "withdraw_failed": "নিশ্চিতকরণ প্রত্যাহার করা হয়নি।",
-      "retry": "আবার চেষ্টা করুন",
+      "retry": "আবার চেষ্টা করো",
+      "sign_in_again": "আবার AWS-এ সাইন ইন করো, তারপর “{{retry}}” চাপো।",
       "badge_confirmed": "নিশ্চিত",
       "badge_not_enabled": "চালু নেই",
       "confirmed_on": "{{date}} তারিখে নিশ্চিত",
@@ -15825,6 +15828,7 @@
         "run_skipped_more": "আরও {{n}}টি",
         "run_skipped_paused": "{{name}} (বিরতিতে)",
         "run_skipped_running": "{{name}} (আগে থেকেই চলছে)",
+        "run_skipped_owner": "{{name}} (শুধু মালিক এটি চালাতে পারেন)",
         "batch_failed_one": "{{action}}: {{count}} টির মধ্যে {{failed}} টি কাজ ব্যর্থ হয়েছে। ব্যর্থ কাজগুলো নির্বাচিত থাকে।",
         "batch_failed_other": "{{action}}: {{count}} টির মধ্যে {{failed}} টি কাজ ব্যর্থ হয়েছে। ব্যর্থ কাজগুলো নির্বাচিত থাকে।",
         "batch_failed_reason_one": "{{action}}: {{count}} টির মধ্যে {{failed}} টি কাজ ব্যর্থ হয়েছে ({{reason}})। ব্যর্থ কাজগুলো নির্বাচিত থাকে।",
@@ -15904,6 +15908,7 @@
       "render_in": "এতে দেখান",
       "resume": "আবার শুরু করো",
       "resume_to_run": "চালানোর জন্য আবার শুরু করো",
+      "routine_ended": "এটি পরিবর্তন করা হয়েছে বলে থামানো আছে: এটি আর তোমার চাওয়া রুটিন নয়। “{{ask}}”-এ আবার চাও, অথবা সাধারণ কাজ হিসেবে আবার শুরু করো।",
       "retry": "আবার চেষ্টা করুন",
       "run": "চালাও",
       "run_now": "এখনই চালান",
@@ -23635,6 +23640,7 @@
     "open_ask_app_failed": "“{{productName}}-কে জিজ্ঞাসা করো” খোলা যায়নি",
     "turn_on": "চালু করো",
     "panel": {
+      "routine": "রুটিন: {{name}}",
       "steps": "ধাপ",
       "deny": "অস্বীকার করো",
       "allow": "অনুমতি দাও",
@@ -23651,6 +23657,7 @@
       "state_failed": "{{productName}}-এর সাথে সংযোগ করা যায়নি",
       "allow_mic": "সেটিংসে মাইক্রোফোনের অনুমতি দাও",
       "busy": "এখনও আগের অনুরোধে কাজ চলছে",
+      "start_helper": "একজন সহকারী শুরু করবে: {{task}}?",
       "not_taken": "এই চ্যাট খালি হওয়া পর্যন্ত অপেক্ষা করো, তারপর আবার পাঠাও।",
       "not_taken_editor": "চ্যাটে অপেক্ষায় থাকা বার্তাটি সম্পাদনা শেষ করো, তারপর আবার পাঠাও।",
       "not_taken_stopping": "একটু অপেক্ষা করে আবার পাঠাও।",
@@ -23691,7 +23698,11 @@
       "context_selection": "নির্বাচিত লেখা",
       "context_selection_cut": "নির্বাচিত লেখার শুরু",
       "context_selection_too_long": "নির্বাচন বাদ: লেখা খুব বড়",
-      "context_leave_out": "{{name}} বাদ দাও"
+      "context_leave_out": "{{name}} বাদ দাও",
+      "live_voice_not_ready": "লাইভ কথোপকথন সেট আপ করা নেই। কী বাকি আছে তা সেটিংস → Computer Use-এ দেখা যায়।",
+      "live_voice_no_permission": "এই AWS প্রোফাইলের Amazon Nova Sonic ব্যবহার করার অনুমতি নেই। এতে bedrock:InvokeModel অনুমতি যোগ করো।",
+      "live_voice_no_answer": "“আবার চেষ্টা করো” চাপো, অথবা সেটিংস → Computer Use-এ লাইভ কথোপকথন বন্ধ করো।",
+      "live_voice_account_waits": "তোমার AWS প্রোফাইলের জন্য এখনও অপেক্ষা চলছে। সেটা সাইন ইন করতে বললে সাইন ইন করো, তারপর “আবার চেষ্টা করো” চাপো।"
     },
     "step": {
       "an_app": "একটি অ্যাপ",
@@ -23751,7 +23762,13 @@
       "live_voice_turn_off": "{{provider}} বন্ধ করো",
       "live_voice_unread": "লাইভ কথোপকথন লোড করা যায়নি",
       "live_voice_use": "{{provider}} ব্যবহার করো",
-      "state_failed": "নিচের সুইচগুলো লোড করা যায়নি"
+      "state_failed": "নিচের সুইচগুলো লোড করা যায়নি",
+      "nova_sonic_about": "তোমার কণ্ঠ ও উত্তরগুলো তোমার AWS অ্যাকাউন্টের Amazon Bedrock-এ যায়, যা বেশি কথাবার্তার এক মিনিটের জন্য প্রায় এক মার্কিন সেন্ট নেয়। {{productName}} কোনো শব্দ রাখে না।",
+      "nova_sonic_languages": "Amazon-এর তালিকায় আছে ইংরেজি, ইতালীয়, জার্মান, পর্তুগিজ, ফরাসি, স্প্যানিশ ও হিন্দি। আমাদের পরীক্ষায় চীনা কাজ করেছে।",
+      "nova_sonic_profile_first": "আগে একটি AWS প্রোফাইল লেখো",
+      "nova_sonic_profile_guide": "কীভাবে একটি প্রোফাইল পাবে",
+      "nova_sonic_profile_hint": "aws --profile-এর সাথে যে নামটি ব্যবহার করো। এখনও প্রোফাইল নেই? টার্মিনালে aws configure চালাও; এটি default নামে একটি তৈরি করে।",
+      "nova_sonic_withdraw": "এটি বন্ধ আছে, কোনো খরচ নেই। প্রত্যাহার করলে {{productName}} এই AWS অ্যাকাউন্টটি ভুলে যাবে; আবার ব্যবহার করতে হলে আবার নিশ্চিত করতে হবে।"
     },
     "permissions": {
       "title": "অনুমতি",

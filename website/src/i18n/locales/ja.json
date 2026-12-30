@@ -2891,7 +2891,9 @@
       "timeout": "タイムアウト",
       "timestamp": "タイムスタンプ",
       "trigger": "トリガー",
-      "held": "使用量の上限"
+      "held": "使用量の上限",
+      "not_run": "未実行",
+      "stopped": "停止しました"
     },
     "exportSessionItem": {
       "export_json": "インポート用にエクスポート (JSON)",
@@ -6147,6 +6149,7 @@
       "confirm_failed": "確認は記録されませんでした。",
       "withdraw_failed": "確認は取り消されませんでした。",
       "retry": "再試行",
+      "sign_in_again": "AWS にもう一度サインインしてから、「{{retry}}」を押してください。",
       "badge_confirmed": "確認済み",
       "badge_not_enabled": "無効",
       "confirmed_on": "{{date}}に確認済み",
@@ -15421,6 +15424,7 @@
         "run_skipped_more": "他 {{n}} 件",
         "run_skipped_paused": "{{name}}（一時停止中）",
         "run_skipped_running": "{{name}}（実行中）",
+        "run_skipped_owner": "{{name}}（実行できるのはオーナーだけです）",
         "batch_failed_other": "{{action}}：{{count}} 件中 {{failed}} 件のジョブが失敗しました。失敗したジョブは選択されたままです。",
         "batch_failed_reason_other": "{{action}}：{{count}} 件中 {{failed}} 件のジョブが失敗しました（{{reason}}）。失敗したジョブは選択されたままです。",
         "run_confirm_body": "各ジョブが今すぐ新しい実行を開始します。一時停止中と実行中のジョブはスキップされます。",
@@ -15493,6 +15497,7 @@
       "render_in": "レンダリング:",
       "resume": "再開",
       "resume_to_run": "再開して実行",
+      "routine_ended": "変更されたため一時停止中です。依頼されたルーチンではなくなりました。「{{ask}}」でもう一度依頼するか、通常のジョブとして再開してください。",
       "retry": "再試行",
       "run": "実行",
       "run_now": "今すぐ実行",
@@ -23103,6 +23108,7 @@
     "open_ask_app_failed": "「{{productName}} に質問」を開けませんでした",
     "turn_on": "オンにする",
     "panel": {
+      "routine": "ルーティン: {{name}}",
       "steps": "手順",
       "deny": "拒否",
       "allow": "許可",
@@ -23119,6 +23125,7 @@
       "state_failed": "{{productName}} に接続できません",
       "allow_mic": "設定でマイクを許可してください",
       "busy": "前のリクエストをまだ処理中です",
+      "start_helper": "ヘルパーを開始しますか: {{task}}",
       "not_taken": "このチャットが空くまで待ってから、もう一度送信してください。",
       "not_taken_editor": "チャットで待機中のメッセージの編集を終えてから、もう一度送信してください。",
       "not_taken_stopping": "少し待ってから、もう一度送信してください。",
@@ -23159,7 +23166,11 @@
       "context_selection": "選択したテキスト",
       "context_selection_cut": "選択したテキストの先頭",
       "context_selection_too_long": "テキストが多く、選択は含めません",
-      "context_leave_out": "{{name}} を含めない"
+      "context_leave_out": "{{name}} を含めない",
+      "live_voice_not_ready": "ライブ会話の設定が完了していません。不足しているものは「設定 → コンピューター使用」に表示されます。",
+      "live_voice_no_permission": "この AWS プロファイルには Amazon Nova Sonic の使用が許可されていません。bedrock:InvokeModel の権限を追加してください。",
+      "live_voice_no_answer": "「再試行」を押すか、「設定 → コンピューター使用」でライブ会話をオフにしてください。",
+      "live_voice_account_waits": "AWS プロファイルの応答をまだ待っています。サインインを求められたら、サインインしてから「再試行」を押してください。"
     },
     "step": {
       "an_app": "アプリ",
@@ -23219,7 +23230,13 @@
       "live_voice_turn_off": "{{provider}} をオフにする",
       "live_voice_unread": "ライブ会話を読み込めませんでした",
       "live_voice_use": "{{provider}} を使う",
-      "state_failed": "下のスイッチを読み込めませんでした"
+      "state_failed": "下のスイッチを読み込めませんでした",
+      "nova_sonic_about": "あなたの声と返答は、あなたの AWS アカウントの Amazon Bedrock に送られます。会話が多い場合、1 分あたり約 1 米セントが請求されます。{{productName}} は音声を保存しません。",
+      "nova_sonic_languages": "Amazon が挙げている言語は、イタリア語、英語、スペイン語、ドイツ語、ヒンディー語、フランス語、ポルトガル語です。中国語は当社のテストで動作しました。",
+      "nova_sonic_profile_first": "先に AWS プロファイルを入力してください",
+      "nova_sonic_profile_guide": "プロファイルの作り方",
+      "nova_sonic_profile_hint": "aws --profile で使う名前です。プロファイルがまだない場合は、ターミナルで aws configure を実行してください。default という名前で作成されます。",
+      "nova_sonic_withdraw": "オフなので、料金はかかりません。撤回すると、{{productName}} はこの AWS アカウントの情報を忘れます。使うには、もう一度確認が必要です。"
     },
     "permissions": {
       "title": "権限",

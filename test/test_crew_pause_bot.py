@@ -489,7 +489,7 @@ async def test_a_paused_skip_leaves_a_failing_schedules_outcome_and_failure_coun
     assert (job.last_status, job.last_error, job.last_error_kind) == ("error", "boom", "throttle")
     # Its own history row still reads the skip, not a failure.
     _, status, _ = close_run(job, started_at=1000.0, generation=1, being_cancelled=False)
-    assert status == "success"
+    assert status == "skipped"
 
 
 def test_the_export_still_counts_a_several_agent_schedule_naming_the_bot():

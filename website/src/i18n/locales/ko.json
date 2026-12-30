@@ -2891,7 +2891,9 @@
       "timeout": "시간 초과",
       "timestamp": "타임스탬프",
       "trigger": "트리거",
-      "held": "사용 한도"
+      "held": "사용 한도",
+      "not_run": "실행 안 됨",
+      "stopped": "중지됨"
     },
     "exportSessionItem": {
       "export_json": "가져오기용으로 내보내기 (JSON)",
@@ -6147,6 +6149,7 @@
       "confirm_failed": "확인이 기록되지 않았습니다.",
       "withdraw_failed": "확인이 취소되지 않았습니다.",
       "retry": "다시 시도",
+      "sign_in_again": "AWS에 다시 로그인한 다음 ‘{{retry}}’를 누르세요.",
       "badge_confirmed": "확인됨",
       "badge_not_enabled": "사용 안 함",
       "confirmed_on": "{{date}}에 확인됨",
@@ -15416,6 +15419,7 @@
         "run_skipped_more": "외 {{n}}개",
         "run_skipped_paused": "{{name}} (일시중지됨)",
         "run_skipped_running": "{{name}} (이미 실행 중)",
+        "run_skipped_owner": "{{name}} (소유자만 실행할 수 있음)",
         "batch_failed_other": "{{action}}: 작업 {{count}}개 중 {{failed}}개가 실패했습니다. 실패한 작업은 선택된 상태로 유지됩니다.",
         "batch_failed_reason_other": "{{action}}: 작업 {{count}}개 중 {{failed}}개가 실패했습니다 ({{reason}}). 실패한 작업은 선택된 상태로 유지됩니다.",
         "run_confirm_body": "각 작업이 지금 새 실행을 시작합니다. 일시 중지된 작업과 실행 중인 작업은 건너뜁니다.",
@@ -15490,6 +15494,7 @@
       "render_in": "표시 기준",
       "resume": "재개",
       "resume_to_run": "재개하여 실행",
+      "routine_ended": "변경되어 일시중지되었습니다. 더 이상 요청한 루틴이 아닙니다. ‘{{ask}}’에서 다시 요청하거나 일반 작업으로 재개하세요.",
       "retry": "다시 시도",
       "run": "실행",
       "run_now": "지금 실행",
@@ -23103,6 +23108,7 @@
     "open_ask_app_failed": "‘{{productName}}에게 질문’을 열 수 없습니다",
     "turn_on": "켜기",
     "panel": {
+      "routine": "루틴: {{name}}",
       "steps": "단계",
       "deny": "거부",
       "allow": "허용",
@@ -23119,6 +23125,7 @@
       "state_failed": "{{productName}}에 연결할 수 없습니다",
       "allow_mic": "설정에서 마이크를 허용하세요",
       "busy": "이전 요청을 아직 처리하는 중입니다",
+      "start_helper": "도우미를 시작할까요: {{task}}",
       "not_taken": "이 채팅이 비면 다시 보내세요.",
       "not_taken_editor": "채팅에서 대기 중인 메시지 수정을 마친 뒤 다시 보내세요.",
       "not_taken_stopping": "잠시 기다린 뒤 다시 보내세요.",
@@ -23159,7 +23166,11 @@
       "context_selection": "선택한 텍스트",
       "context_selection_cut": "선택한 텍스트의 시작 부분",
       "context_selection_too_long": "선택 영역 제외: 텍스트가 너무 많음",
-      "context_leave_out": "{{name}} 제외"
+      "context_leave_out": "{{name}} 제외",
+      "live_voice_not_ready": "실시간 대화가 설정되지 않았습니다. 설정 → 컴퓨터 사용에서 부족한 항목을 확인하세요.",
+      "live_voice_no_permission": "이 AWS 프로필은 Amazon Nova Sonic을 사용하도록 허용되지 않았습니다. bedrock:InvokeModel 권한을 추가하세요.",
+      "live_voice_no_answer": "‘다시 시도’를 누르거나 설정 → 컴퓨터 사용에서 실시간 대화를 끄세요.",
+      "live_voice_account_waits": "아직 AWS 프로필의 응답을 기다리고 있습니다. 로그인하라고 하면 로그인한 뒤 ‘다시 시도’를 누르세요."
     },
     "step": {
       "an_app": "앱",
@@ -23219,7 +23230,13 @@
       "live_voice_turn_off": "{{provider}} 끄기",
       "live_voice_unread": "실시간 대화를 불러오지 못했습니다",
       "live_voice_use": "{{provider}} 사용",
-      "state_failed": "아래 스위치를 불러오지 못했습니다"
+      "state_failed": "아래 스위치를 불러오지 못했습니다",
+      "nova_sonic_about": "내 음성과 답변은 내 AWS 계정의 Amazon Bedrock으로 전송되며, 대화가 많은 1분에 약 1센트(미국)가 청구됩니다. {{productName}}은(는) 소리를 저장하지 않습니다.",
+      "nova_sonic_languages": "Amazon이 안내하는 언어는 독일어, 스페인어, 영어, 이탈리아어, 포르투갈어, 프랑스어, 힌디어입니다. 중국어는 자체 테스트에서 작동했습니다.",
+      "nova_sonic_profile_first": "먼저 AWS 프로필을 입력하세요",
+      "nova_sonic_profile_guide": "프로필을 만드는 방법",
+      "nova_sonic_profile_hint": "aws --profile에 쓰는 이름입니다. 아직 프로필이 없나요? 터미널에서 aws configure를 실행하세요. default라는 이름으로 만들어집니다.",
+      "nova_sonic_withdraw": "꺼져 있으며 요금이 들지 않습니다. 철회하면 {{productName}}에서 이 AWS 계정 정보가 지워지며, 사용하려면 다시 확인해야 합니다."
     },
     "permissions": {
       "title": "권한",

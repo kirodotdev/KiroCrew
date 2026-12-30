@@ -2949,7 +2949,9 @@
       "timeout": "टाइमआउट",
       "timestamp": "टाइमस्टैम्प",
       "trigger": "ट्रिगर",
-      "held": "उपयोग सीमा"
+      "held": "उपयोग सीमा",
+      "not_run": "नहीं चला",
+      "stopped": "रोका गया"
     },
     "exportSessionItem": {
       "export_json": "इंपोर्ट के लिए एक्सपोर्ट करो (JSON)",
@@ -6255,7 +6257,8 @@
       "status_failed": "पुष्टि की स्थिति पढ़ी नहीं जा सकी।",
       "confirm_failed": "पुष्टि दर्ज नहीं हुई।",
       "withdraw_failed": "पुष्टि वापस नहीं ली गई।",
-      "retry": "फिर कोशिश करें",
+      "retry": "फिर कोशिश करो",
+      "sign_in_again": "AWS में फिर से साइन इन करो, फिर “{{retry}}” दबाओ।",
       "badge_confirmed": "पुष्ट",
       "badge_not_enabled": "चालू नहीं",
       "confirmed_on": "{{date}} को पुष्ट",
@@ -15825,6 +15828,7 @@
         "run_skipped_more": "+{{n}} और",
         "run_skipped_paused": "{{name}} (रुका हुआ)",
         "run_skipped_running": "{{name}} (पहले से चल रहा)",
+        "run_skipped_owner": "{{name}} (इसे केवल मालिक चला सकता है)",
         "batch_failed_one": "{{action}}: {{count}} में से {{failed}} कार्य विफल रहा। विफल कार्य चुने हुए रहते हैं।",
         "batch_failed_other": "{{action}}: {{count}} में से {{failed}} कार्य विफल रहे। विफल कार्य चुने हुए रहते हैं।",
         "batch_failed_reason_one": "{{action}}: {{count}} में से {{failed}} कार्य विफल रहा ({{reason}})। विफल कार्य चुने हुए रहते हैं।",
@@ -15904,6 +15908,7 @@
       "render_in": "इसमें रेंडर करें",
       "resume": "फिर शुरू करें",
       "resume_to_run": "चलाने के लिए फिर शुरू करें",
+      "routine_ended": "बदले जाने की वजह से रुका है: यह अब वह रूटीन नहीं है जो तुमने माँगा था। “{{ask}}” में इसे फिर माँगो, या साधारण जॉब के रूप में फिर शुरू करो।",
       "retry": "फिर से प्रयास करें",
       "run": "चलाएँ",
       "run_now": "अभी चलाएँ",
@@ -23635,6 +23640,7 @@
     "open_ask_app_failed": "“{{productName}} से पूछो” नहीं खुल सका",
     "turn_on": "चालू करो",
     "panel": {
+      "routine": "रूटीन: {{name}}",
       "steps": "चरण",
       "deny": "अस्वीकार करो",
       "allow": "अनुमति दो",
@@ -23651,6 +23657,7 @@
       "state_failed": "{{productName}} तक नहीं पहुँच सके",
       "allow_mic": "सेटिंग्स में माइक्रोफ़ोन की अनुमति दो",
       "busy": "अभी पिछले अनुरोध पर काम चल रहा है",
+      "start_helper": "एक सहायक शुरू करना है: {{task}}?",
       "not_taken": "इस चैट के खाली होने तक रुको, फिर दोबारा भेजो।",
       "not_taken_editor": "चैट में इंतज़ार कर रहे संदेश का संपादन पूरा करो, फिर दोबारा भेजो।",
       "not_taken_stopping": "थोड़ा रुको, फिर दोबारा भेजो।",
@@ -23691,7 +23698,11 @@
       "context_selection": "चुना हुआ टेक्स्ट",
       "context_selection_cut": "चुने हुए टेक्स्ट की शुरुआत",
       "context_selection_too_long": "चयन शामिल नहीं: टेक्स्ट बहुत बड़ा है",
-      "context_leave_out": "{{name}} को छोड़ दो"
+      "context_leave_out": "{{name}} को छोड़ दो",
+      "live_voice_not_ready": "लाइव बातचीत सेट अप नहीं है। सेटिंग्स → Computer Use दिखाता है कि क्या बाकी है।",
+      "live_voice_no_permission": "इस AWS प्रोफ़ाइल को Amazon Nova Sonic इस्तेमाल करने की अनुमति नहीं है। इसमें bedrock:InvokeModel अनुमति जोड़ो।",
+      "live_voice_no_answer": "“फिर कोशिश करो” दबाओ, या सेटिंग्स → Computer Use में लाइव बातचीत बंद करो।",
+      "live_voice_account_waits": "तुम्हारी AWS प्रोफ़ाइल का अब भी इंतज़ार है। अगर वह साइन इन करने को कहे, तो साइन इन करो, फिर “फिर कोशिश करो” दबाओ।"
     },
     "step": {
       "an_app": "किसी ऐप",
@@ -23751,7 +23762,13 @@
       "live_voice_turn_off": "{{provider}} बंद करो",
       "live_voice_unread": "लाइव बातचीत लोड नहीं हो सकी",
       "live_voice_use": "{{provider}} इस्तेमाल करो",
-      "state_failed": "नीचे के स्विच लोड नहीं हो सके"
+      "state_failed": "नीचे के स्विच लोड नहीं हो सके",
+      "nova_sonic_about": "तुम्हारी आवाज़ और जवाब तुम्हारे AWS खाते के Amazon Bedrock को भेजे जाते हैं, जो ज़्यादा बातचीत वाले एक मिनट के लिए लगभग एक अमेरिकी सेंट लेता है। {{productName}} कोई आवाज़ सहेजकर नहीं रखता।",
+      "nova_sonic_languages": "Amazon की सूची में अंग्रेज़ी, इतालवी, जर्मन, पुर्तगाली, फ़्रेंच, स्पेनिश और हिन्दी हैं। चीनी ने हमारे परीक्षणों में काम किया।",
+      "nova_sonic_profile_first": "पहले एक AWS प्रोफ़ाइल दर्ज करो",
+      "nova_sonic_profile_guide": "प्रोफ़ाइल कैसे पाएँ",
+      "nova_sonic_profile_hint": "वह नाम जो तुम aws --profile के साथ इस्तेमाल करते हो। अभी कोई प्रोफ़ाइल नहीं है? टर्मिनल में aws configure चलाओ; यह default नाम की एक प्रोफ़ाइल बनाता है।",
+      "nova_sonic_withdraw": "यह बंद है और इसका कोई खर्च नहीं है। वापस लेने पर {{productName}} इस AWS खाते को भूल जाता है; इस्तेमाल करने के लिए फिर से पुष्टि करनी होगी।"
     },
     "permissions": {
       "title": "अनुमतियाँ",

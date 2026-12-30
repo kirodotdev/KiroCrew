@@ -149,6 +149,10 @@ async def note_user_stop(sessions: Any, session_key: str, owner: str) -> None:
     Probed with ``getattr`` like the rest of this seam: ``sessions`` is typed
     ``Any`` and the focused doubles in the channel suites predate the method.
     """
+    from kiro_crew.cron_service import run_mode
+
+    # A chat this conversation resumed: a Stop ends what a routine lent it, as any Stop does.
+    run_mode.take_back(session_key)
     note = getattr(sessions, "note_stop", None)
     if callable(note):
         note(session_key)

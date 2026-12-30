@@ -68,6 +68,7 @@ STATE_KEYS = {
     "preview",
     "duplex_voice",
     "voice_input",
+    "routine_due",
     "slot",
     "session_key",
     "run",
@@ -919,6 +920,7 @@ def test_the_request_entry_names_the_app_window_and_screen_mode(monkeypatch) -> 
         mod.DESKTOP_AGENT_SESSIONS_ROUTING,
         mod.DESKTOP_AGENT_DRAWING,
         mod.DESKTOP_AGENT_HELPERS,
+        mod.DESKTOP_AGENT_ROUTINES,
     ]
     assert "when the person asks" in lines[8] and "for no other answer" in lines[8]
 

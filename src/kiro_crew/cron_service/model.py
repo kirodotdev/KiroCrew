@@ -227,6 +227,13 @@ class CronSchedule:
     cron_expr: str | None = None  # "min hour dom month dow"
 
 
+#: What builds before ``CronJob.routine_ended`` wrote into ``last_error`` for it.
+ROUTINE_CHANGED_NOTE = (
+    "Paused: this job was changed, so it no longer works in apps as the routine you asked for. "
+    "Ask for it again in the Ask Kiro Crew panel, or resume it as an ordinary job."
+)
+
+
 @dataclass
 class CronJob:
     """A scheduled job."""
@@ -318,6 +325,10 @@ class CronJob:
     # previous run's outcome and the failure count as they were. Reset at the
     # start of every run.
     run_skipped: bool = False
+    # Runtime-only (never serialized): with ``run_skipped``, what THIS run's history row says
+    # when it did start: ``stopped`` by the person, or ``success`` for one that only could not
+    # record what it did. Reset at the start of every run.
+    run_row: str = ""
     # Runtime-only (never serialized): set by ``usage_limit_cron_hold`` when THIS
     # run met a spent usage limit and held the job for its reset, so the run's
     # history row is ``held`` and its kind ``usage_limit_held``, not a failure.
@@ -375,6 +386,9 @@ class CronJob:
     # leave the store's pause state and failure count as they find them. None
     # for a record no run stamped: the run's pause state is applied as is.
     auto_paused_at_start: bool | None = None
+    # Runtime-only: the run started as a routine (``works_in_apps``), stamped beside it. A job that
+    # is none any more was changed while the run went on (``execution.changed_since_fire``).
+    routine_at_start: bool = False
     # Runtime-only, set only on a scheduled cancel or reap's frozen settlement
     # record (``cron_service/settlement.py``). ``settlement_failure_counted`` is
     # True when the record counted this run's failure, so the job it lands on
@@ -464,6 +478,12 @@ class CronJob:
     # the Bot's live Profile, so the job never runs above either. "" = no grant.
     owner_member_id: str = ""
     owner_approval_mode: str = ""
+    # The person asked for it in the desktop agent's panel, so it works in their apps as a run of
+    # that agent (``dashboard.desktop_routine``). A change of its words or time clears it and pauses the job.
+    works_in_apps: bool = False
+    # Such a change did that (:meth:`end_routine`), and nobody resumed the job since: it is paused
+    # for it. Kept apart from ``last_error``, which says how its last run went.
+    routine_ended: bool = False
     last_posted_hash: str = ""  # hash of last result posted to Slack (dedup)
     consecutive_dupes: int = 0  # count of suppressed duplicate results
     last_posted_at: float = 0.0  # epoch when last Slack post was delivered (dedup reminder)
@@ -618,6 +638,17 @@ class CronJob:
         """Where a run's result is posted. The ``last_posted_*`` and
         ``last_failure_*`` anchors hold for it alone."""
         return self.channel or "", self.thread_ts or "", self.channel_type, self.target_id
+
+    def end_routine(self) -> None:
+        """No routine any more (:attr:`works_in_apps`): it is not what the person asked the
+        panel for. Paused too, so it never works in apps by itself with nothing to stop it,
+        and off the owner's Trust, which was for what it did."""
+        self.works_in_apps = self.enabled = False
+        self.approval_mode = ""
+        self.user_paused = self.user_pause_requested = True
+        self.user_pause_generation += 1
+        self.routine_ended = True
+        self.consecutive_failures, self.auto_paused = 0, False  # those were the routine's
 
     def set_run_result(self, value: str) -> None:
         """Record a result produced by the CURRENT run.

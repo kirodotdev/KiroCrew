@@ -263,6 +263,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # Compared with the store's by the merge and the reaper, so a resume
         # issued mid-run is not written back over.
         job.auto_paused_at_start = job.auto_paused
+        job.routine_at_start = job.works_in_apps
         # Counted before the jitter sleep, so a run cancelled in jitter still
         # counts. ``script`` and ``command`` cost no tokens; ``agent`` does.
         kind = job_kind(job)
@@ -345,6 +346,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 exec_started_at,
                 run=claim.marker_run,
                 trigger=trigger,
+                routine=job.routine_at_start,
             )
         )
         marker_phase = "running"
@@ -427,7 +429,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             # drain an absent id, which it drops. A FAILED run is parked
             # instead, by the auto-pause in the held run record.
             if one_shot_consume_owed(terminal, self.get_job(terminal.id)):
-                self.defer_removal(terminal.id, terminal.schedule)
+                self.defer_removal(terminal.id, terminal)
         self._runs.release(job.id, claim)
         try:
             if self._push_refresh:
@@ -449,6 +451,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                         run=claim.marker_run,
                         trigger=trigger,
                         phase=marker_phase,
+                        routine=terminal.routine_at_start,
                         notice=cron_inflight.CutRunNotice(
                             dispatched=claim.outcome_reset,
                             silent=terminal.silent,
@@ -479,7 +482,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             # retried on every timer pass, would otherwise fill the shared,
             # capped index.
             quiet = terminal.quiet_run and (
-                status == "success" or (status == "failure" and terminal.run_never_started)
+                status in ("success", "skipped")
+                or (status == "failure" and terminal.run_never_started)
             )
             # The row's cause is this run's own. A stopped run with no
             # outcome carries the previous run's last_error (close_run),
@@ -766,7 +770,7 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
     job.refusal_cannot_clear = False
     job.quiet_run = False
     job.idle_run = False
-    job.run_skipped = False
+    job.run_skipped, job.run_row = False, ""
     job.usage_limit_held_run = False
     # The callback only increments `_transient_attempts`; this method reads,
     # clears and persists it, in a `finally` so a cancelled run cannot leak a

@@ -2949,7 +2949,9 @@
       "timeout": "Timeout",
       "timestamp": "Zeitstempel",
       "trigger": "Auslöser",
-      "held": "Nutzungslimit"
+      "held": "Nutzungslimit",
+      "not_run": "Nicht gelaufen",
+      "stopped": "Gestoppt"
     },
     "exportSessionItem": {
       "export_json": "Für den Import exportieren (JSON)",
@@ -6256,6 +6258,7 @@
       "confirm_failed": "Die Bestätigung wurde nicht gespeichert.",
       "withdraw_failed": "Die Bestätigung wurde nicht zurückgenommen.",
       "retry": "Erneut versuchen",
+      "sign_in_again": "Melde dich erneut bei AWS an und drücke dann „{{retry}}“.",
       "badge_confirmed": "Bestätigt",
       "badge_not_enabled": "Nicht aktiviert",
       "confirmed_on": "bestätigt am {{date}}",
@@ -15825,6 +15828,7 @@
         "run_skipped_more": "+{{n}} weitere",
         "run_skipped_paused": "{{name}} (pausiert)",
         "run_skipped_running": "{{name}} (läuft bereits)",
+        "run_skipped_owner": "{{name}} (nur der Besitzer kann ihn ausführen)",
         "batch_failed_one": "{{action}}: {{failed}} von {{count}} Job fehlgeschlagen. Fehlgeschlagene Jobs bleiben ausgewählt.",
         "batch_failed_other": "{{action}}: {{failed}} von {{count}} Jobs fehlgeschlagen. Fehlgeschlagene Jobs bleiben ausgewählt.",
         "batch_failed_reason_one": "{{action}}: {{failed}} von {{count}} Job fehlgeschlagen ({{reason}}). Fehlgeschlagene Jobs bleiben ausgewählt.",
@@ -15904,6 +15908,7 @@
       "render_in": "Rendern in",
       "resume": "Fortsetzen",
       "resume_to_run": "Zum Ausführen fortsetzen",
+      "routine_ended": "Pausiert, weil er geändert wurde: Es ist nicht mehr die Routine, um die du gebeten hast. Bitte in „{{ask}}“ erneut darum oder setze ihn als normalen Job fort.",
       "retry": "Wiederholen",
       "run": "Ausführen",
       "run_now": "Jetzt ausführen",
@@ -23635,6 +23640,7 @@
     "open_ask_app_failed": "„{{productName}} fragen“ konnte nicht geöffnet werden",
     "turn_on": "Einschalten",
     "panel": {
+      "routine": "Routine: {{name}}",
       "steps": "Schritte",
       "deny": "Ablehnen",
       "allow": "Erlauben",
@@ -23651,6 +23657,7 @@
       "state_failed": "{{productName}} ist nicht erreichbar",
       "allow_mic": "Erlaube das Mikrofon in den Einstellungen",
       "busy": "Arbeitet noch an der letzten Anfrage",
+      "start_helper": "Einen Helfer starten: {{task}}?",
       "not_taken": "Warte, bis dieser Chat frei ist, und sende dann noch einmal.",
       "not_taken_editor": "Beende die Bearbeitung der wartenden Nachricht im Chat und sende dann noch einmal.",
       "not_taken_stopping": "Warte einen Moment und sende dann noch einmal.",
@@ -23691,7 +23698,11 @@
       "context_selection": "Markierter Text",
       "context_selection_cut": "Anfang des markierten Texts",
       "context_selection_too_long": "Auswahl ausgelassen: zu viel Text",
-      "context_leave_out": "{{name}} weglassen"
+      "context_leave_out": "{{name}} weglassen",
+      "live_voice_not_ready": "Das Live-Gespräch ist nicht eingerichtet. Einstellungen → Computer Use zeigt, was fehlt.",
+      "live_voice_no_permission": "Dieses AWS-Profil ist nicht berechtigt, Amazon Nova Sonic zu verwenden. Füge ihm die Berechtigung bedrock:InvokeModel hinzu.",
+      "live_voice_no_answer": "Drücke „Erneut versuchen“ oder schalte das Live-Gespräch unter Einstellungen → Computer Use aus.",
+      "live_voice_account_waits": "Dein AWS-Profil antwortet noch nicht. Wenn es nach einer Anmeldung fragt, melde dich an und drücke dann „Erneut versuchen“."
     },
     "step": {
       "an_app": "einer App",
@@ -23751,7 +23762,13 @@
       "live_voice_turn_off": "{{provider}} ausschalten",
       "live_voice_unread": "Live-Gespräch konnte nicht geladen werden",
       "live_voice_use": "{{provider}} verwenden",
-      "state_failed": "Die Schalter unten konnten nicht geladen werden"
+      "state_failed": "Die Schalter unten konnten nicht geladen werden",
+      "nova_sonic_about": "Deine Stimme und die Antworten gehen an Amazon Bedrock in deinem AWS-Konto. Eine Minute mit viel Gespräch kostet dort etwa einen US-Cent. {{productName}} speichert keinen Ton.",
+      "nova_sonic_languages": "Amazon nennt Deutsch, Englisch, Französisch, Hindi, Italienisch, Portugiesisch und Spanisch. Chinesisch hat in unseren Tests funktioniert.",
+      "nova_sonic_profile_first": "Gib zuerst ein AWS-Profil ein",
+      "nova_sonic_profile_guide": "So bekommst du ein Profil",
+      "nova_sonic_profile_hint": "Der Name, den du mit aws --profile verwendest. Noch kein Profil? Führe aws configure in einem Terminal aus; das legt eines mit dem Namen default an.",
+      "nova_sonic_withdraw": "Es ist aus und kostet nichts. Beim Zurückziehen vergisst {{productName}} dieses AWS-Konto; um es wieder zu nutzen, bestätigst du es erneut."
     },
     "permissions": {
       "title": "Berechtigungen",

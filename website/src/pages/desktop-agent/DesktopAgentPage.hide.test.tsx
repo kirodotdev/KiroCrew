@@ -271,6 +271,18 @@ describe('desktop agent panel: the click that activates its window', () => {
     expect(bridge.hidePanel).toHaveBeenCalledTimes(1)
   })
 
+  it.each([['its ghost', 'desktop-agent-mark'], ['its words', 'desktop-agent-chip-word']])('opens a run with its field: %s', async (_where, id) => {
+    mount(state('running'))
+    await viewIs('mark')
+    click1(screen.getByTestId('desktop-agent-stop'), screen.getByTestId(id))
+    click1(screen.getByTestId('desktop-agent-stop'))
+    await viewIs('mark')
+    expect(api.stopDesktopAgent).not.toHaveBeenCalled()
+    click1(screen.getByTestId(id))
+    await viewIs('island')
+    expect(field()).toBeInTheDocument()
+  })
+
   it('only when it went down and came up on it', async () => {
     await rest()
     const orb = screen.getByTestId('desktop-agent-orb')

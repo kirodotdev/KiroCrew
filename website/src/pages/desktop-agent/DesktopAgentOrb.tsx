@@ -47,7 +47,7 @@ import type { DesktopAgentPanel } from './useDesktopAgentPanel'
 import type { OrbSlot } from './orbRuling'
 import { OpenCue, OrbButton } from './DesktopAgentGhost'
 import { ownPress, SlotGlyph, StopButton, VoiceStop } from './DesktopAgentSlot'
-import { BarsRoom, KeptRow, LevelBars, VoiceBar, VoiceWayOut } from './DesktopAgentVoiceRow'
+import { BarsRoom, KeptRow, LevelBars, SendingWord, VoiceBar, VoiceWayOut } from './DesktopAgentVoiceRow'
 import { NewButton } from './DesktopAgentFieldRow'
 import { HideButton, HideTipLine } from './DesktopAgentHide'
 import { buttonIn, faceRuling, faceState, type FaceLine } from './faceRuling'
@@ -214,7 +214,9 @@ export interface MarkProps {
 /** A run's one-row face, live or ended. */
 export function Mark({ panel, view, onOpen, slot, status, step, stopping, press, alert = '', note = null, orbRef }: MarkProps) {
   const { live } = panel
-  const ending = live ? null : view.ending
+  // Stopped gives way to the words on their way. Another ending stays: it may not be read yet.
+  const waits = panel.wordsWait && view.ending === 'stopped'
+  const ending = live || waits ? null : view.ending
   const { run, voice, kept, hide } = faceRuling(faceState('mark', panel, { notDone: endingStays(ending), stopping }))
   const line = run?.line ?? 'none'
   // A reply, or a not done ending's reason, takes up to three lines.
@@ -226,7 +228,7 @@ export function Mark({ panel, view, onOpen, slot, status, step, stopping, press,
   // With no room for the orb as a button, a press on the face or `OPEN_RUN`
   // opens the run.
   const orbless = !buttonIn(run, 'orb')
-  const words = live ? <LiveWords panel={panel} line={line} status={status} step={step} /> : <EndingWords view={view} />
+  const words = live || waits ? <LiveWords panel={panel} line={line} status={status} step={step} /> : <EndingWords view={view} />
   const face = useRef<HTMLDivElement | null>(null)
   const setFace = useCallback((el: HTMLDivElement | null) => { face.current = el }, [])
   // The keys a control of an orbless face lets go land on the face itself,
@@ -236,8 +238,10 @@ export function Mark({ panel, view, onOpen, slot, status, step, stopping, press,
     orbRef?.(face.current)
     return () => orbRef?.(null)
   }, [orbless, orbRef])
+  // The chevron's place says that the words are on their way.
+  const sending = panel.wordsWait
   const row = wraps
-    ? `relative py-2.25 pl-18 ${hide ? 'pr-13.5' : 'pr-7'}`
+    ? `relative py-2.25 pl-18 ${sending ? 'flex items-start gap-2 pr-2.5' : hide ? 'pr-13.5' : 'pr-7'}`
     : `flex h-9 items-center gap-2 pl-10 ${hide ? 'pr-9.5' : resume || inline ? 'pr-1.5' : 'pr-2.5'}`
   return (
     // The handlers here only press what the face's own key or its orb presses,
@@ -266,7 +270,7 @@ export function Mark({ panel, view, onOpen, slot, status, step, stopping, press,
         <span className={`pointer-events-none ${inline && line !== 'none' ? '-ml-2 flex h-5 min-w-0 shrink-[999] flex-wrap overflow-hidden before:h-5 before:w-2.25 *:max-w-max *:grow *:basis-6' : 'contents'}`}>{words}</span>
         {/* The orb opens the run: said here by a chevron after the words,
             at their first line when they wrap. */}
-        {inline ? <span className="pointer-events-none -ml-2 flex h-3 w-5.5 min-w-0 shrink flex-wrap overflow-hidden before:h-3 before:w-2.25"><OpenCue /></span> : <OpenCue className={wraps ? `absolute top-3 ${hide ? 'right-9.5' : 'right-3'}` : ''} />}
+        {inline ? <span className="pointer-events-none -ml-2 flex h-3 w-5.5 min-w-0 shrink flex-wrap overflow-hidden before:h-3 before:w-2.25"><OpenCue /></span> : sending ? <SendingWord /> : <OpenCue className={wraps ? `absolute top-3 ${hide ? 'right-9.5' : 'right-3'}` : ''} />}
         {resume && <span className="min-w-0 flex-1" />}
         {inline && <BarsRoom>{run?.bars && <LevelBars level={panel.handsFree.level} />}</BarsRoom>}
         {resume && (

@@ -197,6 +197,19 @@ def run_parks_one_shot(job: CronJob) -> bool:
     return not job.run_never_started or job.refusal_cannot_clear
 
 
+def routine_changed(run: CronJob | None, listed: CronJob) -> bool:
+    """Whether ``run`` began as a routine that works in apps and ``listed``, the job as it is now,
+    is none any more: how the run ends neither pauses the job nor counts against it."""
+    return run is not None and run.routine_at_start and not listed.works_in_apps
+
+
+def changed_since_fire(run: CronJob, listed: CronJob) -> bool:
+    """Whether another writer changed what ``run`` fired: ``listed``, the job as it is now, has
+    another schedule or is a routine no more. The fired one-shot's park and its consume are then
+    not this job's."""
+    return listed.schedule != run.schedule or routine_changed(run, listed)
+
+
 def one_shot_consume_owed(record: CronJob, listed: CronJob | None) -> bool:
     """Whether the run ``record`` closes deletes its ``delete_after_run`` one-shot.
 
@@ -205,15 +218,15 @@ def one_shot_consume_owed(record: CronJob, listed: CronJob | None) -> bool:
     policy loosens), a run that never STARTED (the job stays enabled and
     retries) or a run before the job's time (``run_before_due``: it still runs
     then). A failed run is parked, not consumed: its auto-pause rides the held
-    run record. Nor for a ``listed`` row another writer gave a new schedule since
-    the fire: the consume was the fired schedule's, as its park is.
+    run record. Nor for a ``listed`` row another writer changed since the fire
+    (:func:`changed_since_fire`): the consume was the fired job's, as its park is.
     """
     return (
         record.delete_after_run
         and not record.run_before_due
         and record.last_status != "error"
         and not (record.fire_time_denied or record.run_never_started)
-        and (listed is None or listed.schedule == record.schedule)
+        and (listed is None or not changed_since_fire(record, listed))
     )
 
 
@@ -311,7 +324,9 @@ def close_run(
         status = "cancelled"
     else:
         # A skipped run keeps the previous run's last_status; its row is the skip's.
-        status = "success" if job.last_status == "ok" or job.run_skipped else "failure"
+        status = "success" if job.last_status == "ok" else "failure"
+        if job.run_skipped:
+            status = job.run_row or "skipped"
         if status == "failure" and job.usage_limit_held_run:
             # This run met a spent usage limit and held the job for its reset
             # (``usage_limit_cron_hold``): a wait, not a failure of the job.

@@ -1414,7 +1414,9 @@
       "timeout": "Timeout",
       "timestamp": "Timestamp",
       "trigger": "Trigger",
-      "held": "Usage limit"
+      "held": "Usage limit",
+      "not_run": "Not run",
+      "stopped": "Stopped"
     },
     "exportSessionItem": {
       "export_json": "Export for import (JSON)",
@@ -2860,7 +2862,8 @@
       "status_failed": "Couldn't read the confirmation status.",
       "confirm_failed": "The confirmation wasn't recorded.",
       "withdraw_failed": "The confirmation wasn't withdrawn.",
-      "retry": "Try again",
+      "retry": "Retry",
+      "sign_in_again": "Sign in to AWS again, then press “{{retry}}”.",
       "badge_confirmed": "Confirmed",
       "badge_not_enabled": "Not enabled",
       "confirmed_on": "confirmed {{date}}",
@@ -10269,6 +10272,7 @@
     "open_ask_app_failed": "Could not open Ask {{productName}}",
     "turn_on": "Turn on",
     "panel": {
+      "routine": "Routine: {{name}}",
       "steps": "Steps",
       "deny": "Deny",
       "allow": "Allow",
@@ -10285,6 +10289,7 @@
       "state_failed": "Could not reach {{productName}}",
       "allow_mic": "Allow microphone in Settings",
       "busy": "Still working on the last request",
+      "start_helper": "Start a helper: {{task}}?",
       "not_taken": "Wait until this chat is free, then send again.",
       "not_taken_editor": "Finish editing the waiting message in the chat, then send again.",
       "not_taken_stopping": "Wait a moment, then send again.",
@@ -10325,7 +10330,11 @@
       "context_selection": "Selected text",
       "context_selection_cut": "Start of selected text",
       "context_selection_too_long": "Selection left out: text too large",
-      "context_leave_out": "Leave out {{name}}"
+      "context_leave_out": "Leave out {{name}}",
+      "live_voice_not_ready": "Live conversation isn’t set up. Settings → Computer Use shows what is missing.",
+      "live_voice_no_permission": "This AWS profile isn’t allowed to use Amazon Nova Sonic. Add the permission bedrock:InvokeModel to it.",
+      "live_voice_no_answer": "Press Retry, or turn off Live conversation in Settings → Computer Use.",
+      "live_voice_account_waits": "Still waiting for your AWS profile. If it asks you to sign in, do that, then press Retry."
     },
     "step": {
       "an_app": "an app",
@@ -10385,7 +10394,13 @@
       "live_voice_turn_off": "Turn off {{provider}}",
       "live_voice_unread": "Could not load Live conversation",
       "live_voice_use": "Use {{provider}}",
-      "state_failed": "Could not load the switches below"
+      "state_failed": "Could not load the switches below",
+      "nova_sonic_about": "Your voice and the replies go to Amazon Bedrock in your AWS account, which bills about one cent for a busy minute. {{productName}} keeps no sound.",
+      "nova_sonic_languages": "Amazon lists English, French, German, Hindi, Italian, Portuguese and Spanish. Chinese worked in our tests.",
+      "nova_sonic_profile_first": "Enter an AWS profile first",
+      "nova_sonic_profile_guide": "How to get a profile",
+      "nova_sonic_profile_hint": "The name you use with aws --profile. No profile yet? Run aws configure in a terminal; it makes one named default.",
+      "nova_sonic_withdraw": "It is off and costs nothing. Withdrawing makes {{productName}} forget this AWS account; you would confirm it again to use it."
     },
     "permissions": {
       "title": "Permissions",

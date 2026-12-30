@@ -188,7 +188,7 @@ _BASE_SLOT_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, entry: 'dict[str, Any]') -> 'bool'",
+        "(self, entry: 'dict[str, Any]', *, own_note: 'bool' = False) -> 'bool'",
     ),
     "approval_instance": (
         "function",
