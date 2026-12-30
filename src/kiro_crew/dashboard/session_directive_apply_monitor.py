@@ -386,7 +386,8 @@ async def _monitor_start(
         + (f"; {first_wake}" if first_wake else "")
         + "."
         + cost
-        + " Reply with one line saying the watch is armed, then end your turn — the "
+        + " Go on with other work the request still needs; with none left, "
+        "reply with one line saying the watch is armed and end your turn — the "
         "loop wakes you. When live state shows the exit condition is met, "
         "send ONE final report, then call monitor_stop (or autonudge_stop) in a "
         "later step."

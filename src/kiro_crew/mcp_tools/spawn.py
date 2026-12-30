@@ -704,10 +704,9 @@ def _spawn_run_receipt(
         elif parent_session:
             if can_work:
                 spawn_lines.append(
-                    "\nAdvance only your ready, non-overlapping parent work for a short bounded "
-                    "step (at most one minute), then END YOUR TURN so queued completion events "
-                    "can be delivered. If no such work remains, reply with one line saying what you "
-                    "started, then END YOUR TURN. "
+                    "\nParent work is supported: go on with your own ready work that no child has, for "
+                    "as long as there is any. Then reply with one line saying what you started and "
+                    "END YOUR TURN: completion events reach you only after it. "
                     "Do not poll, duplicate child work, or claim the task is complete."
                 )
             else:
