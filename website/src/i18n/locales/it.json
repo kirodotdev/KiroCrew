@@ -8400,6 +8400,11 @@
       "applies_to_default": "Accettando, consenti a {{name}} di eseguire quegli strumenti senza una richiesta di approvazione in {{productName}}. Questo vale per le chat e i Bot che usano l’harness predefinito.",
       "applies_to_bot": "Accettando, consenti a {{name}} di eseguire quegli strumenti senza una richiesta di approvazione in {{productName}}. Questo vale per {{bot}}.",
       "accept": "Accetta"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} campo",
+      "heading_many": "Frontmatter · {{count}} campi",
+      "heading_other": "Frontmatter · {{count}} campi"
     }
   },
   "hooks": {

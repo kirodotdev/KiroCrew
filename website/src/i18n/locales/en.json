@@ -3477,6 +3477,10 @@
       "applies_to_default": "By accepting, you allow {{name}} to run those tools without an approval prompt in {{productName}}. This applies to chats and bots that use the default harness.",
       "applies_to_bot": "By accepting, you allow {{name}} to run those tools without an approval prompt in {{productName}}. This applies to {{bot}}.",
       "accept": "Accept"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} field",
+      "heading_other": "Frontmatter · {{count}} fields"
     }
   },
   "connectedComputers": {

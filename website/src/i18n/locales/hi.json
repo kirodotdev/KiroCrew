@@ -8245,6 +8245,10 @@
       "applies_to_default": "स्वीकार करके, तुम {{name}} को {{productName}} में अनुमति माँगे बिना वे टूल चलाने देते हो। यह उन चैट और Bots पर लागू होता है जो डिफ़ॉल्ट हार्नेस इस्तेमाल करते हैं।",
       "applies_to_bot": "स्वीकार करके, तुम {{name}} को {{productName}} में अनुमति माँगे बिना वे टूल चलाने देते हो। यह {{bot}} पर लागू होता है।",
       "accept": "स्वीकार करो"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} फ़ील्ड",
+      "heading_other": "Frontmatter · {{count}} फ़ील्ड"
     }
   },
   "hooks": {

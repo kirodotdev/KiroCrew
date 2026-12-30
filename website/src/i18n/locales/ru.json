@@ -8555,6 +8555,12 @@
       "applies_to_default": "Принимая, ты разрешаешь {{name}} запускать эти инструменты без запроса на одобрение в {{productName}}. Это относится к чатам и Bots, которые используют оболочку по умолчанию.",
       "applies_to_bot": "Принимая, ты разрешаешь {{name}} запускать эти инструменты без запроса на одобрение в {{productName}}. Это относится к {{bot}}.",
       "accept": "Принять"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} поле",
+      "heading_few": "Frontmatter · {{count}} поля",
+      "heading_many": "Frontmatter · {{count}} полей",
+      "heading_other": "Frontmatter · {{count}} поля"
     }
   },
   "hooks": {
