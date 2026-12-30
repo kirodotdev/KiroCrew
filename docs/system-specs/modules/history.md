@@ -222,6 +222,8 @@ binds from them. New work goes to the owner of its responsibility:
 | `history_files.py` | transcript stems and their Slack aliases (`transcript_stem(s)`, `transcript_lock_stems`, `_safe_key`), the sessions and archive directories, the durable archive write (`_archive_lines`) and its retention sweep (`_cleanup_old_archives`), the file stamps (`_safe_mtime`, `_cache_identity`, `_restore_mtime`) |
 | `history_schema.py` | which metadata keys a rebuilding writer owns (`SLOT_OWNED_META_KEYS`, `ROWS_ONLY_*`, `carry_unowned_metadata`), row provenance (`carry_provenance`), `HUMAN_TURN_META_KEY`, `mint_row_mid`, and the spelling and order of transcript timestamps (`transcript_sort_key`, `metadata_now_iso`, `monotonic_transcript_ts`, `latest_transcript_ts`) |
 | `history_turn_state.py` | the small file beside a transcript for what changes on every turn (`overlay` reads it, `record` writes it, `forget` removes it), the comparison of two first lines without those times (`same_line`) and whether a recorded turn was still running (`anchor_holds`) |
+| `history_state_line.py` | `closed`, `closed_at`, `closed_id` and `queued_prompts` as one line at the end of a transcript: how it is read in place of line 0's fields (`head_with_state`) and put back on line 0 by a whole write (`folded`, `rows_only`). This release reads the line and never writes it; the next one does |
+| `history_state_places.py` | the file that remembers where each chat's last state line is (`<sessions>/.index/state-lines.jsonl`); a shortcut only, checked against the chat file before use. A whole write notes its new file there (`replaced`). A start puts its passes' searches off (`search_later`): the row of a chat that was not searched leaves `closed` out and says so itself (`ListingRow.unsearched`), a read of one chat searches that chat (the start does so for each filed, pinned or recent one before it decides), and `search_rest` finds the rest once the chats are back. The listing index never saves such a row, and a background thread reads it again once its file was searched. A search that fails or does not end is tried again by a later reconcile, after a wait that starts at 60 s, doubles with each failed try and is never over an hour. A search of the rest that stops halfway, or meets a folder that gives no answer, goes on at the next start. The file is read once per process (`load`); one that gives no answer counts as empty and is left alone. So does one whose `.index` folder is a link that leads out of the sessions folder (`places_path`). A read on the event loop searches nothing: a chat that grew or was replaced since its last search raises `NoAnswer` there (`without_a_search`) |
 | `history_late_results.py` | a tool call's result saved on a later row (`meta.crew_tool.late`): how a row carries it (`carrying`), and how a reader of whole rows puts it back (`merged`, `completed`, `newest_first`, `oldest_first`) |
 | `history_offload.py` | the on-loop persistence discipline (`OnLoopPersistError`, `allow_on_loop_persist`, `on_loop_persist_strict`) and the off-loop writers (`append_off_loop`, `append_if_absent_off_loop`, `append_rows_if_absent_off_loop`, `update_metadata_off_loop`) |
 | `history_locks.py` | the transcript lock: `_locked`, `locked_stems`, `atomic_appends`, the per-stem reentrant lock and cross-process `flock` (`_locked_stem`, `_try_acquire_named_sidecar`, `HistoryLockTimeout`, the acquire bounds), the one-attempt mode `lock_no_wait` and its `HistoryLockBusy`, the holder an acquire timeout names on Linux (the pid and process name `/proc/locks` gives for the sidecar's `flock`; the sidecar itself stays empty), the one warning a hold past `_LONG_HOLD_LOG_S` (2 s) logs with its caller (the two nearest frames outside the lock and `contextlib`, where a run of derivation-seam frames counts as its outermost one, so a deriving reader is named beside the seam entry it called), the deferred release and its proof-of-hold witness, and the delete-in-flight marks |
@@ -1954,8 +1956,9 @@ number is in `history_patience.py`, and nowhere else.
 1. A file's time runs from the first read that asked for it, whoever that was. Its answer is
    its first bytes.
 2. A pass over many files (the tab index, the listing, the order of the tabs) goes on without
-   one after 3 s (`SILENT_AFTER_S`), because every other reader waits for the pass. For the
-   same reason the time a chat waits for a pass is not counted as its file's.
+   one after 3 s (`SILENT_AFTER_S`), because every other reader waits for the pass. One that
+   has answered by then gets 15 s: its first search for a state line may be long. Since
+   every reader waits for the pass, the time a chat waits for a pass is not counted as its file's.
 3. The chats behind a chat wait 5 s for its files (`OTHERS_WAIT_S`), silent or slow, and only
    once, also for a file that several chats need. One on screen is then left to the open-tab
    pass. One in the restore goes on beside the others (`RestoreFiles.in_turn`), the filed ones
@@ -3047,7 +3050,8 @@ no longer destroy older turns.
   running drops the target, and the previous reply stays.
   A row made of nothing but backend control notices (the Claude adapter's
   `Compacting...`, streamed as assistant text and flagged
-  `AcpEvent.control_notice`) is not a reply: the target records each notice
+  `AcpEvent.control_notice`; a proven one, `AcpEvent.notice_proven`, is dropped
+  once its compaction reports an end) is not a reply: the target records each notice
   chunk (`note_regenerate_notice`), and a row whose text is blank once they are
   removed (`is_regenerate_answer`) is neither recorded as the reply nor given
   the stashed variants. So a notice-only turn that dies leaves the previous

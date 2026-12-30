@@ -38,6 +38,7 @@ from kiro_crew.task_reporter import (
 from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_inputs import (
     _UNATTENDED_SOURCES,
+    _configured_work_dir,
     _decompose_yaml_with_audit,
     _read_spec_prefix,
     _read_spec_text,
@@ -167,6 +168,10 @@ async def run(
     _override = _resolve_workspace_dir(workspace_dir)
     _effective_ws = _override or self._workspace_dir
     task_dir = Path(_effective_ws) if _effective_ws else self._work_dir / spec_path.stem
+    admitted = self._runs.get(task_id)
+    if admitted is not None and admitted.status == "planning" and admitted.work_dir:
+        # The folder ``start_background`` named to its caller, whatever the setting says now.
+        task_dir = Path(admitted.work_dir)
     await asyncio.to_thread(task_dir.mkdir, parents=True, exist_ok=True)
     # Named before `existing` is read, so naming adds no wait between that read and the
     # write of the run below.
@@ -203,6 +208,7 @@ async def run(
     await self._grant_run_trust(run, bool(auto_approve))
     self._runs[task_id] = run
     watchdog_task: asyncio.Task | None = None  # type: ignore[type-arg]
+    duration_s = 0.0  # the attempt's awake-clock age, taken as it completes
     history_key = ""
     try:
         # Inside the ``try``: the run already reads ``running``, so a failure here must
@@ -211,7 +217,14 @@ async def run(
         await self._workflow_begin(run)
         await self._workflow_rebind(run)
         await self._apersist_runs()  # persist immediately so crash recovery works
-        await self._notify("Task started", f"Spec: `{spec_path.name}`", run=run)
+        await self._notify(
+            "Task started",
+            f"Spec: `{spec_path.name}`\nStarted for: `{task_dir}`\n"
+            "In a git repository the steps work at the top of a separate checkout of the whole "
+            "repository, on a new branch, also when the run was started for a subfolder. When "
+            "that checkout cannot be made, they work straight in the folder.",
+            run=run,
+        )
         if source == "yaml":
             run.tasks = _decompose_yaml_with_audit(
                 spec_content, task_id, source=source, spec_name=spec_path.name
@@ -254,7 +267,7 @@ async def run(
             await git_coord.init_workspace(run)
         except Exception as exc:
             logger.warning("Git coordination init failed: %s", exc)
-        checkpoint = load_checkpoint_steps(spec_path)
+        checkpoint = load_checkpoint_steps(spec_path, spec_content)
         skipped = 0
         if checkpoint and not self._fresh:
             for task in run.tasks:
@@ -282,6 +295,7 @@ async def run(
         if run.status == "running" and not self._stopping():
             run.status = "completed"
             run.finished_at = time.time()
+            duration_s = _MonotonicAge.of_run_start(run).age(run.started_at)
             await self._apersist_runs()
             await self._notify("Task completed", format_completion_summary(run), run=run)
     except asyncio.CancelledError:
@@ -335,7 +349,7 @@ async def run(
                 await self._taskq_end_run(run)
                 if run.branch_name:
                     await self._finalize_git(run)
-                await self._workflow_finalize(run)
+                await self._workflow_finalize(run, duration_s=duration_s)
                 if self._consolidator and history_key:
                     self._consolidator.maybe_consolidate(history_key)
         finally:
@@ -414,6 +428,7 @@ async def start_background(
     # lock so a bad/sensitive path fails without blocking other starts.
     picked = _resolve_workspace_dir(workspace_dir)
     origin_project = await start_folder(session_key, picked)
+    work_dir = picked or await _configured_work_dir(self, Path(spec_path).stem)
     try:
         from kiro_crew.hooks import validate_file_path
 
@@ -513,6 +528,7 @@ async def start_background(
                 memory_default=memory_default is True,
                 execution_context=execution,
                 origin_project=origin_project,
+                work_dir=work_dir,
             )
             self._register_run_origin(task_id, session_key)
             await self._bind_run_execution(

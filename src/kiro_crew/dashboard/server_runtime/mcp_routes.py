@@ -145,9 +145,11 @@ def _register_mcp_routes(app: web.Application) -> None:
     """Register API routes used by MCP tools (spawn, lessons, crons, etc.)."""
     # Both entrypoints register this table, so both start reading the conductor mode
     # pause file off-loop at startup; the hook returns at once.
-    from kiro_crew import crew_pause, mcp_listing_gateway
+    from kiro_crew import crew_pause, mcp_listing_gateway, worker_ended
 
     app.on_startup.append(crew_pause.startup_preload)
+    # The same for the workers a person stopped or closed before the restart.
+    app.on_startup.append(worker_ended.startup_load)
     # The same shape: the listing relay's code stamp is read off-loop at startup, and
     # until it is in, a server that asks builds its own list.
     app.on_startup.append(mcp_listing_gateway.startup_stamp)
@@ -157,6 +159,8 @@ def _register_mcp_routes(app: web.Application) -> None:
     # MCP Apps (SEP-1865): embedded app iframe -> gateway tool callback.
     app.router.add_post("/api/mcp-apps/call", _deferred("mcp_apps", "api_mcp_apps_call"))
     app.router.add_post("/api/mcp-apps/message", _deferred("mcp_apps", "api_mcp_apps_message"))
+    # A claimed app's render payload again, for a reload or an unattended turn.
+    app.router.add_post("/api/mcp-apps/rebuild", _deferred("mcp_apps", "api_mcp_apps_rebuild"))
     app.router.add_get("/api/spawn", handlers.api_spawn_list)
     app.router.add_post("/api/spawn/stop-all", handlers.api_spawn_stop_all)
     # Fairness: the resume-hold, lanes and adaptive routes

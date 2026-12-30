@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 import aiohttp
 
+from kiro_crew import kiro_cps_hosts
 from kiro_crew.auth.login.endpoints import _REGION_RE, DEFAULT_TOKEN_TTL_SECS, USER_AGENT
 from kiro_crew.auth.store import KasToken
 from kiro_crew.connections.l0_probe import _https_url, _validate_issuer, same_issuer
@@ -110,6 +111,32 @@ _MAX_URL_LEN = 2048
 _MAX_FIELD_LEN = 1024
 # A real discovery document is a few KiB; this only stops an endless body.
 _MAX_DISCOVERY_BYTES = 1024 * 1024
+
+
+def check_partition(typed_region: str, named_region: str) -> None:
+    """Refuse a hand-off whose Region is in another AWS partition than the typed one.
+
+    *typed_region* is the Region typed on the organization form ("" = none typed);
+    *named_region* is the one the sign-in page answered with, "" counting as
+    commercial, so a typed GovCloud Region needs the page to confirm it. A named
+    value that is not a Region counts as none, and is never echoed.
+    """
+    if not _REGION_RE.fullmatch(named_region):
+        named_region = ""
+    if not typed_region or kiro_cps_hosts.is_govcloud(named_region) == kiro_cps_hosts.is_govcloud(
+        typed_region
+    ):
+        return
+    if not named_region:
+        raise ExternalIdpAuthError(
+            f"Kiro could not confirm that your organization is in {typed_region}. Check "
+            "the Region and your work e-mail, then try again."
+        )
+    raise ExternalIdpAuthError(
+        f"Your organization was found in {named_region}, but you typed "
+        f"{typed_region}. Leave Region empty, or enter the Region your organization "
+        "uses together with your work e-mail."
+    )
 
 
 def handoff_from_callback(query: Mapping[str, str]) -> PortalIdpHandoff:

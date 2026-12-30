@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import inspect
 from dataclasses import replace
 from pathlib import Path
@@ -100,6 +101,9 @@ class _State:
         slot.created_at = f"2026-12-15T00:00:{n:02d}+00:00"
         self._slots[slot.key] = slot
         return slot
+
+    def suspend_slots_push(self) -> Any:
+        return contextlib.nullcontext()
 
     def push_slots_update(self) -> None:
         self.slot_pushes += 1

@@ -65,7 +65,10 @@ from __future__ import annotations
 
 import fnmatch
 import logging
-from collections.abc import Iterable, Sequence
+import re
+import threading
+from collections import OrderedDict
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -107,10 +110,12 @@ from kiro_crew.agent_files import (
     is_owned_agent_name,
     kas_wire_agent_id,
 )
+from kiro_crew.agent_sdk.mcp_refs import entry_grants, entry_reaches
 from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
 from kiro_crew.mcp_provenance import ASK_TOOLS_KEY, COPIED_KEY, MOUNT_ONLY_KEY
 from kiro_crew.platform.tool_names import KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME
 from kiro_crew.sel import sel
+from kiro_crew.validation_parts.input_bounds import is_registered_agent_name
 
 logger = logging.getLogger(__name__)
 
@@ -822,6 +827,110 @@ def deny_refused_targets(
             )
         out.append(entry)
     return out
+
+
+def spawn_runs_instead(parent: str, why: str) -> bool:
+    """Whether a target *parent* refused for *why* runs with ``spawn_sub_agents`` instead.
+
+    Each such reason was found on an agent file that was read, and names a limit,
+    hook or server that a session of the agent's own keeps: the run is its own
+    session on that agent. A name no agent answers to, an engine or Kiro Crew agent,
+    a file this backend does not load, a hook the policy refused and a file that
+    could not be set up are not.
+    """
+    if why in (_GATE_ONLY, _GATE_LIMIT, _OWN_HOOKS.format(parent=parent)):
+        return True
+    return any(
+        re.fullmatch(re.escape(t).replace(re.escape("{servers}"), ".+"), why)
+        for t in (_SHARED, _UNATTESTED)
+    )
+
+
+#: The tool a chat starts a left-out agent with, as ``tools`` and ``excludedTools`` name it.
+_CORE_SERVER = "kirocrew-core"
+_SPAWN_SUB_AGENTS_REF = f"@{_CORE_SERVER}/spawn_sub_agents"
+_SPAWN_INSTEAD_LINE = (
+    "The sub-agent tool cannot start {names} in this chat. To hand work to {one}, call "
+    "`spawn_sub_agents` with its name as `agent_or_mode`: it runs as a session of its own, "
+    "under its own limits."
+)
+#: shortcut: process memory holding the newest 512 sessions (a bound so a long-running
+#: gateway does not grow it); an older session, or one before its first start after a
+#: restart, renders no line. Move it to the session record if that is ever seen.
+_SPAWN_INSTEAD_MAX = 512
+_spawn_instead: OrderedDict[str, tuple[str, tuple[str, ...]]] = OrderedDict()
+_spawn_instead_lock = threading.Lock()
+
+
+def note_spawn_instead(
+    session_key: str,
+    agent: str,
+    custom_agents: list[dict[str, Any]],
+    refused: Mapping[str, str],
+    session_servers: frozenset[str] = frozenset(),
+) -> None:
+    """Record, for *session_key*'s contract, the *refused* agents ``spawn_sub_agents`` runs.
+
+    *refused* maps each name denied to *agent*'s sub-agent tool to its reason. Only
+    for a top-level chat (a sub-agent run is held to its parents' denies) whose
+    finished entry keeps ``spawn_sub_agents``, and only names in the agent-name
+    grammar (plain text in a prompt) whose reason a session of their own keeps.
+    *session_servers* are the servers the session-level array carries (the shared
+    gateway's stubs), which the entry does not declare again.
+    """
+    entry = next((a for a in custom_agents if isinstance(a, dict) and a.get("id") == agent), None)
+    names: tuple[str, ...] = ()
+    if not session_key.startswith("subagent:") and _keeps_spawn_tool(entry, session_servers):
+        names = tuple(
+            sorted(
+                n
+                for n, why in refused.items()
+                if is_registered_agent_name(n) and spawn_runs_instead(agent, why)
+            )
+        )
+    with _spawn_instead_lock:
+        _spawn_instead.pop(session_key, None)
+        if session_key and names:
+            _spawn_instead[session_key] = (agent, names)
+            while len(_spawn_instead) > _SPAWN_INSTEAD_MAX:
+                _spawn_instead.popitem(last=False)
+
+
+def _keeps_spawn_tool(entry: Any, session_servers: frozenset[str] = frozenset()) -> bool:
+    """Whether finished *entry* reaches Kiro Crew's core server, declared or on the
+    session-level array (*session_servers*), and keeps ``spawn_sub_agents``.
+
+    Strict on ``tools`` (a sure grant mounts it) and broad on ``excludedTools`` (any
+    entry that may reach it takes it away), so a doubt reads as no tool.
+    """
+    if not isinstance(entry, dict):
+        return False
+    servers = entry.get("mcpServers")
+    if _CORE_SERVER not in session_servers and not (
+        isinstance(servers, dict) and _CORE_SERVER in servers
+    ):
+        return False
+    tools, excluded = entry.get("tools"), entry.get("excludedTools")
+    if isinstance(excluded, list) and any(
+        isinstance(t, str) and entry_reaches(t, _SPAWN_SUB_AGENTS_REF) for t in excluded
+    ):
+        return False
+    return tools == "*" or (
+        isinstance(tools, list)
+        and any(isinstance(t, str) and entry_grants(t, _SPAWN_SUB_AGENTS_REF) for t in tools)
+    )
+
+
+def spawn_instead_line(session_key: str | None, agent: str | None) -> str:
+    """The contract line :func:`note_spawn_instead` recorded for *agent*'s session, or ``""``."""
+    with _spawn_instead_lock:
+        noted, names = _spawn_instead.get(session_key or "", ("", ()))
+    if not names or noted != agent:
+        return ""
+    listed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} or {names[-1]}"
+    return _SPAWN_INSTEAD_LINE.format(
+        names=listed, one=names[0] if len(names) == 1 else "one of them"
+    )
 
 
 def _audit_refused_deny(parent: str, denied: list[str], reasons: dict[str, str]) -> None:

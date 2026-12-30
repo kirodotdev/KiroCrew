@@ -1553,6 +1553,7 @@
       "account_details_unavailable": "I dettagli dell’account non sono disponibili",
       "credit_usage_sign_in_to_see": "Nessun accesso Kiro attivo. Accedi per vedere il tuo account e i tuoi crediti.",
       "credit_usage_sign_in_lapsed": "Il tuo accesso a Kiro non è più valido. Accedi di nuovo per vedere account e crediti.",
+      "load_failed": "Impossibile caricare i dettagli dell’account Kiro. Controlla la connessione al gateway e riprova.",
       "sign_in_in_settings": "Accedi a Kiro nelle Impostazioni",
       "balance_checked_at": "Controllato alle {{time}}",
       "forecast_lasts": "Al ritmo di questo ciclo, i crediti dovrebbero bastare fino al ripristino.",
@@ -2640,7 +2641,10 @@
       "receipt_trusted_site_act_session": "Lettura, clic, digitazione e caricamento di file su <mono/> sono attendibili fino alla fine di questa chat",
       "receipt_trusted_base_session": "Qualsiasi comando <mono/> è attendibile fino alla fine di questa chat o fino al riavvio di {{productName}}",
       "receipt_trusted_reads": "I comandi di sola lettura sono attendibili fino alla fine di questa chat",
-      "receipt_trusted_all": "Tutti gli strumenti sono attendibili fino alla fine di questa chat"
+      "receipt_trusted_all": "Tutti gli strumenti sono attendibili fino alla fine di questa chat",
+      "receipt_rejected_once_remembered": "Rifiutato una volta e motivo salvato come lezione — {{productName}} continua a chiedere per le altre",
+      "receipt_rejected_all_remembered": "Rifiutato tutto e motivo salvato come lezione — {{productName}} rifiuta le altre senza chiedere",
+      "receipt_rejected_lesson_failed": "Rifiutato, ma la lezione non è stata salvata: {{error}}"
     },
     "chatPane": {
       "agent_list": "Elenco degli agenti",
@@ -3230,6 +3234,7 @@
       "inherit_named": "Eredita ({{agent}})",
       "inherited_dir": "Lascia vuoto per ereditare la directory della cartella superiore più vicina.",
       "inherited_placeholder": "Ereditato: {{path}}",
+      "load_failed": "Impossibile caricare le impostazioni della cartella. Controlla la connessione al gateway e riprova.",
       "name": "Nome",
       "name_placeholder": "es. Riscrittura pagamenti",
       "new_folder": "Nuova cartella",
@@ -5133,7 +5138,10 @@
     "rejectDropdown": {
       "reject_all": "Rifiuta tutto — rifiuta le altre senza chiedere",
       "reject_once": "Rifiuta una volta — continua a chiedere per le altre",
-      "reason_placeholder": "Perché? L’agente lo leggerà (facoltativo)"
+      "reason_placeholder": "Perché? L’agente lo leggerà (facoltativo)",
+      "remember_this": "Ricorda questo",
+      "remember_too_long": "Troppo lungo per salvarlo come lezione",
+      "lesson_rule": "Rifiutato «{{call}}»: {{reason}}"
     },
     "remoteArtifactCard": {
       "clone": "Clona",
@@ -5367,6 +5375,7 @@
       "close_cell": "Chiudi cella",
       "fork": "Dirama",
       "fork_child_session": "Dirama {{name}} (sessione figlia)",
+      "load_failed": "Impossibile caricare la vista divisa. Controlla la connessione al gateway e riprova.",
       "loading": "Caricamento…",
       "msgs": "msg",
       "new_session": "Nuova sessione",
@@ -8394,6 +8403,11 @@
       "applies_to_default": "Accettando, consenti a {{name}} di eseguire quegli strumenti senza una richiesta di approvazione in {{productName}}. Questo vale per le chat e i Bot che usano l’harness predefinito.",
       "applies_to_bot": "Accettando, consenti a {{name}} di eseguire quegli strumenti senza una richiesta di approvazione in {{productName}}. Questo vale per {{bot}}.",
       "accept": "Accetta"
+    },
+    "frontmatterCard": {
+      "heading_one": "Frontmatter · {{count}} campo",
+      "heading_many": "Frontmatter · {{count}} campi",
+      "heading_other": "Frontmatter · {{count}} campi"
     }
   },
   "hooks": {
@@ -10702,6 +10716,7 @@
         "opened_in_the_side_panel": "Aperto nel pannello laterale",
         "app_not_viewable_here": "Un’app di questo passaggio non è visibile qui. Chiedi all’agente di mostrarla di nuovo.",
         "app_not_viewable_here_named": "L’app {{server}} di questo passaggio non è visibile qui. Chiedi all’agente di mostrarla di nuovo.",
+        "app_rebuild_failed": "Impossibile caricare l’app",
         "wait_end_now": "Termina attesa",
         "wait_ending": "Terminazione…",
         "wait_remaining": "{{time}} rimanenti",
@@ -10911,6 +10926,7 @@
         "program_wake_failed": "Questo bot non è riuscito a completare la richiesta del tuo programma (ref: {{ref}}) e non riproverà. Controlla cosa ha già fatto, poi fai inviare di nuovo la richiesta dal tuo programma.",
         "decision_card_save_failed": "La tua risposta a «{{title}}» non è arrivata a questo bot e non è stato possibile salvare questa chat. Controlla lo spazio libero su disco in Impostazioni > Sviluppatore > Sistema, poi rispondi di nuovo quando la scheda torna.",
         "background_job_memory_stopped": "La memoria è quasi esaurita, quindi {{productName}} sta interrompendo l'attività in background \"{{description}}\" in questa chat. Era una delle attività in background che usavano più memoria ({{mb}} MB).",
+        "worker_stop_unsaved": "Un worker è stato fermato, ma questo non è ancora salvato. Se il suo lavoro riparte dopo un riavvio, fermalo.",
         "queue_removal_unsaved": "Un messaggio in coda è stato rimosso, ma la rimozione non è ancora salvata. Se viene eseguito dopo un riavvio, fermalo.",
         "webhook_message_waiting": "Un messaggio webhook è in attesa perché non è possibile leggere le impostazioni dei webhook. Verrà eseguito quando saranno di nuovo leggibili."
       },
@@ -13633,6 +13649,8 @@
         "ask_kiro_crew_mac_app": "Solo nell’app desktop per Mac",
         "ask_kiro_crew_mac_app_on": "Attivo nell’app desktop per Mac",
         "ask_kiro_crew_setup": "Apri Computer Use",
+        "decision_cards": "Schede di decisione",
+        "decision_cards_desc": "Un Bot può chiederti di scegliere tra un massimo di quattro risposte. La scheda resta in una barra in fondo alla dashboard finché non rispondi.",
         "wecom_v2": "Dai a ogni Bot il proprio Bot ID WeCom e tutti gli strumenti WeCom",
         "wecom_v2_desc": "WeCom in Canali di messaggistica è una sola connessione che tutti i Bot condividono; questo dà a ogni Bot il proprio Bot ID."
       },
@@ -16374,7 +16392,7 @@
       "cancel": "Annulla",
       "cancel_run": "Annulla esecuzione",
       "cancel_running_execution": "Annulla l'esecuzione in corso",
-      "changes_only_how_the_calendar_grid_is_displayed": "Cambia solo la visualizzazione della griglia del calendario — non modifica quando i job vengono effettivamente eseguiti.",
+      "changes_only_how_the_calendar_grid_is_displayed": "Imposta il fuso orario in cui il calendario mostra gli orari. Non modifica quando vengono eseguiti i job.",
       "clear": "Cancella",
       "click_again_to_confirm": "Clicca di nuovo per confermare",
       "collapse": "Comprimi",
@@ -16390,6 +16408,7 @@
         "run_skipped_more": "+{{n}} altri",
         "run_skipped_paused": "{{name}} (sospeso)",
         "run_skipped_running": "{{name}} (già in esecuzione)",
+        "run_skipped_owner": "{{name}} (solo il proprietario può eseguirlo)",
         "batch_failed_many": "{{action}}: errore per {{failed}} su {{count}} processi. I processi non riusciti restano selezionati.",
         "batch_failed_one": "{{action}}: errore per {{failed}} processo su {{count}}. I processi non riusciti restano selezionati.",
         "batch_failed_other": "{{action}}: errore per {{failed}} su {{count}} processi. I processi non riusciti restano selezionati.",
@@ -16476,6 +16495,7 @@
       "render_in": "Visualizza in",
       "resume": "Riprendi",
       "resume_to_run": "Riprendi per eseguire",
+      "routine_ended": "In pausa perché modificato: non è più la routine che hai chiesto. Chiedila di nuovo in “{{ask}}” oppure riprendilo come processo normale.",
       "retry": "Riprova",
       "run": "Esegui",
       "run_now": "Esegui ora",
@@ -17835,6 +17855,7 @@
         "perm_not_applicable": "Non necessario",
         "holder_hint": "macOS concede questo permesso all’app che ha avviato {{productName}}.",
         "holder_hint_unknown": "macOS concede questo permesso all’app che ha avviato {{productName}}, come Terminale o l’app desktop.",
+        "open_directly": "Oppure chiudi {{productName}} e aprilo dal Dock o dalla cartella Applicazioni, per usare il suo permesso. Una risposta in corso si interrompe.",
         "ask_accessibility": "Chiedi Accessibilità a macOS",
         "ask_screen_recording": "Chiedi Registrazione dello schermo a macOS",
         "grant_asked": "macOS lo sta chiedendo ora.",
@@ -24458,7 +24479,8 @@
       "context_leave_out": "Non includere {{name}}",
       "live_voice_not_ready": "La conversazione dal vivo non è configurata. Impostazioni → Computer Use mostra cosa manca.",
       "live_voice_no_permission": "Questo profilo AWS non è autorizzato a usare Amazon Nova Sonic. Aggiungi l’autorizzazione bedrock:InvokeModel.",
-      "live_voice_no_answer": "Premi “Riprova” o disattiva la conversazione dal vivo in Impostazioni → Computer Use."
+      "live_voice_no_answer": "Premi “Riprova” o disattiva la conversazione dal vivo in Impostazioni → Computer Use.",
+      "live_voice_account_waits": "Il tuo profilo AWS non risponde ancora. Se ti chiede di accedere, fallo, poi premi “Riprova”."
     },
     "step": {
       "an_app": "un’app",
@@ -24514,7 +24536,7 @@
       "live_voice_missing": "Non disponibile",
       "live_voice_on": "{{provider}} è attivo",
       "live_voice_returns": "Si riattiva se {{provider}} torna disponibile.",
-      "live_voice_tip": "Quando un servizio è attivo, dice le risposte al posto della voce scelta nelle tue impostazioni vocali. Con “{{speak}}” disattivato ascolta soltanto e tu leggi le risposte.",
+      "live_voice_tip": "Quando un servizio è attivo, dice le risposte. Una frase che contiene, per esempio, un importo, un orario, un percorso o delle parentesi la legge la voce scelta nelle tue impostazioni vocali. Con “{{speak}}” disattivato ascolta soltanto.",
       "live_voice_turn_off": "Disattiva {{provider}}",
       "live_voice_unread": "Impossibile caricare la conversazione dal vivo",
       "live_voice_use": "Usa {{provider}}",
@@ -24543,5 +24565,54 @@
       "turn_on_or_drag_screen_recording": "Attiva il suo interruttore qui sopra. Non c’è? Trascinalo.",
       "tile_failed": "Impossibile caricare l’icona da trascinare"
     }
+  },
+  "decisionCards": {
+    "all_answered": "Tutto risposto",
+    "change_after": "Dopo",
+    "change_before": "Ora",
+    "chart_unavailable": "Ricarica la pagina per vedere le verifiche e i numeri di questa scheda.",
+    "check_bad": "Non superato",
+    "check_ok": "Superato",
+    "chosen": "Scelta",
+    "clash_at": "Conflitto alle {{time}}",
+    "count_label": "Decisioni da prendere",
+    "decline": "Non rispondere",
+    "decline_said": "Premi di nuovo per lasciare «{{title}}» senza risposta.",
+    "decline_sure": "Lascia senza risposta",
+    "enlarge_picture": "Ingrandisci immagine: {{name}}",
+    "expired_said": "«{{title}}» di {{name}} è scaduta.",
+    "free_at": "Libero alle {{time}}",
+    "from_bot": "Da {{name}}",
+    "gone_said": "{{name}} ha ritirato «{{title}}», oppure ha avuto risposta altrove.",
+    "limit_after": "Nuovo limite: {{value}}",
+    "limit_now": "Limite attuale: {{value}}",
+    "list_stale": "Non è stato possibile aggiornare le tue schede di decisione. Ricarica la pagina per riprovare.",
+    "list_unavailable": "Non è stato possibile caricare le tue schede di decisione. Ricarica la pagina per riprovare.",
+    "loading_details": "Caricamento dei dettagli…",
+    "minimize": "Riduci le decisioni",
+    "not_answered": "Senza risposta: {{title}}",
+    "not_sent": "La tua risposta non è stata accettata. Ricarica la pagina, poi riprova.",
+    "over_limit_now": "Oltre il limite attuale",
+    "page_unavailable": "Non è stato possibile caricare i dettagli di questa scheda. Chiedi al Bot nella sua chat se ti servono.",
+    "picture_elsewhere": "Apri direttamente questa chat per vedere l’immagine.",
+    "picture_unavailable": "Questa immagine non è più disponibile.",
+    "recommended": "Consigliato",
+    "region_label": "Decisioni in attesa",
+    "said_all_answered": "Tutto risposto.",
+    "said_left": "Inviato a {{name}}. Ne restano {{n}}.",
+    "said_sent": "Inviato a {{name}}.",
+    "send": "Invia",
+    "sent_to": "Inviato a {{name}}",
+    "settings": "Impostazioni delle decisioni",
+    "settings_new_cards": "Nuove schede",
+    "settings_new_first": "All’inizio",
+    "settings_new_last": "Alla fine",
+    "tray_card_of": "Scheda {{n}} di {{total}}",
+    "tray_count": "Decisioni che ti aspettano: {{n}}",
+    "tray_failed": "Non è stato possibile mostrare le schede di decisione. Ricarica la pagina per riprovare.",
+    "type_reply": "Scrivi una risposta",
+    "typed_placeholder": "La tua risposta…",
+    "viewing": "Stai guardando",
+    "your_reply": "La tua risposta"
   }
 }

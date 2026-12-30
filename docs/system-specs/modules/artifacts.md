@@ -2715,6 +2715,36 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   with inline styles and `data:` images) precedes every page byte. `WidgetThumb` takes `goalReport` as a required prop, so every
   thumbnail, the Drive library's included, names the frame it opens in. No `dangerouslySetInnerHTML` without
   DOMPurify; no inline event handlers.
+- **Widget icons** — a `<mcwidget>` names a Lucide icon
+  with `<i data-lucide="check"></i>`. The host ships no icon library into the
+  frame (a widget may still load Lucide from the jsDelivr or cdnjs hosts the
+  frame's script policy allows), so `WidgetFrame` passes `buildSrcdoc` an `inlineIcons` callback that
+  swaps each such element for the icon's SVG while the document is built
+  (`lib/widgetIcons.ts`), including inside `<template>` content. Only the icons
+  a widget names are written into it; the SVG keeps the element's other
+  attributes, `data-lucide` included as Lucide's own `createIcons` keeps it, so a
+  widget's `[data-lucide]` rules and queries still find the icon and a second
+  pass redraws it without stacking classes (an attribute the SVG cannot carry is dropped, never thrown) and
+  draws in `currentColor`. It is `aria-hidden` unless it carries `aria-label`,
+  `aria-labelledby`, a non-blank `title`, or its own `aria-hidden`. Every non-blank
+  `title` becomes an SVG `<title>`, even with ARIA attributes; a titled icon gets
+  `role="img"` only if it has no explicit role. A name that is no Lucide icon is
+  left as it is. The icon
+  data is lucide-react's `icons` map, read from the app-sdk shared-module
+  registry, the one module allowed to import lucide-react's barrel
+  (`scripts/lib/lucideDeepImports.mjs`). `useWidgetIconInliner` loads it the
+  first time a widget names an icon, through the loader the dashboard entry
+  registers (`lib/widgetIconRegistry.ts`, set in `main.tsx` to
+  `loadAppRegistry({ demanded: false })`). `WidgetFrame` never reaches the
+  registry's `import()` itself: an app window reaches `WidgetFrame`, and the
+  first-load chunking moves everything an app window reaches into
+  `first-load-shared`. A window that registers no loader renders widget icons
+  blank. The optional load means a chunk gone after a deploy never reloads
+  the page; the widget keeps its skeleton until the load settles, a failed load builds it without icons, and
+  the next widget to mount tries again. New frames share that retry and wait for
+  it; frames that already settled keep their document and icon result unchanged.
+  Only the chat `<mcwidget>` frame sets
+  the callback: artifact pages, Bot Dashboards and app frames are unchanged.
 - **An artifact a Crew API app created names its grant, and is never a frame
   kind.** It carries `created_by_grant`, the grant id, set only at create time by
   `dashboard/crew_api_artifacts.py` from the verified credential and kept across

@@ -19,12 +19,12 @@ from unittest.mock import Mock
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from jsonschema import Draft202012Validator
 from test_crew_api_chats import _grant, _row, _slot
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.dashboard import chat_handlers, crew_api_auth
 from kiro_crew.dashboard import crew_api_chat_items as items_mod
@@ -42,8 +42,8 @@ OWNER = "U_HOST_OWNER"
 UNSAID = {name: None for name in FIELDS}
 ROUTE_KEY = ("GET", names.ITEMS_PATH)
 _SPEC = Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api"
-_COMPONENTS = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
-_PUBLIC = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
+_COMPONENTS = load_yaml_file(_SPEC / "components.yaml")["components"]
+_PUBLIC = load_yaml_file(_SPEC / "crew-public.yaml")
 _SECRET = b"s" * 32
 
 

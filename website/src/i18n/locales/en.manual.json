@@ -764,7 +764,10 @@
     "rejectDropdown": {
       "reject_all": "Reject all — refuse the rest without asking",
       "reject_once": "Reject once — keep asking about the rest",
-      "reason_placeholder": "Why? The agent reads this (optional)"
+      "reason_placeholder": "Why? The agent reads this (optional)",
+      "remember_this": "Remember this",
+      "remember_too_long": "Too long to save as a lesson",
+      "lesson_rule": "Rejected \"{{call}}\": {{reason}}"
     },
     "tailnetMobile": {
       "automatic_https": "After HTTPS is enabled for this tailnet, Tailscale creates and renews the private certificate automatically.",
@@ -799,6 +802,7 @@
       "account_details_unavailable": "Account details unavailable",
       "credit_usage_sign_in_to_see": "No active Kiro sign-in. Sign in to see your account and credits.",
       "credit_usage_sign_in_lapsed": "Your Kiro sign-in is no longer valid. Sign in again to see your account and credits.",
+      "load_failed": "The Kiro account details couldn't load. Check the connection to the gateway, then try again.",
       "sign_in_in_settings": "Sign in to Kiro in Settings",
       "balance_checked_at": "Checked at {{time}}",
       "forecast_lasts": "At this cycle's pace, your credits should last until the reset.",
@@ -1465,7 +1469,10 @@
       "receipt_trusted_site_act_session": "Trusted reading, clicking, typing and uploading on <mono/> until this chat ends",
       "receipt_trusted_base_session": "Trusted any <mono/> command until this chat ends, or until {{productName}} restarts",
       "receipt_trusted_reads": "Trusted read-only commands until this chat ends",
-      "receipt_trusted_all": "Trusted all tools until this chat ends"
+      "receipt_trusted_all": "Trusted all tools until this chat ends",
+      "receipt_rejected_once_remembered": "Rejected once and saved your reason as a lesson — {{productName}} keeps asking about the rest",
+      "receipt_rejected_all_remembered": "Rejected all and saved your reason as a lesson — {{productName}} refuses the rest without asking",
+      "receipt_rejected_lesson_failed": "Rejected, but the lesson was not saved: {{error}}"
     },
     "chatPane": {
       "crewmate_quiet": "{{name}} hasn't said anything to you yet.",
@@ -1759,6 +1766,7 @@
       "inherit_named": "Inherit ({{agent}})",
       "inherited_dir": "Leave empty to inherit the nearest parent folder’s directory.",
       "inherited_placeholder": "Inherited: {{path}}",
+      "load_failed": "The folder settings couldn't load. Check the connection to the gateway, then try again.",
       "name": "Name",
       "name_placeholder": "e.g. Payments rewrite",
       "new_folder": "New folder",
@@ -2951,6 +2959,7 @@
     },
     "sessionGridView": {
       "fork_child_session": "Fork {{name}} (child session)",
+      "load_failed": "The split view couldn't load. Check the connection to the gateway, then try again.",
       "no_session_to_fork_yet": "No session to fork yet"
     },
     "settings": {
@@ -6370,6 +6379,7 @@
         "opened_in_the_side_panel": "Opened in the side panel",
         "app_not_viewable_here": "An app from this step is not viewable here. Ask the agent to show it again.",
         "app_not_viewable_here_named": "The {{server}} app from this step is not viewable here. Ask the agent to show it again.",
+        "app_rebuild_failed": "Couldn't load this app",
         "wait_end_now": "End wait",
         "wait_ending": "Ending…",
         "wait_remaining": "{{time}} left",
@@ -9232,7 +9242,7 @@
     },
     "schedulePage": {
       "batch_delete_failed": "Batch delete failed",
-      "changes_only_how_the_calendar_grid_is_displayed": "Changes only how the calendar grid is displayed — does not change when any job actually fires.",
+      "changes_only_how_the_calendar_grid_is_displayed": "Sets the zone the calendar shows times in. Does not change when any job runs.",
       "click_again_to_confirm": "Click again to confirm",
       "collapse": "Collapse",
       "go_to_chat": "Go to Chat",
@@ -9259,6 +9269,7 @@
       "pause": "Pause",
       "resume": "Resume",
       "resume_to_run": "Resume to run",
+      "routine_ended": "Paused because it was changed: it is no longer the routine you asked for. Ask for it again in “{{ask}}”, or resume it as an ordinary job.",
       "run": "Run",
       "run_now_2": "Run now",
       "select": "Select {{name}}",
@@ -9272,6 +9283,7 @@
         "run_skipped_more": "+{{n}} more",
         "run_skipped_paused": "{{name}} (paused)",
         "run_skipped_running": "{{name}} (already running)",
+        "run_skipped_owner": "{{name}} (only the owner can run it)",
         "batch_failed_one": "{{action}}: {{failed}} of {{count}} job failed. Failed jobs stay selected.",
         "batch_failed_other": "{{action}}: {{failed}} of {{count}} jobs failed. Failed jobs stay selected.",
         "batch_failed_reason_one": "{{action}}: {{failed}} of {{count}} job failed ({{reason}}). Failed jobs stay selected.",

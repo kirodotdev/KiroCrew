@@ -1087,7 +1087,7 @@ inject arbitrary frames into every owner window's live view. See
 max_tree_nodes, max_tree_depth, text_limit, attach_screenshot, screenshot_max_px,
 screenshot_jpeg_quality, cursor_motion, cursor_motion_supported, keep_screen_awake,
 keep_screen_awake_locked_by_policy, allowed_apps, extra_denied_apps, policy_error, permissions{accessibility,
-screen_recording, responsible{kind, name}, responsible_hint}, limits{field: [min, max]}}`.
+screen_recording, responsible{kind, name, app_started_gateway?}, responsible_hint}, limits{field: [min, max]}}`.
 `responsible_hint` is always the empty string: the responsible app is
 `responsible` (see
 [Permission probes are ADVISORY](#permission-probes-are-advisory-never-a-gate)).
@@ -8358,7 +8358,8 @@ module sent leaves as the neutral one.
 
 **Failure reasons travel in `problem`, never in `limitations`.** Every state in `setup.FAILURE_STATES`
 (`temporarily_unavailable`, `unsupported`, `error`) carries
-`problem: {code, message, recoverable}`; every other state carries
+`problem: {code, message, recoverable}`, plus `no_window: true` after a desktop check
+that found no window to read (a page from before it reads the code alone); every other state carries
 `problem: null`. `code` is one of `setup.PROBLEM_CODES` (the handler allowlists
 the same set and pins it with a parity test), `message` is the specific reason
 (the check's detail, the session limit that blocks it) or, without one, the
@@ -8523,7 +8524,8 @@ desktop on this version of Kiro Crew.** There `verify` runs
   A supported session with no identity is `error` (`unnamed_desktop`, above). With
   no record the state is `not_configured` with `verify` current ("Run the desktop
   check."); while the check runs it is `validating`; a failed one is `error` with
-  `verify` failed and the problem `verify_failed` carrying the detail (or
+  `verify` failed and the problem `verify_failed` carrying the detail (with
+  `no_window: true` when the whole list held no window the check may read; or
   `verify_waiting` for an entry recorded `waiting`, below); a passed one
   goes on to the keystone (`disabled` with `ready` current while it is off,
   otherwise `ready`). A record for another desktop or
@@ -8606,8 +8608,12 @@ the verify view adds one line (`verify_allow_macos`): stay at the Mac and choose
 Allow if macOS asks. A check on the built-in macOS driver that did not pass reads
 as one step (`checkFailedKey`). A failed one (`verify_failed`) is
 `verify_failed_macos`, which names what the check needs: open a window in another
-app for the check to read, then run the check. A grant that still reads missing
-shows as its own step, so the line names no grant. It names no app: the check reads whichever permitted app has a window,
+app for the check to read, then run the check. On a permission step `problemText`
+drops `verify_failed`, in the dialog and on the card, because no open window makes that
+check pass and the step's heading is the fix. A check that found no window
+(`problem.no_window`) keeps the line there: a grant can read missing and still work, and
+the check needs a window either way. Any other problem there, such as a check record
+that could not be written (`action_failed`), still shows. It names no app: the check reads whichever permitted app has a window,
 and an operator's allowed apps can leave out any one app. One that had not ended
 (`verify_waiting`) is `verify_waiting_macos`: answer the question macOS shows, then
 run the check. A waiting check is no grant step, whatever the probe reads (see the
@@ -8697,15 +8703,27 @@ The UI is three pieces under `website/src/pages/settings/`:
   `terminal`, `other_app` or `program` answer with a name), that app, with the hint
   that macOS gives the permission to the app that started Kiro Crew
   (`holder_hint`), which the desktop app itself, being Kiro Crew's own, does not
-  get; with no holder named it names the grant alone and its hint adds that the app
+  get. An `other_app` holder with `app_started_gateway` (see
+  [Permission probes are ADVISORY](#permission-probes-are-advisory-never-a-gate)) gets
+  one visible line under the heading too (`instead`, `open_directly`), here and on the
+  card: the other thing to do, quit Kiro Crew and open it from the Dock or the
+  Applications folder, to use its own permission, and that a reply in progress stops.
+  Why the heading names that app stays in the hint and the guide.
+  It also needs `ownsGateway` from `useGrantAsk`: this desktop app started the gateway
+  the window shows (the `canAskForGrant` reading below, unless the app last answered an
+  ask `not_owner`, which the card and the dialog share; that answer does not change
+  where the ask is offered). Without both there is no such line: a gateway this app did not
+  start outlives its quit, so opening the app would not change the holder, and a second
+  window of the app or a browser gets no such reading. No other kind gets the line;
+  with no holder named it names the grant alone and its hint adds that the app
   may be Terminal or the desktop app (`holder_hint_unknown`). Its two buttons: on
   either grant's step with a named holder, where a click can have macOS ask,
   **Open System Settings**, which opens the step's pane, and **Ask macOS for
   Accessibility** or **Ask macOS for Screen Recording** (`ASK_LABEL`), after which the
   app opens the pane with its permission guide, until the app answers a click with
   anything but `no_click` (`offered` from `useGrantAsk`, which the card reads too), since no later
-  click can have macOS ask then. While the dialog shows that a check did not pass
-  (`checkFailedKey`, whose text says to run the check), **Run check** stands there in place of
+  click can have macOS ask then. After a check that did not pass
+  (`checkFailedKey`), **Run check** stands there in place of
   **Open System Settings**, which the ask opens anyway. Else Run check and **Open System Settings**. A
   `reopen` step's heading says to quit and reopen the holder, else the app that
   started Kiro Crew, with `holder_hint`; a `start_again` step's says to start Kiro
@@ -8717,16 +8735,16 @@ The UI is three pieces under `website/src/pages/settings/`:
   check's notice, since its heading is that check's fix. A click can
   ask only where the desktop app's bridge exists and the app started the gateway
   this window shows (`canAskForGrant`: `window.gatewayRestartAPI.available`, the
-  check About's Restart gateway uses, read once per window
-  through one query the card shares). On a gateway the app adopted (one started
+  check About's Restart gateway uses, read
+  through one query the card shares: a yes is kept, a no is read again when the card or
+  the dialog next opens, since the gateway may still have been starting). On a gateway the app adopted (one started
   from a terminal) the app answers every click `not_owner`, so no Ask button is
   offered there, before or after the read, and no error shows; the `not_owner`
   answer still covers a gateway that changed hands after the read. Run check
   stays on every `grant` step without the ask because a reading can be wrong: it runs the check and
   re-reads the grants beside it, the verify view with its Allow line shows while
   the check runs, and the outcome picks the view again (a pass shows Ready; a
-  failure while a grant still reads missing returns to the step under
-  `verify_failed_macos`; a check that had not ended shows the error view under
+  failure while a grant still reads missing returns to the step, with a notice only when the check found no window; a check that had not ended shows the error view under
   `verify_waiting_macos`, with Run check, since a grant reading says nothing about
   a question macOS still shows). The dialog re-reads the config query (seeded
   from the panel's payload, never fetched on open) every 5 s while a grant is
@@ -8756,7 +8774,8 @@ The UI is three pieces under `website/src/pages/settings/`:
   intro's one line, its line that turning the feature on restarts open chats
   (`intro_body_restart`, a consequence to know before the click) and its policy
   lock, the line on what a restart does to open chats under every heading that
-  asks for one, on the card too (`restart_cost`), a no-desktop body or the Session 0 kind, the check's Allow line, a
+  asks for one, on the card too (`restart_cost`), the other thing to do
+  when another app started Kiro Crew (`open_directly`), a no-desktop body or the Session 0 kind, the check's Allow line, a
   click's answer, a problem's reason). A description a step needs once, why macOS
   wants the grant on that app, sits in the InfoTip beside its heading
   (`holder_hint`, `holder_hint_unknown`), not in the body. A click's
@@ -8998,6 +9017,13 @@ process's parent and flags (no file is read):
 | `terminal` | A process the holder is responsible for has a controlling terminal (`PROC_FLAG_CONTROLT`, from one pass over the process table with `PROC_PIDT_SHORTBSDINFO`, which also answers for the root `login`) | the app |
 | `other_app` | Anything else | the app |
 
+An `other_app` answer also carries `app_started_gateway: true` when the subject's live
+parent is the main executable of the app the subject's program lies in: another app
+opened the desktop app, and that app started the gateway, so quitting it ends the
+gateway too. The key is absent when that is false or not known (a backend outside the
+bundle, a parent that ended, a parent that runs the same executable, as one framework
+Python starting another does), and `doctor --json` never carries it.
+
 An app's name is its bundle's file name without `.app`, with control and format
 characters dropped and capped at 64 characters; no path, bundle id or icon crosses
 HTTP. The config route re-checks the probe child's `responsible` against the
@@ -9009,7 +9035,7 @@ while a grant reads missing, and none while neither does, with a glyph per kind
 (`holderIcon` in `ComputerUseSetupStatus.tsx`; the words come from `permissionStep`
 over `holderName` in `computerUseSetup.ts`): a named holder's says to turn the grant
 on for that app, with the hint that macOS gives it to the app that started Kiro
-Crew except for `this_app`; `self`, named or not, gives the start-from-the-desktop-app
+Crew except for `this_app`, and the visible `open_directly` line for `other_app` with `app_started_gateway`, which the line under the Needs permission badge gets too; `self`, named or not, gives the start-from-the-desktop-app
 remedy (`kirocrew computer doctor` says the same), with the line that open chats restart
 and messages stay (`restart_cost`) and no grant button; a kind outside the set, a
 missing block, or a holder kind with no name reads as `unknown`, which names the
@@ -9653,6 +9679,48 @@ never an ordinary message of the chat. The ask of an older panel, whose
 id does not start with `desktop-`, starts the run itself as it did, and that run ends with its
 turn: such a panel shows no Stop for longer.
 
+**What a new chat starts with** (`dashboard/desktop_chat_defaults.py`). The chat that an ask
+opens starts with the model `claude-sonnet-5.6`, low effort and Approve for me. They are values
+of that chat, written once: what the person picks there replaces them, a chat that exists keeps
+what it has, and no other chat's default moves. The person's `agent.role_models.ask_panel` and
+`agent.role_efforts.ask_panel` come before the model and the effort, a chosen `auto` included,
+which is the chat default ([model-selection](../common/model-selection.md#the-one-shipped-preference)
+owns the rule). No setting changes the mode; the Default Model, the default effort and Default
+Approval Mode are for the other chats.
+
+All that takes time comes before the chat exists (`desktop_chat_defaults.opening`): the reads,
+and the save of the mode, which is on record before it takes effect. The chat is then made with
+its mode in one step, so nothing finds it without. The lock of the All chats presses is held for
+all of it: a press is either in the config that was read or finds the chat. The policy, the
+profiles and the config, the harness in it, are stamped before anything is read (`basis`) and
+compared as the chat is made. On a difference all of it, whether Computer Use is on included, is
+read once more, and after a second one the chat starts on today's defaults. A mode set for every
+chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answered 409
+`desktop_agent_stopped`, no chat is made and the words stay in the field.
+
+- *Model and effort.* The model is taken in the spelling the chat's harness lists it in
+  (`resolve_pin_spelling`): on KAS the signed-in account's recorded `model` select alone, elsewhere
+  the newest live session's own list for this account, and no saved list. `<provider>/<model>` counts where one provider
+  alone lists it. Not listed, or no list known: no model and no effort are set, and
+  the chat starts on the default ones. A model that takes no effort
+  gets none, nor does a harness that names a model's levels only as a session starts. A list that was
+  wrong is caught at the session's start, which then leaves the pin unsent
+  (`apply_configured_model`).
+- *Approve for me* (`chat_default_mode.seed_panel_chat`) is on before the chat has a session.
+  Where it cannot run (another engine
+  than KAS, an engine too old, an `approval_modes` policy or an LTS build that does not permit
+  it, a governance profile) the chat is on Normal and asks. So it is when the
+  record of the mode could not be saved.
+  Normal turned on for all chats (`normal_all_chats`) and a default of Reads are stricter
+  choices of the owner and win; Normal picked in the Settings row is stored as `off`, the same as
+  nothing chosen, and does not. A default of Trust gives the panel no Trust. While the config
+  cannot be read the chat is on Normal.
+- *What follows its own rule.* A call of a sub-agent asks as under Normal
+  ([subagent](subagent.md)), except one that the engine runs inside this chat's session, whose
+  calls the engine judges as the chat's. A routine opens its chat in `desktop_routine`, on the default
+  model and on Normal or its own Trust, and a job refuses Approve for me. Pinned by
+  `test_desktop_chat_defaults.py`.
+
 An ask while the desktop chat's turn runs
 answers 409 `desktop_agent_busy`; with Computer Use off, 409 `computer_use_off`. With
 that turn over and sub-agents of the run still at work, an ask joins their run ("The
@@ -9942,7 +10010,7 @@ that is due before that first read is skipped. The panel stays on the screen aft
 chat, as New does, which is
 the panel's chat from then on, recorded as made by `cron:<job id>`, and starts its run as an ask
 does (`DesktopAgent.start`), so Stop, the takeover pause, the sub-agents, the cards and the chat's
-own permission mode are an ask's. A new chat is on Normal,
+own permission mode are an ask's. A routine's new chat is on Normal,
 where every click and keystroke asks, so with nobody there the run is not done.
 
 **Trust is the owner's own switch**, the job's Approval field on the Schedule page (or the CLI), which
@@ -12026,8 +12094,9 @@ needs is told in an `error` frame, since a page reads no status off a refused ha
 `duplex_off` without Computer Use, the preview or voice input (`voice_input_on`:
 `stt.enabled`, and `stt.provider` not `off`), `duplex_provider_changed` when *name*, the
 provider the conversation opened with, is not the owner's choice now. A
-provider that does not start answers one of three words the page has a sentence for
-(`duplex_not_ready`, `duplex_no_permission`, `duplex_no_answer`); any other answer is
+provider that does not start answers one of four words the page has a sentence for
+(`duplex_not_ready`, `duplex_no_permission`, `duplex_no_answer`,
+`duplex_account_waits`); any other answer is
 `duplex_failed`, and its text reaches nobody. The start and the
 end are audited, with no words. Its module loads with the first request.
 
@@ -12059,7 +12128,7 @@ split word makes it another text, and an unexpected error is no match. Before th
 `readable` keeps a sentence from the provider when it has more than words, whole numbers
 and sentence punctuation in it (a decimal, a time, a currency, a path, an operator, a
 bracket of any width, a prime, a sign drawn around a letter, a lookalike digit): its
-`fallback` comes at once. Of 420 measured turns, on a set that leans to numbers and
+`fallback` comes at once. Quotes around words may stand against Chinese or Japanese text, which puts no space there. A typographic closing quote alone, which the page's split at a full stop leaves, is `done` at once. Of 420 measured turns, on a set that leans to numbers and
 paths, 123 (29%) go to text-to-speech.
 
 **An end.** A provider that ends, refuses audio, stalls inside a sentence for 5 s, or
@@ -12127,7 +12196,9 @@ Bedrock, in the person's AWS account.
   `duplex_no_permission`; every other refusal, and no answer in 4 s, is `duplex_no_answer`. The
   account may take 7.5 s, since a profile can get its keys from a program that signs in and takes a
   role (`credential_process`); slower than that is `duplex_no_answer` too. Such a program can not
-  be stopped from here, so only one lookup of a profile runs at a time. The
+  be stopped from here, so only one lookup of a profile runs at a time. A start that comes meanwhile
+  waits as long as that one may still take. Past it nobody knows how long it takes, since the program may wait for a sign-in,
+  and each start is `duplex_account_waits` at once, until the program is through. The
   service's text holds the caller's ARN and is never shown or logged. The keys are kept in memory
   alone. A session stands only on the very record it was let in with
   (`NovaSession.still_confirmed`): a withdrawn or replaced one ends it as another choice does.
@@ -12169,6 +12240,15 @@ recognizer with its default model on the same files. Wrong characters in 20 Chin
 12.4% against 18.2%; in 10 of them with a noisy room added at 10 dB, 13.1% against 30.3%. Wrong
 words in 20 English ones: 5.0% against 7.3%, and with noise 5.5% against 14.1%. It wrote 25 of 25
 Chinese sentences as given. Amazon does not list Chinese, and the row says so.
+
+It speaks Chinese well too, so no sentence is kept from it for its language. Measured on 2026-12-30,
+each sentence read twice, saved, and transcribed by the local recognizer with its default model.
+Wrong characters: 2.0% in 10 Chinese sentences (the Chinese system voice: 3.9%), 22.7% in 5 with
+English names and digits (23.3%), 0% in 5 English ones; most of the mixed errors are the
+recognizer's spelling of an app's name. Japanese and Korean, one sentence each, were understood; a
+Russian one got no sound, so it is read by text-to-speech after 1.5 s. A reply keeps its voice where
+it can: only a sentence `readable` refuses changes it, and the next one comes back, since both
+voices are understood and this one makes fewer errors.
 
 Known limit: a person who changes language with no reply in between. English right after Chinese was
 not heard in 8 of 20 pairs, and in none of 20 with a reply between them, nor from English to Chinese.

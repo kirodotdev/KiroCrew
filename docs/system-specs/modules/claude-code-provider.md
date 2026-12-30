@@ -485,10 +485,16 @@ with the envelope, and `harness.claude.is_stdin_settings_refusal` for the two te
 Claude client's `_initialize_session` records it on that session at once
 (`client_claude_mode_seams._start_again_with_settings_in_flag`, `_claude_settings_in_flag`),
 so the start's own second attempt, on a fresh process, already sends
-`settingsDelivery: "argv"`, and so does every later start of that session. No refusal is
-kept anywhere else: every other session tries stdin itself, so nothing one session meets
-reaches another, outlives a Claude Code upgrade, or races a start in flight. A refused
-start costs a launcher user about 1.7 seconds on the session's first start (the real-adapter
+`settingsDelivery: "argv"`, and so does every later start of that session. The refusing
+CLI's file is also kept for the gateway process's life
+(`harness.claude.note_stdin_settings_refused`, keyed on `claude_cli_identity`: the
+resolved path with its device, inode, size and modification time; at most 64 paths), so a
+later session that starts the same file sets `_claude_whole_settings_in_flag` from its
+first start and names `settingsDelivery: "argv"` for settings that fit the budget whole,
+with no refused start first (`client_claude_session._claude_session_meta`). Settings
+past the budget still go over stdin with every ask. A replaced or upgraded file has a new
+identity and tries stdin again. A refused start costs a launcher user about 1.7 seconds,
+once per CLI file in a gateway process's life (the real-adapter
 probe at 0.115.0: 5.7 s behind `adds-settings` against 4.0 s with none, median of five).
 claude-agent-acp starts Claude Code for `session/load` through the same
 `createSession` as `session/new` (its v1 agent), so a resumed chat's load is
@@ -510,7 +516,11 @@ refused for stdin settings counts as one past the budget: its request's project 
 (`hold_session_params`) can add a server after the envelope is measured, and the adapter
 sends settings that no longer fit over stdin. Behind a launcher that refuses every start
 the session then takes `_claude_settings_in_flag`; behind a resume-only one the fallback
-opens a fresh session. A refused load past the budget keeps the
+opens a fresh session. One load is retried instead: a session on a remembered CLI names
+the flag from its first start, so its first load can be refused this way, and that load
+alone skips the fallback once (`_claude_load_refusal_retried`), as its load over stdin
+would have, so the next attempt loads the same chat with the flag named again. A retry
+its hold puts past the budget again keeps the fallback. A refused load past the budget keeps the
 fallback, since the flag could carry its settings only by cutting Crew's own ask rules:
 its `session/new` goes over stdin with every rule. Behind a launcher that refuses every start
 that `session/new` is refused too and the session takes `_claude_settings_in_flag`;
@@ -2495,6 +2505,68 @@ chevron as kiro-cli's summary is; with no summary the row stays `Conversation
 compacted.`. Saved rows that lead with U+2705 still draw the card. The messaging channels show no summary. Frames:
 `test/fixtures/acp_frames/claude/compaction-summary.jsonl`; contract tests:
 `test/test_claude_compaction_summary.py`.
+
+### An older adapter's compaction text
+
+claude-agent-acp below 0.75.0 reports a compaction as text instead: `Compacting...`
+for each `compacting` status Claude Code sends, then `Compacting completed.` or
+`Compacting failed: <reason>` (`parse_claude_compaction_notice`). Claude Code can
+send that status more than once for one compaction: `@anthropic-ai/claude-agent-sdk`
+0.3.232, which 0.70.0 bundles, sends it from several steps of one compaction, and
+every 30 s while a remote-session listener is attached.
+`ClaudeAcpClient._harness_text_notice` reads a start notice while one is pending,
+with no model text or tool call since the last, as the same compaction: still a
+notice, with no second `started`, so the dashboard and the channels see one
+compaction.
+
+A chunk that names a `messageId` is never a notice, because the adapter names none
+on its notices. From 0.42.0 to 0.74.x the adapter names one on the model text it
+streams, so once text has named one on the same adapter process, session and model, a
+notice with none there is the adapter's own text (`notice_proven`). A terminal also
+needs the adapter's raw `\n\n` prefix; a bare terminal can be the result-only reply that
+the adapter replays when nothing streamed. A failed `/compact` is followed by Claude
+Code's own copy of its reason, which 0.115.0 drops itself
+(`consumeDuplicateErrorOutput`); here the chunk right after a failure in the adapter's
+frame that is exactly its reason is that copy. Its message id names the command's output, so it proves nothing
+about the model's text. After a proven failure the copy is proven too, and reports
+nothing. It is no control notice: it is the command's own output, which the channels
+post and count as text that landed, so a throttled compaction it follows is not
+replayed. The dashboard leaves it out beside the failure's card and counts it as text
+the turn wrote, with the same result.
+
+The dashboard holds a proven notice (`chat_turn/stream_chunks._on_text_chunk`) until it
+is shown to be the adapter's, so the compaction card is the one sign of the compaction,
+live and after a reload, as on a native `compaction_update`. The hold keeps the first
+notice and the latest, since a settle shows only one of those two. A held notice is
+dropped at its compaction's end
+(`chat_turn/session_events._on_compaction_status`), and at the model's output after it,
+text, thinking, a plan update or a tool call: a reply the adapter replays from a turn's
+result, which names no message id either, comes after all of the turn's output.
+`_run_chat` settles them before each event's own arm
+(`stream_chunks._settle_held_before`): the thinking, plan and compaction phases are
+await-free, so the settle cannot run inside them. At a turn's end with no compaction
+end (`_settle_held_notices`), the card drawn there stands for the held notices, unless
+no model text streamed since the prompt or the last steer it took in: then the latest
+held one stays, as it came, because the adapter may have replayed its turn's result as
+text after all of that turn's output. A steer the turn takes in starts the adapter's
+next turn, so the turn before it is settled the same way there
+(`stream_chunks._settle_adapter_turn_end`), before the next turn's output could drop
+that reply. A notice that output followed in its own adapter turn is not that reply. A
+turn that ends with no card (a Stop, an error, a limit) keeps one line of the notices. The client
+synthesizes a compaction's end only on `end_turn`
+(`acp/client_claude_turn._settle_claude_compaction`), so the first notice that the
+output after it dropped stays on the turn until a compaction's end. When the turn ends
+with no card and holds no notice, that notice is its one line, at the reply's end. The
+card stands only for the turn's last compaction, so the next compaction's start shows
+the line of one before it that has no end, before the new one's notices.
+
+A notice that is only a guess still shows: an earlier release, no version, a model
+endpoint that names no message, or a compaction before any text on this adapter
+process, session and model named one, such as a `/compact` sent first after a
+restart. The channels show every notice's text, since Slack posts no compaction
+notice of its own. A shared Claude runtime (`agent.chat_runtime_sharing_harnesses`)
+reads no text notice at all, so its chats show them as text. Contract tests:
+`test/test_claude_compaction_notice_once.py`.
 
 ### A call reported in one frame
 

@@ -677,7 +677,9 @@ def prime_extension_config_keys() -> None:
     This is synchronous startup work. Callers invoke it before creating an
     asyncio event loop; validation itself remains an in-memory-only consumer.
     """
-    from kiro_crew.apps.manager import refresh_app_config_keys
+    # The owner, not the ``apps.manager`` facade: the scan needs only the records, and
+    # the facade's install and lifecycle owners would load in every MCP helper at start.
+    from kiro_crew.apps.manager_records import refresh_app_config_keys
     from kiro_crew.platform.discovery import refresh_installed_plugin_config_keys
 
     refresh_app_config_keys()

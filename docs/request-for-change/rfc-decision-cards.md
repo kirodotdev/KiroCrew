@@ -18,7 +18,8 @@ superseded-by: []
   [#51247](https://github.com/kirodotdev/KiroCrew/pull/51247), and the dashboard's in a second PR on
   top of it, behind the `decision_cards` Feature Preview, off by default. Answers
   [#51244](https://github.com/kirodotdev/KiroCrew/issues/51244). Accepted 2026-12-29 by
-  maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8192371857)).
+  maintainers buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8192371857))
+  and bolichen97 ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8202412093)).
 - Code facts are measured with both PRs applied, on top of `8e6e0e5300` (main, 2026-12-28).
 
 ## Summary

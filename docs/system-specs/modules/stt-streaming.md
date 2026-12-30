@@ -962,10 +962,30 @@ in both storage and recognition. The picker offers `auto` for the local provider
 language means there is that provider's to decide, so the response serves the stored
 `auto` rather than a locale nobody chose (`core_stt_settings._offers_auto`).
 
-**The final.** One decode of the entire buffer, so the text that reaches the
-message box has the full context the model would have had if it had never been
+**The final.** One decode of the entire buffer but a long quiet ahead of the speech, so
+the text that reaches the message box has the full context the model would have had if it had never been
 streamed, followed by `filter_hallucinations`. Partials are fast and approximate
 on purpose; the final is the accurate one.
+
+**Quiet ahead of the speech.** An utterance's buffer starts where the last one ended, so
+in a session that stays open it can begin with a minute of a quiet room. With `auto`,
+whisper picks the language from the start of the buffer (after a sized preview it hears
+about the first 10 s of it, `PREVIEW_AUDIO_CTX_FLOOR`), and it invents words for quiet:
+a Chinese or English sentence said 20 s into the buffer came out in another language or
+made up. So once the detector hears speech, `stt.session._leading_quiet` leaves the audio
+up to `LEAD_IN_SECS` before it (`Endpointer.speech_start_sample`) out of the final and of
+the utterance's first phrase, which live text decodes. It leaves out all of that part or
+none, and none under `MIN_LEADING_QUIET_SECS`, so a dictation after a pause is decoded as
+recorded. A lost word is worse than a wrong language, so nothing is left out when the
+part holds either evidence of speech described below, with
+the room measured on that part alone and exact zeros counted as quiet: a soft first word
+is kept whatever is louder after it, also between the zeros of a noise gate. Nothing is
+left out either when the detector heard no speech, or in the batch path. Audio positions
+(`audio_end_sample`) count every sample, the quiet included.
+`test/test_stt_session_leading_quiet.py` pins this. The accepted residual is a knock or
+another sound in the quiet, or a microphone that gives exact zeros for a tenth of it:
+the whole buffer is then decoded, and the language can still come out wrong. A voice that
+never rises `SUSTAINED_RISE_DB` above the room counts as quiet, as it does below.
 
 Room tone left after a pause clears the digital-silence floor, so it is decoded, and
 whisper turns it into a lone "you" or "Thank you". So a later utterance (one after a
@@ -1915,6 +1935,7 @@ restated here, because a copied constant goes stale silently.
 | `MAX_SESSION_SECS` | `stt/session.py` | Audio one local session buffers |
 | `MAX_PHRASE_SECS` | `stt/session.py` | Phrase length before a commit is forced |
 | `PHRASE_SILENCE_MS` | `stt/session.py` | Sustained quiet needed to commit a phrase |
+| `LEAD_IN_SECS`, `MIN_LEADING_QUIET_SECS` | `stt/session.py` | Quiet kept ahead of the speech when the rest is left out, and the shortest quiet left out |
 | `MIN_DECODE_SECS`, `MIN_COMMIT_SECS` | `stt/session.py` | Floors below which a decode or a commit is not worth doing |
 | `THREAD_CEILING` | `stt/limits.py` | Ceiling on the auto (derived) thread count; an explicit `stt.threads` is not bounded by it |
 | `MAX_THREADS` | `stt/limits.py` | A stored `stt.threads`; the engine lowers an explicit count to the cores this process may run on |

@@ -609,8 +609,6 @@ async def test_a_turn_the_stop_lands_on_before_its_dispatch_keeps_the_hold():
     seen: dict[str, Any] = {}
 
     def _stop_while_it_prepares(ctx: Any) -> None:
-        # The Stop below runs in the turn's own task, which it cancels. With the pause file
-        # read, it stores nothing and awaits nothing after that, so its answer comes back.
         crew_pause.load()
         acquire = ctx.state.sessions.get_or_create.side_effect
         ctx.state.sessions.stop_turn = AsyncMock(return_value="idle")
@@ -630,7 +628,18 @@ async def test_a_turn_the_stop_lands_on_before_its_dispatch_keeps_the_hold():
                 app=application,
             )
             request["app"] = ""
-            seen["stop"] = (await chat_handlers.api_chat_slot_stop(request)).status
+            # A request of its own, as a person's is: the Stop cancels the turn's task, which
+            # takes that once the Stop has answered.
+            stop = asyncio.create_task(chat_handlers.api_chat_slot_stop(request))
+            cancelled = False
+            while not stop.done():
+                try:
+                    await asyncio.wait({stop})
+                except asyncio.CancelledError:
+                    cancelled = True
+            seen["stop"] = stop.result().status
+            if cancelled:
+                asyncio.current_task().cancel()
             return await acquire(*args, **kwargs)
 
         ctx.state.sessions.get_or_create.side_effect = _acquire

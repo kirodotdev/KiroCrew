@@ -42,9 +42,11 @@ DELETE /v1/crew/artifacts/{artifact_id}
 DELETE /v1/conversations/{conversation_id}
 DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/members/{member}
 DELETE /v1/crew/bot-messaging/conversations/{conversation_id}/messages/{message_id}/reactions/{name}
+DELETE /v1/crew/chats/{chat_id}/queue/{message_id}
 DELETE /v1/crew/owner/bots/{slug}
 DELETE /v1/crew/owner/bots/{slug}/goals/items/{goal_id}
 DELETE /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}
+DELETE /v1/crew/owner/bots/{slug}/mcp-servers/{server}
 DELETE /v1/crew/owner/grants/{grant_id}
 DELETE /v1/crew/schedules/{schedule_id}
 DELETE /v1/files/{file_id}
@@ -285,6 +287,7 @@ GET /v1/crew/bots/{bot_id}/reports
 GET /v1/crew/capabilities
 GET /v1/crew/chats
 GET /v1/crew/chats/{chat_id}/items
+GET /v1/crew/chats/{chat_id}/queue
 GET /v1/crew/chats/{chat_id}/stream
 GET /v1/crew/events
 GET /v1/crew/grant
@@ -316,6 +319,7 @@ PATCH /api/security/soft-confirm-allows
 PATCH /v1/crew/artifacts/{artifact_id}
 PATCH /v1/crew/chats/{chat_id}
 PATCH /v1/crew/owner/bots/{slug}
+PATCH /v1/crew/owner/bots/{slug}/mcp-servers/{server}
 PATCH /v1/crew/owner/grants/{grant_id}
 PATCH /v1/crew/owner/settings
 PATCH /v1/crew/schedules/{schedule_id}
@@ -635,6 +639,7 @@ POST /v1/crew/chats
 POST /v1/crew/chats/{chat_id}/cancel
 POST /v1/crew/chats/{chat_id}/close
 POST /v1/crew/chats/{chat_id}/messages
+POST /v1/crew/chats/{chat_id}/queue/{message_id}/run
 POST /v1/crew/chats/{chat_id}/reopen
 POST /v1/crew/github/commands/{command_id}
 POST /v1/crew/knowledge/search
@@ -644,6 +649,7 @@ POST /v1/crew/owner/approvals/{approval_id}/decision
 POST /v1/crew/owner/bots/{slug}/avatar
 POST /v1/crew/owner/bots/{slug}/goals/items/{goal_id}/restore
 POST /v1/crew/owner/bots/{slug}/goals/key-results/{kr_id}/restore
+POST /v1/crew/owner/bots/{slug}/mcp-servers
 POST /v1/crew/owner/bots/{slug}/restart
 POST /v1/crew/owner/bots/{slug}/wake
 POST /v1/crew/owner/cards/{card_id}/decision

@@ -11,7 +11,7 @@ from kiro_crew.approval_mode_policy import session_mode_permitted
 from kiro_crew.dashboard import deferred_steer
 from kiro_crew.dashboard import run_clock as _run_clock
 from kiro_crew.dashboard.bot_worker_jobs import note_trust_lost
-from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
+from kiro_crew.dashboard.chat_trust_restart import clear_own_mode, note_trust_changed
 from kiro_crew.dashboard.recovery_replays import RecoveryReplays
 from kiro_crew.dashboard.side_state import SideState
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
@@ -147,6 +147,7 @@ class _ChatSlot:
         "_trust_card_scoped",
         "_trust_owner_set",
         "_mode_own_pick",
+        "_own_mode",
         "_trust_scope",
         "_trust_reads_held",
         "_posture_inherited",
@@ -243,6 +244,7 @@ class _ChatSlot:
         "_eager_spawn_reported_resume",
         "_eager_spawn_failures",
         "_eager_spawn_retry_at",
+        "_approve_for_me_missed_restarts",
         "_prefetch_ttl_task",
         "_dirty_flag",
         "_dirty_gen",
@@ -650,6 +652,7 @@ class _ChatSlot:
     _eager_spawn_reported_resume: bool
     _eager_spawn_failures: int
     _eager_spawn_retry_at: float
+    _approve_for_me_missed_restarts: int
     _prefetch_ttl_task: asyncio.Task[None] | None
     _slack_linked: bool
     _slack_channel: str
@@ -752,6 +755,7 @@ class _ChatSlot:
     _trust_card_scoped: bool
     _trust_owner_set: bool
     _mode_own_pick: bool
+    _own_mode: str
     _trust_scope: str
     _trust_reads_held: bool
     _posture_inherited: bool
@@ -1406,6 +1410,7 @@ class _ChatSlot:
     # mode right away, so a grant ended just before a crash is not kept by the next boot.
     @_trust.setter
     def _trust(self, value: bool) -> None:
+        clear_own_mode(self, "trust", value)
         was = getattr(self, "_trust_held", False)
         self._trust_held = bool(value) and session_mode_permitted("trust")
         if self._trust_held != was:
@@ -1419,6 +1424,7 @@ class _ChatSlot:
 
     @_trust_reads.setter
     def _trust_reads(self, value: bool) -> None:
+        clear_own_mode(self, "trust_reads", value)
         was = getattr(self, "_trust_reads_held", False)
         self._trust_reads_held = bool(value) and session_mode_permitted("trust_reads")
         if self._trust_reads_held != was:

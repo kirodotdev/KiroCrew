@@ -64,6 +64,9 @@ class RouteAccess:
 #   Shared Crew teammate is refused.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/api/automations"): RouteAccess("automations.read", UNSTABLE),
+    # Owner dashboard only (handlers/mcp_apps.py): the render payload of a tool row
+    # whose MCP App was claimed, after the claim names that row.
+    ("POST", "/api/mcp-apps/rebuild"): RouteAccess("mcp_apps.rebuild", UNSTABLE),
     # A script cron bound to a Bot, checked by the handler itself
     # (handlers/agent_panel_read_door.py): reads that Bot's applied Dashboard page.
     ("GET", "/api/agent-panel/dashboard/read"): RouteAccess("agent_panel.dashboard.read", UNSTABLE),
@@ -537,12 +540,21 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
         "crew_api.owner_bots.restart", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_bot_mcp): one Bot's own MCP
-    # servers. Contract test: test_crew_api_owner_bot_mcp.py.
+    # servers. Contract test: test_crew_api_owner_bot_mcp.py and ..._write.py.
     ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers"): RouteAccess(
         "crew_api.owner_bots.mcp_servers.list", PREVIEW
     ),
     ("GET", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): RouteAccess(
         "crew_api.owner_bots.mcp_servers.read", PREVIEW
+    ),
+    ("POST", "/v1/crew/owner/bots/{slug}/mcp-servers"): RouteAccess(
+        "crew_api.owner_bots.mcp_servers.create", PREVIEW
+    ),
+    ("PATCH", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): RouteAccess(
+        "crew_api.owner_bots.mcp_servers.update", PREVIEW
+    ),
+    ("DELETE", "/v1/crew/owner/bots/{slug}/mcp-servers/{server}"): RouteAccess(
+        "crew_api.owner_bots.mcp_servers.delete", PREVIEW
     ),
     # Owner gate, then the machine owner alone (crew_api_owner_goals): the twins of the
     # Goals tab's /api/members/{slug}/goals routes, same handlers.
@@ -1055,6 +1067,14 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # dashboard's own Stop: the machine owner only, never an app credential.
     # Contract test: test_crew_api_chat_cancel.py.
     ("POST", crew_api_chat_names.CANCEL_PATH): RouteAccess("crew_api.chats.turn.cancel", PREVIEW),
+    # Lists, takes back and runs the messages that wait in one of those chats
+    # (crew_api_chat_queue), through the dashboard's own queue handlers: the machine owner
+    # only, never an app credential. Contract test: test_crew_api_chat_queue.py.
+    ("GET", crew_api_chat_names.QUEUE_PATH): RouteAccess("crew_api.chats.queue.list", PREVIEW),
+    ("DELETE", crew_api_chat_names.QUEUED_PATH): RouteAccess(
+        "crew_api.chats.queue.delete", PREVIEW
+    ),
+    ("POST", crew_api_chat_names.RUN_QUEUED_PATH): RouteAccess("crew_api.chats.queue.run", PREVIEW),
     # One Bot's goals and its saved reports (crew_api_bot_goals), behind the same two
     # checks as the Bot list: a verified app credential reads a Bot of its grant, the
     # machine owner any Bot. Contract test: test_crew_api_bot_goals.py.

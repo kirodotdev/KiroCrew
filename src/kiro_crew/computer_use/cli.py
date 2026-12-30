@@ -185,7 +185,7 @@ def _responsible_reading() -> dict[str, str]:
         logger.debug("doctor: gateway lock probe failed", exc_info=True)
     subject = SUBJECT_GATEWAY if gateway_pid else SUBJECT_COMMAND
     app = permissions.responsible_app(gateway_pid or os.getpid())
-    return {**app.as_dict(), KEY_SUBJECT: subject}
+    return {KEY_KIND: app.kind, KEY_NAME: app.name, KEY_SUBJECT: subject}
 
 
 # The report key ``doctor`` adds on a Linux computer where the private desktop applies:

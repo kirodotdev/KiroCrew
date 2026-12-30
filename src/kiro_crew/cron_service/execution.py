@@ -122,6 +122,17 @@ def _vet_allowance(job: CronJob | None) -> int:
     return _gate_budget_allowance(job)
 
 
+#: What a hook job's run spends outside its hook's own ``timeout_secs``: the wait for
+#: its app's lifecycle lock (10 s) and the hook's start, with 10 s to spare, so the
+#: hook's timeout ends the run, not the deadline.
+HOOK_RUN_ALLOWANCE_SECS = 20
+
+
+def _hook_run_allowance(job: CronJob | None) -> int:
+    """Seconds added to a hook job's run deadline (``HOOK_RUN_ALLOWANCE_SECS``); 0 otherwise."""
+    return HOOK_RUN_ALLOWANCE_SECS if job is not None and job.hook else 0
+
+
 def effective_wake_budget(job: CronJob) -> int:
     """Seconds :meth:`CronService._execute_with_timeout` will allow this run.
 
@@ -197,6 +208,19 @@ def run_parks_one_shot(job: CronJob) -> bool:
     return not job.run_never_started or job.refusal_cannot_clear
 
 
+def routine_changed(run: CronJob | None, listed: CronJob) -> bool:
+    """Whether ``run`` began as a routine that works in apps and ``listed``, the job as it is now,
+    is none any more: how the run ends neither pauses the job nor counts against it."""
+    return run is not None and run.routine_at_start and not listed.works_in_apps
+
+
+def changed_since_fire(run: CronJob, listed: CronJob) -> bool:
+    """Whether another writer changed what ``run`` fired: ``listed``, the job as it is now, has
+    another schedule or is a routine no more. The fired one-shot's park and its consume are then
+    not this job's."""
+    return listed.schedule != run.schedule or routine_changed(run, listed)
+
+
 def one_shot_consume_owed(record: CronJob, listed: CronJob | None) -> bool:
     """Whether the run ``record`` closes deletes its ``delete_after_run`` one-shot.
 
@@ -205,15 +229,15 @@ def one_shot_consume_owed(record: CronJob, listed: CronJob | None) -> bool:
     policy loosens), a run that never STARTED (the job stays enabled and
     retries) or a run before the job's time (``run_before_due``: it still runs
     then). A failed run is parked, not consumed: its auto-pause rides the held
-    run record. Nor for a ``listed`` row another writer gave a new schedule since
-    the fire: the consume was the fired schedule's, as its park is.
+    run record. Nor for a ``listed`` row another writer changed since the fire
+    (:func:`changed_since_fire`): the consume was the fired job's, as its park is.
     """
     return (
         record.delete_after_run
         and not record.run_before_due
         and record.last_status != "error"
         and not (record.fire_time_denied or record.run_never_started)
-        and (listed is None or listed.schedule == record.schedule)
+        and (listed is None or not changed_since_fire(record, listed))
     )
 
 

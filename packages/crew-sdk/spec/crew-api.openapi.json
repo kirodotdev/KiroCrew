@@ -424,6 +424,166 @@
           }
         }
       },
+      "ConflictOwnerBotMcpCreate": {
+        "content": {
+          "application/json": {
+            "examples": {
+              "ambiguous_slug": {
+                "summary": "Several Bots share this slug; name one with member.",
+                "value": {
+                  "error": {
+                    "code": "ambiguous_slug",
+                    "message": "Several Bots share this slug; name one with member.",
+                    "param": "member",
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "conflict_error"
+                  }
+                }
+              },
+              "bot_file_required": {
+                "summary": "This Bot has no agent file of its own.",
+                "value": {
+                  "error": {
+                    "code": "bot_file_required",
+                    "message": "This Bot has no agent file of its own.",
+                    "param": null,
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "conflict_error"
+                  }
+                }
+              },
+              "idempotency_key_in_use": {
+                "summary": "A request with this Idempotency-Key is still running; retry after it ends.",
+                "value": {
+                  "error": {
+                    "code": "idempotency_key_in_use",
+                    "message": "A request with this Idempotency-Key is still running; retry after it ends.",
+                    "param": null,
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "conflict_error"
+                  }
+                }
+              },
+              "invalid_spec": {
+                "summary": "The Bot's agent file is not a valid agent; correct it first.",
+                "value": {
+                  "error": {
+                    "code": "invalid_spec",
+                    "message": "The Bot's agent file is not a valid agent; correct it first.",
+                    "param": null,
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "conflict_error"
+                  }
+                }
+              },
+              "name_taken": {
+                "summary": "A server of that name is already there. Nothing was written.",
+                "value": {
+                  "error": {
+                    "code": "name_taken",
+                    "message": "A server of that name is already there. Nothing was written.",
+                    "param": "name",
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "conflict_error"
+                  }
+                }
+              },
+              "stale_revision": {
+                "summary": "The Bot's file changed since the read; read it again. Nothing was written.",
+                "value": {
+                  "error": {
+                    "code": "stale_revision",
+                    "message": "The Bot's file changed since the read; read it again. Nothing was written.",
+                    "param": "revision",
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "conflict_error"
+                  }
+                }
+              }
+            },
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "409 of POST on /v1/crew/owner/bots/{slug}/mcp-servers: ambiguous_slug, bot_file_required, invalid_spec, stale_revision, name_taken, idempotency_key_in_use. No quota headers.",
+        "headers": {
+          "Crew-API-Version": {
+            "$ref": "#/components/headers/Crew-API-Version"
+          },
+          "X-Request-Id": {
+            "$ref": "#/components/headers/X-Request-Id"
+          }
+        }
+      },
+      "ConflictOwnerBotMcpWrite": {
+        "content": {
+          "application/json": {
+            "examples": {
+              "ambiguous_slug": {
+                "summary": "Several Bots share this slug; name one with member.",
+                "value": {
+                  "error": {
+                    "code": "ambiguous_slug",
+                    "message": "Several Bots share this slug; name one with member.",
+                    "param": "member",
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "conflict_error"
+                  }
+                }
+              },
+              "bot_file_required": {
+                "summary": "This Bot has no agent file of its own.",
+                "value": {
+                  "error": {
+                    "code": "bot_file_required",
+                    "message": "This Bot has no agent file of its own.",
+                    "param": null,
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "conflict_error"
+                  }
+                }
+              },
+              "invalid_spec": {
+                "summary": "The Bot's agent file is not a valid agent; correct it first.",
+                "value": {
+                  "error": {
+                    "code": "invalid_spec",
+                    "message": "The Bot's agent file is not a valid agent; correct it first.",
+                    "param": null,
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "conflict_error"
+                  }
+                }
+              },
+              "stale_revision": {
+                "summary": "The Bot's file changed since the read; read it again. Nothing was written.",
+                "value": {
+                  "error": {
+                    "code": "stale_revision",
+                    "message": "The Bot's file changed since the read; read it again. Nothing was written.",
+                    "param": "revision",
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "conflict_error"
+                  }
+                }
+              }
+            },
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "409 of PATCH and DELETE on /v1/crew/owner/bots/{slug}/mcp-servers/{server}: ambiguous_slug, bot_file_required, invalid_spec, stale_revision. No quota headers.",
+        "headers": {
+          "Crew-API-Version": {
+            "$ref": "#/components/headers/Crew-API-Version"
+          },
+          "X-Request-Id": {
+            "$ref": "#/components/headers/X-Request-Id"
+          }
+        }
+      },
       "ConflictOwnerWake": {
         "content": {
           "application/json": {
@@ -1034,6 +1194,38 @@
           }
         }
       },
+      "NotFoundOwnerBotMcpWrite": {
+        "content": {
+          "application/json": {
+            "examples": {
+              "not_found": {
+                "summary": "No Bot has this slug, or the Bot has no MCP server of its own by that name.",
+                "value": {
+                  "error": {
+                    "code": "not_found",
+                    "message": "This Bot has no MCP server of its own by that name.",
+                    "param": null,
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "not_found_error"
+                  }
+                }
+              }
+            },
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "404 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: not_found. No quota headers.",
+        "headers": {
+          "Crew-API-Version": {
+            "$ref": "#/components/headers/Crew-API-Version"
+          },
+          "X-Request-Id": {
+            "$ref": "#/components/headers/X-Request-Id"
+          }
+        }
+      },
       "NotFoundOwnerWake": {
         "content": {
           "application/json": {
@@ -1094,18 +1286,6 @@
         "content": {
           "application/json": {
             "examples": {
-              "audit_unavailable": {
-                "summary": "The audit log is not available.",
-                "value": {
-                  "error": {
-                    "code": "audit_unavailable",
-                    "message": "The audit log is not available.",
-                    "param": null,
-                    "request_id": "req_01JBXQ4K7Y2M",
-                    "type": "server_error"
-                  }
-                }
-              },
               "capabilities_unavailable": {
                 "summary": "The Bot's agent file could not be read.",
                 "value": {
@@ -1148,7 +1328,75 @@
             }
           }
         },
-        "description": "503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, audit_unavailable (the audit log cannot start), capabilities_unavailable (a file could not be read, or not in time). No quota headers.",
+        "description": "503 of GET on /v1/crew/owner/bots/{slug}/mcp-servers and the server under it: instance_unavailable, prune_in_progress, capabilities_unavailable (a file could not be read, or not in time). No quota headers.",
+        "headers": {
+          "Crew-API-Version": {
+            "$ref": "#/components/headers/Crew-API-Version"
+          },
+          "X-Request-Id": {
+            "$ref": "#/components/headers/X-Request-Id"
+          }
+        }
+      },
+      "OwnerBotMcpWriteUnavailable": {
+        "content": {
+          "application/json": {
+            "examples": {
+              "audit_unavailable": {
+                "summary": "The audit log is not available.",
+                "value": {
+                  "error": {
+                    "code": "audit_unavailable",
+                    "message": "The audit log is not available.",
+                    "param": null,
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "server_error"
+                  }
+                }
+              },
+              "capabilities_unavailable": {
+                "summary": "The save did not finish, and may have been made; read the Bot's servers again.",
+                "value": {
+                  "error": {
+                    "code": "capabilities_unavailable",
+                    "message": "The save did not finish, and may have been made; read the Bot's servers again.",
+                    "param": null,
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "server_error"
+                  }
+                }
+              },
+              "instance_unavailable": {
+                "summary": "The crew is offline; usually answered before the request reaches the gateway.",
+                "value": {
+                  "error": {
+                    "code": "instance_unavailable",
+                    "message": "The crew is offline; usually answered before the request reaches the gateway.",
+                    "param": null,
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "server_error"
+                  }
+                }
+              },
+              "prune_in_progress": {
+                "summary": "The Bot roster is being tidied; retry later.",
+                "value": {
+                  "error": {
+                    "code": "prune_in_progress",
+                    "message": "The Bot roster is being tidied; retry later.",
+                    "param": null,
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "server_error"
+                  }
+                }
+              }
+            },
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "503 of a write under /v1/crew/owner/bots/{slug}/mcp-servers: instance_unavailable, prune_in_progress, audit_unavailable (an add or a change could not be recorded; a removal never answers this), capabilities_unavailable (a file could not be read or saved; the message says what was written). No quota headers.",
         "headers": {
           "Crew-API-Version": {
             "$ref": "#/components/headers/Crew-API-Version"
@@ -2877,6 +3125,10 @@
                 "description": "Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: whether POST /v1/crew/chats/{chat_id}/messages takes files. False to an app credential: only the machine owner sends to a chat.",
                 "type": "boolean"
               },
+              "chat_queue": {
+                "description": "Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: whether when_busy of POST /v1/crew/chats/{chat_id}/messages and the operations of /v1/crew/chats/{chat_id}/queue can be used. False to an app credential.",
+                "type": "boolean"
+              },
               "client_tools": {
                 "type": "boolean"
               },
@@ -2911,6 +3163,10 @@
               },
               "owner_bot_mcp_servers": {
                 "description": "Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684, and by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8197126058: whether /v1/crew/owner/bots/{slug}/mcp-servers is served. False to an app credential: only the machine owner may call it.",
+                "type": "boolean"
+              },
+              "owner_bot_mcp_servers_change": {
+                "description": "Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918: whether a server under /v1/crew/owner/bots/{slug}/mcp-servers can be added, changed and removed. False to an app credential: only the machine owner may.",
                 "type": "boolean"
               },
               "tool_call_details": {
@@ -3223,10 +3479,45 @@
           "text": {
             "description": "The message, as typed in the dashboard. Not empty and not only white space, unless files is given.",
             "type": "string"
+          },
+          "when_busy": {
+            "description": "What the message does while a turn runs. steer, also when the field is absent, it joins that turn as the dashboard's default does. queue, it waits for a later turn and leaves the running one alone; 409 chat_busy when a scheduled job holds the chat's session as the gateway takes the send.",
+            "enum": [
+              "steer",
+              "queue"
+            ],
+            "type": "string"
           }
         },
         "required": [
           "text"
+        ],
+        "type": "object"
+      },
+      "ChatQueue": {
+        "additionalProperties": false,
+        "description": "The messages that wait in a chat for a later turn. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.",
+        "properties": {
+          "data": {
+            "description": "The waiting messages sent with POST /v1/crew/chats/{chat_id}/messages, in the order of the queue.",
+            "items": {
+              "$ref": "#/components/schemas/QueuedChatMessage"
+            },
+            "type": "array"
+          },
+          "object": {
+            "const": "list"
+          },
+          "other_waiting": {
+            "description": "How many other entries wait in the same queue. They are not described.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "object",
+          "data",
+          "other_waiting"
         ],
         "type": "object"
       },
@@ -4343,6 +4634,8 @@
           "response_in_progress",
           "chat_busy",
           "chat_read_only",
+          "message_not_waiting",
+          "message_already_in_chat",
           "approval_already_resolved",
           "question_already_resolved",
           "grant_request_already_resolved",
@@ -7685,6 +7978,11 @@
         ],
         "type": "object"
       },
+      "OwnerBotMcpPendingWorkers": {
+        "description": "The Bot's running workers that are still on the file as it was. Each takes the change when its turn ends.",
+        "minimum": 0,
+        "type": "integer"
+      },
       "OwnerBotMcpServer": {
         "properties": {
           "args": {
@@ -7776,6 +8074,136 @@
         ],
         "type": "object"
       },
+      "OwnerBotMcpServerCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "autoApprove": {
+            "description": "The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "disabledTools": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "env": {
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": "Write only. No answer carries a value.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": "Write only. No answer carries a value.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Not . or .., and not a word the engine keeps for itself, such as builtin, mcp or sandbox.",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^(\\.{0,2}[^/@*?\\[\\]{}.]|\\.{3})[^/@*?\\[\\]{}]*$",
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "timeout": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "OwnerBotMcpServerDeleted": {
+        "properties": {
+          "deleted": {
+            "const": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "object": {
+            "const": "crew.bot_mcp_server"
+          },
+          "pending_workers": {
+            "$ref": "#/components/schemas/OwnerBotMcpPendingWorkers"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "stopped": {
+            "description": "Whether nothing runs the server any more. True exactly when the status is 200.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "object",
+          "name",
+          "deleted",
+          "revision",
+          "stopped",
+          "pending_workers"
+        ],
+        "type": "object"
+      },
       "OwnerBotMcpServerList": {
         "properties": {
           "data": {
@@ -7812,6 +8240,212 @@
         },
         "required": [
           "state"
+        ],
+        "type": "object"
+      },
+      "OwnerBotMcpServerUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "args": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "autoApprove": {
+            "description": "The tools of this server that run without asking. A change replaces every approval of this server in the file. A pattern that can cover other servers too stays.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "disabledTools": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "env": {
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": "Write only. No answer carries a value.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "description": "Write only. No answer carries a value.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "string"
+          },
+          "timeout": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "type": "object"
+      },
+      "OwnerBotMcpServerWritten": {
+        "properties": {
+          "args": {
+            "description": "Only on a command server.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "command": {
+            "description": "Only on a command server.",
+            "type": "string"
+          },
+          "env": {
+            "additionalProperties": {
+              "properties": {
+                "set": {
+                  "description": "Whether it has a value that is not empty.",
+                  "type": "boolean"
+                },
+                "stored_in": {
+                  "description": "Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source.",
+                  "examples": [
+                    "agent_file",
+                    "app_registration",
+                    "vault"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "set",
+                "stored_in"
+              ],
+              "type": "object"
+            },
+            "description": "Only on a command server.",
+            "type": "object"
+          },
+          "gateway_restart_required": {
+            "description": "Whether a server the MCP gateway shares changes only when the gateway restarts.",
+            "type": "boolean"
+          },
+          "headers": {
+            "additionalProperties": {
+              "properties": {
+                "set": {
+                  "description": "Whether it has a value that is not empty.",
+                  "type": "boolean"
+                },
+                "stored_in": {
+                  "description": "Where the value is kept, so the owner knows where to change it. `agent_file` is the Bot's file, `app_registration` is the app that brought the server, `vault` is the vault. Open set; a client treats a value it does not know as an unknown source.",
+                  "examples": [
+                    "agent_file",
+                    "app_registration",
+                    "vault"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "set",
+                "stored_in"
+              ],
+              "type": "object"
+            },
+            "description": "Only on a URL server.",
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "newly_auto_approved": {
+            "description": "Each approval the server has now and did not have before, as @server, @server/tool or a pattern that covers it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "object": {
+            "const": "crew.bot_mcp_server"
+          },
+          "pending_workers": {
+            "$ref": "#/components/schemas/OwnerBotMcpPendingWorkers"
+          },
+          "revision": {
+            "description": "The agent file's revision; a write sends it back.",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OwnerBotMcpServerStatus"
+          },
+          "url": {
+            "description": "Only on a URL server.",
+            "type": "string"
+          },
+          "withheld_approvals": {
+            "description": "Each approval the request asked for that the policy did not allow, so the tool still asks. An approval for a server that an app starts is always one.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "object",
+          "name",
+          "revision",
+          "status",
+          "newly_auto_approved",
+          "withheld_approvals",
+          "pending_workers",
+          "gateway_restart_required"
         ],
         "type": "object"
       },
@@ -8630,6 +9264,40 @@
         "required": [
           "version",
           "settings"
+        ],
+        "type": "object"
+      },
+      "QueuedChatMessage": {
+        "additionalProperties": false,
+        "description": "One waiting message. Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it.",
+        "properties": {
+          "deletable": {
+            "description": "Whether it can be taken back. False when the chat already shows it, as far as the gateway holds the chat's messages in memory, and while POST /v1/crew/chats/{chat_id}/queue/{message_id}/run runs it.",
+            "type": "boolean"
+          },
+          "held": {
+            "description": "Whether the message waits for the owner. The gateway restarted while it waited, and no turn takes it now; it runs when the owner runs it. Resume all or Continue also runs the first one, when Pause all had stopped the chat's turn and nothing newer waits. On a Shared Crew gateway with Fair Admission on, a message that waited normally runs by itself after the restart.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The id the send answered; crew.message_ids of the turn that takes the message holds it.",
+            "pattern": "^msg_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "object": {
+            "const": "chat.queued_message"
+          },
+          "text": {
+            "description": "The message as the dashboard's queue shows it, with each attached file given by its name, never by its path. After a restart of the gateway, secrets in it are redacted here; the agent still gets the message as sent.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "object",
+          "text",
+          "held",
+          "deletable"
         ],
         "type": "object"
       },
@@ -9579,7 +10247,7 @@
     }
   },
   "info": {
-    "description": "The 113 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 119 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -14772,7 +15440,7 @@
     },
     "/v1/crew/chats/{chat_id}/messages": {
       "post": {
-        "description": "Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: Sends a message to one of the user's dashboard chats, so another client of the owner's own, such as an editor or a terminal, continues a chat the owner opened in the dashboard. For the machine owner only; no scope reaches it yet. (1) The message takes the path a message typed in the dashboard takes: the chat's own agent, model and approval mode apply, and the request sets none of them. A body whose Content-Type is not JSON is 415 unsupported_media_type. The body takes text and files only; any other field is 400 invalid_request, and a body over 1 MiB is 413 payload_too_large. (2) A chat the list does not show the machine owner, one closed while the message is sent included, is 404 not_found, and no chat is ever created. A chat that closes just after it took the message, before the wait of (4), is 404 too: the message is in the chat, and no turn answers it. When the chat is reset while the message is sent, the message can land in that same chat after the reset. (3) While a turn runs, the message joins it (steered), as the dashboard's default does. That declines an approval the turn is waiting on. When the message cannot join, it waits in the chat's queue for a later turn (queued), and the running turn goes on. queued is also the answer when no turn runs but something else holds the queue, such as a waiting message that is open for editing. An agent that took a steered message confirms it. When the turn ends without that, the gateway sends the message once more, in a new turn, as it does for a message typed in the dashboard. The agent can then read it twice, and the chat holds it twice: id names the first of the two, and the new turn's crew.message_ids leave it out. A Bot's own chat differs, as it does in the dashboard. There a message can stop the running turn: at once when it cannot join that turn, and after 3 seconds when it joined and the agent has not confirmed it. The stopped turn's stream ends with response.incomplete, what it wrote stays in the chat, and the message runs in the next turn, whose crew.message_ids name it. When the turn was stopped at once, the answer is started, or queued when the next turn has not opened yet. A steered answer still names the stopped turn in response_id, so a client that does not see its message answered there looks in the next turn. While a turn in a Bot's own chat waits on an approval or a question, a message neither stops it nor answers for the owner: the approval or question stays open, and the message is queued. (4) The answer is 202 once the message's turn opens (started, with the turn's response_id). It waits for that at most 30 seconds, a number we chose and did not measure; after that, status is accepted and response_id null. accepted says that the chat took the message and that no turn is confirmed to have opened for it; one can still open. Wait on the chat's stream for the turn whose crew.message_ids hold the message's id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. no_turn, with response_id null, says that the message is settled and no turn will ever open for it: Kiro Crew answered it itself, as it does /clear on most engines, or its turn failed before it started, or the chat refused to run it. Kiro Crew's own answer is in the chat's items. The error of a turn that failed before it started, or of a chat that refused to run, is not: only the chat's own record in the dashboard shows it. Do not send the message again for it: a send with a new key or none is a new message, so the chat holds it twice, and a retry with the same Idempotency-Key sends nothing: it answers no_turn again, or accepted when the gateway stopped before it kept that answer (6). It is a 202, not an error: the chat took the message. no_turn is given only when that is certain; every other end is accepted, an engine that did not start, a sign-in that is missing, a prompt file that cannot be read and a turn the owner stopped before it opened included. The status is what was true when the gateway looked at the chat, right after its last save of the message. What happens later is told by the chat's stream and items, not by this answer. The answer kept for the key is that same answer, so a retry gives what the first request saw. A chat closed during the wait is 404, as in (2). A message that waits in the queue again by then is queued, unless its turn had opened: then it is started. Do not send the message again. (5) The reply is not in the answer: read it on GET /v1/crew/chats/{chat_id}/stream, or in the chat's items once the turn ends. The id of this answer is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items, though both begin with msg_, so do not look for it there. (6) A retry with the same Idempotency-Key within 24 hours never adds a send of its own. Unlike amendment (9) of that header, this holds when no first answer was kept: the gateway stopped, or the answer was the 503 of (7) or the 404 of a chat that closed with the message in it. The retry is then 202 accepted with the id of the first message when GET /v1/crew/chats still lists the chat and its saved copy holds it, also for a message that opens no turn. A kept first answer is given again as it was: no_turn stays no_turn, and accepted stays accepted even when the message has since settled with no turn. Otherwise it is not known whether the message was sent, and the retry is 404 idempotency_result_gone. The message can then still wait in the chat's queue, and the chat's items do not show a waiting message. So do not send it with a new key because the items lack it: the agent could get it twice. Retry with the same key instead: within the 24 hours each retry looks again and sends nothing, and 202 says that the chat holds the message, waiting or not. After the 24 hours the key is new: a request with it sends the message, and the agent can get it twice. While the retry is 404, nothing in this API shows whether the message waits; the dashboard shows the messages that wait in a chat. Send it with a new key only once the owner has seen there that the chat neither shows the message nor has it waiting. Even then the agent can have read it, just before the gateway stopped. When the key cannot be kept, the request is 503 instance_unavailable and nothing is sent. (7) The 202 comes only once the message is saved with the chat, so the chat still has it after the gateway stops. A message still queued then does not run by itself after the restart: it waits in the chat until the owner sends it in the dashboard, as a message typed there does, and a retry of (6) is still accepted. The one exception is a Shared Crew gateway with Fair Admission on. There a message that waited in the queue normally runs after the restart, whatever it waited for, such as the running turn or a waiting message that was open for editing. On any gateway, when Pause all had stopped the chat's turn and nothing newer waits in the chat, Resume all, or Continue in that paused worker's chat, also sends the first of the waiting messages. Before a message that waited through a restart runs, the gateway checks the chat again. It removes the message, and says so in the chat, when it finds a limit on the chat, such as a chat that is mirrored to a channel. When the save is not confirmed within 5 seconds, the answer is 503 instance_unavailable, and it is not known whether the message will reach the agent: it can still wait in the chat. Retry with the same key, and send it with a new key, or again when you sent none, only as (6) says. The 5 seconds are proposed, a number we chose and did not measure, so that a request does not hang while a save does. A message that has to wait in a queue already too long or too large to save whole gets the same 503 at once. (8) files names 1 to 20 files the machine owner uploaded with POST /v1/files. The agent gets them as it gets files attached in the dashboard: each file by its place on this computer, and a picture also as an image in a message that starts a turn, when the agent takes images; a picture that joins a running turn goes by its place only. The request names files by id only and its answers hold no path; the chat's items give an attached file by its name, not its path. text may then be empty. An app's file, another person's file, an unknown id, and a file that has expired, was deleted or was never stored whole are all 404 not_found; a file larger than the dashboard's upload setting is 413 payload_too_large; files that cannot be read or copied are 503 instance_unavailable. In all of them nothing is sent. The message takes a copy of each file, so a refused message uses nothing up, one file can go with several messages, and deleting an upload later changes no message already sent. The files travel with their message when it joins a running turn or waits in the queue. A retry of (6) attaches nothing again, and is answered as the first request was even when a file has gone since.",
+        "description": "Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529: Sends a message to one of the user's dashboard chats, so another client of the owner's own, such as an editor or a terminal, continues a chat the owner opened in the dashboard. For the machine owner only; no scope reaches it yet. (1) The message takes the path a message typed in the dashboard takes: the chat's own agent, model and approval mode apply, and the request sets none of them. A body whose Content-Type is not JSON is 415 unsupported_media_type. The body takes text, files and when_busy only; any other field is 400 invalid_request, and a body over 1 MiB is 413 payload_too_large. (2) A chat the list does not show the machine owner, one closed while the message is sent included, is 404 not_found, and no chat is ever created. A chat that closes just after it took the message, before the wait of (4), is 404 too: the message is in the chat, and no turn answers it. When the chat is reset while the message is sent, the message can land in that same chat after the reset. (3) While a turn runs, the message joins it (steered), as the dashboard's default does. That declines an approval the turn is waiting on. When the message cannot join, it waits in the chat's queue for a later turn (queued), and the running turn goes on. queued is also the answer when no turn runs but something else holds the queue, such as a waiting message that is open for editing. An agent that took a steered message confirms it. When the turn ends without that, the gateway sends the message once more, in a new turn, as it does for a message typed in the dashboard. The agent can then read it twice, and the chat holds it twice: id names the first of the two, and the new turn's crew.message_ids leave it out. A Bot's own chat differs, as it does in the dashboard. There a message can stop the running turn: at once when it cannot join that turn, and after 3 seconds when it joined and the agent has not confirmed it. The stopped turn's stream ends with response.incomplete, what it wrote stays in the chat, and the message runs in the next turn, whose crew.message_ids name it. When the turn was stopped at once, the answer is started, or queued when the next turn has not opened yet. A steered answer still names the stopped turn in response_id, so a client that does not see its message answered there looks in the next turn. While a turn in a Bot's own chat waits on an approval or a question, a message neither stops it nor answers for the owner: the approval or question stays open, and the message is queued. (4) The answer is 202 once the message's turn opens (started, with the turn's response_id). It waits for that at most 30 seconds, a number we chose and did not measure; after that, status is accepted and response_id null. accepted says that the chat took the message and that no turn is confirmed to have opened for it; one can still open. Wait on the chat's stream for the turn whose crew.message_ids hold the message's id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. no_turn, with response_id null, says that the message is settled and no turn will ever open for it: Kiro Crew answered it itself, as it does /clear on most engines, or its turn failed before it started, or the chat refused to run it. Kiro Crew's own answer is in the chat's items. The error of a turn that failed before it started, or of a chat that refused to run, is not: only the chat's own record in the dashboard shows it. Do not send the message again for it: a send with a new key or none is a new message, so the chat holds it twice, and a retry with the same Idempotency-Key sends nothing: it answers no_turn again, or accepted when the gateway stopped before it kept that answer (6). It is a 202, not an error: the chat took the message. no_turn is given only when that is certain; every other end is accepted, an engine that did not start, a sign-in that is missing, a prompt file that cannot be read and a turn the owner stopped before it opened included. The status is what was true when the gateway looked at the chat, right after its last save of the message. What happens later is told by the chat's stream and items, not by this answer. The answer kept for the key is that same answer, so a retry gives what the first request saw. A chat closed during the wait is 404, as in (2). A message that waits in the queue again by then is queued, unless its turn had opened: then it is started. Do not send the message again. (5) The reply is not in the answer: read it on GET /v1/crew/chats/{chat_id}/stream, or in the chat's items once the turn ends. The id of this answer is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items, though both begin with msg_, so do not look for it there. (6) A retry with the same Idempotency-Key within 24 hours never adds a send of its own. Unlike amendment (9) of that header, this holds when no first answer was kept: the gateway stopped, or the answer was the 503 of (7) or the 404 of a chat that closed with the message in it. The retry is then 202 accepted with the id of the first message when GET /v1/crew/chats still lists the chat and its saved copy holds it, also for a message that opens no turn. A kept first answer is given again as it was: no_turn stays no_turn, and accepted stays accepted even when the message has since settled with no turn. Otherwise it is not known whether the message was sent, and the retry is 404 idempotency_result_gone. The message can then still wait in the chat's queue, and the chat's items do not show a waiting message. So do not send it with a new key because the items lack it: the agent could get it twice. Retry with the same key instead: within the 24 hours each retry looks again and sends nothing, and 202 says that the chat holds the message, waiting or not. After the 24 hours the key is new: a request with it sends the message, and the agent can get it twice. While the retry is 404, GET /v1/crew/chats/{chat_id}/queue shows whether the message waits, when the client knows its id or its text; the dashboard shows the messages that wait in a chat too. Send it with a new key only once the owner has seen there that the chat neither shows the message nor has it waiting. Even then the agent can have read it, just before the gateway stopped. When the key cannot be kept, the request is 503 instance_unavailable and nothing is sent. (7) The 202 comes only once the message is saved with the chat, so the chat still has it after the gateway stops. A message still queued then does not run by itself after the restart: it waits in the chat until the owner sends it in the dashboard, as a message typed there does, or runs it with POST /v1/crew/chats/{chat_id}/queue/{message_id}/run, and a retry of (6) is still accepted. The one exception is a Shared Crew gateway with Fair Admission on. There a message that waited in the queue normally runs after the restart, whatever it waited for, such as the running turn or a waiting message that was open for editing. On any gateway, when Pause all had stopped the chat's turn and nothing newer waits in the chat, Resume all, or Continue in that paused worker's chat, also sends the first of the waiting messages. Before a message that waited through a restart runs, the gateway checks the chat again. It removes the message, and says so in the chat, when it finds a limit on the chat, such as a chat that is mirrored to a channel. When the save is not confirmed within 5 seconds, the answer is 503 instance_unavailable, and it is not known whether the message will reach the agent: it can still wait in the chat. Retry with the same key, and send it with a new key, or again when you sent none, only as (6) says. The 5 seconds are proposed, a number we chose and did not measure, so that a request does not hang while a save does. A message that has to wait in a queue already too long or too large to save whole gets the same 503 at once. (8) files names 1 to 20 files the machine owner uploaded with POST /v1/files. The agent gets them as it gets files attached in the dashboard: each file by its place on this computer, and a picture also as an image in a message that starts a turn, when the agent takes images; a picture that joins a running turn goes by its place only. The request names files by id only and its answers hold no path; the chat's items give an attached file by its name, not its path. text may then be empty. An app's file, another person's file, an unknown id, and a file that has expired, was deleted or was never stored whole are all 404 not_found; a file larger than the dashboard's upload setting is 413 payload_too_large; files that cannot be read or copied are 503 instance_unavailable. In all of them nothing is sent. The message takes a copy of each file, so a refused message uses nothing up, one file can go with several messages, and deleting an upload later changes no message already sent. The files travel with their message when it joins a running turn or waits in the queue. A retry of (6) attaches nothing again, and is answered as the first request was even when a file has gone since. (9) when_busy: queue asks that the message wait while a turn runs. It never joins the running turn, never stops it and never declines or answers what it waits on, in a Bot's own chat too. A later turn takes it. When no turn runs and nothing holds the queue, it starts a turn at once, as without the field. A scheduled job can hold the chat's session while the chat has no turn of its own. The message cannot wait for that run, so the answer is 409 chat_busy and nothing is sent. The gateway looks for such a job once, when it takes the send, and can miss one that starts during the send. The message is then sent, and while that job has the session the message's turn waits for the job's run to end, so the answer can be accepted. A refusal is not kept: the same Idempotency-Key sends the message later, and a retry of a send that was accepted still gets its first answer. steer, the default, is (3).",
         "operationId": "createChatMessage",
         "parameters": [
           {
@@ -14940,6 +15608,19 @@
             "content": {
               "application/json": {
                 "examples": {
+                  "chat_busy": {
+                    "summary": "A scheduled job holds the chat's session. The message was not sent.",
+                    "value": {
+                      "error": {
+                        "code": "chat_busy",
+                        "message": "A scheduled job holds the chat's session. The message was not sent.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "retry_after": 5,
+                        "type": "conflict_error"
+                      }
+                    }
+                  },
                   "chat_read_only": {
                     "summary": "The chat shows a finished record and takes no message.",
                     "value": {
@@ -14970,7 +15651,7 @@
                 }
               }
             },
-            "description": "409: chat_read_only, the chat shows a finished record and takes no message. idempotency_key_in_use, the first request with this key still runs. Any other code is the dashboard's own refusal of the message. This request sent nothing.",
+            "description": "409: chat_read_only, the chat shows a finished record and takes no message. chat_busy (amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it), when_busy is queue and a scheduled job holds the chat's session; send it again after Retry-After seconds. idempotency_key_in_use, the first request with this key still runs. Any other code is the dashboard's own refusal of the message. This request sent nothing.",
             "headers": {
               "Crew-API-Version": {
                 "$ref": "#/components/headers/Crew-API-Version"
@@ -15100,6 +15781,427 @@
         "x-crew-phase": "1b",
         "x-crew-scope": [],
         "x-crew-spec-operation-id": "post_v1_crew_chats_chat_id_messages",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/chats/{chat_id}/queue": {
+      "get": {
+        "description": "Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: Lists the messages that wait in a chat for a later turn, in the order of the queue. For the machine owner only; no scope reaches it yet. data holds the messages sent with POST /v1/crew/chats/{chat_id}/messages, each under the id that call answered, the id crew.message_ids uses too. other_waiting counts everything else that waits there: a message typed in the dashboard, another person's message, a report of a scheduled job or a sub-agent. The answer says nothing more of those. The list has no pages. A message a turn has taken no longer waits, also when that turn itself still waits for a free place on a Shared Crew gateway.",
+        "operationId": "listQueuedChatMessages",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "A chat id GET /v1/crew/chats lists to the machine owner.",
+            "in": "path",
+            "name": "chat_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "data": [
+                    {
+                      "deletable": true,
+                      "held": false,
+                      "id": "msg_0123456789abcdef0123456789abcdef",
+                      "object": "chat.queued_message",
+                      "text": "Then run the tests."
+                    }
+                  ],
+                  "object": "list",
+                  "other_waiting": 1
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ChatQueue"
+                }
+              }
+            },
+            "description": "The waiting messages, in the order of the queue.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "List the messages that wait in a chat",
+        "tags": [
+          "chats"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "get_v1_crew_chats_chat_id_queue",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/chats/{chat_id}/queue/{message_id}": {
+      "delete": {
+        "description": "Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: Takes back a message that waits in a chat, for the machine owner only. The message is either taken back or run, never both: 200 means no turn will take it, one after a restart of the gateway included. A message that does not wait is 404 message_not_waiting and nothing changes, so a second delete is 404 too. In a Bot's own chat a message sent without when_busy: queue is shown in the chat while it waits; it is 409 message_already_in_chat, as the dashboard refuses it. The gateway looks among the messages it holds in memory: after a restart it can miss one far back in a long chat, and then takes the message back although the chat still shows it. While POST /v1/crew/chats/{chat_id}/queue/{message_id}/run runs this message, the answer is 409 chat_busy and it is not taken back. When the removal is not confirmed as saved within 5 seconds, the answer is 503 instance_unavailable: the message no longer waits, but a gateway that stops then can have it waiting again after its restart. The 5 seconds are proposed, a number we chose and did not measure.",
+        "operationId": "deleteQueuedChatMessage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "A chat id GET /v1/crew/chats lists to the machine owner.",
+            "in": "path",
+            "name": "chat_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The id POST /v1/crew/chats/{chat_id}/messages answered.",
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "deleted": true,
+                  "id": "msg_0123456789abcdef0123456789abcdef",
+                  "object": "chat.queued_message"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Deleted"
+                }
+              }
+            },
+            "description": "No turn will take the message.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. Nothing was changed.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "404: not_found, no chat the list shows the machine owner has that id. message_not_waiting, no message sent with POST /v1/crew/chats/{chat_id}/messages waits there under that id: a turn took it, it was taken back, or it was never there. Nothing was changed.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "message_already_in_chat: the chat already shows the message (deletable: false), so it can no longer be taken back. It still waits and runs in its turn. The gateway looks among the messages it holds in memory: after a restart it can miss one far back in a long chat, and then takes the message back although the chat still shows it. chat_busy: POST /v1/crew/chats/{chat_id}/queue/{message_id}/run is running this message, so it was not taken back. Retry-After says when to send the request again.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Take back a message that waits in a chat",
+        "tags": [
+          "chats"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "delete_v1_crew_chats_chat_id_queue_message_id",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/chats/{chat_id}/queue/{message_id}/run": {
+      "post": {
+        "description": "Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: Runs one waiting message now, for the machine owner only, as the dashboard's Run now does. (1) When a turn is running, that turn is stopped: its stream ends with response.incomplete, what it wrote stays in the chat, and an approval or a question it waits on is closed. The other messages stay in the queue. (2) When no turn runs, the message starts one, also while sub-agents of the chat still work, and also when it is held. (3) The answer is 202 with the ChatMessage of the send: started, with the turn's response_id; queued, when the message still waits because the stopped turn has not ended or another message goes first; accepted, when it was taken and no turn is known. The answer waits for the turn at most 30 seconds, as the send does. (4) The turn can take the messages that wait behind this one too, as in the dashboard; its crew.message_ids name them all. In a Bot's own chat a message sent without when_busy: queue goes before one sent with it, a run included. (5) A message that does not wait is 404 message_not_waiting and stops nothing, so a message never runs twice. (6) The body is empty or {}. A retry with the same Idempotency-Key within 24 hours gets the first 202 again and stops nothing; a refusal is not kept, so the same key can be sent again after it.",
+        "operationId": "runQueuedChatMessage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "description": "A chat id GET /v1/crew/chats lists to the machine owner.",
+            "in": "path",
+            "name": "chat_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The id POST /v1/crew/chats/{chat_id}/messages answered.",
+            "in": "path",
+            "name": "message_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "chat": "chat_0123456789abcdef0123456789abcdef",
+                  "id": "msg_0123456789abcdef0123456789abcdef",
+                  "object": "chat.message",
+                  "response_id": "resp_0123456789abcdef0123456789abcdef",
+                  "status": "started"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ChatMessage"
+                }
+              }
+            },
+            "description": "The message was moved to the front. status says what became of it.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. Nothing was changed.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "404: not_found, no chat the list shows the machine owner has that id. message_not_waiting, no message sent with POST /v1/crew/chats/{chat_id}/messages waits there under that id: a turn took it, it was taken back, or it was never there. Nothing was changed.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "chat_busy: the chat compacts, a typed /compact included, a stop is already under way, or the chat changed during the request; the request stops no turn of the chat, though a scheduled or channel run in the chat can already be stopped. The list shows whether the message still waits. Retry-After says when to send it again. chat_read_only: the chat shows a finished record and runs nothing. idempotency_key_in_use: the first request with this key still runs. Any other code is the dashboard's own refusal.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeNoQuota"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "415: unsupported_content_encoding, the body is compressed. Nothing was changed.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableNoQuota"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Run a message that waits in a chat now",
+        "tags": [
+          "chats"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "post_v1_crew_chats_chat_id_queue_message_id_run",
         "x-crew-stability": "preview",
         "x-crew-status": "available",
         "x-crew-tier": "public"
@@ -19659,9 +20761,249 @@
         "x-crew-status": "available",
         "x-crew-tier": "owner",
         "x-crew-wraps": "GET /api/agents/{name}/capabilities"
+      },
+      "post": {
+        "description": "Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. Adds a server to the Bot's own agent file and selects it, through the save behind the Capabilities page. The server is a command this machine then runs, or a URL. The Bot's idle workers are reloaded before the answer, and pending_workers counts the busy ones. 409 name_taken when the Bot, the workers' own agent or an enabled app has a server of that name. 409 stale_revision when the file changed since the read. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.",
+        "operationId": "createOwnerBotMcpServer",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The Bot's exact name. Needed only when several Bots share the slug.",
+            "in": "query",
+            "name": "member",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerBotMcpServerCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotMcpServerWritten"
+                }
+              }
+            },
+            "description": "The server as written",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundOwnerBotMcpWrite"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictOwnerBotMcpCreate"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeNoQuota"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaTypeNoQuota"
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableNoQuota"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerBotMcpWriteUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Add an MCP server to a Bot (Owner view)",
+        "tags": [
+          "bots"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:manage",
+        "x-crew-spec-operation-id": "post_v1_crew_owner_bots_slug_mcp_servers",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "PUT /api/agents/{name}/capabilities"
       }
     },
     "/v1/crew/owner/bots/{slug}/mcp-servers/{server}": {
+      "delete": {
+        "description": "Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. Removes the server and what selects or approves its tools. 200 when every worker that ran at the removal is known to have ended. 202 when it has left the file and may still be running: in a busy worker, until its turn ends, in a worker that is starting or closing, or in the shared MCP gateway, until it has been unused for mcp_gateway.idle_timeout_secs. The answer can take 20 seconds or more while idle workers close. A removal is made also while the audit log cannot be written. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.",
+        "operationId": "deleteOwnerBotMcpServer",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers.",
+            "in": "path",
+            "name": "server",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The Bot's exact name. Needed only when several Bots share the slug.",
+            "in": "query",
+            "name": "member",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The revision the last read gave.",
+            "in": "query",
+            "name": "revision",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotMcpServerDeleted"
+                }
+              }
+            },
+            "description": "The server was removed",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotMcpServerDeleted"
+                }
+              }
+            },
+            "description": "The server has left the file and may still be running",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundOwnerBotMcpWrite"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictOwnerBotMcpWrite"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerBotMcpWriteUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Remove one of a Bot's MCP servers (Owner view)",
+        "tags": [
+          "bots"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:manage",
+        "x-crew-spec-operation-id": "delete_v1_crew_owner_bots_slug_mcp_servers_server",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "PUT /api/agents/{name}/capabilities"
+      },
       "get": {
         "description": "Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8084295684, and by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58055#issuecomment-8197126058. One row of GET /v1/crew/owner/bots/{slug}/mcp-servers. 404 not_found when the Bot's file adds no server of that name. 409 bot_file_required when the Bot shares an agent template and has no agent file of its own. 409 invalid_spec when that file is not a valid agent, the safe read refuses it (a link, broken or not, a hard link, over the size limit), or a server's autoApprove in it is not a list of tool names. 503 capabilities_unavailable when the disk fails the read of that file, or of the agent file every Bot's workers share; the message says which. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.",
         "operationId": "getOwnerBotMcpServer",
@@ -19755,6 +21097,119 @@
         "x-crew-status": "available",
         "x-crew-tier": "owner",
         "x-crew-wraps": "GET /api/agents/{name}/capabilities"
+      },
+      "patch": {
+        "description": "Amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918. An absent field stays and null removes it; env and headers merge by name, and null removes that name. autoApprove replaces every approval of this server; a pattern that can cover other servers too stays. A server cannot be renamed. Of a server an enabled app starts, only disabled, disabledTools and autoApprove can be changed. The host owner's credential is required. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.",
+        "operationId": "updateOwnerBotMcpServer",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The Bot's slug, the slug field of its row in GET /v1/crew/owner/bots.",
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The MCP server's name, the name field of its row in GET /v1/crew/owner/bots/{slug}/mcp-servers.",
+            "in": "path",
+            "name": "server",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "The Bot's exact name. Needed only when several Bots share the slug.",
+            "in": "query",
+            "name": "member",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnerBotMcpServerUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerBotMcpServerWritten"
+                }
+              }
+            },
+            "description": "The server as written",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/OwnerUnauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/OwnerForbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundOwnerBotMcpWrite"
+          },
+          "409": {
+            "$ref": "#/components/responses/ConflictOwnerBotMcpWrite"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeNoQuota"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaTypeNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerBotMcpWriteUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Change one of a Bot's MCP servers (Owner view)",
+        "tags": [
+          "bots"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "bots:manage",
+        "x-crew-spec-operation-id": "patch_v1_crew_owner_bots_slug_mcp_servers_server",
+        "x-crew-stability": "experimental",
+        "x-crew-status": "available",
+        "x-crew-tier": "owner",
+        "x-crew-wraps": "PUT /api/agents/{name}/capabilities"
       }
     },
     "/v1/crew/owner/bots/{slug}/restart": {
@@ -23954,6 +25409,7 @@
     "GrantList",
     "GrantRequestList",
     "InputItemList",
+    "OwnerBotMcpServerWritten",
     "ScheduleList",
     "WorkflowRunList"
   ]
