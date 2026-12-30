@@ -4,21 +4,36 @@ All notable changes to KiroCrew are documented in this file.
 
 ## [0.18.0] - 2026-12-28
 
-The desktop app opens much faster, and the agent can keep working while it waits for your approval. In long Kiro Agent chats, Kiro Crew can now summarize older messages while you keep working. A script on the Kiro Crew computer, or a GitHub change that you watch, can now start work in a chat.
+This release is about speed and lower cost. In our tests on an everyday start, your chats appear 1 to 2 seconds after you open the desktop app, and shorter instructions to the model cut the credits for a Kiro Agent task by about 11% on average. The agent can now also work on other parts of your request while a slow command runs or waits for your approval.
 
-### Your chats load first
+### Your chats appear in about 2 seconds
 
-The desktop app now loads your chat list and your open chat first. In our test with 2,500 saved chats, the wait from opening the app to a chat you can use fell from 24 to 2 seconds on Windows, 12 to 2 on Linux and 9 to 1 on a Mac. Later updates are faster too: in our tests, the restart took 6 seconds instead of 128 on Windows, and about 5 instead of 59 on a Mac.
+On an everyday start with 2,500 saved chats, you now see your chats and can type after 2 seconds instead of 24 on Windows, 2 instead of 12 on Linux and 1 instead of 8.5 on a Mac. A restart for an update now takes about 6 seconds instead of 128 on Windows, and about 5 instead of 59 on a Mac. The update from 0.17 itself still takes longer, in our test about 53 seconds on Windows, and the first start after an update can take about 7 seconds on a Mac.
+
+### The agent works while a slow step runs
+
+While a test, a deploy or a review is still running, the agent can now do the parts of your request that do not need its result. It can also start slow commands that do not depend on each other at the same time. If you want it to wait, tell it so in the chat.
+
+- **More work during the wait**: in our tests, the share of chats that used the wait for other work rose from 69% to 97% with Claude Opus 5.5 and from 54% to 97% with Claude Sonnet 5.6. With Auto, the default, it rose from 53% to 67%.
+- **Earlier results**: with Claude Sonnet 5.6, a task that repaired five packages took 135 seconds instead of 191. In a deploy task, the first part of the report was ready after 15 seconds instead of 4 minutes, but the whole task took about as long as before.
+- **What it costs**: this extra work used 2% to 8% more credits for a task on average, depending on the model.
+
+### Shorter instructions, fewer credits
+
+Kiro Crew gives the model its own instructions together with your request, and these are now shorter. This works by itself in every chat.
+
+- **With Kiro Agent**: in our tests on 23 models, a task used about 11% fewer credits on average. The agent completed 95% of the tasks, up from 91%.
+- **With Claude Code**: in our tests on 10 models, a task used about 10% fewer input tokens (pieces of text the model reads) on average, but two models used more. The agent completed 98% of the tasks, up from 93%.
+
+### Skills open with fewer tries
+
+When a task needs one of the skills under Customize > Skills, Kiro Agent now needs fewer tries to open it. In our test, it made 1.3 tool calls on average to open a skill, down from 2.3. Failed calls that used the skill's file location instead of its name in the list fell from 31 to 1 in 64 chats per version.
 
 ### The agent keeps working while you decide
 
 When the agent asks for your approval in a dashboard chat and you do not answer within 30 seconds, it can now usually go on with other work. The request then stays open, and the agent can try that step again when you approve it later. Some approval requests from helper agents (sub-agents) expire after 10 minutes by default.
 
 To make the agent wait two minutes for you in dashboard, Slack and Discord chats, run `kirocrew config set agent.tool_approval_timeout_secs 120` in a terminal on the Kiro Crew computer.
-
-### Less waiting for slow steps
-
-While a test, a deploy or a review is still running, the agent now does the parts of your request that do not need its result. It also starts slow commands that do not depend on each other at the same time. If you want it to wait, tell it so in the chat.
 
 ### Ask the agent to come back later
 
@@ -40,7 +55,7 @@ Turn on Smart notification, which is off by default, under Settings > Notificati
 
 ### In the chat
 
-- **Write during a long command**: when you send a message, Kiro Agent can now move the running command to the background and read your message sooner. To stop this, switch off Move long commands to the background automatically under Settings > Chat > Advanced, then start or resume a chat.
+- **Write during a long command**: when you send a message with Steer, Kiro Agent can now move the running command to the background and read your message sooner. In our test, the answer came after 3 seconds instead of 42. To stop this, switch off Move long commands to the background automatically under Settings > Chat > Advanced, then start or resume a chat.
 - **After your own command**: run a command from the chat with `!` in front of it, or press Run in terminal. On a Mac or Linux, the agent now reads the result and continues by itself. In zsh, the usual shell on a Mac, you may need to send another message before the agent sees the result of a loop, `source` or a command with `$(...)`.
 
 ### Get your settings back
