@@ -43,7 +43,7 @@ from kiro_crew.computer_use import cursor_motion
 from kiro_crew.computer_use.app_identity import (
     REASON_DRIVER_CANNOT_CHECK,
 )
-from kiro_crew.computer_use.backend import ComputerUseBackend, running_refusal
+from kiro_crew.computer_use.backend import ComputerUseBackend, already_open
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
     ANCHOR_UNSET,
@@ -150,7 +150,7 @@ FAKE_APPS: tuple[AppRef, ...] = (FAKE_FILES_APP, FAKE_LOGIN_APP, FAKE_TERMINAL_A
 # ── Launch catalog: INSTALLED but not running ──
 # Deliberately disjoint from ``FAKE_APPS``, because that disjointness is what makes
 # the launch verb's three outcomes distinguishable: a name here and not there is a
-# successful launch, a name there is the already-running refusal, and a name in
+# successful launch, a name there answers with its open window, and a name in
 # neither is not-installed. A single shared list could not express the first.
 FAKE_DRAW_APP = AppRef(
     name="Fake Draw",
@@ -424,7 +424,7 @@ class FakeComputerUseBackend(ComputerUseBackend):
           MOVES the app into ``apps`` so a follow-up ``computer_get_state`` finds the
           window that was just opened. Without that move a test could not tell a
           launch that worked from one that reported success and produced nothing;
-        * a name already in ``apps`` is the already-running refusal;
+        * a name already in ``apps`` answers with that window and starts nothing;
         * a name in neither is the not-installed refusal.
 
         ``launched_with_window`` lets a test drive the third real outcome — the
@@ -442,7 +442,10 @@ class FakeComputerUseBackend(ComputerUseBackend):
             )
         for app in self.apps:
             if needle in app.name.lower() or needle in app.bundle_id.lower():
-                return running_refusal(app.name, app)
+                refusal = refuse_launched(app) if refuse_launched is not None else None
+                if refusal:
+                    return DriverResult(ok=False, text=refusal)
+                return already_open(app.name, app)
         match = next((ref for ref in self.launchable if needle in ref.name.lower()), None)
         if match is not None and permit is not None:
             # The RESOLVED identity, mirroring ``backend.run_launch``: the fake exists so

@@ -24,7 +24,7 @@ from computer_use_identity_helpers import FRAME_HOST, stage_program_files
 
 from kiro_crew.computer_use import apps_windows, launch_windows
 from kiro_crew.computer_use import windows_ffi as ffi
-from kiro_crew.computer_use.backend import RunningResult
+from kiro_crew.computer_use.backend import AlreadyOpen
 from kiro_crew.computer_use.types import (
     ERR_LAUNCH_RUNNING_PARKED,
     TOOL_LIST_APPS,
@@ -266,15 +266,15 @@ class TestTheLaunchVerbRefusesASecondCopy:
         assert spawned == [], "a second copy was started"
         # Not the on-screen refusal: the dispatcher reads the window that one carries,
         # and nothing may read a window the operator cannot see.
-        assert not isinstance(result, RunningResult)
+        assert not isinstance(result, AlreadyOpen)
         assert result.app is None
 
-    def test_an_on_screen_window_still_gets_the_on_screen_refusal(self, monkeypatch) -> None:
+    def test_a_window_on_screen_is_the_answer(self, monkeypatch) -> None:
         spawned = self._launcher(monkeypatch)
         _windows(monkeypatch, _info(hwnd=1))
         result = WindowsBackend().launch_app("notepad")
-        assert isinstance(result, RunningResult)
-        assert result.running is not None and result.running.window_id == 1
+        assert isinstance(result, AlreadyOpen)
+        assert result.app is not None and result.app.window_id == 1
         assert spawned == []
 
     def test_an_app_with_no_window_is_launched_once(self, monkeypatch) -> None:

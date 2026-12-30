@@ -515,7 +515,12 @@ def _walker_expression(method: str, *args: Any) -> str:
 
 
 async def _page(
-    ctx: OpContext, method: str, *args: Any, frame_refs: bool = True, long: bool = False
+    ctx: OpContext,
+    method: str,
+    *args: Any,
+    frame_refs: bool = True,
+    long: bool = False,
+    through: str = "",
 ) -> Any:
     """Call one method of the walker in the page: the ONLY use of the ``js`` and
     ``js_isolated`` helpers (:data:`PAGE_WORLD_METHODS` run in the first, the rest,
@@ -529,6 +534,7 @@ async def _page(
     be read. With ``frame_refs=False``, arguments stay literal top-document
     values, even when a CSS selector has the shape of a frame ref. With *long*
     a field over its cap is a ``frames.LongText``, which its reader turns into text.
+    *through* names a function in the page that the tab's answer goes through first.
     """
     if method not in ("stamp", "state"):
         refused = await _refuse_current_url(ctx)
@@ -564,9 +570,10 @@ async def _page(
         counted = await _guard_count(ctx, method)
         return 1 if counted is None else counted
     helper = "js" if method in PAGE_WORLD_METHODS else "js_isolated"
-    value = await walker_answer(
-        await ctx.helper(helper, expression=_walker_expression(method, *args)), long
-    )
+    expression = _walker_expression(method, *args)
+    if through:
+        expression = f"{through}({expression})"
+    value = await walker_answer(await ctx.helper(helper, expression=expression), long)
     if (
         method == "activeField"
         and isinstance(value, dict)
@@ -870,9 +877,12 @@ def fit_outline(outline: str, cap: int = TEXT_CAP) -> tuple[str, int]:
 
 
 async def _snapshot(ctx: OpContext, _args: dict[str, Any]) -> dict[str, Any]:
+    from kiro_crew.browser_harness import ref_again  # at call time: it imports this module
+
     await _step(ctx, "Read the page")
     await _arm_console(ctx)
-    data = await _page(ctx, "snapshot", long=True)
+    await ref_again.ready(ctx)
+    data = await _page(ctx, "snapshot", long=True, through=ref_again.NOTED)
     if not isinstance(data, dict) or not isinstance(data.get("nodes"), list):
         return refusal("snapshot_error", "snapshot walker returned no data")
     nodes = shown_text(await _with_frames(ctx, data["nodes"]))
@@ -1177,10 +1187,11 @@ async def _paste(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
         # not take it gets the plain text the way ``type`` puts it there. The page's
         # handler may have moved focus, so the ref is focused again (or, with none,
         # whatever holds focus is judged) before the text lands.
-        field = await _focus_field(ctx, ref)
+        done, after_input = "the page had the paste event", _checks().after_input
+        field = await after_input(_focus_field(ctx, ref), done)
         if not field["ok"]:
             return field
-        refused = await _type_text(ctx, text, ref)
+        refused = await after_input(_type_text(ctx, text, ref), done)
         if refused is not None:
             return refused
         secret = secret or field["secret"]
@@ -1901,7 +1912,9 @@ async def run_op(op: str, args: dict[str, Any], ctx: OpContext) -> dict[str, Any
         nonlocal before
         if reporting:
             before = await _census_before(c)
-        return await handler(c, a)
+        from kiro_crew.browser_harness import ref_again
+
+        return await ref_again.run(c, op, a, lambda: handler(c, a))
 
     try:
         # Navigation/new tabs must still be able to leave a refused page.

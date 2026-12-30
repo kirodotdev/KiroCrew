@@ -594,6 +594,9 @@ def _settle(op: str, status: int | None, payload: Any) -> str | None:
         # A refusal or failure can carry the route's popup notice too: it is the
         # one answer that reports the tab move, so it must reach the agent.
         note = _redacted(_popup_note(payload))[:_RESULT_CAP]
+        if isinstance(payload.get("snapshot"), str):
+            # The page as it is now, whose refs the next op can use. It has the notice.
+            note = f"\n{_result_text('snapshot', payload)}"
         return (
             _error_text(str(payload.get("code") or ""), str(payload.get("error") or ""))
             + note

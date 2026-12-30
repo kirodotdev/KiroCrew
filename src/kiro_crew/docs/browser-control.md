@@ -128,6 +128,12 @@ that is shown inside such a page the agent can click by position only: typing, s
 acting on a listed element could move the page around it. The agent can open the approved
 page itself in the tab and work there.
 
+A page can draw a part of itself anew while the agent works. When the agent then acts on
+an element it read before, that element is found again if it is the only one like it in
+the same place: the same page and heading, the same words in it and around it. When it is
+not, nothing is sent, and the agent gets the page as it is now with the answer. The same
+goes for the first step after a popup opened or closed.
+
 A screenshot takes optional arguments: `full` for the whole scrollable page,
 `ref` for one element, `region` (`[x, y, width, height]`, the same pixels a
 click uses) for a box magnified up to four times so small text is readable, and

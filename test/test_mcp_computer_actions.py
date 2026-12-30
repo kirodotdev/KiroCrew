@@ -800,20 +800,18 @@ class TestTheSkillContractMatchesTheRuntime:
             f"gets an error, not a result: {offenders}"
         )
 
-    def test_the_skill_documents_the_truncated_screenshot_suppression(self):
+    def test_the_skill_documents_the_unchecked_window(self):
         """Every non-failure message the model can see belongs in the skill's table.
 
-        A screenshot suppressed on a truncated walk is routine for browsers; the skill must
-        quote ``TRUNCATED_WINDOW_NOTE`` so the model reads it as an answer, not a fault.
+        The skill must quote ``UNCHECKED_WINDOW_NOTE`` so the model reads it as an answer,
+        not a fault.
         """
-        from kiro_crew.computer_use.types import TRUNCATED_WINDOW_NOTE
+        from kiro_crew.computer_use.types import UNCHECKED_WINDOW_NOTE
 
         text = skill_text(self._SKILL)
         # The distinctive opening clause, not the whole sentence: the table wraps it.
-        head = TRUNCATED_WINDOW_NOTE.split(",")[0]
+        head = UNCHECKED_WINDOW_NOTE.split(", so ")[0]
         assert head in text, f"SKILL.md does not document the {head!r} response"
-        # And the remedy the model can actually act on.
-        assert "max_tree_nodes" in TRUNCATED_WINDOW_NOTE
 
 
 def _pin_platform(monkeypatch: pytest.MonkeyPatch, *, windows: bool) -> None:

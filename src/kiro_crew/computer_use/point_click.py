@@ -9,16 +9,11 @@ path it runs for an ``element_index``: the drift check against a fresh walk, the
 backend's press. A backend whose role set is empty (macOS, Linux, the fake) is never
 asked, so its ``auto`` handling is unchanged.
 
-Platform-free. Four facts decide the answer, and each miss refuses by name with
+Platform-free. Three facts decide the answer, and each miss refuses by name with
 nothing sent:
 
-* **The tree is the session's CACHED, unexpired snapshot** (``service.cached``), so
-  the point is matched against what the model was shown. A fresh walk here would let
-  it press a control it never saw; no state, or an expired one, refuses with the
-  ordinary "call computer_get_state" text.
-* **The window has not moved or resized.** Element frames are window-local, so the
-  point is offset by the window's origin, and a live origin that differs from the one
-  the walk read puts the point over a different control. Unknown bounds refuse too.
+* **The point is on what the model saw there** (``service.aim``), and the tree is the
+  walk that says so, made just now.
 * **The control is the one the backend's LIVE hit test finds at the point**
   (``ComputerUseBackend.point_target``), never one chosen from the snapshot's
   rectangles: only the hit test knows which of two overlapping controls is drawn on
@@ -29,9 +24,7 @@ nothing sent:
   (a tab item around the content panel the point is on), so such a hit refuses as no
   control there. Exactly one record has to match: none refuses as not indexed (or as
   cut off, when the walk was truncated), and several refuse as ambiguous, because a
-  look-alike in the same place cannot be told apart from the record. The live frame is
-  what the drift check lacks, so a control that moved since the snapshot refuses
-  instead of matching. A disabled hit refuses with the disabled text, and a secure
+  look-alike in the same place cannot be told apart from the record. A disabled hit refuses with the disabled text, and a secure
   record is never pressed from a point.
 
 Nothing here yields a pointer-moving method: a resolved request is always
@@ -54,6 +47,7 @@ from kiro_crew.computer_use.types import (
     ClickRequest,
     ComputerUseError,
     ElementRec,
+    Snapshot,
 )
 
 if TYPE_CHECKING:
@@ -67,24 +61,12 @@ ERR_NO_CONTROL_AT_POINT = (
     "no control under ({x}, {y}) in the last computer_get_state of '{app}': "
     "address it by element_index, or name click_method 'global' to move the real cursor"
 )
-ERR_POINT_WINDOW_MOVED = (
-    "the window of '{app}' moved or resized since the last computer_get_state, so "
-    "({x}, {y}) may no longer be over the control it was. Call computer_get_state "
-    "again, then click by element_index or at the new point"
-)
-ERR_POINT_BOUNDS_UNKNOWN = (
-    "the position of the window of '{app}' could not be read, so ({x}, {y}) cannot be "
-    "matched to a control from computer_get_state. Address the control by "
-    "element_index"
-)
-#: The control on top is not a record of the last walk where it is now: it appeared,
-#: moved or changed since. The Windows check at the press has its own text
+#: The control on top is not a record of the walk: it appeared or moved since. The Windows check at the press has its own text
 #: (``point_hit_windows.ERR_POINT_NOW_ANOTHER``).
 ERR_POINT_NOT_INDEXED = (
-    "the control under ({x}, {y}) in '{app}' is not where the last computer_get_state "
-    "showed it (it appeared, moved or changed since), so nothing was sent. Call "
-    "computer_get_state again, then address it by element_index, or name click_method "
-    "'global' to move the real cursor"
+    "the control under ({x}, {y}) in '{app}' appeared or moved just now, so nothing was "
+    "sent. Call computer_get_state again, then address it by element_index, or name "
+    "click_method 'global' to move the real cursor"
 )
 #: The walk was cut off, so the control on top may be past the cut. A larger budget
 #: may not reach it either, which is why the text ends on ``global``.
@@ -159,16 +141,15 @@ def matches(elements: "tuple[ElementRec, ...]", hit: PointHit) -> "tuple[Element
 
 
 def resolve(
-    svc: "ComputerUseService", app: AppRef, req: ClickRequest, *, session_key: str
+    svc: "ComputerUseService", app: AppRef, req: ClickRequest, snap: Snapshot
 ) -> "tuple[ElementRec, ClickRequest] | None":
     """The control a coordinate ``auto`` click presses, and the request that presses it.
 
-    ``None`` when *req* is not such a click on this backend, so the caller keeps
-    its own path: only the caller's own ``auto`` (``requested_method``) qualifies, so a
+    *snap* is the walk that placed *req*'s point (``service.aim``). ``None`` when *req* is
+    not such a click on this backend, so the caller keeps its own path: only the caller's own ``auto`` (``requested_method``) qualifies, so a
     named method keeps its route, and only a left single or double click, so any other
-    button or count keeps the backend's ``auto`` handling. Raises :class:`StaleIndex`
-    for no or expired state and :class:`ComputerUseError` for every other miss; both
-    read as refusals.
+    button or count keeps the backend's ``auto`` handling. Raises
+    :class:`ComputerUseError` for every miss.
     """
     roles = svc.point_click_roles()
     point = req.point
@@ -180,18 +161,14 @@ def resolve(
         or req.count not in POINT_CLICK_COUNTS
     ):
         return None
-    snap = svc.cached(app, session_key=session_key)
     x, y = point
     label = app.bundle_id or app.name
-    live = svc.window_bounds(app)
-    if live is None or snap.window_bounds is None:
-        raise ComputerUseError(ERR_POINT_BOUNDS_UNKNOWN.format(app=label, x=int(x), y=int(y)))
-    if tuple(live) != tuple(snap.window_bounds):
-        raise ComputerUseError(ERR_POINT_WINDOW_MOVED.format(app=label, x=int(x), y=int(y)))
-    hit = svc.point_target(app, point, origin=snap.window_bounds)
+    origin = snap.window_bounds
+    assert origin is not None  # the point was placed in it
+    hit = svc.point_target(app, point, origin=origin)
     if isinstance(hit, str):
         raise ComputerUseError(hit)
-    if not holds(hit.frame, (x - live[0], y - live[1])):
+    if not holds(hit.frame, (x - origin[0], y - origin[1])):
         raise ComputerUseError(ERR_NO_CONTROL_AT_POINT.format(app=label, x=int(x), y=int(y)))
     found = matches(snap.elements, hit)
     if not found:
@@ -219,10 +196,8 @@ def resolve(
 __all__ = [
     "ERR_NO_CONTROL_AT_POINT",
     "ERR_POINT_AMBIGUOUS",
-    "ERR_POINT_BOUNDS_UNKNOWN",
     "ERR_POINT_NOT_INDEXED",
     "ERR_POINT_TRUNCATED",
-    "ERR_POINT_WINDOW_MOVED",
     "POINT_CLICK_COUNTS",
     "PointHit",
     "describe",

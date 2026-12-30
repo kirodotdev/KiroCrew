@@ -455,8 +455,6 @@ class WindowsBackend(ComputerUseBackend):
     #: ``hwnd_owns_point`` check to its last ``SendInput`` call, so two sessions never
     #: interleave on the one cursor.
     serializes_real_pointer = True
-    #: Every element verb's lookup compares the record it finds first (``_addressed``).
-    lookup_checks_drift = True
     #: Rows keep their index across walks of an unchanged window (``refresh_diff``).
     diffs_refresh = True
     #: A left single or double ``auto`` click at a point presses the indexed control of
@@ -745,8 +743,7 @@ class WindowsBackend(ComputerUseBackend):
         model's snapshot used (see :meth:`_action_budget` for what is taken from it).
 
         It yields the live element, or the drift refusal (a ``DriverResult``), which
-        the verb returns with nothing performed: this lookup is the drift check
-        (``lookup_checks_drift``, see ``snapshot_windows.addressed``).
+        the verb returns with nothing performed (see ``snapshot_windows.addressed``).
 
         ``for_write`` asks for the LIVE secure re-read (see
         ``snapshot_windows.addressed``). Every verb that writes text or moves

@@ -29,7 +29,12 @@ def _ran_steps_refusal(result: dict[str, Any], index: int) -> dict[str, Any]:
     """A step's own refusal, its index in front of its error and as ``step``."""
     prefix = f"step {index} (counting from 0; the steps before it ran)"
     error = result.get("error")
-    return {**result, "error": f"{prefix}: {error}" if error else prefix, "step": index}
+    return {
+        **result,
+        "error": f"{prefix}: {error}" if error else prefix,
+        "step": index,
+        "sent": True,
+    }
 
 
 def _step_shape_error(step: Any) -> str | None:

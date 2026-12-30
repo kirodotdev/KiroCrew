@@ -16,7 +16,6 @@ from __future__ import annotations
 from kiro_crew.computer_use.types import (
     MAX_TREE_NODES_LIMIT,
     TRUNCATED_NOTE,
-    TRUNCATED_WINDOW_NOTE,
     Snapshot,
 )
 
@@ -61,13 +60,6 @@ _NOTES = {
 ROWS_NOTE = (
     "[{rows} list rows that are scrolled out of view are not shown: this app is slow to list "
     "them. They are out of view, not gone. Scroll the list with computer_scroll to read others]"
-)
-#: The screenshot note for a cut that a larger budget does not lift. The tree's own
-#: truncation note says what does.
-CUT_WINDOW_NOTE = (
-    "Screenshot suppressed: the accessibility tree was truncated, so this window "
-    "cannot be confirmed free of a secure (password) field. The tree's truncation "
-    "note says why it was cut."
 )
 
 
@@ -124,10 +116,3 @@ def _cut_note(snap: Snapshot, *, response_cut: bool) -> str:
         return _NODES_NOTE.format(count=count, remedy=remedy)
     note = _NOTES.get(snap.walk_stop, TRUNCATED_NOTE)
     return note.format(count=count, pending=snap.walk_pending)
-
-
-def window_note(snap: Snapshot) -> str:
-    """The screenshot note for a truncated walk, by whether a larger budget helps."""
-    if snap.walk_stop in _NOTES:
-        return CUT_WINDOW_NOTE
-    return TRUNCATED_WINDOW_NOTE

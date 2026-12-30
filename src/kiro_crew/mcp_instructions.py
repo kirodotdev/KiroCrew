@@ -135,13 +135,13 @@ COMPUTER = (
     '`click_method: "global"` is the one click that uses real input, so it moves the '
     "pointer and brings the window forward. You must ask for it BY NAME (`auto` "
     "never picks it), so name it only "
-    "when a background action was refused or a click has to be physically real, and "
-    "tell the user before you do. When the app has no window yet, "
+    "when a background action was refused or a click has to be physically real. "
+    "When the app has no window yet, "
     '`computer_launch_app(app="Calculator")` opens it and returns the new window\'s '
     "tree, so no separate `computer_get_state` call is needed — give the OS's own app "
     "NAME, never a path or a command line, and never call it twice for one app (a cold "
     "start can take ten seconds). When the app already has a window, no second copy is "
-    "opened: the refusal names that window and carries its tree to act on. "
+    "opened: the result names that window and carries its tree to act on. "
     "`computer_list_apps()` lists what currently has an on-screen window when you do not "
     "know how the user names an app.\n"
     "When a screenshot is "

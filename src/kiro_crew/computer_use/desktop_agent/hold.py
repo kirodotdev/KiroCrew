@@ -66,16 +66,16 @@ decide it, and then decides it itself before it answers. A decision that breaks
 there pauses the run.
 
 **The pointer rule.** A desktop session's verb whose resolved method moves the
-pointer is refused while any of the person's input, mouse moves included
+pointer waits while any of the person's input, mouse moves included
 (:data:`POINTER_RULE_EVENT_TYPES`), is under :data:`POINTER_IDLE_SECS` old, and while
-another pointer-moving call, of any session, is still in flight
-(:data:`REFUSAL_POINTER_BUSY`). A failed read refuses.
+another pointer-moving call, of any session, is still in flight. One that has waited
+:data:`POINTER_WAIT_SECS` is refused. A failed read counts as input.
 
 **The click behind.** A single or double left click with the real pointer on an app that
-is not in front is refused (:data:`REFUSAL_CLICK_BEHIND`) until the request has tried
-``sky_click`` on that window (:attr:`RunState.sky_clicked`): it would take the person's
-mouse and bring the app over what they are doing, and ``sky_click`` does neither. Every
-ask starts with none tried.
+is not in front would take the person's mouse and bring the app over what they are doing.
+``sky_click`` does neither, so ``tools`` sends such a click that way first
+(:attr:`RunState.sky_clicked`), and with the real pointer only when it is asked for once
+more. Every ask starts with none tried.
 
 **The gateway's own input.** A ``global`` click or drag posts real events to the HID
 event tap, so its own button downs and drags show in the same idle times (measured: a
@@ -148,23 +148,13 @@ REFUSAL_NOT_RUNNING = (
     "The person can ask again from the Ask Kiro Crew panel."
 )
 REFUSAL_PERSON_ACTIVE = (
-    "The person is using the mouse or keyboard, so this pointer-moving call was not "
+    "The person kept using the mouse or keyboard, so this pointer-moving call was not "
     "sent. Use the accessibility or app_post method, or try again in a moment."
 )
 REFUSAL_POINTER_BUSY = (
     "Another call is moving the pointer, so this pointer-moving call was not sent. "
     "Use the accessibility or app_post method, or try again in a moment."
 )
-REFUSAL_CLICK_BEHIND = (
-    "This app is not in front, so the real mouse was not used: it would bring the app over "
-    'what the person is doing. Click the same point with click_method "sky_click", which '
-    "reaches a window behind others, or use the keyboard: arrow keys, `home` and `end` with "
-    "computer_press_key."
-)
-#: The same when the app did not say.
-REFUSAL_CLICK_UNSURE = REFUSAL_CLICK_BEHIND.replace(
-    "This app is not in front, so", "Could not tell whether this app is in front, so"
-).replace("it would bring", "it could bring")
 
 # ``CGEventType`` values (CoreGraphics ``CGEventTypes.h``).
 CG_EVENT_LEFT_MOUSE_DOWN = 1
@@ -185,7 +175,7 @@ TAKEOVER_EVENT_TYPES: tuple[int, ...] = (
     CG_EVENT_OTHER_MOUSE_DOWN,
     CG_EVENT_SCROLL_WHEEL,
 )
-#: What refuses a pointer-moving verb: all of the above, and the mouse moving.
+#: What a pointer-moving verb waits for: all of the above, and the mouse moving.
 POINTER_RULE_EVENT_TYPES: tuple[int, ...] = TAKEOVER_EVENT_TYPES + (
     CG_EVENT_MOUSE_MOVED,
     CG_EVENT_LEFT_MOUSE_DRAGGED,
@@ -207,6 +197,8 @@ OWN_INPUT_EVENT_TYPES: frozenset[int] = frozenset(
 
 POLL_INTERVAL_SECS = 0.075
 POINTER_IDLE_SECS = 1.0
+#: How long a pointer-moving call waits for the person's hands to leave the mouse.
+POINTER_WAIT_SECS = 3.0
 #: How far from a post's own moments the time its idle time names may sit: the HID
 #: system takes the event in just after ``CGEventPost`` returns (measured on macOS 26:
 #: 0.04 to 7 ms after the call began), and a read rounds.
@@ -329,11 +321,12 @@ class Hold:
         clock: "Clock | None" = None,
         interval: float = POLL_INTERVAL_SECS,
         settle_wait: "SettleWait | None" = None,
+        wait: "Callable[[float], None]" = time.sleep,
     ) -> None:
         self._idle_reader: IdleReader = idle_reader or _read_idle
         self._frontmost: FrontmostProbe = frontmost or _probe_frontmost
         self._clock: Clock = clock or time.monotonic
-        self._interval = interval
+        self._interval, self._wait = interval, wait
         self._lock = threading.Lock()
         #: Notified whenever settling input is decided or the run leaves ``running``.
         self._decided = threading.Condition(self._lock)
@@ -406,6 +399,17 @@ class Hold:
         except Exception:
             return False
         return all(0 <= seconds < float("inf") for seconds in idle)
+
+    def pointer_wait(self) -> "str | None":
+        """BLOCKING, for :data:`POINTER_WAIT_SECS` at most. ``None`` once the pointer is free,
+        else :meth:`pointer_refusal`'s last answer. A run that ended ends the wait."""
+        started = self._clock()
+        while (refusal := self.pointer_refusal()) is not None:
+            waited = self._clock() - started
+            if waited >= POINTER_WAIT_SECS or self._state.state != RUN_RUNNING:
+                break
+            self._wait(self._interval)
+        return refusal
 
     def pointer_refusal(self) -> "str | None":
         """:data:`REFUSAL_PERSON_ACTIVE` while the person's input is under a second old.
@@ -964,8 +968,6 @@ __all__ = [
     "REASON_PERSON",
     "REASON_TAKEOVER",
     "REASON_UNREADABLE",
-    "REFUSAL_CLICK_BEHIND",
-    "REFUSAL_CLICK_UNSURE",
     "REFUSAL_CODE_NOT_RUNNING",
     "REFUSAL_NOT_RUNNING",
     "REFUSAL_PAUSED",

@@ -202,6 +202,10 @@ DEFAULT_MAX_TREE_NODES = 1200
 MAX_TREE_NODES_LIMIT = 5000
 DEFAULT_MAX_TREE_DEPTH = 64
 MAX_TREE_DEPTH_LIMIT = 128
+# How far the walk for the password check goes in a window whose tree was cut. Not an
+# argument of any tool: it stands for "to the end", and an app's own time limit ends it.
+CHECK_MAX_NODES = 50_000
+CHECK_MAX_DEPTH = 1_000
 DEFAULT_TEXT_LIMIT = 500
 MAX_TEXT_LIMIT = 20000
 MAX_ELEMENT_INDEX = 5000

@@ -78,6 +78,7 @@ from kiro_crew.computer_use.types import (
     AX_VISIBLE_CHILDREN,
     AX_WINDOW,
     AX_WINDOWS,
+    CHECK_MAX_NODES,
     ELIDABLE_ROLES,
     MAX_TREE_DEPTH_LIMIT,
     MAX_TREE_NODES_LIMIT,
@@ -1253,6 +1254,10 @@ def _walk(
     listed with its cells. The lookup walks the same way, so an index names the same
     element in both.
 
+    **A walk for the password check** (``req.check_only``) reads the role and the subrole of
+    every node and records none, up to :data:`CHECK_MAX_NODES`, every child of a node too.
+    A list read in view only does not cut it: no picture shows the rows out of view.
+
     Structural containers with no text of their own are ELIDED — they consume
     neither an index nor a rendered line — but their children are still visited at
     the parent's depth. A real Finder tree is mostly ``AXGroup`` scaffolding, and
@@ -1298,6 +1303,9 @@ def _walk(
     saw_secure = False
     saw_web_area = False
     visited = 0
+    most, most_children = MAX_TREE_NODES_LIMIT, MAX_CHILDREN_PER_NODE
+    if req.check_only:
+        most = most_children = CHECK_MAX_NODES
 
     def read_children(element: object, role: str = "") -> list:
         """Children of *element* across every child collection, deduplicated.
@@ -1351,21 +1359,22 @@ def _walk(
         nonlocal truncated, capped
         merged: list = []
         for name in _child_attribute_order(role):
-            if len(merged) >= MAX_CHILDREN_PER_NODE:
+            if len(merged) >= most_children:
                 # The merged cap is already reached; do not even read the remaining
                 # collections. ``truncated`` is set below.
                 break
-            found = macos_ffi.ax_retained_elements(element, name, limit=MAX_CHILDREN_PER_NODE)
+            found = macos_ffi.ax_retained_elements(element, name, limit=most_children)
             if not merged:
                 # FIRST non-empty collection: nothing to compare against, so the
                 # dedup scan is skipped entirely. This is the overwhelmingly common
                 # shape — almost every node has children in exactly one collection —
                 # and it keeps the pairwise comparison below off the hot path.
-                merged = found[:MAX_CHILDREN_PER_NODE]
-                macos_ffi.release_all(found[MAX_CHILDREN_PER_NODE:])
+                merged = found[:most_children]
+                macos_ffi.release_all(found[most_children:])
                 continue
-            merged.extend(_dedup_against(merged, found))
-        if len(merged) >= MAX_CHILDREN_PER_NODE:
+            # The check may look at a row twice; to compare thousands takes longer.
+            merged.extend(found if req.check_only else _dedup_against(merged, found))
+        if len(merged) >= most_children:
             truncated = True
             capped = True
         return _drop_self_references(element, merged)
@@ -1442,26 +1451,28 @@ def _walk(
                     # Keep walking cheaply (role+subrole only, no record) so the
                     # secure scan still covers the whole window.
                     depth_truncated = True
-                    if visited >= MAX_TREE_NODES_LIMIT:
+                    if visited >= most:
                         continue
                     visited += 1
                     for child in reversed(read_children(element, role)):
                         stack.append((child, depth + 1, True, None, 0))
                     continue
-                if len(records) + held >= req.max_nodes:
+                if req.check_only or len(records) + held >= req.max_nodes:
                     # The REPORT is full, but do not stop walking: keep descending
                     # (cheaply — role+subrole only, no value/actions read and no
                     # record built) so ``saw_secure`` still covers the part of the
                     # window that did not fit. Stopping here is what let a password
                     # field past ``max_nodes`` leave the window's pixels capturable.
-                    # Bounded by ``MAX_TREE_NODES_LIMIT`` so a hostile tree cannot
-                    # make this scan unbounded.
-                    truncated = True
-                    full = True
-                    if visited >= MAX_TREE_NODES_LIMIT:
+                    # Bounded by ``most`` so a hostile tree cannot make this scan
+                    # unbounded.
+                    full = full or not req.check_only
+                    truncated = truncated or full
+                    if visited >= most:
+                        truncated = True
                         break
                     visited += 1
-                    for child in reversed(read_children(element, role)):
+                    rows = items.in_view(element, role, "") if req.check_only else None
+                    for child in reversed(read_children(element, role) if rows is None else rows):
                         stack.append((child, depth + 1, True, None, 0))
                     continue
                 visited += 1
@@ -1547,6 +1558,8 @@ def _walk(
             finally:
                 if release_me:
                     macos_ffi.release_all([element])
+        # A row's children can be the last read that no answer came to.
+        truncated = truncated or (req.check_only and macos_ffi.ax_read_failed())
     except item_list_macos.ListChanged:
         # An index from before names nothing here, as when no element is at it.
         truncated = True
@@ -1558,7 +1571,7 @@ def _walk(
         tuple(records),
         WalkStats(
             visited=visited,
-            truncated=truncated or bool(items.unread),
+            truncated=truncated or (bool(items.unread) and not req.check_only),
             depth_truncated=depth_truncated,
             saw_secure=saw_secure,
             time_truncated=time_truncated,

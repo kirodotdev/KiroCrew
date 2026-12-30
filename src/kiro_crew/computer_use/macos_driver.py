@@ -245,16 +245,13 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
     #: and the pid-routed ones by the window's rect
     #: (``point_refusals_macos.outside_target_window``).
     confines_points_natively = True
-    #: A coordinate gesture is aimed from this session's snapshot of the window and
-    #: refused once :meth:`window_bounds` differs from the rect it recorded.
+    #: A coordinate gesture is aimed from this session's snapshot of the window.
     binds_points_to_snapshot = True
     #: A ``global`` click or drag holds the process's pointer lane from the
     #: ``point_verdict`` window-list read to its last posted event, so the guard's one
     #: snapshot is the screen the gesture is posted to and two sessions never
     #: interleave on the one cursor.
     serializes_real_pointer = True
-    #: Every element verb's lookup compares the record it finds first (``_addressed``).
-    lookup_checks_drift = True
     #: Rows keep their index across walks of an unchanged window (``refresh_diff``).
     diffs_refresh = True
 
@@ -1251,8 +1248,8 @@ def _addressed(
     *budget* is the walk the model's snapshot used, so the lookup numbers the tree
     the way the model was shown it (see ``snapshot_macos.resolve_element``).
 
-    **This is the drift check** for this backend (``lookup_checks_drift``): the
-    service makes no walk of its own. Before the caller acts, ``render.fingerprint``
+    **The last look before the act.** ``service.recognise`` found the element in a walk
+    of its own a moment ago. Before the caller acts, ``render.fingerprint``
     of the record found at the index must equal the addressed one's. When it does
     not, or no element is found there, the caller gets ``lookup_drift.refused``
     (``isinstance(element, DriverResult)``) and returns it, having performed

@@ -1,22 +1,18 @@
-"""The Windows element lookup is the drift check, so the service makes no walk for it.
+"""The Windows element lookup looks once more, on the element the action would reach.
 
-Before every element action the service re-walked the window to compare the record at
-the index with the one the model was shown, and then the driver walked it again to the
-element's position. The Windows driver declares ``lookup_checks_drift``: its lookup
-(``snapshot_windows.addressed``) compares ``render.fingerprint`` of the element at the
-position with the addressed record before any pattern call, and on a mismatch or a
-missing position performs nothing and returns ``lookup_drift.refused``. What these
+Before every element action the service walks the window again and finds in it what the
+model was shown (``test_computer_use_recognise.py``). The driver then walks to that
+element's position itself, and its lookup (``snapshot_windows.addressed``) compares
+``render.fingerprint`` of the element there before any pattern call: on a mismatch or a
+missing position it performs nothing and returns ``lookup_drift.refused``. What these
 tests pin:
 
-* the service makes no walk for the Windows driver, so an element action walks the
-  window twice through the dispatcher (the lookup and the refresh), not three times;
 * a drifted element is refused for every element verb with the record now there, and
   no pattern, focus write or input is sent;
-* through the dispatcher the refusal is the drift text naming both records, the
-  snapshot is dropped, and the window read again for the refusal takes its place;
+* through the dispatcher an element that went to another place is acted on there, and one
+  that is another now is refused, with the window read again for the refusal;
 * a secure control now at the position is named by its role, as a snapshot names it;
-* the input-target policy runs first, so a secure field that also drifted gets the
-  secure-field refusal; nothing acts either way.
+* a secure field gets the secure-field refusal.
 
 The real ``build_snapshot``, ``addressed`` and ``walk_bounded`` run over the fake COM
 from ``test_computer_use_windows_lookup_stop.py``.
@@ -49,15 +45,12 @@ from kiro_crew.computer_use import snapshot_windows as S
 from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use import windows_desktop, windows_driver
 from kiro_crew.computer_use import windows_ffi as ffi
-from kiro_crew.computer_use.index import SnapshotIndex
-from kiro_crew.computer_use.service import ComputerUseService
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     ERROR_PREFIX,
     TOOL_CLICK,
     TOOL_GET_STATE,
     TOOL_TYPE_TEXT,
-    AppRef,
     ClickRequest,
     DriverResult,
     ElementRec,
@@ -228,20 +221,6 @@ class TestARowOfALongList:
             assert lookup_drift.fact_of(element) is None
 
 
-class TestTheServiceMakesNoWalkForIt:
-    def test_the_windows_driver_declares_the_check(self) -> None:
-        assert WindowsBackend.lookup_checks_drift is True
-
-    def test_the_drift_check_reads_nothing_before_the_action(self, monkeypatch) -> None:
-        def no_walk(self: WindowsBackend, app: AppRef, req: SnapshotRequest) -> DriverResult:
-            raise AssertionError("the service walked the window for its drift check")
-
-        monkeypatch.setattr(WindowsBackend, "snapshot", no_walk)
-        svc = ComputerUseService(backend=WindowsBackend(), idx=SnapshotIndex())
-        rec = ElementRec(index=0, role="Button", title="Save", walk_position=0)
-        svc.verify_fingerprint(_APP, rec, SnapshotRequest(), session_key="s")
-
-
 class TestTheLookupRefusesWithTheFact:
     @pytest.mark.parametrize("verb", _VERBS)
     def test_a_renamed_control_is_refused_with_nothing_sent(
@@ -356,24 +335,35 @@ def _index_of(title: str) -> int:
 
 
 class TestThroughTheDispatcher:
-    def test_a_click_walks_the_window_twice(
+    def test_a_click_walks_the_window_three_times(
         self, windows: _Node, walks: list[int], acted: list[str]
     ) -> None:
-        """The lookup and the refresh; no walk before them."""
+        """To recognise the element, the lookup and the refresh."""
         out = _dispatch(TOOL_CLICK, app=_APP.name, element_index=_index_of("Save"))
         assert not out.startswith(ERROR_PREFIX), out
-        assert len(walks) == 2
+        assert len(walks) == 3
         assert acted == ["invoke_element"]
 
-    def test_a_drifted_click_is_refused_with_both_records(
+    def test_a_control_that_moved_is_pressed_where_it_is_now(
+        self, windows: _Node, acted: list[str]
+    ) -> None:
+        windows.children[:0] = [_Node("Text", "To"), _Node("Text", "Draft")]
+        _dispatch(TOOL_GET_STATE, app=_APP.name, screenshot=False)
+        index = _index_of("Save")
+        windows.children.insert(0, _Node("Button", "New"))
+        out = _dispatch(TOOL_CLICK, app=_APP.name, element_index=index)
+        assert not out.startswith(ERROR_PREFIX), out
+        assert f"element {index} is element {index + 1} now" in out
+        assert acted == ["invoke_element"]
+
+    def test_a_drifted_click_is_refused_with_the_window_now(
         self, windows: _Node, acted: list[str]
     ) -> None:
         index = _index_of("Save")
         windows.children[0].name = "Delete"
         out = _dispatch(TOOL_CLICK, app=_APP.name, element_index=index)
         assert out.startswith(ERROR_PREFIX), out
-        assert f"element_index {index} changed since the last computer_get_state" in out
-        assert '(was Button "Save", now another Button)' in out
+        assert f'element_index {index} was Button "Save"' in out and "cannot be told" in out
         assert '0 button "Delete"' in out
         assert acted == []
 
@@ -401,17 +391,11 @@ class TestThroughTheDispatcher:
         out = _dispatch(TOOL_CLICK, app=_APP.name, element_index=index)
         assert out.startswith(ERROR_PREFIX), out
         assert line[8:30] not in out
-        assert "now another Button)" in out
         assert acted == []
 
-    def test_a_secure_field_that_drifted_gets_the_secure_refusal(
-        self, windows: _Node, acted: list[str]
-    ) -> None:
-        """The input-target policy runs before the action, and so before the check."""
+    def test_a_secure_field_gets_the_secure_refusal(self, windows: _Node, acted: list[str]) -> None:
         index = _index_of("PIN")
-        windows.children[2].name = "PIN renamed"
         out = _dispatch(TOOL_TYPE_TEXT, app=_APP.name, element_index=index, text="1234")
         assert out.startswith(ERROR_PREFIX), out
-        assert "changed since" not in out
         assert "secure" in out.lower()
         assert acted == []

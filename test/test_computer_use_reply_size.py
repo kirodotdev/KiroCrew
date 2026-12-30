@@ -183,7 +183,7 @@ class TestSixWindows:
         served.serve(_model(shape))
         text = _call(TOOL_GET_STATE, app="Example")
         listed = {int(line.split()[0]) for line in text.splitlines() if line.strip()[:1].isdigit()}
-        snap = cu_index.get_shared_index().held(_model(shape).app.window_key, session_key=_SESSION)
+        snap = cu_index.get_shared_index().get(_model(shape).app.window_key, session_key=_SESSION)
         assert snap is not None
         assert {rec.index for rec in snap.elements} == listed
         left_out = sorted(set(range(len(_elements(shape)))) - listed)

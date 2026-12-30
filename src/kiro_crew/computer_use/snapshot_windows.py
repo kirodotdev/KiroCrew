@@ -54,6 +54,7 @@ from kiro_crew.computer_use import (
     windows_ffi,
 )
 from kiro_crew.computer_use.types import (
+    CHECK_MAX_NODES,
     TRAIT_EDITABLE,
     TRAIT_EXPANDED,
     TRAIT_SELECTED,
@@ -730,8 +731,8 @@ def addressed(
     Only the addressed element has its role and name read, and its secure flag only
     for a write (and, for :func:`addressed_chain`, the path's).
 
-    **This is the drift check** for the Windows driver (``lookup_checks_drift``): the
-    service makes no walk of its own. ``render.fingerprint`` of the element at that
+    **The last look before the act.** ``service.recognise`` found the element in a walk of
+    its own a moment ago. ``render.fingerprint`` of the element at that
     position must equal the addressed record's before the caller acts. When it does
     not, when the walk does not reach that position now, or for a record no Windows
     walk produced (``walk_position`` is -1), the caller gets ``lookup_drift.refused``
@@ -894,17 +895,24 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                     cache,
                     max_nodes=req.max_nodes,
                     max_depth=req.max_depth,
-                    max_children_per_node=MAX_CHILDREN_PER_NODE,
+                    max_children_per_node=(
+                        CHECK_MAX_NODES if req.check_only else MAX_CHILDREN_PER_NODE
+                    ),
                     spends_depth=reads.spends_depth,
                     keeps=reads.keeps,
                 )
                 try:
+                    if req.check_only and not walk.truncated:
+                        saw_secure = any(
+                            _secure_for_role(element, _role_and_name(element, reads)[0])
+                            for element in walk.elements
+                        )
                     index = 0
                     # Per walk position, the listed containers its children sit in,
                     # nearest first. Containment order reaches a parent before its
                     # children, so a child always finds its parent's entry filled.
                     inner: "list[tuple[int, ...]]" = [()] * len(walk.elements)
-                    for at in _containment_order(walk.parents):
+                    for at in () if req.check_only else _containment_order(walk.parents):
                         element = walk.elements[at]
                         parent = walk.parents[at]
                         containers = () if parent is None else inner[parent]

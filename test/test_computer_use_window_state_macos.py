@@ -946,7 +946,7 @@ def test_an_app_with_only_a_refused_window_is_not_launched_again(mac, state):
 
 def test_a_second_launch_says_that_the_app_is_hidden():
     app = AppRef(name="Slides", pid=_PID, window_title="Plan", off_screen=OFF_HIDDEN)
-    assert "which is hidden, so it was NOT launched again" in backend.running_refusal("S", app).text
+    assert "which is hidden; no second copy was started" in backend.already_open("S", app).text
 
 
 def test_no_pointer_motion_is_drawn_for_a_window_nobody_sees(monkeypatch):
@@ -957,5 +957,5 @@ def test_no_pointer_motion_is_drawn_for_a_window_nobody_sees(monkeypatch):
     click = ClickRequest(method=CLICK_METHOD_GLOBAL, point=_POINT)
     drag = DragRequest(start=_POINT, end=(200.0, 300.0), method=CLICK_METHOD_GLOBAL)
     for name, request in ((TOOL_CLICK, click), (TOOL_DRAG, drag)):
-        tools._perform(name, {}, svc, app, None, "", request, budget=_req(), session_key="s")
+        tools._perform(name, {}, svc, app, None, "", request, budget=_req(), aimed_in=None)
     assert drawn == []

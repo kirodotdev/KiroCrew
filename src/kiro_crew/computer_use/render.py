@@ -51,6 +51,7 @@ from kiro_crew.computer_use.types import (
     SELECTION_NOTE,
     TREE_COMPLETE_CLAIM,
     TREE_INDENT,
+    UNCHECKED_WINDOW_NOTE,
     UNLISTED_ACTIONS,
     UNLISTED_APPS_NOTE,
     WINDOW_ORIGIN_NOTE,
@@ -277,7 +278,7 @@ def render_tree(snap: Snapshot, *, text_limit: int) -> RenderedTree:
     image_note = _render_image_note(snap)
     room = TREE_RESPONSE_BUDGET - (reply_length(image_note) + 2 if image_note else 0)
     body, shown = _redacted_tree(snap, room, text_limit=text_limit)
-    if len(shown) < len(snap.elements):
+    if len(shown) < len(snap.elements) or snap.truncated or snap.depth_truncated:
         image_note = image_note.replace(TREE_COMPLETE_CLAIM, "")
     # The image note is appended AFTER the redaction pass, deliberately. This order
     # is load-bearing: ``TestScreenshotNoteStaysOutsideRedaction`` in
@@ -882,31 +883,19 @@ def _render_image_note(snap: Snapshot) -> str:
     there is no reliable way to blank a sub-rectangle of an already-encoded
     JPEG, and a partial redaction that missed would be worse than none.
 
-    A TRUNCATED walk is announced for the same reason: ``capture_macos`` refuses
-    on ``truncated``/``depth_truncated`` because a cut-off walk cannot prove the
-    window holds no secure field ("unknown" behaves as "present"). Truncation is
-    the NORMAL state for a Chromium/Electron window at the shipped 1200-node
-    default, so without this note ``screenshot: true`` on Chrome or Slack would
-    produce no image and no reason — the retry loop these notes exist to prevent.
-    Checked before ``image_path`` so the explanation cannot be skipped, and after
-    ``has_secure`` so a window that is both keeps the more specific reason.
-
-    The truncation note fires **only when an image was actually REQUESTED**, which
-    is what ``walk_budget.want_image`` answers. Every mutating action's refresh
-    walk forces ``want_image=False`` by design, and truncation is routine — so an
-    unconditional note would append "Screenshot suppressed … Re-run with a higher
-    max_tree_nodes" to every successful click on a browser window, advertising the
-    suppression of an image nobody asked for and naming an argument mutating tools
-    do not even accept: the same retry loop pointed the other way. ``None`` (a
-    snapshot a backend built directly, with no budget stamped) keeps the
-    announcement, because there the request is unknown and a spurious note is
-    cheaper than a silent omission.
+    A window whose walk was cut, and that ``service._checked_whole`` could not walk to its
+    end either, is announced for the same reason: it is not known to hold no secure field,
+    and unknown behaves as present. The note fires **only when an image was actually
+    REQUESTED**, which is what ``walk_budget.want_image`` answers: every mutating action's
+    refresh walk forces it off, and cut trees are routine. ``None`` (a snapshot a backend
+    built directly, with no budget stamped) keeps the announcement, because there the
+    request is unknown and a spurious note is cheaper than a silent omission.
 
     A capture that RAN and attached nothing is the third case: the backend stamps
     why on ``image_omitted`` as an ``OMITTED_*`` code (a blank frame, a minimized
     window, a failed capture, encode or spool) and this function picks the note,
     under the same two conditions: after the two refusals above, so a window that is
-    also secure or truncated keeps the more specific reason, and only when an image
+    also secure or unchecked keeps the more specific reason, and only when an image
     was requested. The code is mapped here rather than carried as text because this
     note is appended after redaction (see ``render_tree``), so every line it can
     produce must be one this module owns; an unrecognised code gets the generic
@@ -928,8 +917,8 @@ def _render_image_note(snap: Snapshot) -> str:
         return NO_CAPTURE_ROUTE_CUT_NOTE if cut else NO_CAPTURE_ROUTE_NOTE
     if snap.has_secure:
         return SECURE_WINDOW_NOTE
-    if not snap.image_path and cut and requested:
-        return walk_stop.window_note(snap)
+    if not snap.image_path and cut and not snap.checked_whole and requested:
+        return UNCHECKED_WINDOW_NOTE
     if snap.page_unseen and requested:
         return PAGE_UNSEEN_NOTES[snap.page_unseen]
     if not snap.image_path:

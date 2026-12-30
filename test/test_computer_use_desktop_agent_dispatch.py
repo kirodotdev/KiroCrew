@@ -354,11 +354,12 @@ def test_a_desktop_sessions_click_names_the_target_for_the_takeover_poll(fake, h
 
 
 def test_the_person_moving_the_mouse_refuses_only_a_pointer_moving_click(
-    fake, held, idle: Idle
+    fake, held, idle: Idle, clock: Clock
 ) -> None:
     _get_state(DESK)
     held.start_run(DESK)
     idle.by_type[CG_EVENT_MOUSE_MOVED] = 0.2
+    held._wait = lambda secs: setattr(clock, "now", clock.now + secs)
     text = tools.dispatch_tool(
         "computer_click",
         {**FILES, "x": 300, "y": 200, "click_method": "global"},
@@ -533,11 +534,12 @@ def test_a_click_after_the_panels_own_input_goes_through(
 
 
 def test_a_desktop_pointer_click_is_refused_while_another_sessions_is_in_flight(
-    fake, held, idle: Idle, monkeypatch: pytest.MonkeyPatch
+    fake, held, idle: Idle, clock: Clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _get_state(DESK)
     _get_state(OTHER)
     held.start_run(DESK)
+    held._wait = lambda secs: setattr(clock, "now", clock.now + secs)
     inside, release = threading.Event(), threading.Event()
     clicked = fake.click
     blocked: list[bool] = []
@@ -573,7 +575,6 @@ def test_a_desktop_pointer_click_is_refused_while_another_sessions_is_in_flight(
 # ── a real click on an app behind another one ──
 
 POINT = {"x": 300, "y": 200}
-NOT_WITH_THE_MOUSE = "the real mouse was not used"
 
 
 def _click(key: str = DESK, app: "dict[str, str]" = FILES, **args: Any) -> str:
@@ -581,29 +582,52 @@ def _click(key: str = DESK, app: "dict[str, str]" = FILES, **args: Any) -> str:
     return tools.dispatch_tool("computer_click", body, session_key=key, attested=True)
 
 
+def _real(**args: Any) -> str:
+    return _click(click_method="global", **args)
+
+
 @pytest.fixture
 def behind(fake, held, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """A running ask of the desktop chat, with every app behind another one."""
+    """A running ask of the desktop chat, with every app behind another one, on a system
+    that takes a ``sky_click``."""
+    clicked = fake.click
+
+    def click(app: Any, rec: Any, req: Any, **kwargs: Any) -> DriverResult:
+        done = clicked(app, rec, req, **kwargs)
+        return DriverResult(ok=True, text="clicked") if req.method == "sky_click" else done
+
+    monkeypatch.setattr(fake, "click", click)
     monkeypatch.setattr(fake, "frontmost", lambda _app: False)
     _get_state(DESK)
     held.start_run(DESK)
     return fake
 
 
+def _methods(fake: Any) -> list[str]:
+    return [call["method"] for call in _calls(fake, "click")]
+
+
 @pytest.mark.parametrize("front", [False, None])
 @pytest.mark.parametrize("count", [1, 2])
-def test_a_real_click_on_an_app_behind_waits_for_a_sky_click(
-    behind, monkeypatch: pytest.MonkeyPatch, front: "bool | None", count: int
+def test_a_real_click_on_an_app_behind_is_sent_as_a_sky_click_first(
+    behind, held, idle: Idle, monkeypatch: pytest.MonkeyPatch, front: "bool | None", count: int
 ) -> None:
+    """In the one call, and without a wait for the person's hands: it moves no mouse."""
     monkeypatch.setattr(behind, "frontmost", lambda _app: front)
-    text = _click(click_method="global", click_count=count)
-    assert NOT_WITH_THE_MOUSE in text and "sky_click" in text
-    assert text.startswith("Error: This app is not in front") is (front is False)
-    assert ("Could not tell whether this app is in front" in text) is (front is None)
-    assert _calls(behind, "click") == []
-    _click(click_method="sky_click")
-    assert NOT_WITH_THE_MOUSE not in _click(click_method="global", click_count=count)
-    assert len(_calls(behind, "click")) == 2
+    idle.by_type[CG_EVENT_MOUSE_MOVED] = 0.2
+    text = _real(click_count=count)
+    assert not text.startswith("Error"), text
+    assert tools.NOTE_SENT_BEHIND in text
+    assert _methods(behind) == ["sky_click"]
+    idle.by_type.clear()
+    assert tools.NOTE_SENT_BEHIND not in _real(click_count=count)
+    assert _methods(behind) == ["sky_click", "global"]
+
+
+def test_a_real_click_on_the_app_in_front_is_one(behind, monkeypatch) -> None:
+    monkeypatch.setattr(behind, "frontmost", lambda _app: True)
+    _real()
+    assert _methods(behind) == ["global"]
 
 
 def test_a_sky_click_the_driver_refuses_counts_as_tried(
@@ -612,8 +636,10 @@ def test_a_sky_click_the_driver_refuses_counts_as_tried(
     refused = DriverResult(ok=False, text="no such click on this system")
     with monkeypatch.context() as patch:
         patch.setattr(behind, "click", lambda *_args, **_kwargs: refused)
-        assert refused.text in _click(click_method="sky_click")
-    assert NOT_WITH_THE_MOUSE not in _click(click_method="global")
+        text = _real()
+        assert refused.text in text and tools.NOTE_SENT_BEHIND in text
+    _real()
+    assert _methods(behind) == ["global"]
 
 
 def test_a_sky_click_that_never_reached_the_driver_does_not_count(
@@ -623,9 +649,10 @@ def test_a_sky_click_that_never_reached_the_driver_does_not_count(
         raise ComputerUseError("the window moved")
 
     with monkeypatch.context() as patch:
-        patch.setattr(cu_service.ComputerUseService, "check_point_frame", moved)
+        patch.setattr(cu_service.ComputerUseService, "_confine", moved)
         assert "the window moved" in _click(click_method="sky_click")
-    assert NOT_WITH_THE_MOUSE in _click(click_method="global")
+    _real()
+    assert _methods(behind) == ["sky_click"]
 
 
 def test_a_triple_sky_click_does_not_count(behind, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -634,35 +661,47 @@ def test_a_triple_sky_click_does_not_count(behind, monkeypatch: pytest.MonkeyPat
     with monkeypatch.context() as patch:
         patch.setattr(behind, "click", lambda *_args, **_kwargs: refused)
         assert refused.text in _click(click_method="sky_click", click_count=3)
-    assert NOT_WITH_THE_MOUSE in _click(click_method="global")
+    _real()
+    assert _methods(behind) == ["sky_click"]
 
 
 def test_a_sky_click_counts_for_its_own_window_only(behind) -> None:
     login = {"app": "Fake Login"}
     tools.dispatch_tool("computer_get_state", login, session_key=DESK, attested=True)
     _click(click_method="sky_click")
-    assert NOT_WITH_THE_MOUSE in _click(app=login, click_method="global")
+    _real(app=login)
+    assert _methods(behind) == ["sky_click", "sky_click"]
 
 
 @pytest.mark.parametrize("method", ["auto", "app_post"])
 def test_another_background_click_does_not_open_the_real_one(behind, method: str) -> None:
     _click(click_method=method)
-    assert NOT_WITH_THE_MOUSE in _click(click_method="global")
+    _real()
+    assert _methods(behind) == ["app_post", "sky_click"]
 
 
 def test_a_resume_keeps_what_was_tried_and_the_next_ask_starts_empty(behind, held) -> None:
     _click(click_method="sky_click")
     held.pause()
     held.resume()
-    assert NOT_WITH_THE_MOUSE not in _click(click_method="global")
+    _real()
     held.start_run(DESK)
-    assert NOT_WITH_THE_MOUSE in _click(click_method="global")
+    _real()
+    assert _methods(behind) == ["sky_click", "global", "sky_click"]
+
+
+def test_a_stop_during_the_wait_for_the_mouse_sends_nothing(behind, held, idle: Idle) -> None:
+    _click(click_method="sky_click")
+    idle.by_type[CG_EVENT_MOUSE_MOVED] = 0.2
+    held._wait = lambda _secs: held.stop()
+    assert REFUSAL_STOPPED in _real()
+    assert _methods(behind) == ["sky_click"]
 
 
 @pytest.mark.parametrize("args", [{"mouse_button": "right"}, {"click_count": 3}])
 def test_a_real_click_that_sky_click_has_no_form_of_is_not_asked(behind, args: Any) -> None:
-    assert NOT_WITH_THE_MOUSE not in _click(click_method="global", **args)
-    assert len(_calls(behind, "click")) == 1
+    _real(**args)
+    assert _methods(behind) == ["global"]
 
 
 def test_a_real_drag_and_another_chats_real_click_are_not_asked(behind) -> None:

@@ -30,9 +30,7 @@ from kiro_crew.computer_use import policy
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import tools
 from kiro_crew.computer_use.types import (
-    ERR_LAUNCH_ALREADY_RUNNING,
     ERROR_PREFIX,
-    TOOL_GET_STATE,
     TOOL_LAUNCH_APP,
     AmbiguousLaunchTarget,
     AppRef,
@@ -1716,13 +1714,13 @@ class TestLaunchDispatch:
             "snapshot",
         ]
 
-    def test_an_already_running_app_is_refused_rather_than_relaunched(self, fake_computer_backend):
+    def test_an_already_running_app_is_shown_rather_than_relaunched(self, fake_computer_backend):
         # A second copy of an editor is a second unsaved document, and the model's
         # actual goal (a window to drive) is already met.
         out = _launch(FAKE_FILES_APP.name)
-        assert out.startswith(ERROR_PREFIX)
-        assert "NOT launched again" in out
-        assert "\n\nCurrent state:\n" in out
+        assert not out.startswith(ERROR_PREFIX), out
+        assert "no second copy was started" in out
+        assert "\n\nRefreshed state:\n" in out
 
     def test_a_process_with_no_window_yet_is_a_SUCCESS(self, fake_computer_backend):
         # The branch that stops a model launching twice. Reporting failure for "the
@@ -1927,18 +1925,6 @@ class TestLaunchDispatch:
         entry = next(d for d in _tool_definitions() if d["name"] == TOOL_LAUNCH_APP)
         assert entry["inputSchema"]["required"] == ["app"]
         assert set(entry["inputSchema"]["properties"]) == {"app"}
-
-
-def test_the_already_running_refusal_names_get_state():
-    # A refusal a model cannot act on costs it a turn and teaches it nothing, and the
-    # useful move here is specifically get_state rather than a retry. The reply that
-    # reads the window itself drops the instruction (``fact``).
-    refusal = cu_backend.running_refusal(
-        "A", AppRef(name="A", pid=1, bundle_id="a", window_title="T")
-    )
-    assert TOOL_GET_STATE in refusal.text
-    assert refusal.fact == ERR_LAUNCH_ALREADY_RUNNING.format(app="A", title="T")
-    assert TOOL_GET_STATE not in refusal.fact
 
 
 def test_the_denylist_probe_shape_reaches_the_self_target_rule():

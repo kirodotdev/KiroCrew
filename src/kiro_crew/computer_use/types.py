@@ -64,6 +64,8 @@ from kiro_crew.computer_use.types_screenshot import (  # noqa: F401 - re-exporte
 )
 from kiro_crew.computer_use.types_tools import (  # noqa: F401 - re-exported for importers
     ALL_TOOLS,
+    CHECK_MAX_DEPTH,
+    CHECK_MAX_NODES,
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
     CLICK_METHOD_AUTO,
@@ -208,24 +210,26 @@ ERR_LAUNCH_AMBIGUOUS = (
     "'{query}' matches {count} installed applications ({names}). Name one exactly — "
     "launching the wrong application is not something you can undo"
 )
-ERR_LAUNCH_ALREADY_RUNNING = (
-    "'{app}' already has a window on screen ('{title}'), so it was NOT launched again."
+LAUNCH_ALREADY_OPEN = (
+    "'{app}' was already open with a window on screen ('{title}'); no second copy was started"
 )
 #: ``AppRef.off_screen``: the app is hidden, its window is minimized, or it has none.
 OFF_HIDDEN = "hidden"
 OFF_MINIMIZED = "minimized"
 OFF_NO_WINDOW = "no_window"
-#: Refuses a launch of an app whose window is there and off the screen.
-ERR_LAUNCH_RUNNING_OFF_SCREEN = (
-    "'{app}' already has a window ('{title}'), which is {state}, so it was NOT launched again."
+#: The same for an app whose window is there and off the screen.
+LAUNCH_ALREADY_OPEN_OFF_SCREEN = (
+    "'{app}' was already open with a window ('{title}'), which is {state}; no second copy was "
+    "started"
 )
 #: The two for a window on another macOS desktop, which can be read and driven there.
 LAUNCH_RESULT_OTHER_SPACE = (
     "launched {app}; its window '{title}' opened after {secs:.1f}s on another desktop, not on "
     "the user's screen"
 )
-ERR_LAUNCH_RUNNING_OTHER_SPACE = (
-    "'{app}' already has a window ('{title}') on another desktop, so it was NOT launched again."
+LAUNCH_ALREADY_OPEN_OTHER_SPACE = (
+    "'{app}' was already open with a window ('{title}') on another desktop; no second copy was "
+    "started"
 )
 #: On macOS, for one whose windows on another desktop all have a title that is refused, or
 #: that did not answer when it was asked for them.
@@ -345,12 +349,10 @@ STATE_KEY_VIRTUAL_DESKTOP = "virtual_desktop"
 STATE_KEY_DESKTOP_AGENT_SCREENSHOTS = "desktop_agent_screenshots"
 
 # ── Snapshot index lifecycle ──
-# Element indices address a LIVE UI, so a cached snapshot is only usable for a
-# short window. 90s is long enough for a model to reason between two tool calls
-# and short enough that a stale tree is refused rather than acted on. Only a
-# handful of apps are ever in play in one turn; the cap bounds sidecar RSS.
-SNAPSHOT_TTL_SECS = 90
+# Only a handful of apps are ever in play in one turn; the caps bound RSS, per
+# session and for all of them. A cached read has no age limit.
 MAX_INDEXED_APPS = 8
+MAX_INDEXED_WINDOWS = 32
 #: Sessions a :class:`TurnFence` remembers, the one whose turn is the oldest dropped first.
 MAX_FENCED_SESSIONS = 4096
 
@@ -526,17 +528,11 @@ SECURE_WINDOW_NOTE = (
     "Screenshot suppressed: this window contains a secure (password) field, so "
     "its pixels are not captured."
 )
-#: A truncated walk cannot prove the window holds no password field, so
-#: ``capture_macos`` treats "unknown" as "present" and captures nothing. That
-#: silent refusal is the normal state for a browser (Chrome
-#: measured 1475 nodes against a 1200 default) — so ``screenshot: true`` on
-#: Chrome/Slack/VS Code would return no image and no reason, and the model would
-#: retry in exactly the loop the sibling notes exist to prevent. It names the remedy,
-#: because raising the budget is something the model can actually do.
-TRUNCATED_WINDOW_NOTE = (
-    "Screenshot suppressed: the accessibility tree was truncated, so this window "
-    "cannot be confirmed free of a secure (password) field. Re-run with a higher "
-    "max_tree_nodes / max_tree_depth to capture it."
+#: A window that even the walk made for the password check alone did not reach the end of
+#: (``service._checked_whole``): unknown reads as present, so nothing is captured.
+UNCHECKED_WINDOW_NOTE = (
+    "Screenshot unavailable: the window could not be read to its end, so it is not known "
+    "whether it holds a password field. Use the tree above."
 )
 #: Why a capture that RAN attached nothing: the closed set of codes a backend or
 #: the spool stamps on ``Snapshot.image_omitted``. Codes, not prose, so the data
@@ -565,9 +561,8 @@ OMITTED_TITLE = "title"
 #: The one code stamped with no capture attempted: the session has no capture route.
 #: Stamped on every snapshot there, an image asked for or not.
 OMITTED_NO_CAPTURE_ROUTE = "no_capture_route"
-#: Each note says the tree is complete, which holds by construction: a truncated
-#: walk renders ``TRUNCATED_WINDOW_NOTE``, or on a session with no capture route
-#: ``NO_CAPTURE_ROUTE_CUT_NOTE``, instead. The blank-frame note states
+#: Each note says the tree is complete; ``render._render_image_note`` takes that out of a
+#: note on a tree that was cut. The blank-frame note states
 #: only what the gate measured (a frame with no distinct pixels): the same frame
 #: comes from a swapchain surface, an empty window or a minimized one whose probe
 #: failed, so a cause would be a guess. None carries a path or pixel data, so the
@@ -738,9 +733,13 @@ AUDIT_POINTER_ITEM = "click_method={method}"
 # be filtered to this feature with one glob.
 AUDIT_TOOL_PREFIX = "computer_use:"
 ERR_NO_STATE = "no state for '{app}'. Call {tool} first."
-ERR_STALE_STATE = "state for '{app}' is {age}s old."
 ERR_UNKNOWN_INDEX = "element_index {index} is not in the last state for '{app}' ({count} elements)."
-ERR_INDEX_DRIFT = "element_index {index} changed since the last {tool} (was {before}, now {after})."
+#: The one refusal of an element or a point that the window as it is now does not tell
+#: apart. ``{what}`` is what the call named, ``{before}`` the element shown there.
+ERR_NOT_RECOGNISED = (
+    "{what} was {before} when {tool} read the window, and which element that is now "
+    "cannot be told."
+)
 ERR_APP_NOT_FOUND = (
     "no application with an on-screen window matches '{query}'. Call {tool} to "
     "see what is available."
@@ -1339,6 +1338,9 @@ class Snapshot:
     #: :data:`PAGE_PLACE_UNKNOWN`. No picture is taken then: it can show what the page, and so
     #: this tree, holds no more.
     page_unseen: str = ""
+    #: Another walk reached the end of the window, which this one's budget cut, and found no
+    #: password field.
+    checked_whole: bool = False
     #: ``elements`` are fewer than the walk read: the reply had no room for the rest.
     narrowed: bool = False
     #: The whole walk of a ``narrowed`` snapshot: what tells two elements apart is read
@@ -1497,6 +1499,9 @@ class SnapshotRequest:
     #: macOS: the rows of a list that an earlier walk of the window read alone. ``None`` for a
     #: walk that decides itself, which every fresh read is.
     rows: "ListRows | None" = None
+    #: A walk for the password check alone: every child of every element, and of each no more
+    #: than tells a password field. Its tree is shown to nobody.
+    check_only: bool = False
 
 
 @dataclass(frozen=True)

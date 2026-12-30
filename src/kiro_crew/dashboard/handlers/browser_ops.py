@@ -95,7 +95,7 @@ from kiro_crew.apps import browser_sites
 from kiro_crew.apps.browser_sites import app_browser_sites, browser_call_url, url_matches
 from kiro_crew.browser_harness import host_vet
 from kiro_crew.browser_harness import ops as harness_ops
-from kiro_crew.browser_harness import run_budget, session_contexts
+from kiro_crew.browser_harness import ref_again, run_budget, session_contexts
 from kiro_crew.browser_harness import sign_in as browser_sign_in
 from kiro_crew.browser_harness import url_gate, windows
 from kiro_crew.browser_harness.budgets import (
@@ -1043,11 +1043,11 @@ def _refused_for_tab_move(
     if "popup" in pending:
         return harness_ops.refusal(
             "popup_opened",
-            "a popup window opened and is now the current tab; snapshot it before acting",
+            "a popup window opened and is now the current tab, so nothing was sent",
         )
     return harness_ops.refusal(
         "popup_closed",
-        "the popup closed and ops now run on the tab that opened it; snapshot it before acting",
+        "the popup closed and ops now run on the tab that opened it, so nothing was sent",
     )
 
 
@@ -1071,7 +1071,9 @@ def _with_tab_move(
     notice = hub.take_tab_move(key) if take else hub.take_app_tab_move(key)
     if not notice:
         return answer
-    out = dict(answer)
+    # A stale ref's refusal that shows a page shows the one before the move.
+    seen = answer.get("code") == "ref_stale" and "snapshot" in answer
+    out = {k: v for k, v in answer.items() if not (seen and k in ref_again.SHOWN)}
     for kind, view in notice.items():
         if html:
             view = {
@@ -1816,15 +1818,12 @@ async def _bound_op(
                 return denied
             _audit(request, "allowed")
             return result
-        if moved is not None:
-            # The ref or point the agent sent belongs to the page it left.
-            result = moved
-        elif off_host := await browser_host_trust.recheck(noted_host, op, args, ctx.helper):
+        if off_host := await browser_host_trust.recheck(noted_host, op, args, ctx.helper):
             # Approved for one host, but the tab is on another now (audited below).
             result = off_host
         else:
             # An app's op is not one of the chat's steps: ``browser.run`` counts the Bot's.
-            limits = (0, 0, 0) if isinstance(request, GatewayCaller) else _run_limits()
+            limits = (0, 0, 0) if moved or isinstance(request, GatewayCaller) else _run_limits()
             counted: tuple[Any, run_budget.RunCount] | None = None
             if any(limits):
                 sess = hub.get(key)
@@ -1842,9 +1841,11 @@ async def _bound_op(
                         _audit(request, "denied", run_budget.CODE)
                         return stopped
             hub.page_used(key)
-            task = asyncio.ensure_future(
-                browser_sign_in.run_op(op, args, ctx, supervisor, caller_key)
-            )
+            if moved is not None:  # the ref or point the agent sent is of the page it left
+                ran = ref_again.moved(ctx, args, moved)
+            else:
+                ran = browser_sign_in.run_op(op, args, ctx, supervisor, caller_key)
+            task = asyncio.ensure_future(ran)
             hub.op_started(key, task)
             try:
                 result = await asyncio.wait_for(task, timeout=budget)

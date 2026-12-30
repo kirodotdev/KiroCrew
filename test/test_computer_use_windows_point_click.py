@@ -503,6 +503,9 @@ class TestTheRoles:
 class _FixtureWindows(WindowsBackend):
     """The real driver, with app resolution and the walk replaced by :data:`_ELEMENTS`."""
 
+    #: Where the walk finds the window.
+    walked_in = _BOUNDS
+
     def resolve_app(self, query: str) -> DriverResult:
         return DriverResult(ok=True, app=_APP)
 
@@ -512,7 +515,7 @@ class _FixtureWindows(WindowsBackend):
             elements=_ELEMENTS,
             window_title=app.window_title,
             captured_at=time.monotonic(),
-            window_bounds=_BOUNDS,
+            window_bounds=self.walked_in,
         )
         return DriverResult(ok=True, app=app, snapshot=snap)
 
@@ -594,13 +597,18 @@ class TestTheWholeCall:
         assert windows.called(*_RUNGS) == []
         _no_input(windows)
 
-    def test_a_moved_window_refuses_before_the_driver_is_asked(self, windows: _Native) -> None:
-        windows.bounds = (_BOUNDS[0] + 40.0, _BOUNDS[1], _BOUNDS[2], _BOUNDS[3])
+    def test_a_point_goes_with_the_window(
+        self, windows: _Native, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        moved = (_BOUNDS[0] + 40.0, _BOUNDS[1], _BOUNDS[2], _BOUNDS[3])
+        windows.bounds = moved
+        monkeypatch.setattr(_FixtureWindows, "walked_in", moved)
+        there = (_AT_BUTTON[0] + 40.0, _AT_BUTTON[1])
+        windows.hits[there] = windows.hits[_AT_BUTTON]
         out = _click(_AT_BUTTON)
-        assert point_click.ERR_POINT_WINDOW_MOVED.format(app=_APP.bundle_id, x=520, y=160) in out
-        assert _entries(windows, "owns") == []
-        assert _entries(windows, "hit") == []
-        assert windows.called(*_RUNGS) == []
+        assert "the control under (560, 160)" in out, out
+        assert "what was at (520, 160) is at (560, 160) now" in out
+        assert windows.called(*_RUNGS) == ["invoke_element"]
         _no_input(windows)
 
     def test_a_right_click_at_a_point_keeps_the_auto_refusal(self, windows: _Native) -> None:

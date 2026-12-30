@@ -118,12 +118,12 @@ class TestTheServiceWritesBothNotes:
 
     def test_a_global_click_says_the_pointer_moved(self) -> None:
         req = ClickRequest(method=CLICK_METHOD_GLOBAL, point=(10.0, 20.0))
-        text = _service(FakeComputerUseBackend()).click(FAKE_FILES_APP, None, req, session_key=None)
+        text = _service(FakeComputerUseBackend()).click(FAKE_FILES_APP, None, req)
         assert _detail(text).endswith(cu_types.NOTE_POINTER_MOVED)
 
     def test_a_global_drag_says_the_pointer_moved(self) -> None:
         req = DragRequest(start=(1.0, 2.0), end=(30.0, 40.0), method=CLICK_METHOD_GLOBAL)
-        text = _service(FakeComputerUseBackend()).drag(FAKE_FILES_APP, req, session_key=None)
+        text = _service(FakeComputerUseBackend()).drag(FAKE_FILES_APP, req)
         assert _detail(text).endswith(cu_types.NOTE_POINTER_MOVED)
 
     def test_an_app_scoped_click_and_drag_say_nothing(self) -> None:
@@ -132,12 +132,10 @@ class TestTheServiceWritesBothNotes:
             FAKE_FILES_APP,
             None,
             ClickRequest(method=CLICK_METHOD_APP_POST, point=(1.0, 2.0)),
-            session_key=None,
         )
         drag = svc.drag(
             FAKE_FILES_APP,
             DragRequest(start=(1.0, 2.0), end=(3.0, 4.0), method=CLICK_METHOD_APP_POST),
-            session_key=None,
         )
         assert cu_types.NOTE_POINTER_MOVED not in click
         assert cu_types.NOTE_POINTER_MOVED not in drag
@@ -148,7 +146,7 @@ class TestTheServiceWritesBothNotes:
         backend.force_error = "the click was not sent"
         req = ClickRequest(method=CLICK_METHOD_GLOBAL, point=(10.0, 20.0))
         with pytest.raises(ComputerUseError) as raised:
-            _service(backend).click(FAKE_FILES_APP, None, req, session_key=None)
+            _service(backend).click(FAKE_FILES_APP, None, req)
         assert str(raised.value) == "the click was not sent"
 
     def test_a_focus_take_is_said_on_both_keyboard_verbs(self) -> None:
@@ -188,7 +186,7 @@ class TestTheServiceWritesBothNotes:
             ok=False, text="the click was only partly delivered", moved_pointer=True
         )
         with pytest.raises(ComputerUseError) as raised:
-            _service(backend).click(FAKE_FILES_APP, None, req, session_key=None)
+            _service(backend).click(FAKE_FILES_APP, None, req)
         message = str(raised.value)
         assert message == f"the click was only partly delivered; {cu_types.NOTE_POINTER_MOVED}"
 
@@ -254,7 +252,6 @@ class TestMacOS:
             _APP,
             None,
             ClickRequest(method=CLICK_METHOD_GLOBAL, point=(70.0, 50.0)),
-            session_key=None,
         )
         assert "pointer" in text
         assert _detail(text).endswith(cu_types.NOTE_POINTER_MOVED)
@@ -262,7 +259,7 @@ class TestMacOS:
     def test_a_global_drag_says_the_pointer_moved(self, fakes: _Fakes, owns_the_point) -> None:
         svc = _service(macos_driver.MacOSBackend())
         req = DragRequest(start=(0.0, 0.0), end=(50.0, 50.0), method=CLICK_METHOD_GLOBAL)
-        text = svc.drag(_APP, req, session_key=None)
+        text = svc.drag(_APP, req)
         assert "pointer" in text
         assert _detail(text).endswith(cu_types.NOTE_POINTER_MOVED)
 
@@ -713,7 +710,7 @@ class TestWindows:
         pointer_owned.append(accepted)
         req = DragRequest(start=(10.0, 10.0), end=(90.0, 90.0), method=CLICK_METHOD_GLOBAL)
         with pytest.raises(ComputerUseError) as raised:
-            _service(WindowsBackend()).drag(FAKE_FILES_APP, req, session_key=None)
+            _service(WindowsBackend()).drag(FAKE_FILES_APP, req)
         message = str(raised.value)
         opening = "the drag was only partly delivered" if moved else "nothing was sent"
         assert message.startswith(opening)
@@ -731,7 +728,7 @@ class TestWindows:
         pointer_owned.append(accepted)
         req = ClickRequest(method=CLICK_METHOD_GLOBAL, point=(50.0, 60.0))
         with pytest.raises(ComputerUseError) as raised:
-            _service(WindowsBackend()).click(FAKE_FILES_APP, None, req, session_key=None)
+            _service(WindowsBackend()).click(FAKE_FILES_APP, None, req)
         message = str(raised.value)
         opening = "the click was only partly delivered" if moved else "nothing was sent"
         assert message.startswith(opening)
@@ -839,7 +836,7 @@ class TestWindows:
         still left the real pointer at the point."""
         req = ClickRequest(method=CLICK_METHOD_GLOBAL, point=(50.0, 60.0))
         with pytest.raises(ComputerUseError) as raised:
-            _service(WindowsBackend()).click(FAKE_FILES_APP, None, req, session_key=None)
+            _service(WindowsBackend()).click(FAKE_FILES_APP, None, req)
         message = str(raised.value)
         assert message.startswith("the left mouse button may still be held")
         assert "The click may have landed." in message
@@ -850,7 +847,7 @@ class TestWindows:
     ) -> None:
         req = DragRequest(start=(10.0, 10.0), end=(90.0, 90.0), method=CLICK_METHOD_GLOBAL)
         with pytest.raises(ComputerUseError) as raised:
-            _service(WindowsBackend()).drag(FAKE_FILES_APP, req, session_key=None)
+            _service(WindowsBackend()).drag(FAKE_FILES_APP, req)
         message = str(raised.value)
         assert message.startswith("the left mouse button may still be held")
         assert message.endswith(cu_types.NOTE_POINTER_MOVED)
@@ -866,10 +863,10 @@ class TestWindows:
         monkeypatch.setattr(windows_ffi, "_send", lambda records: sent.append(1) or (0, 5))
         if gesture == "click":
             req = ClickRequest(method=CLICK_METHOD_GLOBAL, point=(50.0, 60.0))
-            call = lambda svc: svc.click(FAKE_FILES_APP, None, req, session_key=None)  # noqa: E731
+            call = lambda svc: svc.click(FAKE_FILES_APP, None, req)  # noqa: E731
         else:
             drag = DragRequest(start=(10.0, 10.0), end=(90.0, 90.0), method=CLICK_METHOD_GLOBAL)
-            call = lambda svc: svc.drag(FAKE_FILES_APP, drag, session_key=None)  # noqa: E731
+            call = lambda svc: svc.drag(FAKE_FILES_APP, drag)  # noqa: E731
         with pytest.raises(ComputerUseError) as raised:
             call(_service(WindowsBackend()))
         message = str(raised.value)
@@ -889,7 +886,7 @@ class TestWindows:
         monkeypatch.setattr(windows_ffi, "_virtual_screen", lambda: next(extents, (0, 0, 0, 0)))
         req = DragRequest(start=(10.0, 10.0), end=(90.0, 90.0), method=CLICK_METHOD_GLOBAL)
         with pytest.raises(ComputerUseError) as raised:
-            _service(WindowsBackend()).drag(FAKE_FILES_APP, req, session_key=None)
+            _service(WindowsBackend()).drag(FAKE_FILES_APP, req)
         message = str(raised.value)
         assert message.startswith("the virtual screen reported a zero extent")
         assert message.endswith(cu_types.NOTE_POINTER_MOVED)
@@ -904,7 +901,7 @@ class TestWindows:
         monkeypatch.setattr(windows_ffi, "_virtual_screen", lambda: next(extents, (0, 0, 0, 0)))
         req = DragRequest(start=(10.0, 10.0), end=(90.0, 90.0), method=CLICK_METHOD_GLOBAL)
         with pytest.raises(ComputerUseError) as raised:
-            _service(WindowsBackend()).drag(FAKE_FILES_APP, req, session_key=None)
+            _service(WindowsBackend()).drag(FAKE_FILES_APP, req)
         message = str(raised.value)
         assert message.startswith("the left mouse button may still be held")
         assert message.endswith(cu_types.NOTE_POINTER_MOVED)

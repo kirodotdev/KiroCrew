@@ -1,23 +1,19 @@
-"""A launch of an app that already has a window shows that window, so the next call acts.
+"""A launch of an app that already has a window shows that window, as a success.
 
-``computer_launch_app`` on an app that is already on screen still opens no second copy
-and still answers with the ``Error:`` line naming the window. That window is then read
-as ``computer_get_state`` reads it for the session (the target policy on the window
-found, the walk, the floors, the ceiling and the cache), so the reply carries a blank
-line, ``Current state:`` and the tree, and the model's next call can act on an index
-from it without reading the window first. What these tests pin:
+``computer_launch_app`` on an app that is already on screen opens no second copy and
+answers as a launch does: the line that names the window, then the window's tree, so the
+model's next call can act on an index from it. What these tests pin:
 
-* the reply carries the tree, nothing was launched, and the next call acts on an index
-  from that tree with no read in between;
-* the read takes the configured budgets, without pixels, and is cached for this session
-  only, and the audit names the window read;
+* the reply is no error, nothing was launched, and the next call acts on an index from that
+  tree with no read in between;
+* the read is a launch's own, cached for this session only, and the audit names the window;
 * a window the target policy refuses gets that policy's refusal, without its title,
   and is not read;
-* a read that fails gets the plain refusal, which says to read the window;
-* a window holding a password field shows no value; a credential in the window title is
-  redacted from the line and the tree;
-* the driver's refusal text is the same sentence as before, and it carries the window;
-* the server instructions say the refusal carries the window's tree.
+* a read that fails still says that the app is open;
+* a window holding a password field shows no value and gives no picture; a credential in
+  the window title is redacted from the line and the tree;
+* the app was not opened by this call, so it is not taken for the run's own;
+* the server instructions say what the result carries.
 """
 
 from __future__ import annotations
@@ -57,10 +53,10 @@ from kiro_crew.testing.synthetic_credentials import github_classic
 
 _SESSION = "dashboard:main"
 _OTHER = "dashboard:other"
-_HEADER = "\n\nCurrent state:\n"
-_PLAIN_FILES = (
-    f"{ERROR_PREFIX}'Fake Files' already has a window on screen ('Documents'), so it was "
-    "NOT launched again. Call computer_get_state to read it"
+_HEADER = "\n\nRefreshed state:\n"
+_FILES_OPEN = (
+    "'Fake Files' was already open with a window on screen ('Documents'); no second copy was "
+    "started"
 )
 
 
@@ -98,16 +94,13 @@ def _calls(fake: FakeComputerUseBackend, name: str) -> list[dict[str, object]]:
 
 
 class TestTheRunningWindowIsShown:
-    def test_the_refusal_carries_the_tree_and_nothing_was_launched(
+    def test_the_reply_carries_the_tree_and_nothing_was_launched(
         self, files: FakeComputerUseBackend
     ) -> None:
         apps = files.apps
         out = _launch()
         line, _, tree = out.partition(_HEADER)
-        assert line == (
-            f"{ERROR_PREFIX}'Fake Files' already has a window on screen ('Documents'), so "
-            f"it was NOT launched again. {cu_tools.REFUSAL_READ_AGAIN}"
-        )
+        assert line == _FILES_OPEN
         assert '"Save"' in tree and '"Close"' in tree
         assert files.apps == apps
         assert [name for name, _kw in files.calls] == ["launch_app", "snapshot"]
@@ -119,21 +112,9 @@ class TestTheRunningWindowIsShown:
         out = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=_index_of("Save"))
         assert not out.startswith(ERROR_PREFIX), out
         assert len(_calls(files, "click")) == 1
-        # The launch's read, the drift walk and the refresh of the click: no read
-        # in between.
+        # The launch's read, the walk before the click and its refresh: no read in
+        # between.
         assert len(_calls(files, "snapshot")) == 3
-
-    def test_the_read_takes_the_configured_budgets_without_pixels(
-        self, files: FakeComputerUseBackend
-    ) -> None:
-        _launch()
-        [walk] = _calls(files, "snapshot")
-        budget = service.snapshot_request()
-        assert (walk["max_nodes"], walk["max_depth"], walk["want_image"]) == (
-            budget.max_nodes,
-            budget.max_depth,
-            False,
-        )
 
     def test_the_read_is_cached_for_this_session_only(self, files: FakeComputerUseBackend) -> None:
         _launch()
@@ -187,13 +168,14 @@ class TestARefusedWindowIsNotNamed:
         assert files.apps == apps
 
 
-class TestThePlainRefusalStays:
-    def test_a_read_that_fails_leaves_the_plain_refusal(
+class TestAReadThatFails:
+    def test_it_still_says_that_the_app_is_open(
         self, files: FakeComputerUseBackend, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         busy = DriverResult(ok=False, text="the window is busy")
         monkeypatch.setattr(files, "snapshot", lambda app, req: busy)
-        assert _launch() == _PLAIN_FILES
+        out = _launch()
+        assert out.startswith(_FILES_OPEN) and "the window is busy" in out
 
 
 class TestTheTreeIsShapedAsAnyTree:
@@ -230,25 +212,35 @@ class TestTheDriverCarriesTheWindow:
             spawn=spawned.append,
             identity=lambda target, name: LaunchIdentity(display=name, key=target),
         )
-        assert isinstance(result, cu_backend.RunningResult)
+        assert isinstance(result, cu_backend.AlreadyOpen)
         assert result.text == (
-            "'Notepad' already has a window on screen ('memo - Notepad'), so it was NOT "
-            "launched again. Call computer_get_state to read it"
+            "'Notepad' was already open with a window on screen ('memo - Notepad'); no second "
+            "copy was started"
         )
-        assert result.fact == (
-            "'Notepad' already has a window on screen ('memo - Notepad'), so it was NOT "
-            "launched again."
+        assert (result.ok, result.app, spawned) == (True, running, [])
+
+    def test_the_target_policy_is_asked_about_the_window_it_found(self) -> None:
+        running = AppRef(name="Notepad", pid=1, bundle_id="notepad.exe", window_title="memo")
+        result = cu_backend.run_launch(
+            "notepad",
+            resolve=lambda query: ("notepad.exe", "Notepad"),
+            find=lambda name: running,
+            spawn=lambda target: None,
+            refuse_launched=lambda ref: f"not {ref.window_title}",
         )
-        assert (result.ok, result.running, spawned) == (False, running, [])
+        assert (result.ok, result.text, result.app) == (False, "not memo", None)
 
-    def test_the_service_raises_with_that_window(self, files: FakeComputerUseBackend) -> None:
-        with pytest.raises(cu_backend.AlreadyRunning) as raised:
-            service.get_shared_service().launch_app(FAKE_FILES_APP.name)
-        assert raised.value.running == FAKE_FILES_APP
-        assert str(raised.value) == _PLAIN_FILES.removeprefix(ERROR_PREFIX)
+    def test_the_service_does_not_say_that_it_opened_it(
+        self, files: FakeComputerUseBackend
+    ) -> None:
+        svc = service.get_shared_service()
+        text, app = svc.launch_app(FAKE_FILES_APP.name)
+        assert (text, app) == (_FILES_OPEN, FAKE_FILES_APP)
+        assert not isinstance(text, service.ActionDetail)
+        assert isinstance(svc.launch_app("Fake Draw")[0], service.ActionDetail)
 
 
-def test_the_server_instructions_say_the_refusal_carries_the_tree() -> None:
+def test_the_server_instructions_say_what_the_result_carries() -> None:
     text = " ".join(mcp_instructions.COMPUTER.split())
-    assert "no second copy is opened: the refusal names that window and carries its tree" in text
+    assert "no second copy is opened: the result names that window and carries its tree" in text
     assert "snapshot that instead" not in text

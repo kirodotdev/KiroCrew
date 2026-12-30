@@ -22,7 +22,7 @@ from test_computer_use_linux_driver import (
 
 from kiro_crew.computer_use import backend as cu_backend
 from kiro_crew.computer_use import launch_linux
-from kiro_crew.computer_use.types import ERR_LAUNCH_ALREADY_RUNNING
+from kiro_crew.computer_use.types import LAUNCH_ALREADY_OPEN
 
 VIM = 0x00C00002
 VIM_PID = 3404
@@ -84,9 +84,8 @@ def test_launch_refuses_a_second_copy_of_a_program_its_entry_calls_by_a_link(
     monkeypatch.setattr(launch_linux, "spawn_detached", lambda t, e: spawned.append(t))
     result = desk.backend.launch_app("gvim")
     assert (result.ok, result.text) == (
-        False,
-        f"{ERR_LAUNCH_ALREADY_RUNNING.format(app='GVim', title='[No Name] - GVIM')} "
-        "Call computer_get_state to read it",
+        True,
+        LAUNCH_ALREADY_OPEN.format(app="GVim", title="[No Name] - GVIM"),
     )
     assert spawned == []
 
@@ -156,7 +155,7 @@ def test_a_shebang_program_is_found_when_launched_and_when_running(
     assert first.ok and first.app is not None, first.text
     assert (first.app.pid, spawned) == (FIXTURE_PID, [target])
     second, spawned = launch(desk, target, monkeypatch)
-    assert not second.ok and "already has a window" in second.text
+    assert second.ok and "was already open" in second.text
     assert spawned == []
 
 
@@ -183,7 +182,7 @@ def test_an_interpreter_entry_finds_its_own_running_script(
     add_fixture(desk.display)
     run_as(desk.proc_root, FIXTURE_PID, "python3", "-u", FOO, "/tmp/doc")
     result, spawned = launch(desk, FOO_TARGET, monkeypatch)
-    assert not result.ok and "already has a window" in result.text
+    assert result.ok and "was already open" in result.text
     assert spawned == []
 
 

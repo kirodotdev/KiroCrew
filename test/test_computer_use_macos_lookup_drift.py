@@ -1,21 +1,17 @@
-"""The macOS element lookup is the drift check, so the service makes no walk for it.
+"""The macOS element lookup looks once more, on the element the action would reach.
 
-Before every element action the service re-walked the window to compare the record at
-the index with the one the model was shown, and then the driver walked it again to find
-the element. The macOS driver declares ``lookup_checks_drift``: its lookup compares
-``render.fingerprint`` before it acts, and on a mismatch or a missing index performs
-nothing and returns ``lookup_drift.refused``. What these tests pin:
+Before every element action the service walks the window again and finds in it what the
+model was shown (``test_computer_use_recognise.py``). The driver then walks to that index
+itself, and its lookup compares ``render.fingerprint`` before it acts: on a mismatch or a
+missing index it performs nothing and returns ``lookup_drift.refused``. What these tests pin:
 
-* a successful element action walks the window twice (the lookup and the refresh),
-  not three times, and only the macOS driver declares the check;
-* a drifted element is refused with the same drift text, naming both records, for
-  every element tool, and nothing is pressed, focused, typed or set;
-* an element gone from the index is refused as "no element at that index", and a
-  lookup that a read the app did not answer, or the walk's time limit, ended before
-  the index as not responding, with the snapshot kept;
-* the refusal drops the snapshot, so a retry has to read the window again;
-* the input-target policy now runs first, so a secure field that also drifted gets
-  the secure-field refusal; nothing acts either way;
+* an element action walks the window three times: to recognise it, the lookup, the refresh;
+* an element that went to another index is acted on there;
+* one that is another now, or gone, is refused for every element tool, with the window as
+  it is now, and nothing is pressed, focused, typed or set;
+* a walk that a read the app did not answer, or its time limit, ended refuses as not
+  responding, with the snapshot kept;
+* a field that masks its text now is another element, and takes no text;
 * a drift result that reaches the service outside ``drift_refusal`` still refuses.
 
 The real macOS driver runs on the fake frameworks, through the dispatch chokepoint
@@ -49,8 +45,6 @@ from kiro_crew.computer_use import lookup_drift, macos_driver, macos_ffi, macos_
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import session_macos, snapshot_macos, stuck_windows
 from kiro_crew.computer_use import tools as cu_tools
-from kiro_crew.computer_use.backend import ComputerUseBackend, UnsupportedBackend
-from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     ERROR_PREFIX,
@@ -67,7 +61,6 @@ from kiro_crew.computer_use.types import (
     ElementRec,
     StaleIndex,
 )
-from kiro_crew.computer_use.windows_driver import WindowsBackend
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
 
@@ -199,6 +192,16 @@ def _slow(fakes: _Fakes, clock: ManualClock, handle: int, *, secs: float) -> Non
     fakes.ax.AXUIElementCopyAttributeValue = _FakeFn(copy)
 
 
+def _list_only(mac: _Fakes, handles: list[int], listed: list[int]) -> None:
+    """The window's content holds *listed* of its buttons *handles* now."""
+    kids_key = next(
+        key
+        for key, value in mac.ax.attrs.items()
+        if key[1] == "AXChildren" and handles[0] in mac.heap.payload(value)
+    )
+    mac.ax.attrs[kids_key] = mac.new_array(listed)
+
+
 def _read(keystone: Path, mac: _Fakes, **stage: Any) -> list[int]:
     _enable(keystone)
     handles = _stage(mac, **stage)
@@ -209,27 +212,34 @@ def _read(keystone: Path, mac: _Fakes, **stage: Any) -> list[int]:
     return handles
 
 
-class TestTheServiceMakesNoWalkForIt:
-    def test_only_the_native_macos_and_windows_drivers_declare_the_check(self):
-        assert macos_driver.MacOSBackend.lookup_checks_drift is True
-        assert WindowsBackend.lookup_checks_drift is True
-        assert ComputerUseBackend.lookup_checks_drift is False
-        for backend in (
-            UnsupportedBackend,
-            LinuxBackend,
-            FakeComputerUseBackend,
-        ):
-            assert backend.lookup_checks_drift is False, backend.__name__
-
-    def test_a_click_walks_the_window_twice(self, keystone: Path, mac: _Fakes, walks: list[int]):
-        """The lookup and the refresh; no walk before them."""
+class TestTheWalksOfAnAction:
+    def test_a_click_walks_the_window_three_times(
+        self, keystone: Path, mac: _Fakes, walks: list[int]
+    ):
         handles = _read(keystone, mac)
         walks.clear()
 
         result = _dispatch(TOOL_CLICK, app=_APP.name, element_index=_shown_index("b5"))
 
         assert not result.startswith(ERROR_PREFIX), result
-        assert len(walks) == 2
+        assert len(walks) == 3
+        assert [args[0] for name, args in mac.ax.calls if name in _ACTING_AX] == [handles[_SHOWN]]
+
+    def test_an_element_that_moved_is_pressed_where_it_is_now(self, keystone: Path, mac: _Fakes):
+        """The first two buttons are gone, so every index after them names another one."""
+        handles = _read(keystone, mac)
+        # The texts of the button's row.
+        for text in handles[3:5]:
+            mac.ax.attrs[(text, "AXRole")] = mac.new_string("AXStaticText")
+        _dispatch(TOOL_GET_STATE, app=_APP.name, screenshot=False)
+        mac.ax.calls.clear()
+        index = _shown_index("b5")
+        _list_only(mac, handles, handles[2:])
+
+        result = _dispatch(TOOL_CLICK, app=_APP.name, element_index=index)
+
+        assert not result.startswith(ERROR_PREFIX), result
+        assert f"element {index} is element {index - 2} now" in result
         assert [args[0] for name, args in mac.ax.calls if name in _ACTING_AX] == [handles[_SHOWN]]
 
 
@@ -243,7 +253,7 @@ class TestADriftedElementIsRefusedWithNothingDone:
         result = _dispatch(tool, app=_APP.name, element_index=index, **_ELEMENT_TOOLS[tool])
 
         assert result.startswith(ERROR_PREFIX), result
-        assert f"element_index {index} changed since" in result
+        assert f"element_index {index} was AXButton" in result and "cannot be told" in result
         assert '"b5"' in result and '"Delete"' in result
         assert _acted(mac, handles) == []
 
@@ -251,17 +261,12 @@ class TestADriftedElementIsRefusedWithNothingDone:
         handles = _read(keystone, mac)
         index = _shown_index("b29")
         # The window now lists only its first ten buttons.
-        kids_key = next(
-            key
-            for key, value in mac.ax.attrs.items()
-            if key[1] == "AXChildren" and handles[0] in mac.heap.payload(value)
-        )
-        mac.ax.attrs[kids_key] = mac.new_array(handles[:10])
+        _list_only(mac, handles, handles[:10])
 
         result = _dispatch(TOOL_CLICK, app=_APP.name, element_index=index)
 
         assert result.startswith(ERROR_PREFIX), result
-        assert "no element at that index" in result
+        assert f'element_index {index} was AXButton "b29"' in result
         assert _acted(mac, handles) == []
 
     def test_the_refusal_shows_and_caches_the_window_now(self, keystone: Path, mac: _Fakes):
@@ -278,7 +283,7 @@ class TestADriftedElementIsRefusedWithNothingDone:
         assert _acted(mac, handles) == []
 
     def test_an_unchanged_value_is_not_drift(self, keystone: Path, mac: _Fakes):
-        """The fingerprint leaves the value out, as the service's walk did."""
+        """What a control holds is not what it is."""
         handles = _read(keystone, mac)
         mac.ax.attrs[(handles[_SHOWN], "AXValue")] = mac.new_string("typed meanwhile")
 
@@ -390,7 +395,7 @@ class TestAWindowTheLookupCannotRead:
 
         not_responding = stuck_windows.ERR_NOT_RESPONDING.format(app=_APP.bundle_id)
         assert result.startswith(ERROR_PREFIX + not_responding), result
-        assert "changed since" not in result and "Current state:" not in result
+        assert "cannot be told" not in result and "Current state:" not in result
         assert _acted(mac, handles) == []
         assert _shown_index("b5") == index
 
@@ -412,22 +417,20 @@ class TestAWindowTheLookupCannotRead:
 
         not_responding = stuck_windows.ERR_NOT_RESPONDING.format(app=_APP.bundle_id)
         assert result.startswith(ERROR_PREFIX + not_responding), result
-        assert "changed since" not in result and "Current state:" not in result
+        assert "cannot be told" not in result and "Current state:" not in result
         assert _acted(mac, handles) == []
         assert _shown_index("b5") == index
 
 
-class TestThePolicyRunsFirst:
-    def test_a_secure_field_that_drifted_gets_the_secure_refusal(self, keystone: Path, mac: _Fakes):
-        """The input-target policy reads the cached record before the lookup runs."""
-        handles = _read(keystone, mac, secure_at=_SHOWN)
+class TestASecureFieldNow:
+    def test_a_field_that_masks_its_text_now_takes_none(self, keystone: Path, mac: _Fakes):
+        handles = _read(keystone, mac)
         index = _shown_index("b5")
-        _retitle(mac, handles[_SHOWN], "Delete")
+        mac.ax.attrs[(handles[_SHOWN], "AXRole")] = mac.new_string("AXSecureTextField")
 
         result = _dispatch(TOOL_TYPE_TEXT, app=_APP.name, element_index=index, text="x")
 
-        assert "refusing to send input to a secure (password) field" in result
-        assert "changed since" not in result
+        assert result.startswith(ERROR_PREFIX), result
         assert _acted(mac, handles) == []
 
 

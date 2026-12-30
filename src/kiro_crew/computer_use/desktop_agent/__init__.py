@@ -9,7 +9,7 @@ using. Its ``computer_*`` calls go through the same chokepoint as any other chat
   while a desktop turn is live, and :func:`desktop_caller`, the one reading every
   decision below makes from a session key and whether the transport attested it;
 * :mod:`.hold`: the latch the person's Stop, Pause and takeover move, whose run is
-  one desktop chat's alone, the pointer rule and the refused real click behind;
+  one desktop chat's alone, the pointer rule and the click behind;
 * :func:`screenshots_withheld`: the screenshot switch. Screenshots are withheld from a
   desktop caller unless the keystone ``desktop_agent_screenshots`` leaf is a literal
   ``true``;
@@ -211,22 +211,21 @@ def approval_declined_as_ended(session_key: str) -> bool:
         return True
 
 
-def pointer_refusal() -> "str | None":
-    """The pointer rule's refusal for a desktop session's pointer-moving verb, or ``None``."""
+def pointer_wait() -> "str | None":
+    """BLOCKING, for a few seconds at most. ``None`` once a desktop session's pointer-moving
+    verb may move the pointer, or the pointer rule's refusal."""
     try:
-        return hold.get_hold().pointer_refusal()
+        return hold.get_hold().pointer_wait()
     except Exception:
         logger.debug("desktop agent pointer rule failed", exc_info=True)
         return hold.REFUSAL_PERSON_ACTIVE
 
 
-def click_behind_refusal(window: str, front: "Callable[[], bool | None]") -> "str | None":
-    """The refusal of a real-pointer click on *window*, or ``None`` when its app is in front or
-    this request has tried ``sky_click`` there. *front* asks the app, ``None`` when it does not
-    say; not called when the answer changes nothing."""
-    if hold.get_hold().sky_click_tried(window) or (is_front := front()):
-        return None
-    return hold.REFUSAL_CLICK_UNSURE if is_front is None else hold.REFUSAL_CLICK_BEHIND
+def clicks_behind(window: str, front: "Callable[[], bool | None]") -> bool:
+    """Whether a real-pointer click on *window* goes as a ``sky_click`` first: its app is not
+    known to be in front, and this request has not tried one there. *front* asks the app; not
+    called when the answer changes nothing."""
+    return not hold.get_hold().sky_click_tried(window) and front() is not True
 
 
 @contextmanager
@@ -299,7 +298,7 @@ __all__ = [
     "approval_declined_as_ended",
     "call_attested",
     "calling",
-    "click_behind_refusal",
+    "clicks_behind",
     "desktop_caller",
     "drawings",
     "draws_unasked",
@@ -312,7 +311,7 @@ __all__ = [
     "open_refusal",
     "run_generation",
     "own_input",
-    "pointer_refusal",
+    "pointer_wait",
     "screenshots_withheld",
     "sky_clicking",
 ]

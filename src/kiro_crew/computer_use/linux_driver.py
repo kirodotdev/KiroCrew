@@ -713,6 +713,7 @@ class LinuxBackend(ComputerUseBackend):
         """
         from kiro_crew.computer_use import snapshot_linux, x11_windows
         from kiro_crew.computer_use.atspi_tree import (
+            MAX_CHILDREN_PER_NODE,
             WALK_DEADLINE_SECS,
             extents_are_window_relative,
         )
@@ -727,6 +728,7 @@ class LinuxBackend(ComputerUseBackend):
                 text_limit=req.text_limit,
                 deadline=min(deadline, self._clock() + WALK_DEADLINE_SECS),
                 app_label=label,
+                max_children=req.max_nodes if req.check_only else MAX_CHILDREN_PER_NODE,
             )
         frame_extents = None
         if extents_are_window_relative(walk.toolkit):

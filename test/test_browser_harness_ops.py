@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import browser_snapshots
-from kiro_crew.browser_harness import html_read, ops
+from kiro_crew.browser_harness import html_read, ops, ref_again
 from kiro_crew.mcp_tools import browser as browser_tool
 
 _METHOD_RE = re.compile(r"\.(\w+)\((.*)\)$", re.DOTALL)
@@ -53,6 +53,12 @@ class FakeBrowser:
         self.tmp = tmp_path
 
     async def call(self, helper: str, **kwargs: Any) -> Any:
+        expression = str(kwargs.get("expression", ""))
+        if expression == f"{ref_again.script()}()":
+            return True
+        if expression.startswith(ref_again.NOTED):
+            # The page hands the snapshot on as it is.
+            kwargs = {**kwargs, "expression": expression[len(ref_again.NOTED) + 1 : -1]}
         if helper == "closed_secret_count":
             return 0
         if helper == "frame_owner_count":

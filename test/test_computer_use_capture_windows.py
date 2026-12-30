@@ -157,6 +157,7 @@ class _Snap:
         self.has_secure = has_secure
         self.truncated = truncated
         self.depth_truncated = depth_truncated
+        self.checked_whole = False
         self.elements = ()
 
         class _App:

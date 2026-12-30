@@ -32,10 +32,10 @@ import pytest
 from mcp_computer_helpers import fake_backend_fixture  # noqa: F401
 from mcp_computer_helpers import home_fixture  # noqa: F401
 from mcp_computer_helpers import keystone_fixture  # noqa: F401
-from mcp_computer_helpers import _SESSION, _dispatch, _enable, _get_state
+from mcp_computer_helpers import _dispatch, _enable, _get_state
 
 from kiro_crew.computer_use import backend as cu_backend
-from kiro_crew.computer_use import disabled_target
+from kiro_crew.computer_use import disabled_target, floors
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import point_click
 from kiro_crew.computer_use import service as cu_service
@@ -53,7 +53,6 @@ from kiro_crew.computer_use.types import (
     CLICK_METHOD_GLOBAL,
     ERR_NO_STATE,
     ERROR_PREFIX,
-    SNAPSHOT_TTL_SECS,
     TOOL_CLICK,
     TOOL_GET_STATE,
     AppRef,
@@ -129,6 +128,8 @@ def _hit(node: FakeNode, **changes: Any) -> PointHit:
 
 class _PointBackend(FakeComputerUseBackend):
     """The shipped fake with a role set, a scripted hit test, a live window rect, a log."""
+
+    binds_points_to_snapshot = True
 
     def __init__(self, roles: frozenset[str] = _ROLES) -> None:
         super().__init__()
@@ -207,6 +208,12 @@ def _clicks(backend: FakeComputerUseBackend) -> "list[dict[str, Any]]":
 
 def _refusal_text(template: str, point: "tuple[float, float]", **extra: Any) -> str:
     return template.format(app=_LABEL, x=int(point[0]), y=int(point[1]), **extra)
+
+
+def _unknown_place(point: "tuple[float, float]") -> str:
+    return floors.ERR_WINDOW_FRAME_UNKNOWN.format(
+        app=FAKE_FILES_APP.name, x=int(point[0]), y=int(point[1])
+    )
 
 
 # ── the match ──
@@ -313,15 +320,14 @@ class TestThePointResolvesToTheControlOnTop:
         assert req.count == 2
         assert req.moves_pointer is False
 
-    def test_the_drift_check_runs_on_the_matched_element(
+    def test_a_control_that_is_another_one_now_is_not_pressed(
         self, point_backend: _PointBackend
     ) -> None:
-        """The press is verified against a fresh walk exactly as an element_index is."""
         _get_state()
         point_backend.restage_title(FAKE_FILES_APP.key, _I_OPEN, "Renamed")
         out = _click_at(_ON_OPEN)
         assert out.startswith(ERROR_PREFIX), out
-        assert f"element_index {_I_OPEN} changed" in out
+        assert '(250, 233) was AXButton "Open"' in out
         assert _clicks(point_backend) == []
 
 
@@ -478,32 +484,17 @@ class TestEveryMissRefusesByNameWithNothingSent:
         assert expected in out
         assert _clicks(point_backend) == []
 
-    def test_a_moved_window(self, point_backend: _PointBackend) -> None:
-        _get_state()
-        point_backend.live = (_OX + 10.0, _OY, FAKE_WINDOW_BOUNDS[2], FAKE_WINDOW_BOUNDS[3])
-        out = _click_at(_ON_OPEN)
-        assert _refusal_text(point_click.ERR_POINT_WINDOW_MOVED, _ON_OPEN) in out
-        assert _clicks(point_backend) == []
-        assert point_backend.asked == []
-
-    def test_a_resized_window(self, point_backend: _PointBackend) -> None:
-        _get_state()
-        point_backend.live = (_OX, _OY, FAKE_WINDOW_BOUNDS[2] + 1.0, FAKE_WINDOW_BOUNDS[3])
-        assert _refusal_text(point_click.ERR_POINT_WINDOW_MOVED, _ON_OPEN) in _click_at(_ON_OPEN)
-        assert _clicks(point_backend) == []
-        assert point_backend.asked == []
-
     def test_unreadable_live_bounds(self, point_backend: _PointBackend) -> None:
         _get_state()
         point_backend.live = None
-        assert _refusal_text(point_click.ERR_POINT_BOUNDS_UNKNOWN, _ON_OPEN) in _click_at(_ON_OPEN)
+        assert _unknown_place(_ON_OPEN) in _click_at(_ON_OPEN)
         assert _clicks(point_backend) == []
         assert point_backend.asked == []
 
     def test_a_snapshot_without_bounds(self, point_backend: _PointBackend) -> None:
         point_backend.stage_tree(FAKE_FILES_APP.key, replace(_TREE, frame=None))
         _get_state()
-        assert _refusal_text(point_click.ERR_POINT_BOUNDS_UNKNOWN, _ON_OPEN) in _click_at(_ON_OPEN)
+        assert _unknown_place(_ON_OPEN) in _click_at(_ON_OPEN)
         assert _clicks(point_backend) == []
         assert point_backend.asked == []
 
@@ -514,37 +505,15 @@ class TestEveryMissRefusesByNameWithNothingSent:
         assert point_backend.bounds_reads == 0
         assert point_backend.asked == []
 
-    def test_expired_state_says_how_old(self, point_backend: _PointBackend) -> None:
-        """Resolved before the budget read, which drops an expired entry unreported."""
-        _get_state()
-        shared = cu_index.get_shared_index()
-        snap = shared.get(FAKE_FILES_APP.window_key, session_key=_SESSION)
-        assert snap is not None
-        shared.put(
-            replace(snap, captured_at=snap.captured_at - SNAPSHOT_TTL_SECS - 5),
-            session_key=_SESSION,
-        )
-        out = _click_at(_ON_OPEN)
-        assert f"state for '{_LABEL}' is " in out and "s old" in out, out
-        assert _clicks(point_backend) == []
-        assert point_backend.asked == []
-
 
 class _StubService:
-    """The four service reads ``resolve`` makes, over one snapshot and one hit."""
+    """The two service reads ``resolve`` makes, over one hit."""
 
-    def __init__(self, snap: Snapshot, answer: "PointHit | str") -> None:
-        self.snap = snap
+    def __init__(self, answer: "PointHit | str") -> None:
         self.answer = answer
 
     def point_click_roles(self) -> frozenset[str]:
         return frozenset({"Button"})
-
-    def cached(self, app: AppRef, *, session_key: str) -> Snapshot:
-        return self.snap
-
-    def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
-        return self.snap.window_bounds
 
     def point_target(self, app: AppRef, point: Any, *, origin: Any) -> Any:
         return self.answer
@@ -557,17 +526,17 @@ class TestASecureRecordIsNeverPressedFromAPoint:
         rec = _rec(0, _FRAME, secure=True)
         snap = Snapshot(app=app, elements=(rec,), window_bounds=(0.0, 0.0, 100.0, 100.0))
         hit = PointHit(role="Button", title="Go", frame=_FRAME, enabled=True)
-        svc: Any = _StubService(snap, hit)
+        svc: Any = _StubService(hit)
         req = ClickRequest(
             method=CLICK_METHOD_APP_POST, point=(15.0, 15.0), requested_method=CLICK_METHOD_AUTO
         )
         with pytest.raises(ComputerUseError) as raised:
-            point_click.resolve(svc, app, req, session_key=_SESSION)
+            point_click.resolve(svc, app, req, snap)
         assert str(raised.value) == point_click.ERR_NO_CONTROL_AT_POINT.format(
             app="vault.app", x=15, y=15
         )
         plain = replace(snap, elements=(replace(rec, secure=False),))
-        resolved = point_click.resolve(_StubService(plain, hit), app, req, session_key=_SESSION)  # type: ignore[arg-type]
+        resolved = point_click.resolve(svc, app, req, plain)
         assert resolved is not None and resolved[0].index == 0
 
 
@@ -576,6 +545,7 @@ class TestTheDefaultSeamFailsClosed:
         self, keystone: Any, fake_backend: FakeComputerUseBackend, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         class _RolesOnly(FakeComputerUseBackend):
+            binds_points_to_snapshot = True
             point_click_roles = _ROLES
 
             def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
@@ -616,7 +586,6 @@ class TestEveryOtherClickKeepsItsPath:
         assert req.method == CLICK_METHOD_APP_POST
         assert req.point == _ON_OPEN
         assert req.resolved_from is None
-        assert point_backend.bounds_reads == 0
         assert point_backend.asked == []
 
     @pytest.mark.parametrize("method", [CLICK_METHOD_APP_POST, CLICK_METHOD_GLOBAL])
@@ -629,7 +598,6 @@ class TestEveryOtherClickKeepsItsPath:
         assert req.method == method
         assert req.point == _ON_OPEN
         assert req.resolved_from is None
-        assert point_backend.bounds_reads == 0
         assert point_backend.asked == []
 
     def test_an_empty_role_set_leaves_the_request_byte_identical(
@@ -643,7 +611,6 @@ class TestEveryOtherClickKeepsItsPath:
         built = cu_tools._build_click_request({"x": _ON_OPEN[0], "y": _ON_OPEN[1]})
         assert plain.requests == [built]
         assert built.method == CLICK_METHOD_APP_POST
-        assert plain.bounds_reads == 0
         assert plain.asked == []
 
     @pytest.mark.parametrize("button", ["left", "right", "middle"])

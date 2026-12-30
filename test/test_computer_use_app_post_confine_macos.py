@@ -208,7 +208,6 @@ class TestAnAppPostClick:
                 _APP,
                 None,
                 ClickRequest(method=CLICK_METHOD_APP_POST, point=_OUTSIDE),
-                session_key=None,
             )
         assert str(raised.value) == _outside(_OUTSIDE, CLICK_METHOD_APP_POST)
         assert NOTE_POINTER_MOVED not in str(raised.value)
@@ -329,7 +328,6 @@ class TestAPointUnderTheAppsOwnPopup:
                 _APP,
                 None,
                 ClickRequest(method=CLICK_METHOD_APP_POST, point=_UNDER_POPUP),
-                session_key=None,
             )
         assert str(raised.value) == _covered(_UNDER_POPUP)
 
@@ -438,7 +436,7 @@ class TestAnAppModalDialog:
         assert _POINT_ROUTES["auto"] == CLICK_METHOD_APP_POST
         req = ClickRequest(method=_POINT_ROUTES[route], point=_ON_DIALOG)
         with pytest.raises(ComputerUseError) as raised:
-            _read_service().click(_APP, None, req, session_key=_READ_BY)
+            _read_service().click(_APP, None, req, aimed_in=_DIALOG_RECT)
         assert str(raised.value) == _on_dialog()
         assert _mouse_events(fakes) == []
         assert _posts(fakes) == []
@@ -448,7 +446,7 @@ class TestAnAppModalDialog:
     def test_a_drag_on_it_refuses_naming_the_element_route(self, fakes: _Fakes, method: str):
         req = DragRequest(start=_ON_DIALOG, end=(700.0, 420.0), method=method)
         with pytest.raises(ComputerUseError) as raised:
-            _read_service().drag(_APP, req, session_key=_READ_BY)
+            _read_service().drag(_APP, req, aimed_in=_DIALOG_RECT)
         assert str(raised.value) == _on_dialog()
         assert _posts(fakes) == []
 
@@ -463,7 +461,7 @@ class TestAnAppModalDialog:
         window_list[:] = [_BEHIND_DIALOG]
         req = ClickRequest(method=CLICK_METHOD_APP_POST, point=_ON_DIALOG)
         with pytest.raises(ComputerUseError) as raised:
-            _read_service().click(_APP, None, req, session_key=_READ_BY)
+            _read_service().click(_APP, None, req, aimed_in=_DIALOG_RECT)
         assert str(raised.value) == floors.ERR_WINDOW_FRAME_UNKNOWN.format(
             app=_APP.name, x=int(_ON_DIALOG[0]), y=int(_ON_DIALOG[1])
         )

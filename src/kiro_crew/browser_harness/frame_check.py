@@ -133,14 +133,14 @@ async def ref_held(ctx: _ops.OpContext, ref: str) -> bool:
 
 async def after_input(check: Awaitable[Any], done: str) -> Any:
     """What *check* answers once input was sent. A refusal, returned or raised, also says what
-    was *done* by then."""
+    was *done* by then, and is marked ``sent``."""
     try:
         found = await check
     except _ops._PageRefused as exc:
         found = exc.result
     if found is None or found.get("ok"):
         return found
-    return {**found, "error": f"{found['error']} ({done})"}
+    return {**found, "error": f"{found['error']} ({done})", "sent": True}
 
 
 async def refuse_named_key(ctx: _ops.OpContext, key: str) -> dict[str, Any] | None:
