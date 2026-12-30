@@ -14,8 +14,12 @@ import errno
 import json
 import logging
 import os
+import re
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from kas_agents_helpers import _spec
@@ -402,6 +406,11 @@ def _report(entry: dict) -> McpSessionReport:
     return report
 
 
+def _panel(report: McpSessionReport) -> dict:
+    """What the MCP panel reads of *report*."""
+    return report.panel_payload(report.payload())
+
+
 def _shaped(reasons: StartReasons, failures: dict) -> dict:
     out = {"failures": dict(failures)}
     reasons.shape(out)
@@ -415,8 +424,10 @@ class TestReport:
         report = _report(entry)
         with caplog.at_level(logging.WARNING, logger=mcp_start_reason.__name__):
             assert report.record_frame(_status("tiny", _host_texts(entry)[0]), owned=True)
-        payload, summary = report.payload(), report.problem_summary()
+        payload, summary = _panel(report), report.problem_summary()
         assert payload["failures"] == {"tiny": failure.row}
+        assert report.payload()["failures"] == {"tiny": failure.hint}
+        assert "failure_details" not in report.payload()
         assert payload["failure_details"]["tiny"] == (
             f"Case: command-not-on-path. Server: tiny. Command as written: {MISSING}. "
             f"What to do: {failure.hint}"
@@ -434,9 +445,9 @@ class TestReport:
         report = _report(entry)
         with caplog.at_level(logging.WARNING, logger=mcp_start_reason.__name__):
             report.record_frame(_status("tiny", text), owned=True)
-            first = report.payload()
+            first = _panel(report)
             report.record_frame(_status("tiny", text), owned=True)
-            again = report.payload()
+            again = _panel(report)
             report.record_frame(_status("tiny", "a later host error"), owned=True)
             report.record_frame(_status("tiny", text), owned=True)
         assert again["failures"] == first["failures"]
@@ -452,14 +463,14 @@ class TestReport:
         monkeypatch.chdir(tmp_path)  # a short relative path: no temp root is ever cut
         missing = os.path.join("gone", "tiny-mcp")
         report.record_frame(_status("tiny", _host_texts(_entry(missing))[0]), owned=True)
-        assert report.payload()["failures"] == {"tiny": NO_SUCH_FILE.row.format(command=missing)}
+        assert _panel(report)["failures"] == {"tiny": NO_SUCH_FILE.row.format(command=missing)}
 
     def test_a_reason_the_host_replaced_loses_its_row_and_detail(self, home, bin_dir):
         entry = _entry(MISSING, str(bin_dir))
         report = _report(entry)
         report.record_frame(_status("tiny", _host_texts(entry)[0]), owned=True)
         report.record_frame(_status("tiny", "a later host error"), owned=True)
-        payload = report.payload()
+        payload = _panel(report)
         assert payload["failures"] == {"tiny": "a later host error"}
         assert "failure_details" not in payload
         assert _shaped(report.start_failure_reason, {"tiny": "x"}) == {"failures": {"tiny": "x"}}
@@ -499,7 +510,7 @@ class TestReport:
         record_sent_entries(report, [{"id": "uno", "mcpServers": {"tiny": plain}}], "uno", [])
         report.record_frame(_status("tiny", tagged), owned=True)
         report.record_frame(_status("other", CLOSED), owned=True)
-        payload = report.payload()
+        payload = _panel(report)
         assert payload["failures"] == {"tiny": tagged, "other": CLOSED}
         assert "failure_details" not in payload
 
@@ -514,17 +525,140 @@ class TestReport:
     def test_a_host_event_is_named_and_crews_own_drop_is_not(self, home, bin_dir):
         report = _report(_entry(MISSING, str(bin_dir)))
         report.record_event(EVENT_MCP_SERVER_INIT_FAILURE, "tiny", CLOSED)
-        named = report.payload()["failures"]["tiny"]
+        named = _panel(report)["failures"]["tiny"]
         report.record_event(EVENT_MCP_SERVER_INIT_FAILURE, "tiny", CLOSED, from_host=False)
-        assert (named, report.payload()["failures"]["tiny"]) == (CLOSED_EARLY.row, CLOSED)
+        assert (named, _panel(report)["failures"]["tiny"]) == (CLOSED_EARLY.row, CLOSED)
 
     def test_a_report_without_entries_is_unchanged(self):
         report = McpSessionReport()
         report.begin_session([])
         report.record_frame(_status("tiny", CLOSED), owned=True)
-        payload = report.payload()
+        payload = _panel(report)
         assert payload["failures"] == {"tiny": CLOSED}
         assert "failure_details" not in payload
+
+
+@pytest.fixture
+def named(home, bin_dir) -> tuple[McpSessionReport, StartFailure]:
+    """A report whose server ``tiny`` failed for a cause Kiro Crew named."""
+    entry = _entry(MISSING, str(bin_dir))
+    report = _report(entry)
+    report.record_frame(_status("tiny", _host_texts(entry)[0]), owned=True)
+    return report, StartFailure(NOT_ON_PATH, MISSING)
+
+
+def _published(report: McpSessionReport) -> tuple[Any, Any]:
+    """A chat slot after its session published *report*, and the state that broadcast it."""
+    from kiro_crew.dashboard.chat_turn.mcp_session import _publish_session_mcp_report
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    slot, state, provider = _ChatSlot("s1"), MagicMock(), MagicMock()
+    provider.mcp_session_report.return_value = report
+    _publish_session_mcp_report(state, slot, provider)
+    return slot, state
+
+
+class TestReaders:
+    """Only the MCP panel reads the row text and ``failure_details``; every other
+    reader of the report, or of the slot's stored copy, gets the hint."""
+
+    def test_the_panel_read_gets_the_row_and_the_detail(self, named):
+        report, failure = named
+        slot, state = _published(report)
+        shown = slot.to_dict()["mcp_report"]
+        assert shown["failures"] == {"tiny": failure.row}
+        assert set(shown["failure_details"]) == {"tiny"}
+        state.broadcast_ws.assert_called_once_with(
+            "mcp_report_update", {"slot": "s1", "mcp_report": shown}
+        )
+        stored = slot.mcp_report_payload()
+        assert stored["failures"] == {"tiny": failure.hint}
+        assert "failure_details" not in stored
+
+    def test_mcp_command_shows_the_hint_and_no_button(self, named):
+        from kiro_crew.dashboard.kas_local_commands import _inspect_mcp_text
+
+        report, failure = named
+        text, _ = _inspect_mcp_text(_published(report)[0])
+        assert failure.hint in text, text
+        assert "Select " not in text
+
+    def test_the_sign_in_banner_reads_the_hint(self, named, monkeypatch):
+        from kiro_crew.dashboard import chat_runner
+
+        seen: list[str] = []
+        monkeypatch.setattr(
+            chat_runner, "_mark_mcp_oauth_completed", lambda *_a, error="", **_k: seen.append(error)
+        )
+        report, failure = named
+        _published(report)
+        assert seen == [failure.hint]
+
+    def _reasons_read(self, monkeypatch, report: Any) -> list[Any]:
+        """The reasons ``session_unusable`` reads from *report*."""
+        from kiro_crew.agent_sdk.drivers import acp as drivers_acp
+        from kiro_crew.mate_capability_catalog import session_unusable
+
+        seen: list[Any] = []
+        monkeypatch.setattr(drivers_acp, "is_recoverable_auth_failure", seen.append)
+        session_unusable(report)
+        return seen
+
+    def test_a_worker_report_reads_the_hint(self, named, monkeypatch):
+        # mate_thread_wakes records the slot's stored copy for the crewmate's thread.
+        report, failure = named
+        slot, _ = _published(report)
+        assert self._reasons_read(monkeypatch, slot.mcp_report_payload()) == [failure.hint]
+
+    def test_a_cron_worker_report_reads_the_hint(self, named, monkeypatch):
+        from kiro_crew.dashboard.mate_thread_wakes import provider_mcp_payload
+
+        report, failure = named
+        payload = provider_mcp_payload(SimpleNamespace(mcp_session_report=lambda: report))
+        assert self._reasons_read(monkeypatch, payload) == [failure.hint]
+
+    def test_the_dispatch_capabilities_read_the_hint(self, named, monkeypatch):
+        from kiro_crew.dashboard.crewmate_dispatch_capabilities import current_report
+
+        report, failure = named
+        slot, _ = _published(report)
+        payload = current_report(SimpleNamespace(), slot)
+        assert self._reasons_read(monkeypatch, payload) == [failure.hint]
+
+    def test_the_mint_consent_check_reads_the_hint(self, named, monkeypatch):
+        from kiro_crew.connections import mint
+
+        report, failure = named
+        monkeypatch.setattr(mint, "_DECLINED", re.compile(re.escape(failure.hint)))
+        monkeypatch.setattr(mint, "mcp_server_alias", lambda slug: slug)
+        assert mint.consent_declined(report, "tiny")
+
+    def test_the_kas_mint_refusal_check_reads_the_hint(self, named, monkeypatch):
+        from kiro_crew.connections import mint_kas
+
+        report, failure = named
+        monkeypatch.setattr(mint_kas, "_ENGINE_REFUSAL", failure.hint)
+        process = mint_kas._KasMintProcess(None)
+        process.handle = SimpleNamespace(mcp_session_report=lambda: report)
+        assert process.sign_in_refused("tiny")
+
+    def test_the_provider_start_notice_reads_the_hint(self, named, monkeypatch):
+        from kiro_crew import kas_registry_loopback
+        from kiro_crew.acp import kas_withheld_notice
+        from kiro_crew.providers.acp import AcpProvider
+
+        seen: list[Any] = []
+        monkeypatch.setattr(kas_registry_loopback, "harness_marks_pointers", lambda _h: True)
+        monkeypatch.setattr(
+            kas_withheld_notice,
+            "started_without_own_notice",
+            lambda failures, _shown="": seen.append(dict(failures)) or "",
+        )
+        report, failure = named
+        client = SimpleNamespace(kas_withheld_credentials_notice="", _runtime=None)
+        provider = SimpleNamespace(_client=client, mcp_session_report=lambda: report)
+        AcpProvider.withheld_credentials_notice.fget(provider)
+        assert seen == [{"tiny": failure.hint}]
 
 
 class TestSentEntries:

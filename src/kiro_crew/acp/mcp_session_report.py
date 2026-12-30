@@ -1995,6 +1995,15 @@ class McpSessionReport:
                 out["client_credentials"] = cc
         if self._identity_provider:
             out["identity_provider"] = self._identity_provider
-        if self.start_failure_reason:  # The panel's row text and detail for a named cause.
-            self.start_failure_reason.shape(out)
         return out
+
+    def panel_payload(self, payload: dict[str, Any] | None) -> dict[str, Any] | None:
+        """*payload* as the chat's MCP panel reads it: a copy with the row text and
+        ``failure_details`` of each named start failure. Every other reader keeps the
+        hint :meth:`payload` gives, so *payload* itself is never changed. *payload*
+        itself when no failure is named."""
+        if payload is None or not self.start_failure_reason:
+            return payload
+        out = {**payload, "failures": dict(payload.get("failures") or {})}
+        self.start_failure_reason.shape(out)
+        return out if "failure_details" in out else payload
