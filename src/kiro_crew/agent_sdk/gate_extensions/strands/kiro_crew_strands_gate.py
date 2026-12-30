@@ -963,8 +963,8 @@ async def _context_tokens(agent: Agent) -> int | None:
 # stay: the CLI's worker puts the history back after a turn that failed, a context
 # manager cuts it, a guardrail replaces a prompt, a new process starts with no size
 # at all. So each size is kept beside marks of the messages it is for, and is used
-# only while the messages its call was sent and that call's answer are still the
-# start of the agent's history.
+# only while the messages its call was sent and that call's answer are the whole
+# of the agent's history.
 
 
 def _named(value: object) -> str:
@@ -1048,18 +1048,20 @@ def _forget_sizes_of_a_history_put_back(agent: Agent) -> None:
 
 def _held_size(agent: Agent) -> int | None:
     """The newest size kept, when the messages its call was sent and that call's
-    answer are still the start of the agent's history, in place; else ``None``.
+    answer are the whole of the agent's history, in place; else ``None``.
 
     Only the newest: an older one says nothing of the messages after it, which a
     later call may have counted in a form they do not have now. The size counts the
     answer, so an answer that is gone or was stored in another form leaves none.
+    And it counts nothing after the answer: a prompt or a tool result no call has
+    reported on since stays after a cut, so a history that ends in one has no size.
     """
     marks = _history_marks(agent)
     sizes = getattr(agent, "_kirocrew_sizes", [])
     if marks is None or not sizes:
         return None
     _sent, count, mark, size = sizes[-1]
-    return size if marks[count : count + 1] == [mark] else None
+    return size if count == len(marks) - 1 and marks[count] == mark else None
 
 
 class KeepReportedSizes(HookProvider):

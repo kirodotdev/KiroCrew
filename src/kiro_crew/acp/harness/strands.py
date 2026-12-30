@@ -125,7 +125,7 @@ __all__ = [
 
 #: The SHA-256 of the shipped gate module, LF line endings. A copy with other bytes is
 #: never loaded.
-STRANDS_GATE_SHA256 = "f65314871b97cf25b56fee51b1d38f2d8c743bb3a7434049dc073486f4f45174"
+STRANDS_GATE_SHA256 = "74a9d446b7368b25ec10c960ef9ba667e85c334c9d11d13ee5bee34bcd268aa0"
 
 #: What the gate module names itself in its load marker; the routing table's probe.
 STRANDS_GATE_NAME = "kiro-crew-strands-gate"

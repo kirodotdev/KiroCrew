@@ -472,15 +472,18 @@ def test_a_failed_turn_a_good_turn_and_a_failed_turn_start_from_the_good_one(
 
 def test_a_history_put_back_is_told_at_the_next_prompt_whatever_it_is(gated, monkeypatch) -> None:
     """A turn fails, then the next prompt is cancelled during its model call. The
-    size is the one kept for the history the worker put back. As after any
-    cancelled turn, the cancelled prompt is not in it."""
+    newest size is again the one kept for the history the worker put back. As
+    after any cancelled turn, no call counted the cancelled prompt, so the
+    history that ends in it has no size."""
     _summarizer(monkeypatch)
     agent = _served(gated, turns=3)
     _tool_turn_that_fails(agent)
+    assert agent._kirocrew_sizes[-1][3] == 5030
     _cancelled_prompt(agent, "a prompt that is cancelled")
 
-    # 7 messages to 3: a cut of 400 from the 1000 of exchange 3.
-    assert _compacted_size(agent) == 600
+    # The failed turn's size is dropped: the 1000 of exchange 3 is the newest.
+    assert agent._kirocrew_sizes[-1][:2] == (5, 6) and agent._kirocrew_sizes[-1][3] == 1000
+    assert _compacted_size(agent) is None
 
 
 @pytest.mark.parametrize("before", [_new_worker_process, None])
@@ -515,14 +518,30 @@ def test_a_reply_the_sdk_discarded_gives_no_size(gated, monkeypatch) -> None:
     assert _compacted_size(agent) is None
 
 
-def test_a_cancelled_prompt_is_not_in_the_size(gated, monkeypatch) -> None:
-    """The messages the newest call was sent are all still there, in place, so its
-    size is the start. No model counted the prompt after it."""
+def test_a_history_that_ends_in_a_cancelled_prompt_has_no_size(gated, monkeypatch) -> None:
+    """The messages the newest call was sent and its answer are all still there, in
+    place. No model counted the prompt after them, and it stays after the cut."""
     _summarizer(monkeypatch)
     agent = _served(gated, turns=3)
     _cancelled_prompt(agent, "a prompt that is cancelled")
 
-    assert _compacted_size(agent) == 600
+    assert _compacted_size(agent) is None
+    assert agent.messages[-1]["content"] == [{"text": "a prompt that is cancelled"}]
+
+
+def test_a_tool_result_no_model_counted_leaves_no_size(gated, monkeypatch) -> None:
+    """A call answered with a tool call and reported; the tool ran; the call that
+    was sent its result was cancelled. The kept size ends before the tool result,
+    and the tool result stays after the cut: no size is known for that history."""
+    _summarizer(monkeypatch)
+    agent = _served(gated, turns=3)
+    _ask(agent, "a prompt that needs a tool")
+    _model_call(agent, 1300, 30, answer="calling the tool")
+    agent.messages.append({"role": "user", "content": [{"toolResult": {"content": "big"}}]})
+    type(agent).gate.KeepReportedSizes().sent(types.SimpleNamespace(agent=agent))
+
+    assert _compacted_size(agent) is None
+    assert agent.messages[-1]["content"] == [{"toolResult": {"content": "big"}}]
 
 
 def _drop_the_oldest_exchange(agent: Any) -> None:
