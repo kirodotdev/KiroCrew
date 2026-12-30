@@ -24,6 +24,7 @@ from typing import Any
 
 from kiro_crew.acp import session_handle_lifecycle as _handle_lifecycle
 from kiro_crew.acp import session_provider_agent_turns as _sp_agent_turns
+from kiro_crew.acp import session_provider_cancel as _sp_cancel
 from kiro_crew.acp import session_provider_claim as _sp_claim
 from kiro_crew.acp import session_provider_context as _sp_context
 from kiro_crew.acp import session_provider_keepalive as _sp_keepalive
@@ -959,7 +960,8 @@ class AcpSessionProvider(LLMProvider):
     take_floor_refusal = _sp_permissions.take_floor_refusal
     reject_tool = _sp_permissions.reject_tool
 
-    cancel = _sp_lifecycle.cancel
+    # A Stop, at the request limit gate or on a sent turn: ``session_provider_cancel``.
+    cancel = _sp_cancel.cancel
 
     context_usage_pct = _sp_stream.context_usage_pct
     context_usage_unknown = _sp_stream.context_usage_unknown

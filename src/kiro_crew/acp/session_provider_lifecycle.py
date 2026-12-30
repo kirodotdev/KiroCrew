@@ -1,5 +1,5 @@
 """The provider's runtime session: its start, its runtime lease, whether it is alive,
-how a dead connection is translated, and its cancel.
+and how a dead connection is translated.
 
 Each function here is an ``AcpSessionProvider`` method: the class binds it by name,
 so it reads and writes the provider's own state on the instance, and a patch of the
@@ -28,8 +28,6 @@ from kiro_crew.acp.runtime import (
 )
 from kiro_crew.acp.types import ACP_BACKEND_KIRO
 from kiro_crew.agent_sdk import host_auth
-from kiro_crew.agent_sdk.capabilities import capabilities_for
-from kiro_crew.providers.base import CancelOutcome
 from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, table
 
 logger = logging.getLogger("kiro_crew.acp.session_provider")
@@ -221,28 +219,6 @@ async def _guarded(self, awaitable: Any, *, own_write_only: bool = False) -> Any
         raise self._translate_dead(exc, own_write_only=own_write_only) from exc
     except AcpRuntimeError as exc:
         raise AcpError(str(exc)) from exc
-
-
-async def cancel(self, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
-    """Cancel the current turn."""
-    if not self._handle.is_turn_active:
-        return await self.cancel_untracked_turn(wait_ack_timeout=wait_ack_timeout)
-    if not capabilities_for(self.backend).keeps_history_on_cancel:
-        self.essential_delivery.invalidate()
-    try:
-        await self._handle.cancel(grace_secs=wait_ack_timeout)
-        if wait_ack_timeout > 0:
-            done = await self._handle.wait_turn_done(timeout=wait_ack_timeout)
-            # A turn the handle ended itself because the agent never
-            # answered the cancel is no ack: the agent may still run it.
-            acked = done and not self._handle.cancel_went_unacked
-            return "acked" if acked else "timeout"
-        return "acked"
-    except AcpRuntimeDead:
-        return "error"
-    except Exception:
-        logger.warning("AcpSessionProvider.cancel failed", exc_info=True)
-        return "error"
 
 
 def is_alive(self) -> bool:

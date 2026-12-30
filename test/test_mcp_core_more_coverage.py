@@ -1162,7 +1162,7 @@ class TestResourceStatusTool:
             else (lambda _c: cap)
         )
         # No gateway answers here, so the tool falls back to its own probe.
-        no_gateway = patch("kiro_crew.mcp_tools.spawn._gateway_spawn_reading", return_value=None)
+        no_gateway = patch("kiro_crew.mcp_tools.spawn._gateway_adaptive_payload", return_value=None)
         with patch("kiro_crew.resource_status.probe", return_value=rstatus), no_gateway:
             with patch("kiro_crew.mcp_tools.spawn.KiroCrewConfig", cfg):
                 with patch("kiro_crew.mcp_tools.spawn.resolve_max_subagents", resolver):

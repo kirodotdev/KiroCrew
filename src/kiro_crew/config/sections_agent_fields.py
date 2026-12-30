@@ -1171,3 +1171,16 @@ def resolve_effort(self, role: str) -> str:
     effect on reasoning-capable models; on others it is ignored downstream.
     """
     return self.role_efforts.get(role, "")
+
+
+#: ``agent.request_limit_gate`` (``acp/request_limit_gate.py``).
+REQUEST_LIMIT_GATE_HELP = (
+    "Makes all your chats and agents wait together when Kiro limits how fast "
+    "you send requests, so a chat waits and goes on instead of stopping on an "
+    "error. Your own messages go first."
+)
+#: ``agent.request_limit_wait_secs``.
+REQUEST_LIMIT_WAIT_HELP = (
+    "How long a chat keeps waiting and trying again before it stops and offers "
+    "Resume. Used only while Kiro Request Limit Gate is on."
+)

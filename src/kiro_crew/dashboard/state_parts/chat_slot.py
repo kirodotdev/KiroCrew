@@ -292,6 +292,7 @@ class _ChatSlot:
         "_transient_5xx_retries",
         "_owed_cut_turn",
         "_transient_ladder_started",
+        "_transient_ladder_paced",
         "_retry_wait_until",
         "_turn_retries",
         "_infra_retries",
@@ -860,6 +861,7 @@ class _ChatSlot:
     _transient_5xx_retries: int
     _owed_cut_turn: tuple[str, str]
     _transient_ladder_started: float
+    _transient_ladder_paced: bool
     _retry_wait_until: float
     _turn_retries: dict[str, int]
     _infra_retries: int

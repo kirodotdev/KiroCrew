@@ -524,6 +524,15 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       text: 'The model sent nothing back for 60 s after the message was sent.',
       tone: 'info',
     })
+    // Kiro's engine waiting to send a limited request again, worded by what is limiting it.
+    for (const [token, args, text] of [
+      ['engine_wait_user_limit', { seconds: 8 }, "You reached Kiro's rate limit. Trying again in 8 s."],
+      ['engine_wait_model_load', { model: 'm' }, 'm is busy. Trying again.'],
+      ['engine_wait_model_load_unnamed', undefined, 'The selected model is busy. Trying again.'],
+      ['engine_wait_gateway', undefined, "Your organization's gateway is limiting requests. Trying again."],
+    ] as const) {
+      expect(resolveGatewayNotice(row('notice', token, args), [], 0)).toEqual({ card: 'notice', text, tone: 'warn' })
+    }
     // The background task the memory guard stopped, its size in the reader's own digits.
     expect(
       resolveGatewayNotice(row('notice', 'background_job_memory_stopped', { description: 'build', mb: 1024 }), [], 0),
