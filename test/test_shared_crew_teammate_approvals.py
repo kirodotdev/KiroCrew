@@ -25,6 +25,7 @@ from token_auth_helpers import clear_nonces  # noqa: F401 -- the autouse fixture
 
 from kiro_crew.dashboard import chat_handlers
 from kiro_crew.dashboard.chat_handlers import api_chat_mode, api_chat_slot_approve
+from kiro_crew.dashboard.handlers.crew_workers import api_crew_worker_approve
 from kiro_crew.dashboard.kiro_relay.caller import CrewKind, HostBinding
 from kiro_crew.dashboard.kiro_relay.ingress import (
     RELAY_INGRESS_APP_KEY,
@@ -320,3 +321,32 @@ async def test_a_dashboard_session_no_sharing_path_admitted_is_still_refused(
     assert resp.status == 403
     assert not fut.done()
     assert _sel_outcomes(sel_log) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named, status", [("card", 200), ("stale", 404)])
+async def test_a_teammate_trusts_a_worker_from_its_crew_card(state, sel_log, named, status):
+    state.get_or_create_slot("root", origin=SlotOrigin.USER).agent = "kirocrew-conductor"
+    worker = state.get_or_create_slot("w", origin=SlotOrigin.USER)
+    worker.agent = "kirocrew-worker"
+    worker._created_by = "root"
+    fut = asyncio.get_running_loop().create_future()
+    payload = '{"request_id": "r", "trust_grantable": "1"}'
+    worker.register_approval("r", fut, worker.append("permission", "Tool", payload))
+    app = _relay_app(state)
+    app.router.add_post(
+        "/api/chat/slots/{slot}/crew-workers/{worker}/approve", api_crew_worker_approve
+    )
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post(
+            "/api/chat/slots/root/crew-workers/w/approve",
+            json={
+                "action": "trust",
+                "request_id": "r",
+                "request_mid": worker.approval_instance("r") if named == "card" else "replaced",
+            },
+            headers=_teammate(client),
+        )
+        assert resp.status == status, await resp.text()
+    assert bool(worker._trust) is (named == "card")
+    assert fut.done() is (named == "card")
