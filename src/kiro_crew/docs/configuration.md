@@ -1413,8 +1413,8 @@ Caps on what each cron run keeps in its history record (`kirocrew cron history`)
 | Key | Description | Default |
 |-----|-------------|---------|
 | `cron_history.cron_summary_cap` | Max characters for run summary field. | `200` |
-| `cron_history.cron_trace_cap_kb` | Max kilobytes for run trace field. | `50` |
-| `cron_history.cron_max_index_records` | Max records in the global index. | `2000` |
+| `cron_history.cron_trace_cap_kb` | Max kilobytes for run trace field. 0 = no limit. | `50` |
+| `cron_history.cron_max_index_records` | Max records in the global index. 0 = no limit. | `2000` |
 
 ### Heartbeat
 
