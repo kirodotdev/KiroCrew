@@ -1114,7 +1114,9 @@ exfiltration redactors run.
 5. Prompts for Slack credentials and the slash-command name only when `--slack`
    is passed; the default wizard configures no messaging channels and prints a
    pointer to connect them later
-6. Offers to set up custom domain `kirocrew.localhost` (macOS/Linux)
+6. Prints the localhost address the dashboard opens at while Kiro Crew runs, that
+   `kirocrew gateway` starts it and prints a sign-in link, and the optional
+   `kirocrew.localhost` alias. It does not check whether a gateway is running
 
 The saved project dir enables running `kirocrew` from any directory.
 
