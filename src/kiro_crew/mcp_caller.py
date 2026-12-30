@@ -935,6 +935,8 @@ def heartbeat_fields(phase: str) -> dict[str, str]:
 # would have forced a context with an empty ``session_key`` into existence, and
 # every ``if caller is not None`` in the tree reads that as "identity known".
 _CURRENT_TENANT_NONCE: ContextVar[str] = ContextVar("kirocrew_current_tenant_nonce", default="")
+#: The ``params._meta`` of the call in flight as it came, for what is no identity.
+CURRENT_CALL_META: ContextVar[Any] = ContextVar("kirocrew_current_call_meta", default=None)
 
 
 def set_current_tenant_nonce(nonce: str) -> None:

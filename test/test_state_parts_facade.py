@@ -557,6 +557,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_fork_title_spent": ("value", "False"),
     "_frozen_prefix_cache": ("value", "None"),
     "_append_basis": ("value", "None"),
+    "_late_results": ("type", "kiro_crew.dashboard.late_results.SlotResults"),
     "_git_repo_touch_overflow": ("value", "False"),
     "_git_repo_touch_pending": ("value", "{}"),
     "_git_repo_touch_terminal": ("value", "{}"),

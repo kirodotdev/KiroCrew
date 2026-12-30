@@ -65,6 +65,7 @@ def test_without_deliver_the_directive_is_todays(gateway_posts: Any) -> None:
 def test_deliver_events_carries_todays_arguments_and_defaults(gateway_posts: Any) -> None:
     today = session_directive.decode(_watch(dict(BASE)), "monitor_watch")
     out = _watch({**BASE, "deliver": "events"})
+    assert "Go on with other work the request still needs; with none left, reply with" in out
     assert session_directive.decode(out, "monitor_watch") == {**today, "deliver": "events"}
     given = {
         "interval_secs": 60,

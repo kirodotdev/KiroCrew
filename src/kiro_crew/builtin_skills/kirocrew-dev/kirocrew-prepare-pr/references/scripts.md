@@ -40,8 +40,8 @@ reads `main`, `origin/main` and `refs/remotes/origin/main` alike as origin's `ma
 | `post_signoff.py --pr N --asked Q --answer A (--override X \| --sensitive-file F \| --pr-size R \| --waiver-label L)` | 3 / 4 | after the person's yes, posts an agent sign-off quoting the yes and the question, and reads it back (`references/overrides.md`) | **0 posted · 3 refused · 1 call failed · 2 usage** |
 | `enable_automerge.py [pr#] [method]` | 4 | `gh pr merge --auto` (default `squash`); idempotent | 0 enabled · 20 could-not-enable · 2 env |
 
-`pr_status.py` drives the loop: **10** → hand the next poll to `monitor_start` and
-end the turn; **20** → drill in and fix; **0** → Phase 4; **2** → fix env or
+`pr_status.py` drives the loop: **10** → hand the next poll to `monitor_start`, do
+what the result cannot change, and end the turn; **20** → drill in and fix; **0** → Phase 4; **2** → fix env or
 escalate. A `NOTICE: CI check status UNAVAILABLE/DISCARDED` line means the token
 cannot read Checks; it still fails closed at 20. Use a token with Checks read.
 
