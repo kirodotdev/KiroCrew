@@ -48,9 +48,9 @@ beforeEach(() => {
 })
 
 describe('the MCP Servers page', () => {
-  it.each(['/mcp', '/mcp?view=browse'])('says on %s, before a change, that running calls in other chats can fail', async route => {
+  it.each(['/mcp', '/mcp?view=browse'])('says on %s, before a change, that open chats can restart', async route => {
     show(route)
-    const note = await screen.findByText(/calls to shared servers can fail/)
+    const note = await screen.findByText(/can restart your open chats/)
     expect(note).toBeVisible()
     expect(screen.getByRole('button', { name: 'Add' })).toHaveAccessibleDescription(note.textContent!)
   })
@@ -58,7 +58,7 @@ describe('the MCP Servers page', () => {
   it('leaves the line out of Sharing, whose switches have their own', async () => {
     show('/mcp?view=sharing')
     expect(await screen.findByTestId('sharing')).toBeVisible()
-    expect(screen.queryByText(/calls to shared servers can fail/)).toBeNull()
+    expect(screen.queryByText(/can restart your open chats/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Add' })).not.toHaveAccessibleDescription()
   })
 

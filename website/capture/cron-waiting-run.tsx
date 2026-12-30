@@ -13,6 +13,7 @@
  * whose failure delay ends while the page is open and one still delayed;
  * `missed` is a paused one-shot whose time passes while the page is open.
  * A fifth, `executions`, is the Executions view filtered to one job.
+ * A sixth, `failed`, is the Logs of a script job whose last run failed and printed nothing, opened.
  *
  * Theme via query string: ?theme=dark|light
  */
@@ -88,6 +89,8 @@ const realFetch = globalThis.fetch.bind(globalThis)
 globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
   const href = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
   const path = new URL(href, location.origin).pathname
+  if (path === '/api/crons/fail0001/history/run-1') return json({ trace: '', error: 'RuntimeError: nightly check failed: 3 of 40 pages did not load' })
+  if (path === '/api/crons/fail0001/history') return json({ runs: [{ run_id: 'run-1', status: 'failure', started_at: DUE, duration_ms: 40, trigger: 'manual', summary: 'RuntimeError: nightly check failed' }], total: 1 })
   if (path === '/api/crons') return json({ jobs: JOBS, server_tz: 'UTC', default_tz: 'UTC', host_tz: 'UTC' })
   if (path === '/api/cron-folders') return json([])
   if (scene === 'executions' && path === '/api/crons/history') return json({ runs: [1, 2].map(day => ({ job_id: 'idle0001', job_name: 'nightly-digest', run_id: `run-${day}`, started_at: DUE - day * 86400, duration_ms: 42000, status: 'success', trigger: 'scheduled', summary: 'Digest sent' })) })
@@ -103,7 +106,12 @@ const store = configureStore({
 })
 store.dispatch(sseConnected())
 
+/** Presses the row of the failed run once it is there. */
+const openRun = () => { const row = document.querySelector<HTMLButtonElement>('button[aria-expanded="false"]'); if (row) row.click(); else setTimeout(openRun, 50) }
+if (scene === 'failed') openRun()
+
 function Scene() {
+  if (scene === 'failed') return <div className="bg-bg p-6 text-text" style={{ width: 760 }}><JobLogsView jobId="fail0001" /></div>
   if (scene === 'panel') {
     return (
       <div data-testid="scene-panel" className="flex flex-col gap-4 bg-bg p-6 text-text" style={{ width: 640 }}>

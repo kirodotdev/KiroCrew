@@ -1814,7 +1814,7 @@ it keeps; the time lives in cron instead of the inbox store.
   to the next one). A person's resume resets each spent bound on its own; a loop with no
   stored reason, or one its stop file ended, does not resume, except a row marked `resuming`
   by a resume cut off before the job was on. An arm and a release run to their end when
-  their caller is cancelled, so no row is left without its job and no owed wake is lost. An edit (`Loops.edit`) checks the whole change before it writes, keeps the quiet time when only the text changes, and signs a new text again with the right the old grant gives; only a running loop takes an approval hold. A
+  their caller is cancelled, so no row is left without its job and no owed wake is lost. An edit (`Loops.edit`) checks the whole change before it writes, runs one at a time per loop, refuses an editor whose read token (`goal_token`, new with each text) is not the loop's, keeps whichever of the text and the quiet time it omits as the job has it under the lock, signs a new text again with the right the old grant gives, and writes the job before the row's caps, so a fire never reads a cap the job refused; a new text adds one to the loop's `generation`. A wake sent with an older generation (the first an event id was sent with: a fire that sends a pending event again keeps it, as the inbox keeps that first text) is dropped when its chat takes it, also on a try after one the chat refused (closed, busy), and counts no wake (`no_turn`, so even a last cycle is left); once its end clears the pending event, one with the new text is sent (`Loops.superseded`). A loop marked replaced is `gone` to `quiet_state`, the last check before a turn; a failed turn of an older generation is not charged, and a spent usage limit charges the whole streak. A stop and a removal run to their end when their caller is cancelled. A person's pause turns the job off only once its reason is on disk (`saved_first`). `fired_at` is when the last wake started its turn. A resume that may run and cannot be written raises. Only a running loop takes an approval hold. A
   loop takes the arming turn's right only when that turn follows the chat's mode, never the
   listed sender's (`wake_rights.LISTED`), and none when the turn lost it while the grant was
   signed. Its fire skips the policy
@@ -2426,6 +2426,58 @@ the base on.
   The Bot messaging row does the same against `bot_messaging_at_start` (the
   switch as this gateway read it at start, `bot_messaging_boot.started_with_preview`),
   so a reload after an unapplied flip still shows the restart pill.
+  The page's last group, "Chats that act on their own" (`DevSwitchesSection.tsx`),
+  is four config switches, not previews, named for what the person gets: "Let tools
+  on this computer message a chat on their own" (`mcp_gateway.event_subscriptions.enabled`),
+  "Tell a chat when a file or page it follows changes"
+  (`mcp_gateway.resource_subscriptions.enabled`), "File and page updates wait safely
+  for a busy chat" (`mcp_gateway.resource_subscriptions.event_service`, which needs the
+  switch above) and "Messages from other programs wait safely for a busy chat"
+  (`channel_servers.webhook_inbox`, whose tip says a webhook is a message another program
+  sends). No name says "restart", and rows 3 and 4 differ in their first words. The
+  group says once "A tag on a switch says how it changes at the next restart. Restart in
+  Settings › About.", the last two words a link to About, whose restart re-executes the
+  gateway in place, one started from a terminal included; a changed row's tag says
+  "turns on at restart" or "turns off at restart", by the value it will run with.
+  Under its name each row says, in this order, what the person gets while on ("On, a
+  chat finds out as soon as ..., without you checking."; rows 3 and 4: what a restart
+  no longer loses), the consequence ("... acts on it with no one watching."), and last
+  what stops when off: row 1, after the next restart no tool can message a chat; its tip
+  adds that what chats asked for is kept for when it is back on (the Event service's
+  rows and cursors stay on disk); row 2, no new follow, and the follows chats have stop at the
+  next restart (stored subscriptions are not resumed); rows 3 and 4, a restart loses
+  the updates or messages that wait for a busy chat (they wait in memory either way).
+  A row something holds back drops that line and says why under the row, outside the
+  part that fades with the locked switch, at full `text-muted` (the page's "Needs MCP
+  events" pattern), with the switch `aria-describedby` that reason, starting with it: on the third
+  row while the second is off, "Needs the switch above: it works only while that switch
+  is on.", or, saved on, "Off for now: saved on, but it works only while the switch
+  above is on."; on the first and third rows, while the running gateway has no usable
+  chat inbox (`dev_switches_wake_inbox` on `/api/status`, from the boot config through
+  `scheduling.default_store.events_inbox`), "Setup needed: it cannot work until a
+  one-time setup is done. Show me how", linking the configuration docs' "Chat inbox for
+  events" command, which names the inbox the local schedules already use
+  (`schedule-wakes.db`, account `crew`); while the status read is pending or failed those
+  two rows take no "on" and show no setup line; or, on an LTS build, which starts no chat
+  inbox and no webhook inbox, "Not in this edition: this edition does not run it." on
+  the three rows that need one. An LTS row is drawn locked like the dependent row; saved
+  on, it says "Not in this edition: this edition does not run it. It is still saved on;
+  Turn off clears that saved value." and has its own Turn off button, named "Turn off
+  “<switch>”" for a screen reader (a saved "on" still changes what the gateway admits, such
+  as refusing `steer`). A row held by setup can only be turned off; until the
+  edition is known the three take no "on". Each writes its own key through
+  `PATCH /api/config/kirocrew` (curated `resettable` bool rules, so `unset` still
+  restores the default) and shows the restart pill alone while its saved value
+  differs from `dev_switches_at_start` on `/api/status`: the values the orchestrator's
+  boot config held, with the `mcp_gateway` keys replaced on each broker start and the
+  resource keys on a remote-only start (`dashboard/dev_switches_at_start.py`); the
+  third row compares one effective value, `resource_subscriptions.enabled` AND its
+  own key. A failed status or config read says so with a Retry and shows nothing it
+  would have to take from the answer before it. A refusal reads the stored value
+  back and says whether the switch is still on or off; a save whose answer was lost
+  reads the config again: a saved value clears the notice, an unsaved one says the
+  switch is still on or off, and only a failed read says it could not be confirmed,
+  with a Retry that reads again and closes the notice once that read lands.
   While the server starts the routes answer 503 "bot messaging is starting";
   once it listens an unknown conversation, message or Bot answers 404
   `not_found` (the host's MCP client drops the SDK's `Error executing tool

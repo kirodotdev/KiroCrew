@@ -1003,7 +1003,9 @@ class GatewayLock:
         gateway on a served home has usually lost the tab or the URL. On a
         signed-out home (*signed_out*) ``kirocrew token`` and ``kirocrew stop`` are
         refused, so it points at the sign-in link the running process printed
-        and names neither.
+        and names neither. A holder without this start's port that recorded
+        another one (:meth:`_other_recorded_port`) is named with that port and no
+        command or sign-in link, signed out or not; its ``live_holder`` stays False.
         """
         facts: list[str] = []
         threads = platform_compat.process_thread_count(pid)
@@ -1012,10 +1014,15 @@ class GatewayLock:
         facts.extend(self._port_facts(pid, verdict))
         detail = f" ({', '.join(facts)})" if facts else ""
         clause = self._unasserted_clause(verdict)
-        if verdict.serving:
+        other = "" if verdict.holds_port else self._other_recorded_port(pid)
+        if verdict.serving or other:
             host = verdict.probe_host
             sign_in, stop = "", "stop it first (kirocrew stop)"
-            if self._signed_out:
+            if other:
+                # The record holds a port alone: not whether a dashboard answers there,
+                # nor whether a service would start it again. So no command is named.
+                stop = "stop it first"
+            elif self._signed_out:
                 sign_in = "Open it with the latest sign-in link it printed (its terminal or log).\n"
                 stop = "stop it first"
             elif host == _LOOPBACK_PROBE_HOST:
@@ -1023,8 +1030,10 @@ class GatewayLock:
                 sign_in = f"Open it with a sign-in link from: kirocrew token --port {self._port}\n"
             if ":" in host:
                 host = f"[{host}]"
+            # The record names a port and no address, so no URL is claimed for it.
+            where = f"on port {other}" if other else f"at http://{host}:{self._port}"
             message = (
-                f"Kiro Crew is already running for this home at http://{host}:{self._port} "
+                f"Kiro Crew is already running for this home {where} "
                 f"(pid {pid}).\n" + sign_in + f"To start a separate one instead: {stop}, or set "
                 "KIROCREW_HOME to an isolated directory.\n"
                 f"{self._path} is held by pid {pid}{detail}"
@@ -1120,6 +1129,14 @@ class GatewayLock:
             )
         return " ".join(lines)
 
+    def _other_recorded_port(self, pid: int) -> str:
+        """The port gateway *pid* recorded in this home, ``""`` when none or this start's own."""
+        # Imported here: that module imports this one.
+        from kiro_crew.service.running_gateway import _port_of
+
+        port = _port_of(self._home, pid)
+        return port if port.isdigit() and port != str(self._port) else ""
+
     def _holds_port(self, pid: int) -> bool:
         """Whether *pid* listens on the dashboard port; False when none was supplied."""
         return self._port is not None and pid in platform_compat.find_listening_pids(self._port)
@@ -1138,7 +1155,9 @@ class GatewayLock:
         earlier one fails: the acquirer is ALIVE; it HOLDS the configured
         dashboard port (one listener enumeration,
         :func:`platform_compat.find_port_listeners`, filtered to the owner's
-        own sockets; False when no port was supplied); it holds it AT THE
+        own sockets; False when no port was supplied; without ``lsof``, and
+        probing 127.0.0.1, :func:`platform_compat.process_owns_loopback_listener`
+        answers this conjunct and the next from ``/proc``); it holds it AT THE
         ADDRESS the probe reaches -- the address this gateway is configured to
         bind, :attr:`_probe_host`, with wildcards covering it by family
         (:func:`_listener_reaches`); and it ANSWERS HTTP there (one
@@ -1166,6 +1185,16 @@ class GatewayLock:
                 for entry in platform_compat.find_port_listeners(self._port)
                 if entry.pid == owner
             ]
+            if (
+                self._probe_host == _LOOPBACK_PROBE_HOST
+                and not platform_compat.listening_pid_tool_available()
+                and platform_compat.process_owns_loopback_listener(
+                    owner, self._port, ipv4_only=True
+                )
+            ):
+                # Without lsof the enumeration is always empty; /proc still answers.
+                # IPv4 sockets only: another program may answer beside a `::` one.
+                own = [platform_compat.PortListener(owner, _LOOPBACK_PROBE_HOST, "4")]
         holds_port = bool(own)
         listens_at_probe_host = any(_listener_reaches(entry, self._probe_host) for entry in own)
         answers_http = (

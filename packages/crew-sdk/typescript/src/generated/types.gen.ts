@@ -524,7 +524,7 @@ export type ChatMessage = {
      */
     chat: string;
     /**
-     * The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream.
+     * The message's id, the same for every retry with one Idempotency-Key. The turn that takes a queued message names it in crew.message_ids of its Response on GET /v1/crew/chats/{chat_id}/stream. It is not the id of the message's item in GET /v1/crew/chats/{chat_id}/items.
      */
     id: string;
     object: 'chat.message';
@@ -6060,11 +6060,11 @@ export type CreateChatMessageErrors = {
      */
     403: Error;
     /**
-     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     * 404: not_found, no chat the list shows the machine owner has this id, or the chat closed before the answer. idempotency_result_gone, no answer was kept for this key, and that list no longer shows the chat (a closed chat, for one) or its saved copy does not hold the message: it may or may not have been sent, and this retry sent nothing.
      */
     404: Error;
     /**
-     * chat_read_only: the chat shows a finished record and takes no message. idempotency_key_in_use: the first request with this key still runs. Any other code is the dashboard's own refusal of the message. Nothing was sent.
+     * 409: chat_read_only, the chat shows a finished record and takes no message. idempotency_key_in_use, the first request with this key still runs. Any other code is the dashboard's own refusal of the message. This request sent nothing.
      */
     409: Error;
     /**
@@ -6088,7 +6088,7 @@ export type CreateChatMessageErrors = {
      */
     500: Error;
     /**
-     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     * 503: instance_unavailable, the gateway or the chat cannot answer now. It is also the answer when the Idempotency-Key cannot be kept, and then nothing was sent; and when the save of the message is not confirmed, and then it is not known whether the message will reach the agent. Retry with the same key, after Retry-After seconds when the answer has that header. prune_in_progress, the Bot roster is being tidied; retry later. A Shared Crew gateway can also refuse the message, with a code such as task_store_unavailable or containment_unavailable; this request then sent nothing.
      */
     503: Error;
 };

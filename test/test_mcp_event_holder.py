@@ -32,9 +32,10 @@ from kiro_crew import platform_compat as pc
 from kiro_crew.events.api import Refused
 from kiro_crew.events.local import LocalEvents
 from kiro_crew.events.mcp_source import McpSource, occurrence_of
+from kiro_crew.mcp_gateway import launch_approval
 from kiro_crew.mcp_gateway.claim import mint_stub_session_token, send_claim
 from kiro_crew.mcp_gateway.event_holder import EventHolder, EventHolders, HolderSpecStore
-from kiro_crew.mcp_gateway.resource_holder import HolderSpec
+from kiro_crew.mcp_gateway.resource_holder import HolderSpec, _connect
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 pytestmark = [
@@ -227,6 +228,73 @@ async def test_a_subscription_goes_on_with_the_launch_an_edit_gave_its_server(
             assert launches == {"f" * 64}
     finally:
         await _close(source)
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_pauses_at_once_while_its_server_is_dropped_from_the_daemon(
+    monkeypatch: pytest.MonkeyPatch, paths: dict[str, Path]
+) -> None:
+    """The holder would otherwise poll until the drain's deadline: an event on a server
+    that was just switched off would still wake the chat. Nothing is lost: once the
+    server is back, the poll goes on from the same cursor."""
+    launch = {"KIROCREW_MCP_TARGET_FAKE": "/usr/bin/true"}
+    for key, spec in launch.items():
+        monkeypatch.setenv(key, spec)
+    monkeypatch.setattr(launch_approval, "filter_target_env", lambda env, _approvals: (env, []))
+    routed = [True]
+    inbox = _Inbox()
+    source = _source(paths, inbox)
+
+    async def change(daemon: Any, **frame: Any) -> None:
+        reader, writer = await _connect(daemon.socket_path)
+        writer.write(json.dumps({"type": "replace-targets", "servers": ["fake"], **frame}).encode())
+        writer.write(b"\n")
+        answer = json.loads(await asyncio.wait_for(reader.readline(), FALLBACK_TIMEOUT_SECS))
+        writer.close()
+        assert answer["type"] == "targets-replaced", answer
+
+    try:
+        async with (
+            running_daemon(
+                monkeypatch,
+                paths["sock"],
+                paths["work"],
+                paths["launches"],
+                paths["subscribes"],
+                paths["callers"],
+                approved=lambda: routed[0],
+                extra_env={"FAKE_POOL_EVENTS_FILE": str(paths["events"])},
+            ) as daemon,
+            AsyncExitStack() as stack,
+        ):
+            await _kiro_cli_stub(stack, paths)
+            row_id = await _subscribe(source)
+            _happen(paths, "e1")
+            await _arrives(inbox, row_id, "e1")
+            assert source.holders is not None
+            holder = source.holders.holder(SESSION, "fake")
+            assert holder is not None
+
+            routed[0] = False
+            await change(daemon, targets={}, dropped=["fake"])
+            await async_wait_until(
+                lambda: not holder.is_live, describe=lambda: "the holder is still connected"
+            )
+            _happen(paths, "e2")
+            holder.trouble = ""
+            await async_wait_until(
+                lambda: bool(holder.trouble),
+                describe=lambda: "the holder made no attempt to connect after the event",
+            )
+            assert not holder.is_live and not inbox.has(row_id, "e2")
+
+            routed[0] = True
+            await change(daemon, targets=launch, added=["fake"])
+            source.holders.kick({"fake"})
+            await _arrives(inbox, row_id, "e2")
+    finally:
+        await _close(source)
+    assert len(inbox.events) == 2
 
 
 @pytest.mark.asyncio
@@ -479,6 +547,42 @@ async def test_a_fresh_call_moves_rows_to_the_sessions_new_register(tmp_path: Pa
     second = await holders.ensure(SESSION, "fake", fresh=True)
     assert second is not first and first.closed
     assert second.spec.register["v"] == 2 and second.rows == ["evs_1"]
+
+
+@pytest.mark.asyncio
+async def test_only_the_waiting_holders_of_a_server_that_came_back_try_again_now(
+    tmp_path: Path,
+) -> None:
+    """The gateway fronts it again; its back-off may still have minutes to go."""
+
+    async def describe(path: Path, session_key: str, server: str) -> dict[str, Any]:
+        return {"type": "session-described", "register": {"server_name": server}, "initialize": {}}
+
+    kicked: list[str] = []
+
+    class _Waiting:
+        def __init__(self, spec: Any, *_a: Any) -> None:
+            self.spec, self.rows = spec, ["evs_1"]
+
+        def start(self) -> None:
+            pass
+
+        def kick(self) -> None:
+            kicked.append(self.spec.register["server_name"])
+
+    holders = EventHolders(
+        lambda: tmp_path / "sock",
+        HolderSpecStore(tmp_path / "holders.json"),
+        McpSource(LocalEvents(tmp_path / "events.db", _Inbox())),
+        describe=describe,
+        holder_factory=_Waiting,
+    )
+    for server in ("back", "other"):
+        await holders.ensure(SESSION, server, fresh=True)
+
+    holders.kick({"back"})
+
+    assert kicked == ["back"]
 
 
 @pytest.mark.asyncio

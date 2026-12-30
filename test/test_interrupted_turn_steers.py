@@ -138,7 +138,8 @@ def test_a_sub_agent_result_steered_into_a_completion_turn_is_carried_not_the_op
     steered = {
         "role": "subagent",
         "content": "result B",
-        "meta": {"steer": True, "steerState": "consumed"},
+        # The card's own shape: no ``steerState``, which only a person's steer carries.
+        "meta": {"steer": True, "textInjected": True},
     }
     rows = _earlier_turn() + [
         {"role": "subagent", "content": "result A"},

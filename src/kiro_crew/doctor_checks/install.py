@@ -455,7 +455,7 @@ def _doctor_path_launcher() -> None:
 
     Read-only: it resolves and compares paths, and never writes or relinks.
     """
-    from kiro_crew.agent import _resolve_kirocrew_bin
+    from kiro_crew.agent import _is_bundle_launcher, _resolve_kirocrew_bin
     from kiro_crew.env_own_kirocrew import exe_interpreter, forwarder_target
 
     found = shutil.which("kirocrew")
@@ -476,7 +476,14 @@ def _doctor_path_launcher() -> None:
     else:
         on_path = forwarder_target(found) or found
         running = _resolve_kirocrew_bin()
-    if not os.path.isabs(running) or os.path.realpath(on_path) == os.path.realpath(running):
+    same = os.path.realpath(on_path) == os.path.realpath(running)
+    # The Windows bundle's bin\kirocrew.cmd and .exe are one install.
+    if not same and _is_bundle_launcher(on_path) and _is_bundle_launcher(running):
+        folders = {
+            os.path.normcase(os.path.dirname(os.path.realpath(p))) for p in (on_path, running)
+        }
+        same = len(folders) == 1
+    if not os.path.isabs(running) or same:
         # Canonical spelling, matching the Data Home row and the comparison above.
         print(f"  kirocrew CLI: ✅ {os.path.realpath(on_path)}")
     elif _toolbox_launcher_runs_this_version(on_path):
