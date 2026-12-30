@@ -187,6 +187,11 @@ def test_parse_refuses_a_payload_that_is_not_an_object(payload):
     assert _handled().parse(payload) is None
 
 
+def test_parse_refuses_json_nested_past_the_recursion_limit():
+    """The page can call the binding itself, with JSON that ``json.loads`` cannot nest."""
+    assert _handled().parse("[" * 100_000 + "]" * 100_000) is None
+
+
 def test_parse_makes_positions_zero_based_and_drops_bad_ones():
     error = _handled().parse(json.dumps({"message": "Uncaught x", "line": 3, "column": True}))
 
@@ -211,8 +216,10 @@ globalThis.setTimeout = function (fn) { timers.push(fn); return timers.length; }
 function dispatch(event) {
   event.defaultPrevented = false;
   event.preventDefault = function () { event.defaultPrevented = true; };
+  let stopped = false;
+  event.stopImmediatePropagation = function () { stopped = true; };
   const ordered = listeners.filter((l) => l.capture).concat(listeners.filter((l) => !l.capture));
-  for (const l of ordered) if (l.type === event.type) l.fn(event);
+  for (const l of ordered) if (!stopped && l.type === event.type) l.fn(event);
   while (timers.length) timers.shift()();
 }
 """
@@ -281,3 +288,15 @@ def test_a_handled_rejection_is_sent():
         {"kind": "rejection", "message": "Error: boom"},
         {"kind": "rejection", "message": "5"},
     ]
+
+
+def test_a_rejection_the_page_stops_before_the_tabs_guard_is_not_sent():
+    """The tab's guard listens for ``unhandledrejection`` outside the capture phase, so a
+    page's capture listener that stops the event hides it from the tab, and from here."""
+    sent = _execute(
+        "addEventListener('unhandledrejection', function (e) {"
+        " e.preventDefault(); e.stopImmediatePropagation(); }, true);\n"
+        "dispatch({ type: 'unhandledrejection', reason: new Error('boom') });"
+    )
+
+    assert sent == []

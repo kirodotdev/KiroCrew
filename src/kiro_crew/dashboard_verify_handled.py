@@ -23,9 +23,10 @@ from typing import Final, NamedTuple
 BINDING: Final[str] = "__kirocrewHandledError"
 
 #: Run before any page script. ``send``, ``defer`` and ``stringify`` are read before the
-#: page can replace them, and the listeners are the first on window, so a page cannot stop
-#: them from seeing an event. Resource errors (``target`` is an element) are skipped, as the
-#: tab's guard skips them.
+#: page can replace them, and the listeners are added as the tab's guard adds its own (the
+#: ``error`` one in the capture phase, the ``unhandledrejection`` one not), so a page that
+#: stops an event before the guard sees it stops it here too. Resource errors (``target``
+#: is an element) are skipped, as the tab's guard skips them.
 REPORT_HANDLED_JS: Final[str] = f"""
 (function (send, defer, stringify) {{
   if (typeof send !== 'function' || typeof defer !== 'function') return;
@@ -49,14 +50,15 @@ REPORT_HANDLED_JS: Final[str] = f"""
       message = reason instanceof Error ? reason.name + ': ' + reason.message : String(reason);
     }} catch (err) {{ message = 'a rejection value that cannot be shown'; }}
     after(event, {{ kind: 'rejection', message: message }});
-  }}, true);
+  }});
 }})(window[{BINDING!r}], window.setTimeout, JSON.stringify);
 """
 
 #: The note a result carries when the page handled an error the check counted.
 HANDLED_NOTE: Final[str] = (
     "The page's own error handler marked a script error handled. It still counts: the "
-    "Dashboard tab keeps the previous page when the new one raises any script error."
+    "Dashboard tab keeps the previous page when the new one raises a script error before "
+    "it has finished starting up."
 )
 
 
@@ -82,7 +84,8 @@ def parse(payload: object) -> Handled | None:
         return None
     try:
         data = json.loads(payload)
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: the page can call the binding with JSON nested past the limit.
         return None
     if not isinstance(data, dict):
         return None
