@@ -24,9 +24,14 @@ def _reset_feature_days():
     """
 
     def clear():
+        # ``metrics.app_days`` keeps the same kind of "counted today" state, and a
+        # queued write it flushes before the test's data home goes away.
         module = sys.modules.get("kiro_crew.feature_days")
         if module is not None:
             module.reset_for_testing()
+        app_days = sys.modules.get("kiro_crew.metrics.app_days")
+        if app_days is not None:
+            app_days.reset_for_testing()  # drops app_days._pool and today's claims
 
     clear()
     try:

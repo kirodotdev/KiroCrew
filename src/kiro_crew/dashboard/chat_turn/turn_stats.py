@@ -1173,6 +1173,7 @@ async def _on_complete(turn: _ChatTurn, event) -> Literal[_Flow.BREAK] | None:
         # Trusted: Crew sets it from the slot's app at allocation.
         owning_app=getattr(client, "owning_app", ""),
     )
+    turn._app_turn_counted = True
     if usage_has_billing(_u):
         # Claim the turn's single usage row BEFORE the persist await
         # below, then SHIELD the write so a turn cancellation cannot

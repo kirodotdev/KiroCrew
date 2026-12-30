@@ -157,6 +157,7 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
         item["meta"] = {**(item.get("meta") or {}), PROMPT_HOOKS_RAN_META: True}
     # A capped request ends here: its caller is told, and nothing of it runs after sign-in.
     if not turn_credit_cap.ends_on_error(turn):
+        _queued_before = len(slot._queue)
         await _requeue_auth_retry(
             slot,
             _message_without_merge_cards,
@@ -178,6 +179,9 @@ async def _on_auth_required(turn: _ChatTurn, exc) -> None:
             _prompt_depth=turn._prompt_depth,
             _message_is_typed=turn._message_is_typed,
         )
+        if len(slot._queue) > _queued_before:
+            # The input went back on the queue: the run after sign-in counts it.
+            turn._app_turn_replayed = True
     mark_signout_retained(slot)
     _auth_required = True
     turn._auth_required = _auth_required
