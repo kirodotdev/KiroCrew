@@ -586,8 +586,9 @@ def test_a_queued_message_ends_a_conductors_sleep_as_a_conductors(session, agent
     assert reply["end_wait_conductor"] is True
 
 
+@pytest.mark.parametrize("waited, more", [(0, 600), (560, 60)])
 @pytest.mark.parametrize("reason", ["queued", "job_end", "job_running"])
-def test_a_conductor_is_sent_back_to_wait_and_to_no_card(monkeypatch, reason):
+def test_a_conductor_is_sent_back_to_wait_and_to_no_card(monkeypatch, reason, waited, more):
     """``schedule`` would show an approval card in a patrol nobody watches, and a card
     nobody answers is no "missing or refuses"."""
     from kiro_crew.mcp_tools import control
@@ -599,10 +600,14 @@ def test_a_conductor_is_sent_back_to_wait_and_to_no_card(monkeypatch, reason):
         return {"ok": True, **end, "end_wait_conductor": True}
 
     monkeypatch.setattr(control.mcp_core, "_post", _reply)
-    text = _WaitStep(seconds=600, reason_safe="CI run", identified=True).step()
+    step = _WaitStep(seconds=600, reason_safe="CI run", identified=True)
+    step.started -= waited
+    step.deadline -= waited
+    text = step.step()
     assert text is not None and "schedule" not in text
     assert text.endswith("Was waiting for: CI run")
     if reason == "queued":
-        assert "at a set time, `wait` for the 600s left in the turn that message" in text
+        assert f"at a set time, `wait` {more}s more in the turn that message starts" in text
+        control.validate_tool_args({"seconds": more, "reason": "CI run"}, control.WAIT_SCHEMA)
     else:
-        assert "Call `wait` again only for what is left of a time the user set, or for" in text
+        assert "for what is left of a time the user set, 60s at least, or for" in text

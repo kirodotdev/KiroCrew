@@ -113,8 +113,8 @@ _WAIT_AGAIN = (
 #: The same for a conductor, whose spec approves ``wait`` in advance and not ``schedule``
 #: (``agent_parts.spec_grants``): the call would put an approval card in a patrol nobody watches.
 _CONDUCTOR_WAIT_AGAIN = (
-    "Call `wait` again only for what is left of a time the user set, or for something no job "
-    "of yours watches and no command can check. "
+    "Call `wait` again only for what is left of a time the user set, 60s at least, or for "
+    "something no job of yours watches and no command can check. "
 )
 
 
@@ -347,12 +347,14 @@ class _WaitStep(DeferredTool):
                 f"{elapsed}. Resuming: {self.reason_safe}"
             )
         if ended_early and end_reason == "queued":
-            left = f"{max(15, round(self.seconds - waited))}s"
+            left = round(self.seconds - waited)
             set_time = (
-                f" and you have `schedule`, first schedule it in the {left} left: else it is lost"
+                f" and you have `schedule`, first schedule it in the {max(15, left)}s left: "
+                "else it is lost"
             )
             if conductor:
-                set_time = f", `wait` for the {left} left in the turn that message starts"
+                # ``WAIT_SCHEMA`` refuses less than 60 seconds.
+                set_time = f", `wait` {max(60, left)}s more in the turn that message starts"
             return (
                 f"Wait ended early after {elapsed}: a message is queued for this session. "
                 "It reaches you only after this turn ends, so end the turn instead of "
