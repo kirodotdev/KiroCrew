@@ -3436,7 +3436,8 @@ one coalescing worker. No store is added: the board's pointers (`board_ts`,
   an MCP tool's short name; with no call in flight, a `progress` report made during
   this turn, else "thinking". A waiting row shows the call its pending approval asks
   for the same way. `model.step_text` takes host paths out first (relative to the
-  worker's worktree, `~` for home, any other absolute path as `…/<name>`, a
+  worker's worktree, `~` for home (on Windows its 8.3 short spelling too, through
+  `platform_compat.short_path_name`), any other absolute path as `…/<name>`, a
   native Windows one too (`C:\x`, `C:/x`, UNC `\\server\share\x`), the
   machine's own host name replaced), folds line breaks, then `clean_text` redacts the
   WHOLE line before cutting it to 70 characters and redacts again. The turn's start

@@ -63,6 +63,7 @@ async def _forget_owner_servers(names: list[str]) -> None:
     except Exception:  # noqa: BLE001 -- the removal itself already landed
         logger.warning("could not forget owner MCP servers %s", sorted(names), exc_info=True)
         return
+    await crew_oauth.cancel_owner_sign_ins(dropped)
     await crew_oauth.forget_owner_grants(dropped)
 
 
