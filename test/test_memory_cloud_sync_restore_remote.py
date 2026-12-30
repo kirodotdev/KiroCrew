@@ -334,17 +334,21 @@ async def test_a_failed_check_ends_the_checks_still_out(monkeypatch):
     ids = [f"{n:032x}" for n in range(1, 4)]
     started: list[str] = []
     ended: list[str] = []
+    all_out = asyncio.Event()
+    never = asyncio.Event()
 
     async def pages(namespace, slots):
         if namespace == records.INSTANCES_NAMESPACE:
             yield [registration(instance_id, "Home") for instance_id in ids]
             return
         started.append(namespace)
+        if len(started) == len(ids):
+            all_out.set()
         if namespace == records.namespace_for_instance(ids[0]):
-            await asyncio.sleep(0)  # the others are out before this one fails
+            await all_out.wait()  # the others are out before this one fails
             raise cloud.CloudError("ListMemories", cloud.KIND_UNAVAILABLE)
         try:
-            await asyncio.sleep(3600)
+            await never.wait()
         except asyncio.CancelledError:
             ended.append(namespace)
             raise
