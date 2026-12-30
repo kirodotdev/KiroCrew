@@ -65,7 +65,7 @@ def _bodies_sit_in_messages(marked: str) -> bool:
                 return False
             if len(words) < 2 + (words[0] == "git"):  # glued to the program word
                 return False
-    return True
+    return not quoted  # an unbalanced quote leaves the last command unread
 
 
 def _reread_floor_tags(

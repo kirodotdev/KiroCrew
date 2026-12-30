@@ -443,6 +443,9 @@ class TestGitPushEnforcement:
             f'{PUSH} origin "x;echo $(date)"',
             f'git commit -m "x $(date)" && {PUSH} origin "ma$(echo in)"',
             f'echo"$(echo git)" {PUSH[4:]} origin main',
+            f'echo "$(date)" "; {PUSH} origin feature/x',  # an unbalanced quote
+            f'git commit -m "x $(date)" && {PUSH} origin feature/x "',
+            f'echo "$(date)"; {PUSH} origin feature/x; echo "',
         ):
             assert "rule=git-publish-" in (is_denied(cmd) or ""), cmd
 
@@ -497,6 +500,13 @@ class TestGitPushEnforcement:
         for inside in (*"'\"\\$`();&|<>{}[]*?!#~@^\t\u2019\n", " case "):
             for target in ("feature/x", "main"):
                 lines.append(f'echo "$(echo a{inside}b)"; {PUSH} origin {target}')
+        # Double quotes that do not balance outside the bodies leave a command unread.
+        for target in ("feature/x", "main"):
+            lines += [
+                f'echo "$(date)"; {PUSH} origin {target}; echo "',
+                f'echo "$(date)" "; {PUSH} origin {target}',
+                f'git commit -m "x $(date)" " && {PUSH} origin {target}',
+            ]
         for line in lines:
             assert _plain_line_split(line) is None, line
         with_fresh = [is_denied(line) for line in lines]
