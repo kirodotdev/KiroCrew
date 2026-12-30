@@ -17,13 +17,8 @@ import time
 from typing import Any
 
 from kiro_crew import member_records
-from kiro_crew.apps import protected_app_state, protected_app_ui
+from kiro_crew.apps import manager, protected_app_state, protected_app_ui
 from kiro_crew.apps.execution import APP_NAME_RE
-from kiro_crew.apps.manager_records import (
-    _approved_grants_text,
-    _parse_approved_grants,
-    _restore_approved_grants,
-)
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +46,7 @@ def before_update(
         "startup": startup,
         "ownerDisabled": owner_disabled,
         "update": {
-            "grants": None if new_grants is None else _approved_grants_text(new_grants),
+            "grants": None if new_grants is None else manager._approved_grants_text(new_grants),
             "turnsOff": turns_off,
         },
         "ui": {
@@ -85,14 +80,14 @@ def _approved_by_both(before: str | None, now: str | None) -> str | None:
     if before is None or now is None:
         return None
     try:
-        old, new = (_parse_approved_grants(json.loads(text)) for text in (before, now))
+        old, new = (manager._parse_approved_grants(json.loads(text)) for text in (before, now))
     except ValueError:
         return None  # a damaged set approves nothing
     both = {
         family: [e for e in entries if e in new.get(family, entries)]
         for family, entries in {**new, **old}.items()
     }
-    return _approved_grants_text(both)
+    return manager._approved_grants_text(both)
 
 
 def restore_outside_the_tree(name: str) -> None:
@@ -118,7 +113,7 @@ def restore_outside_the_tree(name: str) -> None:
         # write for the update's, and give back what it withholds.
         stem = protected_app_state.read_update_stem(name)
         protected_app_state.write_update_stem(name, stem, {**prior, "grants": before})
-    _restore_approved_grants(name, before)
+    manager._restore_approved_grants(name, before)
     if protected_app_state.read_startup_text(name) != prior["startup"]:
         protected_app_state.write_startup_text(name, None)
     turned_off = protected_app_state.owner_disabled(name) and not update["turnsOff"]
@@ -132,8 +127,6 @@ def restore_outside_the_tree(name: str) -> None:
 
 
 def _recover(name: str, deadline: float) -> None:
-    from kiro_crew.apps import manager
-
     with manager.app_record_lock(name, timeout=max(0.0, deadline - time.monotonic())):
         manager.recover_interrupted_adoption(name)
 
@@ -147,8 +140,6 @@ async def recover_all() -> None:
     app whose lock another process keeps past :data:`_LOCK_WAIT_SECONDS` is left for the
     next start; that step then keeps its jobs. Never raises.
     """
-    from kiro_crew.apps import manager
-
     try:
         names = await asyncio.to_thread(recorded_updates)
     except Exception:  # noqa: BLE001 - recovery must not stop the start
