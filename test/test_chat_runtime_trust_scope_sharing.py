@@ -51,6 +51,7 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
 )
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.providers import chat_share, chat_share_fabric
 from kiro_crew.providers.chat_share_fabric import resolve_chat_share
 from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
@@ -386,7 +387,7 @@ def test_an_object_put_in_the_place_of_a_hidden_one_is_another_key(linux_home, h
         assert before == sharing_fabric.hidden_credential_paths("strict")
         new = linux_home / "new"
         new.write_text("new", encoding="utf-8")
-        new.replace(path)
+        replace_with_retry(new, path)
     else:
         path.rmdir()
         path.mkdir()
