@@ -15418,6 +15418,7 @@
         "run_skipped_more": "외 {{n}}개",
         "run_skipped_paused": "{{name}} (일시중지됨)",
         "run_skipped_running": "{{name}} (이미 실행 중)",
+        "run_skipped_owner": "{{name}} (소유자만 실행할 수 있음)",
         "batch_failed_other": "{{action}}: 작업 {{count}}개 중 {{failed}}개가 실패했습니다. 실패한 작업은 선택된 상태로 유지됩니다.",
         "batch_failed_reason_other": "{{action}}: 작업 {{count}}개 중 {{failed}}개가 실패했습니다 ({{reason}}). 실패한 작업은 선택된 상태로 유지됩니다.",
         "run_confirm_body": "각 작업이 지금 새 실행을 시작합니다. 일시 중지된 작업과 실행 중인 작업은 건너뜁니다.",
@@ -15492,6 +15493,7 @@
       "render_in": "표시 기준",
       "resume": "재개",
       "resume_to_run": "재개하여 실행",
+      "routine_ended": "변경되어 일시중지되었습니다. 더 이상 요청한 루틴이 아닙니다. ‘{{ask}}’에서 다시 요청하거나 일반 작업으로 재개하세요.",
       "retry": "다시 시도",
       "run": "실행",
       "run_now": "지금 실행",
@@ -23166,7 +23168,8 @@
       "context_leave_out": "{{name}} 제외",
       "live_voice_not_ready": "실시간 대화가 설정되지 않았습니다. 설정 → 컴퓨터 사용에서 부족한 항목을 확인하세요.",
       "live_voice_no_permission": "이 AWS 프로필은 Amazon Nova Sonic을 사용하도록 허용되지 않았습니다. bedrock:InvokeModel 권한을 추가하세요.",
-      "live_voice_no_answer": "‘다시 시도’를 누르거나 설정 → 컴퓨터 사용에서 실시간 대화를 끄세요."
+      "live_voice_no_answer": "‘다시 시도’를 누르거나 설정 → 컴퓨터 사용에서 실시간 대화를 끄세요.",
+      "live_voice_account_waits": "아직 AWS 프로필의 응답을 기다리고 있습니다. 로그인하라고 하면 로그인한 뒤 ‘다시 시도’를 누르세요."
     },
     "step": {
       "an_app": "앱",

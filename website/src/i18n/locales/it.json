@@ -16231,6 +16231,7 @@
         "run_skipped_more": "+{{n}} altri",
         "run_skipped_paused": "{{name}} (sospeso)",
         "run_skipped_running": "{{name}} (già in esecuzione)",
+        "run_skipped_owner": "{{name}} (solo il proprietario può eseguirlo)",
         "batch_failed_many": "{{action}}: errore per {{failed}} su {{count}} processi. I processi non riusciti restano selezionati.",
         "batch_failed_one": "{{action}}: errore per {{failed}} processo su {{count}}. I processi non riusciti restano selezionati.",
         "batch_failed_other": "{{action}}: errore per {{failed}} su {{count}} processi. I processi non riusciti restano selezionati.",
@@ -16317,6 +16318,7 @@
       "render_in": "Visualizza in",
       "resume": "Riprendi",
       "resume_to_run": "Riprendi per eseguire",
+      "routine_ended": "In pausa perché modificato: non è più la routine che hai chiesto. Chiedila di nuovo in “{{ask}}” oppure riprendilo come processo normale.",
       "retry": "Riprova",
       "run": "Esegui",
       "run_now": "Esegui ora",
@@ -24230,7 +24232,8 @@
       "context_leave_out": "Non includere {{name}}",
       "live_voice_not_ready": "La conversazione dal vivo non è configurata. Impostazioni → Computer Use mostra cosa manca.",
       "live_voice_no_permission": "Questo profilo AWS non è autorizzato a usare Amazon Nova Sonic. Aggiungi l’autorizzazione bedrock:InvokeModel.",
-      "live_voice_no_answer": "Premi “Riprova” o disattiva la conversazione dal vivo in Impostazioni → Computer Use."
+      "live_voice_no_answer": "Premi “Riprova” o disattiva la conversazione dal vivo in Impostazioni → Computer Use.",
+      "live_voice_account_waits": "Il tuo profilo AWS non risponde ancora. Se ti chiede di accedere, fallo, poi premi “Riprova”."
     },
     "step": {
       "an_app": "un’app",

@@ -720,7 +720,7 @@ export default function SchedulePage() {
   }, [selectedIds, load])
   const confirmArmed = confirmText.trim().toLowerCase() === BULK_DELETE_TOKEN
 
-  const { batchBusy, runConfirmIds, runSkipped, batchMenuLayer, closeRunConfirm, closeBatchConfirm, applyBatch, onBatchAction, sendToTelegram, telegramResult } =
+  const { batchBusy, routinesHeld, runConfirmIds, runSkipped, batchMenuLayer, closeRunConfirm, closeBatchConfirm, applyBatch, onBatchAction, sendToTelegram, telegramResult } =
     useScheduleBatchActions({ selectedJobs, running, load, setSelectedIds, setActionError, setBatchConfirm })
 
   // Open the create panel blank (from "Create your first job" / "Add Job").
@@ -939,6 +939,7 @@ export default function SchedulePage() {
                   <CronBatchActionsMenu
                     jobs={selectedJobs}
                     running={running}
+                    routinesHeld={routinesHeld}
                     busy={batchBusy}
                     layer={batchMenuLayer}
                     onAction={onBatchAction}

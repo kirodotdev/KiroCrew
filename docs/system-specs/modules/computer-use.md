@@ -12019,8 +12019,9 @@ needs is told in an `error` frame, since a page reads no status off a refused ha
 `duplex_off` without Computer Use, the preview or voice input (`voice_input_on`:
 `stt.enabled`, and `stt.provider` not `off`), `duplex_provider_changed` when *name*, the
 provider the conversation opened with, is not the owner's choice now. A
-provider that does not start answers one of three words the page has a sentence for
-(`duplex_not_ready`, `duplex_no_permission`, `duplex_no_answer`); any other answer is
+provider that does not start answers one of four words the page has a sentence for
+(`duplex_not_ready`, `duplex_no_permission`, `duplex_no_answer`,
+`duplex_account_waits`); any other answer is
 `duplex_failed`, and its text reaches nobody. The start and the
 end are audited, with no words. Its module loads with the first request.
 
@@ -12120,7 +12121,9 @@ Bedrock, in the person's AWS account.
   `duplex_no_permission`; every other refusal, and no answer in 4 s, is `duplex_no_answer`. The
   account may take 7.5 s, since a profile can get its keys from a program that signs in and takes a
   role (`credential_process`); slower than that is `duplex_no_answer` too. Such a program can not
-  be stopped from here, so only one lookup of a profile runs at a time. The
+  be stopped from here, so only one lookup of a profile runs at a time. A start that comes meanwhile
+  waits as long as that one may still take. Past it nobody knows how long it takes, since the program may wait for a sign-in,
+  and each start is `duplex_account_waits` at once, until the program is through. The
   service's text holds the caller's ARN and is never shown or logged. The keys are kept in memory
   alone. A session stands only on the very record it was let in with
   (`NovaSession.still_confirmed`): a withdrawn or replaced one ends it as another choice does.

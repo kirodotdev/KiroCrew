@@ -111,6 +111,13 @@ class TestSilentRunShowsNothing:
         assert job["last_result"] is None
         assert job["last_error"] == "command failed (exit_code=1)"
 
+    @pytest.mark.parametrize("ended", [True, False])
+    @pytest.mark.asyncio
+    async def test_a_changed_routine_says_so_beside_how_its_run_went(self, ended: bool) -> None:
+        job = await _job_payload(last_status="error", last_error="no app", routine_ended=ended)
+        assert job["last_error"] == "no app"
+        assert job["routine_ended"] is ended
+
 
 class TestProducedResultSurvivesLateFailure:
     """A result produced and delivered must survive a failure after the fact.

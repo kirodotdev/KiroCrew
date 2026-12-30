@@ -227,7 +227,7 @@ class CronSchedule:
     cron_expr: str | None = None  # "min hour dom month dow"
 
 
-#: Shown on the Schedule page for a routine (``CronJob.works_in_apps``) that a change paused.
+#: What builds before ``CronJob.routine_ended`` wrote into ``last_error`` for it.
 ROUTINE_CHANGED_NOTE = (
     "Paused: this job was changed, so it no longer works in apps as the routine you asked for. "
     "Ask for it again in the Ask Kiro Crew panel, or resume it as an ordinary job."
@@ -386,6 +386,9 @@ class CronJob:
     # leave the store's pause state and failure count as they find them. None
     # for a record no run stamped: the run's pause state is applied as is.
     auto_paused_at_start: bool | None = None
+    # Runtime-only: the run started as a routine (``works_in_apps``), stamped beside it. A job that
+    # is none any more was changed while the run went on (``execution.changed_since_fire``).
+    routine_at_start: bool = False
     # Runtime-only, set only on a scheduled cancel or reap's frozen settlement
     # record (``cron_service/settlement.py``). ``settlement_failure_counted`` is
     # True when the record counted this run's failure, so the job it lands on
@@ -478,6 +481,9 @@ class CronJob:
     # The person asked for it in the desktop agent's panel, so it works in their apps as a run of
     # that agent (``dashboard.desktop_routine``). A change of its words or time clears it and pauses the job.
     works_in_apps: bool = False
+    # Such a change did that (:meth:`end_routine`), and nobody resumed the job since: it is paused
+    # for it. Kept apart from ``last_error``, which says how its last run went.
+    routine_ended: bool = False
     last_posted_hash: str = ""  # hash of last result posted to Slack (dedup)
     consecutive_dupes: int = 0  # count of suppressed duplicate results
     last_posted_at: float = 0.0  # epoch when last Slack post was delivered (dedup reminder)
@@ -641,7 +647,8 @@ class CronJob:
         self.approval_mode = ""
         self.user_paused = self.user_pause_requested = True
         self.user_pause_generation += 1
-        self.last_error = ROUTINE_CHANGED_NOTE
+        self.routine_ended = True
+        self.consecutive_failures, self.auto_paused = 0, False  # those were the routine's
 
     def set_run_result(self, value: str) -> None:
         """Record a result produced by the CURRENT run.

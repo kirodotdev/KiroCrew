@@ -16231,6 +16231,7 @@
         "run_skipped_more": "+{{n}} mais",
         "run_skipped_paused": "{{name}} (pausada)",
         "run_skipped_running": "{{name}} (já em execução)",
+        "run_skipped_owner": "{{name}} (só o dono pode executá-la)",
         "batch_failed_many": "{{action}}: falha em {{failed}} de {{count}} tarefas. As tarefas com falha continuam selecionadas.",
         "batch_failed_one": "{{action}}: falha em {{failed}} de {{count}} tarefa. As tarefas com falha continuam selecionadas.",
         "batch_failed_other": "{{action}}: falha em {{failed}} de {{count}} tarefas. As tarefas com falha continuam selecionadas.",
@@ -16317,6 +16318,7 @@
       "render_in": "Renderizar em",
       "resume": "Retomar",
       "resume_to_run": "Retome para executar",
+      "routine_ended": "Pausada porque foi alterada: não é mais a rotina que você pediu. Peça de novo em “{{ask}}” ou retome como uma tarefa comum.",
       "retry": "Tentar novamente",
       "run": "Executar",
       "run_now": "Executar agora",
@@ -24230,7 +24232,8 @@
       "context_leave_out": "Não incluir {{name}}",
       "live_voice_not_ready": "A conversa ao vivo não está configurada. Configurações → Computer Use mostra o que falta.",
       "live_voice_no_permission": "Este perfil da AWS não tem permissão para usar o Amazon Nova Sonic. Adicione a ele a permissão bedrock:InvokeModel.",
-      "live_voice_no_answer": "Pressione “Tentar de novo” ou desative a conversa ao vivo em Configurações → Computer Use."
+      "live_voice_no_answer": "Pressione “Tentar de novo” ou desative a conversa ao vivo em Configurações → Computer Use.",
+      "live_voice_account_waits": "Seu perfil da AWS ainda não respondeu. Se ele pedir login, faça o login e pressione “Tentar de novo”."
     },
     "step": {
       "an_app": "um app",

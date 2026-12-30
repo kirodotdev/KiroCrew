@@ -16231,6 +16231,7 @@
         "run_skipped_more": "+{{n}} más",
         "run_skipped_paused": "{{name}} (en pausa)",
         "run_skipped_running": "{{name}} (ya en ejecución)",
+        "run_skipped_owner": "{{name}} (solo el propietario puede ejecutarla)",
         "batch_failed_many": "{{action}}: error en {{failed}} de {{count}} tareas. Las tareas con error siguen seleccionadas.",
         "batch_failed_one": "{{action}}: error en {{failed}} de {{count}} tarea. Las tareas con error siguen seleccionadas.",
         "batch_failed_other": "{{action}}: error en {{failed}} de {{count}} tareas. Las tareas con error siguen seleccionadas.",
@@ -16317,6 +16318,7 @@
       "render_in": "Renderizar en",
       "resume": "Reanudar",
       "resume_to_run": "Reanúdalo para ejecutarlo",
+      "routine_ended": "En pausa porque se modificó: ya no es la rutina que pediste. Vuelve a pedirla en «{{ask}}» o reanúdala como una tarea normal.",
       "retry": "Reintentar",
       "run": "Ejecutar",
       "run_now": "Ejecutar ahora",
@@ -24230,7 +24232,8 @@
       "context_leave_out": "No incluir {{name}}",
       "live_voice_not_ready": "La conversación en directo no está configurada. Ajustes → Computer Use muestra lo que falta.",
       "live_voice_no_permission": "Este perfil de AWS no tiene permiso para usar Amazon Nova Sonic. Añádele el permiso bedrock:InvokeModel.",
-      "live_voice_no_answer": "Pulsa «Reintentar» o desactiva la conversación en directo en Ajustes → Computer Use."
+      "live_voice_no_answer": "Pulsa «Reintentar» o desactiva la conversación en directo en Ajustes → Computer Use.",
+      "live_voice_account_waits": "Tu perfil de AWS aún no responde. Si te pide iniciar sesión, hazlo y pulsa «Reintentar»."
     },
     "step": {
       "an_app": "una app",

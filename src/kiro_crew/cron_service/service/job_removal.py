@@ -12,7 +12,7 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_fired_schedules``, ``_jobs``, ``_pending_removals``.
+Instance fields written: ``_fired_runs``, ``_jobs``, ``_pending_removals``.
 
 Instance fields read: ``_load_failed``.
 """
@@ -25,12 +25,12 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import cron_script
+from kiro_crew.cron_service.execution import changed_since_fire
 from kiro_crew.cron_service.model import DENY_ALLOW_EPOCH_PREFIX, DENY_ALLOW_GEN_PREFIX, CronJob
 from kiro_crew.cron_service.store import CronStoreUnreadable
 
 if TYPE_CHECKING:
     from kiro_crew.cron import CronService
-    from kiro_crew.cron_service.model import CronSchedule
 
 #: The cron service's logger: operators filter, and tests ``caplog``, on ``kiro_crew.cron``.
 logger = logging.getLogger("kiro_crew.cron")
@@ -188,24 +188,24 @@ def _audit_refused_removal(self: CronService, job_id: str, *, actor: str, source
         logger.warning("SEL audit for cron removal failed (job %s)", job_id, exc_info=True)
 
 
-def defer_removal(self: CronService, job_id: str, fired: CronSchedule | None = None) -> None:
+def defer_removal(self: CronService, job_id: str, fired: CronJob | None = None) -> None:
     """Queue a one-shot job for removal on the next timer tick.
 
-    With *fired*, the schedule that fired, it queues a consumed ``delete_after_run``
+    With *fired*, the record of the run that ended, it queues a consumed ``delete_after_run``
     one-shot: the run finalizer (``_run_job_isolated``) calls it on the event loop
     before it releases the run's claim, and the result merge, under the store lock,
     for a consume it could not save. The merge that deletes the row first waits for
     the store lock (and may give up with :class:`CronStoreBusy`), and until a removal
     lands the finished job is still ENABLED on disk, so a tick that locks first would
     fire it again — duplicate execution and a duplicate user-visible notification.
-    The consume is the fired schedule's: the drain keeps a row another writer gave a
-    new one since.
+    The consume is the fired job's: the drain keeps a row another writer changed since
+    (``execution.changed_since_fire``).
 
     Without *fired* it queues a script's ``Done()``: the gateway calls it on the
     event loop when an immediate :meth:`remove_job_async` could not reach the store
     (busy, unreadable or not yet migrated), as nothing retries that fire-and-forget
     removal. It is the script's own request whatever the schedule, so its entry has
-    no schedule (``None``), replaces a consume's, and is never replaced by one: it
+    no record (``None``), replaces a consume's, and is never replaced by one: it
     outranks a consume queued before or after it, one that lands while a drain runs
     included.
 
@@ -226,8 +226,8 @@ def defer_removal(self: CronService, job_id: str, fired: CronSchedule | None = N
     # A queued Done() is an entry of its own, not an absence: a drain claims the
     # queue before it reads these entries, so a consume that lands in between
     # finds the id in neither set and would read as the first request for it.
-    if fired is None or self._fired_schedules.get(job_id, fired) is not None:
-        self._fired_schedules[job_id] = fired
+    if fired is None or self._fired_runs.get(job_id, fired) is not None:
+        self._fired_runs[job_id] = fired
     for job in self._jobs:
         if job.id == job_id:
             job.enabled = False
@@ -281,24 +281,24 @@ def _drain_pending_removals_locked(self: CronService) -> list[str]:
     # two steps would be erased without ever being deleted from disk, so
     # the completed one-shot would re-fire and re-notify.
     pending, self._pending_removals = self._pending_removals, set()
-    # A one-shot's queued ``delete_after_run`` consume belongs to the schedule that
-    # fired (``_fired_schedules``, written by ``defer_removal``), as in the result
-    # merge: a row another writer made recurring since keeps it, enabled as the
+    # A one-shot's queued ``delete_after_run`` consume belongs to the job that
+    # fired (``_fired_runs``, written by ``defer_removal``), as in the result
+    # merge: a row another writer changed since stays, enabled as the
     # store says rather than as ``defer_removal`` left it. A Done() removal's entry
     # is ``None``: it is the script's own request.
     for job in self._jobs:
-        fired = self._fired_schedules.get(job.id) if job.id in pending else None
-        if fired is not None and job.schedule != fired:
+        fired = self._fired_runs.get(job.id) if job.id in pending else None
+        if fired is not None and changed_since_fire(fired, job):
             pending.discard(job.id)
             # Only a drain deletes an entry. A Done() the event loop queued since
             # the read loses its entry here, but its id is in the fresh queue, and
             # a queued id with no entry is removed whatever its schedule.
-            del self._fired_schedules[job.id]
+            del self._fired_runs[job.id]
             job.enabled = not (job.user_paused or job.auto_paused)
     present = {j.id for j in self._jobs}
     to_remove = pending & present
     for jid in pending - to_remove:
-        self._fired_schedules.pop(jid, None)
+        self._fired_runs.pop(jid, None)
     if not to_remove:
         return []
     # BACKGROUND tick: a failed epoch bump must not crash the scan, but
@@ -356,7 +356,7 @@ def _drain_pending_removals_locked(self: CronService) -> list[str]:
         # no-op tick after the disk refused the write.
         raise
     for jid in to_remove:
-        self._fired_schedules.pop(jid, None)
+        self._fired_runs.pop(jid, None)
         logger.info("Removed deferred one-shot cron job %s", jid)
     # SEL audit is the CALLER's job (post-lock): this method runs inside
     # the caller's ``_file_lock`` transaction, and the first ``sel()`` of a
