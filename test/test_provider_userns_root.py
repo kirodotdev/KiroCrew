@@ -1,72 +1,183 @@
-"""A gateway whose uid 0 is one unprivileged outside uid runs provider CLIs."""
+"""Provider CLI checks for a gateway whose uid 0 is a single-id user-namespace root."""
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from kiro_crew import github_runner
+from kiro_crew.cloud import ssm
 
-_REAL_COMPONENT_CHECK = github_runner.check_provider_path_component
 SINGLE_ID_MAP = "         0       1003          1\n"
 IDENTITY_MAP = "         0          0 4294967295\n"
 MULTI_ID_MAP = "         0       1003          1\n         1     100000      65536\n"
+OVERFLOW = 65534
+
+linux_only = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="POSIX uid ownership checks"
+)
 
 
 @pytest.fixture
-def root_gateway(monkeypatch, tmp_path):
-    """A root gateway with a runnable file and a settable uid map."""
-    executable = tmp_path / "gh"
-    executable.write_text("#!/bin/sh\nexit 0\n")
-    executable.chmod(0o755)
-    monkeypatch.delenv("KIROCREW_PROVIDER_BIN_STRICT", raising=False)
-    monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
-    monkeypatch.setattr(github_runner.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(
-        github_runner, "check_provider_path_component", lambda *a, **k: None
-    )
+def proc_files(monkeypatch, tmp_path):
+    """Point the uid map and overflow uid reads at files the test writes."""
     uid_map = tmp_path / "uid_map"
+    overflow = tmp_path / "overflowuid"
+    overflow.write_text(f"{OVERFLOW}\n")
     monkeypatch.setattr(github_runner, "_UID_MAP", str(uid_map))
+    monkeypatch.setattr(github_runner, "_OVERFLOW_UID_FILE", str(overflow))
 
     def set_map(text: str | None) -> None:
-        if text is not None:
+        if text is None:
+            uid_map.unlink(missing_ok=True)
+        else:
             uid_map.write_text(text)
 
-    return executable, set_map
+    return set_map, overflow
 
 
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        (SINGLE_ID_MAP, True),
-        (IDENTITY_MAP, False),
-        (MULTI_ID_MAP, False),
-        ("garbage\n", False),
-        (None, False),
+        (SINGLE_ID_MAP, OVERFLOW),
+        (IDENTITY_MAP, None),
+        (MULTI_ID_MAP, None),
+        ("         0       0          1\n", None),
+        ("garbage\n", None),
+        (None, None),
     ],
 )
-def test_single_id_userns_root_reads_the_map(root_gateway, text, expected) -> None:
-    _, set_map = root_gateway
+def test_overflow_uid_is_read_only_for_a_single_id_map(proc_files, text, expected) -> None:
+    set_map, _ = proc_files
     set_map(text)
-    assert github_runner._single_id_userns_root() is expected
+    assert github_runner._single_id_userns_overflow_uid() == expected
 
 
-def test_single_id_map_admits_the_executable(root_gateway) -> None:
-    executable, set_map = root_gateway
+def test_unreadable_overflow_uid_is_not_a_namespace(proc_files) -> None:
+    set_map, overflow = proc_files
     set_map(SINGLE_ID_MAP)
-    assert github_runner.validate_provider_executable(str(executable)) == str(
-        executable
+    overflow.unlink()
+    assert github_runner._single_id_userns_overflow_uid() is None
+
+
+@pytest.mark.parametrize(
+    ("path", "admitted"),
+    [
+        ("/", True),
+        ("/usr", True),
+        ("/usr/bin", True),
+        ("/usr/bin/gh", True),
+        ("/usr/libexec/git-core/git", True),
+        ("/usr/lib64/x", True),
+        ("/bin/gh", True),
+        ("/usr/local", False),
+        ("/usr/local/bin/gh", False),
+        ("/usr/local/team/bin/gh", False),
+        ("/usr/share/gh", False),
+        ("/usr/binx/gh", False),
+        ("/opt/team/bin/gh", False),
+        ("/home/me/bin/gh", False),
+    ],
+)
+def test_system_tree_matches_a_fixed_prefix_set(path, admitted) -> None:
+    assert github_runner._in_userns_system_tree(Path(path)) is admitted
+
+
+def _entry(st_uid: int, mode: int = 0o755):
+    return SimpleNamespace(st_uid=st_uid, st_mode=mode)
+
+
+def _ns_check(path: str, st_uid: int, *, strict: bool = False, mode: int = 0o755) -> None:
+    github_runner._check_single_id_userns_component(
+        Path(path), _entry(st_uid, mode), label="executable", strict=strict, overflow=OVERFLOW
     )
-    assert github_runner.validate_provider_executable(
-        str(executable), require_protected=True
-    ) == str(executable)
 
 
+@pytest.mark.parametrize("strict", [False, True])
+def test_namespace_root_owned_component_is_refused(strict) -> None:
+    """The gateway and the agent share namespace uid 0, so what it owns the agent can write."""
+    with pytest.raises(ValueError, match="writable by the agent in a user namespace"):
+        _ns_check("/usr/bin/gh", 0, strict=strict)
+
+
+def test_overflow_owner_is_refused_in_strict_mode(monkeypatch) -> None:
+    monkeypatch.setattr(github_runner.os, "access", lambda *_a: False)
+    with pytest.raises(ValueError, match="unverifiable in a user namespace"):
+        _ns_check("/usr/bin/gh", OVERFLOW, strict=True)
+
+
+def test_overflow_owner_outside_the_system_trees_is_refused(monkeypatch) -> None:
+    """Another host account's /usr/local tree shows as the overflow uid too."""
+    monkeypatch.setattr(github_runner.os, "access", lambda *_a: False)
+    _ns_check("/usr/bin/gh", OVERFLOW)
+    _ns_check("/", OVERFLOW)
+    for path in ("/usr/local/team/bin/gh", "/usr/local/bin/gh", "/opt/team/bin/gh"):
+        with pytest.raises(ValueError, match="outside the system directories"):
+            _ns_check(path, OVERFLOW)
+
+
+def test_writable_or_other_owner_is_refused(monkeypatch) -> None:
+    monkeypatch.setattr(github_runner.os, "access", lambda *_a: True)
+    with pytest.raises(ValueError, match="writable by the gateway user in a user namespace"):
+        _ns_check("/usr/bin/gh", OVERFLOW)
+    monkeypatch.setattr(github_runner.os, "access", lambda *_a: False)
+    with pytest.raises(ValueError, match="writable by the gateway user in a user namespace"):
+        _ns_check("/usr/bin/gh", OVERFLOW, mode=0o775)
+    with pytest.raises(ValueError, match="uid 1004 is unverifiable"):
+        _ns_check("/usr/bin/gh", 1004)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "executable is writable by the agent in a user namespace",
+        "executable parent owner is unverifiable in a user namespace",
+        "executable is writable by the gateway user in a user namespace",
+        "executable is outside the system directories in a user namespace",
+        "provider execution is disabled for a root gateway",
+    ],
+)
+def test_aws_classifier_names_namespace_refusals_as_root_gateway(reason) -> None:
+    assert ssm._classify_refusal(reason) == ("root_gateway", None)
+
+
+@pytest.fixture
+def root_gateway(monkeypatch, tmp_path, proc_files):
+    """A root gateway with a runnable file; components are checked by the namespace rule."""
+    executable = tmp_path / "gh"
+    executable.write_text("#!/bin/sh\nexit 0\n")
+    executable.chmod(0o755)
+    monkeypatch.delenv("KIROCREW_PROVIDER_BIN_STRICT", raising=False)
+    monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+    monkeypatch.setattr(github_runner.os, "geteuid", lambda: 0, raising=False)
+    seen: list[int | None] = []
+
+    def record(path, path_stat, *, overflow, **_kwargs) -> None:
+        seen.append(overflow)
+
+    monkeypatch.setattr(github_runner, "_check_single_id_userns_component", record)
+    set_map, _ = proc_files
+    return executable, set_map, seen
+
+
+@linux_only
+def test_single_id_map_walks_every_component_with_the_namespace_rule(root_gateway) -> None:
+    executable, set_map, seen = root_gateway
+    set_map(SINGLE_ID_MAP)
+    assert github_runner.validate_provider_executable(str(executable)) == str(executable)
+    assert seen and set(seen) == {OVERFLOW}
+    seen.clear()
+    assert github_runner.validate_provider_directory(str(executable.parent))
+    assert seen and set(seen) == {OVERFLOW}
+
+
+@linux_only
 @pytest.mark.parametrize("text", [IDENTITY_MAP, MULTI_ID_MAP, "garbage\n", None])
 def test_other_maps_keep_the_root_refusal(root_gateway, text) -> None:
-    executable, set_map = root_gateway
+    executable, set_map, _ = root_gateway
     set_map(text)
     with pytest.raises(ValueError, match="disabled for a root gateway"):
         github_runner.validate_provider_executable(str(executable))
@@ -74,108 +185,48 @@ def test_other_maps_keep_the_root_refusal(root_gateway, text) -> None:
         github_runner.validate_provider_directory(str(executable.parent))
 
 
-def test_single_id_map_admits_the_directory(root_gateway) -> None:
-    executable, set_map = root_gateway
+@linux_only
+def test_map_lost_mid_walk_does_not_pick_the_root_rule(root_gateway, monkeypatch) -> None:
+    """The policy is read once at entry: a map that vanishes mid-walk changes nothing."""
+    executable, set_map, seen = root_gateway
     set_map(SINGLE_ID_MAP)
-    assert github_runner.validate_provider_directory(str(executable.parent))
+    real_record = github_runner._check_single_id_userns_component
+
+    def record_then_drop_map(path, path_stat, **kwargs) -> None:
+        set_map(None)
+        real_record(path, path_stat, **kwargs)
+
+    monkeypatch.setattr(github_runner, "_check_single_id_userns_component", record_then_drop_map)
+    github_runner.validate_provider_executable(str(executable))
+    assert len(seen) > 1 and set(seen) == {OVERFLOW}
 
 
-def _entry(st_uid: int, mode: int = 0o755):
-    return SimpleNamespace(st_uid=st_uid, st_mode=mode)
-
-
-@pytest.fixture
-def overflow_file(monkeypatch, tmp_path):
-    path = tmp_path / "overflowuid"
-    path.write_text("65534\n")
-    monkeypatch.setattr(github_runner, "_OVERFLOW_UID_FILE", str(path))
-
-
-@pytest.mark.parametrize("strict", [False, True])
-def test_namespace_root_owned_component_is_refused(overflow_file, strict) -> None:
-    """The gateway and the agent share namespace uid 0, so what it owns the agent can write."""
-    with pytest.raises(ValueError, match="namespace root"):
-        github_runner._check_single_id_userns_component(
-            Path("/usr/bin/gh"), _entry(0), label="executable", strict=strict
-        )
-
-
-def test_overflow_owner_is_refused_in_strict_mode(overflow_file, monkeypatch) -> None:
-    monkeypatch.setattr(github_runner.os, "access", lambda *_a: False)
-    with pytest.raises(ValueError, match="unverifiable"):
-        github_runner._check_single_id_userns_component(
-            Path("/usr/bin/gh"), _entry(65534), label="executable", strict=True
-        )
-
-
-def test_overflow_owner_is_admitted_only_under_a_system_directory(
-    overflow_file, monkeypatch
+@linux_only
+def test_namespace_root_owned_executable_is_refused_end_to_end(
+    monkeypatch, tmp_path, proc_files
 ) -> None:
-    monkeypatch.setattr(github_runner.os, "access", lambda *_a: False)
-    check = github_runner._check_single_id_userns_component
-    check(Path("/usr/bin/gh"), _entry(65534), label="executable", strict=False)
-    check(Path("/"), _entry(65534), label="executable parent", strict=False)
-    with pytest.raises(ValueError, match="outside the system directories"):
-        check(Path("/opt/team/bin/gh"), _entry(65534), label="executable", strict=False)
-
-
-def test_writable_or_other_owner_is_refused(overflow_file, monkeypatch) -> None:
-    check = github_runner._check_single_id_userns_component
-    monkeypatch.setattr(github_runner.os, "access", lambda *_a: True)
-    with pytest.raises(ValueError, match="writable"):
-        check(Path("/usr/bin/gh"), _entry(65534), label="executable", strict=False)
-    monkeypatch.setattr(github_runner.os, "access", lambda *_a: False)
-    with pytest.raises(ValueError, match="writable"):
-        check(
-            Path("/usr/bin/gh"), _entry(65534, 0o775), label="executable", strict=False
-        )
-    with pytest.raises(ValueError, match="another user"):
-        check(Path("/usr/bin/gh"), _entry(1004), label="executable", strict=False)
-
-
-def test_component_check_routes_by_namespace(
-    root_gateway, monkeypatch, tmp_path
-) -> None:
-    """The namespace policy applies to a single-id root and to nothing else."""
-    _, set_map = root_gateway
-    seen: list[str] = []
-    monkeypatch.setattr(
-        github_runner,
-        "_check_single_id_userns_component",
-        lambda *a, **k: seen.append("ns"),
-    )
-    set_map(SINGLE_ID_MAP)
-    real = _REAL_COMPONENT_CHECK
-    real(tmp_path, label="c", uid=0, strict=False)
-    assert seen == ["ns"]
-    set_map(IDENTITY_MAP)
-    real(tmp_path, label="c", uid=tmp_path.stat().st_uid, strict=False)
-    assert seen == ["ns"]
-
-
-_REAL_NS_CHECK = github_runner._check_single_id_userns_component
-
-
-def _namespace_root_owns_everything(path, path_stat, **kwargs) -> None:
-    """Stand in for a rootfs whose files stat as namespace uid 0."""
-    _REAL_NS_CHECK(path, _entry(0), **kwargs)
-
-
-def test_user_owned_executable_is_refused_end_to_end(monkeypatch, tmp_path) -> None:
-    """A binary the namespace root owns (here: the test user) is not launched."""
+    """A binary the namespace root owns is not launched (files stat as uid 0 here)."""
     executable = tmp_path / "gh"
     executable.write_text("#!/bin/sh\nexit 0\n")
     executable.chmod(0o755)
-    uid_map = tmp_path / "uid_map"
-    uid_map.write_text(SINGLE_ID_MAP)
+    set_map, _ = proc_files
+    set_map(SINGLE_ID_MAP)
     monkeypatch.delenv("KIROCREW_PROVIDER_BIN_STRICT", raising=False)
     monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
-    monkeypatch.setattr(github_runner, "_UID_MAP", str(uid_map))
-    monkeypatch.setattr(github_runner.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(
-        github_runner,
-        "_check_single_id_userns_component",
-        _namespace_root_owns_everything,
-    )
-    with pytest.raises(ValueError, match="namespace root"):
+    monkeypatch.setattr(github_runner.os, "geteuid", lambda: 0, raising=False)
+    real = github_runner._check_single_id_userns_component
+
+    def as_namespace_root(path, path_stat, **kwargs) -> None:
+        real(path, _entry(0), **kwargs)
+
+    monkeypatch.setattr(github_runner, "_check_single_id_userns_component", as_namespace_root)
+    with pytest.raises(ValueError, match="writable by the agent in a user namespace"):
         github_runner.validate_provider_executable(str(executable))
+
+
+@linux_only
+def test_multicall_link_keeps_its_name_in_a_namespace(monkeypatch, tmp_path) -> None:
+    """Root's-alone in a namespace is the relaxed namespace rule, not the strict root rule."""
+    monkeypatch.setattr(github_runner, "_check_single_id_userns_component", lambda *a, **k: None)
+    assert github_runner._root_alone_can_change(tmp_path, uid=0, userns_overflow=OVERFLOW)
+    assert not github_runner._root_alone_can_change(tmp_path, uid=0)

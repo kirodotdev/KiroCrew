@@ -440,61 +440,123 @@ _UID_MAP = "/proc/self/uid_map"
 _OVERFLOW_UID_FILE = "/proc/sys/kernel/overflowuid"
 
 
-def _single_id_userns_root() -> bool:
-    """True when uid 0 is a user-namespace alias for one unprivileged outside uid.
+def _single_id_userns_overflow_uid() -> int | None:
+    """The overflow uid when uid 0 is a user-namespace alias for one outside uid.
 
-    ``/proc/self/uid_map`` holds one line, ``0 <outside> 1``. The gateway and
-    the agent's sandboxed shell both run as that uid 0, so a file the namespace
-    root owns is a file the agent can rewrite. The identity map, a multi-id map
-    and an unreadable or unparsable map are not this case.
+    ``/proc/self/uid_map`` holds one line, ``0 <outside> 1`` with ``outside``
+    not 0. The gateway and the agent's sandboxed shell both run as that uid 0,
+    so a file the namespace root owns is a file the agent can rewrite, and every
+    other account, the host's root included, shows as the overflow uid.
+    ``None`` for the identity map, a multi-id map, or a map or overflow uid that
+    cannot be read or parsed.
     """
     try:
         with open(_UID_MAP, encoding="ascii") as handle:
             lines = handle.read().splitlines()
         if len(lines) != 1:
-            return False
+            return None
         inside, outside, count = (int(field) for field in lines[0].split())
-    except (OSError, ValueError):
-        return False
-    return inside == 0 and outside != 0 and count == 1
-
-
-# Directories a distribution fills as the host's root account. In a single-id
-# namespace that account and every other unmapped account share one overflow
-# uid, so only these locations (never a home, ``/opt`` or ``/usr/local`` tree)
-# let that uid stand for root.
-_SYSTEM_ROOT_DIRS = frozenset({"usr", "bin", "sbin", "lib", "lib64"})
-
-
-def _check_single_id_userns_component(
-    path: Path, path_stat: os.stat_result, *, label: str, strict: bool
-) -> None:
-    """Ownership policy for one component when uid 0 is a single-id namespace root.
-
-    Namespace-root-owned components are agent-writable. A component owned by
-    the overflow uid is admitted only in relaxed mode, only when the gateway
-    cannot write it, and only at ``/`` or under a system directory.
-    """
-    if path_stat.st_uid == 0:
-        raise ValueError(
-            f"{label} is owned by the namespace root, which the agent shares"
-        )
-    try:
+        if (inside, count) != (0, 1) or outside == 0:
+            return None
         with open(_OVERFLOW_UID_FILE, encoding="ascii") as handle:
             overflow = int(handle.read().strip())
     except (OSError, ValueError):
-        overflow = -1
+        return None
+    return None if overflow == 0 else overflow
+
+
+def _root_gateway_userns_policy(geteuid) -> int | None:
+    """Decide once, at a validator's entry, how a gateway running as uid 0 is checked.
+
+    Returns the overflow uid for a single-id namespace root, ``None`` for an
+    ordinary gateway, and raises the root-gateway refusal for every other uid 0.
+    The walk uses the returned value for every component and never reads the
+    map again.
+    """
+    if geteuid() != 0:
+        return None
+    overflow = _single_id_userns_overflow_uid()
+    if overflow is None:
+        raise ValueError("provider execution is disabled for a root gateway")
+    return overflow
+
+
+# Where a distribution installs its own programs. In a single-id namespace the
+# host's root and every other unmapped account show as one overflow uid, so a
+# component owned by that uid is admitted only as ``/``, ``/usr``, or inside one
+# of these trees. ``/usr/local``, ``/opt`` and homes are never among them.
+_USERNS_SYSTEM_TREES = tuple(
+    Path(os.sep, *parts)
+    for parts in (
+        ("bin",),
+        ("sbin",),
+        ("lib",),
+        ("lib32",),
+        ("lib64",),
+        ("libx32",),
+        ("usr", "bin"),
+        ("usr", "sbin"),
+        ("usr", "lib"),
+        ("usr", "lib32"),
+        ("usr", "lib64"),
+        ("usr", "libx32"),
+        ("usr", "libexec"),
+    )
+)
+_USERNS_SYSTEM_DIRS = frozenset({Path(os.sep), Path(os.sep, "usr")})
+
+
+def _in_userns_system_tree(path: Path) -> bool:
+    """True for ``/``, ``/usr`` and anything inside :data:`_USERNS_SYSTEM_TREES`."""
+    if path in _USERNS_SYSTEM_DIRS:
+        return True
+    return any(path == tree or tree in path.parents for tree in _USERNS_SYSTEM_TREES)
+
+
+def _check_single_id_userns_component(
+    path: Path, path_stat: os.stat_result, *, label: str, strict: bool, overflow: int
+) -> None:
+    """Ownership policy for one component when uid 0 is a single-id namespace root.
+
+    A namespace-root-owned component is agent-writable and refused. A component
+    owned by the *overflow* uid is admitted only in relaxed mode, only when the
+    gateway cannot write it, and only at ``/``, ``/usr`` or inside a system tree.
+    Every refusal ends in "in a user namespace", which the AWS refusal classifier
+    reads as the root-gateway case.
+    """
+    if path_stat.st_uid == 0:
+        raise ValueError(f"{label} is writable by the agent in a user namespace")
     if path_stat.st_uid != overflow:
-        raise ValueError(f"{label} is owned by another user (uid {path_stat.st_uid})")
+        raise ValueError(
+            f"{label} owner uid {path_stat.st_uid} is unverifiable in a user namespace"
+        )
     if strict:
         raise ValueError(f"{label} owner is unverifiable in a user namespace")
     if path_stat.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or os.access(path, os.W_OK):
-        raise ValueError(f"{label} is writable by the gateway user")
-    parts = path.parts
-    if len(parts) > 1 and parts[1] not in _SYSTEM_ROOT_DIRS:
-        raise ValueError(
-            f"{label} is owned by an unmapped user outside the system directories"
-        )
+        raise ValueError(f"{label} is writable by the gateway user in a user namespace")
+    if not _in_userns_system_tree(path):
+        raise ValueError(f"{label} is outside the system directories in a user namespace")
+
+
+def _check_component(
+    path: Path, *, label: str, uid: int, strict: bool, userns_overflow: int | None
+) -> None:
+    """One POSIX component check, under the policy the validator chose at entry.
+
+    *userns_overflow* is what :func:`_root_gateway_userns_policy` returned; when
+    set, the single-id namespace rule applies, otherwise
+    :func:`check_provider_path_component`.
+    """
+    if userns_overflow is None:
+        check_provider_path_component(path, label=label, uid=uid, strict=strict)
+        return
+    try:
+        path_stat = path.stat()
+    except OSError as exc:
+        raise ValueError("executable hierarchy is not accessible") from exc
+    _check_single_id_userns_component(
+        path, path_stat, label=label, strict=strict, overflow=userns_overflow
+    )
 
 
 def check_provider_path_component(path: Path, *, label: str, uid: int, strict: bool) -> None:
@@ -503,9 +565,6 @@ def check_provider_path_component(path: Path, *, label: str, uid: int, strict: b
         path_stat = path.stat()
     except OSError as exc:
         raise ValueError("executable hierarchy is not accessible") from exc
-    if uid == 0 and _single_id_userns_root():
-        _check_single_id_userns_component(path, path_stat, label=label, strict=strict)
-        return
     if strict:
         if path_stat.st_uid != 0:
             raise ValueError(f"{label} is not root-owned")
@@ -637,7 +696,7 @@ def check_provider_path_component_windows(
         raise ValueError(f"{label} can be replaced by {joined}")
 
 
-def _root_alone_can_change(path: Path, *, uid: int) -> bool:
+def _root_alone_can_change(path: Path, *, uid: int, userns_overflow: int | None = None) -> bool:
     """Whether *path* passes the strict component policy: owned by root and not
     writable by the gateway user, so nothing short of root can replace it.
 
@@ -649,7 +708,15 @@ def _root_alone_can_change(path: Path, *, uid: int) -> bool:
     except OSError as exc:
         raise ValueError("executable hierarchy is not accessible") from exc
     try:
-        check_provider_path_component(path, label="component", uid=uid, strict=True)
+        # In a single-id namespace the relaxed namespace rule is the one that
+        # names root's alone: an unwritable, overflow-owned system tree.
+        _check_component(
+            path,
+            label="component",
+            uid=uid,
+            strict=userns_overflow is None,
+            userns_overflow=userns_overflow,
+        )
     except ValueError:
         return False
     return True
@@ -762,7 +829,13 @@ _UNSEEN_ACL_REASON = (
 
 
 def _link_launch_risk(
-    original: Path, resolved: Path, walked: list[Path], links: list[Path], *, uid: int
+    original: Path,
+    resolved: Path,
+    walked: list[Path],
+    links: list[Path],
+    *,
+    uid: int,
+    userns_overflow: int | None = None,
 ) -> str | None:
     """What rules out launching a multicall link by its own spelling, or ``None``.
 
@@ -837,7 +910,7 @@ def _link_launch_risk(
                 return f"the symlink {str(link)!r} belongs to another account (uid {owner})"
         return None
     for path in [resolved, *walked]:
-        if not _root_alone_can_change(path, uid=uid):
+        if not _root_alone_can_change(path, uid=uid, userns_overflow=userns_overflow):
             return (
                 f"the gateway user cannot change the target or a directory above it, and "
                 f"{str(path)!r} ({_ownership_note(path)}) is not root's alone to change"
@@ -900,6 +973,7 @@ def validate_provider_directory(candidate: str) -> str:
     windows = sys.platform == "win32"
     uid = -1
     me_sid = ""
+    userns_overflow: int | None = None
     if windows:
         me_sid = platform_compat.current_user_sid() or ""
         if not me_sid:
@@ -911,8 +985,7 @@ def validate_provider_directory(candidate: str) -> str:
         geteuid = getattr(os, "geteuid", getuid)
         if getuid is None or geteuid is None:
             raise ValueError("filesystem ownership checks are unavailable")
-        if geteuid() == 0 and not _single_id_userns_root():
-            raise ValueError("provider execution is disabled for a root gateway")
+        userns_overflow = _root_gateway_userns_policy(geteuid)
         uid = geteuid()
     strict = strict_provider_bins()
 
@@ -923,7 +996,9 @@ def validate_provider_directory(candidate: str) -> str:
                 target, label=label, me_sid=me_sid, strict=strict, volume_root=volume_root
             )
         else:
-            check_provider_path_component(target, label=label, uid=uid, strict=strict)
+            _check_component(
+                target, label=label, uid=uid, strict=strict, userns_overflow=userns_overflow
+            )
 
     original = Path(candidate)
     try:
@@ -1059,6 +1134,7 @@ def validate_provider_executable(candidate: str, *, require_protected: bool = Fa
     windows = sys.platform == "win32"
     uid = -1
     me_sid = ""
+    userns_overflow: int | None = None
     if windows:
         # Lives in platform_compat because it already owns "read this process's
         # own access token" for the codebase. Tri-state, and the non-True
@@ -1073,8 +1149,7 @@ def validate_provider_executable(candidate: str, *, require_protected: bool = Fa
         geteuid = getattr(os, "geteuid", getuid)
         if getuid is None or geteuid is None:
             raise ValueError("filesystem ownership checks are unavailable")
-        if geteuid() == 0 and not _single_id_userns_root():
-            raise ValueError("provider execution is disabled for a root gateway")
+        userns_overflow = _root_gateway_userns_policy(geteuid)
         uid = geteuid()
     strict = require_protected or strict_provider_bins()
 
@@ -1086,7 +1161,9 @@ def validate_provider_executable(candidate: str, *, require_protected: bool = Fa
                 target, label=label, me_sid=me_sid, strict=strict, volume_root=volume_root
             )
         else:
-            check_provider_path_component(target, label=label, uid=uid, strict=strict)
+            _check_component(
+                target, label=label, uid=uid, strict=strict, userns_overflow=userns_overflow
+            )
 
     original = Path(candidate)
     try:
@@ -1163,7 +1240,9 @@ def validate_provider_executable(candidate: str, *, require_protected: bool = Fa
         if not _acl_writes_show_in_mode_bits():
             _report_resolved_launch(original, resolved, _UNSEEN_ACL_REASON, names_a_component=False)
             return str(resolved)
-        reason = _link_launch_risk(original, resolved, parents, links, uid=uid)
+        reason = _link_launch_risk(
+            original, resolved, parents, links, uid=uid, userns_overflow=userns_overflow
+        )
         if reason is None:
             return str(original)
         _report_resolved_launch(original, resolved, reason)

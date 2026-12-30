@@ -489,7 +489,9 @@ def _other_copies(refusal: PluginRefusal) -> str:
 #: and named by a stable code the dashboard renders in the reader's language.
 #: ``other_owner``: a component belongs to an account that is neither root nor
 #: the gateway user. ``world_writable``: any account can change a component.
-#: ``root_gateway``: the gateway runs as root, which runs no provider program.
+#: ``root_gateway``: the gateway runs as root, which runs no provider program,
+#: or as a single-id user-namespace root whose namespace rule refuses a component
+#: (a reason ending in "in a user namespace"); a regular account clears both.
 #: ``strict_policy``: the strict policy's own refusals (not root-owned, writable
 #: by the gateway user, reached through a link). Any other reason, Windows ACL
 #: refusals included, has no code and is shown as written.
@@ -501,7 +503,13 @@ _REFUSAL_CODES: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     ("world_writable", re.compile(r"\A(?:executable|executable parent) is world-writable\Z")),
-    ("root_gateway", re.compile(r"\Aprovider execution is disabled for a root gateway\Z")),
+    (
+        "root_gateway",
+        re.compile(
+            r"\A(?:provider execution is disabled for a root gateway"
+            r"|(?:executable|executable parent) .+ in a user namespace)\Z"
+        ),
+    ),
     (
         "strict_policy",
         re.compile(

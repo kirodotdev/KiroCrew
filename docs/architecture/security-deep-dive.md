@@ -993,7 +993,13 @@ outside the credential homes, has the next probe run it with those credentials.
 root-owned-only rule refuses every user-owned install, including a no-sudo package
 manager's link, with no recovery for the user. What stays refused in both modes:
 a binary another unprivileged account owns, anything world-writable, anything
-inside the agent's project or workspace tree, and a root gateway. The owner's
+inside the agent's project or workspace tree, and a root gateway. A gateway that
+is uid 0 only through a single-id user namespace (`/proc/self/uid_map` is one line
+`0 <outside> 1`) is the one root exception: there the agent shares that uid, so a
+component the namespace root owns is refused, and a component owned by the overflow
+uid is admitted only in relaxed mode, only when the gateway cannot write it, and only
+at `/`, `/usr` or inside `/bin`, `/sbin`, `/lib*`, `/usr/bin`, `/usr/sbin`,
+`/usr/lib*` or `/usr/libexec`. The owner's
 config key `monitoring.require_system_cli` and `KIROCREW_PROVIDER_BIN_STRICT=1`
 restore the protected root-owned rule.
 
