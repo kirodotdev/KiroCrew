@@ -603,8 +603,10 @@ What to know before you rely on it:
   it sits in the folder the chat's starts share. Otherwise it goes when the
   folder goes. The cases known so far, which may not be all of them: a folder
   recorded as the stopped process's is removed by Kiro Crew's hourly scratch
-  clean-up, an hour or more after the folder was last written; a folder that
-  also holds a git repository is moved aside with the file in it and deleted 14
+  clean-up, an hour or more after the folder was last written, or 7 days or
+  more after it when Kiro Crew still records the folder as a chat's work
+  folder, and for every such folder when that record cannot be read; a folder
+  that also holds a git repository is moved aside with the file in it and deleted 14
   days later; a folder left by a start that was cancelled or failed before its
   process was recorded is kept while the Kiro Crew gateway keeps running; a
   folder whose owner record could not be written is kept a week after its last

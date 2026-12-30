@@ -4615,7 +4615,10 @@ any other folder keeps its check.
   Anywhere else the file goes when the
   scratch sweep removes the directory. The known cases, which are not the whole
   list: a directory whose owner record names the dead child goes at the first
-  hourly sweep an hour or more after its last write; one that also holds a git
+  hourly sweep an hour or more after its last write, or 7 days or more after it
+  when a session binding still names the directory, in the tree index or in the
+  gateway process's memory (`agent_scratch_trees.bound_tree_names`), and for
+  every such directory when the tree index cannot be read; one that also holds a git
   repository is moved to the scratch quarantine with the file in it and deleted
   14 days later, because the key file is itself a file the sweep cannot save;
   one whose spawn ended before its child was recorded still names the gateway as
