@@ -9,6 +9,7 @@ what reached the fake X server and the fake AT-SPI bus.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,7 @@ from test_computer_use_linux_driver import (
 from kiro_crew.computer_use import atspi_tree as at
 from kiro_crew.computer_use import effect, launch_linux
 from kiro_crew.computer_use import linux_driver as ld
-from kiro_crew.computer_use import x11_input
+from kiro_crew.computer_use import served_call, x11_input
 from kiro_crew.computer_use import x11_wire as xw
 from kiro_crew.computer_use.index import SnapshotIndex
 from kiro_crew.computer_use.linux_session import X11Session
@@ -317,6 +318,44 @@ def test_an_unexpected_failure_between_two_clicks_says_that_the_first_went_out(
         False,
         "click failed unexpectedly (OSError). 1 of 2 clicks had gone out by then.",
     )
+
+
+@pytest.mark.parametrize(
+    ("what", "clicks", "looks"),
+    [
+        ("a Stop", 1, 1),
+        ("a Stop while the pointer is tried", 1, 2),
+        ("a Stop, and a program holds the pointer", 1, 1),
+        ("the person's hands", 2, 2),
+    ],
+)
+def test_a_stop_holds_a_further_click_back_and_the_persons_hands_do_not(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, what: str, clicks: int, looks: int
+) -> None:
+    """A Stop is asked about first, so the pointer is not even tried after one, and again last."""
+    waits: list[float] = []
+
+    def settle(secs: float) -> None:
+        waits.append(secs)
+        if "holds" in what:
+            desk.display.pointer_grab_status = xw.GRAB_ALREADY_GRABBED
+
+    def tried() -> int:
+        return desk.display.grabs.count("grab_pointer")
+
+    def told() -> "str | None":
+        return "stopped" if waits and tried() > ("tried" in what) else None
+
+    monkeypatch.setattr(desk.backend, "_sleep", settle)
+    call = served_call.ServedCall(ended=lambda: None)
+    call = replace(call, **{"over" if "hands" in what else "ended": told})
+    with served_call.serving(call):
+        result = _click(desk, None, method=CLICK_METHOD_GLOBAL, point=(150.0, 100.0), count=2)
+    pressed = [t for t, *_ in desk.display.fake_inputs if t == xw.BUTTON_PRESS]
+    assert (len(pressed), desk.display.buttons) == (clicks, 0), result.text
+    assert tried() == looks
+    assert result.ok is (clicks == 2)
+    assert result.ok or result.text == "stopped. 1 of 2 clicks had gone out by then."
 
 
 def test_a_posted_click_needs_no_grab_probe(desk: Desk) -> None:

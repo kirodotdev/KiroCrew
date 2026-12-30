@@ -467,9 +467,8 @@ def _snapshot() -> dict[str, Any]:
         # A policy that pins ``capabilities.keep_screen_awake`` off: the toggle is
         # shown locked and the PUT refuses turning it on.
         "keep_screen_awake_locked_by_policy": enable_state.keep_screen_awake_locked_by_policy(),
-        # The desktop agent's screenshot switch: off unless the keystone holds a
-        # literal ``true``.
-        "desktop_agent_screenshots": enable_state.desktop_agent_screenshots(state),
+        # The desktop agent's screenshot switch: on unless the owner turned it off.
+        "desktop_agent_screenshots": enable_state.desktop_agent_screenshots(),
         "allowed_apps": list(policy_cfg.allowed_apps),
         "extra_denied_apps": list(policy_cfg.extra_denied_apps),
         # Non-empty ONLY when the keystone's policy could not be parsed. The lists
@@ -710,8 +709,15 @@ def _live_patch(raw: object) -> "tuple[dict[str, Any], str | None]":
 
 async def _full_payload() -> dict[str, Any]:
     """The GET payload: the offloaded snapshot plus the out-of-process probe."""
+    from kiro_crew.computer_use.backend import get_shared_backend
+
     payload = await _off_loop(_snapshot)
-    payload["permissions"] = await _probe_permissions(str(payload.get("platform", "")))
+    permissions = await _probe_permissions(str(payload.get("platform", "")))
+    if payload["enabled"] and payload["supported"] and payload["platform"] == PLATFORM_MACOS:
+        # Pictures go by this process's own leave, and macOS gives a grant only to an app that
+        # started after it: a new child can have what this one has not.
+        permissions["may_record"] = await _off_loop(get_shared_backend().may_capture)
+    payload["permissions"] = permissions
     return payload
 
 
@@ -1349,8 +1355,7 @@ async def api_computer_use_frame(request: web.Request) -> web.Response:
     * a withheld ``screenshot`` channel emits no frame — resolved through
       ``gate.permitted_observation_channels``, the same evaluator the tool path and
       the Settings snapshot use. It withholds the screenshot channel from a desktop
-      agent session while the keystone ``desktop_agent_screenshots`` leaf is not
-      literally ``true``, and narrows nothing else;
+      agent session while the keystone ``desktop_agent_screenshots`` switch is off, and narrows nothing else;
     * a capture with no published surface scope emits no frame, because a frame
       that cannot be attributed to a surface cannot be governed for one.
 

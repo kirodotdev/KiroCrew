@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,30 +25,37 @@ from kiro_crew.computer_use.desktop_agent.hold import (
     CG_EVENT_KEY_DOWN,
     CG_EVENT_LEFT_MOUSE_DOWN,
     CG_EVENT_LEFT_MOUSE_DRAGGED,
+    CG_EVENT_LEFT_MOUSE_UP,
     CG_EVENT_MOUSE_MOVED,
     CG_EVENT_RIGHT_MOUSE_DOWN,
     CG_EVENT_SCROLL_WHEEL,
+    COUNTED_EVENT_TYPES,
+    HANDS_EVENT_TYPES,
+    HANDS_QUIET_SECS,
+    HANDS_WAIT_SECS,
     OWN_INPUT_EVENT_TYPES,
     OWN_POST_TOLERANCE_SECS,
-    PANEL_INPUT_SETTLE_SECS,
+    PANEL_MARK_LATE_SECS,
+    PANEL_MARK_SECS,
+    PANEL_MARKS_KEPT,
     POINTER_IDLE_SECS,
     POINTER_RULE_EVENT_TYPES,
     POLL_INTERVAL_SECS,
     REASON_COMPUTER_USE_OFF,
     REASON_DONE,
     REASON_PERSON,
-    REASON_TAKEOVER,
     REFUSAL_CODE_NOT_RUNNING,
     REFUSAL_NOT_RUNNING,
     REFUSAL_PAUSED,
     REFUSAL_PERSON_ACTIVE,
+    REFUSAL_PERSON_THERE,
+    REFUSAL_POINT_OLD,
     REFUSAL_POINTER_BUSY,
     REFUSAL_STOPPED,
     RUN_IDLE,
     RUN_PAUSED,
     RUN_RUNNING,
     RUN_STOPPED,
-    TAKEOVER_EVENT_TYPES,
     Hold,
 )
 from kiro_crew.computer_use.types import ERROR_PREFIX, ComputerUseError
@@ -58,11 +66,11 @@ from kiro_crew.computer_use.types_tools import (
     TOOL_END_TURN,
 )
 from kiro_crew.dashboard.state_parts.slot_directory import SlotOrigin
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 DESK = "dashboard:chat-1-100"
 OTHER = "dashboard:chat-2-100"
 NO_INPUT = 3600.0
-SETTLE = PANEL_INPUT_SETTLE_SECS
 CLICK = "computer_click"
 
 
@@ -108,10 +116,11 @@ def parts() -> tuple[Clock, Idle, Front]:
 
 @pytest.fixture
 def held(parts, monkeypatch: pytest.MonkeyPatch) -> Hold:
-    """The gateway's hold, replaced by one on fakes whose poll thread never runs."""
+    """The gateway's hold, replaced by one on fakes: its sleep passes the time on them."""
     clock, idle, front = parts
-    fresh = Hold(idle_reader=idle, frontmost=front, clock=clock)
-    monkeypatch.setattr(fresh, "_start_poller_locked", lambda: None)
+    fresh = Hold(
+        idle_reader=idle, frontmost=front, clock=clock, wait=lambda secs: _later(clock, idle, secs)
+    )
     monkeypatch.setattr(hold_mod, "_HOLD", fresh)
     yield fresh
     fresh.reset()
@@ -130,16 +139,8 @@ def _later(clock: Clock, idle: Idle, secs: float) -> None:
             idle.by_type[event_type] = value + secs
 
 
-def _decide(held: Hold, clock: Clock, idle: Idle) -> bool:
-    """A poll notices the input; the first poll the settle time later decides it."""
-    assert held.poll_once() is False
-    assert held.snapshot().state == RUN_RUNNING
-    _later(clock, idle, SETTLE)
-    return held.poll_once()
-
-
-def _noticed(held: Hold) -> bool:
-    return held._pending_since is not None
+def _wait(held: Hold, pid: int = 501, **kw: Any) -> "str | None":
+    return held.wait_for_person("Calculator", pid, lambda: held.refusal_for(CLICK, DESK), **kw)
 
 
 def _post(clock: Clock, idle: Idle, *event_types: int) -> None:
@@ -161,7 +162,7 @@ def _post(clock: Clock, idle: Idle, *event_types: int) -> None:
 
 
 def test_a_fresh_hold_is_idle_and_refuses_every_mutating_tool_and_no_read(held: Hold) -> None:
-    """No ask started a run: a desktop session acting now has no Stop and no takeover."""
+    """No ask started a run: a desktop session acting now has no Stop."""
     idle = {"state": RUN_IDLE, "reason": "", "target_app": "", "stops": 0}
     assert held.snapshot().as_payload() == idle
     for tool in MUTATING_TOOLS:
@@ -223,45 +224,6 @@ def test_a_new_ask_moves_the_run_to_its_own_chat(held: Hold) -> None:
     assert held.refusal_for(CLICK, DESK) == REFUSAL_NOT_RUNNING
 
 
-def test_another_chats_call_never_waits_on_or_decides_the_runs_input(parts) -> None:
-    """Input settling on the run's target is the run's to decide: another chat's call is
-    refused at once, with no wait and no takeover decided for it."""
-    clock, idle, front = parts
-    waits: list[float] = []
-    fresh = Hold(idle_reader=idle, frontmost=front, clock=clock, settle_wait=waits.append)
-    try:
-        fresh._start_poller_locked = lambda: None  # type: ignore[method-assign]
-        _running_on_target(fresh)
-        clock.now += 2
-        idle.by_type[CG_EVENT_KEY_DOWN] = 0.01
-        assert fresh.refusal_for(CLICK, OTHER) == REFUSAL_NOT_RUNNING
-        assert waits == [] and not _noticed(fresh)
-        assert fresh.snapshot().state == RUN_RUNNING
-    finally:
-        fresh.reset()
-
-
-def test_a_run_that_moves_to_another_chat_while_input_settles_refuses_the_old_one(
-    parts,
-) -> None:
-    clock, idle, front = parts
-    fresh = Hold(idle_reader=idle, frontmost=front, clock=clock)
-
-    def an_ask_lands_meanwhile(_secs: float) -> None:
-        fresh.start_run(OTHER)
-
-    fresh._settle_wait = an_ask_lands_meanwhile  # type: ignore[method-assign]
-    try:
-        fresh._start_poller_locked = lambda: None  # type: ignore[method-assign]
-        _running_on_target(fresh)
-        clock.now += 2
-        idle.by_type[CG_EVENT_KEY_DOWN] = 0.01
-        assert fresh.refusal_for(CLICK, DESK) == REFUSAL_NOT_RUNNING
-        assert fresh.snapshot().session_key == OTHER
-    finally:
-        fresh.reset()
-
-
 def test_a_run_whose_turn_ended_refuses_every_mutating_tool(held: Hold) -> None:
     """The parent's turn ended; a sub-agent of it, or the chat's next turn, acts alone."""
     held.start_run(DESK)
@@ -279,11 +241,10 @@ def test_a_run_whose_turn_ended_refuses_every_mutating_tool(held: Hold) -> None:
 
 
 def test_a_pause_since_the_ask_arrived_is_not_undone_by_it(held: Hold) -> None:
-    """The takeover poll is a thread of its own: it can pause right before the ask joins."""
     held.start_run(DESK)
     held.turn_left_helpers(held.snapshot().run_id)
     seen = (held.snapshot().stops, held.snapshot().pauses)
-    paused = held.pause(REASON_TAKEOVER)
+    paused = held.pause()
     assert held.start_run(DESK, seen=seen) == paused == held.snapshot()
 
 
@@ -315,11 +276,9 @@ def test_every_stop_counts_and_nothing_else_does(held: Hold) -> None:
     assert held.snapshot().stops == 3, "an ask whose run has not started is stopped too"
 
 
-def test_an_ask_starts_a_running_run_for_its_session(held: Hold, parts) -> None:
-    clock, _, _ = parts
+def test_an_ask_starts_a_running_run_for_its_session(held: Hold) -> None:
     run = held.start_run(DESK)
     assert (run.state, run.session_key, run.turn_open) == (RUN_RUNNING, DESK, True)
-    assert run.started_at == run.resumed_at == clock.now
     assert run.generation == 1
     assert held.start_run(DESK).generation == 2
 
@@ -362,13 +321,11 @@ def test_a_pause_with_requests_behind_a_run_that_is_over_is_theirs(held: Hold) -
     assert held.resume().state == RUN_IDLE
 
 
-def test_resume_runs_again_while_the_turn_is_open_and_goes_idle_after(held: Hold, parts) -> None:
-    clock, _, _ = parts
+def test_resume_runs_again_while_the_turn_is_open_and_goes_idle_after(held: Hold) -> None:
     held.start_run(DESK)
     held.pause()
-    clock.now += 5
     run = held.resume()
-    assert (run.state, run.reason, run.resumed_at) == (RUN_RUNNING, "", clock.now)
+    assert (run.state, run.reason) == (RUN_RUNNING, "")
     held.pause()
     held.turn_ended(DESK)
     assert held.snapshot().state == RUN_PAUSED
@@ -474,120 +431,8 @@ def test_many_threads_moving_the_latch_leave_it_in_a_known_state(held: Hold) -> 
     assert held.snapshot().state in (RUN_RUNNING, RUN_PAUSED)
 
 
-# ── takeover ──
-
-
-def test_nothing_pauses_before_a_mutating_verb_names_a_target(held: Hold, parts) -> None:
-    clock, idle, _ = parts
-    held.start_run(DESK)
-    clock.now += 2
-    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
-    assert held.poll_once() is False
-    _later(clock, idle, SETTLE)
-    assert held.poll_once() is False and not _noticed(held)
-    assert held.snapshot().state == RUN_RUNNING
-
-
-def test_input_from_before_the_target_was_named_never_pauses(held: Hold, parts) -> None:
-    # A click made while no target was named yet is not the target taken back,
-    # however soon a mutating verb names one after it.
-    clock, idle, _ = parts
-    held.start_run(DESK)
-    clock.now += 1
-    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.0
-    _later(clock, idle, 4.9)
-    held.note_target("Calculator", 501)
-    assert [app.named_at for app in held.snapshot().driven] == [clock.now]
-    assert held.poll_once() is False and not _noticed(held)
-    _later(clock, idle, SETTLE)
-    assert held.poll_once() is False
-    assert held.refusal_for(CLICK, DESK) is None
-    assert held.snapshot().state == RUN_RUNNING
-
-
-def test_input_after_the_target_was_named_pauses(held: Hold, parts) -> None:
-    clock, idle, _ = parts
-    held.start_run(DESK)
-    clock.now += 1
-    held.note_target("Calculator", 501)
-    clock.now += 0.5
-    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.1
-    assert _decide(held, clock, idle) is True
-    assert (held.snapshot().state, held.snapshot().reason) == (RUN_PAUSED, REASON_TAKEOVER)
-
-
-def test_a_changed_target_re_arms_from_its_own_naming(held: Hold, parts) -> None:
-    clock, idle, front = parts
-    front.answer = {502}
-    _running_on_target(held)
-    clock.now += 1
-    idle.by_type[CG_EVENT_KEY_DOWN] = 0.0
-    _later(clock, idle, 0.5)
-    held.note_target("TextEdit", 502)
-    # The key down came before TextEdit was named: it is not TextEdit taken back, and
-    # Calculator, which the run drove already, is not in front.
-    assert held.poll_once() is False and _noticed(held)
-    _later(clock, idle, SETTLE)
-    assert held.poll_once() is False
-    assert held.snapshot().state == RUN_RUNNING
-    clock.now += 1
-    idle.by_type[CG_EVENT_KEY_DOWN] = 0.2
-    assert _decide(held, clock, idle) is True
-    assert held.snapshot().reason == REASON_TAKEOVER
-
-
-def test_naming_the_same_target_again_keeps_input_that_is_settling(held: Hold, parts) -> None:
-    # Every mutating verb names its target: naming the same one again must not
-    # forget a click on it that the poll has noticed but not decided yet.
-    clock, idle, _ = parts
-    _running_on_target(held)
-    driven = held.snapshot().driven
-    clock.now += 1
-    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.05
-    assert held.poll_once() is False and _noticed(held)
-    _later(clock, idle, 0.1)
-    held.note_target("Calculator", 501)
-    assert held.snapshot().driven == driven
-    _later(clock, idle, SETTLE)
-    assert held.poll_once() is True
-    assert held.snapshot().reason == REASON_TAKEOVER
-
-
-def test_taking_any_app_the_run_drove_back_pauses_it(held: Hold, parts) -> None:
-    clock, idle, front = parts
-    _running_on_target(held)
-    clock.now += 1
-    held.note_target("TextEdit", 502)
-    # The person types in a third app: nothing of the run's.
-    front.answer = {700}
-    clock.now += 1
-    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
-    assert _decide(held, clock, idle) is False
-    # Then in the app of the earlier target, while the newer one is the target.
-    front.answer = {501}
-    clock.now += 1
-    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
-    assert _decide(held, clock, idle) is True
-    run = held.snapshot()
-    assert (run.state, run.reason, run.target_app) == (RUN_PAUSED, REASON_TAKEOVER, "Calculator")
-
-
-def test_two_workers_taking_turns_never_re_arm_an_app(held: Hold, parts) -> None:
-    clock, idle, front = parts
-    front.answer = {501}
-    _running_on_target(held)
-    held.note_target("TextEdit", 502)
-    clock.now += 1
-    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.0
-    assert held.poll_once() is False and _noticed(held)
-    for app in (("Calculator", 501), ("TextEdit", 502)):
-        held.note_target(*app)
-    _later(clock, idle, SETTLE)
-    assert held.poll_once() is True
-
-
 def test_an_app_that_quit_is_in_front_of_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Its frontmost read answers unknown for good, which would pause on every key press."""
+    """Its frontmost read answers unknown for good, which would wait on every key press."""
     from kiro_crew.computer_use import apps_macos
 
     monkeypatch.setattr(apps_macos, "is_frontmost", lambda _pid: None)
@@ -616,24 +461,14 @@ def test_a_run_goes_on_with_its_helpers_after_its_turn(held: Hold) -> None:
 
 
 @pytest.mark.parametrize("paused", [False, True])
-def test_an_ask_on_the_same_chat_joins_the_run_its_helpers_keep(
-    held: Hold, parts, paused: bool
-) -> None:
-    clock, idle, front = parts
-    front.answer = {501}
+def test_an_ask_on_the_same_chat_joins_the_run_its_helpers_keep(held: Hold, paused: bool) -> None:
     _running_on_target(held)
     first = held.turn_left_helpers(held.snapshot().run_id)
     if paused:
-        held.pause(REASON_TAKEOVER)
-    clock.now += 5
+        held.pause()
     run = held.start_run(DESK)
     assert (run.state, run.helpers, run.target_app) == (RUN_RUNNING, True, "")
     assert run.run_id == first.run_id
-    assert [app.app for app in run.driven] == ["Calculator"]
-    # The app only a helper drove is still watched.
-    clock.now += 1
-    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
-    assert _decide(held, clock, idle) is True
 
 
 @pytest.mark.parametrize("stopping", [False, True])
@@ -653,11 +488,9 @@ def _at_its_card(held: Hold) -> int:
     return held.turn_left_helpers(held.snapshot().run_id).run_id
 
 
-@pytest.mark.parametrize("paused", ["", "by the person", "an app taken back in its turn"])
-def test_another_run_may_go_before_one_that_waits_at_a_card(held: Hold, paused: str) -> None:
+@pytest.mark.parametrize("paused", [False, True])
+def test_another_run_may_go_before_one_that_waits_at_a_card(held: Hold, paused: bool) -> None:
     held.start_run(DESK)
-    if paused.startswith("an app"):
-        held.pause(REASON_TAKEOVER)
     mine = held.turn_left_helpers(held.snapshot().run_id).run_id
     if paused:
         held.pause()
@@ -684,25 +517,21 @@ def test_another_run_may_go_before_one_that_waits_at_a_card(held: Hold, paused: 
 
 
 @pytest.mark.parametrize("asked", [False, True])
-def test_a_pause_stays_on_when_a_run_that_was_set_aside_goes_on(
-    held: Hold, monkeypatch: pytest.MonkeyPatch, asked: bool
-) -> None:
+def test_a_pause_stays_on_when_a_run_that_was_set_aside_goes_on(held: Hold, asked: bool) -> None:
     mine = _at_its_card(held)
     other = held.start_run(OTHER, past=mine).run_id
-    held.pause(REASON_TAKEOVER)
+    held.pause()
     held.turn_ended(OTHER)
-    polls: list[bool] = []
-    monkeypatch.setattr(held, "_start_poller_locked", lambda: polls.append(True))
     again = held.start_run(DESK, asked=asked)
     assert again.session_key == DESK and again.turn_open and held.aside() == ()
     # It is the same run, unless the person asked for something else there.
     assert (again.run_id == mine) is not asked and again.run_id != other
     if not asked:
-        assert (again.state, again.reason) == (RUN_PAUSED, REASON_TAKEOVER)
-        assert held.refusal_for(CLICK, DESK) == REFUSAL_PAUSED and polls == []
+        assert (again.state, again.reason) == (RUN_PAUSED, REASON_PERSON)
+        assert held.refusal_for(CLICK, DESK) == REFUSAL_PAUSED
         again = held.resume()
     assert (again.state, again.reason) == (RUN_RUNNING, "")
-    assert held.refusal_for(CLICK, DESK) is None and polls == [True]
+    assert held.refusal_for(CLICK, DESK) is None
     held.turn_ended(DESK)
     assert held.start_run(OTHER).run_id > max(mine, other), "no two runs have one number"
 
@@ -757,362 +586,500 @@ def test_a_stop_and_what_ends_it_belong_to_one_run(held: Hold) -> None:
     assert held.snapshot() == newer
 
 
-def test_the_app_known_to_be_in_front_is_the_one_a_pause_names(held: Hold, parts) -> None:
-    clock, idle, _ = parts
-    _running_on_target(held)
-    held.note_target("TextEdit", 502)
-    held.note_target("Mail", 503)
-    asked: list[int] = []
-
-    def front(pid: int) -> "bool | None":
-        asked.append(pid)
-        return True if pid == 502 else None
-
-    held._frontmost = front
-    clock.now += 1
-    idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
-    assert _decide(held, clock, idle) is True
-    assert held.snapshot().target_app == "TextEdit"
-    assert asked == [501, 502]  # an app that takes long to answer is not asked after the yes
-
-
 @pytest.mark.parametrize("how", ["stopped", "ended", "another chat"])
 def test_no_other_ask_joins(held: Hold, how: str) -> None:
     _running_on_target(held)
+    first = held.snapshot().run_id
     if how == "stopped":
         held.stop()
     elif how == "ended":
         held.turn_ended(DESK)
-    assert held.start_run(OTHER if how == "another chat" else DESK).driven == ()
+    assert held.start_run(OTHER if how == "another chat" else DESK).run_id == first + 1
 
 
-@pytest.mark.parametrize("event_type", TAKEOVER_EVENT_TYPES)
-def test_a_key_click_or_scroll_after_the_start_pauses_for_takeover(
+# ── the wait for the person ──
+
+
+@pytest.mark.parametrize("event_type", HANDS_EVENT_TYPES)
+def test_a_verb_waits_for_the_persons_hands_and_goes_on_by_itself(
     held: Hold, parts, event_type: int
 ) -> None:
     clock, idle, _ = parts
     _running_on_target(held)
-    clock.now += 2
+    shown: list[Any] = []
+    held.set_listener(lambda run: shown.append(run.as_payload().get("waits_in")))
     idle.by_type[event_type] = 0.5
-    assert _decide(held, clock, idle) is True
-    run = held.snapshot()
-    assert (run.state, run.reason) == (RUN_PAUSED, REASON_TAKEOVER)
-    assert held.refusal_for("computer_type_text", DESK) == REFUSAL_PAUSED
+    began = clock.now
+    assert _wait(held) is None
+    assert clock.now - began == pytest.approx(HANDS_QUIET_SECS - 0.5, abs=2 * POLL_INTERVAL_SECS)
+    # The panel heard which app it waits in, and that it is over. Nothing else changed.
+    assert shown == ["Calculator", None]
+    assert held.snapshot().state == RUN_RUNNING and held.snapshot().pauses == 0
 
 
-def test_a_mouse_move_never_pauses(held: Hold, parts) -> None:
+@pytest.mark.parametrize("event_type", [CG_EVENT_SCROLL_WHEEL, CG_EVENT_MOUSE_MOVED])
+def test_a_scroll_or_a_mouse_move_makes_nothing_wait(held: Hold, parts, event_type: int) -> None:
     clock, idle, _ = parts
     _running_on_target(held)
-    clock.now += 2
-    idle.by_type[CG_EVENT_MOUSE_MOVED] = 0.1
-    assert held.poll_once() is False and not _noticed(held)
-    assert CG_EVENT_MOUSE_MOVED not in TAKEOVER_EVENT_TYPES
+    idle.by_type[event_type] = 0.0
+    began = clock.now
+    assert _wait(held) is None and clock.now == began
 
 
-def test_input_from_before_the_run_does_not_pause(held: Hold, parts) -> None:
-    clock, idle, _ = parts
-    _running_on_target(held)
-    clock.now += 2
-    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 3.0
-    assert held.poll_once() is False and not _noticed(held)
-
-
-def test_input_while_another_app_is_in_front_does_not_pause(held: Hold, parts) -> None:
+@pytest.mark.parametrize("where", ["another app", "another window", "long ago"])
+def test_a_verb_that_is_no_conflict_does_not_wait(held: Hold, parts, where: str) -> None:
     clock, idle, front = parts
-    front.answer = False
     _running_on_target(held)
-    clock.now += 2
-    idle.by_type[CG_EVENT_KEY_DOWN] = 0.5
-    assert _decide(held, clock, idle) is False
-    # Passed over: the target coming to the front later does not make it a takeover.
+    idle.by_type[CG_EVENT_KEY_DOWN] = HANDS_QUIET_SECS if where == "long ago" else 0.0
+    front.answer = {700} if where == "another app" else {501}
+    began = clock.now
+    assert _wait(held, beside=lambda: where == "another window") is None
+    assert clock.now == began
+
+
+@pytest.mark.parametrize("mouse", ["a click", "a drag", "a held button"])
+def test_the_keys_in_another_window_say_nothing_of_the_mouse(held: Hold, parts, mouse: str) -> None:
+    """Command and a drag move a window that has not the keys."""
+    _, idle, _ = parts
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.0
+    if mouse == "a held button":
+        held._holds_button = lambda: True
+    else:
+        drag = mouse == "a drag"
+        idle.by_type[CG_EVENT_LEFT_MOUSE_DRAGGED if drag else CG_EVENT_LEFT_MOUSE_DOWN] = 0.5
+    assert held.person_there(501, lambda: True)
+
+
+def test_a_person_who_never_stops_gets_the_verb_refused_not_the_run_paused(
+    held: Hold, parts
+) -> None:
+    clock, idle, _ = parts
+    _running_on_target(held)
+    held._wait = lambda secs: setattr(clock, "now", clock.now + secs)
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.0
+    began = clock.now
+    assert _wait(held) == REFUSAL_PERSON_THERE
+    assert clock.now - began == pytest.approx(HANDS_WAIT_SECS, abs=2 * POLL_INTERVAL_SECS)
+    run = held.snapshot()
+    assert (run.state, run.waiting) == (RUN_RUNNING, ())
+
+
+@pytest.mark.parametrize(
+    "move, refusal",
+    [
+        ("stop", REFUSAL_STOPPED),
+        ("pause", REFUSAL_PAUSED),
+        ("computer_use_off", REFUSAL_STOPPED),
+    ],
+)
+def test_the_persons_stop_or_pause_ends_a_wait_at_once(
+    held: Hold, parts, move: str, refusal: str
+) -> None:
+    clock, idle, _ = parts
+    _running_on_target(held)
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.0
+    held._wait = lambda _secs: getattr(held, move)()
+    assert _wait(held) == refusal
+    assert held.snapshot().waiting == ()
+
+
+def test_a_pause_while_it_waits_lasts_until_resume(held: Hold, parts) -> None:
+    """The person leaves for a while: two seconds without their hands do not start it again."""
+    clock, idle, _ = parts
+    _running_on_target(held)
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.0
+    held._wait = lambda _secs: held.pause()
+    assert _wait(held) == REFUSAL_PAUSED
+    shown = held.snapshot().as_payload()
+    assert shown["state"] == RUN_PAUSED and "waits_in" not in shown
+    _later(clock, idle, 10 * HANDS_QUIET_SECS)
+    assert _wait(held) == REFUSAL_PAUSED
+    held.resume()
+    assert _wait(held) is None
+
+
+@pytest.mark.parametrize("event_type", [CG_EVENT_SCROLL_WHEEL, CG_EVENT_KEY_DOWN])
+def test_a_point_is_worth_nothing_once_the_person_used_the_app(
+    held: Hold, parts, event_type: int
+) -> None:
+    clock, idle, front = parts
+    idle.by_type[event_type] = 5.0
+    assert held.point_refusal(501, clock.now - 1) is None
+    assert held.point_refusal(501, clock.now - 9) == REFUSAL_POINT_OLD
+    front.answer = {700}
+    assert held.point_refusal(501, clock.now - 9) is None
     front.answer = True
-    assert held.poll_once() is False and not _noticed(held)
-    assert held.snapshot().state == RUN_RUNNING
-    # The person's next key down, with the target in front, does.
-    _later(clock, idle, 1)
+    idle.by_type[event_type] = 0.0
+    held.note_panel_input()  # a key's mark: it was the panel's. A scroll has none
+    scrolled = event_type == CG_EVENT_SCROLL_WHEEL
+    assert held.point_refusal(501, clock.now - 9) == (REFUSAL_POINT_OLD if scrolled else None)
+    # A press on the panel does not hide what they did in the app before it.
+    idle.by_type[event_type] = 5.0
+    assert held.point_refusal(501, clock.now - 9) == REFUSAL_POINT_OLD
+
+
+@pytest.mark.parametrize("also", [None, CG_EVENT_SCROLL_WHEEL, CG_EVENT_LEFT_MOUSE_DOWN])
+def test_typing_beside_is_excused_and_nothing_else(held: Hold, parts, also: "int | None") -> None:
+    clock, idle, _ = parts
+    read = clock.now - 9
+    assert held.point_refusal(501, read, beside=lambda: pytest.fail("asked for nothing")) is None
+    idle.by_type[CG_EVENT_KEY_DOWN] = 5.0
+    if also is not None:
+        idle.by_type[also] = 5.0
+    assert held.point_refusal(501, read, beside=lambda: False) == REFUSAL_POINT_OLD
+    left = None if also is None else REFUSAL_POINT_OLD
+    assert held.point_refusal(501, read, beside=lambda: True) == left
+
+
+def test_a_press_on_the_panel_does_not_claim_a_key_from_before_it(held: Hold, parts) -> None:
+    clock, idle, _ = parts
+    read_at = clock.now - 9
+    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.0
+    held.note_panel_input()  # Allow, say
+    assert held.point_refusal(501, read_at) is None
+    for ago in (1.0, 0.3):
+        idle.by_type[CG_EVENT_KEY_DOWN] = ago
+        assert held.point_refusal(501, read_at) == REFUSAL_POINT_OLD
+
+
+def test_a_mark_that_is_looked_at_late_does_not_claim_a_press_since(held: Hold, parts) -> None:
+    """A busy gateway: the click was on the panel, and the key went to the app after it."""
+    clock, idle, _ = parts
+    read_at, arrived = clock.now - 9, held.now()
+    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.0
+    _later(clock, idle, 0.6)
     idle.by_type[CG_EVENT_KEY_DOWN] = 0.1
-    assert _decide(held, clock, idle) is True
+    held.note_panel_input(arrived)
+    assert held.point_refusal(501, read_at) == REFUSAL_POINT_OLD
+    idle.by_type[CG_EVENT_KEY_DOWN] = 99.0
+    assert held.point_refusal(501, read_at) is None
+
+
+@pytest.mark.parametrize("first", [CG_EVENT_KEY_DOWN, CG_EVENT_LEFT_MOUSE_DOWN])
+def test_each_mark_is_of_the_press_it_came_with(held: Hold, parts, first: int) -> None:
+    """Tab to Allow and a click on it, or a click on the panel and one on Allow."""
+    clock, idle, _ = parts
+    read_at = clock.now - 9
+    idle.by_type[first] = 0.0
+    held.note_panel_input()
+    _later(clock, idle, 0.3)
+    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.0
+    held.note_panel_input()
+    assert held.point_refusal(501, read_at) is None
+    assert held.person_there(501) is False
+    # What they did in the app right before the two takes neither mark.
+    kind = CG_EVENT_RIGHT_MOUSE_DOWN if first == CG_EVENT_KEY_DOWN else CG_EVENT_KEY_DOWN
+    idle.by_type[kind] = 0.4
+    assert held.point_refusal(501, read_at) == REFUSAL_POINT_OLD
+    assert held.person_there(501) is True
+
+
+@pytest.mark.parametrize(
+    ("in_the_app", "on_the_panel"),
+    [
+        (CG_EVENT_KEY_DOWN, CG_EVENT_LEFT_MOUSE_DOWN),
+        (CG_EVENT_LEFT_MOUSE_DOWN, CG_EVENT_KEY_DOWN),
+    ],
+)
+def test_a_press_on_the_panel_does_not_end_the_wait_for_the_app(
+    held: Hold, parts, in_the_app: int, on_the_panel: int
+) -> None:
+    _, idle, _ = parts
+    idle.by_type.update({in_the_app: 1.0, on_the_panel: 0.0})
+    held.note_panel_input()  # Allow, one second after they worked in the app
+    assert held.person_there(501) is True
+    idle.by_type[in_the_app] = HANDS_QUIET_SECS
+    assert held.person_there(501) is False
+
+
+class Presses:
+    """This Mac's count of presses, in both tables, beside the idle times they show in."""
+
+    def __init__(self, clock: Clock, idle: Idle) -> None:
+        self.clock, self.idle = clock, idle
+        self.made = dict.fromkeys(COUNTED_EVENT_TYPES, 7)
+
+    def __call__(self) -> "tuple[int, ...]":
+        return tuple(self.made.values()) * 2
+
+    def press(self, down: int = CG_EVENT_LEFT_MOUSE_DOWN) -> None:
+        for kind in (down, CG_EVENT_LEFT_MOUSE_UP) if down != CG_EVENT_KEY_DOWN else (down,):
+            self.made[kind] += 1
+            self.idle.by_type[kind] = 0.0
+
+
+@pytest.fixture
+def presses(held: Hold, parts) -> Presses:
+    counter = Presses(parts[0], parts[1])
+    held.count_presses = counter
+    return counter
+
+
+@pytest.mark.parametrize("panel", [1, 3])
+@pytest.mark.parametrize("kind", [CG_EVENT_LEFT_MOUSE_DOWN, CG_EVENT_KEY_DOWN])
+def test_a_press_on_the_panel_does_not_hide_the_one_before_it_from_a_point(
+    held: Hold, parts, presses: Presses, kind: int, panel: int
+) -> None:
+    """They click in the app, and then Allow: only the click on Allow is the newest."""
+    clock, idle, _ = parts
+    read_at, read = clock.now, presses()
+    _later(clock, idle, 1.0)
+    presses.press(kind)
+    for _ in range(panel):
+        _later(clock, idle, 1.0)
+        presses.press(kind)
+        held.note_panel_input()
+    assert held.point_refusal(501, read_at) is None, "the idle times do not tell"
+    assert held.point_refusal(501, read_at, presses=read) == REFUSAL_POINT_OLD
+
+
+def test_each_press_on_the_panel_is_taken_off_the_count_once(
+    held: Hold, parts, presses: Presses
+) -> None:
+    clock, idle, _ = parts
+    presses.press()
+    held.note_panel_input()  # the one that sent the request, from before the read
+    _later(clock, idle, 1.0)
+    read_at, read = clock.now, presses()
+    for down in (CG_EVENT_LEFT_MOUSE_DOWN, CG_EVENT_KEY_DOWN, CG_EVENT_LEFT_MOUSE_DOWN):
+        _later(clock, idle, 1.0)
+        presses.press(down)
+        held.note_panel_input()
+        held.note_panel_input()  # a second mark of the same press is no second press
+    assert held.point_refusal(501, read_at, presses=read) is None
+    # One in the app, hidden by one more on the panel. No mark is left over that could stand for it.
+    _later(clock, idle, 1.0)
+    presses.press()
+    _later(clock, idle, 1.0)
+    presses.press()
+    held.note_panel_input()
+    assert held.point_refusal(501, read_at, presses=read) == REFUSAL_POINT_OLD
+
+
+def test_the_gateways_own_click_is_no_press_of_the_persons_to_a_point(
+    held: Hold, parts, presses: Presses
+) -> None:
+    """Of another session, say, in another window."""
+    clock, idle, _ = parts
+    read_at, read = clock.now, presses()
+    clock.now += 0.01
+    for _ in range(2):
+        with held.own_input():
+            _post(clock, idle, CG_EVENT_LEFT_MOUSE_DOWN, CG_EVENT_LEFT_MOUSE_UP)
+        presses.press()
+        _later(clock, idle, HANDS_QUIET_SECS + 1)
+    assert held.point_refusal(501, read_at, presses=read) is None
+    presses.made[CG_EVENT_LEFT_MOUSE_DOWN] += 1
+    assert held.point_refusal(501, read_at, presses=read) == REFUSAL_POINT_OLD
+
+
+def test_a_mark_that_came_late_does_not_hide_the_next_click_from_a_point(
+    held: Hold, parts, presses: Presses
+) -> None:
+    clock, idle, _ = parts
+    read_at, read = clock.now, presses()
+    _later(clock, idle, 1.0)
+    presses.press()  # Allow
+    _later(clock, idle, 0.1)
+    presses.press()  # and in the app, before the mark of the first is here
+    held.note_panel_input()
+    assert held.point_refusal(501, read_at, presses=read) == REFUSAL_POINT_OLD
+
+
+@pytest.mark.parametrize(
+    ("read", "now"),
+    [((), (1,) * 14), ((1,) * 14, ()), ((1,) * 14, (1,) * 7), ((2,) * 14, (1,) * 14)],
+    ids=["none at the read", "none now", "another count", "started again"],
+)
+def test_a_count_that_cannot_be_told_reads_as_a_press(
+    held: Hold, parts, read: "tuple[int, ...]", now: "tuple[int, ...]"
+) -> None:
+    clock, _, front = parts
+    held.count_presses = lambda: now
+    assert held.point_refusal(501, clock.now - 1, presses=read) == REFUSAL_POINT_OLD
+    front.answer = {700}
+    assert held.point_refusal(501, clock.now - 1, presses=read) is None
+
+
+def test_only_so_many_marks_are_kept(held: Hold, parts, presses: Presses) -> None:
+    clock, idle, _ = parts
+    for _ in range(PANEL_MARKS_KEPT + 3):
+        _later(clock, idle, 1.0)
+        presses.press()
+        held.note_panel_input()
+    assert len(held._marks) == PANEL_MARKS_KEPT
+    assert held._marks[-1] == (CG_EVENT_LEFT_MOUSE_DOWN, clock.now)
+
+
+def test_a_drag_goes_with_the_button_that_went_down_before_it(held: Hold, parts) -> None:
+    _, idle, _ = parts
+    idle.by_type.update({CG_EVENT_LEFT_MOUSE_DOWN: 0.4, CG_EVENT_LEFT_MOUSE_DRAGGED: 0.0})
+    assert held.person_there(501) is True
+    held.note_panel_input()  # the panel, moved by hand
+    held._holds_button = lambda: True
+    assert held.person_there(501) is False
+    # The button went down on the panel after a drag in the app.
+    idle.by_type.update({CG_EVENT_LEFT_MOUSE_DOWN: 0.0, CG_EVENT_LEFT_MOUSE_DRAGGED: 1.0})
+    held.note_panel_input()
+    assert held.person_there(501) is True
+    idle.by_type[CG_EVENT_LEFT_MOUSE_DRAGGED] = HANDS_QUIET_SECS
+    assert held.person_there(501) is False
+
+
+def test_a_release_is_an_input_of_its_own_and_goes_with_its_button(held: Hold, parts) -> None:
+    """A control acts as the button comes up, however long it was held."""
+    clock, idle, _ = parts
+    idle.by_type.update({CG_EVENT_LEFT_MOUSE_DOWN: 30.0, CG_EVENT_LEFT_MOUSE_UP: 0.0})
+    assert held.person_there(501) is True
+    assert held.point_refusal(501, clock.now - 5) == REFUSAL_POINT_OLD
+    # A click on the panel: its mark comes with the button down.
+    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.0
+    idle.by_type[CG_EVENT_LEFT_MOUSE_UP] = 30.0
+    held.note_panel_input()
+    _later(clock, idle, 0.1)
+    idle.by_type[CG_EVENT_LEFT_MOUSE_UP] = 0.0
+    assert held.person_there(501) is False
+    assert held.point_refusal(501, clock.now - 5) is None
+
+
+def test_a_button_held_still_is_a_hand_in_the_app(held: Hold, parts) -> None:
+    _, idle, front = parts
+    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 30.0
+    assert not held.person_there(501)
+    held._holds_button = lambda: True
+    assert held.person_there(501)
+    front.answer = {700}
+    assert not held.person_there(501)
+
+
+def test_the_gateways_own_click_does_not_count_as_the_persons_later(held: Hold, parts) -> None:
+    clock, idle, _ = parts
+    read_at = clock.now
+    clock.now += 5
+    for kind in (CG_EVENT_LEFT_MOUSE_DOWN, CG_EVENT_RIGHT_MOUSE_DOWN):
+        began = held._before_post(kind)
+        idle.by_type[kind] = 0.0
+        held._posted(kind, began)
+        clock.now += 5
+        idle.by_type = {made: ago + 5 for made, ago in idle.by_type.items()}
+    assert held.point_refusal(501, read_at) is None
+
+
+def test_the_gateways_own_click_does_not_hide_the_persons_before_it(held: Hold, parts) -> None:
+    clock, idle, _ = parts
+    read_at = clock.now
+    clock.now += 5
+    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 1.0
+    for _ in range(2):  # the second one's own housekeeping keeps it too
+        began = held._before_post(CG_EVENT_LEFT_MOUSE_DOWN)
+        idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.0
+        held._posted(CG_EVENT_LEFT_MOUSE_DOWN, began)
+        clock.now += 5
+        idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 5.0
+    assert held.point_refusal(501, read_at) == REFUSAL_POINT_OLD
+    assert held.point_refusal(501, clock.now - 1) is None
+
+
+def test_a_point_stays_old_when_the_person_went_to_another_app(held: Hold, parts) -> None:
+    clock, idle, front = parts
+    read_at = clock.now
+    clock.now += 9
+    idle.by_type[CG_EVENT_SCROLL_WHEEL] = 5.0
+    front.answer = {700}
+    assert held.point_refusal(501, read_at, in_front=True) == REFUSAL_POINT_OLD
+    # A read that found it behind the person's app: what they do there does not count.
+    assert held.point_refusal(501, read_at, in_front=False) is None
+
+
+def test_only_so_many_wait_at_once_and_each_ends_its_own_wait(held: Hold, parts) -> None:
+    _, idle, _ = parts
+    _running_on_target(held)
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.0
+    passes, inner = held._wait, []
+
+    def another(secs: float) -> None:
+        held._wait = passes
+        # A second one starts while the first waits, and a third finds no room.
+        assert held._add_waiting(("second", "Notes"))
+        inner.append(_wait(held))
+        passes(secs)
+
+    held._wait = another
+    assert _wait(held) is None
+    assert inner == [REFUSAL_PERSON_THERE]
+    assert held.snapshot().waiting == (("second", "Notes"),)
+
+
+def test_a_newer_ask_meanwhile_is_not_told_of_the_old_wait(held: Hold, parts) -> None:
+    clock, idle, _ = parts
+    _running_on_target(held)
+    idle.by_type[CG_EVENT_KEY_DOWN] = 0.0
+    held._wait = lambda _secs: held.start_run(OTHER)
+    assert _wait(held) == REFUSAL_NOT_RUNNING
+    assert "waits_in" not in held.snapshot().as_payload()
 
 
 @pytest.mark.parametrize("answer", [None, RuntimeError("probe"), "yes"])
 def test_a_frontmost_answer_it_cannot_read_counts_as_in_front(
     held: Hold, parts, answer: Any
 ) -> None:
-    clock, idle, front = parts
+    _, idle, front = parts
     front.answer = answer
-    _running_on_target(held)
-    clock.now += 2
     idle.by_type[CG_EVENT_KEY_DOWN] = 0.5
-    assert _decide(held, clock, idle) is True
+    assert held.person_there(501) is True
 
 
 @pytest.mark.parametrize("bad", [RuntimeError("read"), float("nan"), float("inf"), -1.0])
 def test_an_idle_read_that_fails_counts_as_input_now(held: Hold, parts, bad: Any) -> None:
-    clock, idle, _ = parts
-    _running_on_target(held)
-    clock.now += 2
+    _, idle, _ = parts
     if isinstance(bad, Exception):
         idle.error = bad
     else:
-        idle.by_type[CG_EVENT_SCROLL_WHEEL] = bad
-    assert _decide(held, clock, idle) is True
+        idle.by_type[CG_EVENT_KEY_DOWN] = bad
+    assert held.person_there(501) is True and held.input_readable() is False
     assert held.pointer_refusal() == REFUSAL_PERSON_ACTIVE
 
 
-def test_a_takeover_pause_is_sticky_until_resume(held: Hold, parts) -> None:
+def test_the_gateways_own_click_is_not_the_persons(held: Hold, parts) -> None:
     clock, idle, _ = parts
-    _running_on_target(held)
-    clock.now += 2
-    idle.by_type[CG_EVENT_KEY_DOWN] = 0.5
-    assert _decide(held, clock, idle) is True
-    idle.by_type.clear()
-    assert held.poll_once() is False
-    assert held.snapshot().state == RUN_PAUSED
-    clock.now += 1
-    held.resume()
-    # The key press that paused it is older than the resume now.
-    idle.by_type[CG_EVENT_KEY_DOWN] = 1.5
-    assert held.poll_once() is False and not _noticed(held)
-    assert held.snapshot().state == RUN_RUNNING
-
-
-def test_the_gateways_own_input_never_pauses_the_run(held: Hold, parts) -> None:
-    clock, idle, _ = parts
-    _running_on_target(held)
-    clock.now += 2
     with held.own_input():
-        clock.now += 0.1
         _post(clock, idle, CG_EVENT_LEFT_MOUSE_DOWN)
         _later(clock, idle, 0.05)
-        assert held.poll_once() is False and not _noticed(held)
-    _later(clock, idle, 5)
-    assert held.poll_once() is False and not _noticed(held)
-    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.2
-    assert _decide(held, clock, idle) is True
+        assert held.person_there(501) is False
+        idle.by_type[CG_EVENT_KEY_DOWN] = 0.0  # a key is never the gateway's
+        assert held.person_there(501) is True
 
 
-@pytest.mark.parametrize("event_type", [CG_EVENT_KEY_DOWN, CG_EVENT_SCROLL_WHEEL])
-def test_a_key_down_or_scroll_inside_the_gateways_own_call_still_pauses(
-    held: Hold, parts, event_type: int
-) -> None:
+def test_posts_no_read_can_reach_are_dropped(held: Hold, parts) -> None:
     clock, idle, _ = parts
-    _running_on_target(held)
-    clock.now += 2
-    with held.own_input():
-        clock.now += 0.1
-        idle.by_type[event_type] = 0.05
-        assert _decide(held, clock, idle) is True
-    assert (held.snapshot().state, held.snapshot().reason) == (RUN_PAUSED, REASON_TAKEOVER)
-
-
-def test_the_gateways_own_click_stays_its_own_after_many_more_calls(held: Hold, parts) -> None:
-    clock, idle, _ = parts
-    _running_on_target(held)
-    clock.now += 2
-    with held.own_input():
-        _post(clock, idle, CG_EVENT_LEFT_MOUSE_DOWN)
-        _later(clock, idle, 0.1)
-    # Far more own calls than any count cap, none of them posting a button down, so
-    # the HID idle time still names the gateway's own click.
-    for _ in range(40):
-        with held.own_input():
-            _later(clock, idle, 0.5)
-        assert held.poll_once() is False and not _noticed(held)
-    assert held.snapshot().state == RUN_RUNNING
-    clock.now += 1
-    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.1
-    assert _decide(held, clock, idle) is True
-
-
-def test_a_new_run_drops_own_posts_no_read_can_reach(held: Hold, parts) -> None:
-    clock, idle, _ = parts
-    _running_on_target(held)
     for _ in range(3):
         with held.own_input():
             _post(clock, idle, CG_EVENT_LEFT_MOUSE_DOWN)
-            clock.now += 0.1
+            _later(clock, idle, 0.1)
     assert len(held._own_posts) == 3
-    clock.now += POINTER_IDLE_SECS + OWN_POST_TOLERANCE_SECS + 1
-    held.start_run(DESK)
-    assert held._own_posts == ()
-
-
-def test_own_posts_after_the_run_start_are_kept_however_old(held: Hold, parts) -> None:
-    clock, idle, _ = parts
-    _running_on_target(held)
+    _later(clock, idle, HANDS_QUIET_SECS + OWN_POST_TOLERANCE_SECS)
     with held.own_input():
         _post(clock, idle, CG_EVENT_LEFT_MOUSE_DOWN)
-    clock.now += 60
-    with held.own_input():
-        _post(clock, idle, CG_EVENT_LEFT_MOUSE_DOWN)
-    assert len(held._own_posts) == 2
+    assert len(held._own_posts) == 1
+    assert held.person_there(501) is False
 
 
-# ── Kiro Crew's own panel ──
-
-
-def test_new_input_is_decided_only_once_it_has_settled(held: Hold, parts) -> None:
-    clock, idle, _ = parts
-    _running_on_target(held)
-    clock.now += 2
-    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.02
-    assert held.poll_once() is False and _noticed(held)
-    for _ in range(3):
-        _later(clock, idle, POLL_INTERVAL_SECS)
-        assert held.poll_once() is False
-    assert held.snapshot().state == RUN_RUNNING
-    _later(clock, idle, SETTLE - 3 * POLL_INTERVAL_SECS)
-    assert held.poll_once() is True
-
-
-def test_a_click_on_the_panel_then_allow_does_not_pause(held: Hold, parts) -> None:
-    clock, idle, _ = parts
-    _running_on_target(held)
-    clock.now += 2
-    # A click into the panel: the poll notices it before its mark arrives.
-    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.02
-    assert held.poll_once() is False and _noticed(held)
-    held.note_panel_input()
-    # Allow, 0.2 s later, with its own mark.
-    _later(clock, idle, 0.2)
-    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.01
-    held.note_panel_input()
-    _later(clock, idle, SETTLE)
-    assert held.poll_once() is False and not _noticed(held)
-    assert held.snapshot().state == RUN_RUNNING
-    # The call the person allowed is answered, and the decided input stays decided.
-    assert held.refusal_for(CLICK, DESK) is None
-    assert held.poll_once() is False and not _noticed(held)
-
-
-def test_typing_in_the_panel_does_not_pause(held: Hold, parts) -> None:
-    clock, idle, _ = parts
-    _running_on_target(held)
-    clock.now += 2
-    for _ in range(15):
-        idle.by_type[CG_EVENT_KEY_DOWN] = 0.0
-        held.note_panel_input()
-        _later(clock, idle, POLL_INTERVAL_SECS)
-        assert held.poll_once() is False
-        _later(clock, idle, 0.1 - POLL_INTERVAL_SECS)
-    _later(clock, idle, SETTLE)
-    assert held.poll_once() is False
-    assert held.snapshot().state == RUN_RUNNING
-    assert held.refusal_for("computer_type_text", DESK) is None
-
-
-def test_a_click_on_the_target_with_no_mark_pauses_within_the_settle_and_a_poll(
-    held: Hold, parts
-) -> None:
-    clock, idle, _ = parts
-    _running_on_target(held)
-    clock.now += 2
-    clicked_at = clock.now
-    paused_at = None
-    for _ in range(20):
-        _later(clock, idle, POLL_INTERVAL_SECS)
-        idle.by_type.setdefault(CG_EVENT_LEFT_MOUSE_DOWN, clock.now - clicked_at)
-        if held.poll_once():
-            paused_at = clock.now
-            break
-    assert paused_at is not None
-    assert paused_at - clicked_at <= SETTLE + 2 * POLL_INTERVAL_SECS + 1e-9
-    assert held.snapshot().reason == REASON_TAKEOVER
-
-
-@pytest.mark.parametrize("mark", ["lost", "stale", "late"])
-def test_a_panel_click_whose_mark_is_lost_stale_or_late_pauses(
+@pytest.mark.parametrize("mark", ["just after", "late", "lost", "stale"])
+def test_input_on_the_panel_makes_nothing_wait_once_its_mark_is_here(
     held: Hold, parts, mark: str
 ) -> None:
+    """Allow, clicked in the panel, and the call it lets through."""
     clock, idle, _ = parts
-    _running_on_target(held)
-    clock.now += 2
     if mark == "stale":
+        idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.0
         held.note_panel_input()
-        _later(clock, idle, SETTLE + 0.1)
-    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.02
-    assert _decide(held, clock, idle) is True
-    if mark == "late":
+        _later(clock, idle, PANEL_MARK_SECS + 0.01)
+    idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.0
+    if mark in ("just after", "late"):
+        assert held.person_there(501) is True
+        _later(clock, idle, 0.02 if mark == "just after" else PANEL_MARK_LATE_SECS + 0.01)
         held.note_panel_input()
-    assert (held.snapshot().state, held.snapshot().reason) == (RUN_PAUSED, REASON_TAKEOVER)
-
-
-def test_a_mutating_call_inside_the_settle_time_after_a_takeover_is_refused(parts) -> None:
-    clock, idle, front = parts
-    waits: list[float] = []
-
-    def wait(secs: float) -> None:
-        waits.append(secs)
-        _later(clock, idle, secs)
-
-    fresh = Hold(idle_reader=idle, frontmost=front, clock=clock, settle_wait=wait)
-    try:
-        fresh._start_poller_locked = lambda: None  # type: ignore[method-assign]
-        _running_on_target(fresh)
-        clock.now += 2
-        idle.by_type[CG_EVENT_KEY_DOWN] = 0.02
-        assert fresh.poll_once() is False
-        _later(clock, idle, 0.1)
-        # Reads are answered at once; a mutating call waits out the settle time.
-        assert fresh.refusal_for(TOOL_END_TURN, DESK) is None and waits == []
-        assert fresh.refusal_for(CLICK, DESK) == REFUSAL_PAUSED
-        assert waits == [pytest.approx(SETTLE - 0.1)]
-        assert (fresh.snapshot().state, fresh.snapshot().reason) == (RUN_PAUSED, REASON_TAKEOVER)
-    finally:
-        fresh.reset()
-
-
-@pytest.mark.parametrize("marked", [False, True])
-def test_a_mutating_call_decides_input_the_poll_never_saw(parts, marked: bool) -> None:
-    clock, idle, front = parts
-    waits: list[float] = []
-    fresh = Hold(idle_reader=idle, frontmost=front, clock=clock, settle_wait=waits.append)
-    try:
-        fresh._start_poller_locked = lambda: None  # type: ignore[method-assign]
-        _running_on_target(fresh)
-        clock.now += 2
-        idle.by_type[CG_EVENT_LEFT_MOUSE_DOWN] = 0.01
-        if marked:
-            fresh.note_panel_input()
-        # The wait returns with the clock unmoved: the call still gets an answer.
-        expected = None if marked else REFUSAL_PAUSED
-        assert fresh.refusal_for(CLICK, DESK) == expected
-        assert waits == [pytest.approx(SETTLE)]
-        assert fresh.snapshot().state == (RUN_RUNNING if marked else RUN_PAUSED)
-    finally:
-        fresh.reset()
-
-
-def test_a_takeover_check_that_breaks_at_a_call_pauses_the_run(held: Hold, parts) -> None:
-    clock, _, _ = parts
-    _running_on_target(held)
-    clock.now += 2
-
-    def broken(**_kw: Any) -> bool:
-        raise RuntimeError("check")
-
-    held._takeover_check = broken  # type: ignore[method-assign]
-    assert held.refusal_for(CLICK, DESK) == REFUSAL_PAUSED
-    assert (held.snapshot().state, held.snapshot().reason) == (RUN_PAUSED, REASON_TAKEOVER)
-
-
-def test_the_settle_wait_returns_at_once_with_nothing_to_decide(held: Hold) -> None:
-    held._wait_for_decision(60.0)
-    held._pending_since = 1.0
-    held._wait_for_decision(0.001)
-
-
-def test_a_mark_and_settling_input_do_not_outlive_their_run(held: Hold, parts) -> None:
-    clock, idle, _ = parts
-    _running_on_target(held)
-    clock.now += 2
-    idle.by_type[CG_EVENT_KEY_DOWN] = 0.02
-    held.note_panel_input()
-    assert held.poll_once() is False and _noticed(held)
-    held.pause()
-    assert not _noticed(held)
-    held.reset()
-    assert (held._panel_mark_at, held._pending_since, held._decided_until) == (None, None, 0.0)
+    assert held.person_there(501) is (mark != "just after")
 
 
 def test_a_panel_mark_that_cannot_read_the_clock_is_dropped(parts) -> None:
@@ -1123,51 +1090,7 @@ def test_a_panel_mark_that_cannot_read_the_clock_is_dropped(parts) -> None:
 
     fresh = Hold(idle_reader=idle, frontmost=front, clock=broken)
     fresh.note_panel_input()
-    assert fresh._panel_mark_at is None
-
-
-class _Ticking(Clock):
-    """A clock that moves on a little at every read, so a poll thread's input settles."""
-
-    def __call__(self) -> float:
-        self.now += 0.01
-        return self.now
-
-
-def test_the_poll_thread_pauses_the_run_and_ends(parts) -> None:
-    _clock, idle, front = parts
-    clock = _Ticking()
-    paused = threading.Event()
-    fresh = Hold(idle_reader=idle, frontmost=front, clock=clock, interval=0.001)
-    fresh.set_listener(lambda run: paused.set() if run.state == RUN_PAUSED else None)
-    try:
-        fresh.start_run(DESK)
-        thread = fresh.poller_thread()
-        assert thread is not None and thread.daemon
-        fresh.note_target("Calculator", 501)
-        clock.now += 2
-        idle.by_type[CG_EVENT_KEY_DOWN] = 0.5
-        assert paused.wait(timeout=10)
-        thread.join(timeout=10)
-        assert not thread.is_alive()
-        assert fresh.poller_thread() is None
-    finally:
-        fresh.reset()
-
-
-def test_stop_ends_the_poll_thread(parts) -> None:
-    clock, idle, front = parts
-    fresh = Hold(idle_reader=idle, frontmost=front, clock=clock, interval=0.001)
-    try:
-        fresh.start_run(DESK)
-        thread = fresh.poller_thread()
-        assert thread is not None
-        fresh.stop()
-        thread.join(timeout=10)
-        assert not thread.is_alive()
-        assert fresh.poller_thread() is None
-    finally:
-        fresh.reset()
+    assert fresh._marks == ()
 
 
 # ── the pointer rule ──
@@ -1247,6 +1170,9 @@ def test_the_wrappers_fail_closed_when_the_hold_breaks(monkeypatch: pytest.Monke
     assert desktop_agent.hold_refusal("computer_get_state", caller) is None
     assert desktop_agent.pointer_refusal() == REFUSAL_PERSON_ACTIVE
     desktop_agent.note_target("Calculator", 1)
+    target: Any = SimpleNamespace(name="Calculator", pid=UNALLOCATABLE_PID)
+    for ask in (desktop_agent.person_wait, desktop_agent.person_refusal):
+        assert ask(target, lambda: None, lambda: False) == REFUSAL_PERSON_THERE
 
 
 def test_screenshots_are_withheld_when_the_check_breaks(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1554,6 +1480,34 @@ def test_a_press_count_that_can_not_be_read_is_none(monkeypatch: pytest.MonkeyPa
     assert hold_mod.presses_so_far() is None
 
 
+def test_a_hold_on_given_idle_times_counts_no_press_of_this_computer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(macos_ffi, "inputs_so_far", lambda *_which: 5)
+    assert Hold(idle_reader=Idle()).count_presses() == ()
+    assert set(Hold().count_presses()) == {5}
+
+
+@pytest.mark.usefixtures("fresh_darwin_libc_handles")
+def test_the_presses_are_counted_in_both_tables(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hid, session = macos_ffi.INPUT_SOURCE_STATES
+    fakes.cg.event_counts = {(hid, CG_EVENT_KEY_DOWN): 4, (session, CG_EVENT_LEFT_MOUSE_UP): 9}
+    counts = hold_mod.count_presses()
+    kinds = len(COUNTED_EVENT_TYPES)
+    assert len(counts) == 2 * kinds
+    assert counts[COUNTED_EVENT_TYPES.index(CG_EVENT_KEY_DOWN)] == 4
+    assert counts[kinds + COUNTED_EVENT_TYPES.index(CG_EVENT_LEFT_MOUSE_UP)] == 9
+    assert sum(counts) == 13
+
+    def broken(_kind: int, _table: int) -> int:
+        raise RuntimeError("no such call")
+
+    monkeypatch.setattr(macos_ffi, "inputs_so_far", broken)
+    assert hold_mod.count_presses() == ()
+
+
 def test_the_panel_reads_a_refusal_by_the_lead_the_tools_write() -> None:
     """The desktop agent panel marks a step not done when its answer starts with
     the Computer Use error lead, which it reads from
@@ -1565,3 +1519,17 @@ def test_the_panel_reads_a_refusal_by_the_lead_the_tools_write() -> None:
         )
     )
     assert phrases["computerUseErrorPrefix"] == ERROR_PREFIX
+
+
+def test_the_waiting_tip_tells_the_seconds_that_a_call_waits() -> None:
+    """In every language, and without the word of the Stop or the Pause button, since the red Stop
+    is right beside it."""
+    locales = Path(__file__).resolve().parents[1] / "website/src/i18n/locales"
+    for path in sorted(locales.glob("*.json")):
+        if path.stem == "en.manual":
+            continue
+        panel = json.loads(path.read_text(encoding="utf-8"))["desktopAgent"]["panel"]
+        tip = panel["status_waiting_hint"]
+        assert "".join(filter(str.isdigit, tip)) == f"{HANDS_QUIET_SECS:g}", path.stem
+        for button in ("stop", "pause"):
+            assert panel[button].casefold() not in tip.casefold(), path.stem

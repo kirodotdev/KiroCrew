@@ -7,7 +7,7 @@ The chat's agent, its approval mode, its rules and its cards are the chat's. The
 a card: one that waits is told, and the person clicks it.
 
 * Work that operates apps is a request of the desktop agent's panel (``ask``, then the words),
-  one at a time, with the panel's Stop, Pause and takeover check. Any other work is a new chat.
+  one at a time, with the panel's Stop, Pause and hold. Any other work is a new chat.
 * The words a model wrote go as text a person did not type (``launch_origin: "software"``), never
   begin with a command, a prompt's or a skill's mark, and carry what the recognizer heard.
 * :meth:`Desk.look` compares each task with what was told of it. It reads the slot row and the

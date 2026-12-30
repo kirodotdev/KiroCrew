@@ -1,7 +1,7 @@
 /**
  * The desktop agent's State (`DESKTOP_AGENT_STATE_QUERY_KEY`) is read once with
  * `staleTime: Infinity` and moved only by `desktop_agent_state` frames. A frame
- * sent while the socket was down (the run ended, or paused for a takeover) is
+ * sent while the socket was down (the run ended, or was paused) is
  * recovered only by the reconnect re-read.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest'

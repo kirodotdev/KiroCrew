@@ -75,11 +75,13 @@ from test_computer_use_ffi import _H_ELEMENT, _H_SOURCE, _TID_ELEMENT, _FakeFn, 
 from kiro_crew.computer_use import (
     macos_driver,
     macos_ffi,
+    macos_ffi_ax,
     permissions,
     policy,
     render,
     snapshot_macos,
 )
+from kiro_crew.computer_use.desktop_agent.hold import CG_EVENT_KEY_DOWN
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -173,6 +175,25 @@ class TestBuildSnapshot:
         before = time.monotonic()
         snap = snapshot_macos.build_snapshot(_APP, _req())
         assert before <= snap.captured_at <= time.monotonic()
+
+    @pytest.mark.parametrize("front", [True, False, None])
+    def test_a_snapshot_says_whether_the_app_was_in_front(self, fakes: _Fakes, front):
+        """What the person did there since makes a point of it old, wherever they are now."""
+        _stage_window(fakes, children=[{"role": "AXButton", "title": "Go"}])
+        if front is not None:
+            fakes.ax.attrs[(_H_ELEMENT, "AXFrontmost")] = fakes.new_bool(front)
+        assert snapshot_macos.build_snapshot(_APP, _req()).in_front is front
+
+    def test_an_app_that_does_not_say_whether_it_is_in_front_is_still_read(
+        self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+    ):
+        """That question runs out its timeout, and the window answers."""
+        _stage_window(fakes, children=[{"role": "AXButton", "title": "Go"}])
+        fakes.ax.attrs[(_H_ELEMENT, "AXFrontmost")] = macos_ffi.AX_ERR_CANNOT_COMPLETE
+        monkeypatch.setattr(macos_ffi_ax, "AX_TIMED_OUT_AFTER_SECS", 0.0)
+        snap = snapshot_macos.build_snapshot(_APP, _req())
+        assert snap.in_front is None
+        assert [rec.title for rec in snap.elements if rec.role == "AXButton"] == ["Go"]
 
     def test_secure_subrole_is_detected_and_its_value_never_escapes(self, fakes: _Fakes):
         """The password-field case, asserted in both directions.
@@ -785,6 +806,19 @@ class TestMacOSDriverHappyPaths:
         assert result.snapshot is not None
         assert result.snapshot.elements
 
+    def test_snapshot_counts_the_presses_before_it(self, fakes: _Fakes, monkeypatch):
+        _stage_window(fakes, children=[{"role": "AXButton", "title": "Save"}])
+        fakes.cg.event_counts = {(state, CG_EVENT_KEY_DOWN): 6 for state in (0, 1)}
+        real = snapshot_macos.build_snapshot
+
+        def typed_meanwhile(*args):
+            fakes.cg.event_counts = {}
+            return real(*args)
+
+        monkeypatch.setattr(snapshot_macos, "build_snapshot", typed_meanwhile)
+        snap = macos_driver.MacOSBackend().snapshot(_APP, _req()).snapshot
+        assert snap.presses[0] == 6 and sum(snap.presses) == 12
+
     def test_click_presses_the_addressed_element(self, fakes: _Fakes):
         backend, rec, _ = self._staged(fakes)
         result = backend.click(_APP, rec, ClickRequest(method=CLICK_METHOD_ACCESSIBILITY))
@@ -1311,6 +1345,18 @@ class TestReviewRegressions:
         snap = snapshot_macos.build_snapshot(_APP, _req())  # must not abort
         button = next(rec for rec in snap.elements if rec.role == "AXButton")
         assert button.actions == ()  # the bogus entry is dropped, not rendered
+
+    @pytest.mark.parametrize("described", [True, False])
+    def test_a_number_as_the_value_is_kept_beside_the_text(self, fakes: _Fakes, described: bool):
+        """So that a later write can tell whether it is another one."""
+        window = _stage_window(fakes, children=[{"role": "AXCell", "title": "Sum"}])
+        cell = fakes.heap.payload(fakes.ax.attrs[(window, "AXChildren")])[0]
+        fakes.ax.attrs[(cell, "AXValue")] = fakes.new_number(7)
+        if described:
+            fakes.ax.attrs[(cell, "AXDescription")] = fakes.new_string("Total")
+        snap = snapshot_macos.build_snapshot(_APP, _req())
+        rec = next(rec for rec in snap.elements if rec.role == "AXCell")
+        assert (rec.value, rec.described, rec.number) == ("Total" * described, described, 7.0)
 
     def test_cf_string_value_returns_empty_for_a_non_string(self, fakes: _Fakes):
         """The guard itself, asserted directly at the chokepoint."""

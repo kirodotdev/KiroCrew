@@ -9,6 +9,7 @@ import InfoTip from '../../components/InfoTip'
 import type { ComputerUsePermissions, ComputerUseSetupDoc } from '../../api/client'
 import type { ComputerUseResponsibleApp } from '../../api/client/browserAndComputerUse'
 import { i18nT } from '../../i18n/t'
+import { COMPUTER_USE_STATUS_HIGHLIGHT_ANCHOR } from '../../hooks/settingHighlightIds'
 import { useComputerUseSetupAction, useComputerUseSetupQuery } from '../../hooks/useComputerUseSetup'
 import {
   GRANT_ANSWER_KEY,
@@ -43,6 +44,7 @@ const READINESS_KEY: Record<Readiness, string> = {
   off: 'pages.settings.computerUseSetup.readiness_off',
   ready: 'pages.settings.computerUseSetup.readiness_ready',
   needs_permission: 'pages.settings.computerUseSetup.readiness_needs_permission',
+  needs_restart: 'pages.settings.computerUseSetup.readiness_needs_restart',
   needs_setup: 'pages.settings.computerUseSetup.readiness_needs_setup',
   attention: 'pages.settings.computerUseSetup.readiness_attention',
   unavailable: 'pages.settings.computerUseSetup.readiness_unavailable',
@@ -51,6 +53,7 @@ const READINESS_VARIANT: Record<Readiness, 'ok' | 'warn' | 'err' | 'muted'> = {
   off: 'muted',
   ready: 'ok',
   needs_permission: 'warn',
+  needs_restart: 'warn',
   needs_setup: 'warn',
   attention: 'err',
   unavailable: 'muted',
@@ -297,6 +300,7 @@ export function ComputerUseSetupStatus({
   onOpenSystemSettings,
   permissions,
   locked = false,
+  permissionsBelow = false,
   part = 'all',
   handoff = false,
 }: {
@@ -308,6 +312,8 @@ export function ComputerUseSetupStatus({
   permissions: ComputerUsePermissions
   /** The page is locked by policy: no setup step can help, so no primary button. */
   locked?: boolean
+  /** The Permissions card stands below, with the grant's own button on its row. */
+  permissionsBelow?: boolean
   /** `summary`: the status row, the problem and the one primary button, for
    *  the panel's main card. `details`: the rows, Run check and
    *  the diagnostics, for More. `all` (default): both, in their own section. */
@@ -399,10 +405,16 @@ export function ComputerUseSetupStatus({
   // Run check sits with the card's other actions, and a step that asks for a restart
   // offers Close alone, so it gets no grant button here.
   const grantStepHere = missingPane ? permissionStep(missingPane, permissions.responsible, askOffered, { ownsGateway }) : null
-  // Under a Needs permission badge, the grant it waits on and the app to turn it on
-  // for: the dialog's heading for that step, and the other thing to do. Where the
-  // rows show too, both already sit under the grant's own row.
-  const badgeGrant = readiness === 'needs_permission' && !details ? missingStep : null
+  // Under a Needs permission or a Needs restart badge, what to do and in which app: the
+  // dialog's heading for that step, and the other thing to do. The dialog would only
+  // repeat the line about a restart, so no button opens it for that. Where the rows
+  // show too, both already sit under the grant's own row, and beside the grant's own
+  // button in the Permissions card the badge is enough. That card reads the desktop
+  // app's grants, so a grant another app holds keeps its line.
+  const saysStep = readiness === 'needs_permission'
+    ? !(permissionsBelow && permissions.responsible?.kind === 'this_app')
+    : readiness === 'needs_restart' && !permissionsBelow
+  const badgeGrant = saysStep && !details ? missingStep : null
   const badgeStep = badgeGrant ? permissionStep(badgeGrant, permissions.responsible, false, { ownsGateway }) : null
   const grantActions = grantStepHere ? [grantStepHere.primary, grantStepHere.secondary].filter(a => a === 'ask' || a === 'open_settings') : []
   const grantHelp = missingPane && grantStepHere ? (
@@ -443,6 +455,7 @@ export function ComputerUseSetupStatus({
           {rereadFailed}
           {summary && (
             <>
+          <div data-setting-key={COMPUTER_USE_STATUS_HIGHLIGHT_ANCHOR}>
           <Row label={i18nT('pages.settings.computerUseSetup.row_status')}>
             <Badge variant={READINESS_VARIANT[readiness]}>{i18nT(READINESS_KEY[readiness])}</Badge>
           </Row>
@@ -456,6 +469,7 @@ export function ComputerUseSetupStatus({
               {i18nT(badgeStep.instead)}
             </p>
           )}
+          </div>
           <PrivateDesktopRow doc={doc} locked={locked} handoff={handoff} onOpenSetup={onOpenSetup} />
           {problem && (
             <div className="pt-1" data-testid="cu-status-problem">

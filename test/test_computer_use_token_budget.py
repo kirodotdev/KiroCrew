@@ -250,7 +250,7 @@ class TestTheFrameKeepsToThePixelBudget:
             monkeypatch.setattr(
                 module,
                 "capture_snapshot_image",
-                lambda snap, *, max_px, quality, platform=platform: asked.append((platform, max_px))
+                lambda snap, *, max_px, platform=platform, **_kw: asked.append((platform, max_px))
                 or snap,
             )
         req = SnapshotRequest(

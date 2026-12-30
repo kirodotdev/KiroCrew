@@ -55,7 +55,7 @@ reply is unchanged, and no key, scope or default is added. The decision asked is
   call per look where the outline is thin (Electron stubs, canvases), if it works (2.2).
 - **Capture is the caller's choice**: the `screenshot` argument, defaulting to
   `computer_use.attach_screenshot`. Only the keystone `desktop_agent_screenshots` leaf
-  stops it: unless it is `true`, `gate.permitted_observation_channels` withholds the
+  stops it: while it is off (it is on by default since 2026-12-30), `gate.permitted_observation_channels` withholds the
   screenshot from a desktop agent caller (#53569); while a desktop turn is live, any key
   the Unix-socket peer check did not attest counts as one.
 - **A truncated tree is never photographed** (`floors.screenshot_withheld_reason`), and

@@ -509,7 +509,7 @@ def test_a_late_end_call_takes_nothing_of_the_turn_that_came_since(
     def end(turn: int) -> None:
         with frame_scope(session_key=SESSION, turn=turn, withheld=withheld):
             args = (tools.TOOL_END_TURN, {}, svc, None, None, None, SESSION, "", "")
-            tools._run(*args)
+            tools._run(*args, kept_back=[])
 
     with frame_scope(session_key=SESSION, turn=accepted):
         index.put(old, session_key=SESSION, turn=screencast.active_turn())

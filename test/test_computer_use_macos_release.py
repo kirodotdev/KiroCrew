@@ -1049,6 +1049,28 @@ def test_a_stop_while_the_owner_of_the_point_is_read_holds_the_press_back(
     assert (result.ok, result.text, _posted_mouse(fakes)) == (False, "stopped", [])
 
 
+@pytest.mark.parametrize("method", [CLICK_METHOD_APP_POST, CLICK_METHOD_GLOBAL])
+@pytest.mark.parametrize(("says", "clicks"), [("ended", 1), ("over", 2)])
+def test_between_two_presses_a_stop_holds_the_second_back_and_the_persons_hands_do_not(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, method: str, says: str, clicks: int
+):
+    """For a call that an Allow or its mode let go, which brings no question of its own. Our own
+    press can show as the person's, and the button that is down is released."""
+    shown = macos_ffi.WindowInfo(_APP.window_id, _PID, _APP.name, "", 0, (0.0, 0.0, 4000.0, 4000.0))
+    monkeypatch.setattr(point_guard_macos, "on_screen_windows", lambda **_: (shown,))
+    monkeypatch.setattr(macos_ffi, "display_bounds_at", lambda *_: (0.0, 0.0, 5000.0, 5000.0))
+    for guard in ("point_verdict", "window_above_target"):
+        monkeypatch.setattr(apps_macos, guard, lambda *_: apps_macos.PointVerdict(True))
+    call = served_call.ServedCall(ended=lambda: None)
+    call = replace(call, **{says: lambda: "stopped" if _posted_mouse(fakes) else None})
+    with served_call.serving(call):
+        result = macos_driver.MacOSBackend().click(_APP, None, replace(_TWO_CLICKS, method=method))
+    assert _posted_mouse(fakes) == ["down", "up"] * clicks, result.text
+    assert result.ok is (clicks == 2)
+    assert result.ok or result.text == _partly("stopped")
+    assert fakes.heap.live == []
+
+
 def _opens(name: str, pid: int, layer: int) -> macos_ffi.WindowInfo:
     return macos_ffi.WindowInfo(99, pid, name, "", layer, (650.0, 450.0, 200.0, 200.0))
 

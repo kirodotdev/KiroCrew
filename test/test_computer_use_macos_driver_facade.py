@@ -146,7 +146,7 @@ def test_the_patch_scan_answers_both_ways() -> None:
         '    monkeypatch.setattr("kiro_crew.computer_use.other._focus_failed", None)\n'
     )
     assert _patched_through_facade(planted) == {"_pressed_text", "_action_failed"}
-    assert "_page_area" in _corpus_patched_names()
+    assert "_addressed" in _corpus_patched_names()
 
 
 def test_the_test_tree_walk_reaches_this_file() -> None:

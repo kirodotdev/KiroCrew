@@ -56,8 +56,7 @@ const UNAVAILABLE_KEYS = new Set(['desktopAgent.panel.computer_use_off', 'deskto
 const UNPLACED: CSSProperties = { opacity: 0, pointerEvents: 'none' }
 
 /** Marks every click and key down in this window as the panel's own, so the
- *  run's takeover check does not read it as the person taking the target app
- *  back. So is the press that activated the window, of which only the app has an
+ *  run does not wait for it as for the person's hands in its app. So is the press that activated the window, of which only the app has an
  *  event. A mark that fails is dropped: the next input sends another. */
 function usePanelInputMarks() {
   useEffect(() => {
@@ -191,7 +190,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const relaunch = useAppRelaunch()
 
   const hasFeed = feed.steps.length > 0 || !!feed.reply
-  const look = live && (panel.stopping || panel.run === 'paused') ? null : talkLook(talk, panel.handsFree.hearing, live, panel.handsFree.connecting)
+  const look = live && (panel.stopping || panel.run === 'paused' || state?.run.waits_in) ? null : talkLook(talk, panel.handsFree.hearing, live, panel.handsFree.connecting)
   const settledKey = look?.status ?? panelStatusKey(state, live, listening, hasFeed, panel.stopping, panel.speaking, panel.sessionStarting)
   const unavailable = !live && settledKey !== null && UNAVAILABLE_KEYS.has(settledKey)
   // Words the shortcut sent read as sent from the press on, not as how the run before ended,
@@ -212,12 +211,13 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // still shows how it ended (`ran`).
   const runKey = panelStatusKey(state, live, false, hasFeed, panel.stopping)
   const reason = feed.ending ?? state?.run.reason ?? ''
+  const runApp = state?.run.waits_in ?? state?.run.target_app ?? ''
   const ran = state && !live && hasFeed && !(runKey !== null && UNAVAILABLE_KEYS.has(runKey)) ? islandEnding(reason, feed.steps, failure) : null
   const endedAs = listening || waits ? null : ran
   const mood = markMood(ghostMood(statusKey, live), endedAs)
   const status = endedAs
     ? i18nT(endingWordKey(endedAs))
-    : statusKey ? i18nT(statusKey, { app: state?.run.target_app ?? '' }) : ''
+    : statusKey ? i18nT(statusKey, { app: runApp }) : ''
   // The voice failed with nothing typed: the face says so in two words, and
   // the reason is the error line under them, as on every face. A summons
   // that asked for the field shows the field, with the reason under it.
@@ -331,6 +331,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     live,
     sending: panel.sending,
     paused: panel.run === 'paused',
+    waiting: Boolean(state?.run.waits_in),
     stopping,
     card: icon ? calls : cardUp,
     listening,
@@ -346,8 +347,9 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // written down go by themselves, so they are on their way.
   if (look) ghost = look.ghost
   const ring = look ? look.ring : (icon || (waits && !cardUp)) && panel.sendsHeard && !live && !listening ? 'sending' : orbRing(icon && listening ? { ...orb, ending: null } : orb)
-  const mark = icon ? iconMark(orb, { warning, draft: panel.text !== '' && !panel.wordsWait }) : 'none'
-  const life: GhostLife = !inView || stopping || orb.paused ? 'none' : ghost === 'working' ? 'work' : ghost === 'listening' || ghost === 'speaking' ? 'voice' : ghost === 'done' ? 'joy' : ghost === 'idle' && icon ? 'rest' : 'none'
+  // The hourglass stays on an open panel: its words alone do not say that the run is still waiting.
+  const mark = icon ? iconMark(orb, { warning, draft: panel.text !== '' && !panel.wordsWait }) : ring === 'waiting' ? ring : 'none'
+  const life: GhostLife = !inView || stopping || orb.paused || ring === 'waiting' ? 'none' : ghost === 'working' ? 'work' : ghost === 'listening' || ghost === 'speaking' ? 'voice' : ghost === 'done' ? 'joy' : ghost === 'idle' && icon ? 'rest' : 'none'
   // The menu bar item's face, taken in the render that rules it, so the
   // state report that carries it goes with the live state it belongs to. A
   // badge comes only once the surface shows the face it is of, so an ending
@@ -510,7 +512,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         {taskAsks && ownStop && (
           <div className="flex h-(--da-row) shrink-0 items-center gap-2 border-t border-border pr-4 pl-(--da-slot)" data-testid="desktop-agent-own-run">
             {ownStop}
-            {runKey && <span className="min-w-0 truncate text-[14px] text-text-strong">{i18nT(runKey, { app: state?.run.target_app ?? '' })}</span>}
+            {runKey && <span className="min-w-0 truncate text-[14px] text-text-strong">{i18nT(runKey, { app: runApp })}</span>}
           </div>
         )}
         {/* The voice goes on under a card: its stop. */}
@@ -528,7 +530,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     const words = ran && !(waits && ran === 'stopped') ? [i18nT(endingWordKey(ran)), answer || ran === 'stopped' ? '' : view.caption].filter(Boolean).join(' · ') : status
     content = (
       <div className="flex max-h-[min(360px,var(--da-room-h,360px))] w-max max-w-[min(352px,var(--da-room-w,352px))] min-w-[min(272px,var(--da-room-w,272px))] flex-col" data-testid="desktop-agent-island">
-        <RunHead panel={panel} answer={answer} glyph={slotHolds} words={words} said={!listening && words === status} stopping={stopping} />
+        <RunHead panel={panel} answer={answer} glyph={slotHolds} words={words} said={!listening && words === status} waits={ring === 'waiting'} stopping={stopping} />
         {feed.routine && !view.stale && <p className="m-0 shrink-0 truncate px-(--da-words) pb-1 text-[12px] leading-4 text-muted" data-testid="desktop-agent-routine">{i18nT('desktopAgent.panel.routine', { name: feed.routine })}</p>}
         {extras}
         <HideTipLine panel={panel} />

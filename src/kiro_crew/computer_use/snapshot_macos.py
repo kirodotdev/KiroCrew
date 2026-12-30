@@ -52,6 +52,7 @@ from typing import Iterator, NamedTuple
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import (
+    apps_macos,
     item_list_macos,
     macos_ffi,
     other_space_macos,
@@ -234,7 +235,7 @@ MAX_WALK_SECS = 10.0
 # own or gives one to a descendant (an elided container always has a child), so a tree
 # that fits ``max_nodes`` reads exactly as it would with no hold.
 SIBLING_ROWS_HELD = 16
-_NO_TEXT = ("", False, False)
+_NO_TEXT = ("", False, False, None)
 # The attribute naming a control's label element: the static text a form lays out
 # beside a field that has no title of its own (``Name:`` before a text field).
 AX_TITLE_UI_ELEMENT = "AXTitleUIElement"
@@ -341,10 +342,13 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
     # A fresh read decides anew which rows of a list it reads.
     req = replace(req, rows=None)
     shown = other_space_macos.is_shown(app.window_id, app.pid)
-    ends = None if req.max_secs is None else time.monotonic() + req.max_secs
+    # Monotonic, and before the first read: what the person does during the walk makes it old.
+    began = time.monotonic()
+    ends = None if req.max_secs is None else began + req.max_secs
     with macos_ffi.ax_read_scope(ends), macos_ffi.ax_application(app.pid) as app_elem:
         if not app_elem:
             raise _no_connection(app)
+        in_front = apps_macos.holds_the_front(app_elem, app.pid)
 
         window, err = _frontmost_window(
             app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
@@ -422,9 +426,8 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                     app=app,
                     elements=elements,
                     window_title=macos_ffi.ax_str(window, AX_TITLE),
-                    # monotonic, never wall clock: a clock adjustment must not be able
-                    # to make a stale snapshot look fresh (or a fresh one look expired).
-                    captured_at=time.monotonic(),
+                    captured_at=began,
+                    in_front=in_front,
                     truncated=stats.truncated,
                     depth_truncated=stats.depth_truncated,
                     walk_stop=stats.stop,
@@ -1226,6 +1229,7 @@ def _walk(
     req: SnapshotRequest,
     *,
     keep_index: "int | None" = None,
+    past: int = 0,
     window_bounds: "tuple[float, float, float, float] | None" = None,
     focused: object = None,
     app: str = "",
@@ -1284,9 +1288,10 @@ def _walk(
     model reasons about sparse and confusing.
 
     *keep_index* additionally returns the live ``AXUIElement`` for that ONE index
-    (the addressing path needs it) and ends the walk there, so addressing element 3
-    does not walk 1,400 nodes. That element is returned as a **+1 reference the
-    caller must release**; every other element the walk touched is released here.
+    (the addressing path needs it) and ends the walk there, or *past* rows behind it,
+    so addressing element 3 does not walk 1,400 nodes. That element is returned as a
+    **+1 reference the caller must release**; every other element the walk touched is
+    released here.
 
     *window_bounds* is the target window's screen rect. When present, each record's
     geometry is stored WINDOW-RELATIVE; when absent, no frame is stored at all
@@ -1304,12 +1309,6 @@ def _walk(
     walk is done with it — including the entries still on the stack when a budget
     cuts the walk short, which the ``finally`` drains. The root *window* is NOT
     owned here; the caller that obtained it releases it.
-
-    The one path the ``finally`` drain cannot cover is *keep_index*: the addressed
-    node's children have already been read (and retained) by the time the index
-    matches, and they are never pushed, so they are released explicitly there. That
-    is not a cosmetic leak — every mutating action runs an addressing re-walk, so it
-    would be a per-action leak of one node's whole child list.
     """
     records: list[ElementRec] = []
     kept: "object | None" = None
@@ -1425,9 +1424,14 @@ def _walk(
     # monotonic, never wall clock: a clock adjustment mid-walk must not be able to
     # expire the budget instantly (or postpone it forever).
     deadline = time.monotonic() + MAX_WALK_SECS
+    # The rows held for later siblings are still to come when the budget is spent, so the
+    # lookup ends with the report and not ahead of them: it lists what the reading did.
+    last = -1 if keep_index is None else min(keep_index + past, req.max_nodes - 1)
 
     try:
         while stack:
+            if kept is not None and len(records) > last:
+                break
             if time.monotonic() >= deadline or macos_ffi.ax_read_timed_out():
                 # Checked before the pop so the ``finally`` drain still owns every
                 # queued reference. ``truncated`` is set too: whatever the reason,
@@ -1466,7 +1470,7 @@ def _walk(
                     # Keep walking cheaply (role+subrole only, no record) so the
                     # secure scan still covers the whole window.
                     depth_truncated = True
-                    if visited >= MAX_TREE_NODES_LIMIT:
+                    if kept is not None or visited >= MAX_TREE_NODES_LIMIT:
                         continue
                     visited += 1
                     for child in reversed(read_children(element, role)):
@@ -1496,7 +1500,9 @@ def _walk(
                 # read-then-redacted: the bytes never enter the process, so no
                 # later bug — a debug log, an exception message, a serialization —
                 # can leak what was never fetched.
-                value, described, beside = _NO_TEXT if secure else _first_text(element, role, title)
+                value, described, beside, number = (
+                    _NO_TEXT if secure else _first_text(element, role, title)
+                )
                 actions = (
                     () if secure else macos_ffi.ax_actions(element, limit=MAX_ACTIONS_PER_NODE)
                 )
@@ -1525,6 +1531,7 @@ def _walk(
                         value=value,
                         described=described,
                         beside_sign=beside,
+                        number=number,
                         actions=actions,
                         depth=depth,
                         secure=secure,
@@ -1554,18 +1561,8 @@ def _walk(
                     release_me = False
                     time_truncated = truncated = True
                     break
-                if keep_index is not None and index == keep_index:
-                    # Ownership transfers to the caller; do not release it here.
-                    kept = macos_ffi.retain(element) if not owned else element
-                    release_me = False
-                    # ``children`` was read (and therefore retained, +1 each) BEFORE
-                    # the elidable check, so this node's children exist even though
-                    # they were never pushed. Draining the stack alone would leak
-                    # every one of them — on EVERY mutating action, since each one
-                    # runs an addressing re-walk. Release them explicitly.
-                    macos_ffi.release_all(children)
-                    macos_ffi.release_all(_drain(stack))
-                    break
+                if index == keep_index:
+                    kept = macos_ffi.retain(element)  # the caller's own reference
                 if run is not None:
                     hold(run, position)
                 push(children, depth + 1, role)
@@ -1731,7 +1728,12 @@ def _no_window(app: AppRef, err: int) -> ComputerUseError:
 
 @contextmanager
 def resolve_element(
-    app: AppRef, rec: ElementRec, budget: "SnapshotRequest | None" = None
+    app: AppRef,
+    rec: ElementRec,
+    budget: "SnapshotRequest | None" = None,
+    *,
+    past: int = 0,
+    met: "list[ElementRec] | None" = None,
 ) -> Iterator["tuple[object | None, ElementRec | None]"]:
     """Yield ``(live_element, its_record)`` for ``rec.index`` in *app*, or ``(None, None)``.
 
@@ -1762,7 +1764,8 @@ def resolve_element(
     With no *budget*, the lookup walks at :data:`ADDRESSING_REQUEST`.
 
     The record is yielded alongside the element so the caller can confirm the
-    control at that index is still the one the model addressed.
+    control at that index is still the one the model addressed. *met* gets the rows
+    that the walk met, up to *past* of them behind the element.
     """
     with macos_ffi.ax_read_scope(), macos_ffi.ax_application(app.pid) as app_elem:
         if not app_elem:
@@ -1775,7 +1778,9 @@ def resolve_element(
         element: "object | None" = None
         try:
             lookup = ADDRESSING_REQUEST if budget is None else budget
-            records, stats, element = _walk(window, lookup, keep_index=rec.index)
+            records, stats, element = _walk(window, lookup, keep_index=rec.index, past=past)
+            if met is not None:
+                met.extend(records)
             found = next((r for r in records if r.index == rec.index), None)
             if macos_ffi.ax_read_timed_out() or (found is None and stats.time_truncated):
                 raise stuck_windows.not_responding(app.bundle_id or app.name)
@@ -1893,19 +1898,9 @@ def read_again(element: object, rec: ElementRec) -> ElementRec:
     role, subrole = macos_ffi.ax_str(element, AX_ROLE), macos_ffi.ax_str(element, AX_SUBROLE)
     secure = _is_secure(role, subrole)
     title = _title(element, role, secure=secure)
-    value, described, beside = _NO_TEXT if secure else _first_text(element, role, title)
-    now = replace(
-        rec,
-        role=role,
-        subrole=subrole,
-        secure=secure,
-        title=title,
-        value=value,
-        described=described,
-        beside_sign=beside,
-        on=None,
-        mixed=False,
-    )
+    value, described, beside, number = _NO_TEXT if secure else _first_text(element, role, title)
+    now = replace(rec, role=role, subrole=subrole, secure=secure, title=title, beside_sign=beside)
+    now = replace(now, value=value, described=described, number=number, on=None, mixed=False)
     if now.toggles and not secure:
         on, mixed = macos_ffi.ax_switch_opt(element, AX_VALUE)
         now = replace(now, on=on, mixed=mixed)
@@ -1936,16 +1931,17 @@ def holds_focus(app: AppRef, element: object) -> bool:
                 macos_ffi.release_all([parent] if parent else [])
 
 
-def _first_text(element: object, role: str, title: str) -> tuple[str, bool, bool]:
-    """Its value, else its description, whether it is that, and whether a sign stands beside it.
-    A field's *title* (:func:`_title`) is not told twice."""
-    value, sign = macos_ffi.ax_str(element, AX_VALUE), is_sign(role, title)
+def _first_text(element: object, role: str, title: str) -> "tuple[str, bool, bool, float | None]":
+    """Its value, else its description, whether it is that, whether a sign stands beside it, and the
+    number that its value is instead. A field's *title* (:func:`_title`) is not told twice."""
+    value, number = macos_ffi.ax_text_or_number(element, AX_VALUE)
+    sign = is_sign(role, title)
     if not value or (sign and is_sign(role, value)):
         text = macos_ffi.ax_str(element, AX_DESCRIPTION)
         twice = text == title and role in AX_TEXT_ROLES
         if text and not twice and not (value and is_sign(role, text.strip())):
-            return text, True, sign and bool(title + value)
-    return value, False, sign and bool(title)
+            return text, True, sign and bool(title + value), number
+    return value, False, sign and bool(title), number
 
 
 def _is_elidable(
