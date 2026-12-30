@@ -1,4 +1,4 @@
-"""An app backend's environment does not carry the gateway's own site-packages (#62520).
+"""An app backend's environment does not carry the gateway's own site-packages.
 
 A backend that starts a Python program of its own (an MCP server in another
 virtualenv) passes its ``PYTHONPATH`` on. An entry naming the gateway's
