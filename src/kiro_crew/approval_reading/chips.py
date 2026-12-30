@@ -120,7 +120,7 @@ _SPECS: dict[str, _Spec] = {
     ),
     "rmdir": _spec("-p:parents_too", rest="delete_this"),
     "unlink": _spec(rest="delete_this"),
-    "shred": _spec("-u:then_delete -f:force", rest="delete_this"),
+    "shred": _spec("-u:then_delete -f:force", "-n:rounds/count", rest="delete_this"),
     "truncate": _spec("", "-s:size_flag/size", rest="file_change"),
     "chmod": _spec("-R:recursive -v:each_name", first="mode", rest="file_change"),
     "chown": _spec("-R:recursive -v:each_name", first="owner", rest="file_change"),
@@ -130,7 +130,8 @@ _SPECS: dict[str, _Spec] = {
         "pack_file",
     ),
     "kill": _spec(
-        "-9:force_stop -KILL:force_stop -TERM:ask_stop -15:ask_stop -HUP:reload_signal",
+        "-0:check_only -9:force_stop -KILL:force_stop -TERM:ask_stop -15:ask_stop "
+        "-HUP:reload_signal",
         "-s:signal/signal_name",
         rest="process_id",
     ),
@@ -230,7 +231,9 @@ _SPECS: dict[str, _Spec] = {
     "nohup": _spec(),
     "git": _spec("", "-C:in_folder_flag/folder_in -c:git_setting/value"),
     "git add": _spec(
-        "-A:all_changes -u:tracked_changes -p:piece_by_piece -f:force", rest="file_mark"
+        "-A:all_changes -u:tracked_changes -p:piece_by_piece -f:force -n:try_only "
+        "--dry-run:try_only",
+        rest="file_mark",
     ),
     "git commit": _spec(
         "-a:tracked_changes -q:quiet --amend:amend --no-verify:no_checks --no-edit:keep_note",
@@ -324,7 +327,10 @@ _SPECS: dict[str, _Spec] = {
     "git cherry-pick": _spec("--abort:cancel_it --continue:go_on -x:note_origin", rest="change_id"),
     "git apply": _spec("--check:check_only --stat:with_stats --3way:three_way", rest="patch_file"),
     "git stash": _spec("-u:untracked_too -q:quiet", "-m:message/note", "stash_action"),
-    "git rm": _spec("-r:recursive -f:force -q:quiet --cached:history_only", rest="delete_this"),
+    "git rm": _spec(
+        "-r:recursive -f:force -q:quiet -n:try_only --dry-run:try_only --cached:history_only",
+        rest="delete_this",
+    ),
     "git restore": _spec(
         "--staged:unmark_only --worktree:files_too",
         "--source:from_ref/branch_name -s:from_ref/branch_name",
@@ -537,13 +543,23 @@ def chips(program: str, values: Sequence[str], words: Sequence[ShellWord]) -> li
             wanted = spec.valued.get(letters[-1], "")
             continue
         out.append(_part(word, "setting"))
+    given = {v.partition("=")[0] for v in values}
+    first, last = spec.first, spec.last
+    # "-t dir" and "-e rule" say that word elsewhere, so no position holds it.
+    if program in ("cp", "mv") and given & {"-t", "--target-directory"}:
+        last = ""
+    if _ALIASES.get(program, program) in ("sed", "grep", "awk"):
+        if given & {"-e", "-f", "--expression", "--regexp", "--file"}:
+            first = ()
     for index, (word, value) in enumerate(positions):
         if _expands(word):
             continue
-        if index < len(spec.first):
-            meaning = spec.first[index]
-        elif spec.last and index == len(positions) - 1 and len(positions) > 1:
-            meaning = spec.last
+        if index < len(first):
+            meaning = first[index]
+        elif index < len(spec.first):
+            meaning = spec.rest
+        elif last and index == len(positions) - 1 and len(positions) > 1:
+            meaning = last
         else:
             meaning = spec.rest
         if meaning == "mode" and value.endswith("+x"):

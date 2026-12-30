@@ -19,9 +19,10 @@ from kiro_crew.security.shell_commands import SUBST, HereDoc, ShellCommand, Shel
 from .chips import chips, has_row, merged, option
 from .destroys import _Destroys
 from .functions import PassThrough, pass_throughs
+from .looks import looks_only
 from .paths import first_move, home_kept, literal_path, operands
 from .python_code import Effect, read_python
-from .sentences import MARK, Context, describe
+from .sentences import MARK, Context, _split, describe
 from .sentences import name as said_name
 from .sentences import names as said_names
 from .signs import scan_signs, with_signs
@@ -72,7 +73,11 @@ _WRAPPERS = {
     "timeout": frozenset({"-s", "-k"}),
     "xargs": frozenset({"-n", "-I", "-P", "-d"}),
     "setsid": frozenset(),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+    "ionice": frozenset({"-c", "-n", "-p", "--class", "--classdata"}),
 }
+#: ``sed``'s edit in place, alone or ending a cluster, with its ending for a copy.
+_IN_PLACE = re.compile(r"(?:-[nErsuz]*i(.*)|--in-place(?:=(.*))?)\Z")
 #: Programs whose own work is project code this reading never opens.
 _OPAQUE = frozenset(
     {
@@ -173,7 +178,13 @@ _PLAIN_WRAPPER_OPTIONS = {
     "timeout": re.compile(r"-[sk]|--preserve-status|--foreground"),
     "nice": re.compile(r"-n|-\d+"),
     "xargs": re.compile(r"-[0rnIPd].*"),
+    "stdbuf": re.compile(r"-[ioe].*|--(?:input|output|error)(?:=.*)?"),
+    "ionice": re.compile(r"-[cnt].*|--(?:class|classdata)(?:=.*)?|--ignore"),
 }
+#: Programs not read here that run the command in their arguments.
+_RUNS_ITS_WORDS = frozenset(
+    {"chrt", "taskset", "flock", "strace", "watch", "unshare", "setpriv", "runuser", "doas"}
+)
 
 
 def _plain(commands: list[ShellCommand]) -> bool:
@@ -540,7 +551,11 @@ class _Shell(_Destroys):
             )
         ):
             body = None
-        for operator, target in redirects:
+        # Of several ">" for the same output only the last gets the text.
+        ops = [operator.raw for operator, _ in redirects]
+        outputs = [i for i, op in enumerate(ops) if re.match(r"(?:1?>(?!&)|&>)", op)]
+        unused = set() if any(">&" in op for op in ops) else set(outputs[:-1])
+        for number, (operator, target) in enumerate(redirects):
             op = operator.raw
             if "<<" in op:
                 continue
@@ -564,6 +579,12 @@ class _Shell(_Destroys):
             if not path or path.isdigit() or path == "-" or path in _SINKS:
                 continue
             append = ">>" in op
+            if number in unused:
+                key = "s.opened_only" if append else "s.emptied"
+                step.say(key, _WRITE, path=said_name(path))
+                reading.written[reading.join(path)] = None
+                reading.dirty = True
+                continue
             self._save(op, argv, body, step, path)
             if target:
                 self.parts.append(
@@ -749,6 +770,7 @@ class _Shell(_Destroys):
         reading = self.reading
         takes = _WRAPPERS[wrapper]
         index = 0
+        doubt = False
         while index < len(args):
             raw = args[index].raw
             if wrapper == "env" and re.match(
@@ -764,6 +786,7 @@ class _Shell(_Destroys):
             ):
                 # It may change the program, the folder or what it reads.
                 reading.unread(step, "u.unknown", name=f"{wrapper} {raw}")
+                doubt = True
             if raw in takes:
                 index += 2
             elif raw.startswith("-") or (wrapper == "env" and _ASSIGNMENT.fullmatch(raw)):
@@ -777,7 +800,11 @@ class _Shell(_Destroys):
         if wrapper == "sudo":
             step.say("s.as_admin", _PROGRAM, "warn")
         if index < len(args):
+            before = dict(reading.losses)
             self._program(command, args[index:], step, wrapped=True)
+            # An option read wrongly makes its value look like the program.
+            if doubt and reading.losses == before:
+                self._hidden_removal(args[index + 1 :], step)
             if wrapper == "xargs":
                 for noun in reading.losses:
                     reading.losses[noun] = 0
@@ -786,6 +813,12 @@ class _Shell(_Destroys):
         ):
             # With no program named, sudo starts a shell that runs what it is fed.
             reading.unread(step, "u.from_input", name="sudo")
+
+    def _hidden_removal(self, args: list[ShellWord], step: _Step) -> None:
+        """Name a delete that stands behind words this reading cannot follow."""
+        if any(posixpath.basename(_shown(w)) in ("rm", "rmdir", "shred", "unlink") for w in args):
+            step.say("s.delete_files", _DELETE, "bad")
+            self.reading.lose(step, "files")
 
     def _takes_found(self, command: ShellCommand) -> bool:
         """Whether *command* surely reads the file list that ``find`` printed."""
@@ -900,6 +933,12 @@ class _Shell(_Destroys):
             reading.moved = True
             reading.cd_end = command.words[-1].end
             step.say("s.folder", 15, path=said_name(target))
+        elif (
+            not doubted
+            and "xargs" not in [w.raw for w in command.words]
+            and (look := looks_only(base, values))
+        ):
+            step.say(look, _READ)
         elif base == "python" or base in _SHELLS:
             self._interpreter(command, base, values, word_of, step)
         elif base == "aws":
@@ -945,6 +984,8 @@ class _Shell(_Destroys):
             noun = {"docker_rm": "container", "kubectl_delete": "cluster_resource"}.get(
                 ident, "cloud_resource"
             )
+            if values[:1] == ["rmi"]:
+                noun = "image"
             self._describe(command, ident, values, step, _DELETE, "bad")
             reading.lose(step, noun)
         elif base == "tee":
@@ -961,10 +1002,16 @@ class _Shell(_Destroys):
                 joined = reading.join(path)
                 if joined:
                     reading.written[joined] = None
-        elif base == "sed" and any(v.startswith(("-i", "--in-place")) for v in values):
-            kept = any(re.match(r"-i.|--in-place=", v) for v in values)
-            key_ = "s.change_file_kept" if kept else "s.change_file"
-            step.say(key_, _WRITE, path=said_name(_names(targets[-1:])))
+        elif base == "sed" and any(_IN_PLACE.match(v) for v in values):
+            # The last one counts, and an empty ending keeps no copy.
+            last = [m for v in values if (m := _IN_PLACE.match(v))][-1]
+            key_ = "s.change_file_kept" if last[1] or last[2] else "s.change_file"
+            scripted = ("-e", "-f", "--expression", "--file")
+            flags, files = _split(values, scripted)
+            if not set(scripted) & set(flags):
+                files = files[1:]
+            said = said_names(files) if _names(files) != "?" else said_name(_names(files[-1:]))
+            step.say(key_, _WRITE, path=said)
         elif ident:
             if ident in _OPAQUE:
                 reading.unchecked = True
@@ -979,8 +1026,10 @@ class _Shell(_Destroys):
                 self._copied_away(values, step)
         elif not doubted:
             reading.unread(step, "u.unknown", name=program)
+            if base in _RUNS_ITS_WORDS:
+                self._hidden_removal(args, step)
         keeps = ident in _KEEPS_FILES or base in _REBINDS or base == "cd"
-        if not keeps or (base == "sed" and any(v.startswith(("-i", "--in-place")) for v in values)):
+        if not keeps or (base == "sed" and any(_IN_PLACE.match(v) for v in values)):
             reading.dirty = True
 
     def _chip_key(self, base: str, values: list[str]) -> str:

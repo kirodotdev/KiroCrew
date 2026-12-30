@@ -259,10 +259,18 @@ def _filter(values: list[str], context: Context) -> list[Say]:
     return _source(rest[1:], context, "d.pick")
 
 
+def _echo_options(args: Sequence[str]) -> int:
+    """How many leading words ``echo`` reads as options; later ones it prints."""
+    count = 0
+    while count < len(args) and re.fullmatch(r"-[neE]+", args[count]):
+        count += 1
+    return count
+
+
 def _echo(values: list[str], context: Context) -> list[Say]:
     if context.saved:
         return []
-    text = " ".join(v for v in values if v not in ("-n", "-e", "-E"))
+    text = " ".join(values[_echo_options(values) :])
     key = "d.text_in" if context.piped else "d.say"
     return _one(key, text=name(text)) if text else []
 
@@ -317,7 +325,8 @@ def _pairs(verb: str) -> Callable[[list[str], Context], list[Say]]:
 
 def _ln(values: list[str], context: Context) -> list[Say]:
     flags, rest = _split(values)
-    if len(rest) != 2:
+    # With "-t" the folder comes first, so two words are not "this to that".
+    if len(rest) != 2 or _has(flags, "t", "--target-directory"):
         return _one("d.link_some")
     key = "d.link_replace" if _has(flags, "f", "--force") else "d.link"
     return _one(key, path=name(rest[0]), to=name(rest[1]))
@@ -394,6 +403,11 @@ def _unzip(values: list[str], context: Context) -> list[Say]:
 
 def _kill(values: list[str], context: Context) -> list[Say]:
     _, rest = _split(values, ("-s", "--signal"))
+    # Signal 0 is only a check; any other dash word may be a signal that is sent.
+    skip = 1 if values[:1] == ["-0"] else 2 if values[:2] in (["-s", "0"], ["-n", "0"]) else 0
+    if skip and values[skip:] and not any(v.startswith("-") for v in values[skip:]):
+        key = "d.check_id" if all(v.isdigit() for v in values[skip:]) else "d.check_named"
+        return _one(key, name=names(values[skip:]))
     if not rest:
         return _one("d.stop_some")
     key = "d.stop_id" if all(v.isdigit() for v in rest) else "d.stop_named"
@@ -401,38 +415,58 @@ def _kill(values: list[str], context: Context) -> list[Say]:
 
 
 _SENT = (
-    "-T", "--upload-file", "-d", "--data", "--data-binary", "--data-raw", "--data-urlencode",
-    "--json", "-F", "--form",
+    "-T", "--upload-file", "-d", "--data", "--data-ascii", "--data-binary", "--data-raw",
+    "--data-urlencode", "--json", "-F", "--form", "--post-file", "--post-data", "--body-file",
+    "--body-data",
 )  # fmt: skip
 _CURL_VALUED = (
     *_SENT, "-o", "--output", "-X", "--request", "-H", "--header", "-u", "--user", "-A", "-b",
     "-c", "-e", "-m", "--max-time", "-w", "--connect-timeout", "--retry", "-K", "--config",
+    "--method",
 )  # fmt: skip
+#: How a value names a file whose text is sent; other values are sent as written.
+_FILE_VALUE = {
+    **dict.fromkeys(("-T", "--upload-file", "--post-file", "--body-file"), r"(.+)"),
+    **dict.fromkeys(("-d", "--data", "--data-ascii", "--data-binary", "--json", "-H",
+                     "--header"), r"@(.+)"),
+    "--data-urlencode": r"[^=@]*@(.+)",
+    **dict.fromkeys(("-F", "--form"), r"[^=]*=[@<]([^;]+)(?:;.*)?"),
+}  # fmt: skip
 
 
 def _curl(values: list[str], context: Context) -> list[Say]:
-    # A valued short flag may end a cluster: "-sSo file".
+    # A valued short flag may end a cluster or hold its value: "-sSo", "-d@file".
     words: list[str] = []
     for value in values:
-        cluster = re.fullmatch(r"-([sSLfkIvi]+)([oXdFTHu])", value)
-        words += [f"-{cluster[1]}", f"-{cluster[2]}"] if cluster else [value]
+        cluster = re.fullmatch(r"-([sSLfkIviGO]*)([oXdFTHu])(.*)", value)
+        if cluster:
+            words += [f"-{c}" for c in cluster[1]] + [f"-{cluster[2]}"]
+            words += [cluster[3]] if cluster[3] else []
+        else:
+            words.append(value)
+    # Every value, in order: a later "-d" adds to an earlier one and hides nothing.
+    given: list[tuple[str, str]] = []
+    for index, word in enumerate(words):
+        flag, eq, value = word.partition("=") if word.startswith("--") else (word, "", "")
+        if flag in _CURL_VALUED:
+            given.append((flag, value if eq else "".join(words[index + 1 : index + 2])))
     flags, rest = _split(words, _CURL_VALUED)
     url = names(rest)
-    sent = next((flags[k] for k in _SENT if k in flags), None)
-    method = flags.get("-X", flags.get("--request", "")).upper()
-    if sent is not None:
-        at = re.search(r"(?:^|=)@(.+)$", sent)
-        if "-T" in flags or "--upload-file" in flags:
-            out = _one("d.send_file", path=name(sent), to=url)
-        elif at:
-            out = _one("d.send_file", path=name(at[1]), to=url)
-        else:
-            out = _one("d.send", to=url)
-    elif method == "DELETE":
-        out = _one("d.web_delete", to=url)
+    method = flags.get("-X", flags.get("--request", flags.get("--method", ""))).upper()
+    sent = any(flag in _SENT for flag, _ in given)
+    files: list[str] = []
+    for flag, value in given:
+        found = re.fullmatch(_FILE_VALUE.get(flag, r"(?!)"), value)
+        if found and found[1] != "-" and found[1] not in files:
+            files.append(found[1])
+    out = _one("d.web_delete", to=url) if method == "DELETE" else []
+    if files:
+        out += [("d.send_file", {"path": name(path), "to": url}) for path in files]
+    elif sent:
+        out += _one("d.send", to=url)
     elif method in ("POST", "PUT", "PATCH"):
         out = _one("d.web_change", to=url)
-    else:
+    elif not out:
         out = _one("d.download", url=url)
     saved = flags.get("-o", flags.get("--output"))
     if saved and saved != "/dev/null":

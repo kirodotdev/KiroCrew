@@ -14,7 +14,7 @@ from typing import Any, Callable, Mapping, NamedTuple, Sequence
 
 from kiro_crew.security.shell_commands import SUBST, ShellWord
 
-from .sentences import MARK
+from .sentences import MARK, _echo_options
 from .sentences import name as said_name
 from .source import Part
 
@@ -179,10 +179,42 @@ def _short_flag(word: str, letters: str) -> bool:
     )
 
 
+def _operands(program: str, values: Sequence[str]) -> tuple[list[str], list[int]]:
+    """The options of a removal, and where the things it removes stand.
+
+    After ``--`` every word is a name, and ``shred``'s counts are not names.
+    """
+    options: list[str] = []
+    named: list[int] = []
+    ended = skip = False
+    for index, value in enumerate(values):
+        if skip:
+            skip = False
+        elif not ended and value == "--":
+            ended = True
+        elif not ended and value.startswith("-") and value != "-":
+            options.append(value)
+            skip = program == "shred" and bool(
+                re.fullmatch(r"-[fuvzx]*[ns]|--(?:iterations|size|random-source)", value)
+            )
+        else:
+            named.append(index)
+    return options, named
+
+
+def _literal_name(word: ShellWord) -> bool:
+    """Whether *word* holds pattern signs that quoting keeps from matching anything."""
+    raw = word.raw
+    if "$" in raw or "`" in raw:
+        return False
+    bare = re.sub(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*\"""", "", raw)
+    return bool(set("*?[") & set(_value(word) or "")) and not set("*?[") & set(bare)
+
+
 def _printed(program: str, args: Sequence[str]) -> str:
     """The text ``echo`` or ``printf`` prints; "" when the words do not give it."""
     if program == "echo":
-        text = " ".join(v for v in args if v not in ("-n", "-e", "-E"))
+        text = " ".join(args[_echo_options(args) :])
     elif len(args) == 1 and "%" not in args[0]:
         text = args[0].removesuffix("\\n")
     else:
@@ -239,10 +271,10 @@ def _counted(args: list[ShellWord]) -> list[str | None]:
     out: list[str | None] = []
     for word in args:
         value = _shown(word)
-        if value.startswith("-"):
-            continue
         quoted = _variable_path(word.raw)
         if quoted and quoted[0]:
+            out.append("one")
+        elif _literal_name(word):
             out.append("one")
         else:
             out.append(None if "$" in value else value)

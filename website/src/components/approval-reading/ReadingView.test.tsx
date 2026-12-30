@@ -32,6 +32,13 @@ describe('the reading on the card', () => {
     expect(screen.queryByTestId('approval-args')).toBeNull()
   })
 
+  it('does not repeat input that is the command and nothing else', () => {
+    draw({ args: 'cat notes.txt' })
+    expect(screen.queryByTestId('approval-args')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Raw' }))
+    expect(screen.getByTestId('approval-raw').textContent).toBe('cat notes.txt')
+  })
+
   it('adds no line of its own about what was not read', () => {
     reading = ok({ unchecked: true })
     draw()

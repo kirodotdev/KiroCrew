@@ -66,7 +66,8 @@ function Loaded({ id, args = '', title, foldSteps = false, fallback, meta, hostC
   }
   // A background call's command comes as input. Only the one the reading shows is left out.
   const flat = (text: string) => text.replace(/\s+/g, '')
-  const all = argRows(args).filter(([name, value]) => !(name === 'command' && flat(value) === flat(reading.raw)))
+  // Input that is not an object is one row holding the command, under another name.
+  const all = argRows(args).filter(([name, value]) => !((name === 'command' || value === args) && flat(value) === flat(reading.raw)))
   const extra = all.filter(([name, value]) => !(name === 'description' && value.trim() === title?.trim()))
   const tabs = [
     ['visual', i18nT('components.approvalReading.view_visual')],

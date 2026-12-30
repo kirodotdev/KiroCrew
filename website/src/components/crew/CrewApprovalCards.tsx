@@ -285,7 +285,7 @@ function CrewApprovalCard({ root, request, compact = false, tree = 'crew' }: { r
         </p>
       )}
       {input && (
-        <ReadingView id={approval.reading_id} fallback={
+        <ReadingView id={approval.reading_id} args={input} fallback={
           // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command.
         <pre tabIndex={0} role="region" aria-label={i18nT('components.crewMode.approval_input_label')}
           className="max-w-full max-h-40 overflow-auto whitespace-pre-wrap break-all bg-bg-hover rounded-md px-2 py-1.5 text-[12px] font-mono"

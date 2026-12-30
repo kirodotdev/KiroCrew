@@ -24,7 +24,9 @@ from .steps import (
     _WRITE,
     _count,
     _counted,
+    _literal_name,
     _names,
+    _operands,
     _part,
     _short_flag,
     _value,
@@ -41,13 +43,7 @@ _FIND_OPERANDS = frozenset(
 )
 _FIND_OUTPUTS = frozenset({"-fprint", "-fprint0", "-fprintf", "-fls"})
 _REMOVERS = ("rm", "rmdir", "shred", "unlink")
-#: Short flags of ``git clean`` and ``git push`` that take no value of their own.
-_DRY_RUN = re.compile(r"-[dfiqvuxX]*n[dfiqvuxXn]*")
 _FILE_NAME = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
-#: ``git push`` / ``git clean`` flags that take no value, so none can swallow a ``-n``.
-_VALUELESS = re.compile(
-    r"-[dfiqnvuxX]+|--(?:dry-run|force|force-with-lease(?:=.*)?|quiet|verbose|tags|all|delete|mirror)"
-)
 #: Flags that make a reading git subcommand run a program the command names.
 _GIT_RUNS = ("--upload-pack", "--receive-pack", "--exec", "--open-files-in-pager")
 _GIT_READS = frozenset(
@@ -66,6 +62,30 @@ _DOCKER_PRUNES = (
     ["image", "prune"],
     ["container", "prune"],
 )
+
+
+def _unstage(own: list[str]) -> tuple[str, list[str]] | None:
+    """The source and paths of a ``git restore`` that leaves every file as it is."""
+    staged, source, paths = False, "", []
+    index = 0
+    while index < len(own):
+        value = own[index]
+        if value == "--":
+            paths += own[index + 1 :]
+            break
+        if value == "--staged" or re.fullmatch(r"-[Sq]*S[Sq]*", value):
+            staged = True
+        elif value.startswith("--source="):
+            source = value[9:]
+        elif value in ("--source", "-s"):
+            source = "".join(own[index + 1 : index + 2])
+            index += 1
+        elif not value.startswith("-"):
+            paths.append(value)
+        elif value not in ("-q", "--quiet"):
+            return None  # It may write the files too.
+        index += 1
+    return (source, paths) if staged and paths else None
 
 
 def _operation_tip(service: str, operation: str) -> tuple[str, dict[str, str]]:
@@ -114,22 +134,31 @@ class _Destroys:
             self._truncate(values, step)
             return
         noun = "folder" if base == "rmdir" else "files"
-        targets = [v for v in values if not v.startswith("-")]
-        recursive = "--recursive" in values or any(
-            v.startswith("-") and not v.startswith("--") and "r" in v.lower() for v in values
+        options, named = _operands(base, values)
+        recursive = "--recursive" in options or any(
+            not v.startswith("--") and "r" in v.lower() for v in options
         )
+        words = [args[i] for i in named]
+        # Quoted, "build/*" is one thing of that name, not everything in "build".
+        literal = [i for i in named if _literal_name(args[i])]
+        targets = [values[i] for i in named if i not in literal]
         inside = [t[:-2] for t in targets if t.endswith("/*") and len(t) > 2]
+        for i in literal:
+            path = values[i]
+            if len(path) > 60 or "\n" in path or MARK in path:
+                path = f"{MARK}long"
+            step.say("s.delete_literal", _DELETE, "bad", path=path)
         if targets and _names(targets) != "?":
             if len(inside) == len(targets):
                 step.say("s.delete_inside", _DELETE, "bad", path=said_names(inside))
             else:
                 key = "s.delete_tree" if recursive else "s.delete_path"
                 step.say(key, _DELETE, "bad", path=", ".join(map(said_name, targets)))
-        elif not targets and self._takes_found(command):
+        elif not named and self._takes_found(command):
             step.say("s.delete_found_above", _DELETE, "bad")
-        else:
+        elif not literal or targets:
             step.say("s.delete_files", _DELETE, "bad")
-        reading.lose(step, noun, 0 if recursive else _count(_counted(args)))
+        reading.lose(step, noun, 0 if recursive else _count(_counted(words)))
 
     def _truncate(self, values: list[str], step: _Step) -> None:
         size, targets = "", []
@@ -171,16 +200,20 @@ class _Destroys:
         words = [v for v in values if not v.startswith("-")]
         if words[:2] not in _DOCKER_PRUNES:
             return False
+        every = "--all" in values or any(_short_flag(v, "a") for v in values)
+        noun = "container"
         if "--volumes" in values and words[:1] == ["system"]:
             key = "s.docker_prune_everything"
         elif words[:1] == ["volume"]:
             key = "s.docker_prune_data"
-        elif "--all" in values or any(_short_flag(v, "a") for v in values):
-            key = "s.docker_prune_all"
+        elif words[:1] == ["image"]:
+            key, noun = "s.docker_prune_images_all" if every else "s.docker_prune_images", "image"
+        elif words[:1] == ["container"]:
+            key = "s.docker_prune_containers"
         else:
-            key = "s.docker_prune"
+            key = "s.docker_prune_all" if every else "s.docker_prune"
         step.say(key, _DELETE, "bad")
-        self.reading.lose(step, "container")
+        self.reading.lose(step, noun)
         return True
 
     def _find(self, values: list[str], step: _Step) -> None:
@@ -220,14 +253,38 @@ class _Destroys:
                 reading.lose(step, "files")
             elif value in _FIND_ACTIONS:
                 run = values[index + 1] if index + 1 < len(values) else ""
-                if posixpath.basename(run) in _REMOVERS:
-                    step.say(found_key, _DELETE, "bad", what=what, path=under)
-                    reading.lose(step, "files")
+                program = posixpath.basename(run)
+                end = index + 2
+                while end < len(values) and values[end] not in (";", "+"):
+                    end += 1
+                if program in _REMOVERS:
+                    inner = values[index + 2 : end]
+                    self._found_removal(program, inner, step, found_key, what, under)
                 else:
                     reading.unread(step, "u.unknown", name=f"find {value} {run}".strip())
                 while index < len(values) and values[index] not in (";", "+"):
                     index += 1
             index += 1
+
+    def _found_removal(
+        self, program: str, args: list[str], step: _Step, found_key: str, what: str, under: str
+    ) -> None:
+        """What a remover run by ``find`` deletes: what was found, what it names, or both."""
+        options, named = _operands(program, args)
+        operands = [args[i] for i in named]
+        literal = [v for v in operands if "{}" not in v]
+        if "{}" in operands:
+            step.say(found_key, _DELETE, "bad", what=what, path=under)
+        if literal:
+            recursive = any(v == "--recursive" or _short_flag(v, "rR") for v in options)
+            key = "s.delete_tree" if recursive else "s.delete_path"
+            step.say(key, _DELETE, "bad", path=", ".join(map(said_name, literal)))
+            if len(literal) == len(operands):
+                step.say("s.found_kept", _DELETE, "bad")
+        # "{}.bak" is another file than the one found.
+        if not operands or any("{}" in v and v != "{}" for v in operands):
+            step.say("s.delete_files", _DELETE, "bad")
+        self.reading.lose(step, "files")
 
     # -- project history --------------------------------------------------
 
@@ -247,14 +304,7 @@ class _Destroys:
         )
         own = values[values.index(sub) + 1 :] if sub in values else []
         given = [f for f in (own[: own.index("--")] if "--" in own else own) if f.startswith("-")]
-        dry = (
-            sub in ("push", "clean")
-            and all(_VALUELESS.fullmatch(f) for f in given)
-            and any(f == "--dry-run" or _DRY_RUN.fullmatch(f) for f in given)
-        )
-        if dry:
-            reading.unread(step, "u.unknown", name=f"git {sub} --dry-run")
-        elif sub == "push" and (
+        if sub == "push" and (
             force
             or {"--delete", "-d", "--prune", "--mirror"} & set(flags)
             or any(w.startswith(("+", ":")) for w in words[1:])
@@ -262,6 +312,13 @@ class _Destroys:
             self._push_over(words, flags, step)
         elif sub == "reset" and "--hard" in flags:
             self._reset_hard(words[1:], step)
+        elif sub == "restore" and (unstaged := _unstage(own)):
+            source, paths = unstaged
+            path = ", ".join(map(folder_name, paths))
+            if source and source != "HEAD":
+                step.say("s.unmark_from", _WRITE, path=path, name=said_name(source))
+            else:
+                step.say("s.unmark", _WRITE, path=path)
         elif sub == "restore" or (
             sub in ("checkout", "switch")
             and (force or "--" in values or "." in words or "--discard-changes" in flags)
@@ -282,6 +339,8 @@ class _Destroys:
         ):
             step.say("s.delete_branch", _DELETE, "bad", name=said_name(_names(words[1:])))
             reading.lose(step, "branch", len(words) - 1)
+        elif sub == "branch" and ("d" in short or "--delete" in flags):
+            step.say("d.git_delete_branch", _WRITE, name=said_names(words[1:]))
         elif sub == "stash" and words[1:2] in (["drop"], ["clear"]):
             key = "s.stash_drop" if words[1] == "drop" else "s.stash_clear"
             step.say(key, _DELETE, "bad")
@@ -411,13 +470,12 @@ class _Destroys:
             # Nothing sure to say: no tip, so the word takes no button look.
             if tip:
                 self.parts.append(_part(word_of[i], "del" if row and n == 1 else "kw", tip, **args))
-        dry = "--dryrun" in values or "--dry-run" in values
-        if row and not dry:
+        if row:
             self._cloud_delete(row, values, plain, step, word_of)
         elif command and len(plain) > 1:
             for key, args in cloud(service, plain[1][1], values):
                 step.say(key, _CLOUD, **args)
-            if command == "s3 sync" and "--delete" in values and not dry:
+            if command == "s3 sync" and "--delete" in values:
                 paths = [v for _, v in plain[2:4]]
                 if len(paths) == 2:
                     step.say(

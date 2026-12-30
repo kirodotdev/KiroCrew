@@ -549,6 +549,7 @@
   "components.approvalReading.loss_log_group",
   "components.approvalReading.loss_cloud_resource",
   "components.approvalReading.loss_container",
+  "components.approvalReading.loss_image",
   "components.approvalReading.loss_cluster_resource",
   "components.approvalReading.loss_branch",
   "components.approvalReading.loss_overwrite",
