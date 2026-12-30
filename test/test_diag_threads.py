@@ -19,7 +19,7 @@ import pytest
 
 from kiro_crew import perf_sampler
 from kiro_crew.diag import threads as dt
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -351,7 +351,7 @@ def test_a_thread_inside_the_security_package_names_its_caller(
     worker = threading.Thread(target=asks_for_masking, name="diag-test-masker", daemon=True)
     worker.start()
     try:
-        assert entered.acquire(timeout=5.0)
+        assert entered.acquire(timeout=FALLBACK_TIMEOUT_SECS)
         ledger = dt.ledger_now()
         entry = next(t for t in ledger["threads"] if t["name"] == "diag-test-masker")
         assert entry["top_frame"].endswith(":mask")
@@ -361,7 +361,7 @@ def test_a_thread_inside_the_security_package_names_its_caller(
         assert main["caller_frame"] is None
     finally:
         release.release()
-        worker.join(5.0)
+        worker.join(FALLBACK_TIMEOUT_SECS)
 
 
 def test_the_ledger_lists_every_live_thread_with_its_top_frame(probe) -> None:
