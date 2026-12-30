@@ -49,9 +49,9 @@ function Row({ warn, mark, own, words, code }: { warn?: string; mark?: 'bad' | '
 function Words({ block }: { block: ReadingBlock }) {
   return (
     <>
-      <div className={`font-body text-[13px] font-medium leading-5 break-words ${tone(block.bad, block.warn)}`}>{say(block.title)}</div>
+      <div className={`max-w-full font-body text-[13px] font-medium leading-5 break-words ${tone(block.bad, block.warn)}`}>{say(block.title)}</div>
       {block.notes?.map((note, n) => (
-        <div key={n} className={`font-body text-[12px] leading-4 break-words ${tone(note.tone === 'bad', note.tone === 'warn')}`}>{say(note)}</div>
+        <div key={n} className={`max-w-full font-body text-[12px] leading-4 break-words ${tone(note.tone === 'bad', note.tone === 'warn')}`}>{say(note)}</div>
       ))}
     </>
   )
@@ -121,7 +121,7 @@ function Step({ step }: { step: ReadingStep }) {
             <Words block={block} />
             {/* Above the script: the headline's risk always has a step in view. */}
             {losses.map(loss => (
-              <Btn key={loss} type="button" data-offline-local="" data-testid="approval-script-loss" onClick={point} className="self-start border-0 bg-transparent p-0 text-left font-body text-[13px] font-medium leading-5 break-words text-danger hover:bg-transparent hover:underline">{loss}</Btn>
+              <Btn key={loss} type="button" data-offline-local="" data-testid="approval-script-loss" onClick={point} className="max-w-full self-start border-0 bg-transparent p-0 text-left font-body text-[13px] font-medium leading-5 break-words text-danger hover:bg-transparent hover:underline">{loss}</Btn>
             ))}
             {folds && <Toggle label={i18nT('components.approvalReading.code_full')} open={open} onToggle={() => setOpen(v => !v)} />}
           </>
