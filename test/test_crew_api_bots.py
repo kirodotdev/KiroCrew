@@ -15,7 +15,6 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import test_crew_api_app_credential as kit
-import yaml
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
@@ -25,6 +24,7 @@ from jsonschema import Draft202012Validator
 from redaction_structured_cases import github_classic
 from test_shared_crew_teammate_owner_access import TEAMMATES, _publish
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
+from yaml_helpers import load_yaml_file
 
 from kiro_crew import member_goals
 from kiro_crew import members as members_mod
@@ -52,11 +52,8 @@ PRIVATE = "the-owners-own-bot"
 #: A generated token of a credential's shape, so the source holds no such literal.
 SECRET = github_classic(seed=29)
 CREDENTIAL_SHAPED = f"the key is {SECRET}"
-_COMPONENTS = yaml.safe_load(
-    (
-        Path(__file__).resolve().parents[1]
-        / "docs/request-for-change/assets/crew-api/components.yaml"
-    ).read_text(encoding="utf-8")
+_COMPONENTS = load_yaml_file(
+    Path(__file__).resolve().parents[1] / "docs/request-for-change/assets/crew-api/components.yaml"
 )["components"]
 FIELDS = {"id", "object", "name", "description", "avatar_url", "status", "has_goal"}
 

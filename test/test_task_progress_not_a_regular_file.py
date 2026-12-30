@@ -186,11 +186,11 @@ def test_a_regular_file_is_created_then_rewritten_in_place(tmp_path, caplog):
     with caplog.at_level(logging.WARNING, logger="kiro_crew.task_reporter"):
         save_progress(run)
         first = os.stat(progress)
-        run.status = "completed"
+        run.status = "failed"
         save_progress(run)
 
     assert _refusals(caplog) == []
-    assert "**Status:** completed" in progress.read_text(encoding="utf-8")
+    assert "**Status:** failed" in progress.read_text(encoding="utf-8")
     assert load_checkpoint(Path(run.spec_path)) == {"step 1"}
     # Rewritten in place: the second save did not replace the file.
     assert os.stat(progress).st_ino == first.st_ino

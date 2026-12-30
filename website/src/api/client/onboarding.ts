@@ -472,6 +472,9 @@ export interface KasLoginPollResult {
    *  can use, and the one to preselect. The sign-in waits until a poll names one. */
   profiles?: KasLoginProfile[]
   selected?: string
+  /** On a failed or expired browser sign-in: the person picked an AWS account on the
+   *  Kiro page, so a code for the button they first pressed would not finish it. */
+  aws_choice?: boolean
 }
 
 /** The stored company sign-in's profiles, offered again: `login_id` takes the pick or the cancel. */

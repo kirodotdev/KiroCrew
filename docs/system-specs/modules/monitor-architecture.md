@@ -1189,8 +1189,9 @@ tick is held while host memory is critical (`resource_status.admission_check`, a
 memory hold) and stays due; a page that names a change is not held (it is stored as seen),
 nor is a wake already owed. A spent runtime budget stops the
 row at the next page, also while a wake waits for its turn, and a spent cycle cap settles
-within two minutes after the last turn ends (a timer from that turn's end), not behind the
-read cadence; a delivered final turn is read again as soon as it ends, and at each page
+within two minutes after the last turn ends (a timer from that turn's end, bound to the
+row's arming and that end, so a watch cancelled and armed again on the same pull request is
+left alone), not behind the read cadence; a delivered final turn is read again as soon as it ends, and at each page
 while its re-reads are owed; once they stayed unread, the cadence holds again. Each timer asks the
 row's policy again before it reads. When the holder's polls fail, a due tick still runs (its own read fails, which
 is the fallback turn) and the budget still stops it, also before its first page is stored; the holder's backoff is
@@ -1202,12 +1203,38 @@ running in this gateway process holds the row however long it runs; a turn start
 process that is gone (a restart mid-turn), or one this process no longer knows
 (`mcp_watch_turns.holds`, passed in as `McpSource(turn_running=...)`: no running record
 whose slot still runs that turn, and no stored-to-be end), is dropped on the next page, and
-the watch carries on as the loop does. A start told again by the same chat in this process
-(its first telling cut off after the write) is the same start, charged once. The turn
-records are keyed by slot key and slot object, so a chat closed and opened again while its
-old wake turn cancels keeps that turn's end. A failed read resets the quiet streak, as the gate does. A turn that
+the watch carries on as the loop does. A start told again by the same chat is the same
+start, charged once, on a typed row too: in this process (its first telling cut off after
+the write), or after a restart, when the inbox delivers the wake again because the chat's
+receipt was not saved, which makes the flight this process's so the new turn's end counts.
+A second turn of the same wake in this process takes nothing; the first one's end counts.
+The turn records are keyed by slot key and slot object, so a chat closed and opened again
+while its old wake turn cancels keeps that turn's end. One turn that took the wakes of
+several watches (typed, gated or both) starts and ends each of them, each on its own, so one
+row's failed write stops no other row's fact. A turn's end not yet stored on its row is also
+kept in the file `mcp-watch-turn-ends.jsonl` beside `events.db`, one end per line and
+every kept end written (written atomically, off the event loop, under the HIDDEN `events`
+leaf), and replayed at the next bind; a torn, overlong or unknown line is passed over on
+its own, and an end its row already stored changes nothing, so it counts once. A failed read resets the quiet streak, as the gate does. A turn that
 errors or times out counts toward the five-in-a-row stand-down (one the owner stops counts
-neither way), and an approval left unanswered stops it. A delivered final turn is read again
+neither way). A tool approval left unanswered in the row's chat holds the row
+(`pr_watch_gated.hold`), as `timers.notify_approval_stalled` holds a gated loop: held, it
+fires nothing and spends neither its cycle cap nor its runtime budget, reads its pull
+request every 300 seconds (or at a page that names a change) so a merge or a close still
+ends it, and its owner gets one waiting note (`watch_waits`, apart from a held loop's
+note in the same chat). An approval answered, a steer, or any new turn in that chat
+releases it, and the held span goes back to the budget. The latest hold or release asked
+for each chat is kept until the store has it: a bound source's failed write is tried
+again, and a request made with no source bound (MCP event subscriptions off, or a source
+starting or closing under the write) schedules and logs nothing and lands at the next
+bind; one row's failed write stops no other
+row of the chat, and a chat leaves the held set only once its release is stored. Until the
+held chats are read at bind, every chat counts as maybe held. The note goes once no live
+gated row of that chat is held: at a release, or when a held row ends however it ends
+(merged or closed while held, cancelled, stopped by the provider or the policy), and a
+failed read of the held chats there is tried again on a bound source. The hold
+is on the row, so a restart keeps it. The stalled turn itself counts neither way. A typed
+wake taken over after a restart owes its completion by a deadline from that start. A delivered final turn is read again
 before the watch ends, and ahead of a spent cap or budget, with the loop's shared rule
 (`gated_rules._delivered_terminal_reread`): the same ending ends it as `monitor_terminal`, a
 reopened pull request or the other ending drops the marker, and an unread answer keeps it for

@@ -449,6 +449,10 @@ def _broadcast_auto_tool(state: DashboardState, slot: _ChatSlot, event: "LLMEven
     kind = redact(event.tool_kind)
     from kiro_crew.security import redact
 
+    if getattr(event, "folder_round", False) is True:
+        # KAS's folder round of a shell call is part of that call: the live view keeps
+        # the command as the running call, and the round's own row is drawn done.
+        return title
     tcid = redact(event.tool_call_id or "")
     state.broadcast_ws(
         "tool_call",
@@ -464,6 +468,15 @@ def _broadcast_auto_tool(state: DashboardState, slot: _ChatSlot, event: "LLMEven
         },
     )
     return title
+
+
+def folder_round_row_id(tcid: str) -> str:
+    """The row id of KAS's folder round of call *tcid* (``kas_folder_round``).
+
+    Not the call's own: a result or patch keyed on the call id stays on the
+    command's row, and no frame but the listing's names this one.
+    """
+    return f"{tcid}#folder"
 
 
 def _append_compaction_notice(state: DashboardState, slot: _ChatSlot, msg_text: str) -> None:

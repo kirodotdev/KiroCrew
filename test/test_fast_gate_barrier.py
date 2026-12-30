@@ -36,8 +36,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 from test_docs_gate_table_matches_fast_gate import fast_gate_source_gate_scripts
+from yaml_helpers import load_yaml_file
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -314,7 +314,7 @@ _EDGE_EXEMPT: dict[str, str] = {
 
 
 def _workflow(path: Path) -> dict:
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    return load_yaml_file(path)
 
 
 @pytest.fixture(scope="module")

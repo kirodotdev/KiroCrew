@@ -1116,6 +1116,19 @@ class TestTaskRunTool:
         assert "not the spec's folder" in out
         assert "at the top of a separate checkout of the whole repository, on a new branch" in out
 
+    def test_the_reply_asks_for_no_promise_that_the_chat_hears_the_end(self) -> None:
+        from kiro_crew.dashboard.task_run_notices import reaches_origin
+
+        # Nothing posts the end of a run to its chat, so the agent must not promise it.
+        assert not reaches_origin("[n] Task completed")
+        assert not reaches_origin("[n] Error: Task failed")
+        reply = {"ok": True, "work_dir": "/crew/work/spec"}
+        with patch.object(mcp_core, "_resolve_session_key", return_value="dashboard:c"):
+            with patch.object(mcp_core, "_post", return_value=reply):
+                out = _call_tool_inner("task_run", {"spec": "__inline__:do it"})
+        assert "No message comes to this conversation when the run ends" in out
+        assert "Task Runner page shows when and how it ends" in out
+
     def test_a_backend_error_is_surfaced(self) -> None:
         with patch.object(mcp_core, "_resolve_session_key", return_value="dashboard:c"):
             with patch.object(mcp_core, "_post", return_value={"error": "no runner"}):

@@ -130,6 +130,9 @@ def _to_llm_event(e: Any) -> LLMEvent:
         # Dropping this would let trust answer KAS's ask on an organisation's web
         # rule when the policy record is missing (``web_ask_rule``).
         kas_managed_ask=e.kas_managed_ask,
+        # Dropping this would let the folder's path replace the command a call's
+        # PostToolUse hooks are shown (``AcpEvent.folder_round``).
+        folder_round=e.folder_round,
         # Dropping it hides the reason box on a KAS card, and the reason with it.
         takes_rejection_reason=e.takes_rejection_reason,
         # Dropping this would leave every spec-granted KAS built-in prompting on

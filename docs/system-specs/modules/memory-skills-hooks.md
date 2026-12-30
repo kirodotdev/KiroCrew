@@ -12741,9 +12741,11 @@ its twelve, and `test_enterprise_policy_translate_terms.py` pins these two as th
 only difference.
 
 **Call sites.** `permission_prompt._on_permission_prompt` schedules
-`ApprovalRequested` in the branch where the card will really wait (after
-`schedule_pending_approval`, before the wait) and keeps the task on the card's
-`_OpenApproval`. `approval_close._close_approval` schedules `ApprovalDecided` beside
+`ApprovalRequested` (`approval_card_wait.schedule_requested`) once the card can be
+answered: before its copy is posted to a linked Slack thread, since that post can wait
+out a 429, else in the branch where the card will really wait (after
+`schedule_pending_approval`, before the wait). It keeps the task on the card's
+`_OpenApproval`, so a card answered or ended during that post fires both events. `approval_close._close_approval` schedules `ApprovalDecided` beside
 `crew_log_emit.on_approval_decided`, only when the first was scheduled, on every
 path that closes the card: the turn's own wait, or the one `approval_defer` keeps
 for a card the turn went on from, so the second event comes at the person's late

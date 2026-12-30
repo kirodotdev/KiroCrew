@@ -1339,6 +1339,10 @@ the channel conversation behind the key through the same governed ladder. A Slac
 conversation has no ladder and gets the bell only. The startup restore rebuilds the
 open tabs before the adoption sweep runs, so a restart's notices find the tab.
 
+The end of a run, good or bad, is not one of them: no turn of the chat waits for the
+run. So the `task_run` reply tells the agent not to promise a message in the
+conversation and to name the Task Runner page as the place that shows the end.
+
 `task_reporter.NotifyCallback` is `Union[SessionAwareNotify, LegacyNotify]`, not
 one widened signature:
 
@@ -1761,6 +1765,14 @@ completed task by the number and the title on its line, and `run` skips a step o
 when both match. Two steps of one plan can share a title, and a title alone would
 also skip the one that did not pass. A completed step the new plan gives another
 number therefore runs again.
+A start reads the file whatever started it (`kirocrew run`, `task_run`, a chat, Slack, a
+schedule), and carries on only a run that did not complete and whose spec text is the
+same: `save_progress` writes a short hash of the text on a `**Text:**` line, and
+`load_checkpoint_steps` returns no checkpoint for a file whose `**Status:**` is
+`completed` or whose hash is another one. So a schedule whose last run failed skips the
+steps that run passed. A file with no `**Text:**` line, from an earlier version, is taken
+as written for this text. These lines count only above `## Tasks`, and an error, which can
+be a command's output, is written indented, so no line of it reads as the file's own.
 A save rewrites the file in place, so it keeps its owner, group, mode and ACL, and
 it claims the room the file grows into before it changes a byte: on a local
 filesystem that overwrites in place (not a copy-on-write one such as btrfs or ZFS,

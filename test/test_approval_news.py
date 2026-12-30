@@ -990,6 +990,7 @@ async def test_a_crash_with_a_running_job_leaves_one_row_and_starts_no_turn(
     await _start_after_crash(home, *fresh)
     [row] = _notices(worker)
     assert "how the 1 background job(s) of this chat ended" in row
+    assert "does not go on by itself; send a message to go on" in row
     assert not worker._pending_subagent_failures, "KAS tells the chat's own agent"
     assert not _notices(other) and not other._pending_subagent_failures
     [row], [note] = _notices(conductor), conductor._pending_subagent_failures
