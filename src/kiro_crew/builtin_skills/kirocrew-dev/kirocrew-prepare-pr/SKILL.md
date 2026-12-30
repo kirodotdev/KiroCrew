@@ -351,9 +351,9 @@ identical tree. Read `references/rerun-red.md` first.
    - **20** → run `pr_findings.py` and **TRIAGE before re-pushing**, as
      `references/triage.md` says (read it first). A review finding that needs
      code goes through *Review repair routing*; then loop back to Phase 1 → 2 → 3.
-   - **10** → still running: arm the poll loop as `references/poll-running.md`
-     says (read it first; the call is in
-     `references/monitor-loop.md`), then END THE TURN. Never start a second driver beside
+   - **10** → running: arm the poll loop as `references/poll-running.md`
+     says (read it first; call: `references/monitor-loop.md`), do its "While it
+     runs" work, then END THE TURN. Never start a second driver beside
      a loop that may be active.
 
 ### Phase 4 — Land it

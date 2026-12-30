@@ -344,7 +344,7 @@ The structural scrub and the shared untrusted-fence scrub (`_neutralize_fence_ma
 The structural set also covers KAS's `[LIVE STEERING …]` steer frame, which Crew
 never mints. The automation frames (`[Subagent completion event]`,
 `[work-ledger wake]`, `[auto-nudge cycle N]`, `[Cron notification …]`,
-`[work ledger — …]`) stay out of it: their genuine copies arrive as turn text,
+`[session ledger — …]`) stay out of it: their genuine copies arrive as turn text,
 which `user_turn` scans with the same set.
 Slack thread text and folder paths are also screened by `contains_injection` and
 **dropped** with an audit row — a span-local scrub cannot stop directive prose.
@@ -411,7 +411,7 @@ it adds:
 | `[CURRENT USER] <name>` | the sender's display name (for example WeCom `allowed_users[].name`) | a channel turn that carries a display name, and a dashboard turn that runs a Slack message the linked-thread route handed over, where the line is `<name> (Slack id <id>, <role>)` (`slack/sender_label.py`). While the owner shares Slack access with someone, every turn a Slack message opened carries that form with the role word `owner`, `member` or `guest` (`sender_label.turn_sender`), and a listed person's line is followed by one rule sentence (`sender_label.RULE_SENTENCE`): only the newest `[SLACK SENDER]` block with their id says what they may ask for, and with none in view no change work starts. On a dashboard turn a person typed on a Shared Crew (`memory_changes.crew_is_shared`), one line saying a stored fact about a person may be about someone else (`speaker.TURN_NOTE`) sits where this line goes |
 | `[Task checklist — automatic recovery]` | `todo_recovery_prompt`, prepended to the message by `dashboard/chat_turn/prompt_assembly.py`; task text inside the untrusted TODO fence | a cold start without provider history, or a recovery still pending; it settles on the provider's first event. Never on a harness that keeps its checklist itself (`SessionCapabilities.keeps_own_checklist`, claude), which has no `todo_list` tool |
 | `[Task checklist — person edited]` | `todo_sync_prompt`, prepended the same way | a warm turn with person edits not yet stated to the agent; marked stated on the provider's first event. Never on a harness that keeps its checklist itself, as above |
-| `[REPLY FORMAT RULES]` + guidance | `_interactive_guidance`; its `ask_question` and `suggest_followup` paragraphs are the only trigger either card tool has (`config/prompt.md` names neither), so only a session whose card can render is told to call one (the `[OPTIONS:]` paragraph is `turn.OPTIONS_REMINDER`, which states every constraint the critical rules put on the line and its labels; while the Smart notification setting `dashboard.smart_notification` is on (`notifications.inbox.enabled`, the live snapshot only) it ends with `OPTIONS_BRIEF_SENTENCE`, asking the agent to say before the tag why the person is needed, which choice it recommends and why, and what each choice leads to later; a conductor's worker grill paragraph is `worker_grill.GUIDANCE`) | interactive sessions, in every built message: each paragraph starts a line and a blank line follows it, so the request header starts its own line. At the wire, on a harness whose compaction Kiro Crew sees (kiro, kas, codex, claude), a chat with a crew member included: once per engine conversation, and again after anything that can drop it; the suggest_followup paragraph, which only a turn a person sent carries, has its own slot. Everywhere else: every message |
+| `[REPLY FORMAT RULES]` + guidance | `_interactive_guidance`; its `ask_question` and `suggest_followup` paragraphs are the only trigger either card tool has (`config/prompt.md` names neither), so only a session whose card can render is told to call one (the slow-work paragraph, `turn.SLOW_WORK_GUIDANCE`, tells the agent to do what later steps allow already before it starts or waits for something slow, and stands here, right above the request, because the agent settles that in the step that starts the slow thing; a run no person reads -- a cron job, a sub-agent, a webhook, a task step -- has no such block and carries this paragraph alone, in the same place, in every built message; the `[OPTIONS:]` paragraph is `turn.OPTIONS_REMINDER`, which states every constraint the critical rules put on the line and its labels; while the Smart notification setting `dashboard.smart_notification` is on (`notifications.inbox.enabled`, the live snapshot only) it ends with `OPTIONS_BRIEF_SENTENCE`, asking the agent to say before the tag why the person is needed, which choice it recommends and why, and what each choice leads to later; a conductor's worker grill paragraph is `worker_grill.GUIDANCE`) | interactive sessions, in every built message: each paragraph starts a line and a blank line follows it, so the request header starts its own line. At the wire, on a harness whose compaction Kiro Crew sees (kiro, kas, codex, claude), a chat with a crew member included: once per engine conversation, and again after anything that can drop it; the suggest_followup paragraph, which only a turn a person sent carries, has its own slot. Everywhere else: every message |
 | `[CURRENT USER REQUEST …]` + the user's text | the turn | always last |
 
 The request keeps source provenance through assembly. `user_text_range` names
@@ -764,8 +764,8 @@ re-adds, once:
    that does not report compaction re-sends it
    the same way, and a dashboard turn on a steer-capable backend gets it steered
    right after a mid-turn compaction (`session_events._on_compaction_status`).
-7. `[REINJECTED AFTER COMPACTION — work ledger]` — the session's open
-   [`[work ledger]` snapshot](#the-work-ledger-snapshot), via
+7. `[REINJECTED AFTER COMPACTION — session ledger]` — the session's open
+   [`[session ledger]` snapshot](#the-session-ledger-snapshot), via
    `context_assembly/turn.py` → `ledger_reinjection_part`; withheld on minimal and
    read-blocked turns.
 8. `[REINJECTED AFTER COMPACTION — owner preferences]` — the session-start
@@ -854,10 +854,10 @@ settles. A minimal-context turn
 gets back only the date line, the UI language, the agent contract and the
 reply-style preferences; the critical rules, the scope notice, rows 9 to 11, memory
 index, skills index, lessons, steering resources, folder steering, member section,
-operating mode and work ledger stay withheld
+operating mode and session ledger stay withheld
 (`post_compaction_parts(minimal_context=True)`).
 
-### The `[work ledger]` snapshot
+### The `[session ledger]` snapshot
 
 `session_ledger.py` → `render_snapshot` renders a
 compact block (`goal`, `phase`, `next`, the last three `tried`, artifacts, bounded

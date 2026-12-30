@@ -45,8 +45,10 @@ from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import transport
 from kiro_crew.mcp_gateway.admission import Admission, SpawnGate, SpawnGateClosed, SpawnGateTimeout
 from kiro_crew.mcp_gateway.backend import BackendGone
+from kiro_crew.mcp_gateway.daemon import identity
 from kiro_crew.mcp_gateway.host_budget import HostBudget, HostBudgetExhausted, resolve_limits
 from kiro_crew.mcp_gateway.pool import BackendUnavailable, PoolAtCapacity, PoolKey
+from kiro_crew.mcp_sent_file import key_for
 from kiro_crew.platform_compat import (
     _UTF8_PROCESS_ENV,
     kill_process_tree,
@@ -70,6 +72,7 @@ _POSIX_ONLY = pytest.mark.skipif(
 )
 
 _STUB = "stub-contract-1"
+_NONCE = "nonce-contract-1"
 _SRC_ROOT = Path(gw.__file__).resolve().parents[2]
 _REPO_ROOT = _SRC_ROOT.parent
 
@@ -206,7 +209,8 @@ def _clean_daemon_registries():
 
 @pytest.fixture
 def peer_ok(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A positively confirmed peer with no SO_PEERCRED pid to walk."""
+    """A positively confirmed peer with no SO_PEERCRED pid to walk, and a known nonce."""
+    monkeypatch.setattr(identity, "new_tenant_nonce", lambda: _NONCE)
     monkeypatch.setattr(gw.socketsec, "PEER_IDENTITY_SUPPORTED", True)
     monkeypatch.setattr(
         gw.socketsec, "check_peer_is_self", lambda w: gw.socketsec.PeerCredResult.MATCH
@@ -232,11 +236,12 @@ def _registered_line(frame: dict[str, Any]) -> bytes:
         '{"type":"registered","backend_id":"pending-%s","pool_label":%s,'
         '"fingerprint":%s,'
         '"capabilities":["ensure_backend","bridge_ping","poolable_ack",'
-        '"spawn_queue","tenant_nonce"]}\n'
+        '"spawn_queue","tenant_nonce"],"sent_key":"%s"}\n'
         % (
             pool_key.stable_hash()[:12],
             json.dumps(pool_key.human_readable()),
             json.dumps(gw.code_fingerprint()),
+            key_for(_NONCE),
         )
     ).encode("utf-8")
 

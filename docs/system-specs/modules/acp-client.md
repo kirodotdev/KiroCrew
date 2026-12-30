@@ -2823,7 +2823,10 @@ the request carried and of the Crew-side state only a sent load applies (the
 projection with its Crew-only keys, among them the settings stamp's
 `filesDigest` of the mcp.json entries KAS reads on load, the agent spec, the
 confidential clients' secret digests, the vault identity, the member mount;
-`acp/mcp_projection_fingerprint.py`); a handle that has one is not evicted
+`acp/mcp_projection_fingerprint.py`). Both take the session array in the form
+before any loopback web entries: a load digests before it sends them, so a
+`session/new` retried with them digests its stdio array, not the one it sent.
+A handle that has a digest is not evicted
 first. Its load runs with a `before_send` hook, awaited once the
 request is composed and before the park, the loopback record or the request: an
 equal digest raises `McpProjectionUnchanged`, nothing is closed or sent and the
@@ -4326,8 +4329,16 @@ spec the same way kiro-cli v2 does where the wire allows it:
   them is one the session agent's own user-level spec carries as the same entry
   (matcher and matcher mode, command, skills, timeout, output cap, and the kind
   of folder the spec came from, by which the hook runner vets a hook), in the
-  same order and each matched by an entry of its own, and the agent declares no
-  hook on another event. The policy's `hooks` list judges a hook by its agent's
+  same order and each matched by an entry of its own. A hook on another event
+  (`agentSpawn`, `userPromptSubmit`, `postToolUse`, `stop`) refuses no call and
+  keeps no agent out; the session-start notice names those a registered agent
+  starts without, less the bundled shell-audit hook
+  (`shell_audit_record.bundled_audit_hook_ids`), in an untagged row, and offers
+  a chat of the agent's own only where the hook policy lets those hooks run
+  (`declared_hooks`' third value); the default agent's own-agents mount logs
+  that line and does not show it (`_held_children`). A
+  refused listed target tags the row (`notice_names_refusal`) so the page keeps
+  it in view. The policy's `hooks` list judges a hook by its agent's
   name, so it must also let each of the agent's hooks run under the agent's own
   numbered or stable name (`hook_event_governance.hook_refusal_without_audit`),
   never one an entry's `_crewHookName` key holds: only a Bot's worker, as the
@@ -4360,7 +4371,12 @@ spec the same way kiro-cli v2 does where the wire allows it:
   "effect": "deny"}`); KAS applies the most restrictive matching rule, so the
   deny holds over the `availableAgents` exclude. Each such deny records one
   `kas_subagent_target_denied` security event (source `kas_agent_projection`)
-  naming the parent and the denied targets. The session-start notice names
+  naming the parent and each denied target in `resources`, and each target's
+  reason under `metadata.reasons` (`project_subagent_targets(refused_why=)`), so
+  the clipped `resources` keeps every name; a listed target refused for
+  what its own file holds also logs one warning line with its reason (the own-agents
+  mount logs it at info, except a file that could not be used or an
+  unexpected error, which warns on both mounts). The session-start notice names
   the targets past either limit and points to `spawn_run`, which runs an agent with
   its own limits. A target past either limit is denied the same way, since the
   engine's loader would run it just as it runs a refused one.
@@ -5133,8 +5149,18 @@ with background jobs on read such a turn. Design record:
   over a minute with `start_in_background: true`, although the shell tool's own text
   keeps that flag for servers, and never with `&` or `nohup`, whose end nothing
   reports, unless the task itself asks for a detached daemon; to start independent
-  ones at once and go on with work that does not need their results; and that each
-  result arrives by itself, between two tool calls or as a new turn. An outside system a command can check is watched by one such job that
+  ones that take more than a few seconds in one step, each as its own job, because from
+  KAS 0.66.179 the calls of one step run one after the other, each waiting for the end of
+  the one before it (up to 0.66.157 they started together), and never joined in one
+  command, since a joined command matches no remembered grant and fails the read-only
+  check, so it would ask for an approval that each command alone does not need; to go on
+  with work that does not need their results; and that each result arrives by itself,
+  between two tool calls or as a new turn. A chat also reads that a turn ending with the request still open leaves
+  something to wake it with each result it still needs (`sections._CHAT_WAKES`: a job's
+  end, a sub-agent's result, a watch); a run does
+  not, since nothing resumes a sub-agent for its child's result and no run hosts a
+  watch. An outside
+  system a command can check is watched by one such job that
   loops the check, prints a line each round (KAS starts a check-in turn for a job
   silent for minutes) and is bounded; `wait` is kept for a state no command can
   check. On native Windows the loop is put in words (`sections.windows_cron_section`).
@@ -5529,7 +5555,11 @@ with background jobs on read such a turn. Design record:
   no such note. A job Kiro Crew is already stopping is left out, so a stop of Kiro Crew's own
   is never called a person's. The jobs the engine refused to stop, or did not
   answer for, and that still run get the second note above, one for all of them: the reply
-  to the person waits for it.
+  to the person waits for it. Jobs whose stop the engine accepted without confirming
+  their end (`confirmed: false`), and that still run, get one note of their own instead: the
+  stop is not confirmed yet and they may still run (`tell_model_still_runs`, `accepted`). KAS says so only after waiting up
+  to 31 seconds for the end, so each of these Stops waits 60 seconds for its answer. An
+  answer that says nothing of a job counts as no answer for it.
 - **What the model is told past the hourly limit of job turns.** Past the limit
   (`dashboard/background_tasks.wake_allowed`; a Slack thread's in `slack/wake_turns.py`) the
   turn KAS began for a job is cancelled at its first event, and KAS records each client

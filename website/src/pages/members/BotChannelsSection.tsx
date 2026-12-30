@@ -551,6 +551,11 @@ function SavedSenders({ senders }: { senders: BotChannelSender[] }) {
   )
 }
 
+/** No one must change the entry or a policy before a message can start a turn. A row
+ *  that waits for a restart or a reconnect counts as one that can. */
+export const canStartTurns = (c: BotChannelConnection) =>
+  c.valid && !c.denied && !c.held && !c.refused && !c.bot_id_changed && !c.credentials_rejected
+
 function BotChannelDialog({ slug, member, name, live, provesLive, kind, connection, savedOwnerId, relay, onClose }: {
   slug: string
   member: string
@@ -572,7 +577,7 @@ function BotChannelDialog({ slug, member, name, live, provesLive, kind, connecti
   const queryClient = useQueryClient()
   const form = CHANNEL_FORMS[kind]
   const creating = connection === null
-  const showTrustHint = kind !== 'wecom' || (provesLive && !connection?.held)
+  const showTrustHint = kind !== 'wecom' || (provesLive && (creating || canStartTurns(connection)))
   const [tokens, setTokens] = useState<Record<string, string>>({})
   // Empty on a new connection: the saved owner id is the built-in Slack's, which may
   // not be this app's workspace.
