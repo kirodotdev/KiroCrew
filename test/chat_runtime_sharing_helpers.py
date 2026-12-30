@@ -42,7 +42,7 @@ def make_placement(era: str = "acct-A", provider=None, **overrides):
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if runtime_fabric_on():
-        from kiro_crew.providers.chat_share_fabric import ChatSharePlacement
+        from kiro_crew.providers.chat_share_fabric import ChatSharePlacement, _folder_inputs
 
         # Every placement here shares one pool unless a test says not.
         scope = {"principal": "owner-1"}
@@ -68,7 +68,14 @@ def make_placement(era: str = "acct-A", provider=None, **overrides):
         **scope,
     )
     args.update(overrides)
-    return ChatSharePlacement(provider or _PlacementProvider(era=era), **args)
+    provider = provider or _PlacementProvider(era=era)
+    if runtime_fabric_on() and "sealed_paths" not in args:
+        # As ``resolve_chat_share`` reads them: the re-check after the acquisition reads the
+        # host's own home, which can hold a ``~/.docker``.
+        args["sealed_paths"], _ = _folder_inputs(
+            args["work_dir"], provider._client.backend, args["sandbox_mode"]
+        )
+    return ChatSharePlacement(provider, **args)
 
 
 def confirming(*answers):
