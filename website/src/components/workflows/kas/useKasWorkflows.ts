@@ -12,6 +12,7 @@
 import { useSyncExternalStore } from 'react'
 import { CancelledError, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 
+import { ApiError } from '../../../api/apiError'
 import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot } from '../../../api/client'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
 import { isTerminalRun, liveStatusLine, needsAttention, runTitle, stepStatusIn } from './kasModel'
@@ -326,6 +327,11 @@ export function useKasChatRuns(slotKey: string | null | undefined, enabled: bool
   return useQuery(chatRunsQuery(slotKey ?? '', enabled))
 }
 
+/** Whether `error` is the gateway's own answer to the read, not a lost or failed request. */
+function isRefusal(error: unknown): boolean {
+  return error instanceof ApiError && error.status >= 400 && error.status < 500
+}
+
 /** The reads whose one follow-up already waits for them (`readKasAgain`). */
 const followedReads = new WeakSet<Promise<unknown>>()
 
@@ -347,6 +353,8 @@ const followedReads = new WeakSet<Promise<unknown>>()
  *
  * A follow-up that fails leaves an answer that was shown without an error as
  * it was, still marked stale, so the next change or the next view reads again.
+ * Only a refusal the gateway spelled out (a 4xx, such as 404 `step_unknown`)
+ * shows its error beside that answer: reading again would get it again.
  */
 export function readKasAgain(client: QueryClient, queryKey: readonly unknown[]): void {
   for (const query of client.getQueryCache().findAll({ queryKey })) {
@@ -358,8 +366,8 @@ export function readKasAgain(client: QueryClient, queryKey: readonly unknown[]):
       void client.invalidateQueries({ queryKey: query.queryKey, exact: true })
       if (!answered) return
       // The promise is now the follow-up's own; one that a newer read replaced rejects with no error in the state.
-      void query.promise?.catch(() => {
-        if (query.state.status === 'error') query.setState({ status: 'success', error: null })
+      void query.promise?.catch((error: unknown) => {
+        if (query.state.status === 'error' && !isRefusal(error)) query.setState({ status: 'success', error: null })
       })
     }
     void read.then(followUp, (error: unknown) => {

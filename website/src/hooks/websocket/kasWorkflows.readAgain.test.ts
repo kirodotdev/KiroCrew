@@ -6,6 +6,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CancelledError, QueryClient, QueryObserver } from '@tanstack/react-query'
 
+import { ApiError } from '../../api/apiError'
 import { refreshKasWorkflowReads } from './kasWorkflows'
 import { KAS_STATE_KEY, kasRecipesKey, kasStepTranscriptKey, kasStepTranscriptPrefix, readKasAgain } from '../../components/workflows/kas/useKasWorkflows'
 
@@ -29,10 +30,10 @@ function newClient(): QueryClient {
 
 /** One query. `reads` holds its requests in the order they went out; `open` shows it in a view. */
 function heldQuery(client: QueryClient, queryKey: readonly unknown[], options: { retry?: number; retryDelay?: number } = {}) {
-  const reads: { answer: (value: string) => void; fail: () => void }[] = []
+  const reads: { answer: (value: string) => void; fail: (error?: Error) => void }[] = []
   const queryFn = () =>
     new Promise<string>((resolve, reject) => {
-      reads.push({ answer: resolve, fail: () => reject(new Error('the read failed')) })
+      reads.push({ answer: resolve, fail: (error = new Error('the read failed')) => reject(error) })
     })
   const open = () => {
     const observer = new QueryObserver<string>(client, { queryKey, queryFn, ...options })
@@ -329,20 +330,42 @@ describe('a read that fails over an answer', () => {
     await vi.waitFor(() => expect(view.shown()).toMatchObject({ data: 'v2', isStale: false }))
   })
 
-  it('Kiro Agent ends during the first live-state read: its answer stays, with no error and no further read', async () => {
+  it.each([
+    ['the gateway does not answer', new TypeError('Failed to fetch')],
+    ['the gateway fails', new ApiError(503, 'unavailable')],
+  ])('a follow-up while %s leaves the answer with no error and no further read', async (_, error) => {
     // Given: the first live-state read out when the last change arrives
     const client = newClient()
     const state = heldQuery(client, KAS_STATE_KEY)
     const view = state.open()
     readKasAgain(client, KAS_STATE_KEY)
-    // When: it answers, and the follow-up is refused because Kiro Agent has ended
+    // When: it answers, and the follow-up fails
     state.reads[0].answer('before')
     await sent(state, 2)
-    state.reads[1].fail()
+    state.reads[1].fail(error)
     await settled(client)
     // Then: the answer is shown with no error, and nothing reads on
     expect(view.shown()).toMatchObject({ data: 'before', isError: false })
     expect(state.reads.length).toBe(2)
+  })
+
+  it.each([
+    ['a step the restarted gateway does not know', PLAN, new ApiError(404, 'step_unknown')],
+    ['the live state once Kiro Agent is not the selected agent', KAS_STATE_KEY, new ApiError(409, 'engine_not_kas')],
+  ])("a follow-up the gateway refuses, for %s, shows the refusal beside the answer", async (_, key, refusal) => {
+    // Given: a read out when a change arrives
+    const client = newClient()
+    const query = heldQuery(client, key)
+    const view = query.open()
+    readKasAgain(client, key)
+    // When: it answers, and the gateway refuses the follow-up
+    query.reads[0].answer('before')
+    await sent(query, 2)
+    query.reads[1].fail(refusal)
+    await settled(client)
+    // Then: the refusal shows, the answer stays readable, and nothing reads on
+    expect(view.shown()).toMatchObject({ data: 'before', isError: true, error: refusal })
+    expect(query.reads.length).toBe(2)
   })
 
   it('an ordinary re-read that fails shows its error', async () => {

@@ -71,11 +71,11 @@ async def api_chat_slot_discard(request: web.Request) -> web.Response:
             )
         if summary_rows(slot) or slot.queue_depth:
             raise SlotCloseError("the session is not empty", code="slot_not_empty", status=409)
-        # A Kiro Workflows launch that got no answer to its start leaves a run and no
-        # row here: the run reports to this chat and works in its process, which the
-        # close would stop.
+        # A Kiro Workflows launch that got no answer leaves a run and no row here: the
+        # run reports to this chat and works in its process, which the close would stop.
+        # With no answer to its creation, only the unsettled launch tells of the run.
         try:
-            has_run = any(kas_chat.runs_since(name, None))
+            has_run = kas_chat.has_unsettled_launch(name) or any(kas_chat.runs_since(name, None))
         except kas_chat.RunsUnreadable:
             has_run = True  # no run can be ruled out
         if has_run:

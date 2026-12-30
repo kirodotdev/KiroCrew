@@ -620,7 +620,7 @@ def schedule_eager_spawn(
     return task
 
 
-def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str]:
+def _slot_binding(slot: "_ChatSlot") -> tuple[str, ...]:
     """The slot bindings an eager handshake bakes into the session it registers.
 
     ONE definition, because two exist to be compared: ``_eager_spawn`` snapshots
@@ -646,6 +646,7 @@ def _slot_binding(slot: "_ChatSlot") -> tuple[str, str, str, str, str, str]:
         named_store_or_empty(slot.memory_store),
         # The namespace the name is read in: a kind change is a binding change.
         slot.agent_kind,
+        slot.workflow_launch,  # read once, by the start (``launch_setting.apply_pick``)
     )
 
 
@@ -680,7 +681,7 @@ class _SlotSessionStart(NamedTuple):
     the session runs on.
     """
 
-    bound: tuple[str, str, str, str, str, str]
+    bound: tuple[str, ...]
     kiro_agent: str | None
     crew_alias: str
     agent_model: str
@@ -711,7 +712,7 @@ class _SlotBindings(NamedTuple):
     and ``agent_model`` its agent, canonical crew identity and default model.
     """
 
-    bound: tuple[str, str, str, str, str, str]
+    bound: tuple[str, ...]
     cfg: Any
     bindings: ResolvedBindings
     kiro_agent: str | None
@@ -1280,7 +1281,7 @@ async def _remove_if_slot_closed(
 
 
 async def _remove_if_bindings_changed(
-    slot: "_ChatSlot", sessions: Any, session_key: str, bound: tuple[str, str, str, str, str, str]
+    slot: "_ChatSlot", sessions: Any, session_key: str, bound: tuple[str, ...]
 ) -> bool:
     """Whether *slot*'s bindings changed while a claim made outside a turn registered its session.
 
@@ -1308,7 +1309,7 @@ async def _keep_claimed_session(
     session_key: str,
     claim: _SlotClaim,
     claimed: tuple[Any, bool, bool],
-    bound: tuple[str, str, str, str, str, str],
+    bound: tuple[str, ...],
 ) -> bool:
     """Give back a claim of *slot*'s session made outside a turn; whether the session stays.
 

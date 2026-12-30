@@ -408,6 +408,59 @@ async def test_kas_naming_a_new_run_by_an_over_long_id_is_refused(tmp_path):
     assert len(router.mirror) == 0 and router._run_runtime == {}
 
 
+async def _launch(router, answers, session_id="acp-parent"):
+    """Launch once with *answers*; the error's text where the launch failed, else None."""
+    from kiro_crew.kas_workflows.router import KasWorkflowError, WorkflowLaunch
+
+    rt = FakeRuntime()
+    rt.answers.update(answers)
+    launch = WorkflowLaunch(cwd="/work", source="bundled://x", inputs={})
+    try:
+        await router.start_in_session(rt, session_id, launch)
+    except KasWorkflowError as exc:
+        return str(exc)
+    return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answers, unsettled",
+    [
+        ({wire.METHOD_NEW: TimeoutError("no answer")}, True),
+        ({wire.METHOD_NEW: {}}, False),
+        ({wire.METHOD_NEW: {"workflowId": "w1"}}, False),
+        ({wire.METHOD_NEW: {"workflowId": "w1"}, wire.METHOD_INVOKE: TimeoutError("lost")}, True),
+    ],
+    ids=["no-answer", "names-no-run", "started", "no-row-and-start-lost"],
+)
+async def test_a_launch_is_unsettled_only_where_no_row_names_a_run_it_may_have_made(
+    answers, unsettled
+):
+    router = make_router(audit=lambda **_k: None)
+    name_chat_session(router)
+    await _launch(router, answers)
+    assert router.has_unsettled_launch("chat-1") is unsettled
+    assert router.has_unsettled_launch("chat-other") is False
+
+
+@pytest.mark.asyncio
+async def test_a_later_launch_that_settles_leaves_an_earlier_unsettled_one():
+    router = make_router(audit=lambda **_k: None)
+    name_chat_session(router)
+    await _launch(router, {wire.METHOD_NEW: TimeoutError("no answer")})
+    assert await _launch(router, {wire.METHOD_NEW: {"workflowId": "w1"}}) is None
+    assert router.has_unsettled_launch("chat-1") is True
+
+
+@pytest.mark.asyncio
+async def test_unsettled_launches_are_bounded_oldest_first(monkeypatch):
+    monkeypatch.setattr("kiro_crew.kas_workflows.router_launch.MAX_UNSETTLED_LAUNCHES", 2)
+    router = make_router(audit=lambda **_k: None)
+    for n in range(3):
+        await _launch(router, {wire.METHOD_NEW: TimeoutError("no answer")}, session_id=f"s{n}")
+    assert list(router._unsettled_launches.values()) == ["s1", "s2"]
+
+
 def test_reconnect_tries_of_chats_no_held_run_names_are_dropped():
     router = make_router(audit=lambda **_k: None)
     router._reconnect_tries["chat-gone"] = (1, 0.0)
