@@ -305,7 +305,7 @@ async def _running(
 
     class FakeHost:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            captured["args"] = args
+            captured["args"], captured["kwargs"] = args, kwargs
 
         async def run(self) -> None:
             await release.wait()
@@ -343,6 +343,7 @@ async def _running(
         yield SimpleNamespace(
             deliver=captured["args"][2],
             stop=captured["args"][6],
+            may_stop=captured["kwargs"]["may_stop"],
             delivered=delivered,
             stopped=stopped,
         )
@@ -418,6 +419,10 @@ class TestGates:
             await gates.stop("slack-momo", "momo", SESSION, LISTED)
             await gates.stop("slack-momo", "momo", SESSION, "D0DIRECT")
             assert gates.stopped == [SESSION, SESSION]
+            # The same answer for one that would take a waiting message off the queue.
+            asked = ("C0OTHER", "", LISTED, "D0DIRECT")
+            may = [await gates.may_stop("slack-momo", "momo", c) for c in asked]
+            assert may == [False, False, True, True]
 
     @pytest.mark.asyncio
     async def test_a_stop_cannot_borrow_another_bots_channel_permission(

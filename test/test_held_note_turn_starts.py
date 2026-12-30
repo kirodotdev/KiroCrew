@@ -47,7 +47,7 @@ _AUTOMATIC = (
 #: the package and function. A row that names no such turn start fails, so an
 #: exemption cannot outlive the code it describes.
 _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
-    ("dashboard/chat_turn/agent_started.py", "_on_agent_turn"): (
+    ("dashboard/chat_turn/agent_started.py", "_spawn_agent_turn"): (
         f"a turn the agent started between prompts: {_AUTOMATIC}"
     ),
     ("dashboard/crew_api_responses.py", "_run"): (
@@ -74,6 +74,9 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ),
     ("slack/gateway_runtime/nudge_dashboard_fire.py", "_start_dashboard_wake_turn"): (
         f"a monitor loop wake: {_AUTOMATIC}"
+    ),
+    ("channel_host/deliver.py", "_start_loop_turn"): (
+        f"a loop job's wake, the same wake on the schedules' engine: {_AUTOMATIC}"
     ),
     ("slack/gateway_runtime/result_egress.py", "_deliver_result"): (
         f"a heartbeat result: {_AUTOMATIC}"

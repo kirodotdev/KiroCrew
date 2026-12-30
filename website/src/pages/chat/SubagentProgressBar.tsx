@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useMemo, useCallback, memo } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { Bot, X, AlertTriangle, Loader2, CheckCircle, AlertCircle, Square, RotateCcw, Clock, ChevronRight, Hand, CircleDashed, CircleSlash } from 'lucide-react'
+import { Bot, X, AlertTriangle, Loader2, CheckCircle, AlertCircle, Ban, CircleStop, RotateCcw, Clock, ChevronRight, Hand, CircleDashed, CircleSlash } from 'lucide-react'
 import { useAppSelector, useAppDispatch } from '../../store'
 import { openActivityToTab, selectSubagent, sseSubagentDone, isActiveSubagent, isChipSubagent, isAwaitingSpawnApproval, isSpawnApprovalGone, reconcileSubagentApprovalGone } from '../../store/chatSlice'
 import { api } from '../../api/client'
@@ -196,7 +196,9 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot, embedded =
     done: all.filter(a => a.status === 'done').length,
     failed: all.filter(a => a.status === 'error').length,
     // A retired never-launched card was not stopped by anyone.
-    stopped: all.filter(a => a.status === 'stopped' && !a.approvalRetired).length,
+    stopped: all.filter(a => a.status === 'stopped' && !a.approvalRetired && !a.startRejected).length,
+    // The person said no to the start card: rejected, as the panel row says.
+    rejected: all.filter(a => a.status === 'stopped' && a.startRejected).length,
     stalled: activeList.filter(a => a.stalled).length,
     orphaned: activeList.filter(a => a.parentStopped).length,
   }), [all, activeList])
@@ -389,7 +391,8 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot, embedded =
             {queued > 0 && <span className="inline-flex items-center gap-1 text-muted" data-testid="subagent-queued-count" title={waitText ?? i18nT('pages.chat.subagentProgressBar.waiting_to_start_queued_behind_the_concurrency_l')}><Clock size={12} /> <HistogramCount n={queued} label={i18nT('pages.chat.subagentProgressBar.chip_queued', { count: queued })} /></span>}
             {counts.done > 0 && <span className="inline-flex items-center gap-1 text-ok" data-testid="subagent-done-count"><CheckCircle size={12} /> <HistogramCount n={counts.done} label={i18nT('pages.chat.subagentProgressBar.chip_done', { count: counts.done })} /></span>}
             {counts.failed > 0 && <span className="inline-flex items-center gap-1 text-danger" data-testid="subagent-failed-count"><AlertCircle size={12} /> <HistogramCount n={counts.failed} label={i18nT('pages.chat.subagentProgressBar.chip_failed', { count: counts.failed })} /></span>}
-            {counts.stopped > 0 && <span className="inline-flex items-center gap-1 text-muted" data-testid="subagent-stopped-count"><Square size={12} /> <HistogramCount n={counts.stopped} label={i18nT('pages.chat.subagentProgressBar.chip_stopped', { count: counts.stopped })} /></span>}
+            {counts.stopped > 0 && <span className="inline-flex items-center gap-1 text-muted" data-testid="subagent-stopped-count"><CircleStop size={12} /> <HistogramCount n={counts.stopped} label={i18nT('pages.chat.subagentProgressBar.chip_stopped', { count: counts.stopped })} /></span>}
+            {counts.rejected > 0 && <span className="inline-flex items-center gap-1 text-muted" data-testid="subagent-rejected-count"><Ban size={12} /> {counts.rejected} {i18nT('pages.chat.recoveryCard.approval_answered_no')}</span>}
             {counts.stalled > 0 && <span className="inline-flex items-center gap-1 text-warn" data-testid="subagent-stalled-count" title={i18nT('pages.chat.subagentProgressBar.no_activity_possibly_stalled')}><AlertTriangle size={12} /> <HistogramCount n={counts.stalled} label={i18nT('pages.chat.subagentProgressBar.chip_stalled', { count: counts.stalled })} /></span>}
             {counts.orphaned > 0 && <span className="inline-flex items-center gap-1 text-muted" data-testid="subagent-parent-stopped-count" title={i18nT('pages.chat.subagentProgressBar.parent_turn_stopped')}><CircleSlash size={12} /> <HistogramCount n={counts.orphaned} label={i18nT('pages.chat.subagentProgressBar.chip_parent_stopped', { count: counts.orphaned })} /></span>}
             {replayCut?.atLeast

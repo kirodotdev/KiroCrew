@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
-from skill_script_helpers import load_skill_script
+from skill_script_helpers import load_skill_script, prepare_pr_floor
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -40,6 +40,13 @@ PROFILES_DIR = SKILL_DIR / "profiles"
 # that build mode's own-inputs-only staleness check would wrongly trust across a
 # dependency change. See test_floor_typechecks_the_way_ci_does.
 TSC_APP_PROJECT = "tsc -p tsconfig.app.json"
+
+
+FLOOR = prepare_pr_floor(SKILL_DIR)
+GATES = {
+    gate["id"]: gate
+    for gate in json.loads((SCRIPTS_DIR / "gate_map.json").read_text(encoding="utf-8"))["gates"]
+}
 
 
 def _load(module_name, filename):
@@ -404,6 +411,18 @@ def test_first_floor_gate_checks_and_reports_python(version, tmp_path):
         assert "require Python >=3.12" in result.stderr
 
 
+def test_the_profile_runs_the_one_gate_list_and_no_second_copy():
+    """The checks live in ``gate_map.json``; the profile starts the runner that reads it.
+
+    A profile ships frozen into every install, so a list kept here reaches a developer one
+    release late, and a second list drifts from the first. The runner is the checkout's own
+    copy, not the installed skill's, for the same reason.
+    """
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    runner = (SCRIPTS_DIR / "pre_push_gate.py").relative_to(REPO_ROOT).as_posix()
+    assert data["gates"][1:] == [f"python3 {runner}"]
+
+
 def test_every_floor_command_names_a_real_target():
     """A floor command naming a missing script fails for the wrong reason.
 
@@ -412,9 +431,9 @@ def test_every_floor_command_names_a_real_target():
     the branch under review rather than as rot in the floor.
     """
     data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
-    commands = "\n".join(data["setup"] + data["gates"])
+    commands = "\n".join(data["setup"] + FLOOR)
 
-    script_path = r"(?<!\w)(?:\.github/)?scripts/[A-Za-z0-9_.-]+\.(?:py|sh)"
+    script_path = r"(?<![\w/])(?:\.github/)?scripts/[A-Za-z0-9_.-]+\.(?:py|sh)"
     for rel in sorted(set(re.findall(script_path, commands))):
         assert (REPO_ROOT / rel).is_file(), f"floor references missing script {rel}"
 
@@ -429,20 +448,20 @@ def test_every_floor_command_names_a_real_target():
 def test_ci_blocking_scans_are_covered_by_the_floor():
     """CI adding a blocking scan must fail this test, not a later PR's review.
 
-    The floor mirrors ci.yml by hand, and the profile ships frozen into every
-    install -- so a gate CI gains after release is one an installed copy can
-    never learn about. Prose asking the loop to keep them in sync is the same
+    The floor mirrors ci.yml by hand. Prose asking the loop to keep them in sync is the same
     unenforced copy this suite already replaced for reviewer budgets and the
     opus model id. Anything CI runs that is deliberately NOT a local gate has
     to be named here with its reason, so the exemption is a decision on the
     record rather than an omission.
     """
     run_text = _ci_workflow_run_text()
-    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
     # Only repeatable verdict-producing gates satisfy the CI floor. A command
     # filed under setup runs once per worktree, so counting it here would let a
     # future blocking CI check disappear from later kirocrew-prepare-pr passes.
-    floor = "\n".join(data["gates"])
+    # A check the map leaves to CI carries its reason there, in `ci_only`.
+    gate_map = json.loads((SCRIPTS_DIR / "gate_map.json").read_text(encoding="utf-8"))
+    left_to_ci = [entry["needle"] for entry in gate_map["ci_only"]]
+    floor = "\n".join(FLOOR + left_to_ci)
 
     # CI-only capability gate: "Require real FAISS edit invalidation regressions"
     # installs an optional native accelerator in an isolated Linux venv and
@@ -469,6 +488,10 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         # no code; its inputs (the variable and the verdict artifact) exist only
         # in Actions.
         "scripts/ci_test_selection_enforce.py",
+        # Runs check_black_formatting.py, the gate the floor carries, and prints the
+        # runner's memory and process limits after it. On a workstation those lines
+        # push the finding out of the report.
+        "scripts/ci_black_diagnostics.py",
         # Chooses WHICH tests to run for the changed surface; not itself a gate.
         "scripts/ci-surface-tests.py",
         # Prints what a Windows shard's retry did (`summary`) from the record
@@ -574,7 +597,7 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
     missing = sorted(s for s in invoked - exempt_scripts if s not in floor)
     assert not missing, (
         "ci.yml/fast-gate.yml run these scripts but the kirocrew-prepare-pr floor does not: "
-        f"{missing}. Add them to profiles/kirocrew.json gates[] in their "
+        f"{missing}. Add them to scripts/gate_map.json in their "
         "CI-exact form, or exempt them here with a reason."
     )
 
@@ -592,6 +615,7 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         "uv": "resolves/installs dependencies",
         "sudo": "privileged provisioning -- belongs in manual host setup",
         # Wrappers whose payload is already covered by another assertion.
+        "echo": "a shell builtin that writes a step output",
         "bash": "an interpreter prefix -- the payload is the .sh path, covered by "
         "the script scan above",
         "npm": "covered by the npm-script scan above",
@@ -603,12 +627,12 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
         "unshare": "namespace wrapper around the backend test gate",
         # node runs two kinds of step: the diagnostic blob-reconcile step in
         # frontend-coverage-merge (always exits 0, never a gate) and the
-        # bundle-size gate. The latter IS a gate and is carried in gates[]
+        # bundle-size gate. The latter IS a gate and is carried in gate_map.json
         # (analyze-mode build + scripts/check-bundle-size.mjs); this exemption
         # covers only the diagnostic step. A future gating node step must be
-        # added to gates[] by hand -- the tool scan cannot see through this
+        # added to gate_map.json by hand -- the tool scan cannot see through this
         # exemption, so keep the reason accurate.
-        "node": "diagnostic blob-reconcile step; the gating bundle-size step is in gates[]",
+        "node": "diagnostic blob-reconcile step; the gating bundle-size step is in gate_map.json",
         # The Native Redaction Gate job's `cargo test` covers only the optional
         # native/kc_native crate, and a contributor host need not have a Rust
         # toolchain; the job's pytest half runs through the python exemption.
@@ -621,7 +645,7 @@ def test_ci_blocking_scans_are_covered_by_the_floor():
     )
     assert not tool_missing, (
         f"ci.yml runs these tools but the floor does not: {tool_missing}. "
-        "Add each to profiles/kirocrew.json gates[] in its CI-exact form, or "
+        "Add each to scripts/gate_map.json in its CI-exact form, or "
         "add it to exempt_tools here with the reason it is not a local gate."
     )
 
@@ -640,50 +664,21 @@ def test_floor_still_rejects_uncovered_scans_behind_exec(monkeypatch, command, m
         test_ci_blocking_scans_are_covered_by_the_floor()
 
 
-def test_test_gates_are_diff_scoped_and_carry_a_base_ref():
-    """The test gates must be diff-aware, and that means a base ref is mandatory.
+def test_the_test_gate_is_the_budgeted_related_set_with_the_whole_tree_guards():
+    """The floor is the run before a push, so its test gate runs the whole-tree tier too.
 
-    A diff-aware gate whose base ref is missing cannot know which surface the
-    change touches, so it would reduce the wrong suite -- a sibling of the
-    "no-op that always passes" failure `references/gate-floor.md` calls worse
-    than a missing gate. The runner fails closed on an empty base, so the floor's
-    job is to always supply one.
+    A guard over a whole tree names no changed file, so the related set never reaches it,
+    and without the tier a branch passes every gate and then fails such a guard in CI
+    (`test_channel_turn_structure.py`, `settingsConfigKey.test.ts`). `local-gate.py` runs
+    both surfaces inside one CPU budget. The runner's own self-test sits ahead of it: a
+    change to the selection has to fail there, not silently select less.
     """
-    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
-    gates = data["gates"]
-
-    for surface in ("backend", "frontend"):
-        entries = [g for g in gates if f"run_scoped_tests.py --surface {surface}" in g]
-        assert len(entries) == 1, f"expected exactly one {surface} test gate, got {entries}"
-        entry = entries[0]
-        assert "SCOPED_TESTS_BASE_REF=" in entry, (
-            f"the {surface} test gate must pass SCOPED_TESTS_BASE_REF; without it "
-            "the runner cannot know which surface the diff touches"
-        )
-        # Resolve-then-use, so an unresolvable base returns nonzero instead of
-        # inlining an empty substitution and reducing on nothing.
-        assert entry.startswith(
-            'BASE="$(git merge-base HEAD refs/remotes/origin/main)" &&'
-        ), f"the {surface} test gate must resolve the base first and short-circuit"
-
-    assert "python3 scripts/run_scoped_tests.py --test" in gates, (
-        "the runner's self-test must sit ahead of its scans -- a PR that changes "
-        "the reducer has to fail the self-test, not silently reduce"
-    )
-
-
-def test_the_backend_test_gate_runs_the_whole_tree_guards():
-    """The floor is the run before a push, so its backend gate runs the whole-tree tier.
-
-    A guard over the whole source tree names no changed file, so the related set never
-    reaches it, and without the tier a branch passes every floor gate and then fails
-    such a guard in CI (`test_channel_turn_structure.py` pins the names code outside
-    the messaging pipeline imports from it).
-    """
-    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
-    entries = [g for g in data["gates"] if "run_scoped_tests.py --surface backend" in g]
-    assert len(entries) == 1, entries
-    assert entries[0].endswith("run_scoped_tests.py --surface backend --tree-scans"), entries[0]
+    gate = GATES["related-tests"]
+    assert gate["cmd"] == ["{py}", "scripts/local-gate.py", "--base", "{base}", "--tree-scans"]
+    assert gate["alone"] is True, "its workers are the whole share of the machine"
+    ids = list(GATES)
+    assert ids.index("test-selection-self-tests") < ids.index("related-tests")
+    assert not [g for g in FLOOR if "--full" in g or "--budget-minutes 0" in g]
 
 
 def test_the_floor_runs_fast_gates_source_only_ratchets_as_ci_lists_them():
@@ -698,50 +693,26 @@ def test_the_floor_runs_fast_gates_source_only_ratchets_as_ci_lists_them():
     step = workflow.split("- name: Run the source-only ratchets", 1)[1].split("\n\n", 1)[0]
     ci_files = re.findall(r"test/[A-Za-z0-9_]+\.py", step)
     assert ci_files, "fast-gate.yml no longer has the source-only ratchet step"
-    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
-    entries = [g for g in data["gates"] if "test/test_security_posture.py" in g]
-    assert len(entries) == 1, entries
-    assert re.findall(r"test/[A-Za-z0-9_]+\.py", entries[0]) == ci_files
+    gate = GATES["source-ratchets"]
+    assert [token for token in gate["cmd"] if token.startswith("test/")] == ci_files
     # Workers go through xdist's knob so the memory budget still clamps them.
-    assert "-n auto" in entries[0] and "PYTEST_XDIST_AUTO_NUM_WORKERS" in entries[0]
-    # An inherited budget lowers the cap but never raises it past 4.
-    assert '[ "$N" -ge 1 ] 2>/dev/null && [ "$N" -le 4 ] || N=4' in entries[0]
+    assert gate["cmd"][gate["cmd"].index("-n") + 1] == "auto"
+    assert gate["threads"] <= 4
 
 
 def test_the_floor_runs_the_flake_ratchet_and_the_commit_subject_check():
     """Two cheap Fast Gate and PR Hygiene checks run on every pass, not only on some diffs.
 
     The flake-pattern ratchet finds its own merge-base (`upstream` or `origin`), so
-    the gate passes none. The commit-subject check reads the commits since the
-    merge-base and the PR title, which is the single commit's subject, and runs the
-    base tip's copy of the checker, as PR Hygiene does.
+    the gate passes none.
     """
-    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
-    flake = [g for g in data["gates"] if "test/test_flake_pattern_ratchet.py" in g]
-    assert len(flake) == 1 and "FLAKE_RATCHET_BASE" not in flake[0], flake
+    flake = GATES["flake-ratchet"]
+    assert "paths" not in flake and "base_env" not in flake, flake
     # A run that compared nothing is red, as Fast Gate makes it.
-    assert "error:flake-pattern ratchet compared nothing:UserWarning" in flake[0], flake
-    subject = [g for g in data["gates"] if ".github/scripts/commit_subject_check.py" in g]
-    assert len(subject) == 1 and '"$BASE..HEAD"' in subject[0], subject
-    assert "PR_TITLE=" in subject[0], subject
-    # log.showSignature would add verification lines the checker reads as commits.
-    assert subject[0].count("git log ") == subject[0].count("--no-show-signature") == 2
-    assert "git show refs/remotes/origin/main:.github/scripts/commit_subject_check.py" in (
-        subject[0]
-    ), subject
-
-
-def test_the_frontend_test_gate_runs_the_directory_listing_specs():
-    """The floor's frontend gate runs the tree-scan tier, as its backend gate does.
-
-    A spec that lists a directory names no changed file (`settingsConfigKey.test.ts`
-    holds every panel under `website/src` to a baseline), so without the tier a panel
-    change passes every floor gate and then fails that spec in CI.
-    """
-    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
-    entries = [g for g in data["gates"] if "run_scoped_tests.py --surface frontend" in g]
-    assert len(entries) == 1, entries
-    assert entries[0].endswith("run_scoped_tests.py --surface frontend --tree-scans"), entries[0]
+    assert "error:flake-pattern ratchet compared nothing:UserWarning" in flake["cmd"], flake
+    subject = GATES["commit-subject"]
+    assert subject["cmd"] == ["{py}", "scripts/check_commit_subjects.py"]
+    assert subject["base_env"] == "MERGE_BASE" and "paths" not in subject
 
 
 def test_scoped_frontend_gate_keeps_the_lanes_npm_test_used_to_carry():
@@ -752,10 +723,9 @@ def test_scoped_frontend_gate_keeps_the_lanes_npm_test_used_to_carry():
     other two have to appear as gates in their own right or they vanish from the
     floor without anyone deciding that they should.
     """
-    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
-    gates = "\n".join(data["gates"])
-    for script in ("jscpd", "test:electron"):
-        assert f"run {script}" in gates, (
+    gates = "\n".join(FLOOR)
+    for script, command in (("jscpd", "run jscpd"), ("test:electron", "test/_preload.cjs --test")):
+        assert command in gates, (
             f"{script!r} was covered transitively by `npm test`; the reduced "
             "frontend gate does not run it, so it needs its own floor entry"
         )
@@ -764,15 +734,15 @@ def test_scoped_frontend_gate_keeps_the_lanes_npm_test_used_to_carry():
 def test_setup_installs_the_electron_shell_packages_its_gate_requires():
     """The Electron gate needs `website/electron/node_modules`, which nothing else installs.
 
-    `npm --prefix website run test:electron` runs `npm test` in `website/electron`,
-    a package with its own lockfile, and its specs `require("electron")`. `npm ci`
-    in `website/` does not install that folder, and CI's Electron jobs run `npm ci`
-    in it before `npm test`. Without a setup entry, every fresh worktree fails the
-    gate with "Cannot find module 'electron'". The entry installs only when the
-    folder has no `node_modules`, so a developer's own install is left alone.
+    It runs in `website/electron`, a package with its own lockfile, and its specs
+    `require("electron")`. `npm ci` in `website/` does not install that folder, and
+    CI's Electron jobs run `npm ci` in it before `npm test`. Without a setup entry,
+    every fresh worktree fails the gate with "Cannot find module 'electron'". The
+    entry installs only when the folder has no `node_modules`, so a developer's own
+    install is left alone.
     """
     data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
-    assert any("run test:electron" in gate for gate in data["gates"])
+    assert GATES["electron-tests"]["cwd"] == "website/electron"
     installs = [
         command
         for command in data["setup"]
@@ -786,16 +756,19 @@ def test_setup_installs_the_electron_shell_packages_its_gate_requires():
     ), "the install must leave an existing node_modules alone"
 
 
-def test_the_website_install_is_checked_before_the_first_website_gate():
+def test_the_website_install_is_checked_before_every_website_gate():
     """A worktree installed before main added a package fails every website gate on
     that import, which reads as a defect in the branch. The install check names the
-    real cause, so it has to come first."""
-    gates = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))["gates"]
-    check = gates.index("python3 scripts/check_website_install.py")
-    website_gates = [
-        i for i, gate in enumerate(gates) if re.search(r"\bwebsite\b|--surface frontend", gate)
-    ]
-    assert website_gates and check < min(website_gates)
+    real cause, so each website gate needs it."""
+    website = {
+        gate_id
+        for gate_id, gate in GATES.items()
+        if gate.get("cwd", "").startswith("website") or "--prefix" in str(gate["cmd"])
+    }
+    assert len(website) >= 8
+    assert {
+        gate_id for gate_id in website if GATES[gate_id].get("needs") != "website-install"
+    } == set()
 
 
 # A whole-tree scan: CI's surface selector and the related-set checks read every
@@ -844,9 +817,7 @@ def test_floor_typechecks_the_way_ci_does():
     with 0 errors (measured: `-b` 0 errors in 0.3 s where `-p` and a cold run both
     reported 1822). `-p` re-hashes every program file, node_modules included.
     """
-    gates = "\n".join(
-        json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))["gates"]
-    )
+    gates = "\n".join(FLOOR)
     assert (
         TSC_APP_PROJECT in gates
     ), f"the gate floor no longer type-checks with `{TSC_APP_PROJECT}`"
@@ -882,7 +853,7 @@ def test_profile_runs_website_tools_from_the_locked_install():
     assert "npx" not in _shell_words("grep -oE 'npx eslint' ci.yml")
 
     data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
-    commands = data["setup"] + data["gates"]
+    commands = data["setup"] + FLOOR
     for command in commands:
         assert "npx" not in _shell_words(command), f"{command!r} lets npx pick the binary"
 
@@ -907,7 +878,7 @@ def test_profile_runs_website_tools_from_the_locked_install():
 def test_bundle_size_gate_ignores_the_stamp_manifest_an_earlier_build_left(tmp_path):
     """The bundle-size gate never builds from the stamp manifest an earlier build left.
 
-    In the floor, `npm --prefix website run build` runs first and leaves its auto
+    A developer's `npm run build` leaves its auto
     stamp manifest in `node_modules/.cache/kc-ui-auto/`. An analyze build that reads
     that copy stamps a bundle CI's Bundle Size Gate never builds, and fails outright
     once a stamped file changes after the earlier build. So the gate has to keep the
@@ -927,9 +898,8 @@ def test_bundle_size_gate_ignores_the_stamp_manifest_an_earlier_build_left(tmp_p
     `npm` runs the `website/package.json` script it is asked for, because a real
     `npm` would itself run under the fake `node`.
     """
-    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
-    gates = [gate for gate in data["gates"] if "vite.js build --mode analyze" in gate]
-    assert gates, "the profile has no analyze-build gate"
+    gates = [gate for gate in FLOOR if "vite.js build --mode analyze" in gate]
+    assert gates, "the floor has no analyze-build gate"
 
     def exercise_gate(gate, gate_number):
         gate_name = f"analyze gate {gate_number}: {gate}"
@@ -1026,10 +996,11 @@ def test_bundle_size_gate_ignores_the_stamp_manifest_an_earlier_build_left(tmp_p
 
         assert result.returncode == 0, f"{gate_name}: {result.stderr}"
         called = calls.read_text(encoding="utf-8").splitlines()
-        assert "vite.js build --mode analyze" in called[-3], f"{gate_name}: calls were {called!r}"
-        assert [call.split()[0] for call in called[-2:]] == [
+        assert "vite.js build --mode analyze" in called[-4], f"{gate_name}: calls were {called!r}"
+        assert [call.split()[0] for call in called[-3:]] == [
             "scripts/check-bundle-size.mjs",
             "scripts/check-chunk-cycles.mjs",
+            "scripts/check-en-catalog-split.mjs",
         ], f"{gate_name}: calls were {called!r}"
         assert (
             manifest.is_file()

@@ -124,7 +124,7 @@ async def _fire_dashboard_nudge(
     # slot's, so it spends no cycle and dispatches nothing until Resume all.
     from kiro_crew import crew_pause
 
-    if crew_pause.holds_slot(slot):
+    if crew_pause.holds_automatic(slot):
         return _delivery_result(wake_message, MonitorDispatchResult.BUSY)
     # A disabled app's slot takes no turn: stop the loop, for a disable this process
     # never saw in the request (``apps.app_loops``).
@@ -425,7 +425,7 @@ async def _start_dashboard_wake_turn(
     # that landed during the body's ledger read or the admission check holds it.
     # From here to the spawn nothing suspends, and a spawned turn is one Pause
     # all sees running and stops.
-    if crew_pause.holds_slot(slot):
+    if crew_pause.holds_automatic(slot):
         return MonitorDispatchResult.BUSY
     # Show nudge as a distinct "nudge" role message in the slot history.
     # The structured meta lets the dashboard render a compact cycle chip

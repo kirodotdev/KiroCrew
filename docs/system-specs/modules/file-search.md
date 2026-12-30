@@ -301,10 +301,12 @@ FLOOR of documents the budget did not reach, so "no matches" and "the search
 stopped" stay different facts. ripgrep's records are read on a thread through a
 bounded queue, because ripgrep prints nothing for a non-matching file and an
 inline read could not observe the deadline until it chose to speak; a record over
-`_GREP_RG_MAX_RECORD_BYTES` is skipped and marks the answer short rather than
-being truncated into invalid JSON; and a dead reader with an empty queue ends the
-search, since the end-of-stream sentinel is a non-blocking put that a full queue
-drops.
+`_GREP_RG_READ_LAST_BYTES` (64 KB) is read after everything else, the documents too,
+since a row is redacted whole before it is cut and a few long ones can use up the
+deadline; one over `_GREP_RG_MAX_RECORD_BYTES` (256 KB), or past 32 times that
+waiting together, is skipped and marks the answer short rather than being truncated
+into invalid JSON; and a dead reader with an empty queue ends the search, since the
+end-of-stream sentinel is a non-blocking put that a full queue drops.
 
 **Document extraction is deadline-bounded and re-parsed per request.** A
 document pass extracts `.docx`/`.pdf`/`.pptx`/`.xlsx`. The character cap bounds TEXT, not
@@ -317,6 +319,14 @@ of a document's text — deadline, mid-read failure, or the character cap — ma
 the answer `truncated`. There is no extraction cache: the shared 2 s budget
 already bounds what one keystroke can cost, and a cache keyed by content had to
 carry the partial-parse flag with it to stay honest.
+
+**`.docx`, `.pptx` and `.xlsx` are parsed out of process**
+(`kiro_crew.office_extract`, under the same `extractor` profile as a PDF): opening
+a workbook or parsing an XML part is one library call that no check inside it can
+end, so the child is ended at the request deadline. One child serves the whole
+document pass. A document whose child was stopped counts in `skipped_docs` and
+marks the answer `truncated`. Titles and rows come back unredacted, and the
+gateway redacts them.
 
 **`.pdf` is extracted out of process.** Extracting PDF text has no memory ceiling
 this process can enforce: `pdfplumber` exposes no length limit, and the allocation

@@ -224,7 +224,11 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
         _tier_spec_builtin_grant grant_spec_builtin
         """.split()),
     "gate_table": ("shell_rules", "gate_tier_problems"),
-    "safe_reads": ("screen_windows_linked_ancestors", "_note_validated_read_refusal"),
+    "safe_reads": (
+        "screen_windows_linked_ancestors",
+        "_note_validated_read_refusal",
+        "open_file_nolink",
+    ),
     "script_hooks": ("_script_hook_enabled_from", "_hook_path"),
     "tool_identity": ("ToolCall",),
     "hook_dispatch": ("hook_tool_input",),

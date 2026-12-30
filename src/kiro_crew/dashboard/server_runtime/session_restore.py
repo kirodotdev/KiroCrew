@@ -13,6 +13,7 @@ if TYPE_CHECKING:
         channel_slots,
         chat,
         logger,
+        shutdown_event,
         slot_retention,
     )
 
@@ -74,8 +75,16 @@ async def _restore_dashboard_sessions(
     reconciler_started = completed = False
     from kiro_crew.dashboard import boot_tabs, owed_tabs
 
+    log = state.conversation_log
+    if log is not None:
+        # No pass below searches every chat for its state line: that is done at the end.
+        from kiro_crew import history_state_places
+
+        history_state_places.search_later(log._dir)
     try:
         state.arm_slot_list_rebuild_deadline()
+        if log is not None:
+            await asyncio.to_thread(history_state_places.load, log._dir)
         from kiro_crew.shared_crew.wiring import prepare_gateway
 
         await prepare_gateway(state)
@@ -268,7 +277,21 @@ async def _restore_dashboard_sessions(
 
         # A crewmate thread the restore deferred is built once more after boot.
         schedule_member_slot_retry(state)
+        from kiro_crew.dashboard import decision_cards_gate
+
+        if decision_cards_gate.enabled():
+            from kiro_crew.dashboard import decision_cards_kept
+
+            # An answer that waited when the last run stopped is in its chat's queue first.
+            await decision_cards_kept.give_back_now(state)
         await drain_restored_parked_sends(state)
+
+        # A decision card the last run left ``sending`` is settled from its thread on disk.
+        # The store module loads only with the preview on.
+        if decision_cards_gate.enabled():
+            from kiro_crew.dashboard import decision_cards
+
+            decision_cards.schedule_settle(state, 0.0)
 
         if state._dynamic_cards is not None:
             state._dynamic_cards.seed_open_sessions()
@@ -309,3 +332,10 @@ async def _restore_dashboard_sessions(
                 state.end_restore_progress()
         else:
             owed_tabs.abort(state)
+        if log is not None:
+            _search = asyncio.create_task(
+                asyncio.to_thread(log.search_state_lines, shutdown_event.is_set),
+                name="state-line-search",
+            )
+            state._background_tasks.add(_search)
+            _search.add_done_callback(state._background_tasks.discard)

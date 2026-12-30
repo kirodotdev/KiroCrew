@@ -7142,7 +7142,7 @@
         "seed": "minimal",
         "members": [],
         "feature_flags": [],
-        "notes": "minimal leaves telemetry off, so the pane opens on 'Telemetry is off'. Stage before navigating: `KIROCREW_HOME=<lane home> kirocrew config set telemetry.enabled true` (applies live, no restart), send one chat turn (POST /api/chat {\"message\": \"hello\", \"slot\": \"starter\"}), then wait for the first metrics-*.jsonl shard under <lane home>/metrics (the exporter flushes every telemetry.export_interval_seconds, default 60). The next dashboard load opens the 'Performance metrics are on' notice; press Keep on. The pane then shows turn latency, the Latency/Startup tabs and the Instruments table."
+        "notes": "minimal leaves telemetry off, so the pane opens on 'Telemetry is off'. Stage before navigating: `KIROCREW_HOME=<lane home> kirocrew config set telemetry.enabled true` (applies live, no restart), send one chat turn (POST /api/chat {\"message\": \"hello\", \"slot\": \"starter\"}), then wait for the first metrics-*.jsonl.gz shard under <lane home>/metrics (the exporter flushes every telemetry.export_interval_seconds, default 60). The next dashboard load opens the 'Performance metrics are on' notice; press Keep on. The pane then shows turn latency, the Latency/Startup tabs and the Instruments table."
       },
       "runnable": "nightly",
       "estimated_steps": 2,

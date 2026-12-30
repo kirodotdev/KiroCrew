@@ -9,7 +9,7 @@ import { useEffect, useMemo } from 'react'
 import { api } from '../../api/client'
 import { failedWithNoData } from '../../api/queryState'
 import { readQueryAfterRenewal } from '../../api/readAfterRenewal'
-import { asFrontRead } from '../../api/readGate'
+import { asFrontRead, frontUntilRead } from '../../api/readGate'
 import { noteSendRevision } from '../../api/sendRace'
 import { editRuleViewer, type EditRuleViewer } from '../../api/editRule'
 import type { SendState } from '../../api/sharedCrew'
@@ -223,12 +223,14 @@ export function useSessionDecisions(sessionKey: string | null | undefined, enabl
 
 /** The session's send revision, read on open and after every reconnect (the
  *  socket's open invalidates `shared-crew`), then kept current by frames. The
- *  revision it reads is what this tab's next send is based on. */
+ *  revision it reads is what this tab's next send is based on, and a send pressed
+ *  before the first answer waits for it (`sendRevisionSeed`), so that first read goes
+ *  ahead of the thirty or so a page load has in line. */
 export function useSessionSendState(sessionKey: string | null | undefined, enabled = true) {
   const client = useQueryClient()
   const query = useQuery({
     queryKey: sharedCrewKeys.sendState(sessionKey ?? ''),
-    queryFn: () => api.sharedCrewSendState(sessionKey ?? ''),
+    queryFn: ctx => frontUntilRead(ctx, () => api.sharedCrewSendState(sessionKey ?? '')),
     structuralSharing: latestSendState,
     enabled: enabled && !!sessionKey,
     retry: false,

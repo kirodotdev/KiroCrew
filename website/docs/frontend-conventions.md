@@ -351,6 +351,7 @@ and every other concern has one owner under `components/markdown/`.
 | `markdown/contexts.ts` | every context the pipeline's modules share, each created once; the facade re-exports the six public ones (`MediaApprovedCtx` stays private to `markdown/remoteMedia.tsx`, which both provides and reads it) |
 | `markdown/linkTargets.ts`, `markdown/pathReferences.ts` | what a link or code span points at: artifact routes, unfurl eligibility, open sessions, sidebar folder paths (folder-chip resolution); path candidates, `file:line` suffixes, probe resolution and activation |
 | `markdown/linkAddressTip.tsx` | a link's address bubble: which links show their address (`linkAddress`), the hover pause, and stepping aside for an app's link-preview card |
+| `markdown/filePeek.tsx`, `markdown/filePeekRead.ts` | a file link's hover peek, behind `dashboard.feature_previews.link_peeks`: the hover panel (opens on a resting mouse or keyboard focus, never on a press; the pointer can cross into it), the lines around the `:line` reference as plain text with the path as footer, and the one windowed `/api/file-read` behind it (`filePeekWindow`, the react-query key and the read's deadline) |
 | `markdown/sanitize.ts` | the tag and attribute allowlist (`rehypeSanitize`) and `remarkVerbatimUnknownTags` |
 | `markdown/contentDirection.ts` | semantic direction for sanitized prose and technical text, and direction/language attributes forwarded by styled overrides |
 | `markdown/treeTransforms.ts` | fenced-code marking, block unwrapping, soft breaks, source positions, position-stable root keys |
@@ -433,6 +434,7 @@ so the panel's effects keep one order.
 | `useMarkdownPanelFileState.ts` | the file's knowledge-library and artifact-library state |
 | `MarkdownPanelBody.tsx` | the body's blocks: comment hint, missing-file banner, empty-diff notice, diff view, comment overlay, find bar |
 | `markdownPanelSourcePos.ts` | where a selection sits in the source (`resolveSourcePos`, `findCoords`) |
+| `markdownPanelFrontmatterAnchor.ts` | where a comment sits relative to the frontmatter strip: the part (and the strip field) a new comment records, and where a saved comment's quote is found again |
 | `useMarkdownPanelFind.ts` | the CSS Custom Highlight registry and preview find (Cmd+F) |
 | `useMarkdownPanelDisk.ts` | the disk truth (the panel's reads, the catch-up latch, the watch, the missing-file retry, the last-copy rescue) and the working-tree diff against HEAD |
 | `useImageBoxComments.tsx` | image box comments: the box draft and its typed text (`useImageBoxDraft`), and the host the rendered images read plus the box composer (`useImageBoxHost`) |
@@ -766,7 +768,9 @@ prose enters its tree only through `rehype-raw`. In the chain
 the two passes between `rehype-raw` and `rehypeSanitize` only mark and restructure
 the tree; they add no attribute the sanitizer would not judge. Every pass that injects
 elements of its own (the streaming effects, the redaction markers, the stable
-root keys) is appended after sanitize. Two fences take other paths: a widget
+root keys) is appended after sanitize. In a person's own message (`renderUserContent`) no raw
+HTML reaches that chain: `remarkLiteralHtml` turns it into the text that was
+typed. Two fences take other paths: a widget
 renders in `WidgetFrame`'s sandboxed iframe, and `MermaidBlock` inserts the SVG
 mermaid drew under `securityLevel: 'strict'`. The allowlist and the verbatim pass
 below live in `components/markdown/sanitize.ts`; the facade re-exports both, so a

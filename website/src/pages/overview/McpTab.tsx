@@ -38,7 +38,7 @@ import McpSwitchAllMenu from './McpSwitchAllMenu'
 import { McpOtherToolGrants } from './McpToolAlwaysAllow'
 import McpUnreadableFilesNotice from './McpUnreadableFilesNotice'
 import {
-  DEFAULT_PRESENCE, MCP_GROUPS, canCheck, disabledInSharedConfig, effectivePresence, hasPendingScopeChange, mcpAuthState, packageLeft,
+  DEFAULT_PRESENCE, MCP_CHANGE_NOTE_ID, MCP_GROUPS, canCheck, disabledInSharedConfig, effectivePresence, hasPendingScopeChange, mcpAuthState, packageLeft,
   mcpFix, mcpGroup, mcpReasonLine, mcpStatusKind, onlyInAgentConfig, pruneStagedScopes, pruneStagedTools, readingIsAged,
   type McpGroup, type McpStatusKind, type PendingChange, type ScopeKey,
 } from './mcpServerModel'
@@ -738,7 +738,7 @@ function McpTabBody({ added = [], onSaved, notApplied, onNotApplied, linkedServe
           <span className="text-[13px] text-text">{i18nT('pages.mcpServers.staged', { count: pendingCount })}</span>
           <span className="flex gap-2">
             <Btn onClick={discard} disabled={apply.isPending}>{i18nT('pages.overview.mcpTab.discard')}</Btn>
-            <Btn primary onClick={() => apply.mutate()} disabled={apply.isPending}>{i18nT(apply.isPending ? 'pages.overview.mcpTab.applying' : 'pages.overview.mcpTab.apply')}</Btn>
+            <Btn primary aria-describedby={MCP_CHANGE_NOTE_ID} onClick={() => apply.mutate()} disabled={apply.isPending}>{i18nT(apply.isPending ? 'pages.overview.mcpTab.applying' : 'pages.overview.mcpTab.apply')}</Btn>
           </span>
         </div>
       )}

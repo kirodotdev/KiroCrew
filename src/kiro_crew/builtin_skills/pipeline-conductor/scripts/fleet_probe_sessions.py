@@ -180,7 +180,7 @@ _KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
 
 def data_home() -> Path:
     env = os.environ.get("KIROCREW_HOME")
-    return Path(env) if env else Path.home() / ".kiro" / "crew"
+    return Path(env).expanduser() if env else Path.home() / ".kiro" / "crew"
 
 
 #: Attempts at the final rename on Windows, and the pause between them. The
@@ -234,6 +234,48 @@ def _text_of(entry: dict[str, Any]) -> str:
     return str(entry.get("text", ""))
 
 
+def _with_last_words(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*entries*, each reply that was cut at a tool call with its last words.
+
+    A later row carries them, as ``kiro_crew.history_late_results`` writes it; the
+    round-trip test pins this against the real writer.
+    """
+    replies: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        meta = entry.get("meta")
+        meta = meta if isinstance(meta, dict) else {}
+        tool = meta.get("crew_tool")
+        late = tool.get("late") if isinstance(tool, dict) else None
+        for item in late if isinstance(late, list) else ():
+            try:
+                reply, new = replies[item["mid"]], item["meta"]["row_text"]
+                reply["content"] = reply["content"][: new["at"]] + new["text"]
+            except (KeyError, TypeError):
+                continue  # for a tool row, or for a row before the window
+        if entry.get("role") == "assistant" and isinstance(meta.get("mid"), str):
+            replies[meta["mid"]] = entry
+    return entries
+
+
+def _last_rows(raw: bytes, max_bytes: int) -> list[bytes]:
+    """The last whole lines of *raw* that fit in *max_bytes*, oldest first.
+
+    Metadata lines are left out and do not count: a chat's changed state is a line of its
+    own, and many of them after an error must not push the error out.
+    """
+    lines: list[bytes] = []
+    end = len(raw)
+    while end > 0:
+        begin = raw.rfind(b"\n", 0, end - 1) + 1
+        if not raw.startswith(b'{"_type": "metadata"', begin):
+            max_bytes -= end - begin
+            if max_bytes < 0:
+                break
+            lines.append(raw[begin:end])
+        end = begin
+    return lines[::-1]
+
+
 def _tail_entries(path: Path, max_bytes: int) -> tuple[list[dict[str, Any]], int | None]:
     """Parse the tail window, and report how many rows the SESSION has produced.
 
@@ -256,17 +298,17 @@ def _tail_entries(path: Path, max_bytes: int) -> tuple[list[dict[str, Any]], int
         raw = path.read_bytes()
     except OSError:
         return [], None
-    window = raw[-max_bytes:] if len(raw) > max_bytes else raw
     entries: list[dict[str, Any]] = []
-    for line in window.splitlines():
+    for line in _last_rows(raw, max_bytes):
         try:
             parsed = json.loads(line)
         except Exception:
-            continue  # a truncated first line is expected when tailing
-        if isinstance(parsed, dict):
+            continue
+        # A metadata line is not a row, on line 0 or later with the chat's changed state.
+        if isinstance(parsed, dict) and parsed.get("_type") != "metadata":
             entries.append(parsed)
     produced = _count_own_rows(raw)
-    return entries, (produced - 1 if produced else None)
+    return _with_last_words(entries), (produced - 1 if produced else None)
 
 
 #: The roles of the rows a turn writes as it runs, tool rows included.

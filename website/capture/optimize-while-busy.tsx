@@ -8,6 +8,7 @@
  *   QUEUE       a turn runs, a draft        -> Queue message; Optimize in the "+" menu
  *   STEER       a turn runs, a draft, steer -> the steer/queue split; Optimize in "+"
  *   STOP        a turn runs, no draft       -> Stop; Optimize in "+" (disabled)
+ *   OPENING     a new chat is being made    -> Send held, with the reason above the draft
  *
  *   ?theme=dark|light
  */
@@ -19,6 +20,7 @@ import { MemoryRouter } from 'react-router-dom'
 
 import ChatInput from '../src/components/ChatInput'
 import { initI18n } from '../src/i18n/all'
+import { i18nT } from '../src/i18n/t'
 import { store } from '../src/store'
 import { setActiveSlot } from '../src/store/chatSlice'
 import '../src/index.css'
@@ -39,6 +41,7 @@ type Episode = {
   draft: string
   steer: boolean
   caption: string
+  opening?: boolean
 }
 
 const EPISODES: Episode[] = [
@@ -46,6 +49,7 @@ const EPISODES: Episode[] = [
   { id: 'queue', running: true, draft: DRAFT, steer: false, caption: 'TURN RUNNING — a draft typed, sends queue' },
   { id: 'steer', running: true, draft: DRAFT, steer: true, caption: 'TURN RUNNING — a draft typed, steer or queue' },
   { id: 'stop', running: true, draft: '', steer: false, caption: 'TURN RUNNING — empty composer' },
+  { id: 'opening', running: false, draft: DRAFT, steer: false, caption: 'NEW CHAT ON ITS WAY — a draft typed', opening: true },
 ]
 
 function Label({ children }: { children: string }) {
@@ -80,6 +84,8 @@ function Row({ episode }: { episode: Episode }) {
         canSteer={episode.steer}
         onSteer={episode.steer ? () => {} : undefined}
         onUploadFiles={() => {}}
+        holdSend={episode.opening}
+        holdSendReason={episode.opening ? i18nT('pages.chatSidebar.creating') : undefined}
       />
     </div>
   )

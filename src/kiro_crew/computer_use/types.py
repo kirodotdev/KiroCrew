@@ -55,6 +55,13 @@ from kiro_crew.computer_use.types_cursor_motion import (  # noqa: F401 - re-expo
     STRAIGHT_C2_FRACTION,
     STRAIGHT_MOVE_DISTANCE,
 )
+from kiro_crew.computer_use.types_screenshot import (  # noqa: F401 - re-exported for importers
+    DEFAULT_ATTACH_SCREENSHOT,
+    DEFAULT_SCREENSHOT_JPEG_QUALITY,
+    DEFAULT_SCREENSHOT_MAX_PX,
+    MAX_SCREENSHOT_MAX_PX,
+    MIN_SCREENSHOT_MAX_PX,
+)
 from kiro_crew.computer_use.types_tools import (  # noqa: F401 - re-exported for importers
     ALL_TOOLS,
     CLICK_METHOD_ACCESSIBILITY,
@@ -347,26 +354,7 @@ MAX_INDEXED_APPS = 8
 #: Sessions a :class:`TurnFence` remembers, the one whose turn is the oldest dropped first.
 MAX_FENCED_SESSIONS = 4096
 
-# ── Screenshot ──
-# Computer use does NOT inherit browse's 1920/q70: the tree is the primary
-# channel and the image corroboration, so 1280/q55 (fully legible; ~1k vision
-# tokens, ~8.3k as base64 text) is the trade. Read, it stays in the history.
-DEFAULT_ATTACH_SCREENSHOT = True
-DEFAULT_SCREENSHOT_MAX_PX = 1280
-DEFAULT_SCREENSHOT_JPEG_QUALITY = 55
-MIN_SCREENSHOT_MAX_PX = 320
-# Ceiling deliberately equal to the inline-image cap (kiro_crew.imaging
-# MAX_IMAGE_EDGE_PX), NOT to any display resolution. A capture is written to
-# disk and its path is advertised back to the agent (see render.py's
-# SCREENSHOT_NOTE), so the agent can open it with the native read tool -- and
-# the provider rejects the ENTIRE request once a many-image conversation
-# carries any image over that cap. Because history is replayed every turn, one
-# oversized capture wedges every later turn, not just its own. A ceiling above
-# the cap therefore lets a configured value guarantee session death later,
-# while looking fine in a short session that has not yet accumulated enough
-# images to count as many-image -- the worst possible split between cause and
-# symptom. Raising it back is not a knob, it is a trap.
-MAX_SCREENSHOT_MAX_PX = 2000
+# ── Screenshot ── (defaults and bounds: ``types_screenshot``, re-exported above)
 SCREENSHOT_DIR_NAME = "kirocrew-computer-shots"
 SCREENSHOT_FILE_PREFIX = "shot-"
 SCREENSHOT_FILE_SUFFIX = ".jpeg"
@@ -1251,6 +1239,9 @@ class ElementRec:
     #: Windows: where the breadth-first walk reached this element, wrappers counted.
     #: The element lookup walks to it. -1 for a record no Windows walk made.
     walk_position: int = -1
+    #: Windows: which child it is at every level below the window, in the app's own order.
+    #: A scrolled long list reads other rows at the same ``walk_position``.
+    walk_place: tuple[int, ...] = ()
     #: Windows: the indices of the listed containers above this element, nearest first.
     containers: tuple[int, ...] = ()
     #: Keys of the title and the value the app gave (``render.known_by``), when those here

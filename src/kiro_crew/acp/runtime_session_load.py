@@ -13,7 +13,7 @@ Instance fields written: ``_load_replay_frames``, ``_parked_copies``, ``_session
 Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
 ``_agent_version``, ``_can_load_session``, ``_crew_agent``, ``_expect_mcp_reports``,
 ``_fold_mcp_frame``, ``_hold_project_servers``, ``_host_sends_mcp_init``, ``_initialized``,
-``_kas_host_auth``,
+``_kas_host_auth``, ``_kas_sign_in_not_renewed``,
 ``_kas_served_token_digest``, ``_kas_telemetry_sent``, ``_mcp_gateway_overlay``,
 ``_mcp_switched_off``, ``_model``, ``_open_mcp_report``, ``_park_in_start_agent``, ``_pid``,
 ``_pool_lookup``, ``_record_keeping_sessions``, ``_record_tree_in_background``,
@@ -45,7 +45,7 @@ from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_mode
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_background_jobs import jobs_settings, kas_jobs_on, moves_long_calls
 from kiro_crew.acp.kas_client_secret import client_credentials_names
-from kiro_crew.acp.kas_host_auth import sign_in_refused
+from kiro_crew.acp.kas_host_auth import HostSignInNotRenewed, sign_in_refused
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, parking_load
 from kiro_crew.acp.mcp_projection_fingerprint import McpProjectionUnchanged, projection_fingerprint
@@ -1333,10 +1333,16 @@ async def _wait_managed_mcp(
                 # is a sign-in problem, not a transient one: say so now rather
                 # than let the retry ladder meet the same wall. Only Crew-owned
                 # auth can be checked here; kiro-cli owns a cli-owned relay's.
-                if self._kas_host_auth and await sign_in_refused(
-                    self._kas_served_token_digest,
-                    bundle=bool(getattr(self.kas_spawn_route, "bundle", False)),
-                ):
+                not_renewed = self._kas_sign_in_not_renewed
+                blocked = False  # The check renews again, and raises while the rule holds.
+                try:
+                    dead = self._kas_host_auth and await sign_in_refused(
+                        self._kas_served_token_digest,
+                        bundle=bool(getattr(self.kas_spawn_route, "bundle", False)),
+                    )
+                except HostSignInNotRenewed as renewal:
+                    dead, not_renewed, blocked = False, True, renewal.organization_blocked
+                if dead:
                     raise AcpAuthRequired(
                         host_auth.signed_out_message(self.acp_backend, route=self.kas_spawn_route),
                         backend=self.acp_backend,
@@ -1344,6 +1350,11 @@ async def _wait_managed_mcp(
                 # The host reads them once per process. One that serves another
                 # session outlives this failed start, and the next would meet it again.
                 exc.new_start_reads_again = not (set(self._session_queues) - {handle.session_id})
+                if not_renewed:
+                    # The engine had no token Kiro takes to read them with. Say that instead.
+                    text, tag = host_auth.renewal_failure(blocked)
+                    setattr(exc, tag, True)
+                    exc.args = (text,)
                 raise
             except AcpRuntimeError as exc:
                 # Not a fault of Crew's servers when the engine refused to start

@@ -109,18 +109,17 @@ COMMENT_HISTORY_BASE_REF=origin/main python3 scripts/check_comment_history.py
 
 ## The lint pitfalls
 
-The blocking gates are black (baselined), the subprocess-encoding gate (baselined), the comment-history gate (diff-scoped), isort, flake8 and mypy. Run them before
+The blocking gates are black (baselined), the subprocess-encoding gate (baselined), the comment-history gate (diff-scoped), isort, flake8 and mypy. Run them, with
+the other checks CI runs on your diff and the tests related to it, before
 committing:
 
 ```bash
-python3 scripts/check_black_formatting.py && python3 scripts/check_subprocess_encoding.py
-COMMENT_HISTORY_BASE_REF=origin/main python3 scripts/check_comment_history.py && isort src/kiro_crew test conftest.py xdist_budget.py
-flake8 src/kiro_crew test conftest.py xdist_budget.py && mypy src/kiro_crew
-python3 scripts/local-gate.py
+python3 src/kiro_crew/builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/pre_push_gate.py --working-tree
 ```
 
-The last line runs the tests related to your diff, not the full suite -- that is
-CI's job (`local-gate.py --full` exists for a human who wants it locally).
+Use the Python of your development environment, which has the pinned tools. It never runs the full suite: that is CI's job (`scripts/local-gate.py --full`
+exists for a human who wants it locally). `isort <file>` and
+`black --target-version py310 <file>` fix what it reports.
 
 `black --check` cannot be run bare: hundreds of files under `src/` and `test/`
 predate any enforcement, so a repo-wide run reformats far more than your change.
@@ -131,11 +130,10 @@ ever shrinks. Prune with `python3 scripts/check_black_formatting.py
 `pyproject.toml` pin (`black==26.10.1`). The read-only check does not need the pin. Format what you touched with
 `black --target-version py310 <paths>`, never the whole tree.
 
-**On macOS, run `mypy --platform linux src/kiro_crew`.** CI type-checks on Linux, and
-typeshed guards `os.listxattr` / `getxattr` / `setxattr` behind
-`sys.platform == "linux"` even though macOS has them. A bare local run therefore
-reports errors in files you did not touch, and — the half that matters — it MISSES the
-Linux-only errors CI fails on, so a clean local run is a false green.
+**mypy checks for Linux on every system.** `pyproject.toml` sets `platform = "linux"`,
+which is what CI checks: typeshed guards `os.listxattr` / `getxattr` / `setxattr` behind
+`sys.platform == "linux"` even though macOS has them. Do not pass another `--platform`: such
+a run reports errors in files you did not touch and misses the ones CI fails on.
 
 | Gate | Rule | Detail |
 |---|---|---|

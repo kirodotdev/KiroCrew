@@ -9,7 +9,7 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_active_session_keys``, ``_app_starter``, ``_changed_script_alert``,
+Instance fields written: ``_active_session_keys``, ``_app_hook_runner``, ``_app_starter``, ``_changed_script_alert``,
 ``_finished_session_keys``, ``_interrupt_alert``, ``_push_refresh``, ``_run_ending_alert``,
 ``_timeout_alert``.
 
@@ -274,6 +274,16 @@ def set_app_starter(self: CronService, cb: Any) -> None:
     self._app_starter = cb
 
 
+def set_app_hook_runner(self: CronService, cb: Any) -> None:
+    """Set ``cb(job, event)``, what a hook job's run awaits to call its app's hook.
+
+    Only the gateway sets it: it is the one process that starts apps, so a hook job run
+    by any other cron service fails, saying it runs in the gateway (``run_execution``).
+    The runner records the run's failure itself, and returns normally on success.
+    """
+    self._app_hook_runner = cb
+
+
 def set_changed_script_alert(self: CronService, cb: Any) -> None:
     """Set the coroutine function ``cb(job, reason)`` that tells the owner a page
     refresh script changed, for a change found outside a run (``report_changed_script_async``)."""
@@ -313,7 +323,7 @@ def set_interrupt_alert(self: CronService, cb: Any) -> None:
 
 #: ``trigger_run(refusal=)``: a run of the job holds its claim.
 RUN_REFUSED_RUNNING = "running"
-#: ``trigger_run(refusal=)``: a restart's committed hold refuses every new claim.
+#: ``trigger_run(refusal=)``: a restart's committed hold, or a stop, refuses every new claim.
 RUN_REFUSED_HELD = "held"
 
 
@@ -333,7 +343,8 @@ def trigger_run(
     :data:`RUN_REFUSED_HELD` (a restart holds every claim), so a caller that says why
     reads it from the decision itself.
 
-    Claims are held while a restart's committed hold stands (:meth:`hold_claims`).
+    Claims are held while a restart's committed hold stands (:meth:`hold_claims`), and
+    from the start of ``stop()`` until the service starts again.
 
     *initiator*, the fair-admission budget key the request that asked for the run is
     charged to, is kept on its claim, so fair admission charges the run to it.
@@ -347,7 +358,7 @@ def trigger_run(
     would orphan the first one's task handle.
     """
     self.discard_finished_run(job_id)
-    if self.is_running(job_id) or self._claims_held is True:
+    if self.is_running(job_id) or self._claims_held is True or self._stopped is True:
         if refusal is not None:
             refusal.append(RUN_REFUSED_RUNNING if self.is_running(job_id) else RUN_REFUSED_HELD)
         return False
@@ -386,7 +397,7 @@ def run_job(
     the refreshed store resolves, or the claim is released and nothing runs:
     the app SDK's own ownership check read the cache, not the store.
     """
-    if job_id in self._claims or self._claims_held:
+    if job_id in self._claims or self._claims_held or self._stopped:
         return _manual_run_refused()
     claim = self._claim_run(job_id, "manual", initiator)
     return self._run_claimed_manual(job_id, claim, expected_owner)

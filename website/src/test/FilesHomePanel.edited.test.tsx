@@ -67,6 +67,9 @@ describe('FilesHomePanel Edited view', () => {
       expect.stringContaining('notes.md'),
       expect.stringContaining('old.txt'),
     ])
+    expect(rows[0].querySelector('.lucide-file-code')).toHaveClass('shrink-0', 'opacity-60')
+    expect(rows[0].querySelector('.lucide-file-code')).toHaveAttribute('width', '14')
+    expect(rows[1].querySelector('.lucide-file-text')).toBeInTheDocument()
     // Inside the project the folder is relative; outside it is absolute.
     expect(rows[0]).toHaveTextContent('src')
     expect(rows[1]).toHaveTextContent('/elsewhere')

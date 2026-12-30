@@ -34,16 +34,20 @@ if TYPE_CHECKING:
         _GREP_RG_OVERSIZE,
         _GREP_RG_POLL_SECS,
         _GREP_RG_QUEUE_LINES,
+        _GREP_RG_READ_LAST_BYTES,
         _GREP_RG_TEARDOWN_SECS,
         _GREP_ROW_DEADLINE_STRIDE,
+        _GREP_SHEET_TITLE_CHARS,
         _GREP_TIME_BUDGET_SECS,
         _SHEET_MAX_EXPANDED_BYTES,
         _SHEET_MAX_MEMBERS,
         _WALK_SKIP_DIRS,
         FileTooLargeError,
+        OfficeExtractor,
+        OfficeParseFailed,
+        OfficeParseStopped,
         PdfExtraction,
         SandboxUnavailableError,
-        ZipInventoryRejected,
         _DocSegments,
         _is_live_memory_store_file,
         _PathProbeBusy,
@@ -62,7 +66,6 @@ if TYPE_CHECKING:
         platform_compat,
         popen_limited,
         read_bounded_json,
-        read_workbook_rows,
         redact,
         redact_log_via_context,
         redact_path_segments,
@@ -70,6 +73,7 @@ if TYPE_CHECKING:
         safe_read_prefix,
         sandbox_credential_targets,
         validate_provider_executable,
+        workbook_rows,
         wrap_argv,
     )
 
@@ -352,7 +356,9 @@ def _grep_rg_hit_of(record_line: str, query: str = "") -> dict | None:
     return _grep_hit(path, int(data.get("line_number", 0)), text, query=query)
 
 
-def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] | None:
+def _grep_rg(
+    root: str, query: str, deadline: float, late: list[str] | None = None
+) -> tuple[list[dict], bool] | None:
     """Text pass through ``rg --json``, or None when ripgrep produced no verdict.
 
     None is the "fall back to python" signal: a missing binary, a failed spawn
@@ -366,6 +372,9 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
     ``_GREP_MAX_RESULTS``. Buffering the whole output would bound memory only by
     how many files match: neither ``--max-count`` nor ``--max-filesize`` bounds
     the COUNT of records.
+
+    A record over ``_GREP_RG_READ_LAST_BYTES`` goes unread into *late*, for the
+    caller to read after everything else; without *late* it is skipped.
     """
     executable = _grep_rg_executable()
     if executable is None:
@@ -415,10 +424,16 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
         def _drain() -> None:
             try:
                 for line in stdout:
-                    if len(line) > _GREP_RG_MAX_RECORD_BYTES:
+                    if len(line) <= _GREP_RG_READ_LAST_BYTES:
+                        queued.put(line)
+                    elif (
+                        late is not None
+                        and len(line) <= _GREP_RG_MAX_RECORD_BYTES
+                        and sum(map(len, late), len(line)) <= 32 * _GREP_RG_MAX_RECORD_BYTES
+                    ):
+                        late.append(line)
+                    else:
                         queued.put(_GREP_RG_OVERSIZE)  # reported short, not dropped
-                        continue
-                    queued.put(line)
             except Exception:  # the pipe closing under a kill is expected
                 pass
             finally:
@@ -493,7 +508,7 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
         return None
     if oversize:
         logger.warning("file_grep: skipped %s oversize rg record(s)", oversize)
-    return out, bool(oversize)
+    return out, bool(oversize or (late and code < 0))
 
 
 def _text_as_ripgrep_reads(raw: bytes) -> str | None:
@@ -584,40 +599,44 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
     return out, False
 
 
-def _grep_xlsx_segments(data: bytes, path: str, deadline: float) -> _DocSegments:
+def _grep_xlsx_segments(
+    data: bytes, path: str, deadline: float, office: OfficeExtractor | None = None
+) -> _DocSegments:
     """One workbook as ``("Sheet1 · row 12", row text)`` segments, cells joined by tabs.
 
     The walk is :func:`kiro_crew.workbook_rows.read_workbook_rows`, the one the
-    Knowledge Library reads workbooks with: it vets the archive against the sheet
+    Knowledge Library reads workbooks with, run in the parser child: it vets the archive against the sheet
     endpoint's own ceilings before openpyxl sees the bytes, builds each row inside
     ``_GREP_DOC_MAX_CHARS`` and watches the deadline, which the character cap
     cannot see on a workbook of millions of empty rows. A refused or unreadable
     workbook is a settled answer, not a short read. Rows read before a mid-read
     failure are real and kept, and the answer says it is short. Each sheet title
-    is redacted whole before the walk bounds it for the row labels, because a
+    is redacted whole before it is bounded for the row labels, because a
     token cut short matches no pattern and ``_grep_hit`` would pass the cut piece.
     """
     from kiro_crew.security import redact as redact_composed
 
     try:
-        walk = read_workbook_rows(
-            io.BytesIO(data),
+        walk = workbook_rows(
+            data,
             deadline=deadline,
+            office=office,
             max_chars=_GREP_DOC_MAX_CHARS,
-            separator="\t",
             stride=_GREP_ROW_DEADLINE_STRIDE,
-            scrub_title=redact_composed,
             max_members=_SHEET_MAX_MEMBERS,
             max_expanded_bytes=_SHEET_MAX_EXPANDED_BYTES,
         )
-    except (ZipInventoryRejected, ImportError):
-        return (), True  # refused by policy, or no reader installed
-    except Exception:
-        logger.warning("file_grep: cannot read workbook %s", path, exc_info=True)
+    except OfficeParseFailed as exc:  # refused by policy, no reader installed, or not a workbook
+        logger.warning("file_grep: cannot read workbook %s: %s", path, exc)
         return (), True
-    if walk.failure is not None:
-        logger.warning("file_grep: workbook %s failed mid-read", path, exc_info=walk.failure)
-    return tuple(walk.rows), not walk.cut and walk.failure is None
+    if walk["failure"] is not None:
+        logger.warning("file_grep: workbook %s failed mid-read: %s", path, walk["failure"])
+    titles = [redact_composed(title)[:_GREP_SHEET_TITLE_CHARS] for title in walk["titles"]]
+    segments = []
+    for label, text in walk["rows"]:
+        sheet, _, row = label.partition(" ")
+        segments.append((f"{titles[int(sheet)]} {row}", text))
+    return tuple(segments), not walk["cut"] and walk["failure"] is None
 
 
 def _grep_pdf_segments(data: bytes, path: str, deadline: float) -> PdfExtraction:
@@ -635,31 +654,36 @@ def _grep_pdf_segments(data: bytes, path: str, deadline: float) -> PdfExtraction
     return outcome
 
 
-def _grep_doc_segments(data: bytes, path: str, ext: str, deadline: float) -> _DocSegments:
+def _grep_doc_segments(
+    data: bytes, path: str, ext: str, deadline: float, office: OfficeExtractor | None = None
+) -> _DocSegments:
     """Extract already-authorized document bytes as ``(label, text)`` segments.
 
     The label stands in for a line number: ``slide 7`` for a deck, ``Sheet1 · row
     12`` for a worksheet, ``page 3`` for a PDF. A Word file gets an EMPTY label --
     its paragraphs carry no location a reader could navigate to.
 
-    Parsers receive only ``BytesIO``, so none can reopen the path after the
+    Parsers receive only the bytes, so none can reopen the path after the
     safe-read identity check. ``.docx``/``.pptx`` go through
-    :func:`kiro_crew.doc_parser.extract_text`, already hardened against zip bombs
+    :func:`kiro_crew.office_extract.extract_text`, already hardened against zip bombs
     and entity expansion. Its text is requested one character PAST the cap:
     coming back longer is the only way to tell a document cut at the cap from one
     that ended there.
 
-    ``.pdf`` is not handled here: its extractor runs out of process and can be
-    STOPPED rather than merely cut short, which ``_grep_docs`` counts as a skip.
+    A parser child its ceiling STOPPED raises ``OfficeParseStopped``, which
+    ``_grep_docs`` counts as a skip. ``.pdf`` is not handled here: its extractor
+    reports the same stop in its outcome.
     """
     if ext == ".xlsx":
-        return _grep_xlsx_segments(data, path, deadline)
+        return _grep_xlsx_segments(data, path, deadline, office)
     text = extract_text(
         path,
         filename=os.path.basename(path),
         max_chars=_GREP_DOC_MAX_CHARS + 1,
         fileobj=io.BytesIO(data),
         canonical_gate=True,
+        deadline=deadline,
+        office=office,
     )
     whole = len(text) <= _GREP_DOC_MAX_CHARS
     if not text:
@@ -680,8 +704,8 @@ def _grep_doc_segments(data: bytes, path: str, ext: str, deadline: float) -> _Do
 def _grep_docs(root: str, query: str, deadline: float, taken: int) -> tuple[list[dict], int, bool]:
     """Document pass: (hits, documents skipped, truncated).
 
-    A document is skipped when it is over the byte cap or when the PDF
-    extractor child was stopped by its ceiling (memory, CPU, the deadline) --
+    A document is skipped when it is over the byte cap or when its
+    parser child was stopped by its ceiling (memory, CPU, the deadline) --
     either way its text was never read, and the answer is marked partial.
 
     Runs AFTER the text pass inside the SAME deadline, so a tree of large
@@ -691,6 +715,16 @@ def _grep_docs(root: str, query: str, deadline: float, taken: int) -> tuple[list
     hold a transfer worker for up to ``_GREP_MAX_DIRS_VISITED`` directories after
     the budget was gone.
     """
+    # One parser child for the whole pass: a start per document would spend the
+    # budget on interpreters.
+    with OfficeExtractor() as office:
+        return _grep_docs_walk(root, query, deadline, taken, office)
+
+
+def _grep_docs_walk(
+    root: str, query: str, deadline: float, taken: int, office: OfficeExtractor
+) -> tuple[list[dict], int, bool]:
+    """:func:`_grep_docs`' walk, its Office documents parsed by *office*."""
     pattern = re.compile(re.escape(query), re.IGNORECASE)
     out: list[dict] = []
     skipped = 0
@@ -749,7 +783,13 @@ def _grep_docs(root: str, query: str, deadline: float, taken: int) -> tuple[list
                 segments = pdf.segments
                 whole = pdf.failure is not None or not pdf.truncated
             else:
-                segments, whole = _grep_doc_segments(data, full, ext, deadline)
+                try:
+                    segments, whole = _grep_doc_segments(data, full, ext, deadline, office)
+                except OfficeParseStopped as stopped:
+                    logger.warning("file_grep: %s skipped: parser %s", full, stopped.kind)
+                    skipped += 1
+                    doc_truncated = True
+                    continue
             if not whole:
                 doc_truncated = True
             for label, text in segments:
@@ -850,15 +890,26 @@ async def api_file_grep(request: web.Request) -> web.Response:
     def _search() -> tuple[list[dict], bool, str, int]:
         """The whole search on one transfer worker. Blocking by construction."""
         deadline = time.monotonic() + _GREP_TIME_BUDGET_SECS
-        attempt = _grep_rg(root, query, deadline)
+        late: list[str] = []
+        attempt = _grep_rg(root, query, deadline, late)
         if attempt is None:
-            engine = "python"
+            # Also after an rg error with long records alone: with no ordinary row this
+            # engine answers whole, and it lists long lines itself, so *late* would
+            # only repeat its rows.
+            engine, late = "python", []
             results, truncated = _grep_python(root, query, deadline)
         else:
             engine = "rg"
             results, truncated = attempt
         doc_hits, skipped, doc_truncated = _grep_docs(root, query, deadline, len(results))
-        return results + doc_hits, truncated or doc_truncated, engine, skipped
+        results, truncated = results + doc_hits, truncated or doc_truncated
+        for record_line in late:
+            if len(results) >= _GREP_MAX_RESULTS or time.monotonic() >= deadline:
+                return results, True, engine, skipped
+            hit = _grep_rg_hit_of(record_line, query)
+            if hit is not None:
+                results.append(hit)
+        return results, truncated, engine, skipped
 
     try:
         results, truncated, engine, skipped_docs = await _run_path_probe(
