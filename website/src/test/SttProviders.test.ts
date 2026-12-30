@@ -221,6 +221,7 @@ describe('a streaming session that failed', () => {
     // `duplex_failed` and the codes of a start refused come from `lib/duplexVoice.ts`, for the desktop agent panel alone.
     // An omission renders the backend's English sentence.
     expect(Object.keys(STREAM_ERROR_CODE_KEY).sort()).toEqual([
+      'duplex_account_waits',
       'duplex_failed',
       'duplex_no_answer',
       'duplex_no_permission',

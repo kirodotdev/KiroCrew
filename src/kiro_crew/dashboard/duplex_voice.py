@@ -25,6 +25,7 @@ from aiohttp import WSMsgType, web
 from kiro_crew.dashboard.stt_stream_endpointer import _VadEndpointer
 from kiro_crew.platform.context import redact_via_context
 from kiro_crew.platform.interfaces import (
+    DUPLEX_ACCOUNT_WAITS,
     DUPLEX_NO_ANSWER,
     DUPLEX_NO_PERMISSION,
     DUPLEX_NOT_READY,
@@ -66,7 +67,9 @@ CODE_REVOKED = "duplex_provider_changed"
 #: What listening itself needs is off.
 CODE_OFF = "duplex_off"
 #: Why a provider did not start, where the page has words for it.
-START_CODES = frozenset({DUPLEX_NOT_READY, DUPLEX_NO_PERMISSION, DUPLEX_NO_ANSWER})
+START_CODES = frozenset(
+    {DUPLEX_NOT_READY, DUPLEX_NO_PERMISSION, DUPLEX_NO_ANSWER, DUPLEX_ACCOUNT_WAITS}
+)
 
 SAID_DONE = "done"
 SAID_INTERRUPTED = "interrupted"

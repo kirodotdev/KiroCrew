@@ -264,6 +264,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # Compared with the store's by the merge and the reaper, so a resume
         # issued mid-run is not written back over.
         job.auto_paused_at_start = job.auto_paused
+        job.routine_at_start = job.works_in_apps
         # Counted before the jitter sleep, so a run cancelled in jitter still
         # counts. ``script`` and ``command`` cost no tokens; ``agent`` does.
         kind = job_kind(job)
@@ -346,6 +347,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 exec_started_at,
                 run=claim.marker_run,
                 trigger=trigger,
+                routine=job.routine_at_start,
             )
         )
         marker_phase = "running"
@@ -428,7 +430,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             # drain an absent id, which it drops. A FAILED run is parked
             # instead, by the auto-pause in the held run record.
             if one_shot_consume_owed(terminal, self.get_job(terminal.id)):
-                self.defer_removal(terminal.id, terminal.schedule)
+                self.defer_removal(terminal.id, terminal)
         self._runs.release(job.id, claim)
         try:
             if self._push_refresh:
@@ -450,6 +452,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                         run=claim.marker_run,
                         trigger=trigger,
                         phase=marker_phase,
+                        routine=terminal.routine_at_start,
                         notice=cron_inflight.CutRunNotice(
                             dispatched=claim.outcome_reset,
                             silent=terminal.silent,

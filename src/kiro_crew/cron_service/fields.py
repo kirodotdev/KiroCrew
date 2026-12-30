@@ -1017,7 +1017,10 @@ def apply_job_update(
         job.schedule = CronSchedule(kind="every", every_secs=int(kwargs["every_secs"]))
         job.delete_after_run = False
     if job.works_in_apps and _asked_for(job) != asked_for:
+        from kiro_crew.cron_service.auto_vouch import without_edited_note
+
         job.end_routine()
+        job.last_error = without_edited_note(job.last_error)  # said by ``routine_ended``
 
 
 def refuse_policy_denied_auto(approval_mode: str) -> None:

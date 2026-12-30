@@ -248,6 +248,7 @@ export const STREAM_ERROR_CODE_KEY: Record<string, string> = {
   duplex_not_ready: 'desktopAgent.panel.live_voice_not_ready',
   duplex_no_permission: 'desktopAgent.panel.live_voice_no_permission',
   duplex_no_answer: 'desktopAgent.panel.live_voice_no_answer',
+  duplex_account_waits: 'desktopAgent.panel.live_voice_account_waits',
 }
 
 /**
