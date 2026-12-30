@@ -230,8 +230,8 @@ class _Entry(_main._Entry):
 
     def takes_start(self, now: float) -> bool:
         """Whether the arriving start may begin here now: fewer than :data:`START_BURST` starts
-        in flight, and few enough of their MCP servers still connecting
-        (``engine_start_load_fabric.SERVERS_AHEAD``)."""
+        in flight, and few enough of their MCP servers still connecting, or slow ones
+        nearly done (``engine_start_load_fabric.StartLoad.takes``)."""
         return self.starting(now) < start_burst() and self.load.takes(now)
 
 
@@ -644,7 +644,7 @@ class FabricRuntimeOwnership(_main.RuntimeOwnership):
         entry = self._by_lease.get(lease) if lease else None
         if entry is not None and lease:
             entry.minted_at.pop(lease, None)
-            entry.load.session_up(lease, report, self._wake_place_waiters, also)
+            entry.load.session_up(lease, report, self._wake_place_waiters, also, now=_now())
         self._wake_place_waiters()
 
     def close_to_joins(self, pid: int) -> int:

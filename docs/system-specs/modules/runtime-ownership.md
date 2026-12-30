@@ -707,6 +707,11 @@ KAS rebuilds a session's tool list, context estimate and search index on that on
 thread each time one of its servers connects, and nothing merges those rebuilds: a
 chat with 28 servers of 15 tools kept the thread busy 4 to 5 s, so seven such chats
 opened together waited for each other. At about 0.14 s a server, 36 are about 5 s.
+Servers that start slowly hold the next chat up longer than that: KAS connects four at a
+time for all the sessions of a process, so a chat that joins behind 30 servers of 3 s each
+has none of its own tools for 25 s. So a start also passes over an engine where its servers
+would wait more than 5 s for a slot, at the speed the ones ahead came up so far
+(`StartLoad.queue_secs`). Servers that hang and leave a slot free hold nobody up.
 So chats with up to 12 servers are placed by the start burst alone, as before, and two
 chats with about 30 start on one engine. The count is the session's: the servers of its
 projected spec and the `mcp.json` ones its agent gets beside them

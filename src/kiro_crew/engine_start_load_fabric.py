@@ -5,7 +5,8 @@ each time one of the session's MCP servers connects, on the one thread every cha
 engine shares. So a start costs in step with the servers it connects, and chats started
 together on one engine do that work one after another. The lease table
 (:mod:`kiro_crew.runtime_ownership_leases_fabric`) therefore bounds the SERVERS connecting on
-an engine beside the starts (``START_BURST``): :meth:`StartLoad.takes`.
+an engine beside the starts (``START_BURST``), and how long slow ones keep the next start's waiting:
+:meth:`StartLoad.takes`.
 
 A start's servers count from its lease until the engine reported each one up, failed or
 switched off (``McpSessionReport.still_starting``), which for a person's chat is after its
@@ -33,6 +34,16 @@ SERVERS_AHEAD: Final = 36
 #: The longest a start's servers count. One still connecting by then hangs, and costs the
 #: engine's thread nothing until it settles, so servers that never come up hold no place.
 _LONGEST_SECS: Final = 120.0
+
+#: How many MCP servers KAS connects at once for all the sessions of one process; the rest
+#: wait in one queue (:mod:`kiro_crew.acp.mcp_connect_progress`).
+_SLOTS: Final = 4
+
+#: The longest a start may wait in that queue behind the servers of the starts before it, at
+#: the speed they come up. ``SERVERS_AHEAD`` quick servers take about as long. Measured: 40
+#: servers of 3 s each kept a chat opened 10 s later without its tools for 40 s, against 6 s
+#: on an engine of its own.
+_QUEUE_SECS: Final = 5.0
 
 #: The servers of the start being placed (:func:`arriving`); 0 when nobody counted them.
 _ARRIVING: ContextVar[int] = ContextVar("engine_start_servers", default=0)
@@ -82,6 +93,9 @@ class StartLoad:
     """One engine's starts whose servers are still connecting, by lease."""
 
     starts: dict[str, _Start] = field(default_factory=dict)
+    #: When the queue the engine connects now began, and how many servers it has held.
+    queue_since: float = 0.0
+    queued: int = 0
 
     def add(self, lease: str, now: float) -> None:
         """*lease* was placed here: the arriving start's servers count from now."""
@@ -94,6 +108,8 @@ class StartLoad:
         report: Any,
         settled: Callable[[], None],
         also: tuple[str, ...] = (),
+        *,
+        now: float,
     ) -> None:
         """*lease*'s session is up. Its servers still connecting keep counting by *report*,
         those it declares and *also*, and *settled* is called once none is; with no report they stop counting now.
@@ -101,10 +117,15 @@ class StartLoad:
         start = self.starts.get(lease)
         if start is None:
             return
+        ahead = self._in_queue()
+        if ahead < _SLOTS:
+            # A free slot: no queue stood here, so its speed is measured from now.
+            self.queue_since, self.queued = now, ahead
         start.report, start.also = report, also
         if report is None or not start.connecting():
             self.drop(lease)
             return
+        self.queued += start.connecting()
         start.watch = asyncio.get_running_loop().create_task(self._watch(lease, start, settled))
 
     async def _watch(self, lease: str, start: _Start, settled: Callable[[], None]) -> None:
@@ -132,6 +153,23 @@ class StartLoad:
             self.drop(lease)
         return sum(start.connecting() for start in self.starts.values())
 
+    def _in_queue(self) -> int:
+        """The servers still connecting of the sessions that are up."""
+        return sum(s.connecting() for s in self.starts.values() if s.report is not None)
+
+    def queue_secs(self, now: float) -> float:
+        """How long the arriving start's servers wait for a slot, at the speed the ones ahead
+        came up so far. None up yet: each of the :data:`_SLOTS` connecting takes longer than
+        the time since."""
+        ahead, left = self.connecting(now), self._in_queue()
+        if left < _SLOTS:
+            return 0.0
+        each = (now - self.queue_since) / max(self.queued - left, _SLOTS)
+        return each * (ahead - _SLOTS + 1)
+
     def takes(self, now: float) -> bool:
-        """Whether the arriving start may begin here: :func:`fits`."""
-        return fits(self.connecting(now))
+        """Whether the arriving start may begin here: :func:`fits`, and its servers get a
+        slot within :data:`_QUEUE_SECS`."""
+        if not fits(self.connecting(now)):
+            return False
+        return not arriving_servers() or self.queue_secs(now) <= _QUEUE_SECS

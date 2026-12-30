@@ -114,6 +114,53 @@ def test_a_hung_server_counts_as_one():
     assert second.runtime is first.runtime
 
 
+@pytest.mark.parametrize(
+    ("after", "came_up", "joins"),
+    [
+        (1.0, 12, True),  # quick servers: the rest are up within a second or two
+        (10.0, 12, False),  # 3 s each, four at a time: 28 are 20 s more
+        (3.0, 0, False),  # none up yet, so each takes longer than that
+        (100.0, 37, True),  # three hang and leave a slot free
+    ],
+)
+def test_a_chat_does_not_wait_behind_another_chats_slow_servers(table, after, came_up, joins):
+    async def run():
+        spawn = runtime_spawner()
+        first = await _start("0", 32, spawn)
+        report = _report(*(f"s{n}" for n in range(40)))
+        report.settle(*(f"s{n}" for n in range(4)))
+        ro.table().mark_started(first.lease, report)
+        table[0] += after
+        report.settle(*(f"s{n}" for n in range(4, came_up)))
+        return first, await _start("1", 5, spawn)
+
+    first, second = asyncio.run(run())
+    assert (second.runtime is first.runtime) is joins
+
+
+def test_the_queue_is_timed_from_when_it_began(table):
+    """A second session's servers join the queue that stands; after a hung server alone,
+    which leaves slots free, a new queue is timed from its own start."""
+
+    async def run(first_left: int):
+        ro._reset_for_tests()
+        spawn = runtime_spawner()
+        one, two = await _start("0", 20, spawn), await _start("1", 10, spawn)
+        assert one.runtime is two.runtime
+        early = _report(*(f"a{n}" for n in range(20)))
+        ro.table().mark_started(one.lease, early)
+        table[0] += 20.0
+        early.settle(*(f"a{n}" for n in range(first_left, 20)))
+        late = _report(*(f"b{n}" for n in range(10)))
+        ro.table().mark_started(two.lease, late)
+        table[0] += 1.0
+        late.settle("b0", "b1", "b2", "b3")
+        return (await _start("2", 5, spawn)).runtime is one.runtime
+
+    assert asyncio.run(run(1)) is True
+    assert asyncio.run(run(12)) is False
+
+
 @pytest.mark.parametrize("up", [False, True])
 def test_a_start_that_fails_or_leaves_frees_its_room_and_wakes_a_waiting_one(up):
     async def run():
