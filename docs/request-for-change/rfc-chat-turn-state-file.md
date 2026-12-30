@@ -277,7 +277,11 @@ file on each periodic save) does not depend on this RFC.
 ## 13. Closing a chat, and its queue
 
 Accepted by maintainer bolichen97 on 2026-12-29, as recorded in
-https://github.com/kirodotdev/KiroCrew/pull/61550#issuecomment-8182093748.
+https://github.com/kirodotdev/KiroCrew/pull/61550#issuecomment-8182093748. Two changes came
+later and were accepted by maintainer buluoray on 2026-12-29, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/62434#issuecomment-8198283067: rule 12, which is
+new, and in the first point of "Done when" the text after "200 KB". Before, that text was
+"The first save after a restart may still replace the file once."
 
 Today a close, a reopen and each change to the queue replace the whole chat file, because
 they change line 0. In a chat of about 50 MB each one writes about 51.6 MB.
@@ -337,6 +341,39 @@ Each numbered rule is a sentence to accept or reject.
     disk.
 11. **Two releases.** The first release must read and fold the line and must never write it.
     Only the next release may write it. There is no switch and no migration.
+12. **Where the line is may be remembered.** Kiro Crew may keep one small file beside the
+    index of its chat list. For each chat file it holds the name, the size, times and file
+    number, how far the chat file was searched, a checksum of the last bytes before that
+    point, and where the last state line begins, or that none was found. It must never hold
+    the state itself or any words of a chat. It must leave out private and temporary chats,
+    and drop the entry of a chat that becomes one or is deleted. Entries of chats that
+    another release deleted go at the next start. It must not be written whole for each
+    change. An update of Kiro Crew must keep it, unless its format or the format of the
+    state line changed.
+
+    It is only a shortcut. The searched point must be the end of a whole line. A reader may
+    use an entry only if the chat file's size, times and file number are unchanged, or if it
+    has the same file number, is not shorter, and the checksum matches. A remembered state
+    line must also be whole and begin a line. The reader must then search everything after
+    the searched point. In every other case it must search the chat file from the start.
+
+    This file must be protected as the chat files are. Whoever can write it can hide a state
+    line, as they can by changing the chat file itself. As an exception to rule 2, a reader
+    may miss a state line that somebody writes by hand before the searched point.
+
+### Measured for the two later changes
+
+These are facts about code that is not released yet, not rules. They come from one Linux host
+with a real gateway, a stand-in engine and made-up chats, one run each.
+
+- *A memory pass.* It still replaces the chat file for its own marks on line 0. That write
+  is not part of a change to the queue. Around such a pass, on a chat of about 50 MB, a
+  queued message wrote 587 bytes and cancelling it wrote 112.
+- *The first search.* Rule 12 sets no limit for it. It runs in the background, and its cost
+  grows with the size of all chats together. With 12,000 chats of about 1.24 GB together,
+  all saved chats were back after 17.1 s at the first start, against 11.8 s on main.
+- *The place of the small file.* "Beside the index" names the folder only. The small file is
+  saved also when there are too many chats for the index to keep rows.
 
 ### Why section 11 does not rule this out
 
@@ -410,7 +447,9 @@ a message that was cancelled.
 ### Done when
 
 - On a chat of about 50 MB a close, a reopen, a queued message and a cancelled one each
-  write under 200 KB. The first save after a restart may still replace the file once.
+  write under 200 KB. The first save after a restart, or after a chat is opened again, may
+  still replace the file once, as today, also when that save is a close. The line that
+  records the reopening does not count as that save.
 - A test runs every row of "Going back to an earlier release" and of "Killed at each step".
   Each cell of the "back by one release" column must hold: the new release writes, the
   release before it opens the chat and saves, and the new release opens it again.
