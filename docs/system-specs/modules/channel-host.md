@@ -1763,7 +1763,23 @@ it keeps; the time lives in cron instead of the inbox store.
   a row that waits for an end stays. The end of a row dropped with no turn (a repeat, an
   older event of a job) is owed before that row is acked. A fire whose occurrence ended
   after its wait takes that end's outcome, with no policy check and no send. A `not_found`
-  end is dropped. An unsigned row's
+  end is dropped. A build that keeps no owed ends (an older one, run on the same data home
+  between two runs of this one) takes a waiting event, runs or drops it and acks its row,
+  and the job's row still names it as pending; sent again, the store answers that finished
+  row and stores nothing. So a fire chooses its event on the row as it is on disk, sends
+  it (to a store that never held it, such as a replaced one, that stores it anew), and
+  then, at once, after each end the Receiver reports and every 30 s, at most once a second,
+  asks the Receiver (`WakeReceiver.finished`): with no owed record naming it and no turn of
+  the chat running here, and the inbox holding nothing waiting and not having set its
+  delivery aside, the event ended: as a wake that ran if the chat's own row carries its id
+  (the repeat check of `wake_batch`), else, when the store answered its send, with no turn
+  seen.
+  The first counts as a wake: a quiet-time job counts it, its deadline from that moment.
+  The second ends it with `no_turn`: no wake counted, the deadline where it was.
+  While other rows wait the inbox cannot tell, and a later fire asks again. The running
+  turn and the owed records are read again after that evidence: this gateway's reader
+  starts a turn, owes its end and only then acks its row, so a row it took meanwhile shows
+  there. An unsigned row's
   delivery id answers `unavailable`, and stays owed, while a send's answer is not kept yet,
   as it may name that send. An older build never opens either file. A schedule runs on its minute
   (`strict_schedule`, no jitter), and its inbox is made before it is confirmed, so a full or

@@ -112,10 +112,10 @@ def _stopped_text(tasks: list[bt.BackgroundTask], results: dict[str, str]) -> st
     id (two jobs can run the same command) and its description."""
     by_id = {t.id: t for t in tasks}
 
-    def named(end: str) -> list[str]:
+    def named(*ends: str) -> list[str]:
         out = []
         for job_id, got in results.items():
-            if got != end:
+            if got not in ends:
                 continue
             task = by_id.get(job_id)
             what = _slack_safe(task.description) if task and task.description else ""
@@ -129,7 +129,7 @@ def _stopped_text(tasks: list[bt.BackgroundTask], results: dict[str, str]) -> st
         parts.append(
             f"The engine refused to stop {len(refused)} background job(s): {', '.join(refused)}."
         )
-    if pending := named("unanswered"):
+    if pending := named("unanswered", "unconfirmed"):
         parts.append(
             f"Asked to stop {len(pending)} background job(s), but the engine did not "
             f"confirm it yet: {', '.join(pending)}."
