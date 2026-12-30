@@ -1591,7 +1591,7 @@ class KasLoginService:
             timeout_secs=EXTERNAL_IDP_TIMEOUT_SECS,
             on_idp_handoff=_handoff,
             reach=reach,
-            signed_in_page=lambda done: listed.page(done[0]),
+            signed_in_page=lambda done: listed.signed_in_page(done[0]),
         )
 
     async def _list_profiles(
@@ -1677,7 +1677,7 @@ class KasLoginService:
             _exchange,
             timeout_secs=LOOPBACK_TIMEOUT_SECS,
             reach=reach,
-            signed_in_page=lambda done: listed.page(done[0]) if listed else "",
+            signed_in_page=lambda done: listed.signed_in_page(done[0]) if listed else "",
         )
 
     async def _poll_loopback(self, login_id: str, pending: _PendingLoopbackLogin) -> dict[str, Any]:

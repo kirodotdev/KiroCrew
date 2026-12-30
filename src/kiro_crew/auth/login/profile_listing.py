@@ -110,7 +110,7 @@ class ProfileListed:
             self.profiles = listing.profiles
             self.no_profile = not listing.profiles
 
-    def page(self, token: KasToken) -> str:
+    def signed_in_page(self, token: KasToken) -> str:
         """The tab's words for *token*, true whether or not the poll then saves it."""
         if token.profile_arn:
             return portal.APPROVED_PAGE
