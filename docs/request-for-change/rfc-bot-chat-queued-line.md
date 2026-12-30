@@ -1,6 +1,6 @@
 ---
 title: The queued line, with Cancel and Start now, in a Bot's chat
-status: draft
+status: accepted
 author: rnoack1
 created: 2026-12-29
 last-audited: 2026-12-29
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: The queued line, with Cancel and Start now, in a Bot's chat
 
-- Status: `draft`. Acceptance is requested from a maintainer; the status flips to `accepted` when one records it on this line with the date. `website/AGENTS.md` asks for an accepted RFC and a maintainer's approval before anything is added to the Bot chat page.
+- Status: `accepted` on 2026-12-29 by maintainer bolichen97, as the design reads at `a88b5a134b`, in [the decision on #62079](https://github.com/kirodotdev/KiroCrew/pull/62079#issuecomment-8208515069). `website/AGENTS.md` asks for an accepted RFC and a maintainer's approval before anything is added to the Bot chat page.
 - Tracking issue: [#61294](https://github.com/kirodotdev/KiroCrew/issues/61294)
 - Implementation: [#62065](https://github.com/kirodotdev/KiroCrew/pull/62065), open. It sits on [#61301](https://github.com/kirodotdev/KiroCrew/pull/61301), which fixes which row carries the line.
 
