@@ -259,11 +259,12 @@ export interface ChatInputProps {
    * one that costs money. */
   modelIsJevRouted?: boolean
   /**
-   * The session's harness when it is not this install's own: selection-
-   * capabilities' `models_backend` (config spelling, e.g. `'claude'`), which the
-   * server sets only then (`own_models_backend`; Kiro CLI and KAS count as one).
-   * The model chip draws that harness's mark before the model, named in its
-   * tooltip (`Runs on Claude Code`). Unset: the chip is unchanged. */
+   * The harness the chat's session runs on: selection-capabilities' `backend`
+   * (the live session's, else the one its next session starts on), as
+   * `acpBackendName` takes it (`'kas'`, `'claude'`, ...). The model chip draws
+   * that harness's mark and name before the model, named in full in its tooltip
+   * (`Runs on Claude Code`). Unset while the read has not landed: no harness is
+   * drawn. */
   harnessBackend?: string
   /**
    * Picker openers (agent, model, project, and `onSessionControlClick` below).

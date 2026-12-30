@@ -132,6 +132,10 @@ GATEWAY_NOTICE_MEMBER_REBIND_KEPT_AGENT = "member_rebind_kept_agent"
 # (``member_harness_notice``). ``notice_args``: ``bot``, ``bot_harness`` (where
 # the Bot's own chat runs) and ``chat_harness`` (where this chat stays).
 GATEWAY_NOTICE_MEMBER_HARNESS_ELSEWHERE = "member_harness_elsewhere"
+# A live chat whose session runs another harness than new chats now start on
+# (``chat_harness_notice``). ``notice_args``: ``chat_harness`` (what this chat
+# runs) and ``new_harness`` (what a new chat starts on).
+GATEWAY_NOTICE_NEW_CHAT_HARNESS = "new_chat_harness"
 # A new KAS chat whose agent, the user's own file, lists no tools
 # (``agent_no_tools_notice``). ``notice_args``: ``agent``.
 GATEWAY_NOTICE_AGENT_NO_TOOLS = "agent_no_tools"

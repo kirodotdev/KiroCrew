@@ -51,7 +51,7 @@ describe('ChatInput model chip harness mark whose chunk fails to load', () => {
     expect(placeholder, 'the 13px placeholder keeps the chip width').not.toBeNull()
     expect(placeholder).toHaveClass('w-[13px]', 'h-[13px]')
     expect(mark.querySelector('button, [role="button"], [role="alert"]'), 'no control or notice nested in the chip').toBeNull()
-    expect(chip).toHaveTextContent(/^opus$/)
+    expect(chip, 'the harness name still says which harness').toHaveTextContent(/^Claude Code·opus$/)
 
     fireEvent.click(chip)
     expect(onModelClick).toHaveBeenCalledTimes(1)

@@ -135,6 +135,13 @@ export function acpBackendName(backend: { id: string; policy_id?: string }): str
   }
 }
 
+/** The harness a chat's session runs on, from its selection-capabilities read: the
+ *  read's `backend`, and `undefined` until a read lands and while the newest one
+ *  failed, so a chat never names a harness a failed re-read could not confirm. */
+export function sessionHarnessOf(read: { isError: boolean; data?: { backend?: string } }): string | undefined {
+  return read.isError ? undefined : read.data?.backend
+}
+
 /** A harness name for a row badge. Every built-in name is already short
  *  ("Kiro Agent", "Kiro CLI", "Claude Code"), so the badge reads the same
  *  translated label as everywhere else rather than a private abbreviation. */
