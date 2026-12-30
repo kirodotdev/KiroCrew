@@ -32,9 +32,9 @@ def _query(url: str) -> dict[str, str]:
     return {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).items()}
 
 
-async def _begin(tmp_path, aws, listener):
+async def _begin(tmp_path, aws, listener, **kwargs):
     service = KasLoginService(TokenStore(tmp_path), session=aws)
-    begin = await service.begin_loopback(listener)
+    begin = await service.begin_loopback(listener, **kwargs)
     return service, begin, _query(begin["auth_url"])["state"]
 
 
@@ -68,10 +68,18 @@ async def test_a_company_choice_on_the_kiro_page_signs_in_at_aws(
     assert location.startswith("https://oidc.us-east-1.amazonaws.com/authorize?")
     # A fresh state and PKCE pair for the AWS leg, never the Kiro page's.
     assert aws_query["state"] != state
-    assert aws_query["redirect_uri"] == f"http://127.0.0.1:{begin['port']}/oauth/callback"
-    assert "csec" not in location
     registered = next(body for url, body in aws.calls if url.endswith("/client/register"))
     assert registered["issuerUrl"] == COMMERCIAL
+    # Exactly the public client's authorize request: no secret, nothing else added.
+    assert aws_query == {
+        "response_type": "code",
+        "client_id": "cid",
+        "redirect_uri": f"http://127.0.0.1:{begin['port']}/oauth/callback",
+        "scopes": " ".join(registered["scopes"]),
+        "state": aws_query["state"],
+        "code_challenge": aws_query["code_challenge"],
+        "code_challenge_method": "S256",
+    }
 
     status, page = await _get(
         begin["port"], "/oauth/callback", {"code": "good", "state": aws_query["state"]}
@@ -190,6 +198,14 @@ async def test_only_the_aws_state_finishes_and_only_once(
     assert not any(url.endswith("/token") for url, _ in aws.calls)
     # The Kiro page sending the same choice again (its tab opened again) gets the same page.
     assert await _get(port, "/signin/callback", _choice(state, "internal")) == (302, location)
+    # Another company or Region picked on the reopened page is not sent to the first one's.
+    for other in (
+        {"issuer_url": "https://other-org.awsapps.com/start"},
+        {"idc_region": "eu-west-1"},
+    ):
+        status, page = await _get(port, "/signin/callback", _choice(state, "internal", **other))
+        assert status == 200 and location not in page and "replaced by a newer one" in page
+    assert sum(url.endswith("/client/register") for url, _ in aws.calls) == 1
 
     finish = {"code": "good", "state": aws_query["state"]}
     assert "company account is confirmed" in (await _get(port, "/oauth/callback", finish))[1]
@@ -206,13 +222,9 @@ async def test_a_cancel_after_the_hand_off_stores_nothing(
 ):
     aws = _Company({"us-east-1": ["Dev"]})
     service, begin, state = await _begin(tmp_path, aws, listener)
-    _, aws_query = await _hand_off(begin, state, "internal", aws)
+    await _hand_off(begin, state, "internal", aws)
     await service.cancel(begin["login_id"])
-    # A late tab after the cancel finds no listener, or a finished one; nothing is stored.
-    try:
-        await _get(begin["port"], "/oauth/callback", {"code": "good", "state": aws_query["state"]})
-    except OSError:
-        pass
+    # The released port is never called again: another program may hold it now.
     assert TokenStore(tmp_path).load("identity_center") is None
     assert not any(url.endswith("/token") for url, _ in aws.calls)
 
@@ -282,6 +294,68 @@ async def test_a_late_aws_callback_after_the_deadline_is_never_exchanged():
     assert status == 302
     with pytest.raises(portal.PortalTimeoutError):
         await task
-    with pytest.raises(OSError):
-        await _get(port, "/oauth/callback", {"code": "good", "state": "aws-state"})
+    # Closed with the listener, so no late tab reaches it; the port is not called again.
+    assert sock.fileno() == -1
     assert finished == []
+
+
+@pytest.mark.parametrize("stop", ["cancel", "deadline"])
+@pytest.mark.asyncio
+async def test_a_hand_off_still_running_when_the_listener_stops_is_stopped(stop):
+    sock, port = _bind_ephemeral()
+    state = portal.generate_state()
+    entered, stopped = asyncio.Event(), asyncio.Event()
+
+    async def choice(_query):
+        entered.set()
+        try:
+            await asyncio.Event().wait()  # the AWS registration that never answers
+        finally:
+            stopped.set()
+        raise AssertionError("unreachable")
+
+    async def finish(callback):
+        raise AssertionError("no callback reaches the exchange")
+
+    deadline = 600 if stop == "cancel" else 1
+    listener = portal.wait_for_callback(  # flake-ok: the listener's own deadline is under test
+        sock, port, state, finish, timeout_secs=deadline, on_aws_choice=choice
+    )
+    task = asyncio.create_task(listener)
+    tab = asyncio.create_task(_get(port, "/signin/callback", _choice(state, "internal")))
+    await asyncio.wait_for(entered.wait(), timeout=10)
+    if stop == "cancel":
+        task.cancel()
+    with pytest.raises(asyncio.CancelledError if stop == "cancel" else portal.PortalTimeoutError):
+        await asyncio.wait_for(task, timeout=10)
+    assert stopped.is_set()
+    status, page = await asyncio.wait_for(tab, timeout=10)
+    assert status == 200 and "already finished" in page
+
+
+@pytest.mark.asyncio
+async def test_a_region_typed_on_the_organization_form_is_kept_to_its_partition(
+    tmp_path, loopback_shape  # noqa: F811
+):
+    for typed, option, extra, words in (
+        ("us-gov-west-1", "awsidc", {}, "could not confirm that your organization is in"),
+        ("us-gov-west-1", "internal", {"idc_region": "us-east-1"}, "was found in us-east-1"),
+        ("us-gov-west-1", "builderid", {}, "was found in us-east-1"),
+        ("us-east-1", "awsidc", {"idc_region": "us-gov-west-1"}, "was found in us-gov-west-1"),
+    ):
+        aws = _Company()
+        service, begin, state = await _begin(tmp_path, aws, "external_idp", region=typed)
+        leg = _choice(state, option, **extra)
+        status, page = await _get(begin["port"], "/signin/callback", leg)
+        assert status == 200 and "Login failed" in page
+        # Stopped before AWS registers a client or the browser leaves.
+        assert aws.calls == []
+        result = await _poll_until_terminal(service, begin["login_id"])
+        assert (result["status"], result["aws_choice"]) == ("error", True)
+        assert words in result["error"]
+    # The same partition goes on to AWS.
+    aws = _Company()
+    service, begin, state = await _begin(tmp_path, aws, "external_idp", region="us-west-2")
+    await _hand_off(begin, state, "awsidc", aws, idc_region="us-east-1")
+    assert aws.calls
+    await service.cancel(begin["login_id"])

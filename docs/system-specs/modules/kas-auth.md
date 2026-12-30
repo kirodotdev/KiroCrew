@@ -975,7 +975,13 @@ fresh state and `http://127.0.0.1:<port>/oauth/callback`. From then on only that
 state finishes, once, and the code goes to AWS's token endpoint as a Company SSO or
 Builder ID sign-in does, profile listing included. A URL or Region that fails the
 checks ends the login with the checks' own words, and the tab is never sent to AWS.
-An organization rule met there stays `organization_blocked`. Once the person picked an
+On the work-account listener a Region typed on the form must also be in the AWS
+partition of the one the choice names (`external_idp.check_partition`, the same check
+and words as the organization leg; Builder ID counts as commercial, no `idc_region` as
+unconfirmed). Reopening the sign-in page replays the 302 only for the same
+`login_option`, start URL and Region; another company picked there is not sent to the
+first one's page. A hand-off still registering when the login is cancelled or expires
+is stopped with the listener. An organization rule met there stays `organization_blocked`. Once the person picked an
 AWS account this way, a failed or expired poll answer carries `aws_choice: true`: the
 dashboard then shows the problem screen with Start over instead of a code for the
 button first pressed, and the tab no longer points at a code. On the Google/GitHub

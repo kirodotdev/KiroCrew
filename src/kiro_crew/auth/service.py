@@ -1559,21 +1559,7 @@ class KasLoginService:
             nonlocal region
             handoff = external_idp.handoff_from_callback(query)
             # No code is exchanged yet, so stopping here leaves no token to misroute.
-            # A callback without a Region counts as commercial: a typed GovCloud Region
-            # needs the page to confirm it.
-            if region and kiro_cps_hosts.is_govcloud(handoff.region) != kiro_cps_hosts.is_govcloud(
-                region
-            ):
-                if not handoff.region:
-                    raise external_idp.ExternalIdpAuthError(
-                        f"Kiro could not confirm that your organization is in {region}. Check "
-                        "the Region and your work e-mail, then try again."
-                    )
-                raise external_idp.ExternalIdpAuthError(
-                    f"Your organization was found in {handoff.region}, but you typed "
-                    f"{region}. Leave Region empty, or enter the Region your organization "
-                    "uses together with your work e-mail."
-                )
+            external_idp.check_partition(region, handoff.region)
             region = region or (
                 kiro_cps_hosts.cps_region(handoff.region)
                 if handoff.region
@@ -1591,7 +1577,7 @@ class KasLoginService:
             return url, idp_state
 
         chosen = {} if chosen is None else chosen
-        aws_handoff = self._aws_choice(port, chosen)
+        aws_handoff = self._aws_choice(port, chosen, typed_region=region)
 
         async def _finish(callback: dict) -> tuple[KasToken, str]:
             if "sign_in" in chosen and callback["login_option"] in portal.AWS_LOGIN_OPTIONS:
@@ -1691,7 +1677,9 @@ class KasLoginService:
             signed_in_page=lambda done: _tab_words(listed, done[0]),
         )
 
-    def _aws_choice(self, port: int, chosen: dict[str, Any]) -> portal.IdpHandoff:
+    def _aws_choice(
+        self, port: int, chosen: dict[str, Any], *, typed_region: str = ""
+    ) -> portal.IdpHandoff:
         """The hand-off for an AWS sign-in picked on the Kiro page; *chosen* keeps it.
 
         The Kiro page's Continue, for a person it knows by an AWS Builder ID or IAM
@@ -1700,12 +1688,18 @@ class KasLoginService:
         checks (:meth:`_register_aws_client`) before AWS or the browser sees them, and
         the AWS leg gets a state and PKCE pair of its own. *chosen* says the person
         picked one (``picked``), and holds that sign-in and its verifier for the
-        exchange once the hand-off ran.
+        exchange once the hand-off ran. A Region typed on the organization form
+        (*typed_region*) must be in the partition of the one the answer names, as on
+        the organization's own leg, before any client is registered.
         """
 
         async def _handoff(query: Any) -> tuple[str, str]:
             chosen["picked"] = True
             company = query.get("login_option") != "builderid"
+            named = (query.get("idc_region") or "").strip().lower() if company else ""
+            external_idp.check_partition(
+                typed_region, named or ("" if company else BUILDER_ID_REGION)
+            )
             sign_in = await self._register_aws_client(
                 company,
                 query.get("issuer_url", "") if company else "",

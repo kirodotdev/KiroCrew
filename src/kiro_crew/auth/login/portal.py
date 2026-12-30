@@ -321,6 +321,16 @@ AWS_LOGIN_OPTIONS = frozenset({"builderid", "awsidc", "internal"})
 IdpHandoff = Callable[[Mapping[str, str]], Awaitable[tuple[str, str]]]
 
 
+#: Query keys naming the choice a hand-off leg carries. The dashboard's "open the
+#: sign-in page again" replays the same leg; a leg naming another start URL or Region
+#: (another company picked on the reopened page) is not that replay.
+_HANDOFF_CHOICE_KEYS = ("login_option", "issuer_url", "idc_region", "external_idp_region")
+
+
+def _choice_of(query: Mapping[str, str]) -> tuple[str, ...]:
+    return tuple(query.get(key, "") for key in _HANDOFF_CHOICE_KEYS)
+
+
 def _page(text: str, status: int = 200) -> web.Response:
     """The tab's answer: *text* on the titled sign-in page."""
     body = f"{_PAGE_HEAD}<p>{html.escape(text)}</p></body></html>"
@@ -499,9 +509,12 @@ async def wait_for_callback(
     completes the sign-in. The second hit is the customer IdP's redirect with the
     code, handed to ``finish`` with ``login_option`` ``external_idp`` and ``path``
     :data:`IDP_CALLBACK_PATH`. A code before the hand-off fails the sign-in. The
-    hand-off leg again with this sign-in's own state (the dashboard's "open the
-    sign-in page again" replays the first portal URL) gets the same 302 and
-    changes nothing, nor does any other hit with that state after the hand-off.
+    hand-off leg again with this sign-in's own state and the same choice (the
+    dashboard's "open the sign-in page again" replays the first portal URL) gets the
+    same 302 and changes nothing, nor does any other hit with that state after the
+    hand-off: a leg naming another login option, start URL or Region is never sent
+    to the first one's page. A hand-off still running when the listener stops
+    (cancel, deadline) is stopped with it.
 
     With *on_aws_choice* a first hit carrying this sign-in's state, no code and a
     ``login_option`` in :data:`AWS_LOGIN_OPTIONS` (the Kiro page's Continue for an
@@ -525,8 +538,11 @@ async def wait_for_callback(
     expected = expected_state
     handed_off = False
     handoff_redirect = ""
-    # The login_option of the leg that was handed off, which a replay must repeat.
+    # The login_option of the leg that was handed off, and the choice a replay must repeat.
     handoff_option = ""
+    handoff_choice: tuple[str, ...] = ()
+    # The hand-off running for a hit, stopped with the listener (Cancel or the deadline).
+    handing: asyncio.Future[tuple[str, str]] | None = None
     # Serialises the callback decision: the hand-off awaits discovery, and a second
     # hit must not read the state or the hand-off while the first is still deciding.
     serial = asyncio.Lock()
@@ -577,7 +593,7 @@ async def wait_for_callback(
             and portal_state
             and _matches(portal_state, expected_state)
             and not query.get("code")
-            and query.get("login_option") == handoff_option
+            and _choice_of(query) == handoff_choice
         ):
             raise web.HTTPFound(handoff_redirect)
         # After the hand-off only the IdP's own state completes, and it is matched
@@ -631,9 +647,14 @@ async def wait_for_callback(
         handler: IdpHandoff, query: Mapping[str, str], option: str, prefix: str
     ) -> web.Response | None:
         """Send the tab on to the page *handler* names; from then on only its state finishes."""
-        nonlocal expected, handed_off, handoff_redirect, handoff_option
+        nonlocal expected, handed_off, handoff_redirect, handoff_option, handoff_choice, handing
+        handing = asyncio.ensure_future(handler(query))
         try:
-            redirect_url, next_state = await handler(query)
+            redirect_url, next_state = await handing
+        except asyncio.CancelledError:
+            if not handing.cancelled():
+                raise
+            return _page(_FINISHED_PAGE)
         except Exception as err:  # noqa: BLE001 - every hand-off failure ends the login
             handoff_error: Exception | None = err
         else:
@@ -652,6 +673,7 @@ async def wait_for_callback(
         expected = next_state
         handoff_redirect = redirect_url
         handoff_option = option
+        handoff_choice = _choice_of(query)
         raise web.HTTPFound(redirect_url)
 
     async def _handle(request: web.Request) -> web.Response:
@@ -719,6 +741,9 @@ async def wait_for_callback(
         if exchange is not None:
             # A sign-in abandoned mid-exchange stops it; a no-op once it finished.
             exchange.cancel()
+        if handing is not None:
+            # Nor does an abandoned hand-off go on to register a client; the tab is told.
+            handing.cancel()
         if signed_in:
             _close_later(runner, deadline - loop.time())
         else:
